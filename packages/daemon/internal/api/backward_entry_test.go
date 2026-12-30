@@ -100,9 +100,14 @@ func TestAMoveBackOfAWorkerWhoseClaimPassedOnDuringItsWaitIsRefused(t *testing.T
 	next := supervise.RequestDeliver{ID: "outbox:tester-of-run-2", Task: "Test again.", Phase: phase.Testing, Generation: 2, Entry: 9, Role: claim.RoleTester}
 	for name, tc := range map[string]struct {
 		during func(*testing.T, *awaitRig, *liveClaim)
+		task   string
 		stands bool
 	}{
 		"another registration of the claim works the next run": {during: func(t *testing.T, _ *awaitRig, tester *liveClaim) {
+			tester.replaceRegistration(t)
+			tester.worksTask(t, next)
+		}},
+		"another registration of the claim works another task than the move names": {task: "gone", during: func(t *testing.T, _ *awaitRig, tester *liveClaim) {
 			tester.replaceRegistration(t)
 			tester.worksTask(t, next)
 		}},
@@ -130,7 +135,7 @@ func TestAMoveBackOfAWorkerWhoseClaimPassedOnDuringItsWaitIsRefused(t *testing.T
 			}
 
 			answer := r.h.request(http.MethodPost, "/legion/v1/phase/backward", PhaseBackwardRequest{GrantID: asked, To: phase.Implementing,
-				Reason: "the build is broken"}, nil)
+				Reason: "the build is broken", Task: tc.task}, nil)
 
 			if r.drains != nil {
 				t.Fatal("the move did not wait for its agent's stream")

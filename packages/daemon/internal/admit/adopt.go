@@ -89,6 +89,7 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 			adopted = true
 		}
 		if !adopted {
+			a.keepUnadopted(ctx, a.unadopted)
 			return read, nil
 		}
 		take = a.readPass

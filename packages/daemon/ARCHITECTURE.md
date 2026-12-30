@@ -86,19 +86,22 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - Different issues can reconcile at the same time, with work for one issue ordered by that issue's revision and key.
   Admission, pause and release keep their own records.
-  Task reconciliation takes no shared project lock, except to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
+  Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
 
 - A write of an issue stores its whole row, so a writer that holds an older copy would undo what another writer committed meanwhile.
   The row counts its writes (`issues.row_version`), and a whole write from a copy that is older than another transaction's write is refused (`treelock.CheckIssueCopy`).
   A write of single columns raises that count only where a whole write stores those columns too; a stop is stored outside the whole write, so a pass of admission reads it again under the row's lock.
-  `store.TransactScoped` runs a refused transaction once more, under the project barrier and the admission lock, so that no other writer of issues runs beside it.
+  `store.TransactScoped` runs a refused transaction once more, under the project barrier and the admission lock, so that no fact and no admission pass runs beside it.
+  A confirmed priority (`ConfirmPriority`) takes neither lock and raises the count too, so it can refuse the second run as well, and the transaction then ends with that refusal.
   A decision that rests on an issue and writes no row of it holds the row with `KeepIssue`, which refuses an older copy too.
   A fact holds the project barrier from before it reads the issue until it commits.
   A changed priority that an event or a listing shows is recorded under the same barrier, with the admission lock taken after it (`store.TransactKept`): a transaction that asked for the barrier while it held the admission lock could deadlock with a fact.
   An admission pass holds no barrier, so before it writes an issue it locks the row, and only where its copy is still current (`LockCurrentIssue`).
   It waits for no row that a fact holds, because that fact can wait for the admission lock in turn.
   It leaves an issue that is held or has changed as it is and owes the next pass, which reads that issue again (`lockOrOwePass`).
+  A queued root joins the tree of its parent only where a transaction settles the retained trees.
+  So a pass that settles none opens no tree for a root that the last settlement left, and it leaves the next pass owed (`leftUnadopted`).
   The row holds the revision of Dispatch that its priority comes from (`issues.priority_seq`), because events and listings arrive in any order.
   A writer records no priority from an older revision.
   A listing that shows the recorded priority again raises that revision in a transaction of its own that locks the one row, so an unchanged listing takes no project lock.

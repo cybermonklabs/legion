@@ -65,6 +65,7 @@ type Admission struct {
 	owedByRepair uint64
 	lastPass     PassReport
 	unsettled    PassReport
+	leftQueued   []string
 	owedTimer    OwedPassTimer
 
 	answeredReadFailures map[string]int
@@ -2351,6 +2352,8 @@ func (a *Admission) ReconcileRetainedTrees(ctx context.Context, tx pgx.Tx) error
 		if err := op.settleRetainedTrees(ctx, tx, true, func(key string) bool { return a.held(key) || a.catchingUpFor(key) }); err != nil {
 			return err
 		}
+	} else {
+		a.keepUnadopted(ctx, nil)
 	}
 	if len(listings) == 0 {
 		return nil
@@ -2376,7 +2379,7 @@ func (a *Admission) RetainedWork(ctx context.Context, tx pgx.Tx) (RetainedAdmiss
 		return start.Role != claim.RoleArchitect
 	})
 	a.mu.Lock()
-	settle = settle || len(a.retainedListings) != 0
+	settle = settle || len(a.retainedListings) != 0 || len(a.leftQueued) != 0
 	a.mu.Unlock()
 	live := record.LiveRoots(issues, facts)
 	for _, issue := range issues {
@@ -2460,6 +2463,8 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				return 0, nil, err
 			}
 		}
+	} else {
+		a.unadopted = a.leftUnadopted()
 	}
 	if err := store.LockAdmission(ctx, tx); err != nil {
 		return 0, nil, err
@@ -2475,7 +2480,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.keepVisibleBlockers(ctx, tx); err != nil {
 		return 0, nil, err
 	}
-	run := a.beginPass()
+	run := a.beginPass(!store.InAdmission(ctx))
 	defer func() {
 		if run != nil {
 			run.admitted += admitted
@@ -2970,11 +2975,6 @@ func (a *Admission) openQueuedRoot(ctx context.Context, tx pgx.Tx, root record.I
 		if err != nil {
 			return err
 		}
-		if lifecycle.Created {
-			if err := a.drawExperiments(ctx, tx, root.Tree, config.ExperimentTree, time.Time{}); err != nil {
-				return err
-			}
-		}
 		if store.InAdmission(ctx) {
 			stands, err := a.store.LockCurrentIssue(ctx, tx, root)
 			if err != nil {
@@ -2984,17 +2984,19 @@ func (a *Admission) openQueuedRoot(ctx context.Context, tx pgx.Tx, root record.I
 				return errRootLeft
 			}
 		}
-		if !stops {
+		if stops {
+			stopped, err := readAdmissionStop(ctx, tx, root.Key)
+			if err != nil {
+				return err
+			}
+			if stopped {
+				return errRootLeft
+			}
+		}
+		if !lifecycle.Created {
 			return nil
 		}
-		stopped, err := readAdmissionStop(ctx, tx, root.Key)
-		if err != nil {
-			return err
-		}
-		if stopped {
-			return errRootLeft
-		}
-		return nil
+		return a.drawExperiments(ctx, tx, root.Tree, config.ExperimentTree, time.Time{})
 	})
 }
 

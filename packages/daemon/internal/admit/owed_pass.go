@@ -74,13 +74,27 @@ func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, 
 	return a.store.LiveIssues(ctx, tx, a.project)
 }
 
-func (a *operation) beginPass() *passRun {
+func (a *Admission) keepUnadopted(ctx context.Context, roots []string) {
+	afterCommitBeforeNextFact(ctx, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.leftQueued = roots
+	})
+}
+
+func (a *Admission) leftUnadopted() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.leftQueued
+}
+
+func (a *operation) beginPass(settled bool) *passRun {
 	if a.fact.name == "" || a.fact.pass != nil {
 		return a.fact.pass
 	}
 	a.mu.Lock()
 	seen, paysWrite, paysRepair := a.owed, a.owedByWrite > a.paid, a.owedByRepair > a.paid
-	if len(a.retainedListings) != 0 {
+	if len(a.retainedListings) != 0 || !settled && len(a.leftQueued) != 0 {
 		seen = a.paid
 	}
 	a.mu.Unlock()

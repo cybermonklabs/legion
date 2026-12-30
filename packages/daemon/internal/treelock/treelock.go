@@ -319,7 +319,7 @@ type Fallback string
 const MaxAttempts = 3
 
 // Next answers the scope in which a transaction that ended with err runs again, and whether it does. A transaction whose copy
-// of an issue was old runs once more under both locks, so that no other writer of issues runs beside it.
+// of an issue was old runs once more under both locks, so that no fact and no pass of admission runs beside it.
 func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	var changed *IssueChangedError
 	if errors.As(err, &changed) && !scope.Admission {

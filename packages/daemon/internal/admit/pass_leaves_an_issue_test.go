@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -17,7 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type leavingPass struct {
@@ -250,5 +253,74 @@ func TestAPassLeavesAQueuedRootThatAStopMarksAfterItsRead(t *testing.T) {
 	}
 	if stands := issue(t, pool, root); holdsSlot(t, pool, root) || trees != 0 || stands.Status != "todo" || stands.StoppedBy != "OTHER-1" {
 		t.Fatalf("after the stop %s holds a slot: %t, has %d trees and stands at %+v; want no slot, no tree and the stop", root, holdsSlot(t, pool, root), trees, stands)
+	}
+}
+
+// A paused project adopts nothing. Its resume settles the trees again, so nothing stays owed for the pause.
+func TestASettlementOfAPausedProjectOwesNoAdoption(t *testing.T) {
+	t.Parallel()
+	const root, tree = "LEGION-168", "LEGION-200"
+	pool := migratedPool(t)
+	seedNoRankRoute(t, pool)
+	seedOpenTree(t, pool, tree)
+	putIssue(t, pool, queuedRoot(root, tree, "B", 1))
+	admission := newAdmissionWithGate(t, 3, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	admission.store = &leavingPass{Store: admission.store, issue: root, leave: 1}
+	settle := func() {
+		if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "settle the retained trees", treelock.Exclusive(), admission.ReconcileRetainedTrees); err != nil {
+			t.Fatalf("settle the retained trees: %v", err)
+		}
+		runPass(t, pool, admission, aTick)
+	}
+	for _, paused := range []bool{false, true} {
+		if paused {
+			pauseTestProject(t, pool, fixedNow)
+		}
+		settle()
+		if owed, paid, _ := admission.OwedPasses(); (owed > paid) == paused || issue(t, pool, root).Tree != root {
+			t.Fatalf("paused %t: %d passes owed and %d paid with %+v; want the root left, and a pass owed only before the pause", paused, owed, paid, issue(t, pool, root))
+		}
+	}
+}
+
+func TestAPassThatOpensATreeWaitsForNoRowThatAFactHolds(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-168"
+	pool := migratedPool(t)
+	seedNoRankRoute(t, pool)
+	putIssue(t, pool, queuedRoot(root, "", "A", 1))
+	admission := newAdmissionWithGate(t, 3, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	admission.UseExperiments(declaring(config.ExperimentOn))
+	fact, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fact.Rollback(context.Background())
+	if err := record.NewStore().KeepIssue(t.Context(), fact, issue(t, pool, root)); err != nil {
+		t.Fatalf("hold %s as a fact does: %v", root, err)
+	}
+	ended := make(chan struct{})
+	go func() { defer close(ended); runPass(t, pool, admission, aTick) }()
+	waits := false
+	testwait.Eventually(t, "the pass to end or to wait for the fact", func() bool {
+		select {
+		case <-ended:
+			return true
+		default:
+		}
+		var waiting int
+		waits = pool.QueryRow(t.Context(), lockwaittest.CountWaiting).Scan(&waiting) == nil && waiting > 0
+		return waits
+	})
+	if err := fact.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the pass to end", ended)
+	if waits {
+		t.Error("the pass waited for a row that a fact holds, while it held the lock of admission")
+	}
+	settleOwedPasses(t, pool, admission)
+	if stands := issue(t, pool, root); !holdsSlot(t, pool, root) || memoryOf(t, pool, root) != drawnAs("memory", string(config.ExperimentOn), &fixedNow) {
+		t.Errorf("after the fact and the owed passes %s stands at %+v, holds a slot: %t; want it admitted with its experiments drawn", root, stands, holdsSlot(t, pool, root))
 	}
 }

@@ -284,17 +284,26 @@ func TestAPassInsideAFactLosesNothing(t *testing.T) {
 	const queued, answered, tree, child, ended, carried = "LEGION-168", "LEGION-100", "LEGION-200", "LEGION-201", "LEGION-700", "LEGION-301"
 	const askOfQueued = "dispatch://" + queued + "/ask/ask-old"
 	seedQueued := func(t *testing.T, pool *pgxpool.Pool) { putIssue(t, pool, queuedRoot(queued, "", "A", 1)) }
-	seedAnswered := func(t *testing.T, pool *pgxpool.Pool) {
-		awaitingRoot(t, pool, record.Awaiting{Ask: "ask-old", Since: seqMark(10), AnsweredAt: new(fixedNow), AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-old"})
-		seedGate(t, pool, record.DesignGate{Issue: answered, ArtifactID: "artifact-root", LatestVersion: 3, Basis: &record.GateBasis{Issue: pendingAncestor,
-			ArtifactID: pendingAncestorDoc, Version: 4, Session: treeArchitect.ID, RegisteredAt: fixedNow, Pending: &record.PendingBasis{Ask: pendingAsk}}})
-	}
+	pendingBasis := &record.GateBasis{Issue: pendingAncestor, ArtifactID: pendingAncestorDoc, Version: 4, Session: treeArchitect.ID, RegisteredAt: fixedNow,
+		Pending: &record.PendingBasis{Ask: pendingAsk}}
 	seedAnsweredGate := func(gate *record.DesignGate) func(*testing.T, *pgxpool.Pool) {
 		return func(t *testing.T, pool *pgxpool.Pool) {
 			awaitingRoot(t, pool, record.Awaiting{Ask: "ask-old", Since: seqMark(10), AnsweredAt: new(fixedNow), AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-old"})
 			if gate != nil {
 				seedGate(t, pool, *gate)
 			}
+		}
+	}
+	seedAnswered := seedAnsweredGate(&record.DesignGate{Issue: answered, ArtifactID: "artifact-root", LatestVersion: 3, Basis: pendingBasis})
+	seedOpenedBefore := func(gate record.DesignGate) func(*testing.T, *pgxpool.Pool) {
+		gate.Issue, gate.ArtifactID, gate.LatestVersion, gate.EverOpened = answered, "artifact-root", 3, true
+		return func(t *testing.T, pool *pgxpool.Pool) {
+			seedAnsweredGate(&gate)(t, pool)
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := record.NewStore().BaselineTold(context.Background(), tx, answered, answered, fixedNow); err != nil {
+					t.Fatalf("record what the first opening told: %v", err)
+				}
+			})
 		}
 	}
 	seedChild := func(t *testing.T, pool *pgxpool.Pool) {
@@ -434,17 +443,17 @@ func TestAPassInsideAFactLosesNothing(t *testing.T) {
 		},
 		{
 			name: "the approval that opens an answered root's gate again", issue: answered, pass: aTick, told: workflow.DesignApprovedWake, notice: "design-approved",
-			seed: func(t *testing.T, pool *pgxpool.Pool) {
-				seedAnsweredGate(&record.DesignGate{Issue: answered, ArtifactID: "artifact-root", LatestVersion: 3, ApprovedVersion: new(2),
-					ApprovedMark: seqMark(5), EverOpened: true})(t, pool)
-				inTx(t, pool, func(tx pgx.Tx) {
-					if err := record.NewStore().BaselineTold(context.Background(), tx, answered, answered, fixedNow); err != nil {
-						t.Fatalf("record what the first opening told: %v", err)
-					}
-				})
-			},
+			seed: seedOpenedBefore(record.DesignGate{ApprovedVersion: new(2), ApprovedMark: seqMark(5)}),
 			fact: given(intake.DispatchArtifact{Key: answered, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Latest: 3,
 				Actor: alice, Mark: seqMark(20)}),
+		},
+		{
+			name: "an ancestor's approval that opens an answered root's gate again", issue: answered, pass: aTick, told: workflow.DesignApprovedWake, notice: "design-approved",
+			seed: seedOpenedBefore(record.DesignGate{Basis: pendingBasis}),
+			fact: given(intake.PendingBasisRead{Issue: answered, Step: record.DesignStepSpec, Generation: 1, ArtifactID: "artifact-root", BasisArtifactID: pendingAncestorDoc,
+				BasisVersion: 4, Ask: pendingAsk, RegisteredAt: fixedNow, Read: intake.BasisRead{Approval: dispatch.Approval{IssueKey: pendingAncestor,
+					State: string(intake.DispatchArtifactApproved), LatestVersion: 4, Version: new(4), At: fixedNow, Seq: 20, By: alice},
+					Ancestor: intake.AncestorRead{Status: "in_progress", HandedOver: true}}}),
 		},
 		{
 			name: "a review of an answered root's document", issue: answered, pass: aTick, told: "requested changes", notice: "design-changes-requested",

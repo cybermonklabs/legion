@@ -600,6 +600,11 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
 	}
+	served, holds := s.claimHolds(grant)
+	if !holds {
+		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
+		return
+	}
 	if req.Task != "" && req.Task != task {
 		switch {
 		case !planned:
@@ -619,11 +624,6 @@ func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	move.Requester, move.Task = role, task
-	served, holds := s.claimHolds(grant)
-	if !holds {
-		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
-		return
-	}
 	move.PhaseEntry, move.Generation = served.ServingEntry(role), served.ServingRun()
 	s.applyWaitedFact(w, r, requestFactID("phase/backward"), move, PhaseBackwardResponse{})
 }
