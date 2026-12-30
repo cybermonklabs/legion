@@ -1749,7 +1749,9 @@ The broker evaluates every name
   to a request that names none. So does a `value: token` profile whose account the App has more
   than one installation on (logins that differ only in case), since a token minted for each would
   leave all but one live with nobody holding it. GitHub's own `422`, such as for a repository the
-  installation does not reach, refuses it the same way. The broker releases a token only once
+  installation does not reach, refuses it the same way. The release of a profile behind the airlock
+  asks GitHub for no token, so there that `422` refuses the grant's first call instead
+  (`403 PROFILE_MINT_REFUSED`). The broker releases a token only once
   GitHub's answer shows it holds no more than the request asked, for every profile, and gives back
   one that holds more (`502 MINT_FAILED`). A target is an entry of the signed request's
   `locations`, so the record a
@@ -1796,8 +1798,9 @@ The broker evaluates every name
   of the enrollment's checks is spent; if that request is decided before the ask takes its locks,
   the ask is checked before it goes to a person.
   Where it reaches no verdict, the request waits for its approver as before and the release makes
-  the refusal. GitHub gives no verdict when it is out of reach, when it answers a 5xx or a rate
-  limit, and when it refuses the App itself with a `401`, `403` or `404`. The broker reaches no
+  the refusal, or, for a repository out of reach behind the airlock, the grant's first call. GitHub
+  gives no verdict when it is out of reach, when it answers a 5xx or a rate limit, and when it
+  refuses the App itself with a `401`, `403` or `404`. The broker reaches no
   verdict when it cannot read the stored value or mint from it, when the check passes its own
   bounds (ten seconds for the whole check, five for one mint) or its caller goes away, when the
   enrollment has used its checks (five at once, one more every twelve seconds), and when it
@@ -1811,11 +1814,11 @@ The broker evaluates every name
   one token for each scope, and each broker pod keeps it: the exact stored value the release reads
   (so the App and its key, or its Cloud KMS key version), for a `github-app-kms` value the secret
   that holds it too, since its value holds no secret and `BROKER_KMS_APP_SECRETS` binds the key
-  version to that one secret, the account, the repositories and the permissions. Every release of
-  such a scope that takes its token, the proxy's and a session's whose check must mint, for any
-  grant, still runs every check of its own grant and writes its own `grant.used` row, and is then
-  served the scope's token while at least five minutes of it are left; the release that finds less
-  mints the next one. So the proxy's calls of every grant of one scope carry one token, while each
+  version to that one secret, the account, the repositories and the permissions. Each read the proxy
+  makes of a grant of such a scope still runs every check of that grant and writes its own
+  `grant.used` row, and is then served the scope's token while at least five minutes of it are left;
+  the read that finds less mints the next one. So the proxy's calls of every grant of one scope
+  carry one token, while each
   grant revalidates only the answers stored for its own calls (the airlock's conditional cache is
   keyed by grant). A new value is a new scope, and a reread of the secret drops its tokens. The broker
   revokes no token other grants are served, only a mint a reread dropped while it ran that no
@@ -3000,19 +3003,18 @@ lists again at once when a release needs an account the held listing does not sh
 `github-installations` secret's installations from its stored tokens; an `azure-login` secret's
 tenant and client ids from its stored value, with no read of the projected token file; a stored
 object's slots from its own fields; and one slot for each other type. The release makes each
-refusal the type's minter makes before it asks for a credential, so a release that a mint would
-refuse is refused, with no placeholder. The proxy mints a grant's values at the grant's first
+refusal the type's minter makes before it asks for a credential, and a refused release hands over
+no placeholder. The proxy mints a grant's values at the grant's first
 call on its pod, and again only for the grant's next value generation there, when the values it
-holds stop being usable; calls that arrive together share that one mint. One provider check needs
-a mint: GitHub says whether an installation reaches a repository only in its answer to a token
-request. So a release of a GitHub profile that names repositories mints that token, unless the
-release's pod already holds a value generation of the grant, and the proxy of that pod takes the
-token as the grant's first value generation there and swaps it into the first calls. A grant
-therefore costs one mint for each pod and value generation, and nothing revokes a token that a
-call spends. The token stays in the memory of that one pod: another pod mints its own at its first
-call. A token that no call spends goes back to GitHub when the grant's values leave the pod. The
-check that `Create` makes of a GitHub profile before it asks a person to approve the request still
-mints the token and revokes it at once, since no grant exists yet to hand it to.
+holds stop being usable; calls that arrive together share that one mint. So a grant costs at most
+one mint of each name for each pod and value generation, however long it waits for its first call,
+and none if no call comes. A pod's values stay in its own memory: another pod mints its own at its
+first call. GitHub says whether an installation reaches a repository only in its answer to a token
+request, so the release of a GitHub profile that names a repository out of reach succeeds, and the
+grant's first call is answered `403 PROFILE_MINT_REFUSED`, which names the repositories the token
+request asked for. The refusal is not kept: each later call asks GitHub again. The check that
+`Create` makes of a GitHub profile before it asks a person to approve the request still mints the
+token and revokes it at once, since no grant exists yet to spend it.
 
 The proxy's conditional cache of GitHub API answers keeps each grant's entries apart, also for two
 grants that hold the same installation token: an entry's key holds the grant, the token after the

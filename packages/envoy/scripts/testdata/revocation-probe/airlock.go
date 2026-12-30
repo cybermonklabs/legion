@@ -273,9 +273,10 @@ func runAirlock(ctx context.Context, rep *report, o options) error {
 		return map[string]any{"name": name, "source": source, "github": block}
 	}
 	proofs := []string{githubOwner + "/proofs"}
-	// A release is served the token the broker holds for its scope (requests/scope_tokens.go), and
-	// both App secrets hold one value, so on proofs alone the automatic grant would be served the
-	// token the approved grant's release minted and would make no mint for its row to count.
+	// A grant's first call is served the token the broker holds for its scope
+	// (requests/scope_tokens.go), and both App secrets hold one value, so on proofs alone the
+	// automatic grant's first call would be served the token the approved grant's minted, and would
+	// make no mint for its row to count.
 	automatic := []string{githubOwner + "/proofs", githubOwner + "/automatic"}
 	profilesFile, err := writeJSONFile(o.dir, "profiles.json", map[string]any{
 		"kinds": []map[string]any{
@@ -532,23 +533,25 @@ func (w *airlockWorld) mintRows(ctx context.Context) {
 		fmt.Sprintf("approved on the broker's page, released and used twice (%s); GitHub was sent %d token requests and %d revokes", words, t2-t1, r2-r1),
 		map[string]any{"mints": t2 - t1, "revokes": r2 - r1})
 
-	// A request nobody is asked about costs one mint in total, its release check's.
+	// A request nobody is asked about, for a profile that names repositories: its release mints
+	// nothing, and its calls cost one mint.
 	t0, r0 = w.mints()
 	g, err := w.grantOf(ctx, w.first, "REVOCATION_APP_AUTOMATIC")
+	tRelease, _ := w.mints()
 	ok, words = false, errText(err)
 	if err == nil {
 		ok, words = w.useTwice(ctx, g)
 	}
 	t1, r1 = w.mints()
-	w.rep.check("airlock.mint.automatic-one-mint", ok && t1-t0 == 1 && r1-r0 == 0,
-		"a request nobody is asked about, released and used twice, costs one mint in total and no revoke",
-		fmt.Sprintf("granted at once, released and used twice (%s); GitHub was sent %d token requests and %d revokes", words, t1-t0, r1-r0),
-		map[string]any{"mints": t1 - t0, "revokes": r1 - r0})
+	w.rep.check("airlock.mint.automatic-one-mint", ok && tRelease == t0 && t1-t0 == 1 && r1-r0 == 0,
+		"the release of a request nobody is asked about mints nothing, and its two calls cost one mint and no revoke",
+		fmt.Sprintf("granted at once, its release sent GitHub %d token requests; used twice (%s); in all GitHub was sent %d token requests and %d revokes", tRelease-t0, words, t1-t0, r1-r0),
+		map[string]any{"release_mints": tRelease - t0, "mints": t1 - t0, "revokes": r1 - r0})
 
 	// A release that mints nothing, and eight first calls at once: one mint.
 	t0, r0 = w.mints()
 	g, err = w.grantOf(ctx, w.first, "REVOCATION_APP_FIRST_USE")
-	tRelease, _ := w.mints()
+	tRelease, _ = w.mints()
 	forwarded := 0
 	if err == nil {
 		var calls sync.WaitGroup

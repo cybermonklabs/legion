@@ -86,6 +86,7 @@ go_test(
         "embedded_test.go",
         "enrollment_test.go",
         "field_cut_test.go",
+        "first_call_mint_test.go",
         "github_account_test.go",
         "github_call_line_test.go",
         "github_conditional_test.go",

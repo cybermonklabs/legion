@@ -191,8 +191,7 @@ func newProfileRig(t *testing.T, file string, world profileWorld, o Options) *pr
 
 // machine is a broker serving file over the rig's store and stored App key, as cmd/cipherd wires
 // one: the live policy's rules as its airlock's, and a github-app minter and metadata reader, the
-// production ones, aimed at the plain stand-in. It has no AirlockPod: a release whose check mints
-// gives that token back, and the proxy's first call mints the token the rows read for itself.
+// production ones, aimed at the plain stand-in.
 func (pr *profileRig) machine(t *testing.T, file string) *requests.Machine {
 	t.Helper()
 	app := secrets.GitHubApp{Base: pr.minting.URL()}
@@ -313,28 +312,20 @@ func (pr *profileRig) reaches(t *testing.T, token, path string) int {
 func (pr *profileRig) upstream(from int) []seenRequest { return pr.requests()[from:] }
 
 // TestTheProxyMintsTheProfilesScopeForTheTargetSlot: a GitHub profile behind the proxy is minted
-// with the profile's permissions and the target's one account and repository, and the release
-// names that account's slot alone: for the default value form, the installation's slot, which the
-// session's release mints for its provider check (the target names a repository) and gives back,
-// since the rig has no AirlockPod, and the proxy's read mints again when it first carries a call
-// of the grant; for a value-token profile, the one value slot of the bare token, which the
-// session's check mints as its scope's token and the proxy's read is served. The token the proxy
-// swaps in reaches the target's repository and no other.
+// with the profile's permissions and the target's one account and repository, once for its calls,
+// and the release names that account's slot alone: for the default value form, the installation's
+// slot; for a value-token profile, the one value slot of the bare token. The token the proxy swaps
+// in reaches the target's repository and no other.
 //
 // The named revert: mint the source owner-wide in AirlockValues (drop the grant's target before
 // its read), and the proxy's mint names no repository and both accounts, so this fails.
 func TestTheProxyMintsTheProfilesScopeForTheTargetSlot(t *testing.T) {
-	for _, c := range []struct {
-		name, value, slot string
-		// mints is how many tokens the session's release and the proxy's read mint between them.
-		mints int
-	}{
-		{"installations", "", requests.SlotGitHubPrefix + "ada", 2},
-		{"token", githubname.ValueToken, requests.SlotValue, 1},
+	for _, c := range []struct{ name, value, slot string }{
+		{"installations", "", requests.SlotGitHubPrefix + "ada"},
+		{"token", githubname.ValueToken, requests.SlotValue},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			pr := newProfileRig(t, readProfile(c.value, readOnly, `[{"method": "GET", "pathPrefix": "/repos/"}]`), readWorld(), Options{})
-			before := len(pr.mintsAsked(t))
 			_, released := pr.grant(t, profileName, profileTarget)
 			placeholder := placeholderOf(t, released, profileName, c.slot)
 			client := pr.client(released.ProxyPassword)
@@ -343,23 +334,18 @@ func TestTheProxyMintsTheProfilesScopeForTheTargetSlot(t *testing.T) {
 			if answer.StatusCode != http.StatusOK {
 				t.Fatalf("GET %s through the proxy = %d %s; want 200, the stand-in reading a token it minted for that repository", profileRepository, answer.StatusCode, body)
 			}
-			minted := pr.mintsAsked(t)[before:]
-			if len(minted) != c.mints {
-				t.Fatalf("the release and the proxy's read minted %d tokens: %+v; want %d, of the target's account", len(minted), minted, c.mints)
-			}
+			minted := pr.mintsAsked(t)
 			want := mintAsked{path: "/app/installations/42/access_tokens", Repositories: []string{"proofs"}, Permissions: map[string]string{"contents": "read", "metadata": "read"}}
-			for _, got := range minted {
-				if got.path != want.path || !slices.Equal(got.Repositories, want.Repositories) || !maps.Equal(got.Permissions, want.Permissions) {
-					t.Errorf("a mint asked %+v; want ada's installation, the target's repository and the profile's permissions, %+v", got, want)
-				}
+			if len(minted) != 1 || minted[0].path != want.path || !slices.Equal(minted[0].Repositories, want.Repositories) || !maps.Equal(minted[0].Permissions, want.Permissions) {
+				t.Fatalf("the release and the proxy's read asked for %+v; want one mint, of ada's installation, the target's repository and the profile's permissions, %+v", minted, want)
 			}
 			for _, outside := range []string{"/repos/ada/widgets", "/repos/acme/proofs"} {
 				if answer, body := pr.get(client, "https://"+boundHost+outside, "Authorization", "Bearer "+placeholder); answer.StatusCode != http.StatusNotFound {
 					t.Errorf("GET %s through the proxy = %d %s; want 404, a repository the target's token does not reach", outside, answer.StatusCode, body)
 				}
 			}
-			if again := pr.mintsAsked(t)[before:]; len(again) != c.mints {
-				t.Errorf("the release and three calls minted %d tokens; want %d, the proxy holding the one it read", len(again), c.mints)
+			if again := pr.mintsAsked(t); len(again) != 1 {
+				t.Errorf("the release and three calls minted %d tokens; want one, the proxy holding the one it read", len(again))
 			}
 		})
 	}
