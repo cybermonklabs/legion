@@ -264,6 +264,42 @@ func TestOutboxLandsAnEarlierAttemptsWriteOfAPersonsHandoverWhoseReplyWasLost(t 
 	}
 }
 
+func TestOutboxFinishesARefusedRetryOfAPersonsHandoverAndLeavesItsWriteUnlandedAtItsReading(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", record.PersonHandoverStatusWrite("todo", "triage"), time.Now()))
+	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 2},
+		statusErr: errors.New("the request did not reach Dispatch")}
+	runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+	if err := runner.execute(t.Context(), row); err == nil || permanentRefusal(row, err) {
+		t.Fatalf("the first attempt returned %v, want an error that is no refusal", err)
+	}
+	client.statusErr = &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: "VALIDATION_FAILED", Message: "the status write is refused"}
+	err := runner.execute(t.Context(), row)
+	if !permanentRefusal(row, err) {
+		t.Fatalf("the retry returned %v, want Dispatch's refusal for good", err)
+	}
+	runner.settle(t.Context(), row, err)
+
+	var pending bool
+	if err := pool.QueryRow(context.Background(), `select exists (select 1 from outbox where id = $1)`, row.ID).Scan(&pending); err != nil {
+		t.Fatalf("read the handover row: %v", err)
+	}
+	if pending {
+		t.Fatalf("the refused handover row %d is still in the outbox, want it finished", row.ID)
+	}
+	var reading, landed int64
+	if err := pool.QueryRow(context.Background(), `select reading_seq, landed_seq from own_write_askers where issue = $1`, "LEGION-208").Scan(&reading, &landed); err != nil {
+		t.Fatalf("read the own write of LEGION-208: %v", err)
+	}
+	if reading != 2 || landed != 0 || client.issue.LastSeq != 2 || client.issue.Status != "triage" {
+		t.Fatalf("after the refused retry the own write of LEGION-208 reads %d and landed at %d, and Dispatch shows %s at %d; want an unlanded write at 2 over triage at 2",
+			reading, landed, client.issue.Status, client.issue.LastSeq)
+	}
+}
+
 func TestOutboxFinishesMessageAlreadyPostedBeforeCrash(t *testing.T) {
 	t.Parallel()
 	row, err := record.NewOutboxRow("LEGION-208", record.MessagePost{Body: "Pull request checks are blocked."}, time.Now())
