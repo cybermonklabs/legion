@@ -389,7 +389,7 @@ var seedFinishRefForms = []string{"refs_forms_owed", "refs_decisions_forms_owed"
 var seedFinishVectorWorks = []string{seedFinishDocuments, "comment_block_index", "message_block_index", "ask_block_index",
 	"document_windows", "comment_windows", "message_windows", "ask_windows"}
 
-const sqlVectorsOwed = `select count(*) from public.embeddings where embedded_hash is distinct from content_hash and not dead`
+const sqlVectorsOwed = `select count(*) from public.embedding_queue where not dead`
 
 func (f seedFinisher) waitVectors(ctx context.Context, db pgSession) error {
 	for _, name := range seedFinishVectorWorks {
