@@ -177,3 +177,29 @@ func TestWhatStandsOnADecidedAsksWordsStandsThereAgainOnceTheyAreBack(t *testing
 		})
 	}
 }
+
+// If this test fails because it is brittle, delete it.
+func TestAMarkThatCannotBeWrittenLeavesItsBlockAsItIs(t *testing.T) {
+	t.Parallel()
+	service, document := newTestService(t)
+	paragraph := func(marks ...pmdoc.Mark) *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Ship on Monday", Marks: marks}}}
+	}
+	comment := MarkSpec{Kind: MarkComment, ID: "00000000-0000-4000-8000-0000000000c2", By: typist}
+	unwritable, writable := paragraph(pmdoc.Mark{Type: "no such mark"}), paragraph()
+	place, once, err := onlyPlaceIn(writable, "Monday")
+	if err != nil || !once {
+		t.Fatalf("\"Monday\" stands once in the block: %t (%v), want it", once, err)
+	}
+	want := unwritable.Children
+	service.writeMarksBack(document, []*markPutBack{
+		{block: unwritable, place: place, mark: comment.pmMark()},
+		{block: writable, place: place, mark: comment.pmMark()},
+	})
+	if !reflect.DeepEqual(unwritable.Children, want) {
+		t.Errorf("the block that takes no mark holds %v, want it as it was", unwritable.Children)
+	}
+	if len(writable.Children) != 2 || !pmdoc.HasMark(writable.Children[1], string(MarkComment)) {
+		t.Errorf("the other block holds %v, want its comment's mark on \"Monday\"", writable.Children)
+	}
+}

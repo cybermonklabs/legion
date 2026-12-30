@@ -18,13 +18,11 @@ import (
 
 const versionsForDecidedWording = 10
 
-// versionAsk is an ask block as a stored version holds it. A version holds no id of a block that is not
-// typed, so sums has the text of each of the document's under the id that this parse minted.
 type versionAsk struct {
-	number int
-	node   *pmdoc.Node
-	sums   map[string]string
-	count  map[string]int
+	number         int
+	node           *pmdoc.Node
+	sumsByParsedID map[string]string
+	blocksWithSum  map[string]int
 }
 
 func decidedAskIn(stored versions.Stored, blockID string, decided model.AskEditPrevious) *versionAsk {
@@ -41,13 +39,14 @@ func decidedAskIn(stored versions.Stored, blockID string, decided model.AskEditP
 		return nil
 	}
 	source := &versionAsk{
-		number: stored.Number, node: block.node, sums: make(map[string]string, len(offsets)), count: make(map[string]int, len(offsets)),
+		number: stored.Number, node: block.node,
+		sumsByParsedID: make(map[string]string, len(offsets)), blocksWithSum: make(map[string]int, len(offsets)),
 	}
 	for _, offset := range offsets {
 		if !pmdoc.IsTypedBlock(offset.Type) {
 			sum := refs.BlockTextSum(markdown[offset.From:offset.To])
-			source.sums[offset.ID] = sum
-			source.count[sum]++
+			source.sumsByParsedID[offset.ID] = sum
+			source.blocksWithSum[sum]++
 		}
 	}
 	return source
@@ -185,14 +184,12 @@ func blockIDsUnder(node *pmdoc.Node) map[string]bool {
 	return ids
 }
 
-// nameBlocks gives each block that whole takes from the version the id it had there. A block whose id
-// is in doubt keeps its new one, since links and comments would follow a wrong id to other words.
 func (source *versionAsk) nameBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, replaced, whole *pmdoc.Node) error {
 	var restored []*pmdoc.Node
 	var sums []string
 	kept := map[string]bool{}
 	pmdoc.Walk(whole, func(node *pmdoc.Node) bool {
-		if sum, fromVersion := source.sums[node.ID()]; fromVersion {
+		if sum, fromVersion := source.sumsByParsedID[node.ID()]; fromVersion {
 			restored, sums = append(restored, node), append(sums, sum)
 		} else {
 			kept[node.ID()] = true
@@ -220,15 +217,13 @@ func (source *versionAsk) nameBlocks(ctx context.Context, tx pgx.Tx, artifactID 
 		if at := slices.IndexFunc(left, func(id string) bool { return slices.Contains(ids, id) }); at >= 0 {
 			node.Attrs.BlockID = pmdoc.Some(left[at])
 			left = slices.Delete(left, at, at+1)
-		} else if source.count[sum] == 1 && len(ids) == 1 && !taken[ids[0]] {
+		} else if source.blocksWithSum[sum] == 1 && len(ids) == 1 && !taken[ids[0]] {
 			node.Attrs.BlockID = pmdoc.Some(ids[0])
 		}
 	}
 	return nil
 }
 
-// nameItems gives a list item that whole takes from the version the id of the item it replaces: the one
-// that holds its paragraph, or the one replaced in its place. The block index holds no list item.
 func nameItems(replaced, whole *pmdoc.Node) {
 	held, written := listItems(askBlockLists(replaced)), listItems(askBlockLists(whole))
 	eachItem := func(items []*pmdoc.Node, visit func(item *pmdoc.Node, paragraph string)) {
@@ -261,8 +256,6 @@ func nodesWithout(nodes, others []*pmdoc.Node) []*pmdoc.Node {
 	return slices.DeleteFunc(slices.Clone(nodes), func(node *pmdoc.Node) bool { return slices.Contains(others, node) })
 }
 
-// replacedInPlace pairs a node that only held has with the one that only written has between the same
-// two nodes of both. Where either has more than one there, the place does not tell which replaces which.
 func replacedInPlace(held, written []*pmdoc.Node) map[*pmdoc.Node]*pmdoc.Node {
 	type gap struct{ after, before *pmdoc.Node }
 	gaps := func(nodes, others []*pmdoc.Node) map[gap][]*pmdoc.Node {

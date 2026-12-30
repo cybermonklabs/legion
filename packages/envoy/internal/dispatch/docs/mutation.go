@@ -1031,7 +1031,6 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	return Stored{Markdown: canonical, Tree: written.tree}, nil
 }
 
-// markedOnScratch is target with the marks that mark writes, made on a document that nobody reads.
 func markedOnScratch(target *pmdoc.Node, mark func(txn *crdt.Transaction, writer *pmdoc.MarkWriter) error) (*pmdoc.Node, error) {
 	scratch := newDocumentCopy()
 	fragment := scratch.GetXmlFragment(fragmentName)

@@ -362,6 +362,14 @@ The three share one module, which pins their dependency versions, and one image;
   A committed fork supplies a loss verdict only when it was never installed as a room shadow and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.
   Shadow installation remains recorded even when a failed apply or release clears its document, since earlier unstored page updates may already have changed the fork.
 
+- What an answered, resolved or retracted ask asks does not change: the settlement writes the decided words back into a block that asks something else (`reconcileAskBlocksWith`).
+  A paragraph or an option that still has its decided words stays as it stands, and the others come back whole from the newest of the ten latest versions in which the ask read as decided (`wholeDecidedAsk`).
+  Neither a version nor the ask's row holds a block id or a mark of a comment, so both are looked up, and only where they are certain: a link or a comment that follows a wrong one lands on other words.
+  A block takes its old id from the block index, and a list item, which that index does not hold, from the item that it replaces.
+  A comment, an ask or a suggestion takes its place again where its quote stands once in the block that comes back and once in the block it stood in; else it reads orphaned.
+  The server gives its own marks their row's id, but only the mark itself says which kind of suggestion a page made, so such a suggestion whose mark is gone stays orphaned.
+  An edit that changes such an ask is taken, and an agent's answer names the asks whose words will come back (`answered_asks_reverting`).
+
 - The stored history decides what a document room holds, and a message between processes is only a hint to read it.
   Each process stores the updates of its own browsers and offers the stored rows to the other processes on the room bus once the commit has returned.
   A room applies offered rows only at its own history generation and where they follow the rows it holds, and otherwise reads the stored rows.

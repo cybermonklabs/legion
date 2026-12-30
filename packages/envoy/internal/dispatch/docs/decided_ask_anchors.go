@@ -20,10 +20,6 @@ type markPutBack struct {
 	made  MarkSpec
 }
 
-// putAnchorsBack marks the words of each open comment, ask and suggestion whose mark the return of a
-// decided ask's blocks takes away, since neither a version nor the ask's row holds a mark. Its quote
-// must stand once in the block that comes back and once in the block it stood in: an edit moves the
-// stored quote with the words, and the new words can stand elsewhere in the decided ones.
 func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID string, tree, replaced, whole *pmdoc.Node) error {
 	left, restored := textblocksWithout(replaced, whole), textblocksWithout(whole, replaced)
 	if len(restored) == 0 {
@@ -88,8 +84,6 @@ func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID stri
 		if len(places) > 0 {
 			put.mark = pmdoc.Mark{Type: anchored.markType, Attrs: places[0].Attrs}
 		} else if anchored.markType == string(MarkSuggestion) && anchor.MarkID != anchored.id {
-			// The server gives a mark that it makes its row's id. A page makes the others, and only the mark
-			// that is gone said which kind of suggestion it was.
 			continue
 		} else {
 			gone[anchored.id] = put
@@ -100,10 +94,11 @@ func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err := attributeMarks(ctx, tx, gone); err != nil {
 		return err
 	}
-	return writeMarksBack(back)
+	s.writeMarksBack(artifactID, back)
+	return nil
 }
 
-func writeMarksBack(back []*markPutBack) error {
+func (s *Service) writeMarksBack(artifactID string, back []*markPutBack) {
 	byBlock := map[*pmdoc.Node][]*markPutBack{}
 	for _, put := range back {
 		byBlock[put.block] = append(byBlock[put.block], put)
@@ -119,11 +114,12 @@ func writeMarksBack(back []*markPutBack) error {
 			return nil
 		})
 		if err != nil {
-			return fmt.Errorf("put the marks of block %s back: %w", block.ID(), err)
+			s.log().Error("dispatch: cannot put the marks of a decided ask's block back",
+				"artifact", artifactID, "block", block.ID(), "error", LoggedError(err))
+			continue
 		}
 		block.Children = marked.Children[0].Children
 	}
-	return nil
 }
 
 func aloneInDocument(block *pmdoc.Node) *pmdoc.Node {
