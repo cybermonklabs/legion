@@ -169,8 +169,7 @@ func (state *startupState) prepareServer() {
 	})
 	waitCounts := func() { waitForJob(countsStopped) }
 	waitPush := state.startPush()
-	sharesStopped := runner.startTrackedJob(jobCallerShares, func() { shares.Run(ctx) })
-	waitShares := func() { waitForJob(sharesStopped) }
+	runner.startShares(ctx, shares)
 	var keepWarmStopped <-chan struct{}
 	if state.keepWarm != nil {
 		keepWarmStopped = runner.startTrackedJob(jobEmbedderKeepWarm, func() {
@@ -183,7 +182,6 @@ func (state *startupState) prepareServer() {
 		waitIntakes()
 		waitFill()
 		waitCounts()
-		waitShares()
 		waitCancel()
 		state.waitMergeReads()
 		waitPush()
@@ -195,9 +193,12 @@ func (state *startupState) prepareServer() {
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
 	state.waitPush = waitPush
-	state.waitShares = waitShares
 	state.waitKeepWarm = waitKeepWarm
 	state.exitAfterIntakes = exitAfterIntakes
+}
+
+func (r *jobRunner) startShares(ctx context.Context, shares *accesslog.Shares) {
+	r.startJob(jobCallerShares, func() { shares.Run(context.WithoutCancel(ctx)) })
 }
 
 func (state *startupState) serve() {
@@ -210,7 +211,7 @@ func (state *startupState) serve() {
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
-	waitShares, waitCancel := state.waitShares, state.waitCancel
+	waitCancel := state.waitCancel
 	waitKeepWarm := state.waitKeepWarm
 	outboxStopped := state.outboxStopped
 	sweeper := state.sweeper
@@ -249,7 +250,6 @@ func (state *startupState) serve() {
 				waitIntakes()
 				waitFill()
 				waitCounts()
-				waitShares()
 				waitKeepWarm()
 				waitCancel()
 				state.waitMergeReads()
@@ -313,7 +313,6 @@ func (state *startupState) serve() {
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
-		waitShares()
 		waitKeepWarm()
 		waitCancel()
 		state.waitMergeReads()
