@@ -197,7 +197,7 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		waitErr := process.cmd.Wait()
 		started()
 		flushRoleOutput(process.output)
-		if swept := m.endSpaces(space); swept != nil {
+		if swept := m.endSpaces(space); swept != nil && !m.letGoOfEnded(space, process.cmd.ProcessState) {
 			return fmt.Errorf("end what %s left of the role: %w", command.Argv[0], swept)
 		}
 		switch {

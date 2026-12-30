@@ -1311,12 +1311,8 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		m.cleanExitedGeneration()
 	}
 	sweepErr := m.endScope(active.generation)
-	if sweepErr != nil && m.namespaced && roleInitEndedItsRole(cmd.ProcessState) {
-		// Role-init has seen itself that nothing was left of its role. That leaves the commands.
-		m.mu.Lock()
-		m.letGoLocked(active.space)
-		m.mu.Unlock()
-		sweepErr = m.endScope(active.generation)
+	if sweepErr != nil && m.namespaced && m.letGoOfEnded(active.space, cmd.ProcessState) {
+		sweepErr = m.endScope(active.generation) // That leaves the commands.
 	}
 	if sweepErr != nil {
 		m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, sweepErr)
@@ -1445,7 +1441,17 @@ func (m *manager) stopActive() {
 
 const roleEndRetry = time.Second
 
-func roleInitEndedItsRole(state *os.ProcessState) bool { return state != nil && state.ExitCode() == 0 }
+// letGoOfEnded lets go of a space whose role-init has seen itself, as its exit says, that nothing of it
+// is left. So the space needs no look of the launcher's.
+func (m *manager) letGoOfEnded(space *roleSpace, roleInit *os.ProcessState) bool {
+	if roleInit == nil || roleInit.ExitCode() != 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.letGoLocked(space)
+	return true
+}
 
 // beginScope makes generation the one that can have processes below the launcher. It does so only
 // when nothing is left of the one before. It holds the lock from that look on, so an end that is owed

@@ -81,11 +81,12 @@ func left(t *testing.T, file string) pidfdWatch {
 	return watch
 }
 
-// passes is a program that leaves a job in which each process starts the next one and exits. It goes on
-// for as long as the file is there. A process lives for some milliseconds.
+// passes is a program that leaves a job in which each process starts the next one and exits. It makes a
+// file with the ending .on once it runs, and goes on for as long as the other file is there. A process
+// lives for some milliseconds.
 func passes(file string) []string {
 	return []string{"/bin/sh", "-c", `goes=$1; export goes
-/bin/sh -c 'f() { i=0; while [ $i -lt 1000 ]; do i=$((i+1)); done; [ -e "$goes" ] && f & }; f' </dev/null >/dev/null 2>&1 3>&-
+/bin/sh -c ': > "$goes.on"; f() { i=0; while [ $i -lt 1000 ]; do i=$((i+1)); done; [ -e "$goes" ] && f & }; f' </dev/null >/dev/null 2>&1 3>&-
 exec sleep 600`, "sh", file}
 }
 
@@ -105,6 +106,13 @@ func TestAJobThatPassesFromProcessToProcessDoesNotOutliveTheWordThatItEnded(t *t
 		listed, err := roleDescendants(os.Getpid())
 		return err != nil || slices.ContainsFunc(listed, func(process descendant) bool { return process.live })
 	}
+	runs := func() error {
+		if !awaitPath(goes+".on", nil, time.Now().Add(waitBound(t))) {
+			return errors.New("the job does not run, so this round shows nothing")
+		}
+		time.Sleep(40 * time.Millisecond)
+		return os.Remove(goes + ".on")
+	}
 	const rounds = 20
 	generation := uint64(0)
 	for whose, start := range map[string]func() error{
@@ -112,19 +120,22 @@ func TestAJobThatPassesFromProcessToProcessDoesNotOutliveTheWordThatItEnded(t *t
 			if started := r.start(generation, passes(goes)...); !started.OK {
 				return errors.New(started.Error)
 			}
-			time.Sleep(40 * time.Millisecond)
-			return nil
+			return runs()
 		},
 		"a command of the run": func() error {
 			if started := r.start(generation, "/bin/sleep", "600"); !started.OK {
 				return errors.New(started.Error)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
-			defer cancel()
+			ctx, cancel := context.WithCancel(t.Context())
+			ran := make(chan error, 1)
+			go func() {
+				defer cancel()
+				ran <- runs()
+			}()
 			if err := r.m.Run(ctx, roleCommand{Generation: generation, Argv: passes(goes)}); err == nil {
 				return errors.New("the command ended by itself")
 			}
-			return nil
+			return <-ran
 		},
 	} {
 		outlived := 0
@@ -199,6 +210,53 @@ func TestAFailedLookLosesNothingThatACommandLeft(t *testing.T) {
 	stopped := r.stop(1)
 	if gone := job.gone(); !stopped.OK || !stopped.ScopeEnded || gone != "yes" {
 		t.Errorf("the stop of the run was answered %+v, and what its command left is gone: %s, want the proof and yes", stopped, gone)
+	}
+}
+
+// TestACommandThatRoleInitEndedHoldsNothingWhenTheLookFails has a command whose role-init says with its
+// exit that nothing of it is left. A launcher that cannot look keeps no hold on it: with one, a lasting
+// fault in the look would let no stop be proven and no next start in.
+func TestACommandThatRoleInitEndedHoldsNothingWhenTheLookFails(t *testing.T) {
+	r := newSpaceRig(t)
+	if r == nil {
+		return
+	}
+	if started := r.start(1, "/bin/sleep", "600"); !started.OK {
+		t.Fatalf("start = %+v; the log:\n%s", started, r.log.String())
+	}
+	goes := filepath.Join(t.TempDir(), "goes")
+	ended := make(chan error, 1)
+	go func() {
+		ended <- r.m.Run(t.Context(), roleCommand{Generation: 1, Argv: []string{"/bin/sh", "-c",
+			`: > "$1"; while [ -e "$1" ]; do sleep 0.01; done; echo 0 >&3`, "sh", goes}})
+	}()
+	if !awaitPath(goes, nil, time.Now().Add(waitBound(t))) {
+		t.Fatal("the command does not run, so this test shows nothing")
+	}
+	var files syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 0, Max: files.Max}); err != nil {
+		t.Fatal(err)
+	}
+	removed := os.Remove(goes)
+	err := testwait.Receive(t, "the end of the command", ended)
+	_, blind := procPIDs("/proc")
+	r.m.mu.Lock()
+	held := len(r.m.spaces)
+	r.m.mu.Unlock()
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
+		t.Fatal(err)
+	}
+	if removed != nil || blind == nil {
+		t.Fatalf("the command was told to end: %v, and the launcher cannot look: %v, want nil and an error: the case needs both", removed, blind)
+	}
+	if err != nil || held != 1 {
+		t.Errorf("the command ended with %v, and the launcher holds %d namespaces, want no error and that of the agent alone", err, held)
+	}
+	if stopped := r.stop(1); !stopped.ScopeEnded {
+		t.Errorf("the stop of the run was answered %+v, want the proof", stopped)
 	}
 }
 
