@@ -212,8 +212,6 @@ func TestTheListenersClientsReadASubscriptionAndItsRemovals(t *testing.T) {
 			}
 			followers(client.sessionID)
 
-			// The listener names a topic it was asked to remove and the record does not hold, so the
-			// second removal answers as the first did; only a session with no record has none removed.
 			for _, removal := range []string{"first", "second"} {
 				if removed, err := client.remove(client.sessionID); err != nil || !slices.Equal(removed, []string{topic}) {
 					t.Errorf("the %s removal = %q, %v, want %q", removal, removed, err, topic)
