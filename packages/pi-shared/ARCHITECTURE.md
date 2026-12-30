@@ -53,6 +53,14 @@ This file owns the interface between those two plugins and the rules both follow
   Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
   An accept refused with `ACCEPT_ALREADY_ACCEPTED` counts as one that did not land: Dispatch took another attempt, or an earlier request of this session whose answer was lost, and neither showed this frame's message.
 
+- A message whose person was told of a Stop neither runs nor shows by itself, and Dispatch can hold what the person was told before the host's records do.
+  So a host with a Stop reads the attempt at Dispatch (`src/stop-told.ts`) before it goes on with one that was begun here and has no completion, and after a refused accept that does not itself say that a Stop withdrew it.
+  Dispatch's accept looks for an earlier accept and a later attempt before it looks at whether this attempt failed, so a Retry that the notice asked for hides `ACCEPT_FAILED`, and the read follows each of the three refusals.
+  It also follows an accept without an answer, where the message came again or the session was stopped after Dispatch made it: a Stop speaks of the newest attempt that Dispatch made before it, also of one whose frame is still on its way.
+  A direct post is a comment, and its own session may take one attempt of it again, so a host that did not read first would run a stopped post after a restart.
+  A notice is known again only by its words, so a plugin that reads what a Stop told, as pi-envoy does, sends the texts of that file, and a changed wording adds one to its list.
+  An attempt that failed after a session accepted it is read as failed by that session, whatever its words, and one that no session accepted is a Stop's only by its words, since Dispatch fails such an attempt too.
+
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
   Each community skill it names, one a role loads but its release keeps for a person's command, loses its `disable-model-invocation` line in that row's copy, since no person types in a role.
 
@@ -61,6 +69,7 @@ This file owns the interface between those two plugins and the rules both follow
 - No path that runs per model request, per watch or per history page reads a field Oh My Pi keeps behind an accessor, such as an older message's tag or content, a card's details or a custom entry's data, more than once per entry per process (`src/read-once.ts`); a projection that wraps an entry names the entry it wraps, so its readers share the entry's read.
   Oh My Pi parses an entry's stored record again on each such access, so a walk of a long session's branch that read them each time would block the loop for seconds; pi-envoy's extension test counts those reads over a stored session.
   `storedFacts` reads a custom message's details only for the types a reader keys on (`KEYED_CUSTOM_TYPES`): Oh My Pi keeps no details larger than a few hundred bytes in memory, so each such read parses the whole stored record, and Oh My Pi runs a full collection after each 16 MiB of records parsed, which holds the loop for up to most of a second on a long session.
+  A start looks for the line of an accepted message only while the records hold no end of it (`handledMessages`), so a start does not parse each message that a person ever sent.
 
 - A reader that walks a session's entries on every model request or history page walks only the entries the session gained since it last walked that array (`src/grown-fold.ts`): in a tree of entries, an array that holds the entry a walk ended at, at the place it ended, holds every entry before it.
   A model request of a long session otherwise walks hundreds of thousands of entries for each such reader, and together they block the loop for most of a second.

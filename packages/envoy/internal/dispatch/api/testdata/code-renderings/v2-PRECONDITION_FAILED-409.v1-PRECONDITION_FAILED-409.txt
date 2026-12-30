@@ -1,0 +1,3 @@
+v1 v2 PRECONDITION_FAILED 409, v1 PRECONDITION_FAILED 409	409	application/json	{}	{"code":"PRECONDITION_FAILED","error":"m"}
+v2 problem v2 PRECONDITION_FAILED 409, v1 PRECONDITION_FAILED 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed","title":"Conflict","status":409,"detail":"m","code":"PRECONDITION_FAILED","error":"m"}
+v2 v2 PRECONDITION_FAILED 409, v1 PRECONDITION_FAILED 409	409	application/json	{}	{"code":"PRECONDITION_FAILED","error":"m"}

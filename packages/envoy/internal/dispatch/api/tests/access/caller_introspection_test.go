@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -130,6 +131,27 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		if public[0].Header().Get("ETag") == public[1].Header().Get("ETag") {
 			t.Fatal("plain and gzip documents have the same ETag")
 		}
+		requireOnlyTheCallerDiffers := func(t *testing.T, read string, deploy, anonymous *httptest.ResponseRecorder) {
+			t.Helper()
+			for _, header := range []string{"ETag", "Vary", "Content-Type", "Content-Encoding"} {
+				if got, want := deploy.Header().Values(header), anonymous.Header().Values(header); !slices.Equal(got, want) {
+					t.Errorf("%s changed %s: deploy %q, public %q", read, header, got, want)
+				}
+			}
+			for _, answer := range []struct {
+				reader, cache string
+				callers       int
+				header        http.Header
+			}{
+				{"deploy", "private, no-cache", 1, deploy.Header()},
+				{"public", "max-age=300", 0, anonymous.Header()},
+			} {
+				cache, callers := answer.header.Values("Cache-Control"), answer.header.Values(callerheadertest.Header)
+				if !slices.Equal(cache, []string{answer.cache}) || len(callers) != answer.callers {
+					t.Errorf("%s, %s answer carries Cache-Control %q and callers %q, want %q and %d callers", read, answer.reader, cache, callers, answer.cache, answer.callers)
+				}
+			}
+		}
 		for i, coding := range encodings {
 			tag, otherTag := public[i].Header().Get("ETag"), public[1-i].Header().Get("ETag")
 			request := caller.Presenting(t, http.MethodGet, api.OpenAPIV2Path, token, nil)
@@ -138,12 +160,8 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), public[i].Body.Bytes()) {
 				t.Fatalf("deploy document with coding %q = %d %d bytes, want the public document's 200 and %d identical bytes", coding, response.Code, response.Body.Len(), public[i].Body.Len())
 			}
-			apitest.RequireServedOpenAPIHeaders(t, response, coding)
-			for _, header := range []string{"Cache-Control", "ETag", "Vary", "Content-Type", "Content-Encoding"} {
-				if !slices.Equal(response.Header().Values(header), public[i].Header().Values(header)) {
-					t.Errorf("deploy document with coding %q changed %s: got %q, public %q", coding, header, response.Header().Values(header), public[i].Header().Values(header))
-				}
-			}
+			apitest.RequireServedOpenAPIHeaders(t, public[i], coding)
+			requireOnlyTheCallerDiffers(t, fmt.Sprintf("document with coding %q", coding), response, public[i])
 			for _, conditional := range apitest.OpenAPIConditionalReads(tag, otherTag) {
 				anonymous := testserver.RequestServedOpenAPI(t, rig.Handler, "", coding, conditional.Lines)
 				request := caller.Presenting(t, http.MethodGet, api.OpenAPIV2Path, token, nil)
@@ -161,13 +179,9 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 					!bytes.Equal(anonymous.Body.Bytes(), wantBody) || !bytes.Equal(response.Body.Bytes(), wantBody) {
 					t.Errorf("coding %q conditional %s: public %d/%d bytes, deploy %d/%d bytes, want %d/%d identical bytes", coding, conditional.Name, anonymous.Code, anonymous.Body.Len(), response.Code, response.Body.Len(), wantStatus, len(wantBody))
 				}
-				for _, header := range []string{"Cache-Control", "ETag", "Vary", "Content-Type", "Content-Encoding"} {
-					if !slices.Equal(response.Header().Values(header), anonymous.Header().Values(header)) {
-						t.Errorf("coding %q conditional %s changed %s: deploy %q, public %q", coding, conditional.Name, header, response.Header().Values(header), anonymous.Header().Values(header))
-					}
-				}
-				if response.Header().Get("ETag") != tag || response.Header().Get("Cache-Control") != "max-age=300" {
-					t.Errorf("coding %q conditional %s lost its representation's cache headers: %v", coding, conditional.Name, response.Header())
+				requireOnlyTheCallerDiffers(t, fmt.Sprintf("coding %q conditional %s", coding, conditional.Name), response, anonymous)
+				if response.Header().Get("ETag") != tag {
+					t.Errorf("coding %q conditional %s lost its representation's ETag: %v", coding, conditional.Name, response.Header())
 				}
 			}
 		}
@@ -280,7 +294,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		documentCodes := operation("/api/v2/openapi").RefusalCodes
 		holds(apitest.IntrospectionDocument, documentCodes, true)
 		holds(apitest.IntrospectionInvocation, operation("/api/v2/me/invocations/{id}").RefusalCodes, false)
-		checked := api.RefusalCodes(api.MountedPolicyForTest(check), api.RouteFactsOfForTest(check, false))
+		checked := api.RefusalCodes(api.MountedPolicyForTest(check), api.RouteFactsOfForTest(check))
 		holds(apitest.IntrospectionCheck, checked, false)
 		for _, code := range []apicode.Code{apicode.SignInRequired, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept} {
 			if _, exists := checked[code.Name()]; exists {
