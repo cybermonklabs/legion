@@ -2,11 +2,14 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Going:        goingapi.Declared{QueryDefaults: map[string]string{"include": "text"}},
 		Sight:        sightPath,
 		Read:         artifactIncludeRead,
 		VariesOnAsks: true,

@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -13,6 +15,7 @@ const OpenAPIV2Path = "/api/v2" + openAPIV2Pattern
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/openapi", Caller: callerRule{Kind: callerNone}, Versions: onlyV2,
+		Going: goingapi.Declared{LeftOut: "it describes the route table, which the bar reads from the table itself"},
 		Sight: sightDeployment,
 		Read:  readNoHistory, CallerIntrospection: true,
 		Description: "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes, from the emitter that " +

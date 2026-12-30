@@ -1187,16 +1187,18 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 	v2Routes := servedAt(apiV2, routes)
 	s.routeIndexV2 = routeIndexV2Entries(servedAt(apiV2, composed))
 	s.openAPI.routes = v2Routes
+	registerGoingAPI(s, v2Routes)
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.referenceReads = referenceReadsMux(s, routes)
 	agentReads := registerGoingAgentReads(s)
 	goingWrites := registerGoingWrites(s)
+	mounts := s.goingAPI.Mounts()
 	for _, route := range routes {
 		handler := s.routeHandler(route)
 		mux.HandleFunc(route.Method+" "+route.Pattern, handler)
-		registerGoingAgentRead(agentReads, route, handler)
-		registerGoingWrite(goingWrites, route, handler)
+		registerGoingAgentRead(mounts, agentReads, route, handler)
+		registerGoingWrite(mounts, goingWrites, route, handler)
 	}
 }
 

@@ -25,6 +25,7 @@ const (
 	ReadRoster       = "read_roster"
 	ReadProgress     = "read_progress"
 	ReadArchitecture = "read_architecture"
+	ToolDispatch     = "dispatch"
 )
 
 const (

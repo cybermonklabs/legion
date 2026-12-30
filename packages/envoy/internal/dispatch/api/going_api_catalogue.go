@@ -103,6 +103,8 @@ func goingAPILeftOut(route apiRoute) string {
 		return "it makes a credential"
 	case route.AnswerHoldsSecret:
 		return "its answer holds a secret"
+	case route.Kind == kindStream:
+		return "it answers a stream of frames, which has no end for the bar to read"
 	case route.Body.Kind == bodyUpload || route.Body.Kind == BodyBytes || route.shape().Multipart:
 		return "it takes a file, which the bar does not send"
 	}
@@ -120,17 +122,18 @@ func goingAPIOperations(
 		return nil, nil, err
 	}
 	shared := goingapi.Operation{
-		Name:         name,
-		Method:       route.Method,
-		Pattern:      route.Pattern,
-		Description:  route.Description,
-		Group:        goingAPIGroup(route.Pattern),
-		Query:        query,
-		BodyRequired: emitted.RequestBody != nil && emitted.RequestBody.RequestBody != nil && emitted.RequestBody.RequestBody.Required != nil && *emitted.RequestBody.RequestBody.Required,
-		Auto:         route.Going.Auto,
-		Undo:         route.Going.Undo,
-		Since:        route.Going.Since,
-		Edit:         route.Going.Edit,
+		Name:          name,
+		Method:        route.Method,
+		Pattern:       route.Pattern,
+		Description:   route.Description,
+		Group:         goingAPIGroup(route.Pattern),
+		Query:         query,
+		BodyRequired:  emitted.RequestBody != nil && emitted.RequestBody.RequestBody != nil && emitted.RequestBody.RequestBody.Required != nil && *emitted.RequestBody.RequestBody.Required,
+		QueryDefaults: route.Going.QueryDefaults,
+		Auto:          route.Going.Auto,
+		Undo:          route.Going.Undo,
+		Since:         route.Going.Since,
+		Edit:          route.Going.Edit,
 	}
 	if len(route.Body.Arms) == 0 {
 		if len(route.Going.Arms) != 0 {

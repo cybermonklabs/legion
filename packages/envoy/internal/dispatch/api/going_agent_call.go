@@ -195,6 +195,9 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 	if request.Row != nil || goingWriteTool(request.Tool) {
 		return a.callApprovedRow(ctx, request, caller, try)
 	}
+	if request.Tool == agentwire.ToolDispatch {
+		return a.dispatchToolCall(ctx, request, caller)
+	}
 	path, refusal := a.readPath(ctx, request)
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal

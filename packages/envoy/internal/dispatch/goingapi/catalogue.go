@@ -15,13 +15,13 @@ import (
 // route, makes every write of it wait for the person, gives it no Undo, and lets the person edit
 // no value at review.
 type Declared struct {
-	LeftOut string
-	Auto    bool
-	Undo    Undo
-	Since   Since
-	Edit    []string
-	On      string
-	Arms    []Arm
+	LeftOut       string
+	Auto          bool
+	Undo          Undo
+	Since         Since
+	Edit          []string
+	QueryDefaults map[string]string
+	Arms          []Arm
 }
 
 // Arm is one operation of a route whose body member On picks what the route does. Value is the
@@ -74,20 +74,21 @@ type Parameter struct {
 // chooses. Body is the JSON Schema of the request body, which may name a definition of the
 // catalogue.
 type Operation struct {
-	Name         string
-	Method       string
-	Pattern      string
-	Description  string
-	Group        string
-	Query        []Parameter
-	Body         json.RawMessage
-	BodyRequired bool
-	Picks        map[string]any
-	Needs        []string
-	Auto         bool
-	Undo         Undo
-	Since        Since
-	Edit         []string
+	Name          string
+	Method        string
+	Pattern       string
+	Description   string
+	Group         string
+	Query         []Parameter
+	QueryDefaults map[string]string
+	Body          json.RawMessage
+	BodyRequired  bool
+	Picks         map[string]any
+	Needs         []string
+	Auto          bool
+	Undo          Undo
+	Since         Since
+	Edit          []string
 }
 
 // Writes says whether carrying the operation out changes a record, so that it becomes a row the
@@ -149,6 +150,20 @@ func (c Catalogue) LeftOut() []LeftOut { return c.left }
 // Definitions are the schemas the operations' bodies name, keyed as the body's references name
 // them.
 func (c Catalogue) Definitions() map[string]json.RawMessage { return c.definitions }
+
+// Mounts is the method and pattern of every route the catalogue's operations call, the routes
+// their declared Undo calls name included. A server mounts these, and only these, for the command
+// bar to call as the person.
+func (c Catalogue) Mounts() map[[2]string]bool {
+	mounts := make(map[[2]string]bool, len(c.operations))
+	for _, operation := range c.operations {
+		mounts[[2]string{operation.Method, operation.Pattern}] = true
+		if operation.Undo.Made() {
+			mounts[[2]string{operation.Undo.Method, operation.Undo.Pattern}] = true
+		}
+	}
+	return mounts
+}
 
 // Named is the operation that name holds, and whether the catalogue holds one at all.
 func (c Catalogue) Named(name string) (Operation, bool) {
