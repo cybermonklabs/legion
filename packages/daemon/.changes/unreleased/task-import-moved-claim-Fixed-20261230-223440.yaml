@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    A task workflow import records a captured launch as ended when its claim, of any role, has moved on to another
+    session or a later process, so the claim's own launch takes the task. Before, only the root architect's launch was
+    ended this way: for a worker, the first import left the launch open, which the task roster never ended, and a
+    continuation refused the import as a changed source.
+time: 2026-12-30T22:34:40Z
+custom:
+    Issue: INFRA-10280
