@@ -114,9 +114,7 @@ func pooledTx(tx pgx.Tx) (pgx.Tx, error) {
 	if tracked, ok := tx.(*trackedTx); ok {
 		tx = tracked.Tx
 	}
-	if watched, ok := tx.(*watchedTx); ok {
-		tx = watched.Tx
-	}
+	tx = unwatched(tx)
 	if _, plain := tx.(*pgxpool.Tx); !plain {
 		return nil, fmt.Errorf("store: a %T sends no one-trip batch", tx)
 	}

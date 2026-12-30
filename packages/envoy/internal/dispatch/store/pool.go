@@ -195,9 +195,7 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 	if err != nil {
 		return nil, err
 	}
-	if watch := watchedTurns.Load(); watch != nil {
-		tx = watch.opened(tx)
-	}
+	tx = watchOpened(tx)
 	beforeCommit := beforeCommitOf(ctx)
 	request := turnRequestOf(ctx)
 	if options.AccessMode == pgx.ReadOnly {

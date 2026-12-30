@@ -59,10 +59,3 @@ func (p *Pool) WritersInMemoryForTest() int {
 	}
 	return len(waiting)
 }
-
-// WatchOwnerLocksForTest reports each transaction of this process that waits for an owner's lock
-// without the owner's turn (Pool.BeginInTurn), each that waits for an advisory lock while its
-// opening runs, and each that BeginInTurn opens. The last call's report is the one in force.
-func WatchOwnerLocksForTest(report func(TurnSighting)) {
-	watchedTurns.Store(&turnWatch{report: report})
-}
