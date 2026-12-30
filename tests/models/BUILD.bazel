@@ -5,6 +5,7 @@ load("//bazel/go:required_cases.bzl", "required_cases_check")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":agentsession_targets.bzl", "AGENTSESSION_PART_IDS", "agentsession_targets")
+load(":way_a_legs.bzl", "WAY_A_LEGS", "WAY_A_TLC_LEGS")
 
 ci_tools_excerpt(
     name = "quint_pin_row",
@@ -31,7 +32,6 @@ _CATALOG_VALIDATION_READS = _CATALOG_READS + [
     "//packages/envoy/listenerwire/native:go_files",
     "//packages/envoy/marks:go_files",
     "//packages/envoy/marks/markstore:go_files",
-    "//packages/envoy/modelreplay/deliverypromise:manifest_directory",
     "//packages/envoy/modelreplay/roleepoch:go_import_files",
 ]
 
@@ -51,14 +51,6 @@ _SUSPENDED_MARKS_LEGS = {
     "suspended-marks-small/owed-end-faults": ["cpu:4"],
 }
 
-# keep
-filegroup(
-    name = "delivery_promise_model_reads",
-    testonly = True,
-    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
-    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
-)
-
 _MANIFEST_READS = _CATALOG_READS + [
     "//:go_work",
     "//packages/envoy/internal/mergestate:all_files",
@@ -67,7 +59,6 @@ _MANIFEST_READS = _CATALOG_READS + [
     "//packages/envoy/listenerwire/native:all_files",
     "//packages/envoy/marks:all_files",
     "//packages/envoy/marks/markstore:all_files",
-    "//packages/envoy/modelreplay/deliverypromise:all_files",
     "//packages/envoy/modelreplay/roleepoch:tree",
 ]
 
@@ -119,7 +110,7 @@ with_tools_test(
         "validate",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
-    ] + AGENTSESSION_PART_IDS + list(_SUSPENDED_MARKS_LEGS),
+    ] + AGENTSESSION_PART_IDS + list(_SUSPENDED_MARKS_LEGS) + list(WAY_A_LEGS) + list(WAY_A_TLC_LEGS),
     data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
@@ -164,8 +155,108 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
             "source_tree",
         ],
     )
-    for leg, tags in _SUSPENDED_MARKS_LEGS.items()
+    for leg, tags in (_SUSPENDED_MARKS_LEGS | WAY_A_LEGS).items()
 ]
+
+# keep
+[
+    with_tools_test(
+        name = "formal_model_" + model.replace("-", "_"),
+        size = "small",
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            model,
+        ],
+        data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+        deadline = 59,
+        tags = [
+            "block-network",
+            "exclusive-if-local",
+        ] + tags,
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "git",
+            "go",
+            "jq",
+            "model_tools",
+            "source_tree",
+        ],
+        visibility = ["//packages/envoy/modelreplay/waya:__pkg__"],
+    )
+    for model, tags in WAY_A_TLC_LEGS.items()
+]
+
+# keep
+[
+    with_tools_test(
+        name = "way_a_tlc_mains_compile_" + part,
+        size = "small",
+        args = [
+            "--",
+            "bash",
+            "tests/models/compile-tlc-mains.sh",
+            "tests/models/way-a",
+        ] + which + simulated,
+        data = [
+            "compile-tlc-mains.sh",
+            "//:bazel_pins",
+        ] + glob(["way-a/*.qnt"]),
+        deadline = 59,
+        tags = [
+            "block-network",
+            "cpu:4",
+            "exclusive-if-local",
+        ],
+        test = "//bazel/sh:checkout.sh",
+        tools = ["model_tools"],
+    )
+    for part, which, simulated in [
+        (
+            "core",
+            [
+                "only",
+                "way_a_searches.qnt",
+            ],
+            ["wayASim"],
+        ),
+        (
+            "open_both",
+            [
+                "only",
+                "way_a_open_both.qnt",
+            ],
+            [],
+        ),
+        (
+            "others",
+            [
+                "but",
+                "way_a_searches.qnt,way_a_open_both.qnt",
+            ],
+            [
+                "wayALossSim",
+                "wayAMarksSim",
+                "wayAPathsSim",
+                "wayAWrittenHangsSim",
+                "wayAWrittenNear",
+                "wayAWrittenSim",
+            ],
+        ),
+    ]
+]
+
+# keep
+exports_files(
+    [
+        "way-a/private-wait.json",
+        "way-a/way_a_written.qnt",
+    ],
+    visibility = ["//packages/envoy/modelreplay/waya:__pkg__"],
+)
 
 # keep
 exports_files(
@@ -278,16 +369,6 @@ with_tools_test(
 # keep
 exports_files(
     [
-        "delivery-promise/delivery_promise.qnt",
-    ],
-    visibility = [
-        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    [
         "role-epoch/README.md",
         "role-epoch/faults/destination-keeps-stale-epoch.patch",
         "role-epoch/faults/destination-skips-check.patch",
@@ -317,7 +398,6 @@ exports_files(
         "//packages/envoy/internal/ciphertoken:__pkg__",
         "//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
-        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
     ],
 )
@@ -344,12 +424,12 @@ filegroup(
     name = "nested_manifest_paths",
     srcs = ["manifest.json"] + glob([
         "agentsession/**",
-        "delivery-promise/**",
         "dispatch-intake/**",
         "notice-delivery/**",
         "role-epoch/**",
         "stall-notice-envoy/**",
         "suspended-marks/**",
+        "way-a/**",
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
