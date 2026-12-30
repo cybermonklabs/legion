@@ -1457,7 +1457,9 @@ test("a Done card whose later read fails keeps the ask it drew", async () => {
   expect(drawn()).not.toBeNull();
 });
 
-function settledAsk(state: "answered" | "resolved", urgency: "blocking" | "high"): Ask {
+const SETTLED = ["answered", "declined", "retracted", "withdrawn", "resolved"] as const;
+
+function settledAsk(state: (typeof SETTLED)[number], urgency: "blocking" | "high"): Ask {
   return state === "answered"
     ? answeredAsk({ issue_key: "CORE-1", urgency })
     : answeredAsk({
@@ -1466,7 +1468,7 @@ function settledAsk(state: "answered" | "resolved", urgency: "blocking" | "high"
         resolution: {
           actor: { id: "session-1", kind: "session" },
           at: "2026-10-08T03:00:00Z",
-          kind: "retracted",
+          kind: state,
           reason: "Settled elsewhere.",
         },
         state: "resolved",
@@ -1474,13 +1476,13 @@ function settledAsk(state: "answered" | "resolved", urgency: "blocking" | "high"
       });
 }
 
-for (const state of ["answered", "resolved"] as const) {
+for (const state of SETTLED) {
   for (const [urgency, word] of [
     ["high", "High"],
     ["blocking", "Blocking"],
   ] as const) {
     for (const surface of ["thread card", "Done card"] as const) {
-      test(`a ${urgency} ${state} ask's ${surface} names its urgency in its one head, as an open card does, and draws no notch`, async () => {
+      test(`a ${urgency} ${state} ask's ${surface} names no urgency in its one head, keeps it in the card's name, and draws no notch`, async () => {
         const ask = settledAsk(state, urgency);
         spy("getAsk", { ...askRead(ask), replies: [] });
         spy("getIssue", { closed_at: null } as unknown as IssueDetails);
@@ -1518,11 +1520,10 @@ for (const state of ["answered", "resolved"] as const) {
         });
         const heads = card.querySelectorAll<HTMLElement>("[data-ask-card-head]");
         expect(heads).toHaveLength(1);
-        const urgencyWord = heads[0]?.querySelector<HTMLElement>("[data-ask-head-urgency]");
-        expect([urgencyWord?.textContent, urgencyWord?.getAttribute("aria-label")]).toEqual([
-          word,
-          `Urgency: ${word}`,
-        ]);
+        expect(heads[0]?.querySelector("[data-ask-head-urgency]")).toBeNull();
+        expect(card.querySelector(`[data-ask-card="${ask.id}"]`)?.getAttribute("aria-label")).toBe(
+          `Urgency: ${word}`
+        );
         expect(card.querySelectorAll("[data-ask-urgency-notch]")).toHaveLength(0);
       });
     }
