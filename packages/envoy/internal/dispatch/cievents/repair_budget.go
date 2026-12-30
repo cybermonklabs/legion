@@ -51,6 +51,33 @@ func atCeiling(w githubrate.Window, outstanding int64, now time.Time) bool {
 	return w.Limit > 0 && w.Reset.After(now) && int64(w.Used)+outstanding >= int64(usedCeiling(w.Limit))
 }
 
+// CIRepairPassesPerHour is how many passes that sent GitHub a request may have begun in the last
+// CIRepairPassWindow before repairRoom lets the next one send none. At CIRepairReadsPerPass each,
+// they are at most 1,700 requests for one installation in any hour. A CIRepairPassWindow touches at
+// most 16 periods of the delivery reconcile's lease, so a pass that a deploy cut short, whose period
+// is run again, still sends.
+const CIRepairPassesPerHour = 17
+
+// CIRepairPassWindow is an hour and the 5 minutes that a pass may go on sending after it began, so
+// that every request of any 60 minutes belongs to a pass that began in one such window.
+const CIRepairPassWindow = 65 * time.Minute
+
+type repairMoment struct {
+	window      githubrate.Window
+	counted     bool
+	outstanding int64
+	sent        int
+	passesBegun int
+}
+
+func repairRoom(m repairMoment) int {
+	if !m.counted || m.passesBegun >= CIRepairPassesPerHour {
+		return 0
+	}
+	under := int64(repairCeiling(m.window)-m.window.Used) - m.outstanding
+	return int(max(min(under, int64(CIRepairReadsPerPass-m.sent)), 0))
+}
+
 type staleHolds struct {
 	mu   sync.Mutex
 	runs map[int64]staleRun

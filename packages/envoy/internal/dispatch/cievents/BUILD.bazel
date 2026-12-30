@@ -72,14 +72,18 @@ go_test(
         "record_origin_test.go",
         "record_suites_test.go",
         "record_test.go",
+        "repair_batches_test.go",
         "repair_budget_test.go",
         "repair_exact_absence_test.go",
+        "repair_histories_test.go",
         "repair_lease_test.go",
         "repair_loss_test.go",
+        "repair_model_test.go",
         "repair_needs_test.go",
         "repair_plan_test.go",
         "repair_quota_test.go",
         "repair_readers_test.go",
+        "repair_rules_test.go",
         "repair_seed_test.go",
         "repair_view_reference_test.go",
         "runs_order_test.go",
@@ -97,6 +101,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/cievents/cievents_test.tsv",
     data = ["//packages/envoy/scripts:files_fixtures_github_recorded_any"],  # keep
     embed = [":cievents"],
+    embedsrcs = ["testdata/repair_passes.txt"],
     services = ["postgres_dispatch"],  # keep
     deps = [
         "//packages/envoy/cievidence",
