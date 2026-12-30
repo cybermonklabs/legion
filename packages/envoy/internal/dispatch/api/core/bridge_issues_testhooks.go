@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -153,6 +155,10 @@ const IssueContinuationRowArgumentCountForTest = issueContinuationRowArguments
 var IssueContinuationRowArgumentsForTest = issueContinuationRow.arguments
 
 type IssueContinuationRowForTest = issueContinuationRow
+
+func NewIssueContinuationRowForTest(id uuid.UUID, owner, route, path, filters string, projects []string) IssueContinuationRowForTest {
+	return issueContinuationRow{id: id, owner: owner, route: route, path: path, filters: filters, projects: projects}
+}
 
 const IssueContinuationTransactionStatementForTest = issueContinuationTransactionStatement
 
