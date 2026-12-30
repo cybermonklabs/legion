@@ -134,7 +134,8 @@ jobs:
           fi
           # With the build service's secret and an OIDC token, Build and test signs in (build-service.sh) and
           # sends its actions there; only those that need this runner run here (bazel/remote/README.md), and
-          # Bazel downloads only test reports. The disk the runner starts with holds that.
+          # Bazel downloads only test reports and the inputs of those actions. The disk the runner starts with
+          # holds that.
           if [[ ${LEGION_BUILD_SERVICE:-} == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} ]]; then
             echo 'Build service: Build and test sends its actions to the build service, so this step deletes nothing.'
           else
