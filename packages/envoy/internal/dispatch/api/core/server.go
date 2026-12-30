@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 
 	"regexp"
 	"runtime"
@@ -392,6 +393,7 @@ type Server struct {
 	ServerNoticeState         `dispatch:"private"`
 	ServerResultsState        `dispatch:"private"`
 	ServerQuestionsState      `dispatch:"private"`
+	ServerFenceState          `dispatch:"private"`
 	ServerAuthState           `dispatch:"private"`
 	ServerIssueMapsState      `dispatch:"private"`
 	ServerBroadcastState      `dispatch:"private"`
@@ -405,8 +407,8 @@ type Server struct {
 
 // queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
 // serves both the plain-read and in-transaction paths. A loader that reads
-// several statements at once queues them in one batch on it (loadArtifactDetails,
-// loadAskDetails) rather than spending a round trip on each.
+// several statements at once queues them in one batch on it (loadArtifactDetails)
+// rather than spending a round trip on each.
 type Queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
@@ -1200,8 +1202,8 @@ func limitedTokenRefusal(credential *model.Credential, facts limitedTokenFacts, 
 	return nil
 }
 
-// credentialNeedsBrowserRefusal is the message of the refusal shared by the whole-route gate
-// (refuseLimitedToken) and the state gate (writeCredentialNeedsBrowser).
+// CredentialNeedsBrowserRefusal is the message of the refusal shared by the whole-route gate
+// (RefuseLimitedToken) and the state gate (CredentialNeedsBrowserError).
 const CredentialNeedsBrowserRefusal = "this request presents a box sign-in token with approve; sign in to Dispatch in a browser to use this credential route"
 
 func CredentialNeedsBrowserError() *apicode.Refused {
@@ -1647,16 +1649,20 @@ func RenderCode(version ApiVersion, code apicode.Code, callStatus int) (string, 
 	return name, status
 }
 
-// refusalSite is the file and line of the first caller outside the error writers, for
-// renderCode's log line.
+var refusalWriters = map[string]bool{}
+
+func init() {
+	for _, writer := range []any{RenderCode, WriteVersionedError, WriteError, writeErrorAt, RefusalPair, (*Server).WriteHandlerError} {
+		refusalWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
+	}
+}
+
 func refusalSite() string {
 	pcs := make([]uintptr, 16)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
 	for {
 		frame, more := frames.Next()
-		switch frame.Function[strings.LastIndex(frame.Function, ".")+1:] {
-		case "RenderCode", "WriteVersionedError", "WriteError", "writeErrorAt", "RefusalPair", "WriteHandlerError":
-		default:
+		if !refusalWriters[frame.Function] {
 			return frame.File + ":" + strconv.Itoa(frame.Line)
 		}
 		if !more {
