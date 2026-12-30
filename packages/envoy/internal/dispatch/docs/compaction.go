@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,9 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -186,17 +189,91 @@ func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool *pgxpool.Po
 	if p.knownUnfoldable(room, folded.point()) {
 		return folded, compactUnfoldable, nil
 	}
+	var readBack *crdt.Doc
 	through := persistence.Version(*point)
 	if err := p.foldRead(ctx, tx, room, through, len(folded.rows), total, "compaction read", nil, func(updates updateSource) error {
 		var err error
-		if folded.state, _, folded.misread, err = fold(updates, p.maxPendingItems); err != nil {
+		if folded.state, readBack, folded.misread, err = fold(updates, p.maxPendingItems); err != nil {
 			return fmt.Errorf("fold compacted document updates: %w", err)
 		}
 		return nil
 	}); err != nil {
 		return compactFold{}, compactNothing, err
 	}
+	if folded.misread != nil {
+		return folded, compactNothing, nil
+	}
+	merged, err := p.mergeDeleted(folded.state, readBack)
+	if err != nil {
+		p.log().Warn(keptWithoutMerge, "room", room, "version", *point, "error", err)
+		return folded, compactNothing, nil
+	}
+	folded.state = merged
 	return folded, compactNothing, nil
+}
+
+const keptWithoutMerge = "dispatch: a document's state does not read the same once its deleted items are merged; " +
+	"compaction stores it without the merge"
+
+func (p *PgVersioned) mergeDeleted(state []byte, readBack *crdt.Doc) ([]byte, error) {
+	if parksOrGuards(readBack) {
+		return state, nil
+	}
+	before, err := contentOf(readBack)
+	if errors.Is(err, ErrDocOutsideSchema) || errors.Is(err, ErrDocNewerContent) {
+		return state, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the state: %w", err)
+	}
+	if p.duringHistoryMerge != nil {
+		readBack = p.duringHistoryMerge(readBack)
+	}
+	crdt.RunGC(readBack)
+	merged := crdt.EncodeStateAsUpdateV1(readBack, nil)
+	readBack.Destroy()
+	doc := newCappedDocumentCopy(p.maxPendingItems)
+	if err := decodeStoredState(doc, merged); err != nil {
+		return nil, fmt.Errorf("decode the merged state: %w", err)
+	}
+	after, err := contentOf(doc)
+	if err != nil {
+		return nil, fmt.Errorf("read the merged state: %w", err)
+	}
+	if err := before.differsFrom(after); err != nil {
+		return nil, err
+	}
+	return merged, nil
+}
+
+type documentContent struct {
+	snapshot *crdt.Snapshot
+	tree     *pmdoc.Node
+	margin   []byte
+}
+
+func contentOf(doc *crdt.Doc) (documentContent, error) {
+	valid, err := treeOfUnshared(doc)
+	if err != nil {
+		return documentContent{}, err
+	}
+	margin, err := doc.GetMap(marksMapName).ToJSON()
+	if err != nil {
+		return documentContent{}, fmt.Errorf("read the margin records: %w", err)
+	}
+	return documentContent{snapshot: crdt.CaptureSnapshot(doc), tree: valid.Node(), margin: margin}, nil
+}
+
+func (c documentContent) differsFrom(other documentContent) error {
+	switch {
+	case !crdt.EqualSnapshots(c.snapshot, other.snapshot):
+		return errors.New("the merged state holds other clocks or deleted ranges")
+	case !c.tree.EqualWithBlockIDs(other.tree):
+		return errors.New("the merged state reads as another tree")
+	case !bytes.Equal(c.margin, other.margin):
+		return errors.New("the merged state holds other margin records")
+	}
+	return nil
 }
 
 func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, room string, wait bool, folded compactFold) (compactResult, error) {
