@@ -45,6 +45,7 @@ go_library(
 go_test(
     name = "pg_test",
     srcs = [
+        "before_commit_test.go",
         "class_test.go",
         "codecs_test.go",
         "commit_first_test.go",
