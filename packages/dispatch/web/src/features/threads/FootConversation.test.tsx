@@ -831,7 +831,9 @@ for (const order of ["oldest", "newest"] as const) {
           (row) => row.textContent?.match(/Reply number \d/)?.[0]
         );
       const inOrder = (places: readonly number[]) =>
-        (order === "newest" ? [...places].reverse() : places).map((place) => `Reply number ${place}`);
+        (order === "newest" ? [...places].reverse() : places).map(
+          (place) => `Reply number ${place}`
+        );
       expect(shown()).toEqual(inOrder([5, 6]));
       const foldComesLast =
         (foot.querySelector("[data-reply]")?.compareDocumentPosition(fold) ?? 0) &
