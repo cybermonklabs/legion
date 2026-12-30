@@ -378,7 +378,8 @@ for (const width of [1440, 1024, 390]) {
     await page.goto(INBOX);
     await selectRow(page, replyRowId(id));
     const pane = width >= 1024 ? inboxPane(page) : readingView(page);
-    await expect(pane.getByRole("status", { name: "Opening the thread" })).toBeVisible();
+    const opening = pane.getByRole("status", { name: "Opening the thread" });
+    await expect(opening).toBeVisible();
     const drawn = () =>
       pane
         .locator("[data-ask-card-head]")
@@ -402,7 +403,8 @@ for (const width of [1440, 1024, 390]) {
     const before = await drawn();
     expect(Object.keys(before), "the head before the read lands").toContain("[data-ask-more]");
     gate.resolve();
-    await expect(pane.locator("[data-ask-question]")).toBeVisible();
+    await expect(opening).toHaveCount(0);
+    await expect(pane.locator("[data-ask-head-status]")).toContainText("Answered");
     await twoFrames(page);
     const after = await drawn();
     expect(
