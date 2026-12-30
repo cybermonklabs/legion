@@ -733,7 +733,8 @@ func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.
 		MergeForward: mergeForwardOf(pr.MergeForward), MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
-		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision), CommentReviews: c.flow.CommentReviews()}
+		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision), CommentReviews: c.flow.CommentReviews(),
+		Base: pr.Base, Forward: forwardOf(pr.ForwardRead, pr.Base), ForwardAsk: forwardAskOf(pr.ForwardRead, pr.Base)}
 	for _, push := range pr.Pushes {
 		read.Pushes = append(read.Pushes, workflow.Push{Before: push.Before, SHA: push.SHA})
 	}
@@ -758,8 +759,10 @@ func mergeForwardOf(m *record.MergeForward) workflow.MergeForward {
 	return read
 }
 
-func forwardOf(read *record.ForwardRead, _ string) workflow.Forward {
-	if read == nil || read.Answer == nil {
+// forwardOf is Dispatch's decided answer to read, where read was asked on base, the pull request's
+// present base. An answer on another base, or with no base, says nothing.
+func forwardOf(read *record.ForwardRead, base string) workflow.Forward {
+	if read == nil || read.Answer == nil || base == "" || read.BaseBranch != base {
 		return workflow.Forward{}
 	}
 	carries, decided := read.Answer.Carries()
@@ -769,8 +772,12 @@ func forwardOf(read *record.ForwardRead, _ string) workflow.Forward {
 	return workflow.Forward{From: read.From, To: read.Head, Carries: carries}
 }
 
-func forwardAskOf(*record.ForwardRead, string) workflow.ForwardAsk {
-	return workflow.ForwardAsk{}
+// forwardAskOf is the read the pull request holds on base, its present base, answered or not.
+func forwardAskOf(read *record.ForwardRead, base string) workflow.ForwardAsk {
+	if read == nil || base == "" || read.BaseBranch != base {
+		return workflow.ForwardAsk{}
+	}
+	return workflow.ForwardAsk{From: read.From, To: read.Head, Carry: read.Carry, Approval: read.ForApproval(), Answered: read.Answer != nil}
 }
 
 func decisionOf(d *record.ReviewDecision) workflow.ReviewDecision {

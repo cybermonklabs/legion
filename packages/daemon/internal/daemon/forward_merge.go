@@ -15,9 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// approvalReadTries is how many tries a read asked for the review app's approval (record.ForwardMergeRead
-// ForApproval) makes before the outbox records an answer that decides nothing: that answer ends the
-// round's wait, and the owner is told the round is stuck. An attestation's read keeps trying.
+// approvalReadTries is how many failed tries a read asked for the review app's approval
+// (record.ForwardMergeRead ForApproval) makes before the outbox records the answer that decides
+// nothing: that answer ends the round's wait, and the owner is told the round is stuck. An
+// attestation's read keeps trying.
 const approvalReadTries = 6
 
 func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, payload record.ForwardMergeRead) error {
@@ -50,7 +51,7 @@ func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, pay
 			answer = got
 		}
 	}
-	if _, decided := answer.Carries(); payload.Carry && !decided {
+	if _, decided := answer.Carries(); payload.Carry && !decided && (!payload.ForApproval() || row.Attempts < approvalReadTries) {
 		reason := answer.Reason
 		if reason == "" {
 			reason = "Dispatch's answer holds no base_merges_only, and its forward_merge_only is false"

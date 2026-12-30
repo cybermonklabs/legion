@@ -783,7 +783,7 @@ func (c Core) readForward(ctx context.Context, tx pgx.Tx, subject string, r work
 	if stored == nil || !ok {
 		return fmt.Errorf("read whether only merges of main lead to the head of task %s of %s: the plan holds no such task", r.Task, subject)
 	}
-	return c.flow.ReadForward(ctx, tx, issue, row.ID, r.From, r.To)
+	return c.flow.ReadForward(ctx, tx, issue, row.ID, r.From, r.To, r.Approval)
 }
 
 func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Join) error {

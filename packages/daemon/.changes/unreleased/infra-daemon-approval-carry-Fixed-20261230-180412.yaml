@@ -1,5 +1,5 @@
 kind: Fixed
-body: 'The review app’s approval of an earlier head counts at the pull request’s head where Dispatch answers that the head adds only merges of its base, a merge that resolved a conflict included. Until that answer comes, the review round asks for it and tells no one that it is stuck. A no, an answer that decides nothing, or a push on its way leaves the round stuck on an approval of other code as before. A person’s approval is asked about in no round.'
+body: 'The review app’s approval of an earlier head of the task’s own pull request counts at its head where Dispatch answers, on that pull request and its present base, that the head adds only merges of the base, a merge that resolved a conflict included. Until that answer comes, the review round asks for it once and tells no one that it is stuck; a join waits on it and does not restart the reviewer. The outbox tries the read six times, then records an answer that decides nothing, and the owner is told once that the round is stuck. A no, an answer that decides nothing, a push on its way, or another read of the pair, such as an attestation’s, leaves the round stuck on an approval of other code as before. A person’s approval and a linked pull request’s approval count only at the head they name, also for the merger.'
 time: 2026-12-30T18:04:12Z
 custom:
     Issue: INFRA-5373

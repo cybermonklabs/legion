@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -659,6 +660,38 @@ func TestMergeWaitForJoinedReviewAtTesting(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := mergeWaitView(tc.issue, reviewer, pr)
 			if (got != nil) != tc.want {
+				t.Fatalf("mergeWaitView = %+v, want present %t", got, tc.want)
+			}
+		})
+	}
+}
+
+// The review app approved h1, and the task's own pull request is at h2, which Dispatch answered adds
+// only merges of main. While its merge state holds the round, the view shows that wait as it does for
+// an approval of h2 itself. A person's approval, or a linked pull request's, counts only at the head it
+// names, so it shows no wait.
+func TestMergeWaitShowsForAnApprovalThatCarriesToTheHead(t *testing.T) {
+	t.Parallel()
+	yes := true
+	for _, tc := range []struct {
+		name   string
+		person bool
+		linked bool
+		answer *dispatch.ForwardMergeAnswer
+		want   bool
+	}{
+		{name: "Dispatch's yes on the own pull request", answer: &dispatch.ForwardMergeAnswer{Read: true, BaseMergesOnly: &yes}, want: true},
+		{name: "control: no answer yet", want: false},
+		{name: "control: a person's approval with a yes", person: true, answer: &dispatch.ForwardMergeAnswer{Read: true, BaseMergesOnly: &yes}},
+		{name: "control: a linked pull request with a yes", linked: true, answer: &dispatch.ForwardMergeAnswer{Read: true, BaseMergesOnly: &yes}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reviewer := record.PhaseRow{Decision: &record.ReviewDecision{State: "approved", Head: "h1", Person: tc.person}}
+			pr := &record.PullRequest{HeadSHA: "h2", Base: "main", State: record.PullRequestOpen, MergeState: record.MergeStateBehind, Linked: tc.linked,
+				ForwardRead: &record.ForwardRead{ForwardMergeRead: record.ForwardMergeRead{ID: record.ApprovalReadPrefix + "r", BaseBranch: "main",
+					From: "h1", Head: "h2", Carry: true}, Answer: tc.answer}}
+			if got := mergeWaitView(record.Issue{Phase: phase.Reviewing}, reviewer, pr); (got != nil) != tc.want {
 				t.Fatalf("mergeWaitView = %+v, want present %t", got, tc.want)
 			}
 		})

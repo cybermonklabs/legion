@@ -40,13 +40,18 @@ func (e *Engine) readForwardMerge(ctx context.Context, tx pgx.Tx, s TaskScope, p
 	return e.enqueue(ctx, tx, s.issue.Key, read)
 }
 
-func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error {
+// ReadForward asks Dispatch whether to, the head of task's open pull request, adds only merges of its
+// base to from, unless a read of that pair on that base already decided or is queued. approval marks
+// the read as the review app's approval's (record.ApprovalReadPrefix): an answered approval read ends
+// the approval's wait whatever it decided, so it is never asked again, while an attestation's read is
+// asked again until Dispatch decides.
+func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string, approval bool) error {
 	own, err := e.store.PullRequestRowOfTask(ctx, tx, task)
 	if err != nil || own == nil || own.State != record.PullRequestOpen || own.HeadSHA != to || from == "" || own.Base == "" {
 		return err
 	}
-	if read := own.ForwardRead; read != nil && read.From == from && read.Head == to {
-		if answerDecided(read.Answer) {
+	if read := own.ForwardRead; read != nil && read.From == from && read.Head == to && read.BaseBranch == own.Base {
+		if answerDecided(read.Answer) || approval && read.Answer != nil {
 			return nil
 		}
 		if read.Carry && read.Answer == nil {
@@ -65,7 +70,11 @@ func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		return nil
 	}
 	pr := prs[at]
-	read := record.ForwardMergeRead{ID: uuid.NewString(), Generation: issue.Generation, Task: pr.Task, Repo: pr.Repo,
+	id := uuid.NewString()
+	if approval {
+		id = record.ApprovalReadPrefix + id
+	}
+	read := record.ForwardMergeRead{ID: id, Generation: issue.Generation, Task: pr.Task, Repo: pr.Repo,
 		Number: pr.Number, BaseBranch: pr.Base, From: from, Head: to, Carry: true}
 	pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: read}
 	if err := e.putPullRequest(ctx, tx, pr); err != nil {
@@ -100,22 +109,22 @@ func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intak
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	if !fact.Read.Carry {
+	if !fact.Read.ForApproval() {
 		return intake.Result{}, nil
 	}
 	if _, decided := fact.Answer.Carries(); !decided {
-		e.logOnCommit(ctx, "workflow: Dispatch's forward-merge answer decides nothing, so no approval or pass of the read's from commit counts at its head",
+		e.logOnCommit(ctx, "workflow: Dispatch's forward-merge answer decides nothing, so the review app's approval of the read's from commit stays set aside at its head",
 			"issue", fact.Issue, "pullRequest", fact.Read.Number, "read", fact.Read.ID, "from", fact.Read.From, "head", fact.Read.Head,
 			"answerRead", fact.Answer.Read, "reason", fact.Answer.Reason)
 	}
 	return intake.Result{}, e.settleForwardRound(ctx, tx, fact.Issue, prior)
 }
 
-// settleForwardRound settles the review round that pullRound held open for this answer: the reviewer
-// app's approval of a commit other than prior's head, whose read was pending before the answer
-// (classify.ForwardPending on prior). The approval now counts at the head, or the round is told stuck
-// as it was before the hold. Any other round, such as one an attestation's read waits on, is left as it
-// is.
+// settleForwardRound settles the review round that pullRound held for this answer: the review app's
+// approval of a commit other than prior's head, whose own read was pending before the answer
+// (classify.ForwardPending on prior). The approval now counts at the head, or the round is told stuck.
+// The round before the answer is read with prior, as reaskRound reads it, so a linked pull request
+// that keeps the round stuck tells the owner nothing again.
 func (e *Engine) settleForwardRound(ctx context.Context, tx pgx.Tx, key string, prior record.PullRequest) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -141,18 +150,19 @@ func (e *Engine) settleForwardRound(ctx context.Context, tx pgx.Tx, key string, 
 	if err != nil {
 		return err
 	}
-	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, round{}, byForward)
+	before := e.reviewRound(s.roundAt(), reviewer, e.withPull(pulls, prior))
+	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, before, byForward)
 	return err
 }
 
 // readApprovalForward asks Dispatch whether own's head adds only merges of its base to reviewed, the
-// commit the reviewer approved, unless a read of that pair is already queued. It gives own's pull
-// request with that read pending, or nil where it asks nothing. The answer comes back as
+// commit the review app approved, with a read marked as the approval's (record.ApprovalReadPrefix). It
+// keeps the approval's read of that pair while the outbox holds it. It gives own's pull request with
+// that read pending, or nil where it asks nothing. The answer comes back as
 // intake.ForwardMergeComputed, which settles the round again (settleForwardRound).
 func (e *Engine) readApprovalForward(ctx context.Context, tx pgx.Tx, s TaskScope, reviewed string, own record.PullRequest) (*record.PullRequest, error) {
-	if read := own.ForwardRead; read != nil && read.From == reviewed && read.Head == own.HeadSHA &&
-		read.BaseBranch == own.Base && read.Answer == nil {
-		queued, err := e.store.ForwardMergeReadQueued(ctx, tx, s.issue.Key, read.ID)
+	if classify.ForwardPending(own, reviewed) {
+		queued, err := e.store.ForwardMergeReadQueued(ctx, tx, s.issue.Key, own.ForwardRead.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -169,11 +179,11 @@ func (e *Engine) readApprovalForward(ctx context.Context, tx pgx.Tx, s TaskScope
 		return nil, nil
 	}
 	pr := prs[at]
-	if pr.State != record.PullRequestOpen || pr.HeadSHA != own.HeadSHA || pr.Base != own.Base || pr.Task == "" {
+	if pr.State != record.PullRequestOpen || pr.HeadSHA != own.HeadSHA || pr.Base != own.Base || pr.Base == "" || pr.Task == "" {
 		return nil, nil
 	}
-	read := record.ForwardMergeRead{ID: uuid.NewString(), Generation: s.issue.Generation, Task: pr.Task, Repo: pr.Repo,
-		Number: pr.Number, BaseBranch: pr.Base, From: reviewed, Head: pr.HeadSHA, Carry: true}
+	read := record.ForwardMergeRead{ID: record.ApprovalReadPrefix + uuid.NewString(), Generation: s.issue.Generation, Task: pr.Task,
+		Repo: pr.Repo, Number: pr.Number, BaseBranch: pr.Base, From: reviewed, Head: pr.HeadSHA, Carry: true}
 	pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: read}
 	if err := e.putPullRequest(ctx, tx, pr); err != nil {
 		return nil, err

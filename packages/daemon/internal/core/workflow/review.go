@@ -142,8 +142,9 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		pr := s.PullRequest
 		own = &pr
 	}
-	r := pullRound(at, row, row.Decision, own, true, own != nil && carriesApproval(t, *own, row.Decision.Head))
-	if r.outcome == roundStuck && r.cause == stuckApprovedOtherCode && ownApprovalForwardDue(s, t, row) {
+	r := pullRound(at, row, row.Decision, own, true, own != nil && carriesApproval(t, *own, row.Decision))
+	if r.outcome == roundStuck && r.cause == stuckApprovedOtherCode && own != nil &&
+		(approvalAsks(t, *own, row.Decision) || approvalPending(t, *own, row.Decision)) {
 		r = round{}
 	}
 	if r.outcome == roundRejected || !worksLinks(t) {
@@ -245,19 +246,35 @@ func roundWaitsOnMergeState(d ReviewDecision, pr PullRequest, stands bool) bool 
 		mergeOutcomeOf(pr, pr.StateReadAt) != mergeEndsRound && !conflictRound(pr)
 }
 
-// carriesApproval says that Dispatch answered that pr, the task's own pull request, gained only merges
-// of its base since reviewed: the read that carriedTo takes for a pass.
-func carriesApproval(t Task, pr PullRequest, reviewed string) bool {
-	return reviewed != "" && reviewed != pr.Head && pr.Head == t.PullHead && carriedTo(t, reviewed)
+// ownApprovalCarryable says that d, the review app's approval of a commit other than the head of pr,
+// the run's open pull request, can carry to that head: pr is the task's own pull request at the head
+// the task names, on a base, and no push is on its way. A person's approval, or one of another pull
+// request, counts only at the head it names.
+func ownApprovalCarryable(t Task, pr PullRequest, d ReviewDecision) bool {
+	return d.State == DecisionApproved && !d.Person && d.Head != "" && d.Head != pr.Head && pr.State == PullRequestOpen &&
+		pr.Repo == t.PullRepo && pr.Number == t.PullNumber && pr.Head == t.PullHead && pr.Base != "" && !codeOnItsWay(pr)
 }
 
-// ownApprovalForwardDue says that the reviewer approved a commit other than the head of the task's own
-// pull request, no push is on its way, and no decided answer of Dispatch names that pair yet: the
-// round waits for the read (readForward) before it counts the approval or is told stuck.
-func ownApprovalForwardDue(s State, t Task, row Row) bool {
-	d, pr := row.Decision, s.PullRequest
-	return d.State == DecisionApproved && !d.Person && d.Head != "" && pr.State == PullRequestOpen &&
-		pr.Head == t.PullHead && !codeOnItsWay(pr) && forwardDue(t, d.Head)
+// carriesApproval says that Dispatch answered on pr, the task's own pull request, and on its base that
+// its head adds only merges of the base to the approved commit (ownApprovalCarryable).
+func carriesApproval(t Task, pr PullRequest, d ReviewDecision) bool {
+	return ownApprovalCarryable(t, pr, d) && pr.Forward == Forward{From: d.Head, To: pr.Head, Carries: true}
+}
+
+// approvalAsks says that the round asks Dispatch whether pr's head adds only merges of its base to the
+// approved commit, and waits for the answer: pr holds no read of that pair that is answered, deciding
+// or not, or that a round or an attestation waits for. An answered read fails closed: it is never
+// asked again.
+func approvalAsks(t Task, pr PullRequest, d ReviewDecision) bool {
+	a := pr.ForwardAsk
+	return ownApprovalCarryable(t, pr, d) && !(a.From == d.Head && a.To == pr.Head && (a.Answered || a.Carry))
+}
+
+// approvalPending says that the read asked for this approval (Approval) is not answered yet: the round
+// waits for it, and its answer settles the round again. An attestation's read of the pair does not hold
+// the round.
+func approvalPending(t Task, pr PullRequest, d ReviewDecision) bool {
+	return ownApprovalCarryable(t, pr, d) && pr.ForwardAsk == ForwardAsk{From: d.Head, To: pr.Head, Carry: true, Approval: true}
 }
 
 func mergeOutcomeOf(pr PullRequest, at core.Time) mergeOutcome {
@@ -300,8 +317,8 @@ func reviewedConflictingHead(row Row, pr PullRequest) bool {
 func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	r := reviewRound(st.s, t, row, at)
-	if standing(t) == Reviewing && ownApprovalForwardDue(st.s, t, row) {
-		st.readForward(t, row.Decision.Head)
+	if own := st.s.PullRequest; standing(t) == Reviewing && approvalAsks(t, own, row.Decision) {
+		st.readApprovalForward(t, row.Decision.Head, own)
 	}
 	switch r.outcome {
 	case roundRejected:

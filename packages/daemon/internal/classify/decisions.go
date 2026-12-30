@@ -762,10 +762,19 @@ func onPathFrom(pushes []record.ClassifiedPush, head string) map[[2]string]bool 
 	return onPath
 }
 
-// ApprovalStands says that an approval of reviewed counts at pr's head: reviewed is the head, or
-// Dispatch answered that the head adds only merges of pr's base to reviewed (ForwardCarries).
+// ApprovalStands says that an approval of reviewed counts at pr's head because it names that head. A
+// person's approval, a linked pull request's approval, the merger's instructions and a push's take-back
+// read only this; the review app's approval of the task's own pull request also counts where
+// ApprovalCarries says so.
 func ApprovalStands(pr record.PullRequest, reviewed string) bool {
-	return reviewed != "" && (reviewed == pr.HeadSHA || ForwardCarries(pr, reviewed)) && !CodeOnItsWay(pr)
+	return reviewed != "" && reviewed == pr.HeadSHA && !CodeOnItsWay(pr)
+}
+
+// ApprovalCarries says that an approval of reviewed, an earlier commit, counts at pr's head: Dispatch
+// answered that the head adds only merges of pr's base to reviewed (ForwardCarries), and no push is on
+// its way. Only the review app's approval of the task's own pull request counts by it.
+func ApprovalCarries(pr record.PullRequest, reviewed string) bool {
+	return ForwardCarries(pr, reviewed) && !CodeOnItsWay(pr)
 }
 
 // ForwardCarries says that pr's stored forward-merge answer, read from reviewed to pr's present head
@@ -773,34 +782,43 @@ func ApprovalStands(pr record.PullRequest, reviewed string) bool {
 // carriedTo takes for a pass.
 func ForwardCarries(pr record.PullRequest, reviewed string) bool {
 	read := pr.ForwardRead
-	if read == nil || read.Answer == nil || reviewed == "" || reviewed == pr.HeadSHA ||
-		read.From != reviewed || read.Head != pr.HeadSHA || read.BaseBranch != pr.Base {
+	if read == nil || read.Answer == nil || !forwardReadOf(pr, reviewed) {
 		return false
 	}
 	carries, decided := read.Answer.Carries()
 	return carries && decided
 }
 
-// ForwardDue says that an approval of reviewed waits for Dispatch's answer whether pr's head adds only
-// merges of its base to reviewed: pr is an open pull request of a task on a base, reviewed is not its
-// head, no push is on its way, and no answer names that pair on that base yet. An answer that decides
-// nothing ends the wait too, so the approval stays set aside as one of other code (it fails closed).
+// ForwardDue says that the review app's approval of reviewed, an earlier commit than pr's head, asks
+// Dispatch whether the head adds only merges of pr's base to it: pr is an open pull request of a task on
+// a base, no push is on its way, and pr holds no read of that pair on that base that is answered or that
+// a round or an attestation waits for (Carry). An answer that decides nothing ends it too: the approval
+// stays set aside as one of other code, and nothing is asked again (it fails closed).
 func ForwardDue(pr record.PullRequest, reviewed string) bool {
-	if reviewed == "" || reviewed == pr.HeadSHA || pr.State != record.PullRequestOpen || pr.Base == "" || pr.Task == "" ||
-		CodeOnItsWay(pr) {
+	if !forwardOpen(pr, reviewed) || pr.Base == "" || pr.Task == "" {
 		return false
 	}
 	read := pr.ForwardRead
-	return read == nil || read.Answer == nil || read.From != reviewed || read.Head != pr.HeadSHA || read.BaseBranch != pr.Base
+	return !forwardReadOf(pr, reviewed) || read.Answer == nil && !read.Carry
 }
 
-// ForwardPending says that a read of Dispatch's answer whether pr's head adds only merges of its base to
-// reviewed was asked and is not answered yet: the review round waits for it before it counts or sets
-// aside an approval of reviewed.
+// ForwardPending says that the read asked for the review app's approval of reviewed (ForApproval) is
+// not answered yet: the review round waits for it, and its answer settles the round again. Another
+// read of the pair, such as an attestation's, does not hold the round.
 func ForwardPending(pr record.PullRequest, reviewed string) bool {
+	return forwardOpen(pr, reviewed) && forwardReadOf(pr, reviewed) && pr.ForwardRead.Answer == nil &&
+		pr.ForwardRead.ForApproval()
+}
+
+func forwardOpen(pr record.PullRequest, reviewed string) bool {
+	return reviewed != "" && reviewed != pr.HeadSHA && pr.State == record.PullRequestOpen && !CodeOnItsWay(pr)
+}
+
+// forwardReadOf says that pr holds a read from reviewed to its present head on its present base.
+func forwardReadOf(pr record.PullRequest, reviewed string) bool {
 	read := pr.ForwardRead
-	return ForwardDue(pr, reviewed) && read != nil && read.Answer == nil && read.From == reviewed &&
-		read.Head == pr.HeadSHA && read.BaseBranch == pr.Base
+	return read != nil && reviewed != "" && reviewed != pr.HeadSHA && read.From == reviewed && read.Head == pr.HeadSHA &&
+		read.BaseBranch == pr.Base
 }
 
 func ApprovalSetAside(pr record.PullRequest, reviewed string) bool {
@@ -828,11 +846,18 @@ func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 }
 
 func RoundWaitsOnMergeState(at phase.Phase, joinedReview bool, reviewer record.PhaseRow, pr *record.PullRequest) bool {
+	return RoundWaitsOnMergeStateOf(at, joinedReview, reviewer, pr, false)
+}
+
+// RoundWaitsOnMergeStateOf is RoundWaitsOnMergeState where carried says that the reviewer's approval
+// counts at pr's head by ApprovalCarries, as the review app's approval of the task's own pull request.
+func RoundWaitsOnMergeStateOf(at phase.Phase, joinedReview bool, reviewer record.PhaseRow, pr *record.PullRequest, carried bool) bool {
 	if (at != phase.Reviewing && !joinedReview) || pr == nil || reviewer.Decision == nil {
 		return false
 	}
 	return pr.State == record.PullRequestOpen && reviewer.Decision.State == "approved" &&
-		ApprovalStands(*pr, reviewer.Decision.Head) && MergeOutcomeOf(*pr, pr.StateReadAt) != MergeEndsRound && !ConflictRound(*pr)
+		(ApprovalStands(*pr, reviewer.Decision.Head) || carried) && MergeOutcomeOf(*pr, pr.StateReadAt) != MergeEndsRound &&
+		!ConflictRound(*pr)
 }
 
 type MergeOutcome int

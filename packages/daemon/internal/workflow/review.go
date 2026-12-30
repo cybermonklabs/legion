@@ -1066,6 +1066,11 @@ type round struct {
 	codeOnItsWay      bool
 	body              string
 	other             *record.PullRequest
+	// forwardPending says that the round waits for the answer to the review app's own read of its
+	// approved commit (classify.ForwardPending); carried that the own pull request's approval counts
+	// at its head by Dispatch's answer (classify.ApprovalCarries).
+	forwardPending bool
+	carried        bool
 }
 
 func (r round) decisionOf(row record.PhaseRow) *record.ReviewDecision {
@@ -1105,6 +1110,7 @@ func (e *Engine) reviewRound(at phase.Phase, row record.PhaseRow, pulls roundPul
 	if r.outcome == roundRejected {
 		return r
 	}
+	carried := r.carried
 	invalidated, onItsWay := r.invalidatesReport(), r.codeOnItsWay
 	for i := range pulls.others {
 		other := &pulls.others[i]
@@ -1123,12 +1129,12 @@ func (e *Engine) reviewRound(at phase.Phase, row record.PhaseRow, pulls roundPul
 			r = o
 		}
 	}
-	r.invalidated, r.codeOnItsWay = invalidated, onItsWay
+	r.invalidated, r.codeOnItsWay, r.carried = invalidated, onItsWay, carried
 	return r
 }
 
 func (r round) invalidatesReport() bool {
-	return r.outcome != roundApproved && r.outcome != roundRejected && !r.waitsOnMergeState && !r.codeOnItsWay
+	return r.outcome != roundApproved && r.outcome != roundRejected && !r.waitsOnMergeState && !r.codeOnItsWay && !r.forwardPending
 }
 
 func decisionRow(row record.PhaseRow, decision *record.ReviewDecision) record.PhaseRow {
@@ -1151,8 +1157,9 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 	if pr == nil {
 		return round{}
 	}
+	carried := own && decided == "approved" && !row.Decision.Person && classify.ApprovalCarries(*pr, row.Decision.Head)
 	switch {
-	case decided == "approved" && classify.ApprovalStands(*pr, row.Decision.Head):
+	case decided == "approved" && (classify.ApprovalStands(*pr, row.Decision.Head) || carried):
 		if row.Decision.Person {
 			if !completed {
 				return round{waitsOnMergeState: classify.RoundWaitsOnMergeState(at, false, row, pr)}
@@ -1165,17 +1172,17 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 		case record.PullRequestClosed:
 			return round{}
 		case record.PullRequestMerged:
-			return round{outcome: roundApproved}
+			return round{outcome: roundApproved, carried: carried}
 		}
-		if !classify.RoundWaitsOnMergeState(at, false, row, pr) {
-			return round{outcome: roundApproved}
+		if !classify.RoundWaitsOnMergeStateOf(at, false, row, pr, carried) {
+			return round{outcome: roundApproved, carried: carried}
 		}
 		outcome := classify.MergeOutcomeOf(*pr, e.now())
 		if !outcome.Told() {
-			return round{waitsOnMergeState: true}
+			return round{waitsOnMergeState: true, carried: carried}
 		}
 		return round{outcome: roundStuck, cause: stuckMergeState, head: pr.HeadSHA, state: pr.MergeState, hold: outcome.Hold(),
-			waitsOnMergeState: true, reason: stuckMergeStateReason(*pr, outcome)}
+			waitsOnMergeState: true, carried: carried, reason: stuckMergeStateReason(*pr, outcome)}
 	case decided == "approved" && classify.CodeOnItsWay(*pr):
 		return round{codeOnItsWay: true}
 	case !completed:
@@ -1183,7 +1190,7 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 	case decided == "":
 		return round{outcome: roundStuck, cause: stuckUndecided, head: pr.HeadSHA, reason: e.undecidedReason(row, *pr)}
 	case own && !row.Decision.Person && classify.ApprovalSetAside(*pr, row.Decision.Head) && classify.ForwardPending(*pr, row.Decision.Head):
-		return round{}
+		return round{forwardPending: true}
 	case classify.ApprovalSetAside(*pr, row.Decision.Head):
 		return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA,
 			reason: fmt.Sprintf("the reviewer approved %s on pull request %s, which does not approve head %s",
@@ -1302,7 +1309,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	}
 	issue, at := s.issue, s.at()
 	if s.roundAt() == phase.Reviewing && pulls.own != nil && row.Decision != nil && row.Decision.State == "approved" &&
-		!row.Decision.Person && classify.ForwardDue(*pulls.own, row.Decision.Head) {
+		!row.Decision.Person && (classify.ForwardDue(*pulls.own, row.Decision.Head) || classify.ForwardPending(*pulls.own, row.Decision.Head)) {
 		asked, err := e.readApprovalForward(ctx, tx, s, row.Decision.Head, *pulls.own)
 		if err != nil {
 			return false, err

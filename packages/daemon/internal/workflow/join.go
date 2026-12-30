@@ -168,6 +168,9 @@ func (j joinedStep) head() string {
 		if j.row.Decision == nil {
 			return ""
 		}
+		if j.standsAt != "" && j.row.Decision.State == "approved" {
+			return j.standsAt
+		}
 		return j.row.Decision.Head
 	}
 	return cmp.Or(j.row.HandoffCommit, j.told)
@@ -245,10 +248,13 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 			r := e.reviewRound(s.roundAt(), row, pulls)
 			steps[i].review, steps[i].reason = r.outcome, r.body
 			steps[i].invalidated = r.invalidated
-			steps[i].waiting = r.waitsOnMergeState && !r.invalidated
+			steps[i].waiting = (r.waitsOnMergeState || r.forwardPending) && !r.invalidated
 			steps[i].onItsWay = r.codeOnItsWay
 			if pr != nil {
 				steps[i].told = pr.HeadSHA
+				if r.carried || r.forwardPending {
+					steps[i].standsAt = pr.HeadSHA
+				}
 			}
 		}
 		if !steps[i].passed() {

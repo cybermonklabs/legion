@@ -174,8 +174,23 @@ func forwardDue(t Task, head string) bool {
 }
 
 func (st *stepping) readForward(t Task, head string) {
-	read := ReadForward{Task: t.ID, From: head, To: t.PullHead}
-	if slices.ContainsFunc(st.effects, func(e Effect) bool { return e.Kind == EffectReadForward && e.Forward == read }) {
+	st.askForward(ReadForward{Task: t.ID, From: head, To: t.PullHead})
+}
+
+// readApprovalForward asks whether pr's head adds only merges of its base to reviewed, the commit the
+// review app approved, with the read marked as the approval's (approvalAsks).
+func (st *stepping) readApprovalForward(t Task, reviewed string, pr PullRequest) {
+	st.askForward(ReadForward{Task: t.ID, From: reviewed, To: pr.Head, Approval: true})
+}
+
+// askForward emits one read of a pair in a step. The approval's read also serves an attestation that
+// waits on the pair, so where both ask it, the one read is the approval's.
+func (st *stepping) askForward(read ReadForward) {
+	at := slices.IndexFunc(st.effects, func(e Effect) bool {
+		return e.Kind == EffectReadForward && e.Forward.Task == read.Task && e.Forward.From == read.From && e.Forward.To == read.To
+	})
+	if at >= 0 {
+		st.effects[at].Forward.Approval = st.effects[at].Forward.Approval || read.Approval
 		return
 	}
 	st.emit(Effect{Kind: EffectReadForward, Forward: read})

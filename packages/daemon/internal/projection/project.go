@@ -871,7 +871,9 @@ func checkView(check record.ProductionCheck) api.CheckView {
 }
 
 func mergeWaitView(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) *api.MergeWaitView {
-	if !classify.RoundWaitsOnMergeState(issue.Phase, issue.ReviewRoundOpen(), reviewer, pr) {
+	d := reviewer.Decision
+	carried := pr != nil && !pr.Linked && d != nil && d.State == "approved" && !d.Person && classify.ApprovalCarries(*pr, d.Head)
+	if !classify.RoundWaitsOnMergeStateOf(issue.Phase, issue.ReviewRoundOpen(), reviewer, pr, carried) {
 		return nil
 	}
 	view := &api.MergeWaitView{WaitsOn: pr.HeadSHA, MergeState: string(pr.MergeState)}
