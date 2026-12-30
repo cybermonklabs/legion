@@ -109,7 +109,7 @@ func TestACompactionKeepsTheOldStateWhenTheMergeReadsOtherwise(t *testing.T) {
 				versioned.duringHistoryMerge = func(*crdt.Doc) *crdt.Doc { return other }
 			}
 			appendUpdates(t, versioned, artifactID, history...)
-			want, _, misread, err := fold(memoryUpdates(ctx, history), maxUpdateItems)
+			want, _, misread, err := fold(ctx, memoryUpdates(ctx, history), maxUpdateItems)
 			if err != nil || misread != nil {
 				t.Fatalf("fold the history: %v, misread %v", err, misread)
 			}

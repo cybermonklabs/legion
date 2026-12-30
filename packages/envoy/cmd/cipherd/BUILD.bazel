@@ -457,6 +457,7 @@ go_test(
         "session_lists_live_test.go",
         "session_paths_boot_test.go",
         "session_paths_callers_live_test.go",
+        "session_paths_fence_live_test.go",
         "session_paths_held_live_test.go",
         "session_paths_hub_live_test.go",
         "session_paths_live_test.go",
