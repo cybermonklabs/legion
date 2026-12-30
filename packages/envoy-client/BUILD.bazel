@@ -166,7 +166,10 @@ _NATIVE_HUB = [
     "src/__tests__/native-role-links.test.ts",
 ]
 
-_NATIVE_HUB_LIVE = ["src/__tests__/native-roles-hub.test.ts"]
+_NATIVE_HUB_LIVE = [
+    "src/__tests__/native-roles-hub.test.ts",
+    "src/host/transport-path-hub.test.ts",
+]
 
 _NATIVE_ROLE_FAULTS = ["src/__tests__/native-role-mail-runs.test.ts"]
 
@@ -180,6 +183,8 @@ _NATIVE_ROLES = glob(
     ["src/__tests__/native-*.test.ts"],
     exclude = _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES,
 )
+
+_TRANSPORT_PATH = glob(["src/host-*/*.test.ts"])
 
 _DISPATCH_SUBCOMMANDS = [
     "src/__tests__/artifact-delete-command.test.ts",
@@ -213,7 +218,7 @@ _DISPATCH_SUBCOMMANDS = [
         bun_args = [
             "--timeout",
             "45000",
-        ] + ["./" + file for file in files],
+        ] + ["./" + file for file in files] + (["-t", "\"(is told again at a new claim after the session gave it up|is told as pending once where)\""] if files == _TRANSPORT_PATH else []),
         candidates = _TEST_SUPPORT,
         data = _TEST_DATA + (["//packages/dispatch-client:dispatch_cli_bundle"] if files in _DISPATCH_BUNDLE_TESTS else []),
         env = {
@@ -228,7 +233,7 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_HUB + _NATIVE_HUB_LIVE + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_HUB + _NATIVE_HUB_LIVE + _TRANSPORT_PATH + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
@@ -239,6 +244,7 @@ _DISPATCH_SUBCOMMANDS = [
         ("bun_test_native_role_cases", _NATIVE_ROLE_CASES),
         ("bun_test_native_roles", _NATIVE_ROLES),
         ("bun_test_native_role_hub", _NATIVE_HUB),
+        ("bun_test_transport_path", _TRANSPORT_PATH),
         ("bun_test_settings", _SETTINGS_TESTS),
         ("bun_test_transport", _TRANSPORT_TESTS),
         ("bun_test_dispatch", _DISPATCH_TESTS),
@@ -614,7 +620,6 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "src/__tests__/**",
-            "src/native/**",
         ],
     ) + [
         "bunfig.toml",
