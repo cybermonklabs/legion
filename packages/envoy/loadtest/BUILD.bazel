@@ -3111,8 +3111,12 @@ _CLUSTER_PARTS_WITH_LOADGEN = [
 # keep
 _CLUSTER_PARTS_OF_MINUTES = [
     "ci-lane-backfill-run",
+    "daemons",
     "derive",
+    "hub-store",
+    "layout-samples",
     "named-shape",
+    "open-docs",
     "prepare-multiplied-resume-failed",
     "requests-shape",
     "shape-after-hour-lost",
@@ -3125,6 +3129,8 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "shape-production-env-no-upkeep",
     "shape-production-env-unlisted",
     "shape-three-restarts",
+    "units",
+    "waits",
 ]
 
 # keep
