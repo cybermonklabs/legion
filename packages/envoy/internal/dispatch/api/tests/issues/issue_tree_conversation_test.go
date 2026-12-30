@@ -1585,3 +1585,43 @@ func TestTheConversationNamesOnlyADocumentTheReaderSees(t *testing.T) {
 		t.Errorf("bob reads the comment on the deleted document on %+v, want the quote alone", got)
 	}
 }
+
+func TestConversationSaysWhoClosedAnAskWithNoAnswer(t *testing.T) {
+	t.Parallel()
+	c := newCVSeed(t, "CVRES", "A question its asker closed")
+	closed := c.ask("Which job reads the files?", cvAt(1), "Reporting", "Billing")
+	c.place(graphstore.KindAsk, closed.ID, graphstore.KindIssue, c.issue)
+	open := c.ask("How long is each file kept?", cvAt(2), "A week", "A month")
+	c.place(graphstore.KindAsk, open.ID, graphstore.KindIssue, c.issue)
+	answered := c.ask("Which format does the export use?", cvAt(3), "CSV", "JSON")
+	c.place(graphstore.KindAsk, answered.ID, graphstore.KindIssue, c.issue)
+	apitest.AnswerPartAsk(t, c.handler, answered, "alice", []string{"CSV"}, "CSV, one file a day.")
+	if response := apitest.SessionRequest(t, c.handler, http.MethodPost, "/api/v1/asks/"+closed.ID+"/resolve", map[string]any{
+		"kind": "resolved", "reason": "The reporting job reads them, as the log shows.", "actor": apitest.SessionActor(),
+	}); response.Code != http.StatusOK {
+		t.Fatalf("resolve the ask: status=%d body=%s", response.Code, response.Body.String())
+	}
+	nodes := map[string]displaymodel.IssueTreeNode{}
+	for _, node := range c.readAll("alice") {
+		nodes[node.ID] = node
+	}
+	resolution := nodes[closed.ID].Resolution
+	if resolution == nil {
+		t.Fatalf("the closed ask carries no resolution: %+v", nodes[closed.ID])
+	}
+	if resolution.Kind != "resolved" || resolution.Reason != "The reporting job reads them, as the log shows." ||
+		resolution.By.Kind == "" || resolution.At.IsZero() {
+		t.Fatalf("the closed ask's resolution = %+v, want the kind resolved, its reason, its writer and its time", resolution)
+	}
+	if nodes[closed.ID].Answer != nil {
+		t.Errorf("the closed ask carries an answer %+v", nodes[closed.ID].Answer)
+	}
+	for name, id := range map[string]string{"the open ask": open.ID, "the answered ask": answered.ID} {
+		if node := nodes[id]; node.Resolution != nil {
+			t.Errorf("%s carries a resolution %+v, want none", name, node.Resolution)
+		}
+	}
+	if nodes[answered.ID].Answer == nil {
+		t.Errorf("the answered ask lost its answer")
+	}
+}
