@@ -35,7 +35,7 @@ type routedRoundTripRead struct{ pattern, query string }
 var (
 	routedAskReads = []routedRoundTripRead{
 		{apitest.SingleAskRoute, ""},
-		{apitest.V2AskRoute, "include=thread"},
+		{v2AskRoute, "include=thread"},
 		{apitest.IssueAsksRoute, "thread=1"},
 		{apitest.V2IssueAsksRoute, "include=thread"},
 	}
@@ -212,7 +212,7 @@ type routedLists struct {
 	server              *api.ServerForTest
 	listenerURL         string
 	listings, inSession atomic.Int32
-	ask, reply          string
+	issue, ask, reply   string
 }
 
 func newRoutedLists(t *testing.T) *routedLists {
@@ -231,9 +231,9 @@ func newRoutedLists(t *testing.T) *routedLists {
 		lists.listings.Add(1)
 		lists.inSession.Add(open)
 	})
-	routed := apitest.RoutedIssueKey(t, noListener, "session:s1")
-	lists.ask = testserver.OpenAskAs(t, noListener, routed, "s1", "Routed question?")
-	lists.reply = apitest.SessionComment(t, noListener, "/api/v1/issues/"+routed+"/comments", map[string]any{"body": "A reply.", "ask_id": lists.ask}).ID
+	lists.issue = apitest.RoutedIssueKey(t, noListener, "session:s1")
+	lists.ask = testserver.OpenAskAs(t, noListener, lists.issue, "s1", "Routed question?")
+	lists.reply = apitest.SessionComment(t, noListener, "/api/v1/issues/"+lists.issue+"/comments", map[string]any{"body": "A reply.", "ask_id": lists.ask}).ID
 	storeFreshRouteRoster(t, database, listener.URL)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Identity: apitest.HeaderIdentity(database), Settle: time.Hour, EnvoyURL: listener.URL})
 	testwait.Receive(t, "the server's boot mark", api.ServerBootMarkForTest(served))
@@ -277,7 +277,8 @@ func TestAFailedRouteLookupLeavesTheRoutesOfTheAskListsUnknown(t *testing.T) {
 		t.Run(failure.name, func(t *testing.T) {
 			t.Parallel()
 			lists := newRoutedLists(t)
-			for _, target := range apitest.RoutedListTargets {
+			targets := append([]string{"/api/v1/asks/" + lists.ask, "/api/v1/issues/" + lists.issue + "/asks?thread=1"}, apitest.RoutedListTargets...)
+			for _, target := range targets {
 				if body := apitest.DispatchRequest(t, lists.served, http.MethodGet, target, nil, "alice").Body.String(); !strings.Contains(body, liveRouteMember) {
 					t.Fatalf("%s answers no live route before the failure: %s", target, body)
 				}
@@ -287,7 +288,7 @@ func TestAFailedRouteLookupLeavesTheRoutesOfTheAskListsUnknown(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, target := range slices.Repeat(apitest.RoutedListTargets, 2) {
+			for _, target := range slices.Repeat(targets, 2) {
 				if got, want := lists.Read(t, lists.served, target), lists.Read(t, lists.noListener, target); !reflect.DeepEqual(got, want) {
 					t.Errorf("%s with a failed lookup answers\n%v\nwant every route unknown and each other member as without a listener:\n%v", target, got, want)
 				}

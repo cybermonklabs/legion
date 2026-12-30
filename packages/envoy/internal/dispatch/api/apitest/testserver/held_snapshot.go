@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 )
 
 type HeldSnapshot struct {
@@ -26,8 +26,10 @@ func (*HeldSnapshot) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.Tra
 	return ctx
 }
 
+var heldInboxStatement = AskStatementFor(asks.Reader{Snoozes: "alice"}, asks.Waiting(nil, "", nil, false))
+
 func (h *HeldSnapshot) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if (data.SQL == api.InboxRowsQueryForTest(false) || data.SQL == api.AskSnapshotV2QueryForTest) && h.Armed.CompareAndSwap(true, false) {
+	if (data.SQL == heldInboxStatement || data.SQL == asks.SnapshotTime) && h.Armed.CompareAndSwap(true, false) {
 		h.Act()
 	}
 }

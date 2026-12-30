@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -20,7 +20,10 @@ func TestEachStatementOfTheAskListWorksOutTheCallersGrantOnce(t *testing.T) {
 	t.Parallel()
 	probe := newRelationProbe()
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: probe})
-	testserver.OpenAskAs(t, handler, apitest.RoutedIssueKey(t, handler, ""), "s1", "How often is the grant worked out?")
+	issue := apitest.RoutedIssueKey(t, handler, "")
+	for _, question := range []string{"How often is the grant worked out?", "And for a second ask?"} {
+		testserver.OpenAskAs(t, handler, issue, "s1", question)
+	}
 	read := asOfProbeRead{route: apitest.V2AsksRoute, target: "/api/v2/asks?project=TEST", caller: "alice"}
 	request := httptest.NewRequestWithContext(context.WithValue(t.Context(), probedRead{}, read), http.MethodGet, read.target, nil)
 	request.Header.Set("X-Dispatch-User", read.caller)
@@ -29,8 +32,8 @@ func TestEachStatementOfTheAskListWorksOutTheCallersGrantOnce(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", read.target, response.Code, response.Body.String())
 	}
-	if listed := apitest.DecodeBody[api.AskListV2ForTest](t, response); listed.Count != 1 || len(listed.Items) != 1 {
-		t.Fatalf("GET %s counts %d asks and lists %d, want the one ask", read.target, listed.Count, len(listed.Items))
+	if listed := apitest.DecodeBody[askroutes.AskListV2](t, response); listed.Count != 2 || len(listed.Items) != 2 {
+		t.Fatalf("GET %s counts %d asks and lists %d, want both asks", read.target, listed.Count, len(listed.Items))
 	}
 	var grants []float64
 	for _, statement := range probe.Recorded() {
