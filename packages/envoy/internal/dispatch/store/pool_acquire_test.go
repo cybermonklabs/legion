@@ -110,11 +110,12 @@ func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 			}
 			return conn.Release
 		},
-		poolTable[roomsPool].Name:       func(t *testing.T, p *Pool) func() { pool, err := p.Rooms(); return held(t, pool, err) },
-		poolTable[roomAppendsPool].Name: func(t *testing.T, p *Pool) func() { pool, err := p.RoomAppends(); return held(t, pool, err) },
-		poolTable[healthPool].Name:      func(t *testing.T, p *Pool) func() { pool, err := p.healthPool(); return held(t, pool, err) },
-		poolTable[compactionPool].Name:  func(t *testing.T, p *Pool) func() { pool, err := p.Compaction(); return held(t, pool, err) },
-		poolTable[horizonPool].Name:     func(t *testing.T, p *Pool) func() { pool, err := p.Horizon(); return held(t, pool, err) },
+		poolTable[roomsPool].Name:          func(t *testing.T, p *Pool) func() { pool, err := p.Rooms(); return held(t, pool, err) },
+		poolTable[documentChecksPool].Name: func(t *testing.T, p *Pool) func() { pool, err := p.DocumentChecks(); return held(t, pool, err) },
+		poolTable[roomAppendsPool].Name:    func(t *testing.T, p *Pool) func() { pool, err := p.RoomAppends(); return held(t, pool, err) },
+		poolTable[healthPool].Name:         func(t *testing.T, p *Pool) func() { pool, err := p.healthPool(); return held(t, pool, err) },
+		poolTable[compactionPool].Name:     func(t *testing.T, p *Pool) func() { pool, err := p.Compaction(); return held(t, pool, err) },
+		poolTable[horizonPool].Name:        func(t *testing.T, p *Pool) func() { pool, err := p.Horizon(); return held(t, pool, err) },
 		"listener": func(t *testing.T, p *Pool) func() {
 			conn, err := p.Listener(ctx)
 			if err != nil {
