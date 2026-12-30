@@ -37,6 +37,9 @@ LINE_SERVERS = {
         "main.serveFailureBuild": "on",
         "main.holdStopBuild": "on",
     }),
+    "dispatch_test_serve_failure": ("envoy-dispatch-serve-failure", {
+        "main.serveFailureBuild": "on",
+    }),
     "dispatch_test_sooner_kill_lines": ("envoy-dispatch-sooner-kill-lines", {
         "main.eventMarkIntervalBuild": "100ms",
         "main.holdLinesBuild": "on",
