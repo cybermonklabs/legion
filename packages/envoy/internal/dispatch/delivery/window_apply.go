@@ -73,12 +73,32 @@ type windowSource struct {
 	number          int
 	readinessStatus *windowReadinessStatus
 	readinessPolicy *windowReadinessPolicy
+	// orgRepos are the window's repositories of the organization whose own ruleset a
+	// repository_ruleset event names (windowOrganizationSource); repo is empty then.
+	orgRepos []string
+}
+
+// each is the sources that a delivery of s writes: s, or, for an event of an organization's ruleset,
+// one event of that ruleset for each of the organization's repositories.
+func (s windowSource) each() []windowSource {
+	if s.orgRepos == nil {
+		return []windowSource{s}
+	}
+	each := make([]windowSource, len(s.orgRepos))
+	for i, repo := range s.orgRepos {
+		each[i] = windowSource{repo: repo, p: map[string]string{"kind": "policy", "repo": repo, "action": s.p["action"]},
+			readinessPolicy: s.readinessPolicy}
+	}
+	return each
 }
 
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
 	readinessTopic := strings.HasSuffix(envelope.Topic, "."+contracts.GithubReadinessKind)
 	if (payload["kind"] == "policy" || envelope.GithubEvent == "repository_ruleset") && !readinessTopic {
 		return windowSource{}, nil
+	}
+	if org, owned, ok := windowOrganizationOf(repos, envelope.Topic); ok {
+		return windowOrganizationSource(org, owned, payload)
 	}
 	if payload["kind"] == "readiness_status" || payload["kind"] == "readiness_check_run" {
 		event := "status"
@@ -174,7 +194,9 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			Ruleset githubapp.BranchRulesetSnapshot `json:"repository_ruleset"`
 		}
 		if err := json.Unmarshal(body.Raw, &event); err != nil || event.Ruleset.ID <= 0 {
-			return malformed(errors.New("a ruleset delivery names no ruleset"))
+			source, err := malformed(errors.New("a ruleset delivery names no ruleset"))
+			source.p = map[string]string{"kind": "policy"} // its park owes the copy a read (parkWindowEvent)
+			return source, err
 		}
 		if event.Ruleset.Target != "branch" {
 			return windowSource{}, nil
@@ -203,6 +225,45 @@ func windowPayloadSource(repos []string, payload map[string]string, fields map[s
 }
 
 var windowKinds = map[string]bool{"pr": true, "review": true, "checks": true, "merge_group": true, "push": true, "policy": true}
+
+// windowOrganizationOf reads subject as an organization's readiness subject
+// (contracts.GithubOrganizationToken). It answers the organization as the subject spells it and the
+// repositories of repos that it owns, in the order of repos, where it owns any.
+func windowOrganizationOf(repos []string, subject string) (string, []string, bool) {
+	tokens := strings.Split(subject, ".")
+	if len(tokens) != 5 || tokens[0]+"."+tokens[1]+"." != contracts.GithubTopicPrefix ||
+		tokens[3] != contracts.GithubOrganizationToken || tokens[4] != contracts.GithubReadinessKind {
+		return "", nil, false
+	}
+	var owned []string
+	for _, repo := range repos {
+		if owner, _, _ := strings.Cut(repo, "/"); strings.EqualFold(contracts.SanitizeSubjectSegment(owner), tokens[2]) {
+			owned = append(owned, repo)
+		}
+	}
+	return tokens[2], owned, owned != nil
+}
+
+// windowOrganizationSource is the source of a repository_ruleset event of an organization's own
+// ruleset, delivered on the organization's readiness subject, for owned, the window's repositories of
+// that organization. GitHub's event does not say which of them the ruleset applies to: its
+// conditions can name repositories by name or by property, which the copy does not read. So each
+// repository's copy takes the ruleset's id alone, which leaves the copy unable to say what the rules
+// require, and the next pass reads that repository's rulesets again, those of its organization
+// included (readRulesOnce); a deletion is written as it is, since a deleted ruleset applies nowhere.
+func windowOrganizationSource(org string, owned []string, payload map[string]string) (windowSource, error) {
+	source := windowSource{orgRepos: owned}
+	id, err := strconv.ParseInt(payload["ruleset_id"], 10, 64)
+	if payload["kind"] != "policy" || !strings.EqualFold(contracts.SanitizeSubjectSegment(payload["org"]), org) || err != nil || id <= 0 {
+		return source, fmt.Errorf("%w: the delivery on the readiness subject of organization %s names no ruleset of it", errWindowMalformed, org)
+	}
+	witness := windowReadinessPolicy{Action: payload["action"], BranchRulesetSnapshot: githubapp.BranchRulesetSnapshot{ID: id}}
+	if at := envelopeTime(payload["ruleset_updated_at"]); at != nil {
+		witness.UpdatedAt = *at
+	}
+	source.p, source.readinessPolicy = map[string]string{"kind": "policy", "action": payload["action"]}, &witness
+	return source, nil
+}
 
 func windowSubjectOf(repos []string, subject string) (string, int, bool) {
 	tokens := strings.Split(subject, ".")
@@ -338,7 +399,7 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 		return nil
 	}
 	source, err := windowSourceOf(in.windowRepos, envelope, payload, fields)
-	if source.repo == "" {
+	if source.repo == "" && source.orgRepos == nil {
 		return nil
 	}
 	defer func() {
@@ -352,7 +413,7 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	if claimed, err := effectClaimed(ctx, in.pool, effectMergeWindow); err == nil && claimed {
 		return nil
 	}
-	if source.p["kind"] == "policy" {
+	if source.p["kind"] == "policy" && source.repo != "" {
 		source = in.fillRulesetWitness(ctx, source)
 	}
 	queueAt := windowQueueMoveAt(ctx, in.github, in.windowLog(), source)
@@ -409,14 +470,16 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, lo
 	if !claimed {
 		return nil
 	}
-	if err := writeWindowSource(ctx, tx, ci, log, source, queueAt); err != nil {
-		if errors.Is(err, errWindowMalformed) {
-			return err
+	for _, s := range source.each() {
+		if err := writeWindowSource(ctx, tx, ci, log, s, queueAt); err != nil {
+			if errors.Is(err, errWindowMalformed) {
+				return err
+			}
+			return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
 		}
-		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
-	}
-	if err := recordWindowPosition(ctx, tx, source.repo); err != nil {
-		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
+		if err := recordWindowPosition(ctx, tx, s.repo); err != nil {
+			return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
@@ -531,12 +594,17 @@ func (in *Intake) parkWindowSource(ctx context.Context, source windowSource, rea
 	if errors.As(cause, &owed) {
 		baseRef = owed.ref
 	}
-	alreadyRecorded, err = parkWindowEvent(ctx, in.pool, source.repo, source.number, reason, cause, baseRef)
+	repos := []string{source.repo}
+	if source.orgRepos != nil {
+		repos = source.orgRepos
+	}
+	rules := source.p["kind"] == "policy"
+	alreadyRecorded, err = parkWindowEvent(ctx, in.pool, repos, source.number, reason, cause, baseRef, rules)
 	if err != nil {
 		return false, fmt.Errorf("%w: park the event: %w", errWindowNotRecorded, errors.Join(cause, err))
 	}
 	in.windowLog().Error("dispatch delivery: parked a merge window event; the repair pass reads what it names",
-		"repo", source.repo, "number", source.number, "base_ref", baseRef, "reason", reason, "error", cause)
+		"repos", repos, "number", source.number, "base_ref", baseRef, "reason", reason, "rules_read_owed", rules, "error", cause)
 	return alreadyRecorded, nil
 }
 
@@ -547,7 +615,10 @@ func (in *Intake) windowLog() *slog.Logger {
 	return in.tuning.log
 }
 
-func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, baseRef string) (alreadyRecorded bool, err error) {
+// parkWindowEvent records, for each of repos, that an event of it was not applied: the repair it
+// owes, or a gap. Where the event named a ruleset (rules), each repository's copy of its rulesets owes
+// a read (oweWindowRulesRead).
+func parkWindowEvent(ctx context.Context, pool *store.Pool, repos []string, number int, reason string, cause error, baseRef string, rules bool) (alreadyRecorded bool, err error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
@@ -556,23 +627,30 @@ func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number 
 	if claimed, err := claimEffect(ctx, tx, effectMergeWindow); err != nil || !claimed {
 		return err == nil, err
 	}
-	if number > 0 && reason != windowRepairMalformed {
-		err = oweWindowRepair(ctx, tx, repo, number, reason)
-	} else {
-		err = recordWindowGap(ctx, tx, repo, fmt.Sprintf("a %s event of %s#%d was parked: %v", reason, repo, number, cause))
-	}
-	if err != nil {
-		return false, err
-	}
-	if baseRef != "" {
-		if _, err := tx.Exec(ctx, `
-			insert into merge_window_base_moves_owed (repo, base_ref, owed_at) values ($1, $2, clock_timestamp())
-			on conflict (repo, base_ref) do update set owed_at = excluded.owed_at`, repo, baseRef); err != nil {
+	for _, repo := range repos {
+		if number > 0 && reason != windowRepairMalformed {
+			err = oweWindowRepair(ctx, tx, repo, number, reason)
+		} else {
+			err = recordWindowGap(ctx, tx, repo, fmt.Sprintf("a %s event of %s#%d was parked: %v", reason, repo, number, cause))
+		}
+		if err != nil {
 			return false, err
 		}
-	}
-	if err := recordWindowPosition(ctx, tx, repo); err != nil {
-		return false, err
+		if rules && repo != "" {
+			if err := oweWindowRulesRead(ctx, tx, repo); err != nil {
+				return false, err
+			}
+		}
+		if baseRef != "" {
+			if _, err := tx.Exec(ctx, `
+				insert into merge_window_base_moves_owed (repo, base_ref, owed_at) values ($1, $2, clock_timestamp())
+				on conflict (repo, base_ref) do update set owed_at = excluded.owed_at`, repo, baseRef); err != nil {
+				return false, err
+			}
+		}
+		if err := recordWindowPosition(ctx, tx, repo); err != nil {
+			return false, err
+		}
 	}
 	return false, tx.Commit(ctx)
 }
@@ -607,15 +685,45 @@ func (in *Intake) parkPastCap(ctx context.Context, subject string, window *windo
 	return in.parkWindowSource(parkCtx, source, reason, window.err)
 }
 
+// windowUndecodable records a gap for each window repository that subject names, where its envelope
+// did not decode; on a readiness subject, which carries ruleset events, each one's copy of its
+// rulesets owes a read too (oweWindowRulesRead). It reports whether the envelope goes back.
 func (in *Intake) windowUndecodable(ctx context.Context, subject string, cause error) bool {
-	repo, _, ok := windowSubjectOf(in.windowRepos, subject)
-	if !ok {
+	var repos []string
+	if repo, _, ok := windowSubjectOf(in.windowRepos, subject); ok {
+		repos = []string{repo}
+	} else if _, owned, ok := windowOrganizationOf(in.windowRepos, subject); ok {
+		repos = owned
+	} else {
 		return false
 	}
-	if err := recordWindowGap(ctx, in.pool, repo, fmt.Sprintf("an envelope on %s did not decode: %v", subject, cause)); err != nil {
+	rules := strings.HasSuffix(subject, "."+contracts.GithubReadinessKind)
+	if err := recordWindowGaps(ctx, in.pool, repos, rules, fmt.Sprintf("an envelope on %s did not decode: %v", subject, cause)); err != nil {
 		in.tuning.log.Error("dispatch delivery: record the merge window's gap for an envelope that did not decode; handing it back", "subject", subject, "error", err)
 		return true
 	}
-	in.tuning.log.Error("dispatch delivery: an envelope of the merge window did not decode; its repository owes a cold start", "subject", subject, "repo", repo, "error", cause)
+	in.tuning.log.Error("dispatch delivery: an envelope of the merge window did not decode; its repositories owe a cold start", "subject", subject,
+		"repos", repos, "rules_read_owed", rules, "error", cause)
 	return false
+}
+
+// recordWindowGaps records a gap for each of repos, with reason, and where rules, that each one's
+// copy of its rulesets owes a read.
+func recordWindowGaps(ctx context.Context, pool *store.Pool, repos []string, rules bool, reason string) error {
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	for _, repo := range repos {
+		if err := recordWindowGap(ctx, tx, repo, reason); err != nil {
+			return err
+		}
+		if rules {
+			if err := oweWindowRulesRead(ctx, tx, repo); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit(ctx)
 }

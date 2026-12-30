@@ -322,8 +322,10 @@ const windowRulesUnreadTimeout = 30 * time.Second
 
 // unreadWindowRules records that the read at a server start, begun at started, failed. The copy
 // keeps its rulesets and its boundary, but row windowRulesReadID no longer says that a read wrote it,
-// so the copy cannot say what the rules require until a read succeeds: a ruleset of the organization
-// changes with no event, so the copy an earlier start read can hold rules GitHub no longer applies.
+// so the copy cannot say what the rules require until a read succeeds: GitHub's events do not cover
+// every change (a delivery can be lost, and GitHub lists the event for no enterprise webhook, so an
+// enterprise's ruleset may send none), so the copy an earlier start read can hold rules GitHub no
+// longer applies.
 // The rule columns leave the rules unread (merge_queue null), so the merge bot starts no group and
 // lands nothing, and the readiness of the repository's pull requests goes, as for a
 // repository_ruleset event. A read on another process that began after started and succeeded
@@ -365,6 +367,27 @@ func (r *WindowReconcile) unreadWindowRules(ctx context.Context, repo windowRepo
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// oweWindowRulesRead records that an event of repo's rulesets was not applied: it was parked, or its
+// envelope did not decode. Row windowRulesReadID no longer says that a read wrote the copy, so the
+// copy cannot say what the rules require until the next pass reads the rulesets again
+// (readRulesOnce); the rule columns leave the rules unread, and the readiness of the repository's
+// pull requests goes, as for a repository_ruleset event.
+func oweWindowRulesRead(ctx context.Context, tx pgx.Tx, repo string) error {
+	if err := lockReadinessPolicy(ctx, tx, repo); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `update merge_window_readiness_policy_fences
+		set recorded_at = clock_timestamp(), witness = jsonb_set(witness, '{action}', to_jsonb($3::text))
+		where repo = $1 and ruleset_id = $2 and witness->>'action' = $4`,
+		repo, windowRulesReadID, windowRulesUnreadAction, windowRulesReadAction); err != nil {
+		return err
+	}
+	if err := refreshWindowRepositoryRules(ctx, tx, repo); err != nil {
+		return err
+	}
+	return invalidateWindowReadiness(ctx, tx, windowSource{repo: repo, p: map[string]string{"kind": windowRulesReadKind}})
 }
 
 // refreshWindowRepositoryRules writes repo's rule columns of merge_window_repositories from its
