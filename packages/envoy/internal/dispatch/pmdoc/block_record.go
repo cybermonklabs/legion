@@ -96,7 +96,7 @@ func (l *Layout) measuredBlockAt(block *Node, own string, index int, labels Foot
 	record := blockRecord{
 		weight: saturatedCount(measure.weight), nodes: saturatedCount(measure.nodes), padding: saturatedCount(measure.padding),
 		spanless: saturatedCount(spanless), written: saturatedCount(written), tasks: int32(progress.Total), checked: int32(progress.Done),
-		id: block.ID(), typ: block.Type,
+		typ: block.Type,
 	}
 	if measure.read == nil {
 		record.flags |= blockReadsBack
