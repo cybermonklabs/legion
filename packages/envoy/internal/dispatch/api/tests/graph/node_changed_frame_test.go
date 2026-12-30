@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
@@ -129,7 +130,7 @@ func TestNoFrameOfANodeChangedShowsItsWritingSessionToAnotherSession(t *testing.
 			}
 			ids := writer.controls(write, requirement)
 
-			stored, err := rig.Served.ReadEventRows(t.Context(), model.BrowserActor(apitest.BrokerTestPerson),
+			stored, err := rig.Served.ReadEventRows(core.AsServerForTest(store.WithSystemWork(t.Context())), model.BrowserActor(apitest.BrokerTestPerson),
 				core.EventSelect+` where e.issue_key = $1 and (e.type = 'node.changed' or e.payload->>'id' = any($2)) order by e.id`,
 				other.Issue, ids)
 			if err != nil {

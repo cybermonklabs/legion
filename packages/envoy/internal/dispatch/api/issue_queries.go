@@ -1087,11 +1087,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	switch {
 	case parts.conversationNodes && !atCut:
-		viewer, held := core.ViewerFrom(ctx)
-		if !held {
-			viewer = *model.ServerViewer
-		}
-		first.Queue(issueCommentCountAndConversationNodesStatement, key, refs.VisibilityArg(who), access.VisibilityArgument(viewer)).QueryRow(func(row pgx.Row) error {
+		first.Queue(issueCommentCountAndConversationNodesStatement, key, refs.VisibilityArg(who), access.VisibilityArgument(core.ViewerFrom(ctx))).QueryRow(func(row pgx.Row) error {
 			var held bool
 			if err := row.Scan(&read.commentCount, &held); err != nil {
 				return err
