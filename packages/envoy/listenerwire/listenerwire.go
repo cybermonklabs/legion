@@ -213,7 +213,9 @@ const (
 	// access token may not hold (another project's at an edge listener, or a private project's the
 	// token does not name) with a failure.
 	CodeEdgeReleaseFailed = "edge_release_failed"
-	// CodeLegionRegistryUnavailable: the listener has not opened the Legion agent registry.
+	// CodeLegionRegistryUnavailable: the listener holds no usable open handle on the Legion agent
+	// registry: it has not opened the bucket, or it opened it and then could not move it to a new
+	// NATS connection.
 	CodeLegionRegistryUnavailable = "legion_registry_unavailable"
 	// CodeListenerStopping: the listener is stopping; the client opens its relay socket on another
 	// replica.
@@ -221,6 +223,9 @@ const (
 	// CodeRelaySocketsFull: the replica holds the most relay sockets it serves; the client opens its
 	// socket on another replica.
 	CodeRelaySocketsFull = "relay_sockets_full"
+	// CodeBodyBudgetFull: a webhook delivery's body found no room in the listener's webhook body
+	// budget within the route's wait for room, so the delivery was not taken and nothing published.
+	CodeBodyBudgetFull = "body_budget_full"
 )
 
 // IsCode reports whether code is one of the codes above, which are every code a listener writes.
@@ -266,6 +271,7 @@ var codes = map[string]struct{}{
 	CodeLegionRegistryUnavailable: {},
 	CodeListenerStopping:          {},
 	CodeRelaySocketsFull:          {},
+	CodeBodyBudgetFull:            {},
 }
 
 const (

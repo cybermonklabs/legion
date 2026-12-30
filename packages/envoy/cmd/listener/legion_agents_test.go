@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,8 +16,10 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unsafe"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -519,6 +522,119 @@ func TestABatchFailureAnswersItsOwnStatusWithWhatItWrote(t *testing.T) {
 		if failure.Written != 2 || !strings.Contains(failure.Error, "wrote 2 of 3 legion agents, then entries[2]: "+tc.cause.Error()) {
 			t.Fatalf("%s: body %s, want written 2 and the failed entry's cause", tc.name, recorder.Body.String())
 		}
+	}
+}
+
+// movingLegionKV moves a Legion registry record just before each conditional write of it: it
+// stores the record's current value again, so JetStream answers the write that the record's last
+// sequence is not the one the write names, as it does when another writer stored the record
+// between the registry's read and its write.
+type movingLegionKV struct {
+	natsgo.KeyValue
+	moves *atomic.Int64
+}
+
+func (kv movingLegionKV) move(key string) {
+	entry, err := kv.KeyValue.Get(key)
+	if err != nil {
+		return
+	}
+	if _, err := kv.KeyValue.Put(key, entry.Value()); err == nil {
+		kv.moves.Add(1)
+	}
+}
+
+func (kv movingLegionKV) Create(key string, value []byte) (uint64, error) {
+	kv.move(key)
+	return kv.KeyValue.Create(key, value)
+}
+
+func (kv movingLegionKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	kv.move(key)
+	return kv.KeyValue.Update(key, value, last)
+}
+
+func (kv movingLegionKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return movingLegionJS{KeyValue: inner, kv: kv}
+}
+
+type movingLegionJS struct {
+	jetstream.KeyValue
+	kv movingLegionKV
+}
+
+func (j movingLegionJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	j.kv.move(key)
+	return j.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (j movingLegionJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	j.kv.move(key)
+	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
+// moveLegionRecordsBeforeEachClaim swaps the listener's Legion registry handle for one that moves
+// each record just before the registry's conditional write of it, and counts the moves.
+func moveLegionRecordsBeforeEachClaim(t *testing.T, l *legionListener) *atomic.Int64 {
+	t.Helper()
+	agents := reflect.ValueOf(l.deps.legionAgents.state.Load().store).Elem()
+	muField := agents.FieldByName("kvMu")
+	if muField.Type() != reflect.TypeOf(sync.RWMutex{}) {
+		t.Fatalf("legionagents.Store.kvMu is %s, want sync.RWMutex: moveLegionRecordsBeforeEachClaim locks it as one", muField.Type())
+	}
+	mu := (*sync.RWMutex)(unsafe.Pointer(muField.UnsafeAddr()))
+	field := agents.FieldByName("kv")
+	handle := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
+	moves := new(atomic.Int64)
+	mu.Lock()
+	defer mu.Unlock()
+	old := handle.Interface().(bus.KeyValue)
+	moving := movingLegionKV{KeyValue: old.Legacy(), moves: moves}
+	handle.Set(reflect.ValueOf(bus.NewKeyValue(moving, watchHandleFor(moving, old.WatchHandle()), old.Streams())))
+	return moves
+}
+
+// A Legion registry write whose record moves under each of its claims gives up after the last one.
+// JetStream answered every conditional write that the record had changed, so the 503 names a store
+// conflict, not a bus that did not answer. Its error keeps the words deployed clients read, and a
+// batch still says how many of its entries it wrote. A write of a record nothing moves still
+// answers 200 through the same handle.
+func TestALegionRegistryWriteWhoseRecordMovesUnderEveryClaimIsAStoreConflict(t *testing.T) {
+	t.Parallel()
+	l := newLegionListener(t, setupPublishTestClient(t))
+	raced := legionEntry("ses-raced", "INFRA-448", "tester", "2026-10-26T03:15:00Z")
+	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-raced", raced)
+	moves := moveLegionRecordsBeforeEachClaim(t, l)
+	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-unraced", legionEntry("ses-unraced", "INFRA-448", "reviewer", "2026-10-26T03:20:00Z"))
+	if got := moves.Load(); got != 0 {
+		t.Fatalf("the write of a new record moved a record %d times, want none: only a stored record moves", got)
+	}
+
+	const head = "envoy: the legion agent registry did not answer: "
+	const gaveUp = "claim legion agent ses-raced: its key moved under 3 claims in a row: "
+	recorder := l.do(t, http.MethodPut, "/v1/legion/agents/sessions/ses-raced", raced)
+	answer := decodeLegion[listenerwire.APIError](t, recorder.Body.String())
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
+		!strings.HasPrefix(answer.Error, head+gaveUp) || answer.Code != listenerwire.CodeStoreConflict {
+		t.Fatalf("an entry write whose record moved under every claim = %d (Retry-After %q) %s; want 503, Retry-After 1, an error that opens with %q and the code %s",
+			recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String(), head+gaveUp, listenerwire.CodeStoreConflict)
+	}
+	if got := moves.Load(); got != 3 {
+		t.Fatalf("the record moved %d times under the entry write, want once before each of its 3 claims", got)
+	}
+	t.Logf("the entry write answered %s", recorder.Body.String())
+
+	batch := `{"entries":[` + legionEntry("ses-batched", "INFRA-449", "reviewer", "2026-10-26T03:25:00Z") + "," + raced + `]}`
+	recorder = l.do(t, http.MethodPut, "/v1/legion/agents", batch)
+	failure := decodeLegion[legionAgentBatchFailure](t, recorder.Body.String())
+	if want := head + "wrote 1 of 2 legion agents, then entries[1]: " + gaveUp; recorder.Code != http.StatusServiceUnavailable ||
+		recorder.Header().Get("Retry-After") != "1" || failure.Written != 1 || !strings.HasPrefix(failure.Error, want) ||
+		failure.Code != listenerwire.CodeStoreConflict {
+		t.Fatalf("a batch whose second record moved under every claim = %d (Retry-After %q) %s; want 503, Retry-After 1, written 1, an error that opens with %q and the code %s",
+			recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String(), want, listenerwire.CodeStoreConflict)
+	}
+	if got := moves.Load(); got != 6 {
+		t.Fatalf("the record moved %d times after the batch, want 3 more, once before each of its claims", got)
 	}
 }
 

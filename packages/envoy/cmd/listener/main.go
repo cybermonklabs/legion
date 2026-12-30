@@ -534,12 +534,14 @@ func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server
 
 const listenerIdleTimeout = 650 * time.Second
 
+// openWebhooks opens each webhook route behind checkRefusalCodes, which judges every 503 the route
+// writes, however it writes it.
 func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), copyOpts ...webhook.GitHubOption) {
-	routes := http.NewServeMux()
+	routes := refusalCheckedRoutes{http.NewServeMux()}
 	for _, hook := range hooks {
 		routes.Handle(hook.path, hook.handler(publisher, lane, ciStore, mergeState, followers, copyOpts...))
 	}
-	gate.open(routes)
+	gate.open(routes.mux)
 }
 
 func openV1Routes(gate *startingGate, ready *listenerDeps, served *atomic.Pointer[listenerDeps], machineID string, logger *logging.Logger, listeningAt time.Time) {
@@ -942,7 +944,7 @@ func main() {
 	copyStaleAnswers := met.NewCounter(ciCopyStaleEpochMetric, "Reads of the ENVOY_CI_COPIES epoch answered with the epoch of a stream that a newer one had replaced before the read was sent (a server that still holds the deleted stream answered as its leader); see the deploy README, Recreating ENVOY_CI_COPIES")
 	copyStaleAnswers.Declare()
 	for _, hook := range hooks {
-		mux.Handle(hook.path, webhookGate)
+		mux.Handle(hook.path, checkRefusalCodes(webhookGate))
 	}
 	apiAuthConfig.requests = newListenerRequests(met)
 	apiAuthConfig.proxyRefusals = newProxyRefusals(met)

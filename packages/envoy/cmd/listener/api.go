@@ -151,7 +151,7 @@ func hasCaseVariantSibling(keys map[string]json.RawMessage, exact string) bool {
 }
 
 func writeJSON(w http.ResponseWriter, status int, value interface{}) {
-	if status == http.StatusServiceUnavailable {
+	if status == http.StatusServiceUnavailable && !refusalCodesChecked(w) {
 		requireRefusalCode(value)
 	}
 	encodeJSON(w, status, value)
@@ -3858,7 +3858,10 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return stored, landed || stored
 }
 
-func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logger *logging.Logger) {
+// registerV1Routes registers each /v1 route behind checkRefusalCodes, which judges every 503 the
+// route writes, however it writes it.
+func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, logger *logging.Logger) {
+	v1 := refusalCheckedRoutes{mux}
 	v1.Handle(subscribeRoute, d.records.registrationRoute(subscribeHandler(d, machineID, logger)))
 	v1.HandleFunc("/v1/interests/unsubscribe", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

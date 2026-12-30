@@ -58,9 +58,10 @@ func TestAStoreAnswerNamesItsCauseInItsCode(t *testing.T) {
 	}
 }
 
-// codeless finds the 503 body requireRefusalCode holds a route to: one that holds an error and
-// names no code listenerwire exports, so an empty code, a blank one or one no client knows. A body
-// with a known code, or with no error at all, is no codeless refusal.
+// codeless finds the 503 body requireRefusalCode and checkRefusalCodes hold a route to: one that
+// holds an error and names no code listenerwire exports, so an empty code, a blank one or one no
+// client knows, and one that is no JSON object at all, as http.Error writes it. A body with a known
+// code, or a JSON object with no error at all, is no codeless refusal.
 func TestCodelessFindsARefusalThatNamesNoCode(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -80,11 +81,72 @@ func TestCodelessFindsARefusalThatNamesNoCode(t *testing.T) {
 		{`{"code":"service_starting","error":"service starting"}`, false},
 		{`{"code":"no_grant","error":"no grant","reason":"no_grant"}`, false},
 		{`{"status":"starting"}`, false},
-		{`not json`, false},
+		{"not json\n", true},
+		{"service unavailable\n", true},
+		{"", true},
+		{"null", true},
+		{`"service starting"`, true},
 	} {
 		if got := codeless([]byte(row.body)); got != row.codeless {
 			t.Errorf("codeless(%s) = %t, want %t", row.body, got, row.codeless)
 		}
+	}
+}
+
+// The writer checkRefusalCodes serves a route through finds a codeless 503 however the route
+// writes it: through writeJSON, through http.Error or with a bare WriteHeader. A coded 503 and an
+// answer of another status are no codeless refusal. Each row drives a writer directly, so nothing
+// is noted for TestMain to fail the run with.
+func TestACheckedRouteFindsACodeless503HoweverItIsWritten(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		write    func(http.ResponseWriter)
+		codeless bool
+	}{
+		{"http.Error", func(w http.ResponseWriter) {
+			http.Error(w, "envoy: the message bus did not answer: x", http.StatusServiceUnavailable)
+		}, true},
+		{"a bare WriteHeader", func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) }, true},
+		{"writeJSON with no code", func(w http.ResponseWriter) {
+			writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: "service starting"})
+		}, true},
+		{"writeJSON with a known code", func(w http.ResponseWriter) {
+			writeOutage(w, listenerwire.CodeServiceStarting, "service starting")
+		}, false},
+		{"http.Error with another status", func(w http.ResponseWriter) {
+			http.Error(w, "invalid signature", http.StatusUnauthorized)
+		}, false},
+		{"a 503 after the body began as a 200", func(w http.ResponseWriter) {
+			_, _ = w.Write([]byte("ok"))
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}, false},
+	} {
+		recorder := httptest.NewRecorder()
+		checked := &refusalCheckedWriter{ResponseWriter: recorder}
+		row.write(checked)
+		if got := checked.codeless(); got != row.codeless {
+			t.Errorf("%s: codeless = %t, want %t (status %d, body %q)", row.name, got, row.codeless, recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
+// A request whose writer already passes through checkRefusalCodes, under writers that wrap it, is
+// not checked a second time, so one codeless 503 is noted once.
+func TestARouteCheckedTwiceJudgesItsAnswerOnce(t *testing.T) {
+	t.Parallel()
+	var served http.ResponseWriter
+	inner := checkRefusalCodes(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { served = w }))
+	outer := checkRefusalCodes(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inner.ServeHTTP(&recordedResponse{ResponseWriter: w}, r)
+	}))
+	outer.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	wrapped, ok := served.(*recordedResponse)
+	if !ok {
+		t.Fatalf("the inner route was served %T, want the *recordedResponse its caller passed: a second check would judge the answer twice", served)
+	}
+	if _, ok := wrapped.ResponseWriter.(*refusalCheckedWriter); !ok || !refusalCodesChecked(served) {
+		t.Fatalf("the writer under the inner route is %T, want the outer check's *refusalCheckedWriter", wrapped.ResponseWriter)
 	}
 }
 

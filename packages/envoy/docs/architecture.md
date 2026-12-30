@@ -357,17 +357,25 @@ Every listener but an edge one and the one beside Dispatch holds a request made 
 
 ### Refusal codes
 
-Every `503` refusal of a `/v1` route names its cause in its `code`,
+Every `503` refusal of a `/v1` route or a webhook route names its cause in its `code`,
 so a client tells the causes apart without reading the answer's words.
 `listenerwire` owns each code (`listenerwire.Code…`),
 and the listener writes them from there.
-A `503` written with no code, or with a code `listenerwire` does not export (`listenerwire.IsCode`), is a fault of its route:
-`writeJSON` logs it as an error (`requireRefusalCode`),
-and a run of the listener's own tests in which any handler wrote one fails.
+A `503` with no code, with a code `listenerwire` does not export (`listenerwire.IsCode`), or with a body that is no JSON object is a fault of its route.
+`checkRefusalCodes` serves each `/v1` route (`registerV1Routes`), the whole `/v1` handler with its starting gate and API auth (`v1API`), and each webhook route and its gate (`openWebhooks`) through a writer that judges every `503` written through it, by whatever call: `writeJSON`, `http.Error`, or `WriteHeader` and `Write`.
+Where no such writer serves the request, as when a test calls a handler itself, `writeJSON` judges the `503` it writes (`requireRefusalCode`),
+and a `503` written another way is not judged.
+A running listener logs a fault as an error,
+and a run of the listener's own tests fails on any fault a test drove the listener to, whether or not that test read the answer.
 A listener a test starts as a separate process only logs it,
 so such a test catches a wrong or missing code only where it asserts the code itself.
 A refusal of what the caller sent, which the caller must change before it asks again, names no code.
-`/healthz` is a probe, not a refusal, and names none either.
+`/readyz` and `/healthz` are probes, not refusals: their `503` says the listener is not ready or not healthy, names no code, and is served outside the check.
+
+A webhook route's `503` is the same JSON refusal, its `error` keeping the words it had (`service unavailable`, `webhook body budget full`).
+Its code is `body_budget_full` when the delivery's body found no room,
+and otherwise names the bus's answer as a `/v1` route names it (`webhook.failureCode`):
+`maybe_stored`, `stream_full`, `not_sent`, `store_conflict` or `bus_unanswered`.
 
 | Code | Status | Cause |
 | --- | --- | --- |
@@ -386,7 +394,7 @@ A refusal of what the caller sent, which the caller must change before it asks a
 | `not_sent` | 503 | Nothing was sent, since the deployed stream does not capture the topic |
 | `maybe_stored` | 503 | An earlier attempt went out unanswered or is still in process, so the stream may hold the message |
 | `stored_copy_unread` | 503 | The stream already knew the message's id, and the listener has no copy it can answer with: it could not read one, found none at the sequence named, or, on a kept role publish, found one that had ended and then failed to keep the message again. The sender sends again under the same key |
-| `store_conflict` | 503 | The store answered that the record changed under the request or is gone, or that it changed under every attempt of a write that then gave up; the error of the last keeps the words of a bus that did not answer, which deployed clients read |
+| `store_conflict` | 503 | The store answered that the record changed under the request or is gone, or that it changed under every attempt of a write that then gave up, a Legion registry write among them; the error of the last keeps the words of a bus that did not answer, which deployed clients read |
 | `malformed_record` | 503 | A record this build cannot decode: an interest record, a role claim, or a known-session record (also the `500` of a Legion registry record) |
 | `role_claim_not_written` | 503 | A role claim that wrote no claim, the starting gate's included |
 | `handover_unrecorded` | 503 | A claim that landed and stands, whose hand-over was not finished: the hand-over record or the notice of a pending hand-over did not store, or whether the claim may hand over the messages of the session it replaces could not be read |
@@ -398,9 +406,10 @@ A refusal of what the caller sent, which the caller must change before it asks a
 | `known_record_unreadable` | 503 | The session's known-session record could not be read or cleared before the registration |
 | `answer_unrecorded` | 503 | The registration's known-session record was not written, because a record was written since its admission or the store refused the write, so the record may name another principal |
 | `edge_release_failed` | 503 | The bus answered the release of a refused role's claim with a failure |
-| `legion_registry_unavailable` | 503 | The `legion_agents` bucket is not open, for the Legion routes and for a send whose target's Legion entry the private rule needs |
+| `legion_registry_unavailable` | 503 | The listener holds no usable open handle on the `legion_agents` bucket: it has not opened it, or it opened it and then could not move it to a new NATS connection; for the Legion routes and for a send whose target's Legion entry the private rule needs |
 | `listener_stopping` | 503 | A relay socket asked of a listener that is stopping |
 | `relay_sockets_full` | 503 | A relay socket past the replica's cap |
+| `body_budget_full` | 503 | A webhook delivery whose body found no room in the webhook body budget within the route's wait for room |
 | `holder_condition_failed` | 409 | `POST /v1/roles/set-if-holder` found the role held by another session the caller may see |
 | `role_not_kept` | 404 | A role send with no `source_session` found no live holder, and nothing was kept |
 
@@ -2626,14 +2635,15 @@ two from how long a cache and the known-session store have gone without a read t
 one whose read of the newest record of its keys failed or timed out, or how long a read has waited
 for that record, and one from the time the role
 claim copy's last whole read completed. The webhook routes keep
-every answer and status they had, and `/healthz` every answer but a check's that did not answer;
+every status they had and the words of every answer, a `503`'s now in a JSON refusal with its code,
+and `/healthz` every answer but a check's that did not answer;
 what changed is how long a silent bus can hold them.
 
 | Path | Bus work | Bound | A call that did not answer |
 | --- | --- | --- | --- |
-| `/webhook/github`, a check_suite or check_run | CI record writes (`cistore.Store.Record`, `RecordSuite`) | each record 4 s (`cistore.RecordWait`: the wait for a write it queues behind and its own 2 s write budget), every KV call included; the request's work stops at least 500 ms before the socket's write deadline | `503 service unavailable`, as a failed record |
-| `/webhook/github`, any other event | publishes | the request and its work deadline, at least 500 ms before the socket's write deadline; each publish also has the bus's own limit (2 s for the CI lane, 5 s for the other publishes) | `503 service unavailable` |
-| `/webhook/slack` | publishes | 2.5 s from the handler's start (`webhook.SlackAnswerBudget`), inside the 3 s Slack waits | `503 service unavailable` |
+| `/webhook/github`, a check_suite or check_run | CI record writes (`cistore.Store.Record`, `RecordSuite`) | each record 4 s (`cistore.RecordWait`: the wait for a write it queues behind and its own 2 s write budget), every KV call included; the request's work stops at least 500 ms before the socket's write deadline | `503 service unavailable` with code `bus_unanswered`, as a failed record |
+| `/webhook/github`, any other event | publishes | the request and its work deadline, at least 500 ms before the socket's write deadline; each publish also has the bus's own limit (2 s for the CI lane, 5 s for the other publishes) | `503 service unavailable` with the code of the bus's answer, `bus_unanswered` or `maybe_stored` |
+| `/webhook/slack` | publishes | 2.5 s from the handler's start (`webhook.SlackAnswerBudget`), inside the 3 s Slack waits | `503 service unavailable` with the code of the bus's answer, `bus_unanswered` or `maybe_stored` |
 | `/healthz` | flush, each cache's KV ping, the active durable's info read (confirmed after 250 ms if unbound), and the fresh selection sentinel until first admission, then again only after a refusal | 3 s from the request's start, shared (`healthzBudget`), inside the answer's own 5 s (`healthzDeadline`) | `503 unhealthy` naming the dependency and `context deadline exceeded`, except that the flush answers `nats unavailable` alone, and a fresh selection that cannot be read gives `503 starting` before first admission and `200 degraded` after it; a check that answered with a failure keeps its answer (`200 degraded` or `503 unhealthy`) |
 | `/healthz`, the KV watch rebuild | none: the stall the bus client recorded for its reconnect hooks (`bus.Client.HookStall`) | a minute of hooks due with no run that succeeded (`bus.RepairGrace`) | `200 degraded`, `KV watch rebuild unavailable: <last rewatch error> (no rebuild has succeeded for 1m0s)`, the stall alone when no run has failed behind it. When only the fixed naming mode's cutover marker read fails (`bus.ErrMarkerRead`), the answer names `cutover marker read unavailable: <the read's error> (no read has succeeded for 1m0s)`. When both the marker read and another recovery hook fail, it names `KV watch rebuild and cutover marker read unavailable: <both errors> (no rebuild or read has succeeded for 1m0s)`. Either marker failure includes `"bucket": "envoy_session_consumers"` and `"key": "envoy.bucket"`. A marker failure alone means the rebuild succeeded, but the hooks continue after an error, so a marker failure beside a rebuild failure does not mean the caches are current. The stall is read last, on the active pod's answer and a standby's alike (`okAnswer`), so every refusal above stands and a report the pod already carries - a failing takeover, a durable lag that could not be read - keeps its place with the stall named after it. It is deliberately not a refusal, since the ECS container health check and GKE's readiness probe both read `/healthz`, so refusing would unroute or replace a pod whose caches still hold what they warmed up with and its replacement would rebuild into the same failing rewatch with caches that warm up empty, holding, within its limits (`followed_undecided.go`), the followed messages the running pod's stale caches still place. The state pages through the `<N>-reconnect-hooks-stalled` alarm on the bus's ERROR `envoy nats reconnect hooks have not succeeded` instead. A shorter stall keeps the answer the checks above gave, since the bus runs the failed hooks again within seconds. |
 | `/healthz`, a cache's reads | none: how long the watcher of the interest, session or CI cache has gone without a read of its bucket that completed, since a read that could not read the newest record of its keys from the stream's leader or did not get that record from its consumer within the scan idle timeout, or how long one read has waited for that record (`kvCache.ReadErr`, `kvwatch.Watcher.ReadErr`). Only those reads count: a read whose scan timed out, for one, does not. The role claim cache is left out (`listenerCache.readsReportedApart`): its view and its repair rows report its reads that do not complete | the copy's stale bound: 2 minutes, or half the bucket's maximum age when that is shorter | `200 degraded`, `<cache> KV read unavailable: <watcher> (KV bucket <bucket>): kvwatch: no read of the bucket completed for <age> ...`, with every field of the healthy answer kept, and judged after every check that can answer `503`; deliberately not a refusal, since a read that completes repairs the copy and the watcher reads its bucket again by itself, so a `503` would take a serving listener out of service for a state that repairs itself |

@@ -76,8 +76,10 @@ func isListRead(r *http.Request) bool {
 	return r.Method == http.MethodGet && (r.URL.Path == "/v1/sessions" || r.URL.Path == "/v1/interests/")
 }
 
+// v1API serves /v1 behind checkRefusalCodes, so the check also judges the 503s the starting gate
+// and API auth write before a route runs.
 func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
-	return recordMessageRequests(auth.logger, gate.ahead(apiAuth(auth, gate)))
+	return checkRefusalCodes(recordMessageRequests(auth.logger, gate.ahead(apiAuth(auth, gate))))
 }
 
 // readyzHandler answers a probe, not a request it refuses, so its 503 names no code.
