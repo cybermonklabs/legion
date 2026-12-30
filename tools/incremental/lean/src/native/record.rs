@@ -66,6 +66,9 @@ pub struct Record {
     pub read: Vec<String>,
     /// Why the step's result holds in this checkout alone, where a program of it learned where the root is.
     pub bound: Option<String>,
+    /// The output's bytes, where the look for the root read them, for the look for paths after it
+    /// ([`super::holds_a_path`]): a library can have hundreds of megabytes.
+    pub bytes: Option<Vec<u8>>,
 }
 
 impl Record {
@@ -92,6 +95,7 @@ impl Record {
             names: HashSet::new(),
             read: Vec::new(),
             bound: None,
+            bytes: None,
         }
     }
 
@@ -105,7 +109,7 @@ impl Record {
     /// path in the output, and the output holds neither the root's path nor its real path. A script, a program of the
     /// project, or one beside the C tools that the step names binds the step to its checkout, whatever its name: it can
     /// use the directory without a trace of it in the output.
-    fn is_free(&self, programs: &BTreeSet<String>) -> Result<(), String> {
+    fn is_free(&mut self, programs: &BTreeSet<String>) -> Result<(), String> {
         let Some(installed) = &self.installed else { return Err("where its C tools are is not known".into()) };
         let is_tool = |program: &&String| {
             let path = Path::new(program);
@@ -126,11 +130,10 @@ impl Record {
         }
         let bytes = std::fs::read(&self.output).map_err(|error| format!("its output can not be read: {error}"))?;
         let real = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
-        let holds = |root: &Path| {
-            let root = root.as_os_str().as_encoded_bytes();
-            bytes.windows(root.len()).any(|at| at == root)
-        };
-        if holds(&self.root) || holds(&real) {
+        let holds = |root: &Path| memchr::memmem::find(&bytes, root.as_os_str().as_encoded_bytes()).is_some();
+        let holds_root = holds(&self.root) || holds(&real);
+        self.bytes = Some(bytes);
+        if holds_root {
             return Err("its output holds where the root is".into());
         }
         Ok(())
