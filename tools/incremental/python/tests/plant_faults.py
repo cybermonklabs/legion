@@ -271,6 +271,16 @@ FAULTS = {
         "    if (out == 1) return (void)seen_before(hash_of(hash_of(1469598103934665603u ^ (unsigned char)'D', path, strlen(path)), \"\", 0));\n",
         "counts_beside_an_import or started_python",
     ),
+    "a look says nothing of what it found": (
+        "int is_known = kind == 'l' && !K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW);",
+        "int is_known = 0; (void)s;",
+        "says_whether_it_found",
+    ),
+    "a look at a link says what it leads to": (
+        "int is_known = kind == 'l' && !K4(SYS_newfstatat, dir, path, &s, AT_SYMLINK_NOFOLLOW);",
+        "int is_known = kind == 'l' && !K4(SYS_newfstatat, dir, path, &s, 0);",
+        "says_whether_it_found",
+    ),
     "a rename leaves its old name there": (
         "note_at(swapped ? 'w' : 'g', 0, od, old, from);",
         "(void)old;",
