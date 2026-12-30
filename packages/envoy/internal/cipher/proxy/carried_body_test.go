@@ -2,9 +2,13 @@ package proxy
 
 import (
 	"context"
+	"crypto/tls"
+	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -322,5 +326,96 @@ func TestATokenRequestThatOutlivesItsCommandAndItsGrantIsRefused(t *testing.T) {
 	awaitCalls(t, c.registry, 0)
 	if refusals := c.r.logs.refusals(); len(refusals) != 1 || refusals[0].fields["code"] != codeGrantNotLive {
 		t.Errorf("the proxy logged the refusals %v; want one, coded %s", refusals, codeGrantNotLive)
+	}
+}
+
+type bufferedOutputFunc func(*http.Request) (*http.Response, error)
+
+func (f bufferedOutputFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type bodyReadFunc struct {
+	io.Reader
+	firstRead func()
+}
+
+func (b *bodyReadFunc) Read(p []byte) (int, error) {
+	if b.firstRead != nil {
+		b.firstRead()
+		b.firstRead = nil
+	}
+	return b.Reader.Read(p)
+}
+
+func TestBufferedCallsUseRefreshedCredentials(t *testing.T) {
+	for _, mode := range []string{"AWS", "Slack"} {
+		t.Run(mode, func(t *testing.T) {
+			grants := newFakeGrants()
+			r := &rig{grants: grants}
+			var req *http.Request
+			var name, password string
+			const body = `{"channel":"C0ALLOWED1","text":"hello"}`
+			a, b := requests.AirlockSecret{}, requests.AirlockSecret{}
+			switch mode {
+			case "AWS":
+				grants.setRules(awsRules())
+				awsGrant(r, true)
+				name, password = awsName, awsKeyPlaceholder
+				a.Slots = map[string]string{requests.SlotAWSAccessKeyID: "A", requests.SlotAWSSecretAccessKey: "A", requests.SlotAWSSessionToken: "A"}
+				b.Slots = map[string]string{requests.SlotAWSAccessKeyID: "B", requests.SlotAWSSecretAccessKey: "B", requests.SlotAWSSessionToken: "B"}
+				req = awsRequest(t, http.MethodPost, "https://"+boundHost+"/", body, "execute-api", true)
+			case "Slack":
+				grants.setRules(slackRules())
+				name, password = slackName, limitedPlaceholder
+				a = requests.AirlockSecret{Slots: map[string]string{requests.SlotValue: "A"}, Limited: true, Channels: []string{channelA}}
+				b = requests.AirlockSecret{Slots: map[string]string{requests.SlotValue: "B"}, Limited: true, Channels: []string{channelA}}
+				grantSlack(r, password, testGrantID, a)
+				post := jsonPost(body)
+				var err error
+				req, err = http.NewRequest(post.method, "https://"+boundHost+post.path, strings.NewReader(post.body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Content-Type", slackJSON)
+				req.Header.Set("Authorization", "Bearer "+password)
+			}
+			grants.setValues(testGrantID, map[string]requests.AirlockSecret{name: a})
+			req.Body = io.NopCloser(&bodyReadFunc{Reader: req.Body, firstRead: func() {
+				grants.setValues(testGrantID, map[string]requests.AirlockSecret{name: b})
+				grants.setPolicyVersion("policy-v2")
+			}})
+			req.GetBody = nil
+			req.TLS = &tls.ConnectionState{ServerName: boundHost}
+			s := New(Options{Grants: grants})
+			s.upstream = &http.Transport{}
+			var seen http.Header
+			var seenBody string
+			s.upstream.RegisterProtocol("https", bufferedOutputFunc(func(out *http.Request) (*http.Response, error) {
+				seen = out.Header.Clone()
+				data, err := io.ReadAll(out.Body)
+				out.Body.Close()
+				seenBody = string(data)
+				return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody, Request: out}, err
+			}))
+			s.upstream.DialContext = func(context.Context, string, string) (net.Conn, error) {
+				return nil, fmt.Errorf("buffered output must stay in process")
+			}
+			ctx := context.WithValue(t.Context(), connKey{}, connInfo{host: boundHost, target: boundHost + ":443", port: 443, password: password})
+			reply := httptest.NewRecorder()
+			s.record(http.StatusOK, s.serveBound).ServeHTTP(reply, req.WithContext(ctx))
+			if reply.Code != http.StatusNoContent || seen == nil || seenBody != body {
+				t.Fatalf("buffered request returned status %d or did not preserve its body", reply.Code)
+			}
+			if reads := grants.valueCalls[testGrantID]; reads != 2 {
+				t.Fatalf("read %d credential states, want 2", reads)
+			}
+			got := seen.Get("Authorization")
+			if mode == "AWS" {
+				if !strings.Contains(got, "Credential=B/") || seen.Get("X-Amz-Security-Token") != "B" {
+					t.Fatal("AWS prepared the buffered request without refreshed credential B")
+				}
+			} else if got != "Bearer B" {
+				t.Fatal("Slack prepared the buffered request without refreshed credential B")
+			}
+		})
 	}
 }
