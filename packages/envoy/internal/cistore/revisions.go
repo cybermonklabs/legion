@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 // RevisionKey folds the spellings whose records one head read merges, so each spelling's write
@@ -166,6 +167,8 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 	defer forget.Stop()
 	probe := r.clock.NewTimer(revisionsProbeEvery)
 	defer probe.Stop()
+	silent := r.clock.NewTimer(kvwatch.BackoffScanIdleTimeout)
+	defer silent.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -191,12 +194,19 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 		case <-forget.C():
 			r.forget(r.clock.Now())
 			forget.Reset(revisionsForgetEvery)
+		case <-silent.C():
+			if len(watcher.Updates()) > 0 {
+				continue
+			}
+			return fmt.Errorf("cistore: the watch of the CI records' revisions delivered nothing for %s before its end marker: %w",
+				kvwatch.BackoffScanIdleTimeout, kvwatch.ErrScanTimedOut)
 		case entry, open := <-watcher.Updates():
 			if !open {
 				return nil
 			}
 			if entry == nil {
 				if read != nil {
+					silent.Stop()
 					if r.attaching != nil {
 						r.attaching()
 					}
@@ -211,6 +221,7 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 			}
 			if read != nil {
 				see(read, entry)
+				silent.Reset(kvwatch.BackoffScanIdleTimeout)
 				continue
 			}
 			r.mu.Lock()
