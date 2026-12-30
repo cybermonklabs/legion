@@ -26,6 +26,7 @@ func CompatibilityAnswer(t *testing.T, route core.ApiRouteForTest, response *htt
 	body = apitest.CompatibilityEventTag.ReplaceAll(body, []byte("tour-envelope-<id>"))
 	body = apitest.CompatibilityEventID.ReplaceAll(body, []byte(`"event_id":"<id>"`))
 	body = apitest.NewReaderNormalizer(t, [][]byte{body}).Apply(body)
+	body = apitest.CompatibilityBodyTag.ReplaceAll(body, []byte("${1}<digest>"))
 	body = apitest.CompatibilityHexTag.ReplaceAll(body, []byte("${1}<hex>"))
 	if response.Code >= 200 && response.Code < 300 {
 		path := strings.TrimPrefix(strings.TrimPrefix(route.Pattern, "/api/v1"), "/api/v2")
