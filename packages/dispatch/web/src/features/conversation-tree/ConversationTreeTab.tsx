@@ -24,6 +24,7 @@ import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
+import { keyTokens, useActionKeys } from "../shell/keymap";
 import { quoteBlocks } from "../threads/quote-reply";
 import {
   answerRowId,
@@ -1040,6 +1041,9 @@ export default function ConversationTreeTab({
     };
   }, [focusRow]);
 
+  // The menu names the key a person gave the act, or none where they took every key from it.
+  const editKey = useActionKeys("tree.edit")[0];
+  const zoomKey = useActionKeys("tree.zoom-in")[0];
   useTreeKeys({
     acts,
     moveRow,
@@ -1201,7 +1205,13 @@ export default function ConversationTreeTab({
         words: TREE_WORDS.menu.write,
       });
     }
-    if (mayEdit(row)) items.push({ act: "edit", keys: "e", words: TREE_WORDS.menu.edit });
+    if (mayEdit(row)) {
+      items.push({
+        act: "edit",
+        ...(editKey === undefined ? {} : { keys: keyTokens(editKey).join(" ") }),
+        words: TREE_WORDS.menu.edit,
+      });
+    }
     for (const way of ["indent", "outdent"] as const) {
       if (typeof movePlaces(row, way) === "string") continue;
       items.push({
@@ -1226,7 +1236,11 @@ export default function ConversationTreeTab({
         words: folded.has(row.id) ? TREE_WORDS.menu.unfold : TREE_WORDS.menu.fold,
       });
     }
-    items.push({ act: "zoom", keys: ".", words: TREE_WORDS.menu.zoom });
+    items.push({
+      act: "zoom",
+      ...(zoomKey === undefined ? {} : { keys: keyTokens(zoomKey).join(" ") }),
+      words: TREE_WORDS.menu.zoom,
+    });
     return items;
   };
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;

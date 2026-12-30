@@ -7,6 +7,7 @@ import { GLOBAL_ACTIONS } from "./keymap-catalogue-global";
 import { INBOX_ACTIONS } from "./keymap-catalogue-inbox";
 import { ISSUE_ACTIONS } from "./keymap-catalogue-issue";
 import { PROJECT_ACTIONS } from "./keymap-catalogue-project";
+import { TREE_ACTIONS } from "./keymap-catalogue-tree";
 
 /** A scope an action is listed under; `dialog` is no scope of its own here, since a dialog
  *  registers the actions of the page it shows (the Inbox drawer registers `inbox.*`). */
@@ -19,7 +20,8 @@ export type CatalogueScope =
   | "issue"
   | "document"
   | "agents"
-  | "agent-live";
+  | "agent-live"
+  | "tree";
 
 /**
  * The part of a page that draws an action, which is what the refusal check reads: two actions of
@@ -54,7 +56,8 @@ export type KeySurface =
   | "issue-outline"
   | "margin"
   | "project-list"
-  | "project-page";
+  | "project-page"
+  | "tree";
 
 export interface CatalogueEntry {
   readonly scope: CatalogueScope;
@@ -107,6 +110,7 @@ const SCOPE_TABLES = {
   architecture: ARCHITECTURE_ACTIONS,
   agents: AGENTS_ACTIONS,
   "agent-live": AGENT_LIVE_ACTIONS,
+  tree: TREE_ACTIONS,
 } as const satisfies Record<CatalogueScope, ScopeTable>;
 
 type ScopeTables = typeof SCOPE_TABLES;

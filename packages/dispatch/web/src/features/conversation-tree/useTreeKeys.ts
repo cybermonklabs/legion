@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
-import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
+import { appKeymap, type KeymapBinding, useKeymap } from "../shell/keymap";
 import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
 import { ANSWERING } from "./TreeAnswer";
@@ -50,14 +50,14 @@ function inAnswer(): boolean {
   return document.activeElement?.closest(`[${ANSWERING}]`) != null;
 }
 
-export function treeBindings(keys: () => TreeKeys): KeyBinding[] {
+export function treeBindings(keys: () => TreeKeys): KeymapBinding[] {
   return rowBindings(keys).map((binding) => ({
     ...binding,
     when: () => (binding.fallback === true || !inAnswer()) && (binding.when?.() ?? true),
   }));
 }
 
-function rowBindings(keys: () => TreeKeys): KeyBinding[] {
+function rowBindings(keys: () => TreeKeys): KeymapBinding[] {
   const current = (): TreeRow | undefined => {
     const { selected, tree } = keys();
     return selected === null ? undefined : tree.rows.get(selected);
@@ -102,11 +102,9 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
   };
   return [
     {
+      action: "tree.zoom-in",
       effect: "moves the reader",
       id: "tree-zoom-in",
-      keys: ".",
-      label: "Zoom into the row",
-      palette: false,
       run: () => {
         const { selected, tree, zoom, zoomTo } = keys();
         if (selected === null || !tree.rows.has(selected)) return;
@@ -116,10 +114,9 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       },
     },
     {
+      action: "tree.zoom-out",
       effect: "moves the reader",
       id: "tree-zoom-out",
-      keys: ",",
-      label: "Zoom back out one level",
       run: () => {
         const { tree, zoom, zoomTo } = keys();
         if (zoom === null) return;
@@ -152,20 +149,18 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       },
     },
     {
+      action: "tree.next-waiting",
       effect: "moves the reader",
       id: "tree-next-waiting",
-      keys: "n",
-      label: "Next proposal that waits for you",
       run: () => {
         const { maySettle } = keys();
         goTo((row) => maySettle && isProposalKind(row.kind) && row.state === "proposed");
       },
     },
     {
+      action: "tree.next-question",
       effect: "moves the reader",
       id: "tree-next-question",
-      keys: "q",
-      label: "Next open question",
       when: () => quotableSelection() === null,
       run: () =>
         goTo(
@@ -177,31 +172,27 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
         ),
     },
     {
+      action: "tree.next",
       effect: "moves the reader",
       id: "tree-next",
-      keys: ["j", "ArrowDown"],
-      label: "Next row",
       run: () => step(1),
     },
     {
+      action: "tree.previous",
       effect: "moves the reader",
       id: "tree-previous",
-      keys: ["k", "ArrowUp"],
-      label: "Row above",
       run: () => step(-1),
     },
     {
+      action: "tree.first",
       effect: "moves the reader",
       id: "tree-first",
-      keys: "Home",
-      label: "First row",
       run: () => step(-Number.MAX_SAFE_INTEGER),
     },
     {
+      action: "tree.last",
       effect: "moves the reader",
       id: "tree-last",
-      keys: "End",
-      label: "Last row",
       run: () => step(Number.MAX_SAFE_INTEGER),
     },
     {
@@ -231,20 +222,18 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       },
     },
     {
+      action: "tree.accept",
       effect: "moves nothing",
       id: "tree-accept",
-      keys: "a",
-      label: "Accept the proposal",
       run: () => {
         const row = waiting();
         if (row !== undefined) keys().acts.accept(row);
       },
     },
     {
+      action: "tree.edit",
       effect: "moves nothing",
       id: "tree-edit",
-      keys: "e",
-      label: "Edit the proposal's words",
       run: () => {
         const row = current();
         if (row !== undefined && keys().mayWrite) keys().startEdit(row);
@@ -261,10 +250,9 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       when: () => !onOwnControl(),
     },
     {
+      action: "tree.reject",
       effect: "moves nothing",
       id: "tree-reject",
-      keys: "r",
-      label: "Reject the proposal",
       run: () => {
         const row = waiting();
         if (row !== undefined) keys().acts.reject(row);
@@ -280,10 +268,9 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       },
     },
     {
+      action: "tree.undo",
       effect: "moves nothing",
       id: "tree-undo",
-      keys: ["$mod+z", "u"],
-      label: "Undo the last act",
       run: () => keys().acts.undo(),
       when: () => keys().acts.undoSteps.length > 0,
     },
@@ -297,11 +284,9 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       run: () => {},
     },
     {
+      action: "tree.leave-editor",
       effect: "moves nothing",
       id: "tree-leave-editor",
-      inEditable: true,
-      keys: ["Escape", "$mod+Enter"],
-      label: "Save the words and stop editing",
       run: () => keys().leave(),
       when: () => keys().editing !== false,
     },
@@ -320,7 +305,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
 export function useTreeKeys(keys: TreeKeys): void {
   const latest = useRef(keys);
   latest.current = keys;
-  const bindings = useRef<KeyBinding[] | null>(null);
+  const bindings = useRef<KeymapBinding[] | null>(null);
   bindings.current ??= treeBindings(() => latest.current);
   useKeymap(TREE_SCOPE, bindings.current);
   useSelectionBarKeys(TREE_SCOPE, { asks: false });

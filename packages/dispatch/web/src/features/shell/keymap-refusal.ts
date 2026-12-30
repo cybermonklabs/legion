@@ -37,6 +37,7 @@ const PAGE_NAMES: Record<KeySurface, string> = {
   margin: "every page but the new issue page",
   "project-list": "a project's lists",
   "project-page": "a project's pages",
+  tree: "the Conversation tab's tree",
 };
 
 /** The surfaces drawn at the same time, whose keys a reader presses on one page: each issue page
