@@ -408,7 +408,7 @@ func TestMoveBlockLandsWhereAnInsertAnchoredThereLands(t *testing.T) {
 			if id, _ := blockOfText(t, out, "Moved."); id != moved {
 				t.Errorf("the moved block carries %q, want %q", id, moved)
 			}
-			if err := RefuseMisreadWrite(doc, out); err != nil {
+			if err := RefuseMisreadWrite(doc, out, nil); err != nil {
 				t.Errorf("the moved tree reads back otherwise: %v", err)
 			}
 		})

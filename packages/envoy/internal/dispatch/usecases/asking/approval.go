@@ -33,7 +33,8 @@ type ApprovalRequest struct {
 	Hold func(ctx context.Context, tx store.Tx) (Requested, error)
 	// Judge refuses a request for documents that a person may not be asked to approve. open is
 	// the open request that the new one renews, or nil. For an open one Judge returns whom it
-	// waits on: "human" or "agent".
+	// waits on: "human" or "agent". ctx is the write's own, for a judgment that depends on the
+	// block schema (docs.UnderWriteSchema).
 	Judge func(ctx context.Context, tx store.Tx, open *asks.Ask, documents []model.AskApprovalDocument) (string, error)
 	// Changed hears, before the write commits, which documents the open request named, none where no
 	// request was open, and which it names now. An error of it undoes the request.
@@ -82,7 +83,7 @@ func (a *Asks) RequestApproval(ctx context.Context, request ApprovalRequest, who
 			return err
 		}
 		documents := RequestedOver(open, requested.Documents)
-		waitsOn, err := request.Judge(ctx, tx, open, documents)
+		waitsOn, err := request.Judge(joined, tx, open, documents)
 		if err != nil {
 			return err
 		}

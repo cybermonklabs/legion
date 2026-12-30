@@ -1,10 +1,11 @@
 package launcher
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -61,6 +62,51 @@ func TestTheStateOfARunSaysThatItsAgentWaitsForATask(t *testing.T) {
 	}
 }
 
+// The state of the turn's start is held up at the token's file, and the turn ends meanwhile.
+func TestTheLastStateOfATurnThatEndedAtOnceNamesNoTurn(t *testing.T) {
+	t.Parallel()
+	out := &lockedBuffer{}
+	token := filepath.Join(t.TempDir(), "token")
+	if err := syscall.Mkfifo(token, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := &manager{role: "tester", writer: shimwire.NewWriter(out)}
+	m.child = &child{generation: 9, pid: 42, login: &AgentLogin{tokenFile: token, thumbprint: "key"}}
+	daemon := &agentDaemon{m: m, generation: 9, active: m.child}
+
+	daemon.Changed(agentrun.State{Conversation: "ses-1", Turn: "turn-1"})
+	held, err := os.OpenFile(token, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(token+".next", []byte("pod-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(token+".next", token); err != nil {
+		t.Fatal(err)
+	}
+	daemon.Changed(agentrun.State{Conversation: "ses-1"})
+	for end := time.Now().Add(time.Second / 4); out.String() == "" && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := held.WriteString("pod-token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for end := time.Now().Add(10 * time.Second); strings.Count(out.String(), "\n") < 2; {
+		if time.Now().After(end) {
+			t.Fatalf("the launcher sent %q, want two states", out.String())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if last := decodeStates(t, out.String())[1].Child.Agent; last.Turn != "" {
+		t.Errorf("the last state says that %s runs, and it has ended", last.Turn)
+	}
+}
+
 func decodeStates(t *testing.T, lines string) []shimwire.LauncherState {
 	t.Helper()
 	var states []shimwire.LauncherState
@@ -76,29 +122,4 @@ func decodeStates(t *testing.T, lines string) []shimwire.LauncherState {
 		states = append(states, state)
 	}
 	return states
-}
-
-func TestTheLastStateThatTheLauncherSendsIsTheNewest(t *testing.T) {
-	t.Parallel()
-	out := &lockedBuffer{}
-	held, release := make(chan struct{}), make(chan struct{})
-	var asked atomic.Bool
-	login := &AgentLogin{thumbprint: "thumbprint", tokenFile: filepath.Join(t.TempDir(), "none"), logf: func(string, ...any) {
-		if asked.CompareAndSwap(false, true) {
-			close(held)
-			<-release
-		}
-	}}
-	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}, writer: shimwire.NewWriter(out)}
-	m.child = &child{generation: 9, pid: 42, login: login}
-	daemon := &agentDaemon{m: m, generation: 9, active: m.child}
-	daemon.Changed(agentrun.State{Conversation: "ses-1"})
-	testwait.Receive(t, "the first state to be on its way", held)
-	daemon.Changed(agentrun.State{Conversation: "ses-1", WantsTask: true})
-	testwait.Holds(200*time.Millisecond, testwait.Poll, func() bool { return strings.Contains(out.String(), "\n") })
-	close(release)
-	testwait.Eventually(t, "the launcher sends both states", func() bool { return strings.Count(out.String(), "\n") == 2 })
-	if last := decodeStates(t, out.String())[1].Child; last == nil || last.Agent == nil || !last.Agent.WantsTask {
-		t.Errorf("the last state = %#v, want the newest one, in which the agent waits for a task", last)
-	}
 }
