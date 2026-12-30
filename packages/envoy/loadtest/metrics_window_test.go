@@ -36,6 +36,12 @@ func TestUnstampedCountsSurviveUnusableScrapes(t *testing.T) {
 		return b.String()
 	}
 	completeLog, incompleteLog := finalLog(true), finalLog(false)
+	windowEnd := winStart.Add(4 * judgeScrapeInterval)
+	drained := []processScrape{scrape(0, 10)}
+	for i := 1; winStart.Add(time.Duration(i) * judgeScrapeInterval).Before(windowEnd.Add(finalScrapeDrain + judgeScrapeInterval)); i++ {
+		drained = append(drained, scrape(i, 40))
+	}
+	before := drained[:len(drained)-1]
 
 	for _, c := range []struct {
 		name       string
@@ -43,6 +49,7 @@ func TestUnstampedCountsSurviveUnusableScrapes(t *testing.T) {
 		log        string
 		wantCount  float64
 		unmeasured bool
+		byScrape   bool
 	}{
 		{name: "record without scrapes", unmeasured: true},
 		{name: "log without scrapes", log: unstampedLog, unmeasured: true},
@@ -51,6 +58,12 @@ func TestUnstampedCountsSurviveUnusableScrapes(t *testing.T) {
 		{name: "stale baseline", record: judgeProcessRecord{Ended: true, Scrapes: []processScrape{scrape(-3, 10), scrape(1, 40)}}, log: completeLog, unmeasured: true},
 		{name: "incomplete final", record: judgeProcessRecord{Ended: true, Scrapes: []processScrape{scrape(0, 10), scrape(1, 20)}}, log: incompleteLog, wantCount: 30, unmeasured: true},
 		{name: "missing final", record: judgeProcessRecord{Ended: true, Scrapes: []processScrape{scrape(0, 10), scrape(1, 20)}}, wantCount: 10, unmeasured: true},
+		{name: "missing final, scraped after the drain", record: judgeProcessRecord{Ended: true, Scrapes: drained}, wantCount: 30, byScrape: true},
+		{name: "a log with no final, scraped after the drain", record: judgeProcessRecord{Ended: true, Scrapes: drained}, log: unstampedLog, wantCount: 30, byScrape: true},
+		{name: "a process still up whose log has no final, scraped after the drain", record: judgeProcessRecord{Scrapes: drained}, log: unstampedLog, wantCount: 30, byScrape: true},
+		{name: "a process still up whose log has no final, last scraped in the drain", record: judgeProcessRecord{Scrapes: before}, log: unstampedLog, wantCount: 30, unmeasured: true},
+		{name: "incomplete final, scraped after the drain", record: judgeProcessRecord{Ended: true, Scrapes: drained}, log: incompleteLog, wantCount: 30, byScrape: true},
+		{name: "missing final, last scraped in the drain", record: judgeProcessRecord{Ended: true, Scrapes: before}, wantCount: 30, unmeasured: true},
 		{name: "lost scrape", record: judgeProcessRecord{Scrapes: []processScrape{scrape(0, 10), scrape(3, 40)}}, wantCount: 30, unmeasured: true},
 		{name: "late first scrape", record: judgeProcessRecord{StartTime: winStart.Add(judgeScrapeInterval), Scrapes: []processScrape{scrape(4, 40)}}, wantCount: 40, unmeasured: true},
 		{name: "counter reset", record: judgeProcessRecord{Scrapes: []processScrape{scrape(0, 10), scrape(1, 20), scrape(2, 5), scrape(3, 8)}}, log: unstampedLog, wantCount: 10, unmeasured: true},
@@ -94,7 +107,7 @@ func TestUnstampedCountsSurviveUnusableScrapes(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					window := sampleWindow(winStart, winStart.Add(4*judgeScrapeInterval), procs, judgeScrapeInterval)
+					window := sampleWindow(winStart, windowEnd, procs, judgeScrapeInterval)
 					if window.Unstamped != wantUnstamped {
 						t.Errorf("the window counts %d unstamped deliveries, want %d", window.Unstamped, wantUnstamped)
 					}
@@ -107,6 +120,12 @@ func TestUnstampedCountsSurviveUnusableScrapes(t *testing.T) {
 					measures := runJudgeMeasures(judgeInput{Window: window})
 					if m := measureByID(t, measures, measureLiveUnstamped); m.Value == nil || *m.Value != float64(wantUnstamped) || m.State != measurePass || m.Gated {
 						t.Errorf("live.unstamped is %+v, want an ungated count of %d", m, wantUnstamped)
+					}
+					named := slices.ContainsFunc(measures, func(m measure) bool {
+						return m.ID == measureLastScrapeAfterWindow+".10.0.0.1:8080" && *m.Value == finalScrapeDrain.Seconds() && strings.Contains(m.Reason, "10.0.0.1:8080")
+					})
+					if named != c.byScrape {
+						t.Errorf("the report names the process that its last scrape stands for: %t, want %t (%+v)", named, c.byScrape, window.ByScrape)
 					}
 					if c.unmeasured {
 						if m := measureByID(t, measures, liveP99ID(events.DeliveredSocket)); m.State != measureUnmeasured || m.Value != nil {
