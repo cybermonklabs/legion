@@ -146,7 +146,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		}
 	}
 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
-	if len(results.NoBranchNoResult) > 0 {
+	if known {
 		pullHeads, err := g.pullHeadsOf(ctx, row)
 		if err != nil {
 			return mergebot.IssueResults{}, err
