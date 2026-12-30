@@ -224,7 +224,7 @@ function IssueUnit({
     >
       <span className="flex w-full min-w-0 items-center overflow-hidden">
         <span
-          className={`shrink-0 whitespace-nowrap ${pageMutedText}`}
+          className={`shrink-0 whitespace-nowrap pe-1 ${pageMutedText}`}
           data-ask-issue-key=""
           {...{ elementtiming: elementTiming }}
         >
