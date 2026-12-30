@@ -1,5 +1,5 @@
-"""Whose C code the process has. Where the library hears programs alone, or is not there, nobody
-hears what this opens by itself."""
+"""Whose C code the process has. In a stage nobody hears what this opens by itself, and in a load
+only the library does."""
 
 from __future__ import annotations
 

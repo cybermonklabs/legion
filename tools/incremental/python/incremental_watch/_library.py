@@ -15,7 +15,7 @@ import os
 import pathlib
 import struct
 import tempfile
-from collections.abc import Generator, Iterator, Mapping
+from collections.abc import Iterator
 
 
 NOTES = "INCREMENTAL_WATCH"
@@ -25,7 +25,6 @@ NO_LIBRARY = "there is no library here that could hear it"
 LOST = "{} uses of C code or programs found no place in the notes"
 OWN_CALLS = "{} can use files that nobody hears: it calls the kernel itself"
 MODULES = "{} looked for modules, and nobody heard which: one that appears does not run this stage"
-_FIRST = "LD_PRELOAD"
 _MAGIC = b"WATCH\0\0\1"
 _USED, _LOST = 8, 24
 _TAKEN = 1 << 31
@@ -38,8 +37,7 @@ _numbers = itertools.count()
 class Library:
     """The library as this process has it."""
 
-    def __init__(self, held: ctypes.CDLL, *, was_first: bool = True) -> None:
-        self._was_first = was_first
+    def __init__(self, held: ctypes.CDLL) -> None:
         self._begin, self._end = held.watch_begin, held.watch_end
         self._begin.argtypes, self._begin.restype = [ctypes.c_char_p], ctypes.c_int
         self._programs = held.watch_programs
@@ -50,8 +48,6 @@ class Library:
         self._note.argtypes, self._note.restype = [ctypes.c_char, ctypes.c_char_p], None
         self._tables = held.watch_tables
         self._tables.argtypes, self._tables.restype = [], ctypes.c_int
-        self._own_listing = held.watch_own_listing
-        self._own_listing.argtypes, self._own_listing.restype = [ctypes.c_int], None
         self._keep = held.watch_keep
         self._keep.argtypes, self._keep.restype = [ctypes.c_char_p], ctypes.c_int
 
@@ -70,7 +66,7 @@ class Library:
             else:
                 again = self._programs(os.fsencode(notes), programs_since)
             if not again:
-                if not self._was_first and programs_since is None:
+                if programs_since is None:
                     self.tables()
                 return notes
             error = error or again
@@ -82,18 +78,9 @@ class Library:
     def note(self, kind: bytes, path: str) -> None:
         self._note(kind, os.fsencode(path))
 
-    @contextlib.contextmanager
-    def own_listing(self) -> Generator[None]:
-        """While this thread lists a directory for the watch."""
-        self._own_listing(1)
-        try:
-            yield
-        finally:
-            self._own_listing(0)
-
     def tables(self) -> None:
-        """For a process that was not started with the library: puts its functions into the tables
-        of each library that was loaded since the last call."""
+        """Puts its functions into the tables of each library that was loaded since the last
+        call."""
         changed = self._tables()
         if changed < 0:
             raise OSError(-changed, os.strerror(-changed))
@@ -118,25 +105,9 @@ def write(library: bytes, directory: str) -> str:
     return str(path)
 
 
-def environment(given: Mapping[str, str], library: str | None) -> dict[str, str]:
-    """The variables for a process in which stages run. It has to be started with them."""
-    if library is None:
-        return dict(given)
-    others = given.get(_FIRST)
-    return {**given, _FIRST: f"{library}:{others}" if others else library, NOTES: ""}
-
-
-def here() -> Library | None:
-    """The library, where this process was started with it."""
-    try:
-        return Library(ctypes.CDLL(None))
-    except AttributeError:
-        return None
-
-
 def loaded(path: str) -> Library:
-    """The library in a process that was not started with it (`Library.tables`)."""
-    return Library(ctypes.CDLL(path), was_first=False)
+    """The library, which this process loads now."""
+    return Library(ctypes.CDLL(path))
 
 
 def read(notes: str) -> tuple[list[tuple[str, str]], int]:

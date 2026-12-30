@@ -1,16 +1,16 @@
 """Hears what a stage uses and did not declare: files, directories, variables and programs.
 
-A host is a program that runs the stages of a project in Python. It starts the process in which
-stages run with the variables of `environment`, calls `install` and `before_stages` there, and for
-each stage `begin`, `pause` when the stage's own code is over, and `finish_stage`, which gives what
-the stage used as a `Record`. `explain` puts one in words. In the process that loads the project it
-calls `load_begins` and `load_is_over`, and asks `questions`.
+A host is a program that runs the stages of a project in Python. In the process in which stages run
+it calls `install` and `before_stages`, and for each stage `begin`, `pause` when the stage's own code
+is over, and `finish_stage`, which gives what the stage used as a `Record`. `explain` puts one in
+words. In the process that loads the project it calls `load_begins` and `load_is_over`, and asks
+`questions`.
 
 This package decides nothing and keeps nothing: what a record means for the next run is up to the
 engine. It knows nothing of the host.
 
 Its limits, each with the smallest example. What a stage takes in one of these ways can change, and
-the stage is kept. `missed` in its record, or `explain`, names each of the first kind:
+the stage is kept. `missed` or `unheard` in its record, or `explain`, names each of the first kind:
 
 - a variable that a started program takes and that neither its command nor its script names:
   `python -m tool`, where `tool.py` has `os.environ["LEVEL"]`;
@@ -24,12 +24,14 @@ the stage is kept. `missed` in its record, or `explain`, names each of the first
   looks for there: `subprocess.run(["ls", ".."])`;
 - a variable that is another one in each session: `os.environ["PWD"]`;
 - what came over the network, and what a container read: `docker run image`;
-- what C code reads by itself and each started program, where the process was not started with the
-  library: `pyarrow.parquet.read_table("words.parquet")`, `subprocess.run(["cat", "words.txt"])`.
-  `missed` has the name of each package with C code that was loaded, and of each program;
-- where it was, what a program read that cannot have the library, such as one of Go, one that was
-  linked without the C library, or one that calls the kernel by itself, and what a library in the
-  process reads by such calls.
+- what C code reads by itself in the process of the stage:
+  `pyarrow.parquet.read_table("words.parquet")`. `unheard` has the name of each package with C code
+  that was loaded, whether it read a file or not;
+- what a program read that cannot have the library, such as one of Go, one that was linked without
+  the C library, or one that calls the kernel by itself; and each program, where the host gave
+  `install` no library: `subprocess.run(["cat", "words.txt"])`;
+- what a started program reads after it began to watch programs of its own, as a host that runs in a
+  stage does.
 
 Nothing names these:
 
@@ -73,7 +75,7 @@ as a path from the working directory, whatever the opener takes it for.
 from __future__ import annotations
 
 from incremental_watch._explain import explain
-from incremental_watch._library import NO_LIBRARY, environment
+from incremental_watch._library import NO_LIBRARY
 from incremental_watch._library import write as write_library
 from incremental_watch._load import (
     asked_by_libraries,
@@ -102,7 +104,6 @@ __all__ = [
     "asked_by_libraries",
     "before_stages",
     "begin",
-    "environment",
     "explain",
     "finish_stage",
     "install",

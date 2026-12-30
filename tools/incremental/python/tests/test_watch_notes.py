@@ -216,7 +216,7 @@ def test_a_program_that_said_that_it_has_the_library(root: pathlib.Path) -> None
 
 @pytest.mark.parametrize("line", ["X12 /opt/cat", "S12 /opt/cat"])
 def test_a_program_that_never_said_it_is_named(root: pathlib.Path, line: str) -> None:
-    assert record(root, line)["missed"] == [
+    assert record(root, line)["unheard"] == [
         "nobody watched what /opt/cat used: it did not say that it has the library"
     ]
 

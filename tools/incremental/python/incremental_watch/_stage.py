@@ -8,7 +8,6 @@ process, what it looked at counts for the later ones there too.
 from __future__ import annotations
 
 import collections
-import contextlib
 import itertools
 import os
 import posix
@@ -463,7 +462,7 @@ class _Forked:
 
 
 _held: _library.Library | None = None
-_programs: str | None = None  # the path of the library, where it hears programs alone
+_programs: str | None = None  # the path of the library
 _keep: str | None = None
 _starting = threading.Lock()
 _places: Places
@@ -485,10 +484,7 @@ def install(own: Iterable[str], keep: str | None = None, programs: str | None = 
     this process only as a stage starts its first one. In `keep` it keeps what it learned about a
     program."""
     global _held, _keep, _knows_forks, _programs
-    _programs, _keep = programs, keep
-    _held = _library.here() if programs is None else None
-    if _held is not None and keep is not None:
-        _held.keep(keep)
+    _held, _keep, _programs = None, keep, programs
     _hooks.install(tuple(os.path.join(path, "") for path in own))
     if not _knows_forks:
         os.register_at_fork(after_in_child=_in_a_fork)
@@ -500,7 +496,7 @@ def _hear_programs(began: int) -> bool:
     at this moment, the library makes its notes, and for the first of the process it is loaded."""
     global _held, _notes
     if _programs is None:
-        return _held is not None
+        return False
     with _starting, _hooks.quiet():
         if _held is None:
             held = _library.loaded(_programs)
@@ -550,9 +546,8 @@ def begin(
 
 def _names(folder: str) -> dict[str, str]:
     """Each with what it is. Nobody is told of this look."""
-    own = contextlib.nullcontext() if _held is None else _held.own_listing()
     try:
-        with own, _hooks.quiet(), posix.scandir(folder) as entries:
+        with _hooks.quiet(), posix.scandir(folder) as entries:
             return {entry.name: _kind(entry) for entry in entries}
     except OSError:
         return {}
@@ -581,18 +576,13 @@ def _find_askers(path: str) -> None:
 
 
 def _start(root: str, scratch: str, aside: Iterable[str]) -> None:
-    global _places, _notes, _running, _scratch
+    global _places, _running, _scratch
     _places, _scratch = places(root, [*aside, scratch]), scratch
     _running = seen = Seen()
     if _started and _has_children():
         seen.unheard[_GOES_ON.format(", ".join(_started))] = None
     else:
         _started.clear()
-    if _held is not None and _programs is None:
-        try:
-            _notes = _held.begin(scratch)
-        except OSError as error:
-            seen.unheard[f"nobody watched the C code and the programs: {error}"] = None
     _hooks.forget()
     _hooks.listener = seen
 

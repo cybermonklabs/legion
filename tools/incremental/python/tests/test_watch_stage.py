@@ -2498,13 +2498,10 @@ def test_a_module_that_is_loaded_before_the_stages_is_the_hosts(
 
 
 def test_without_the_library_a_program_is_said(stage: Finish) -> None:
-    if _stage._held is not None:
-        pytest.skip("this process has the library")
     record = stage(lambda: subprocess.run(["/bin/true"], check=True))
-    (said,) = [one for one in record["missed"] if "/bin/true" in one]
-    assert said == (
+    assert record["unheard"] == [
         "nobody watched what /bin/true used: there is no library here that could hear it"
-    )
+    ]
 
 
 @pytest.mark.parametrize(
@@ -2536,11 +2533,9 @@ def test_a_database_counts_for_what_is_in_it(
 
 
 @pytest.mark.parametrize("opens", ["ctypes.CDLL(None)", "ctypes.CDLL('libm.so.6')"])
-def test_without_the_library_what_ctypes_opens_is_said(opens: str, stage: Finish) -> None:
-    if _stage._held is not None:
-        pytest.skip("this process has the library")
-    assert stage(lambda: None)["missed"] == []
-    assert any("C code" in one for one in stage(lambda: eval(opens))["missed"])
+def test_what_ctypes_opens_is_said(opens: str, stage: Finish) -> None:
+    assert stage(lambda: None)["unheard"] == []
+    assert any("C code" in one for one in stage(lambda: eval(opens))["unheard"])
 
 
 class _SaysItIsAModule:
@@ -2566,14 +2561,12 @@ def test_what_only_says_that_it_is_a_module_is_none(
     assert record["files"] == ["words.txt"]
 
 
-def test_without_the_library_c_code_is_said(stage: Finish, monkeypatch: pytest.MonkeyPatch) -> None:
-    if _stage._held is not None:
-        pytest.skip("this process has the library")
+def test_c_code_is_said(stage: Finish, monkeypatch: pytest.MonkeyPatch) -> None:
     part = types.ModuleType("part")
     part.__file__ = "/lib/site-packages/tables/part.so"
     monkeypatch.setitem(sys.modules, "tables.part", part)
-    (said,) = stage(lambda: None)["missed"]
-    assert said.endswith(watch.NO_LIBRARY + ": tables")
+    (said,) = stage(lambda: None)["unheard"]
+    assert said.endswith("nobody hears it: tables")
 
 
 def test_a_project_in_a_directory_of_the_system() -> None:
@@ -2632,7 +2625,8 @@ def test_the_words_of_a_record() -> None:
         "left": ["held.txt"],
         "searched": ["git"],
         "programs": ["/usr/bin/git"],
-        "missed": ["started docker with image X; nobody watched what the container read"],
+        "missed": ["it took all variables at once; which of them it used is not compared"],
+        "unheard": ["started docker with image X; nobody watched what the container read"],
         "earlier": ["kept.txt"],
         "earlier_variables": [],
         "earlier_searched": [],
@@ -2655,6 +2649,7 @@ def test_the_words_of_a_record() -> None:
         "maybe.txt: it looked whether this is there",
         "the variable LEVEL: it asked for its value; make it a parameter",
         "the variables MODE: a command or script that ran names them",
+        "it took all variables at once; which of them it used is not compared",
         "started docker with image X; nobody watched what the container read",
         _explain.OF_PROGRAMS.format("git"),
     ]
@@ -2868,7 +2863,7 @@ def test_the_c_code_beside_pythons_own_library_is_named_by_its_package(
     monkeypatch.setattr(_c_code, "_looked_at", {*sys.modules} - {name})
     monkeypatch.setattr(_c_code, "COMPILED", (".so",))
     monkeypatch.setitem(sys.modules, name, module)
-    names = [one.rpartition(": ")[2] for one in stage(lambda: None)["missed"]]
+    names = [one.rpartition(": ")[2] for one in stage(lambda: None)["unheard"]]
     assert names == ([] if said is None else [said])
 
 

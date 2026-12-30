@@ -1085,5 +1085,5 @@ def test_c_code_is_said_once_when_a_later_stage_loaded_more(
         keeps.texts.append(open("table.txt").read())
 
     stage(lambda: work("one"))
-    (said,) = stage(lambda: work("two"))["missed"]
+    (said,) = stage(lambda: work("two"))["unheard"]
     assert said.endswith(": one, two")

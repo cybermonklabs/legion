@@ -1,6 +1,7 @@
-// The watch of a stage in C: a library that is loaded before all others (LD_PRELOAD). It stands in for the functions of the
-// C library that open, look at, list, make, rename or link something by its name, read a variable or start a program, notes
-// what they were asked, and calls the real one. It hands itself on to each program that is started while a stage runs.
+// The watch of a stage in C: a library that each program of a stage loads before all others (LD_PRELOAD), and that the
+// process of the stage loads as it starts the first one. It stands in for the functions of the C library that open, look
+// at, list, make, rename or link something by its name, read a variable or start a program, notes what they were asked, and
+// calls the real one. It hands itself on to each program that is started while a stage runs.
 //
 // The notes: one file for each stage, mapped shared by the process of the stage and by each program that it starts. A note
 // is a copy into that memory, with no system call, and survives a process that is killed.
@@ -49,7 +50,7 @@
 //   X <process> <path>     that process is about to become this program; x: it did not
 //   S <process> <path>     a program was started as that process
 //   C <process> /bin/sh    that process starts a shell (system, popen)
-//   U <path>: <why>        a program that this library can't hear, or no longer: it begins notes of its own (watch_begin)
+//   U <path>: <why>        a program that this library can't hear, or no longer: it begins notes of its own
 //   L <path>               a loaded library whose machine code calls the kernel itself
 //   A <words>              the words of a docker, podman or nerdctl that is started, separated by \x1f
 //
@@ -72,7 +73,9 @@
 // - a relative path costs a getcwd(2), and the first new name in a directory a getdents64(2), which a seccomp filter of the
 //   program may forbid;
 // - a lock (fcntl) that a program holds on a directory itself is let go when its names are noted;
-// - constructors that run before this library's see INCREMENTAL_WATCH and this library in LD_PRELOAD;
+// - constructors that run before this library's, a program that was linked without the C library, and whoever reads
+//   /proc/<process>/environ, see INCREMENTAL_WATCH and this library in LD_PRELOAD;
+// - of a process that called watch_programs, only the programs that it starts;
 // - a process that outlives watch_end of its stage writes notes that the reader of the stage may have read already;
 // - a library that dlopen looks for by a name without a slash, along its own search path, and does not find;
 // - an open for writing that posix_spawn_file_actions_addopen gives the child through a symbolic link: it is noted for the
@@ -461,10 +464,9 @@ static struct {
     void (*clear)(void);
 } python;
 static struct {
-    int (*tell)(const char *, const char *, ...);
     int (*lock)(void);
     void (*unlock)(int);
-} audit;
+} running;
 
 // Who asks for a listing, by the file of its code: LISTS for the import system, LISTS | PACKAGES for importlib.metadata.
 static unsigned asker(const char *file, size_t size) {
@@ -538,9 +540,8 @@ static void hook_python(int always) {
                                     dlsym(RTLD_DEFAULT, "PyErr_Clear")};
         if (found.frame && found.code_of && found.attribute && found.text && found.drop && found.failed && found.clear)
             python = found;
-        __typeof__(audit) tells = {dlsym(RTLD_DEFAULT, "PySys_Audit"), dlsym(RTLD_DEFAULT, "PyGILState_Ensure"),
-                                   dlsym(RTLD_DEFAULT, "PyGILState_Release")};
-        if (python.clear && tells.tell && tells.lock && tells.unlock) audit = tells;
+        __typeof__(running) lock = {dlsym(RTLD_DEFAULT, "PyGILState_Ensure"), dlsym(RTLD_DEFAULT, "PyGILState_Release")};
+        if (python.clear && lock.lock && lock.unlock) running = lock;
         hooked = add && add(hear_python, NULL) == 0;
     }
     if (interpreters < 0 && (always || hooked == 1)) {
@@ -568,28 +569,6 @@ static int left_out(unsigned what, int dir, const void *from) {
     if (what == LOOKS || hooked != 1) return 1;
     announced = had & ~what;
     return !!(had & what);
-}
-
-// os.scandir gives DirEntry.stat, which Python does not announce, and what it finds counts. The library knows such a look
-// by its place in Python's code, which it learned between watch_learn(1) and watch_learn(0), and tells it to Python's hooks
-// by an audit event of its own: "incremental_watch.entry" with the path, the directory descriptor or AT_FDCWD, and the
-// mode, or 0 where nothing was there.
-#define PLACES 16
-static uintptr_t entries[PLACES];
-static _Atomic int entry_count;
-static __thread int learning __attribute__((tls_model("initial-exec")));
-static __thread int own_listing __attribute__((tls_model("initial-exec")));
-static __thread unsigned announced_before __attribute__((tls_model("initial-exec")));
-
-static int is_by_entry(const void *from) {
-    int count = atomic_load_explicit(&entry_count, memory_order_acquire);
-    for (int i = 0; i < count; i++)
-        if (entries[i] == (uintptr_t)from) return 1;
-    if (learning && count < PLACES && from_interpreter(from)) {
-        entries[count] = (uintptr_t)from;
-        atomic_store_explicit(&entry_count, count + 1, memory_order_release);
-    }
-    return 0;
 }
 
 // A note of a path that was named, made whole, once in a process. `from` is who called, `what` the kind of call for
@@ -703,7 +682,7 @@ static int can_have(int dir, const char *path, const char *module, size_t size) 
 }
 
 static void asked_for_module(int dir, const char *path, const void *from) {
-    if (in_stage || !audit.lock || !from_interpreter(from) || !listening()) return;
+    if (in_stage || !running.lock || !from_interpreter(from) || !listening()) return;
     if (!atomic_load(&importing_found)) {
         __typeof__(importing) found = {dlsym(RTLD_DEFAULT, "Py_IsInitialized"), dlsym(RTLD_DEFAULT, "PyFrame_GetBack"),
                                        dlsym(RTLD_DEFAULT, "PyFrame_GetVarString"), dlsym(RTLD_DEFAULT, "PyMapping_GetItemString")};
@@ -714,7 +693,7 @@ static void asked_for_module(int dir, const char *path, const void *from) {
     char *room = take_room();
     if (!room) return;
     size_t at = strnlen(path, PATH_MAX), size = 0;
-    int had = audit.lock(), can = 1;
+    int had = running.lock(), can = 1;
     if (!python.failed()) {
         void *frame = python.frame(), *back = frame ? importing.back(frame) : NULL;
         void *code = back ? python.code_of(back) : NULL;
@@ -735,23 +714,16 @@ static void asked_for_module(int dir, const char *path, const void *from) {
         if (back) python.drop(back);
         if (python.failed()) python.clear();
     }
-    audit.unlock(had);
+    running.unlock(had);
     if (size) room[size] = 0, note_at(can ? 'i' : 'j', 0, dir, room, from);
     give_room(room);
 }
 
-// After a look of the stat family: as `looked`, but in the process of a stage Python's hooks note one by DirEntry.stat.
+// After a look of the stat family: as `looked`, and one of the import system of a started Python is for a module.
 static long looked_stat(long answer, mode_t mode, int dir, const char *path, const void *from) {
     int error = errno;
     if (!answer && S_ISDIR(mode)) asked_for_module(dir, path, from), errno = error;
-    if (!in_stage || !is_by_entry(from)) return looked(answer, dir, path, from);
-    if (listening() && (!answer || error == ENOENT || error == ENOTDIR)) {
-        int had = audit.lock();
-        if (audit.tell("incremental_watch.entry", "yiI", path, dir, (unsigned)mode)) python.clear();
-        audit.unlock(had);
-    }
-    errno = error;
-    return answer;
+    return looked(answer, dir, path, from);
 }
 
 // After a call that reads a link or makes a real path: an l where it had an answer. A readlink that found what is no link
@@ -2743,21 +2715,6 @@ OUT void watch_note(char kind, const char *text) {
     if (!seen_before(hash_of(seed ^ (unsigned char)kind, text, size))) put(kind, &(struct part){text, size}, 1);
     forget_the_other_side(seed, kind, text, size);
     errno = before;
-}
-
-/// Between watch_own_listing(1) and watch_own_listing(0), the calls of this thread are the watch's own, made inside one of
-/// Python's audit hooks: what Python had announced before is kept aside for the call that it announced.
-OUT void watch_own_listing(int on) {
-    if (on && !own_listing) announced_before = announced;
-    if (!on && own_listing) announced = announced_before;
-    own_listing = on;
-}
-
-/// Between watch_learn(1) and watch_learn(0), which a watch_begin comes before, this thread looks at paths by entries of
-/// os.scandir alone, in each way that Python has. How many places in Python's code are known then: 0 where none can be told.
-OUT int watch_learn(int on) {
-    learning = on && audit.tell;
-    return atomic_load(&entry_count);
 }
 
 /// Where the answers about programs and libraries are kept from one run to the next. 0, or errno.
