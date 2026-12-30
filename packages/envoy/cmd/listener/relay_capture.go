@@ -55,6 +55,7 @@ type relayCapture struct {
 	held      map[string]*capturedConsumer
 	bytes     int
 	refusedAt time.Time
+	closed    bool
 }
 
 type capturedConsumer struct {
@@ -255,8 +256,26 @@ func (c *relayCapture) wants() map[string]bool {
 	return wanted
 }
 
+// close ends every subscription and drops every copy, and the capture subscribes no more: the
+// listener stops, and the next holder's capture keeps the requests its relays left.
+func (c *relayCapture) close() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	for consumer, held := range c.held {
+		if held.sub != nil {
+			_ = held.sub.Unsubscribe()
+		}
+		delete(c.held, consumer)
+	}
+	c.bytes = 0
+}
+
 func (c *relayCapture) subscribeLocked(consumer string, now time.Time) {
-	if c.token == "" {
+	if c.token == "" || c.closed {
 		return
 	}
 	held := c.held[consumer]

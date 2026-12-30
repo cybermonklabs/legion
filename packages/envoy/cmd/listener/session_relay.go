@@ -1042,6 +1042,7 @@ func (m *sessionRelays) beginStop() {
 		m.handOverEnded = ended
 		m.handOverTimer = m.clk().AfterFunc(m.handOverWait, func() { m.handOverEnd(ended) })
 		m.cancel(relayCancelListenerStopping)
+		m.capture.close()
 	})
 }
 

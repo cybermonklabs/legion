@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -211,4 +212,86 @@ func TestASeededPullHandsOnEachMessageOnce(t *testing.T) {
 	if msg, err := pull.Next(quiet); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the pull then handed on the message stored at %d (%v), want nothing more", msg.StreamSeq, err)
 	}
+}
+
+func TestAnAdoptingPullRenewsOnlyOnItsOwnRequestsExpiry(t *testing.T) {
+	t.Parallel()
+	r := newAdoptRig(t, "ses_own_expiry")
+	ctx := testwait.Context(t)
+	r.lost.pullExpires, r.lost.pullHeartbeat = time.Second, 400*time.Millisecond
+	pullSessionNamed(t, r.lost, r.session, r.name, PullInbox(r.inbox))
+	pull := pullSessionNamed(t, r.adopter, r.session, r.name, PullInbox(r.inbox), PullDeferred())
+	start, err := r.adopter.RestartAtFloorDroppingRequests(ctx, r.session, r.filters, RestartAdopting(r.heldCopies))
+	if err != nil || start.Created {
+		t.Fatalf("restart = %+v, %v; want the consumer kept with the lost relay's request", start, err)
+	}
+	if err := pull.Adopt(ctx, start, nil); err != nil {
+		t.Fatalf("adopt: %v", err)
+	}
+	if info := waitForWaiting(t, r.adopter, r.session, 2); info.NumWaiting != 2 {
+		t.Fatalf("%d requests wait, want the lost relay's and the adopting pull's", info.NumWaiting)
+	}
+	nextCtx, stop := context.WithCancel(ctx)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_, _ = pull.Next(nextCtx)
+	}()
+	defer func() {
+		stop()
+		<-ended
+	}()
+	for {
+		msg := testwait.Receive(t, "the expiry of the lost relay's request", r.copies)
+		if status, _ := pullStatus(msg); status == pullStatusExpired {
+			break
+		}
+	}
+	settled := time.Now().Add(time.Second)
+	for time.Now().Before(settled) {
+		if info := consumerInfo(t, r.adopter, r.session); info.NumWaiting != 1 {
+			t.Fatalf("after the lost relay's request expired %d requests wait, want the adopting pull's one: it renews only on the expiry of its own", info.NumWaiting)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestAnAdoptingPullHandsOnARequeuedMessageItHeldOnce(t *testing.T) {
+	t.Parallel()
+	r := newAdoptRig(t, "ses_held_requeued")
+	ctx := testwait.Context(t)
+	first := publishStored(t, r.owner, r.filters[0], "first")
+	pull := pullSessionNamed(t, r.adopter, r.session, r.name, PullInbox(r.inbox), PullDeferred())
+	lost := pullSessionNamed(t, r.lost, r.session, r.name, PullInbox(r.inbox))
+	requireNext(t, lost, first, "the message the lost relay takes after the adopting pull subscribed")
+	r.awaitCopy(t, first, 1)
+	if info := waitForAckPending(t, r.adopter, r.session, 1); info.NumWaiting != 0 {
+		t.Fatalf("%d requests wait, want none: the lost relay's asked for one message", info.NumWaiting)
+	}
+	start, err := r.adopter.RestartAtFloorDroppingRequests(ctx, r.session, r.filters, RestartAdopting(func(context.Context, PendingDeliveries) bool { return false }))
+	if err != nil || start.Created || start.Requeued != 1 || start.ReadDelivered != 1 {
+		t.Fatalf("restart = %+v, %v; want the consumer kept, its one message put back, its one delivery read", start, err)
+	}
+	if err := pull.Adopt(ctx, start, nil); err != nil {
+		t.Fatalf("adopt: %v", err)
+	}
+	requireNext(t, pull, first, "the message the restart put back")
+	later := publishStored(t, r.owner, r.filters[0], "later")
+	requireNext(t, pull, later, "the message stored after the restart, not the first one again")
+}
+
+func waitForWaiting(t *testing.T, consumers *SessionConsumers, sessionID string, want int) *jetstream.ConsumerInfo {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var info *jetstream.ConsumerInfo
+	waitUntil(t, fmt.Sprintf("%d pull requests to wait on the consumer of %s", want, sessionID), func() (bool, string) {
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			info, err = consumers.Info(ctx, sessionID)
+			return err
+		}); err != nil {
+			t.Fatalf("info: %v", err)
+		}
+		return info.NumWaiting == want, fmt.Sprintf("%d wait", info.NumWaiting)
+	})
+	return info
 }

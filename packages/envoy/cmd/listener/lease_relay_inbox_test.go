@@ -4,13 +4,14 @@ import (
 	"context"
 	"regexp"
 	"testing"
+	"time"
 )
 
-// The holder's relay inbox lives as long as its lineage: a standby that takes an expired record of
-// the boot that pulled on it keeps it, and every other take, a graceful hand-over among them, draws
-// a new one from the time of the take. A pod that does not hold the lease names the inbox of the
-// last record it read whose holder pulled on it.
-func TestTheLeaseKeepsItsRelayInboxOnlyAcrossAnExpiredTake(t *testing.T) {
+// The holder's relay inbox lives as long as its lineage: a standby that takes a record of the boot
+// that pulled on it keeps it, expired or released, and a take of an absent record draws a new one
+// from the time of the take. A pod that does not hold the lease names the inbox of the last record
+// it read whose holder pulled on it.
+func TestTheLeaseKeepsItsRelayInboxAcrossEveryTake(t *testing.T) {
 	t.Parallel()
 	kv := leaseBucket(t)
 	clock := newFakeLeaseClock()
@@ -57,8 +58,8 @@ func TestTheLeaseKeepsItsRelayInboxOnlyAcrossAnExpiredTake(t *testing.T) {
 		t.Fatalf("standby status after the release = %+v, want it holding over the released record", c.Status())
 	}
 	record, _ = readLease(t, kv)
-	if record.RelayInbox == "" || record.RelayInbox == inbox || !record.RelayInboxSince.Equal(handedOver) || record.RelayInboxBoot != record.Boot {
-		t.Fatalf("record taken over as released = %+v, want a relay inbox other than %q, since the take at %v, of its holder's boot", record.leaseFields, inbox, handedOver)
+	if record.RelayInbox != inbox || !record.RelayInboxSince.Equal(taken) || record.RelayInboxBoot != record.Boot {
+		t.Fatalf("record taken over as released at %v = %+v, want the lineage's relay inbox %q since %v, of the new holder's boot", handedOver, record.leaseFields, inbox, taken)
 	}
 }
 
@@ -84,5 +85,52 @@ func TestARelayInboxItsHolderDidNotPullOnIsNotFollowed(t *testing.T) {
 	record, _ := readLease(t, kv)
 	if record.RelayInbox == kept || record.RelayInbox == "" || !record.RelayInboxSince.Equal(clock.now()) {
 		t.Fatalf("record taken over as expired = %+v, want a new relay inbox since the take at %v", record.leaseFields, clock.now())
+	}
+}
+
+// A release writes the record released only once the relays of the term it ends pull no more on
+// the lineage's relay inbox, which the next holder keeps, or once leaseRelaysStopWait has passed.
+func TestALeaseReleaseWaitsForItsRelaysBeforeItWritesTheRecordReleased(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		release func(*lease)
+		stops   bool
+	}{
+		{name: "a graceful release", release: func(l *lease) { _ = l.Release(context.Background()) }, stops: true},
+		{name: "a release as the receive connection is down", release: func(l *lease) { l.releaseReceiveLost(leaseReceiveLost) }, stops: true},
+		{name: "a give-up", release: func(l *lease) { l.giveUp() }, stops: true},
+		{name: "relays that do not stop", release: func(l *lease) { _ = l.Release(context.Background()) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			kv := leaseBucket(t)
+			clock := newFakeLeaseClock()
+			a := testLease(kv, "pod-a", productionLeaseConfig(), clock.now)
+			a.step()
+			if !a.Holding() {
+				t.Fatalf("lease status = %+v, want it held", a.Status())
+			}
+			var asked, releasedWhenAsked bool
+			a.awaitRelaysBeforeRelease(func(ctx context.Context) bool {
+				asked = true
+				record, _ := readLease(t, kv)
+				releasedWhenAsked = record.Released
+				if !row.stops {
+					<-ctx.Done()
+				}
+				return row.stops
+			})
+			began := time.Now()
+			row.release(a)
+			took := time.Since(began)
+			record, _ := readLease(t, kv)
+			if !asked || releasedWhenAsked || !record.Released {
+				t.Fatalf("relays asked %v, the record released when asked %v, released after %v; want them asked before the record was written released", asked, releasedWhenAsked, record.Released)
+			}
+			if !row.stops && (took < leaseRelaysStopWait || took > leaseRelaysStopWait+time.Second) {
+				t.Fatalf("the release took %v with relays that did not stop, want it to wait %v for them and no more", took, leaseRelaysStopWait)
+			}
+		})
 	}
 }

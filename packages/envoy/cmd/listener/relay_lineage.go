@@ -89,6 +89,7 @@ func (m *sessionRelays) followLeaseOf(l *lease) {
 	if m == nil || m.capture == nil || l == nil {
 		return
 	}
+	l.awaitRelaysBeforeRelease(m.termEnded)
 	go func() {
 		tick := time.NewTicker(leaseStandbyPoll)
 		defer tick.Stop()
@@ -178,4 +179,19 @@ func (a *relayAdoption) begin(ctx context.Context, start bus.SessionConsumerStar
 		return nil, err
 	}
 	return pull, nil
+}
+
+// termEnded answers true once the relays follow no receive term and none of their runs is in
+// flight, so none pulls on the lineage's relay inbox; false where ctx ends first.
+func (m *sessionRelays) termEnded(ctx context.Context) bool {
+	tick := time.NewTicker(relayHeldPoll)
+	defer tick.Stop()
+	for m.owned.Load() {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-tick.C:
+		}
+	}
+	return m.runs.wait(ctx)
 }

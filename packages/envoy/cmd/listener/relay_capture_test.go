@@ -46,6 +46,11 @@ func runningCapture(t *testing.T, consumers *bus.SessionConsumers, clk clock.Clo
 // message's own subject.
 func deliveryCopy(t *testing.T, c *relayCapture, consumer string, seq uint64, data []byte) *natsgo.Msg {
 	t.Helper()
+	return deliveryCopyAt(t, c, consumer, seq, 1000+seq, data)
+}
+
+func deliveryCopyAt(t *testing.T, c *relayCapture, consumer string, seq, stream uint64, data []byte) *natsgo.Msg {
+	t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	held := c.held[consumer]
@@ -53,7 +58,7 @@ func deliveryCopy(t *testing.T, c *relayCapture, consumer string, seq uint64, da
 		t.Fatalf("the capture holds no subscription to %s", consumer)
 	}
 	return &natsgo.Msg{Subject: "notifications.agent.ses_captured", Data: data, Sub: held.sub,
-		Reply: fmt.Sprintf("$JS.ACK.%s.%s.1.%d.%d.%d.0", bus.Stream, consumer, 1000+seq, seq, time.Now().UnixNano())}
+		Reply: fmt.Sprintf("$JS.ACK.%s.%s.1.%d.%d.%d.0", bus.Stream, consumer, stream, seq, time.Now().UnixNano())}
 }
 
 func requireCopies(t *testing.T, c *relayCapture, consumer string, from, through uint64, want bool) {
@@ -264,5 +269,84 @@ func TestARelayStartPastTheCaptureBoundMakesTheConsumerAgain(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The capture answers copies only of the deliveries that await an acknowledgement on the consumer
+// the restart read: a delivery of a consumer sequence that does not rise is one of a consumer made
+// again, and drops every copy of the one before, and the copies' stream sequences must rise from
+// above the consumer's ack floor to its last delivery.
+func TestTheRelayCaptureHoldsOnlyTheConsumersLastIncarnation(t *testing.T) {
+	t.Parallel()
+	const consumer = "s-ses_incarnation"
+	type copied struct{ seq, stream uint64 }
+	for _, row := range []struct {
+		name     string
+		recorded []copied
+		pending  bus.PendingDeliveries
+		want     []uint64
+	}{
+		{name: "the consumer made again", recorded: []copied{{1, 1001}, {2, 1002}, {3, 1003}, {1, 1004}, {2, 1005}},
+			pending: bus.PendingDeliveries{FloorStream: 1003, LastConsumer: 2, LastStream: 1005}, want: []uint64{1004, 1005}},
+		{name: "control: the same incarnation", recorded: []copied{{1, 1001}, {2, 1002}, {3, 1003}},
+			pending: bus.PendingDeliveries{FloorConsumer: 1, FloorStream: 1001, LastConsumer: 3, LastStream: 1003}, want: []uint64{1002, 1003}},
+		{name: "copies of the incarnation before only", recorded: []copied{{1, 1001}, {2, 1002}},
+			pending: bus.PendingDeliveries{FloorStream: 1002, LastConsumer: 2, LastStream: 1004}},
+		{name: "a copy at or below the ack floor's stream sequence", recorded: []copied{{1, 1001}, {2, 1004}},
+			pending: bus.PendingDeliveries{FloorStream: 1002, LastConsumer: 2, LastStream: 1004}},
+		{name: "a last copy other than the last delivery", recorded: []copied{{1, 1003}, {2, 1005}},
+			pending: bus.PendingDeliveries{FloorStream: 1002, LastConsumer: 2, LastStream: 1004}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := runningCapture(t, captureConsumers(t, testnats.URL(t)), clock.Real())
+			c.want(consumer, true)
+			for _, r := range row.recorded {
+				c.record(deliveryCopyAt(t, c, consumer, r.seq, r.stream, []byte("copy")))
+			}
+			copies, held := c.copiesOf(testwait.Context(t), consumer, row.pending)
+			if held != (row.want != nil) {
+				t.Fatalf("the capture holds every pending delivery of %+v: %v, want %v", row.pending, held, row.want != nil)
+			}
+			var streams []uint64
+			for _, msg := range copies {
+				meta, err := msg.Metadata()
+				if err != nil {
+					t.Fatalf("copy metadata: %v", err)
+				}
+				streams = append(streams, meta.Sequence.Stream)
+			}
+			if fmt.Sprint(streams) != fmt.Sprint(row.want) {
+				t.Fatalf("the capture answered copies of stream sequences %v, want %v", streams, row.want)
+			}
+		})
+	}
+}
+
+// A closed capture holds no subscription and no copy, and subscribes no consumer again.
+func TestAClosedRelayCaptureEndsItsSubscriptions(t *testing.T) {
+	t.Parallel()
+	const consumer = "s-ses_closed"
+	c := runningCapture(t, captureConsumers(t, testnats.URL(t)), clock.Real())
+	c.want(consumer, true)
+	c.record(deliveryCopy(t, c, consumer, 1, []byte("copy")))
+	c.mu.Lock()
+	sub := c.held[consumer].sub
+	c.mu.Unlock()
+	if sub == nil || !sub.IsValid() {
+		t.Fatalf("the capture holds no subscription to %s before its close", consumer)
+	}
+	c.close()
+	c.want("s-ses_after_close", true)
+	c.follow("fedcba9876543210fedcba9876543210", time.Now())
+	c.trim()
+	c.mu.Lock()
+	held, size := len(c.held), c.bytes
+	c.mu.Unlock()
+	if sub.IsValid() || held != 0 || size != 0 {
+		t.Fatalf("after its close the capture's subscription is valid %v, it holds %d consumers and %d bytes; want none", sub.IsValid(), held, size)
+	}
+	if _, adopt := c.inbox(consumer, time.Now().Add(time.Hour)); adopt {
+		t.Fatalf("a closed capture answers that a relay of %s adopts its requests", consumer)
 	}
 }

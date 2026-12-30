@@ -24,6 +24,9 @@ const (
 	leaseTTL         = 5 * time.Second
 	leaseMargin      = time.Second
 	leaseStandbyPoll = 500 * time.Millisecond
+	// leaseRelaysStopWait bounds how long a release waits for the relays of the term it ends to stop
+	// before it writes the record released.
+	leaseRelaysStopWait = time.Second
 )
 
 // leaseReceiveLost must stay well above the time a short loss of the link takes: the loss, the
@@ -180,6 +183,7 @@ type lease struct {
 	relayInbox      string
 	relayInboxSince time.Time
 	giveUpTerm      uint64
+	relaysStopped   func(context.Context) bool
 	receiveUp       func() bool
 	reopen          func(context.Context) (bus.KeyValue, error)
 	disconnect      func()
@@ -469,6 +473,16 @@ func (l *lease) clearDrained(ctx context.Context) error {
 	return nil
 }
 
+// awaitRelaysBeforeRelease has each release wait, up to leaseRelaysStopWait, for stopped to answer
+// that the relays of the term the release ends pull no more, before it writes the record released:
+// the next holder keeps the relay inbox of the lineage (leaseRecord.RelayInbox), and a relay that
+// still pulled on it would hand on what the next holder's relays hand on.
+func (l *lease) awaitRelaysBeforeRelease(stopped func(context.Context) bool) {
+	l.mu.Lock()
+	l.relaysStopped = stopped
+	l.mu.Unlock()
+}
+
 func (l *lease) letGo(ctx context.Context, receiveLost bool) (uint64, error) {
 	l.mu.Lock()
 	wasHeld, holding := l.held, l.holdingLocked()
@@ -481,12 +495,21 @@ func (l *lease) letGo(ctx context.Context, receiveLost bool) (uint64, error) {
 		l.releasedRev = 0
 	}
 	l.held, l.validUntil = false, time.Time{}
+	relaysStopped := l.relaysStopped
 	l.mu.Unlock()
 	if wasHeld {
 		l.signal()
 	}
 	if !owed {
 		return 0, nil
+	}
+	if relaysStopped != nil {
+		waitCtx, cancel := context.WithTimeout(ctx, leaseRelaysStopWait)
+		stopped := relaysStopped(waitCtx)
+		cancel()
+		if !stopped {
+			l.logger.Warn("listener lease released while its session relays still ran", slog.String("lease", l.key))
+		}
 	}
 	return l.finishRelease(ctx, holding)
 }
@@ -1133,7 +1156,7 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 	record.StaleBinding = record.bound()
 	record.Unsettled = record.Unsettled || record.StaleBinding || how == leaseTakenExpired
 	record.Subscribed, record.Released, record.AcquiredAt = false, false, time.Time{}
-	if how != leaseTakenExpired || record.RelayInbox == "" || record.RelayInboxBoot != record.Boot {
+	if record.RelayInbox == "" || record.RelayInboxBoot != record.Boot {
 		record.RelayInbox, record.RelayInboxSince = newRelayInbox(), l.now()
 	}
 	record.RelayInboxBoot = l.boot
