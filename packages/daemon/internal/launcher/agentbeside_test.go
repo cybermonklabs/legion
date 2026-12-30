@@ -110,6 +110,63 @@ func TestAProgramBesideTheAgentStartsAgainAndEndsWithTheRun(t *testing.T) {
 	}
 }
 
+func TestBesideOutlivesTheRun(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		spawns bool
+		script string
+		passed bool
+		atMost time.Duration
+	}{
+		"exits":       {spawns: true, script: `while [ ! -e "$1/returned" ]; do sleep 0.01; done; sleep 0.2; : >"$1/passed"`, passed: true, atMost: besideLeaves},
+		"stays":       {spawns: true, script: `sleep 600; : >"$1/passed"`, atMost: agentEndBound},
+		"no agent":    {script: `sleep 600; : >"$1/passed"`, atMost: besideLeaves},
+		"starts once": {spawns: true, script: `echo $$ >>"$1/starts"; while [ ! -e "$1/returned" ]; do sleep 0.01; done; : >"$1/passed"; exit 3`, passed: true, atMost: besideLeaves},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m, command, env, dir, active := agentOrder(t)
+			m.cfg.RolesDir = shortTempDir(t)
+			seen := t.TempDir()
+			command.Agent.Beside = [][]string{{"/bin/sh", "-c", ": >\"$1/runs\"; " + tc.script, "beside", seen}}
+			returned := make(chan time.Time, 1)
+			m.runAgent = func(ctx context.Context, _ agentrun.Settings, _ agentrun.Program, host agentrun.Host, _ agentrun.Daemon) error {
+				if !untilFile(t, filepath.Join(seen, "runs")) {
+					return errors.New("the program beside the agent did not start")
+				}
+				if tc.spawns {
+					process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", "exec sleep 600"}})
+					if err != nil {
+						return err
+					}
+					<-ctx.Done()
+					if err := process.End(context.Background()); err != nil {
+						return err
+					}
+				}
+				returned <- time.Now()
+				return errors.Join(os.WriteFile(filepath.Join(seen, "returned"), nil, 0o600), errors.New("the run is over"))
+			}
+			ctx, end := context.WithCancel(t.Context())
+			defer end()
+			if err := m.startAgentRun(ctx, command, env, dir, active, startMark{stopped: make(chan struct{})}); (err == nil) != tc.spawns {
+				t.Fatalf("the start of the run: %v", err)
+			}
+			end()
+			<-active.runEnded
+			if took := time.Since(<-returned); took > tc.atMost {
+				t.Errorf("the run ended %v after the runner returned, want at most %v", took, tc.atMost)
+			}
+			if _, err := os.Stat(filepath.Join(seen, "passed")); (err == nil) != tc.passed {
+				t.Errorf("the program beside the agent finished its work: %v, want %v", err == nil, tc.passed)
+			}
+			if starts, err := os.ReadFile(filepath.Join(seen, "starts")); err == nil && strings.Count(string(starts), "\n") != 1 {
+				t.Errorf("the program beside the agent started as %q, want once", starts)
+			}
+		})
+	}
+}
+
 func TestTheFirstAnswerOfEachProgram(t *testing.T) {
 	t.Parallel()
 	for _, program := range agentPrograms {
@@ -188,25 +245,4 @@ func TestNothingJoinsAnAgentThatCouldOpenTheSocketItself(t *testing.T) {
 	if text := said.String(); !strings.Contains(text, "no other program can join this agent") {
 		t.Errorf("the launcher's log does not say that nothing can join:\n%s", text)
 	}
-}
-
-func TestAStopOfTheRoleEndsAProgramBesideTheAgent(t *testing.T) {
-	t.Parallel()
-	m := agentManager(t)
-	kept := make(chan struct{})
-	started := filepath.Join(t.TempDir(), "started")
-	go func() {
-		defer close(kept)
-		m.keepBeside(context.Background(), roleCommand{Argv: []string{"/bin/sh", "-c", `: >"$0"; exec sleep 600`, started}, Env: os.Environ(), Generation: 7})
-	}()
-	if !untilFile(t, started) {
-		t.Fatal("the program beside the agent did not start")
-	}
-	m.endRoleCommands(7)
-	select {
-	case <-kept:
-	case <-time.After(waitBound(t)):
-		t.Fatal("the program beside the agent runs on after the stop of the role")
-	}
-	m.keepBeside(context.Background(), roleCommand{Argv: []string{"/bin/false"}, Generation: 7})
 }

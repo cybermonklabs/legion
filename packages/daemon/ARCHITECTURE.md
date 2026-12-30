@@ -77,7 +77,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the adapter answers that the program behind it has ended, the runner ends the run, also when no turn runs.
   An agent has the same user as the launcher, so the mode of the socket does not protect it: it is in the roles directory, over which each role's mount namespace has an empty file system.
   A launcher without `--roles-dir` has no such place, so nobody can join its agent, and its log says so.
-  The commands in `beside` of the agent order run outside the role's namespaces, get the path of the socket, start again when they end, and end with the run.
+  The commands in `beside` of the agent order run outside the role's namespaces, get the path of the socket, and start again when they end.
+  After the end of the run they have up to 5 seconds to finish their work and exit, then the launcher kills them.
 
 - The messages of people and of other agents come through the same socket (`internal/agentrun/messages.go`).
   One lock decides for each message whether it goes into the turn that runs or starts a turn, so two clients that send the same message at once put it in once.
@@ -88,7 +89,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A command of the program, such as `/compact`, never stands there as a message, and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
   Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row.
-  When a person stops a turn before the model read a message, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes or its sender sends it as a prompt.
+  When a person stops a turn before the model read a message, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes or its sender sends it again while another turn runs.
+  A prompt with it before that is refused and starts nothing.
   After a full context or a refusal of the model no turn starts by itself, because the next one would end in the same way.
   A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
   The writer of each message is in a file beside the journal, under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.

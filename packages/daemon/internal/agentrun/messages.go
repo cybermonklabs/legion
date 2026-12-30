@@ -46,8 +46,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 			continue
 		case a.free():
 			answer = legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}
-			if a.journal.Message(m.ID).Dropped {
-				a.hub.MessageState(m.ID, legionacp.MessageDropped)
+			if a.stopHolds(m.ID) {
 				answer.Reason = legionacp.ReasonStopped
 			}
 			a.mu.Unlock()
@@ -108,6 +107,9 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 		case in:
 			a.mu.Unlock()
 			return a.stopReason(a.journal.Message(m.ID).Turn), nil
+		case a.free() && a.stopHolds(m.ID):
+			a.mu.Unlock()
+			return "", acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonStopped})
 		case a.free() && !a.owes():
 			if err := a.begin(m.ID, m.Blocks); err != nil {
 				a.mu.Unlock()
@@ -131,6 +133,14 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 		}
 		return held.turn.stopReason(), nil
 	}
+}
+
+func (r *runner) stopHolds(id string) bool {
+	if !r.journal.Message(id).Dropped {
+		return false
+	}
+	r.hub.MessageState(id, legionacp.MessageDropped)
+	return true
 }
 
 func (r *runner) stopReason(turn string) acp.StopReason {

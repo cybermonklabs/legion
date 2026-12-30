@@ -422,6 +422,15 @@ func TestADroppedMessageIsHeldUntilATurnEndsWell(t *testing.T) {
 				again := r.viewAs(ana, "write")
 				again.steer("m-81", "Use main.", tc.want)
 				again.saw(tc.says...)
+				if tc.want != held {
+					return
+				}
+				asked := again.prompt("m-81", "Use main.")
+				pass(time.Second)
+				if refused := again.refused[asked]; refused == nil || refused.Code != -32600 || !strings.Contains(fmt.Sprint(refused.Data), legionacp.ReasonStopped) {
+					t.Errorf("a prompt with the message that the stop holds got the error %+v, want %s", refused, legionacp.ReasonStopped)
+				}
+				again.saw("m-81 is dropped", "m-81 is dropped")
 			})
 		})
 	}
