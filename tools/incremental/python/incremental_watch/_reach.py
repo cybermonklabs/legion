@@ -85,6 +85,14 @@ def _read(code: types.CodeType) -> _Code:
     )
 
 
+class Left(NamedTuple):
+    """What one stage changed for those after it, and what it used, for whoever gets at that."""
+
+    names: set[Name]
+    things: set[int]
+    used: Any
+
+
 class _Asked:
     """For what the stage looks in a module: for all that is there, where `names` is None."""
 
@@ -113,9 +121,7 @@ class Reach:
         # A copy of some code is equal to it.
         self._codes: dict[tuple[types.CodeType, str], _Code] = {}
         self._tool: int | None = None
-        # What earlier stages changed for those after them.
-        self._left_names: set[Name] = set()
-        self._left_things: set[int] = set()
+        self.left: list[Left] = []
         self.forget()
 
     def forget(self) -> None:
@@ -411,25 +417,23 @@ class Reach:
             self._values.clear()
         return self._is_too_much
 
-    def has_left(self) -> bool:
-        return bool(self._left_names or self._left_things)
+    def taken(self) -> list[Left]:
+        """What of that which earlier ones changed the stage could get at."""
+        if not self.left or self._is_unknown() or self._after is None:
+            return [*self.left]
+        things = self._before.holds.keys() | self._after.holds
+        return [
+            one
+            for one in self.left
+            if not one.things.isdisjoint(things) or any(itertools.starmap(self._has, one.names))
+        ]
 
-    def takes(self) -> bool:
-        """Whether the stage could get at what an earlier one changed."""
-        if not self.has_left():
-            return False
-        if self._is_unknown() or self._after is None:
-            return True
-        if not self._left_things.isdisjoint(self._before.holds.keys() | self._after.holds):
-            return True
-        return any(
-            (asked := self._asked.get(at)) is not None
-            and (asked.names is None or name in asked.names)
-            for at, name in self._left_names
-        )
+    def _has(self, at: int, name: str) -> bool:
+        asked = self._asked.get(at)
+        return asked is not None and (asked.names is None or name in asked.names)
 
-    def leaves(self) -> bool | None:
-        """Whether the stage changed something for those after it. None where nobody knows what."""
+    def leaves(self) -> tuple[set[Name], set[int]] | None:
+        """What the stage changed for those after it. None where nobody knows that."""
         if self._is_unknown() or self._after is None:
             return None
         names, things = self._after.changed_since(self._before)
@@ -440,13 +444,7 @@ class Reach:
         things |= self._assigned_things & self._before.holds.keys()
         # Such a function counts its call before its code runs, so before anybody looks at it.
         things |= {at for at, code in self._after.cached.items() if code in self._ran}
-        self._left_names |= names
-        self._left_things |= things
-        return bool(names or things)
-
-    def is_left_to_all(self) -> None:
-        self._left_names.clear()
-        self._left_things.clear()
+        return names, things
 
 
 _qualified: Callable[[type], str] = type.__dict__["__qualname__"].__get__
