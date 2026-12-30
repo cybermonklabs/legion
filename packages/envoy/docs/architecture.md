@@ -336,6 +336,10 @@ Every listener but an edge one and the one beside Dispatch holds requests to the
 Callers with no broker token of their own, including the listener's shared bearer, name no private project.
 Dispatch's verified `ENVOY_DISPATCH_PRINCIPAL` keeps access for its lists, claims and sends.
 Wildcard interests stay accepted; an explicit private-project topic still requires that project.
+Both entry PUTs of the registry of Legion's agents judge each entry before the first write: by the project and the issue that it names, by the entry already stored for its session, and, where none is stored, by the session's own registration or known-session record, read from the stream's leader.
+An entry that names a private project the caller's token does not, or that is of an agent with such a project, is a 400 that names the session id alone, and the whole batch stores nothing.
+Where the listener cannot tell which projects are private, or cannot read the record it judges by, the PUT is a 503 with `Retry-After`.
+The project PUT is a 403 for a private project the caller's token does not name.
 The relay judges each outgoing frame against `envoy_private_projects` and the session's replicated registration entry, including the envelope on its own agent subject.
 For mail alone, a session registered with a broker token has a known scope only while its project check counts, and `packages/envoy/ARCHITECTURE.md`, "Invariants", says how long that is.
 Without such a check its private messages wait unacknowledged, while messages known to be public continue.
@@ -360,7 +364,7 @@ A claim that would remove stored private scope, or whose scope loss cannot be ju
 A present unreadable record answers 503 and a mismatched key or person answers 403.
 A public send or publish names a hidden source with its session id alone, including a stored duplicate, and returns no older text on that source's authority alone.
 The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) reads no list and relays no session.
-Its start refuses broker authentication beside the setting, and its lists, role and session reads, claims, publishes and sends require Dispatch's verified identity.
+Its start refuses broker authentication beside the setting, and its lists, role and session reads, claims, publishes, sends, unsubscribes and stops require Dispatch's verified identity.
 An edge listener ends a socket when its next token check returns a different effective list.
 During a Dispatch outage its existing token path can retain access for up to 25 minutes; no edge listener is deployed, and its freshness rule must be repaired before deployment.
 
