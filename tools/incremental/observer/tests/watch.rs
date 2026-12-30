@@ -211,6 +211,20 @@ fn a_fact_of_the_machine_that_the_client_accepts_is_named_and_not_asked() {
     assert!(seen.accepted.contains("host: uname"), "{:?}", seen.accepted);
 }
 
+/// Only the very text, or a beginning that ends with `*`: `host: unam` takes nothing.
+#[test]
+fn a_fact_of_the_machine_is_accepted_by_its_very_name_or_by_a_beginning_that_ends_with_a_star() {
+    for (accepted, is_accepted) in [("host: unam", false), ("host: unam*", true), ("host: uname", true)] {
+        let scratch = Scratch::new(&format!("accepted-fact-{}", accepted.len()));
+        let mut settings = settings(&scratch.at);
+        settings.accepted = vec![accepted.to_owned()];
+        let (_, seen) = run(&scratch.at, &settings, "uname > /dev/null");
+        let facts = all(&seen);
+        assert_eq!(asked(&facts, &Ask::Host("uname".to_owned())).is_none(), is_accepted, "{accepted}");
+        assert_eq!(seen.accepted.contains("host: uname"), is_accepted, "{accepted}: {:?}", seen.accepted);
+    }
+}
+
 #[test]
 fn a_digest_that_the_client_has_is_used_and_the_file_is_not_read() {
     let scratch = Scratch::new("known");

@@ -501,8 +501,16 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   Where a unit was marked, what the engine saw counts, whatever you say.
 
 What the engine could not see is the reason in `complete`, and the record is not used.
-`--accept <kind>` or `--accept "<kind>: <start of the text>"` accepts such a gap, or a fact of the machine that is not to be compared, such as `--accept "host: cpus"`.
-Each record then has the question `{"accepted": "host: cpus"}`, and it holds only for a client that still accepts that.
+`--accept` accepts such a gap, or a fact of the machine that is not to be compared.
+A gap or a fact is written `<kind>: <text>`, and an accept takes it in one of three ways:
+
+- by its kind alone, such as `--accept moved`;
+- by its very text, such as `--accept "host: cpus"`;
+- by a beginning of its text that ends with `*`, such as `--accept "moved: /proc/meminfo: *"` or `--accept "file: /cache/*"`.
+
+No other beginning counts: `--accept "network: 127.0.0.1:5432"` takes neither `network: 127.0.0.1:5432: …` nor `network: 127.0.0.1:54321: …`.
+An accept that takes nothing in a run while a text begins with it is named at the end of the run, on standard error.
+Each record then has the question `{"accepted": "host: cpus"}` with the text that was taken, and it holds only for a client that still accepts that.
 
 Watching costs time, so it is a choice for each run.
 A run without `--watch` still uses the records of watched runs.

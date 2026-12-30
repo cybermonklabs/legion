@@ -6,7 +6,7 @@
 //! path that cannot be read is `not readable`.
 
 use crate::own::split;
-use crate::{Ask, Got};
+use crate::{Ask, Got, mem};
 use libc::*;
 use sha2::{Digest, Sha256};
 use std::ffi::{CStr, CString, OsStr};
@@ -104,6 +104,20 @@ pub fn stamp(there: &stat64) -> Stamp {
     }
 }
 
+/// Whether whatever changes from now on at this path gets a later time than this one, which is the last that it had: the seconds and
+/// the nanoseconds. All that changes within one tick of the clock of the file system gets the same time.
+pub fn tells(path: &[u8], changed: (i64, i64)) -> bool {
+    mem::tells(path, changed)
+}
+
+/// Reads something of what had this stamp right before, and gives with it the stamp that stands for what was read. None does where a
+/// change can keep the stamp: all changes within one tick of the clock have the same time, and one of them can come behind the
+/// reader. So the age that counts is the one from before the read, and whatever is kept for a stamp is read by this.
+pub fn read_for<T>(path: &[u8], stamp: Stamp, read: impl FnOnce() -> T) -> (T, Option<Stamp>) {
+    let tells = mem::tells(path, stamp.ctime);
+    (read(), tells.then_some(stamp))
+}
+
 /// What a path is, in the one word that the engine uses.
 pub fn kind(mode: u32) -> &'static str {
     match mode & S_IFMT {
@@ -171,7 +185,7 @@ pub fn may(path: &[u8], what: &str) -> Got {
 fn is_one_user() -> bool {
     static IS_ONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
         let (user, group) = unsafe { (getuid(), getgid()) };
-        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let status = crate::mem::text_of("/proc/self/status").unwrap_or_default();
         let may = status.lines().find_map(|line| line.strip_prefix("CapEff:"));
         let has_none = may.is_some_and(|may| may.trim().bytes().all(|digit| digit == b'0'));
         (user, group) == unsafe { (geteuid(), getegid()) } && (user == 0 || has_none)
@@ -367,6 +381,10 @@ fn hex(hash: Sha256) -> String {
 pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
     // Which signal says that somebody waits for the lease (`fcntl(2)`); `libc` has no name for it.
     const F_SETSIG: c_int = 10;
+    #[cfg(test)]
+    if tests::NOBODY_TELLS.get() {
+        return Err(EINVAL);
+    }
     let ask = |command, value: c_int| match unsafe { fcntl(file.as_raw_fd(), command, value) } {
         -1 => Err(errno()),
         _ => Ok(()),
@@ -377,6 +395,27 @@ pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
         Err(EAGAIN) => Ok(true),
         Err(error) => Err(error),
     }
+}
+
+/// Whether somebody can be in the middle of a `write` to this file, or write to it through a map, so that it holds other bytes
+/// later and has the same time. Whoever opens it after this question moves its time.
+///
+/// Where nobody can tell who has it open, the write counts that gave the file its time ([`mem::can_go_on`]). The kernel tells only
+/// the owner of a file and who has `CAP_LEASE`, so for a file of somebody else that costs no call.
+pub fn may_be_in_a_write(path: &[u8], there: &stat64) -> bool {
+    let me = unsafe { geteuid() };
+    let told = if me == 0 || there.st_uid == me {
+        let file = File::open(Path::new(OsStr::from_bytes(path))).map_err(|error| error.raw_os_error().unwrap_or(EIO));
+        file.and_then(|file| is_open_for_writing(&file))
+    } else {
+        Err(EACCES)
+    };
+    told.unwrap_or_else(|_| mem::can_go_on((there.st_ctime, there.st_ctime_nsec), there.st_size))
+}
+
+/// The digest of a file's bytes as they are, also where somebody has it open for writing.
+pub fn digest_at(path: &[u8]) -> Result<String, i32> {
+    digest_of(File::open(Path::new(OsStr::from_bytes(path))).map_err(|error| error.raw_os_error().unwrap_or(EIO))?)
 }
 
 /// The digest of a file's bytes. Fails with `EBUSY` where somebody has it open for writing ([`is_open_for_writing`]).
@@ -640,7 +679,7 @@ pub fn host(what: &str) -> Got {
                 let mut groups = [0 as gid_t; 256];
                 let count = getgroups(groups.len() as c_int, groups.as_mut_ptr()).max(0) as usize;
                 // From the kernel's own text: `umask` would set it for a moment, and for every thread of the client.
-                let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+                let Ok(status) = crate::mem::text_of("/proc/self/status") else { return Got::Unknown };
                 let field = |name: &str| {
                     let value = status.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
                     value.map_or_else(|| "not told".to_owned(), |value| value.trim().to_owned())
@@ -708,8 +747,26 @@ pub fn bytes(path: &CStr) -> &[u8] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// Whether the kernel tells this thread nothing about who writes to a file, as of a file of another user.
+        pub static NOBODY_TELLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// As the kernel cuts the name `abcdefghijklmn\u{e9}`, where the program that uses the recorder has it.
+    #[test]
+    fn a_name_that_is_no_text_hides_nothing_of_who_the_work_runs_as() {
+        let own = std::fs::read("/proc/self/comm").unwrap();
+        let before = host("identity");
+        let half = b"abcdefghijklmn\xc3";
+        std::fs::write("/proc/self/comm", half).unwrap();
+        let (named, now) = (std::fs::read("/proc/self/comm").unwrap(), host("identity"));
+        std::fs::write("/proc/self/comm", own.trim_ascii_end()).unwrap();
+        assert_eq!(named.trim_ascii_end(), half);
+        assert_eq!(now, before);
+    }
 
     #[test]
     fn a_number_that_a_file_gets_between_two_looks_is_a_link_of_proc_all_the_same() {

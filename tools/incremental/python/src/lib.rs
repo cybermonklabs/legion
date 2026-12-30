@@ -7,7 +7,6 @@
 mod contents;
 mod unchanged;
 
-use incremental::aside;
 use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status_from};
 use incremental::engine::Engine;
@@ -23,6 +22,7 @@ use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
 use incremental::store::{self, Maker, Store};
 use incremental::world::{self, World};
 use incremental::{Error, Result};
+use incremental::{accept, aside};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -655,6 +655,9 @@ fn whole(
         drop(engine);
     }
     plugin.end()?;
+    for (one, what) in accept::unfit() {
+        aside::tell(&accept::unfit_line(&one, &what));
+    }
     Ok(told)
 }
 
