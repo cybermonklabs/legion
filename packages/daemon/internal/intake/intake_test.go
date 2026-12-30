@@ -836,6 +836,36 @@ func TestAnInvalidDispatchIssueNotificationRequestsRecoveryBeforeCallingAck(t *t
 	}
 }
 
+func TestAnIssueNotificationTheWorkerCannotTakeNowNamesItsIssueWhenItReturnsToJetStream(t *testing.T) {
+	t.Parallel()
+	const returned = "the issue worker cannot take the Dispatch notification now"
+	for _, takes := range []bool{false, true} {
+		logs := &lockedBuffer{}
+		spec := consumerSpec(logs)
+		spec.HandoffIssue = func(context.Context, IssueHint, func(error)) bool { return takes }
+		consumers := Consumers{spec: spec}
+		delivery := newDelivery(t, dispatchConsumerName(spec.Project), "notifications.dispatch.issue.CAPTURE-3.issue.updated",
+			capturedIssueUpdatedEnvelope(t), 1, spec.Clock.Now())
+
+		if !consumers.handoffIssue(t.Context(), delivery, &delivery.metadata, consumerRun{spec: spec, remade: &remadeFailures{}}, &consumerProgress{}) {
+			t.Fatal("the native receiver did not take the owned notification")
+		}
+		logged := logs.String()
+		if takes {
+			if len(delivery.naks) != 0 || strings.Contains(logged, returned) {
+				t.Fatalf("the notification the worker took was returned %v times and logged %q", delivery.naks, logged)
+			}
+			continue
+		}
+		if !slices.Equal(delivery.naks, []time.Duration{spec.NakDelay}) {
+			t.Fatalf("the notification the worker could not take was returned with delays %v, want one return after %v", delivery.naks, spec.NakDelay)
+		}
+		if !strings.Contains(logged, returned) || !strings.Contains(logged, "issue=CAPTURE-3") {
+			t.Fatalf("returning the notification logged %q, want a line that names issue CAPTURE-3", logged)
+		}
+	}
+}
+
 func TestAnIssueEventThatTheWorkerSettledIsAcknowledgedOnceItsOpenFailureIsDeleted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
