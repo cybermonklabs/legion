@@ -183,11 +183,9 @@ type renewalLane struct {
 
 // TestHubFileRenewedCertificateLosesNoMessage renews the WebSocket certificate of a hub with accounts while
 // clients on each server publish to, and ask, clients on each server, within an account and between two.
-// The servers reload one at a time and then all together. Each message arrives, each question has its
-// answer, no client loses its connection, and each server has the accounts that it had before.
-//
-// A message can come a second time, because a server can hold the old and the new way to an account for a
-// moment. The test logs how many do.
+// The servers reload one at a time and then all together. Each message arrives, and arrives once: a server
+// that holds the old and the new way to an account together sends it twice. Each question has its answer, no
+// client loses its connection, and each server has the accounts that it had before.
 func TestHubFileRenewedCertificateLosesNoMessage(t *testing.T) {
 	h := startRenewalHub(t)
 	accounts := h.accounts(t)
@@ -234,6 +232,18 @@ func TestHubFileRenewedCertificateLosesNoMessage(t *testing.T) {
 		require.NoError(t, answers.FlushWithContext(testnats.Context(t)))
 	}
 
+	requireClean := func(during string) {
+		t.Helper()
+		for _, l := range lanes {
+			if again := l.again.Load(); again > 0 {
+				t.Errorf("%s: %s: second copies: %d", during, l.name, again)
+			}
+		}
+		wrong.requireNone(t, during)
+		if t.Failed() {
+			t.FailNow()
+		}
+	}
 	arrived := func() error {
 		for _, l := range lanes {
 			for to := range l.last {
@@ -317,21 +327,22 @@ func TestHubFileRenewedCertificateLosesNoMessage(t *testing.T) {
 	})
 	defer ended()
 	testwait.Pause(time.Second)
-	wrong.requireNone(t, "before a certificate is renewed")
+	requireClean("before a certificate is renewed")
 	for round := range renewals {
 		h.reload(t, round%3)
-		wrong.requireNone(t, fmt.Sprintf("renewal %d, of server %d alone", round, round%3))
+		requireClean(fmt.Sprintf("renewal %d, of server %d alone", round, round%3))
 	}
 	for round := range renewals {
 		h.reload(t, 0, 1, 2)
-		wrong.requireNone(t, fmt.Sprintf("renewal %d, of all three together", round))
+		requireClean(fmt.Sprintf("renewal %d, of all three together", round))
 	}
 	ended()
 	within(t, "the last message of each client to arrive", arrived)
-	wrong.requireNone(t, "after the last renewal")
+	testwait.Pause(time.Second)
+	requireClean("after the last renewal")
 	require.Equal(t, accounts, h.accounts(t))
 	for _, l := range lanes {
-		t.Logf("%s: %d, %d and %d messages, %d second copies", l.name, l.sent[0].Load(), l.sent[1].Load(), l.sent[2].Load(), l.again.Load())
+		t.Logf("%s: %d, %d and %d messages", l.name, l.sent[0].Load(), l.sent[1].Load(), l.sent[2].Load())
 	}
 	t.Logf("%d questions, each with its answer", asked.Load())
 }
