@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -225,7 +224,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer writer.Rollback(ctx)
-				if _, err := writer.Exec(ctx, `select pg_advisory_xact_lock(`+refs.PullRequestHeadLockKey+`)
+				if _, err := writer.Exec(ctx, `select pg_advisory_xact_lock(`+store.PullRequestHeadLockKey+`)
 					from (values ($2::bigint)) pr(number)`, repo, number); err != nil {
 					t.Fatal(err)
 				}
