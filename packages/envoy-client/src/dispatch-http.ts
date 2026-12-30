@@ -3300,7 +3300,7 @@ export class DispatchClient {
           !defaultFetchUsesProxy();
         if (
           storedKey === undefined ||
-          (echo === null ? !canOmitEcho : echo !== storedKey) ||
+          (echo === null ? !canOmitEcho : reportRequestKey(echo) !== storedKey) ||
           body === undefined
         ) {
           return undefined;

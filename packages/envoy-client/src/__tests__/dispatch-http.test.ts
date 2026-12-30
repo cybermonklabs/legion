@@ -2697,6 +2697,7 @@ describe("DispatchClient waits out Retry-After", () => {
     "different key",
     "missing key",
     "correction",
+    "quoted echo",
   ] as const)("a task report correction answered 429 receives a %s on retry", async (reply) => {
     const run = "00000000-0000-4000-8000-000000000abc";
     const predecessor = "00000000-0000-4000-8000-000000000def";
@@ -2728,7 +2729,9 @@ describe("DispatchClient waits out Retry-After", () => {
     const key = "correct-report";
     const quotedKey = `"${key}"`;
     if (reply !== "missing key") {
-      response.headers.set("Idempotency-Key", reply === "different key" ? "another-report" : key);
+      const echo =
+        reply === "different key" ? "another-report" : reply === "quoted echo" ? quotedKey : key;
+      response.headers.set("Idempotency-Key", echo);
     }
     const { fetchImpl, requests } = fakeFetch([refusal(429, "UPSTREAM_QUOTA", "2"), response], {
       namesNoKey: true,
@@ -2739,10 +2742,11 @@ describe("DispatchClient waits out Retry-After", () => {
       run,
       input,
       undefined,
-      quotedKey
+      quotedKey,
+      reply === "quoted echo" ? { body: JSON.stringify(input), session: "ses_checker" } : undefined
     );
 
-    if (reply === "correction") {
+    if (reply === "correction" || reply === "quoted echo") {
       await expect(report).resolves.toMatchObject({ id: correctionId });
     } else {
       const error = await report.catch((caught: unknown) => caught);
