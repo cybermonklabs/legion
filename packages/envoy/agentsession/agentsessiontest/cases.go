@@ -1,0 +1,510 @@
+// Package agentsessiontest holds the cases of the session predicate as inputs, an environment and
+// a fake ancestry for each, with what the predicate must decide, so that every reader of
+// agentsession (the envoy command, envoy mcp serve, cipher) runs the same cases.
+package agentsessiontest
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+
+	"github.com/sjawhar/envoy/agentsession"
+)
+
+// Session ids of the cases.
+const (
+	SessionA = "5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f"
+	SessionB = "7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"
+	SessionC = "0e9d8c7b-6a59-4847-a635-241302f1e0d9"
+	// SessionAUpper is SessionA in upper case.
+	SessionAUpper = "5D0C3F8E-6A1B-4C2D-9E7F-0A1B2C3D4E5F"
+)
+
+// Fake ancestries, nearest first.
+var (
+	// UnderOhMyPi is a shell tool process of Oh My Pi as measured on a Legion pod: comm omp,
+	// executable /opt/omp/bin/omp.real, under omp-reaper.
+	UnderOhMyPi = []agentsession.Process{
+		{PID: 4021, Comm: "bash", Exe: "/usr/bin/bash"},
+		{PID: 346, Comm: "omp", Exe: "/opt/omp/bin/omp.real"},
+		{PID: 115, Comm: "omp-reaper", Exe: "/usr/bin/python3.13"},
+		{PID: 1, Comm: "sh", Exe: "/usr/bin/dash"},
+	}
+	// UnderOhMyPiByExe is Oh My Pi known only by its executable's base name.
+	UnderOhMyPiByExe = []agentsession.Process{
+		{PID: 4021, Comm: "bash", Exe: "/usr/bin/bash"},
+		{PID: 346, Comm: "MainThread", Exe: "/opt/omp/bin/omp.real"},
+		{PID: 1, Comm: "sh", Exe: "/usr/bin/dash"},
+	}
+	// UnderClaudeCode is a shell of Claude Code's native install: comm claude, the executable a
+	// version file.
+	UnderClaudeCode = []agentsession.Process{
+		{PID: 5120, Comm: "zsh", Exe: "/usr/bin/zsh"},
+		{PID: 5001, Comm: "claude", Exe: "/home/ada/.local/share/claude/versions/2.1.3"},
+		{PID: 4800, Comm: "zsh", Exe: "/usr/bin/zsh"},
+		{PID: 1, Comm: "systemd", Exe: "/usr/lib/systemd/systemd"},
+	}
+	// UnderClaudeCodeExe is Claude Code's npm binary, whose comm is claude.exe.
+	UnderClaudeCodeExe = []agentsession.Process{
+		{PID: 5120, Comm: "bash", Exe: "/usr/bin/bash"},
+		{PID: 5001, Comm: "claude.exe", Exe: "/usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe"},
+		{PID: 1, Comm: "systemd", Exe: "/usr/lib/systemd/systemd"},
+	}
+	// UnderCodex is a shell of the Codex CLI.
+	UnderCodex = []agentsession.Process{
+		{PID: 6230, Comm: "bash", Exe: "/usr/bin/bash"},
+		{PID: 6100, Comm: "codex", Exe: "/usr/local/bin/codex"},
+		{PID: 1, Comm: "sh", Exe: "/usr/bin/dash"},
+	}
+	// UnderClaudeCodeUnderOhMyPi is Claude Code started from an Oh My Pi shell: Claude Code is
+	// nearer.
+	UnderClaudeCodeUnderOhMyPi = []agentsession.Process{
+		{PID: 7300, Comm: "bash", Exe: "/usr/bin/bash"},
+		{PID: 7200, Comm: "claude", Exe: "/home/ada/.local/share/claude/versions/2.1.3"},
+		{PID: 7100, Comm: "bash", Exe: "/usr/bin/bash"},
+		{PID: 346, Comm: "omp", Exe: "/opt/omp/bin/omp.real"},
+		{PID: 1, Comm: "sh", Exe: "/usr/bin/dash"},
+	}
+	// Outlived is a process whose session ended: reparented to init, no harness above it.
+	Outlived = []agentsession.Process{
+		{PID: 1, Comm: "sh", Exe: "/usr/bin/dash"},
+	}
+	// UnderReaperOnly is a process under Oh My Pi's reaper after Oh My Pi exited.
+	UnderReaperOnly = []agentsession.Process{
+		{PID: 4021, Comm: "bash", Exe: "/usr/bin/bash"},
+		{PID: 115, Comm: "omp-reaper", Exe: "/usr/bin/python3.13"},
+		{PID: 1, Comm: "sh", Exe: "/usr/bin/dash"},
+	}
+	// Timer is a job of a system timer.
+	Timer = []agentsession.Process{
+		{PID: 812, Comm: "bash", Exe: "/usr/bin/bash"},
+		{PID: 1, Comm: "systemd", Exe: "/usr/lib/systemd/systemd"},
+	}
+	// Terminal is a person's terminal.
+	Terminal = []agentsession.Process{
+		{PID: 9001, Comm: "zsh", Exe: "/usr/bin/zsh"},
+		{PID: 8990, Comm: "sshd", Exe: "/usr/sbin/sshd"},
+		{PID: 1, Comm: "systemd", Exe: "/usr/lib/systemd/systemd"},
+	}
+)
+
+// ErrUnreadable is the error of a fake ancestry that cannot be read.
+var ErrUnreadable = errors.New("open /proc/4021/stat: permission denied")
+
+// Case is one input of the predicate and what it must decide.
+type Case struct {
+	Name string
+	// Required names the required case of the design that this case holds (C1, C2, C3), or is
+	// empty.
+	Required  string
+	Env       map[string]string
+	Processes []agentsession.Process
+	// AncestryErr, when not nil, is the error of the ancestry read after Processes.
+	AncestryErr error
+
+	WantAgent   bool
+	WantSession string
+	WantHarness agentsession.Harness
+	// WantReason holds parts that Reason must contain.
+	WantReason []string
+}
+
+// Lookup reads c.Env.
+func (c Case) Lookup() agentsession.Lookup {
+	return func(name string) (string, bool) {
+		v, ok := c.Env[name]
+		return v, ok
+	}
+}
+
+// Ancestry gives c.Processes and c.AncestryErr.
+func (c Case) Ancestry() agentsession.Ancestry {
+	return func() ([]agentsession.Process, error) {
+		return slices.Clone(c.Processes), c.AncestryErr
+	}
+}
+
+// Environ is c.Env as NAME=value entries in name order, for a child process.
+func (c Case) Environ() []string {
+	var env []string
+	for _, name := range slices.Sorted(maps.Keys(c.Env)) {
+		env = append(env, name+"="+c.Env[name])
+	}
+	return env
+}
+
+// Cases are the cases of the predicate without a socket: those of the design's section "The
+// session predicate" and the required cases C1, C2 and C3.
+func Cases() []Case {
+	return []Case{
+		{
+			Name:       "a process that outlives its session",
+			Env:        map[string]string{"OMP_SESSION_ID": SessionA, "DISPATCH_SESSION_ID": SessionB, "OMPCODE": "1"},
+			Processes:  Outlived,
+			WantReason: []string{"no agent harness", "OMP_SESSION_ID", "not trusted"},
+		},
+		{
+			Name:       "a process under Oh My Pi's reaper after Oh My Pi exited",
+			Env:        map[string]string{"OMP_SESSION_ID": SessionA},
+			Processes:  UnderReaperOnly,
+			WantReason: []string{"no agent harness"},
+		},
+		{
+			Name:        "conflicting identifiers under Oh My Pi",
+			Env:         map[string]string{"OMP_SESSION_ID": SessionA, "CLAUDE_CODE_SESSION_ID": SessionB},
+			Processes:   UnderOhMyPi,
+			WantAgent:   true,
+			WantSession: SessionA,
+			WantHarness: agentsession.OhMyPi,
+			WantReason:  []string{"omp (pid 346)", "OMP_SESSION_ID", SessionA},
+		},
+		{
+			Name:        "conflicting identifiers under Claude Code",
+			Env:         map[string]string{"OMP_SESSION_ID": SessionA, "CLAUDE_CODE_SESSION_ID": SessionB},
+			Processes:   UnderClaudeCode,
+			WantAgent:   true,
+			WantSession: SessionB,
+			WantHarness: agentsession.ClaudeCode,
+			WantReason:  []string{"claude (pid 5001)", "CLAUDE_CODE_SESSION_ID", SessionB},
+		},
+		{
+			Name:        "conflicting identifiers under Codex: the pod's registered session first",
+			Env:         map[string]string{"AGENT_SESSION_OMP_ID": SessionA, "CODEX_THREAD_ID": SessionB},
+			Processes:   UnderCodex,
+			WantAgent:   true,
+			WantSession: SessionA,
+			WantHarness: agentsession.Codex,
+			WantReason:  []string{"codex (pid 6100)", "AGENT_SESSION_OMP_ID"},
+		},
+		{
+			Name:        "CODEX_THREAD_ID under Codex",
+			Env:         map[string]string{"CODEX_THREAD_ID": SessionB, "OMP_SESSION_ID": SessionA},
+			Processes:   UnderCodex,
+			WantAgent:   true,
+			WantSession: SessionB,
+			WantHarness: agentsession.Codex,
+			WantReason:  []string{"CODEX_THREAD_ID"},
+		},
+		{
+			Name:        "the nearest harness decides: Claude Code under Oh My Pi",
+			Env:         map[string]string{"OMP_SESSION_ID": SessionA, "CLAUDE_CODE_SESSION_ID": SessionB},
+			Processes:   UnderClaudeCodeUnderOhMyPi,
+			WantAgent:   true,
+			WantSession: SessionB,
+			WantHarness: agentsession.ClaudeCode,
+			WantReason:  []string{"claude (pid 7200)"},
+		},
+		{
+			Name:        "ENVOY_SESSION_ID comes before the harness's own variable",
+			Env:         map[string]string{"ENVOY_SESSION_ID": SessionB, "OMP_SESSION_ID": SessionA},
+			Processes:   UnderOhMyPi,
+			WantAgent:   true,
+			WantSession: SessionB,
+			WantHarness: agentsession.OhMyPi,
+			WantReason:  []string{"ENVOY_SESSION_ID"},
+		},
+		{
+			Name:        "DISPATCH_SESSION_ID alone under Oh My Pi",
+			Required:    "C2",
+			Env:         map[string]string{"DISPATCH_SESSION_ID": SessionC},
+			Processes:   UnderOhMyPi,
+			WantAgent:   true,
+			WantSession: SessionC,
+			WantHarness: agentsession.OhMyPi,
+			WantReason:  []string{"DISPATCH_SESSION_ID"},
+		},
+		{
+			Name:        "DISPATCH_SESSION_ID alone under Claude Code",
+			Required:    "C2",
+			Env:         map[string]string{"DISPATCH_SESSION_ID": SessionC},
+			Processes:   UnderClaudeCode,
+			WantAgent:   true,
+			WantSession: SessionC,
+			WantHarness: agentsession.ClaudeCode,
+		},
+		{
+			Name:        "DISPATCH_SESSION_ID alone under Codex",
+			Required:    "C2",
+			Env:         map[string]string{"DISPATCH_SESSION_ID": SessionC},
+			Processes:   UnderCodex,
+			WantAgent:   true,
+			WantSession: SessionC,
+			WantHarness: agentsession.Codex,
+		},
+		{
+			Name:        "DISPATCH_SESSION_ID with both markers under Oh My Pi",
+			Required:    "C2",
+			Env:         map[string]string{"DISPATCH_SESSION_ID": SessionC, "OMPCODE": "1", "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": SessionB},
+			Processes:   UnderOhMyPi,
+			WantAgent:   true,
+			WantSession: SessionC,
+			WantHarness: agentsession.OhMyPi,
+		},
+		{
+			Name:        "DISPATCH_SESSION_ID with both markers under Claude Code",
+			Required:    "C2",
+			Env:         map[string]string{"DISPATCH_SESSION_ID": SessionC, "OMPCODE": "1", "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": SessionB},
+			Processes:   UnderClaudeCode,
+			WantAgent:   true,
+			WantSession: SessionB,
+			WantHarness: agentsession.ClaudeCode,
+		},
+		{
+			Name:       "DISPATCH_SESSION_ID with both markers and no harness",
+			Required:   "C2",
+			Env:        map[string]string{"DISPATCH_SESSION_ID": SessionC, "OMPCODE": "1", "CLAUDECODE": "1"},
+			Processes:  Timer,
+			WantReason: []string{"no agent harness"},
+		},
+		{
+			Name:        "host variables that conflict give one session",
+			Required:    "C1",
+			Env:         map[string]string{"OMP_SESSION_ID": SessionA, "DISPATCH_SESSION_ID": SessionB, "AGENT_SECRETS_SESSION": SessionC},
+			Processes:   UnderOhMyPi,
+			WantAgent:   true,
+			WantSession: SessionA,
+			WantHarness: agentsession.OhMyPi,
+		},
+		{
+			Name:        "a marker with no identifier",
+			Env:         map[string]string{"OMPCODE": "1"},
+			Processes:   UnderOhMyPi,
+			WantAgent:   true,
+			WantHarness: agentsession.OhMyPi,
+			WantReason:  []string{"OMPCODE", "no variable names a session"},
+		},
+		{
+			Name:        "Claude Code's marker with no identifier",
+			Env:         map[string]string{"CLAUDECODE": "1"},
+			Processes:   UnderClaudeCode,
+			WantAgent:   true,
+			WantHarness: agentsession.ClaudeCode,
+		},
+		jobCase("memory-experiment-job"),
+		jobCase("trial-measurement-job"),
+		jobCase("staging-run-evidence"),
+		jobCase("image-check"),
+		{
+			Name:        "a fixed name in the harness's own variable is passed over",
+			Env:         map[string]string{"OMP_SESSION_ID": "standalone", "DISPATCH_SESSION_ID": SessionC},
+			Processes:   UnderOhMyPi,
+			WantAgent:   true,
+			WantSession: SessionC,
+			WantHarness: agentsession.OhMyPi,
+		},
+		{
+			Name:       "a timer",
+			Required:   "C3",
+			Processes:  Timer,
+			WantReason: []string{"no agent harness"},
+		},
+		{
+			Name:       "a launcher that has an identifier before Oh My Pi starts",
+			Env:        map[string]string{"DISPATCH_SESSION_ID": SessionA},
+			Processes:  Outlived,
+			WantReason: []string{"no agent harness", "DISPATCH_SESSION_ID"},
+		},
+		{
+			Name:      "a person's terminal",
+			Processes: Terminal,
+		},
+		{
+			Name:        "a shell under Oh My Pi with no session variable or marker",
+			Processes:   UnderOhMyPi,
+			WantHarness: agentsession.OhMyPi,
+		},
+		{
+			Name:        "an Oh My Pi subagent names its parent's session",
+			Env:         map[string]string{"OMP_SESSION_ID": SessionA, "PI_SESSION_ID": SessionB, "DISPATCH_SESSION_ID": SessionA},
+			Processes:   UnderOhMyPi,
+			WantAgent:   true,
+			WantSession: SessionA,
+			WantHarness: agentsession.OhMyPi,
+		},
+		{
+			Name:        "scripts/agentbox clears the session variables",
+			Env:         map[string]string{"OMP_SESSION_ID": "", "CLAUDE_CODE_SESSION_ID": "", "DISPATCH_SESSION_ID": "", "OMPCODE": "1"},
+			Processes:   UnderOhMyPi,
+			WantAgent:   true,
+			WantHarness: agentsession.OhMyPi,
+		},
+		{
+			Name:        "a session id in upper case",
+			Env:         map[string]string{"OMP_SESSION_ID": SessionAUpper},
+			Processes:   UnderOhMyPi,
+			WantAgent:   true,
+			WantSession: SessionA,
+			WantHarness: agentsession.OhMyPi,
+		},
+		{
+			Name:        "Oh My Pi known by its executable alone",
+			Env:         map[string]string{"OMP_SESSION_ID": SessionA},
+			Processes:   UnderOhMyPiByExe,
+			WantAgent:   true,
+			WantSession: SessionA,
+			WantHarness: agentsession.OhMyPi,
+		},
+		{
+			Name:        "Claude Code's npm binary claude.exe",
+			Env:         map[string]string{"CLAUDE_CODE_SESSION_ID": SessionB},
+			Processes:   UnderClaudeCodeExe,
+			WantAgent:   true,
+			WantSession: SessionB,
+			WantHarness: agentsession.ClaudeCode,
+		},
+		{
+			Name:        "ancestry unreadable: the variables are trusted",
+			Env:         map[string]string{"OMP_SESSION_ID": SessionA, "DISPATCH_SESSION_ID": SessionB},
+			AncestryErr: ErrUnreadable,
+			WantAgent:   true,
+			WantSession: SessionA,
+			WantReason:  []string{"could not be read", "permission denied", "OMP_SESSION_ID"},
+		},
+		{
+			Name:        "ancestry unreadable: ENVOY_SESSION_ID first",
+			Env:         map[string]string{"ENVOY_SESSION_ID": SessionC, "OMP_SESSION_ID": SessionA, "CODEX_THREAD_ID": SessionB},
+			AncestryErr: ErrUnreadable,
+			WantAgent:   true,
+			WantSession: SessionC,
+		},
+		{
+			Name:        "ancestry unreadable: Codex's variables before DISPATCH_SESSION_ID",
+			Env:         map[string]string{"CODEX_THREAD_ID": SessionB, "DISPATCH_SESSION_ID": SessionA},
+			AncestryErr: ErrUnreadable,
+			WantAgent:   true,
+			WantSession: SessionB,
+		},
+		{
+			Name:        "ancestry unreadable and no variable",
+			AncestryErr: ErrUnreadable,
+			WantReason:  []string{"could not be read"},
+		},
+		{
+			Name:        "a read that fails above the harness: the harness decides",
+			Env:         map[string]string{"OMP_SESSION_ID": SessionA, "CLAUDE_CODE_SESSION_ID": SessionB},
+			Processes:   UnderOhMyPi[:2],
+			AncestryErr: ErrUnreadable,
+			WantAgent:   true,
+			WantSession: SessionA,
+			WantHarness: agentsession.OhMyPi,
+		},
+		{
+			Name:        "a read that fails below any harness: the variables are trusted",
+			Env:         map[string]string{"CLAUDE_CODE_SESSION_ID": SessionB},
+			Processes:   UnderOhMyPi[:1],
+			AncestryErr: ErrUnreadable,
+			WantAgent:   true,
+			WantSession: SessionB,
+			WantReason:  []string{"could not be read"},
+		},
+	}
+}
+
+func jobCase(name string) Case {
+	return Case{
+		Name:        "a job that sets DISPATCH_SESSION_ID to " + name,
+		Env:         map[string]string{"DISPATCH_SESSION_ID": name},
+		Processes:   UnderOhMyPi,
+		WantAgent:   true,
+		WantHarness: agentsession.OhMyPi,
+		WantReason:  []string{"DISPATCH_SESSION_ID", "not a session id"},
+	}
+}
+
+// SocketCase is one GET /session answer of a configured socket and what the predicate must
+// decide.
+type SocketCase struct {
+	Name string
+	// Env sets the socket and session variables that the socket must win over.
+	Env    map[string]string
+	Answer agentsession.SocketSession
+	// ReadErr, when not nil, is the reader's error.
+	ReadErr error
+
+	WantSession      string
+	WantReplyAddress string
+	// WantErr is a cause the resolve's error must wrap; nil for no error.
+	WantErr error
+}
+
+// Lookup reads c.Env.
+func (c SocketCase) Lookup() agentsession.Lookup {
+	return Case{Env: c.Env}.Lookup()
+}
+
+// Reader answers c.Answer, or c.ReadErr.
+func (c SocketCase) Reader() agentsession.SocketSessionReader {
+	return func(context.Context, string) (agentsession.SocketSession, error) {
+		return c.Answer, c.ReadErr
+	}
+}
+
+// Socket is the socket path of the socket cases.
+const Socket = "/run/user/1000/envoy/agent.sock"
+
+func socketEnv() map[string]string {
+	return map[string]string{
+		"ENVOY_AGENT_SOCKET": Socket, "OMP_SESSION_ID": SessionA, "DISPATCH_SESSION_ID": SessionA,
+		"ENVOY_SESSION_ID": SessionA, "CLAUDE_CODE_SESSION_ID": SessionA, "AGENT_SECRETS_SESSION": SessionA,
+	}
+}
+
+// ErrSocketDown is the reader's error of a socket that does not answer.
+var ErrSocketDown = errors.New("dial unix " + Socket + ": connect: connection refused")
+
+// SocketCases are the cases with ENVOY_AGENT_SOCKET set: the reply address absent, a string and
+// null (C13), and a socket that fails (C6).
+func SocketCases() []SocketCase {
+	return []SocketCase{
+		{
+			Name:             "reply_address absent",
+			Env:              socketEnv(),
+			Answer:           agentsession.SocketSession{Session: SessionB},
+			WantSession:      SessionB,
+			WantReplyAddress: SessionB,
+		},
+		{
+			Name:             "reply_address a string",
+			Env:              socketEnv(),
+			Answer:           agentsession.SocketSession{Session: SessionB, Reply: agentsession.ReplyGiven, ReplyAddress: "INFRA-12-reviewer"},
+			WantSession:      SessionB,
+			WantReplyAddress: "INFRA-12-reviewer",
+		},
+		{
+			Name:        "reply_address null",
+			Env:         socketEnv(),
+			Answer:      agentsession.SocketSession{Session: SessionB, Reply: agentsession.ReplyNull},
+			WantSession: SessionB,
+		},
+		{
+			Name:        "the session in upper case",
+			Env:         socketEnv(),
+			Answer:      agentsession.SocketSession{Session: "7F1E2D3C-4B5A-4968-8776-A5B4C3D2E1F0"},
+			WantSession: SessionB, WantReplyAddress: SessionB,
+		},
+		{
+			Name:    "a socket that fails",
+			Env:     socketEnv(),
+			ReadErr: ErrSocketDown,
+			WantErr: ErrSocketDown,
+		},
+		{
+			Name:    "an answer whose session is not a session id",
+			Env:     socketEnv(),
+			Answer:  agentsession.SocketSession{Session: "image-check"},
+			WantErr: agentsession.ErrInvalidSocketSession,
+		},
+		{
+			Name:    "an answer with an empty session",
+			Env:     socketEnv(),
+			WantErr: agentsession.ErrInvalidSocketSession,
+		},
+		{
+			Name:    "an answer whose given reply address is empty",
+			Env:     socketEnv(),
+			Answer:  agentsession.SocketSession{Session: SessionB, Reply: agentsession.ReplyGiven},
+			WantErr: agentsession.ErrInvalidSocketSession,
+		},
+	}
+}
