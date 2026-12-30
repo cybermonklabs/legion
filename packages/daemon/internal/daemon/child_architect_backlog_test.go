@@ -20,13 +20,9 @@ func launchesSince(rt *fake.Runtime, token claim.Token, after int) []fake.Call {
 	return launches
 }
 
-// This test fails on main and is kept failing on purpose.
-// It fails at "the rerun child = admitted at generation 2, want planning": after its
-// architect's rerun, the test expects the child back in its planning phase.
-// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
-// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
-// that move the child to planning: it would then test the old admission path, not a child that the
-// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
+// The owning architect's backlog and rerun of a child reach the daemon as Dispatch commits them,
+// each at the child's next revision on the board. Since #13801 admission leaves the rerun child at
+// the admitted phase and resumes its architect there.
 func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -40,9 +36,12 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 		t.Fatalf("the child's architect before the backlog = %+v, want it ready on the session it registered", before)
 	}
 
-	rig.dispatch.issue = childAt("backlog", 3)
-	rig.apply("owner-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog",
-		Title: doorChild, Parent: doorRoot, Rank: "V", ActorSession: "ses-root-architect"})
+	// Dispatch numbers each move after every event on the child's log, admission's in_progress write
+	// among them, so each move takes the next revision the board holds.
+	backlog := rig.board.revision(doorChild) + 1
+	rig.dispatch.issue = childAt("backlog", backlog)
+	rig.apply("owner-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: backlog, Type: "issue.updated", Status: "backlog",
+		Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, ActorSession: "ses-root-architect", StatusChanged: true, ManagingParentPark: true})
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Done || got.Status != "backlog" {
 		t.Fatalf("the child after its owning architect's backlog = %s, %s; want it out of the workflow, done and in backlog", got.Phase, got.Status)
@@ -66,12 +65,13 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 	}
 
 	called := len(rig.rt.Calls())
-	rig.personMoves("rerun", childAt("todo", 4), doorRootArchitect)
-	rig.personMoves("rerun-redelivered", childAt("todo", 4), doorRootArchitect)
+	rerun := rig.board.revision(doorChild) + 1
+	rig.personMoves("rerun", childAt("todo", rerun), doorRootArchitect)
+	rig.personMoves("rerun-redelivered", childAt("todo", rerun), doorRootArchitect)
 	rig.drain()
 	child := readIssue(t, rig.pool, doorChild)
-	if child.Phase != phase.Planning || child.Generation <= started.Generation {
-		t.Fatalf("the rerun child = %s at generation %d, want planning at a generation past %d", child.Phase, child.Generation, started.Generation)
+	if child.Phase != phase.Admitted || child.Status != "in_progress" || child.Generation <= started.Generation {
+		t.Fatalf("the rerun child = %s, %s at generation %d, want admitted in_progress at a generation past %d", child.Phase, child.Status, child.Generation, started.Generation)
 	}
 	if again := rig.machine(doorChild, claim.RoleArchitect); again != machine {
 		t.Fatal("the rerun made the child's architect a new claim, want the claim whose session the backlog ended")
@@ -87,7 +87,7 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 
 	rig.boot(doorChild, claim.RoleArchitect, before.Session)
 	rig.drain()
-	rig.personMoves("rerun-replayed-after-launch", childAt("todo", 4), doorRootArchitect)
+	rig.personMoves("rerun-replayed-after-launch", childAt("todo", rerun), doorRootArchitect)
 	rig.drain()
 	if got := launchesSince(rig.rt, token, called); len(got) != 1 {
 		t.Fatalf("the duplicate resume delivery launched the child's architect %d times, want one launch total", len(got))

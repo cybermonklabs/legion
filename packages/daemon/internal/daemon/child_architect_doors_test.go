@@ -903,13 +903,8 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 	}
 }
 
-// This test fails on main and is kept failing on purpose.
-// It fails at "the child stands at admitted once LEGION-9 is done, want planning": in the subtest
-// "a blocker's close", the test expects the child to enter its planning phase when its blocker closes.
-// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
-// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
-// that move the child to planning: it would then test the old admission path, not a child that the
-// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
+// Each door admits the child, and since #13801 admission leaves a first-phase child at the admitted
+// phase, in_progress, and starts only its own architect (StartAdmittedChildArchitect).
 func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
 	t.Run("release_children", func(t *testing.T) {
@@ -940,31 +935,26 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		rig.apply("held-child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
 			Title: doorChild, Parent: doorRoot, Rank: "V", Blockers: []string{doorBlocker}})
 		if starts := rig.architectStarts(doorChild); starts != 0 {
-			t.Fatalf("the held child's entry queued %d architect starts, want none until its first phase starts", starts)
+			t.Fatalf("the held child's entry queued %d architect starts, want none until it is admitted", starts)
 		}
 		rig.drain()
 		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted {
 			t.Fatalf("the held child stands at %s while %s works, want admitted", got.Phase, doorBlocker)
 		}
 		if _, found := rig.sup.Machine(mustClaimToken(t, doorChild, claim.RoleArchitect)); found {
-			t.Fatal("the held child has an architect claim while it waits, want none until its first phase starts")
+			t.Fatal("the held child has an architect claim while it waits, want none until it is admitted")
 		}
 		rig.apply("blocker-done", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done",
 			Title: doorBlocker, Rank: "Z"})
-		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning {
-			t.Fatalf("the child stands at %s once %s is done, want planning", got.Phase, doorBlocker)
+		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted || got.Status != "in_progress" {
+			t.Fatalf("the child stands %s at %s once %s is done, want in_progress at admitted", got.Status, got.Phase, doorBlocker)
 		}
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 	})
 }
 
-// This test fails on main and is kept failing on purpose.
-// It fails at "the architect of … was published [child-status …]": the test expects the
-// architect above the child to be told once that the child started its planning phase.
-// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
-// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
-// that move the child to planning: it would then test the old admission path, not a child that the
-// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
+// The architect above a child hears once of the child's admission (ChildAdmittedNotice, which #13801
+// put in place of the first phase start's ChildStartedNotice), and the child's own architect does not.
 func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-5"
@@ -999,7 +989,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 
-			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil)
+			want := workflow.ChildAdmittedNotice(doorChild, doorRoot, nil)
 			var started, waiting []record.Notice
 			for _, notice := range rig.noticesTo(tc.above) {
 				if notice.Kind == want.Kind {

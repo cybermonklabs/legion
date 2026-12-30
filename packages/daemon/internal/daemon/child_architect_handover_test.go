@@ -10,13 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// This test fails on main and is kept failing on purpose.
-// It fails at "the supervisor holds no planner claim": the test expects a
-// planner to run in the child's planning phase, and the child never reaches that phase.
-// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
-// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
-// that move the child to planning: it would then test the old admission path, not a child that the
-// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
+// A released child is admitted at the admitted phase, and admission starts only its architect
+// (StartAdmittedChildArchitect, since #13801): the child's tasks start its other workers, so the
+// test boots no planner. The architect keeps its session through the old tree's linger and the
+// child's hand-over as a root of its own.
 func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -26,10 +23,9 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	rig.drain()
 	first := launchesSince(rig.rt, token, 0)
 	if len(first) != 1 || first[0].Method != "Spawn" {
-		t.Fatalf("the child's first phase start launched its architect %+v, want one spawn", first)
+		t.Fatalf("the child's admission launched its architect %+v, want one spawn", first)
 	}
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
-	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
 	rig.drain()
 	before, started := machine.Claim(), readIssue(t, rig.pool, doorChild)
 	if before.Tree != doorRoot || before.Session != "ses-child-architect" {
