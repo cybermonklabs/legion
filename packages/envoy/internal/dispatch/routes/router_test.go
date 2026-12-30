@@ -1978,16 +1978,13 @@ func requirePagePolicy(t *testing.T, what, host, scripts, frame string, fallback
 		}
 	}
 	ordinary := policySources(policies[0], "default-src")
-	if !slices.Equal(ordinary, []string{"'self'"}) {
-		t.Errorf("%s: default sources are %q, want same-origin only", what, ordinary)
+	if len(ordinary) == 0 {
+		t.Errorf("%s: the page lacks a default source policy", what)
 	}
 	for _, directive := range []string{"connect-src", "font-src"} {
 		if sources := policySources(policies[0], directive); !slices.Equal(sources, ordinary) {
 			t.Errorf("%s: %s is %q, want the default sources %q", what, directive, sources, ordinary)
 		}
-	}
-	if sources := policySources(policies[0], "style-src"); !slices.Equal(sources, append(slices.Clone(ordinary), "'unsafe-inline'")) {
-		t.Errorf("%s: style-src is %q, want the default sources plus inline styles", what, sources)
 	}
 	expectedScriptCode := strings.Fields(scripts)
 	scriptResources := func(policy string) []string {

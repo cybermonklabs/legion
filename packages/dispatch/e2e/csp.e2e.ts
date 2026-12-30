@@ -329,6 +329,78 @@ test("the app refuses a new base, a same-origin object, and an off-origin form",
   expect(submissions).toEqual(["POST"]);
 });
 
+// SLOW(>=2s): navigates an isolated control and the app, then probes both responses.
+test("the app keeps fetches, fonts, stylesheets, and child frames on its origin", async ({ page }) => {
+  const controlAddress = new URL("/csp-resource-control", baseUrl).href;
+  const outside = new URL("/csp-resource/", baseUrl);
+  outside.hostname = outside.hostname === "localhost" ? "127.0.0.1" : "localhost";
+  expect(outside.origin).not.toBe(new URL(baseUrl).origin);
+  const context = page.context();
+  const requests: string[] = [];
+  await context.route(controlAddress, (route) =>
+    route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Policy control</title>" })
+  );
+  await context.route(`${outside.href}**`, (route) => {
+    const name = new URL(route.request().url()).pathname.split("/").at(-1) ?? "";
+    requests.push(name);
+    const stylesheet = name === "outside.css";
+    return route.fulfill({
+      contentType: stylesheet ? "text/css" : "text/plain",
+      headers: { "access-control-allow-origin": "*", "cache-control": "no-store" },
+      body: stylesheet ? "#outside-style { --from-outside: present }" : "synthetic resource",
+    });
+  });
+  const tryResources = (target: Page) =>
+    target.evaluate((address) => {
+      const at = (path: string) => new URL(path, address).href;
+      const marker = document.createElement("div");
+      marker.id = "outside-style";
+      marker.setAttribute("style", "--from-inline: present");
+      document.body.append(marker);
+      const sheet = document.createElement("link");
+      sheet.rel = "stylesheet";
+      sheet.href = at("outside.css");
+      document.head.append(sheet);
+      const frame = document.createElement("iframe");
+      frame.src = at("frame");
+      document.body.append(frame);
+      void new FontFace("OutsidePolicyProbe", `url("${at("font")}")`).load().catch(() => {});
+      void fetch(at("fetch")).catch(() => {});
+    }, outside.href);
+  const style = (target: Page, name: string) =>
+    target.locator("#outside-style").evaluate(
+      (element, property) => getComputedStyle(element).getPropertyValue(property).trim(),
+      name
+    );
+
+  const control = await context.newPage();
+  try {
+    await control.goto(controlAddress);
+    await tryResources(control);
+    await expect.poll(() => [...requests].sort()).toEqual(["fetch", "font", "frame", "outside.css"]);
+    await expect.poll(() => style(control, "--from-outside")).toBe("present");
+  } finally {
+    await control.close();
+  }
+
+  await page.addInitScript(recordViolations);
+  await page.goto("/");
+  await tryResources(page);
+  await expect
+    .poll(async () =>
+      (await violationsOf(page))
+        .filter(
+          ({ blocked, disposition }) =>
+            blockedOrigin(blocked) === outside.origin && disposition === "enforce"
+        )
+        .map(({ directive }) => directive)
+    )
+    .toEqual(expect.arrayContaining(["connect-src", "font-src", "frame-src", "style-src-elem"]));
+  expect(requests.sort()).toEqual(["fetch", "font", "frame", "outside.css"]);
+  expect(await style(page, "--from-outside")).toBe("");
+  expect(await style(page, "--from-inline")).toBe("present");
+});
+
 test.afterAll(() => {
   const stale = knownReports
     .filter((report) => visitedHere.has(report.route) && !matchedHere.has(knownKey(report)))
