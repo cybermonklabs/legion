@@ -5335,6 +5335,7 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
   stop_copy() { printf 'stop\n' >>"$local_trace"; }
   psql_write() {
     case "$1: $2" in
+      'postgres: '*'create role dispatch_app '*) printf 'roles\n' >>"$local_trace" ;;
       'postgres: '*) printf 'write %s\n' "$2" >>"$local_trace" ;;
       'dispatch: the commit trigger') printf 'trigger\n' >>"$local_trace" ;;
       *) unexpected_sql "$1: $2" ;;
@@ -5448,7 +5449,7 @@ pass "prepare's writer preserves oversized JSON and refuses malformed or unreada
   prepared_fixture='{"ran":true,"seed_dump_sha256":"old","project":"LINUX","person":"person-seed","events_changed":1}'
   replay_prepared() { printf '{"seed_dump_sha256":"old","fixture_preparation":%s}\n' "$prepared_fixture" >"$RUN_DIR/replay-prepared.json"; }
   restore_actions=$(printf '%s\n' daemons stop 'write drop database if exists dispatch_replay with (force)' \
-    'write drop database if exists dispatch with (force)' 'write create database dispatch')
+    'write drop database if exists dispatch with (force)' 'write create database dispatch' roles)
   replay_actions=$'daemons\nloadgen\n'$(reset_actions dispatch_replay)
   deploy "$deployed"
   existence_answers=()
