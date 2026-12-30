@@ -108,6 +108,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.TaskSettlementFixture{TaskWorkflowRig: testserver.NewTaskWorkflowRig(t), Team: uuid.NewString()}
 			h := mergewindowtest.NewHarness(t, f.Database, mergewindowtest.CountGitHub())
 			const (
@@ -125,9 +126,6 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				runnerCIJob   = "runner-unit"
 				runnerCIRun   = 901
 			)
-			// GitHub's reads of Repo and of each reported pull answer the harness's ids
-			// (mergewindowtest.RepositoryID, which testPullIDs gives Repo), so the project
-			// records Repo's id and each report confirms its pull as production does.
 			for _, pull := range []int{joinPull, apiPull, runnerPull} {
 				f.ServeTaskPullIdentity(repo, pull)
 			}
@@ -410,8 +408,6 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				ci.Webhook(repo, runnerHead, runnerCIJob, runnerCIRun, "in_progress", "", "")
 				settle("publish the pending runner check")
 				requireRunnerCI("no", core.CiCaseNotCompletedForTest)
-				// R7: applicable non-CI checks decide a testing task's pass. The runner's only check is
-				// its CI, so the tester's pass stands while that CI still runs.
 				runnerCheck = run(runnerCheckTask, f.Worker(t, runnerCheckSession), runnerHead, runnerPull, "{}")
 				f.RequireStoredDecision(t, runnerCheck.ID, "pass")
 			} else if ci != nil {
@@ -779,8 +775,6 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				second := recordPass("An independent rerun passed.")
 				readSink("with the replacement Verification pass", nil)
 				assertCarries("with the replacement Verification pass", joinHead, tc.wantCarries, wantReceipts)
-				// The sink's checks hold its merger until the check settler publishes them (R14). The
-				// server runs the settler on each owed mark; this fixture runs it here.
 				settle("publish the replacement Verification pass")
 				assertMergers("with the replacement Verification pass", 1)
 				clearMarks("before retracting the replacement pass")
@@ -891,8 +885,6 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 			currentRunnerBaseComparisons := transport.Comparisons(currentBase, runnerHead)
 			switch {
 			case tc.pendingTester:
-				// The runner CI's completion leaves the tester's pass as it was (R7). Its mark
-				// publishes the CI result, and the same settlement verifies the joined sink.
 				clearMarks("before the runner CI completion")
 				ci.Webhook(repo, runnerHead, runnerCIJob, runnerCIRun, "completed", "success", apitest.CiRunCompletedAt)
 				if before := dueMarks(); len(before) != 1 {
@@ -932,8 +924,6 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				}
 			}
 			if !settleWithoutBot && verificationArtifact != "" {
-				// The sink's Verification check holds its merger until the check settler, which the
-				// server runs on the marks the recorded pass left, publishes the pass (R14).
 				assertMergers("before the check settler publishes the Verification pass", 0)
 				settle("publish the Verification pass of the joined sink")
 			}
@@ -1309,8 +1299,6 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 					wantTotal += len(forwardedReceipts)
 					assertCarries("after verifying the forward merge", next, wantTotal, forwardedReceipts)
 					if originalManual != "" {
-						// R27 keeps the Verification pass at the reviewed head across the merge of main,
-						// but the check holds the merger until the settler publishes its scope here.
 						assertMergers("at the forward merge before its checks are published", 0)
 						settle("publish the checks of the forward merge")
 					}

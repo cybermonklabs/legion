@@ -115,8 +115,8 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // Its own lock waits, and those of the drop of a build's leftover below, run under l's
 // IndexBuildTimeout (IndexBuildLockTimeout says why), which it sets for the session once the
 // session is pinned (PinSession).
-// Its caller must hold the runner's session-level advisory lock until the version is recorded,
-// then close the connection: the statement and that record cannot be one transaction. A build that
+// Its caller must hold the runner's session-level advisory lock until the version is recorded:
+// the statement and that record cannot be one transaction. A build that
 // failed, or one still running, leaves an INVALID index of the migration's own name on the
 // migration's own table; the next attempt drops that leftover with DROP INDEX CONCURRENTLY and
 // builds the index again, so a timed-out or killed build does not stop every later boot. A unique
@@ -124,7 +124,9 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // then names that key (uniqueBuildError), and the next attempt fails the same way until the rows
 // no longer share it. A relation of that name that is not an index on the target table is refused
 // instead, because the runner did not build it and IF NOT EXISTS would skip over it, and so, for a
-// unique build, is a valid index of that name there that is not unique.
+// unique build, is a valid index of that name there that is not unique. A build that Postgres
+// reports no error for fails all the same where its index is not valid (requireValidIndex): IF NOT
+// EXISTS skips over the INVALID index of another session's build that began after the leftover check.
 // A drop needs no such step, since it is idempotent as it stands. Its IF EXISTS makes a repeat
 // after a failed version record a no-op. A drop that failed part-way, after Postgres committed the
 // index's INVALID state in a transaction of its own, leaves the index standing, INVALID, and the
@@ -258,6 +260,17 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil, waits)
 }
 
+// IndexMayBeValidError is an error of a concurrent index build that can have left a valid index:
+// the statement was sent and its answer was lost, or PostgreSQL ran it without an error and nothing
+// showed the index not to be valid, since the read of its state failed or the session's settings
+// could not be given back. The next attempt skips an index that it finds valid, so a caller that
+// owes work for each index built owes it on this error too.
+type IndexMayBeValidError struct{ Err error }
+
+func (e *IndexMayBeValidError) Error() string { return e.Err.Error() }
+
+func (e *IndexMayBeValidError) Unwrap() error { return e.Err }
+
 func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), before func(context.Context, *pgx.Conn) error, waits bool) (err error) {
 	pinned := l.pinSettings()
 	names := make([]string, 0, len(pinned)+len(resetSettings)+len(indexBuildSettingNames))
@@ -273,6 +286,12 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 	if err != nil {
 		return fmt.Errorf("migration %s: read session settings: %w", migration.Name, err)
 	}
+	var mayBeValid bool
+	defer func() {
+		if mayBeValid && err != nil {
+			err = &IndexMayBeValidError{Err: err}
+		}
+	}()
 	defer func() {
 		cleanup := ctx
 		if err != nil || !l.deadline().IsZero() || sent != nil {
@@ -338,9 +357,21 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		timedOut.Drop = true
 	}
 	if statement.Build.Unique {
-		return uniqueBuildError(execErr, statement.Build)
+		execErr = uniqueBuildError(execErr, statement.Build)
 	}
-	return execErr
+	if execErr != nil || statement.Drop {
+		var answer *pgconn.PgError
+		mayBeValid = !statement.Drop && !errors.As(execErr, &answer) && !pgconn.SafeToRetry(execErr)
+		return execErr
+	}
+	check := ctx
+	if sent != nil {
+		var cancel context.CancelFunc
+		check, cancel = l.deadline().WithTimeout(l.clock(), context.WithoutCancel(ctx), diagnosisCleanupTimeout)
+		defer cancel()
+	}
+	mayBeValid, err = requireValidIndex(check, conn, migration, statement.Build)
+	return err
 }
 
 func (m Migration) buildStatementTimeout(override time.Duration) time.Duration {
@@ -361,15 +392,25 @@ func uniqueBuildError(err error, index indexStatement) error {
 	return fmt.Errorf("%w: %sThe build left the index %s INVALID, and the next attempt drops it and builds it again: delete or change the rows that share a key first", err, detail, pgx.Identifier{index.Idxname}.Sanitize())
 }
 
-func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	table := pgx.Identifier{index.Relation.Relname}
-	if index.Relation.Schemaname != "" {
-		table = pgx.Identifier{index.Relation.Schemaname, index.Relation.Relname}
+func (s indexStatement) target() string {
+	table := pgx.Identifier{s.Relation.Relname}
+	if s.Relation.Schemaname != "" {
+		table = pgx.Identifier{s.Relation.Schemaname, s.Relation.Relname}
 	}
-	target := table.Sanitize()
+	return table.Sanitize()
+}
+
+type indexReadError struct{ err error }
+
+func (e indexReadError) Error() string { return e.err.Error() }
+
+func (e indexReadError) Unwrap() error { return e.err }
+
+func findOwnIndex(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement) (qualified string, valid bool, err error) {
+	target := index.target()
 	var schema, relkind string
-	var valid, onTarget, unique bool
-	err := conn.QueryRow(ctx, `select n.nspname, c.relkind, coalesce(i.indisvalid, false),
+	var onTarget, unique bool
+	err = conn.QueryRow(ctx, `select n.nspname, c.relkind, coalesce(i.indisvalid, false),
 			coalesce(i.indrelid = to_regclass($1), false), coalesce(i.indisunique, false)
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		left join pg_index i on i.indexrelid = c.oid
@@ -377,28 +418,46 @@ func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration 
 			(select relnamespace from pg_class where oid = to_regclass($1))`, target, index.Idxname).
 		Scan(&schema, &relkind, &valid, &onTarget, &unique)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return "", false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("migration %s: check for a relation named %s: %w", migration.Name, index.Idxname, err)
+		return "", false, indexReadError{fmt.Errorf("migration %s: check for a relation named %s: %w", migration.Name, index.Idxname, err)}
 	}
-	qualified := pgx.Identifier{schema, index.Idxname}.Sanitize()
+	qualified = pgx.Identifier{schema, index.Idxname}.Sanitize()
 	switch {
 	case relkind != "i":
-		return fmt.Errorf("migration %s: %s is a relation of relkind %q, not a plain index the runner can DROP INDEX CONCURRENTLY; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename or remove that relation, then retry the migration", migration.Name, qualified, relkind, target)
+		return "", false, fmt.Errorf("migration %s: %s is a relation of relkind %q, not a plain index the runner can DROP INDEX CONCURRENTLY; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename or remove that relation, then retry the migration", migration.Name, qualified, relkind, target)
 	case !onTarget:
 		validity := "an INVALID"
 		if valid {
 			validity = "a VALID"
 		}
-		return fmt.Errorf("migration %s: index %s is %s index on another table, so it is not this migration's to drop; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", migration.Name, qualified, validity, target, qualified)
+		return "", false, fmt.Errorf("migration %s: index %s is %s index on another table, so it is not this migration's to drop; the build's IF NOT EXISTS would skip over it and the index would never be built on %s. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", migration.Name, qualified, validity, target, qualified)
 	case valid && index.Unique && !unique:
-		return fmt.Errorf("migration %s: index %s on %s is a VALID index that is not UNIQUE; the build's IF NOT EXISTS would skip over it and the unique index would never be built. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", migration.Name, qualified, target, qualified)
-	case valid:
-		return nil
+		return "", false, fmt.Errorf("migration %s: index %s on %s is a VALID index that is not UNIQUE; the build's IF NOT EXISTS would skip over it and the unique index would never be built. Rename it, or run DROP INDEX CONCURRENTLY %s outside a transaction if it is unwanted, then retry the migration", migration.Name, qualified, target, qualified)
+	}
+	return qualified, valid, nil
+}
+
+func requireValidIndex(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement) (mayBeValid bool, err error) {
+	_, valid, err := findOwnIndex(ctx, conn, migration, index)
+	if err != nil {
+		var unread indexReadError
+		return errors.As(err, &unread), err
+	}
+	if valid {
+		return true, nil
+	}
+	return false, fmt.Errorf("migration %s: no valid index %s on %s after its build: IF NOT EXISTS skips over an index that another session's build left INVALID. The next attempt drops that index and builds it again", migration.Name, pgx.Identifier{index.Idxname}.Sanitize(), index.target())
+}
+
+func (l Locking) dropOwnLeftover(ctx context.Context, conn *pgx.Conn, migration Migration, index indexStatement, signIn func(context.Context, *pgx.ConnConfig) error) error {
+	qualified, valid, err := findOwnIndex(ctx, conn, migration, index)
+	if err != nil || valid || qualified == "" {
+		return err
 	}
 	slog.Warn("pgmigrate: dropping an INVALID index of this migration's own name, then building it again",
-		"migration", migration.Name, "index", qualified, "table", target)
+		"migration", migration.Name, "index", qualified, "table", index.target())
 	drop := Migration{Name: migration.Name, SQL: "drop index concurrently if exists " + qualified, NonTransactional: true}
 	if err := l.execWatched(ctx, conn, drop, signIn, nil); err != nil {
 		return fmt.Errorf("drop the INVALID index %s of this migration's own name, left by a build that failed or is still running: %w", qualified, err)

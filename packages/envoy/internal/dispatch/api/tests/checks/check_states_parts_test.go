@@ -322,6 +322,7 @@ func leaveOnlyBasisOwed(t *testing.T, rig *testserver.CheckStatesRig) {
 	leaveNothingOwed(t, rig)
 	apitest.ApproveVersion(t, rig.Handler, rig.Verification, "alice", 2)
 	rig.Exec(t, `delete from check_states_owed where issue_key = $1`, rig.Issue)
+	rig.Exec(t, `delete from check_state_pull_scope_owed where issue_key = $1`, rig.Issue)
 	wantOwed(t, rig, "once version 2 is approved", true)
 }
 

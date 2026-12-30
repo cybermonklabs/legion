@@ -229,6 +229,7 @@ meaning_vectors_fill server content
 meaning_vectors_owner_repairs server content
 merge_bot_groups owned repositories
 merge_bot_judgements server repositories
+merge_bot_marks server repositories
 merge_bot_merges owned repositories
 merge_bot_outcome_claims server repositories
 merge_bot_outcomes link repositories

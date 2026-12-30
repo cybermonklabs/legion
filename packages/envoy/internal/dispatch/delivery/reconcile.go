@@ -183,6 +183,9 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	r.repairCIResults(ctx, now)
 	r.runCIRepair(caller)
+	if _, err := PruneChanges(ctx, r.pool); err != nil {
+		slog.Error("dispatch delivery: prune the change log", "error", err)
+	}
 	if _, err := cievents.DiscardSettledReceipts(ctx, r.pool, now.Add(contracts.GitHubCIReceiptTTL-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: discard the settled CI receipts", "error", err)
 	}
@@ -281,9 +284,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	if err := RecordReconcileSuccess(ctx, r.pool, now); err != nil {
 		slog.Error("dispatch delivery: record reconcile success", "error", err)
-	}
-	if _, err := PruneChanges(ctx, r.pool); err != nil {
-		slog.Error("dispatch: delivery prune changes failed", "error", err)
 	}
 }
 

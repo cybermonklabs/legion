@@ -494,12 +494,6 @@ func (l Locking) pin(ctx context.Context, db execer, local bool) error {
 // deallocates the server's prepared statements while pgx still names them in its own cache, so the
 // next cached query would fail with SQLSTATE 26000 ("prepared statement ... does not exist").
 // DeallocateAll clears pgx's statement and description caches, so the next query prepares again.
-// The pool's AfterConnect (scanTimestampsInUTC in internal/dispatch/store) registers type codecs
-// on the connection and sets nothing on the server. The connection's connect hook
-// (recordDefaultStatementTimeout in internal/dispatch/store) records the session's default
-// statement_timeout in dispatch.default_statement_timeout on the server; this reset clears that
-// placeholder, and LiftDefaultStatementTimeout then reads pg_settings for that connection's later
-// lock waits.
 func ResetSession(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, "discard all"); err != nil {
 		return fmt.Errorf("discard the session's state: %w", err)
@@ -694,6 +688,14 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 	return nil
 }
 
+type unsentError struct{ err error }
+
+func (e unsentError) Error() string { return e.err.Error() }
+
+func (e unsentError) Unwrap() error { return e.err }
+
+func (unsentError) SafeToRetry() bool { return true }
+
 func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), opts ...watchOption) error {
 	timeout := l.timeout()
 	if migration.NonTransactional {
@@ -706,7 +708,7 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 			statementCtx := ctx
 			if sent != nil {
 				if err := ctx.Err(); err != nil {
-					return err
+					return unsentError{err}
 				}
 				statementCtx = context.WithoutCancel(ctx)
 				sent()
