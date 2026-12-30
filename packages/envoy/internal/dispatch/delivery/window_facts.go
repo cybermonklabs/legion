@@ -524,7 +524,7 @@ func recordWindowPush(ctx context.Context, db windowDB, e windowEnvelope) (bool,
 	var invalidated bool
 	var invalidationErr error
 	if branch, moved := windowPushMovesBase(e.p); moved {
-		invalidated, invalidationErr = markWindowBaseForcePush(ctx, db, e, branch)
+		invalidated, invalidationErr = markWindowBaseForcePush(ctx, db, e.repo, branch, envelopeTime(e.p["pushed_at"]), windowPushForceUnknown(e.p))
 		if invalidationErr != nil {
 			invalidationErr = fmt.Errorf("%w: %s %s: %w", errWindowBasePushNotRecorded, e.repo, ref, invalidationErr)
 		}
@@ -551,6 +551,10 @@ func windowPushMovesBase(p map[string]string) (string, bool) {
 	return branch, isBranch && branch != "" && moved
 }
 
+func windowPushForceUnknown(p map[string]string) bool {
+	return p[contracts.GithubPushForcedField] == ""
+}
+
 func windowBaseLockKey(repo string) string {
 	return "merge_window_base:" + repo
 }
@@ -559,8 +563,8 @@ func lockWindowBase(ctx context.Context, q store.LockWaiter, repo string) error 
 	return store.ExecLockWait(ctx, q, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(repo))
 }
 
-func markWindowBaseForcePush(ctx context.Context, db windowDB, e windowEnvelope, branch string) (bool, error) {
-	if err := lockWindowBase(ctx, db, e.repo); err != nil {
+func markWindowBaseForcePush(ctx context.Context, db windowDB, repo, branch string, pushedAt *time.Time, uncertain bool) (bool, error) {
+	if err := lockWindowBase(ctx, db, repo); err != nil {
 		return false, err
 	}
 	var wrote bool
@@ -581,7 +585,7 @@ func markWindowBaseForcePush(ctx context.Context, db windowDB, e windowEnvelope,
 		) or exists (
 			select from pull_request_window_files f where f.repo = m.repo and f.base_ref = m.base_ref
 		) then pg_notify($5, m.repo) end from marked m`,
-			e.repo, branch, envelopeTime(e.p["pushed_at"]), e.p[contracts.GithubPushForcedField] == "", mergewindow.MergeWindowChannel).Scan(&wrote, nil)
+			repo, branch, pushedAt, uncertain, mergewindow.MergeWindowChannel).Scan(&wrote, nil)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

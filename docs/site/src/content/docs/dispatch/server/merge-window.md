@@ -55,6 +55,8 @@ The branch's saved file lists stay where it does, and are dropped where it does 
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
 A complete changed-file list can be read again once it is `windowFileMaxAge` old, even at an unchanged head and base branch name, because an ordinary base merge can change GitHub's list.
 Keep `windowFileReadTimeout` below `windowFileReadsLeast`, so the first listing ends at its own bound and leaves time for the next pull request.
+The regular file step reads the dropped lists of a confirmed rewrite again, at up to `windowFileReads` pull requests of a repository a pass: of a push whose event says it was forced or that creates or deletes the branch, also when its event was parked and a repair pass records the move, and of a move that GitHub proves a rewrite.
+Only a move that the window cannot judge, from a push that names no `forced` flag, waits for the catch-up allowance of `windowFileBootstrapRequests` requests an hour, which every replica shares, so a busy repository's lists can take hours to read again.
 Keep `windowPushCommitsWhole` at or below GitHub's [push-payload commit limit](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push): a payload at that limit can omit the commit that changed CODEOWNERS.
 
 When you add draft or stack fields of a pull request, roll the listener before Dispatch, or Dispatch can judge a new head by a missing or an old value.
