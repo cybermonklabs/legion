@@ -744,26 +744,32 @@ const everyPartModel = () =>
       ),
     ]
   );
-/** The comparison's measures by name, with a fit for every measure that meets both limits, so
- * that each verdict could rest on its issues. */
-async function qualifiedMeasures(model: Model): Promise<Measures> {
+/**
+ * Reads the names of the comparison's measures on `model`, and gives a reader of its measures by
+ * name with a fit for every measure that meets both limits, so that each verdict could rest on its
+ * issues. The coverage of a lane changes no measure's name, and a comparison takes a few tenths of
+ * a second in a loaded run, so a test reads the names once, not before each comparison.
+ */
+async function qualifiedReader(model: Model): Promise<() => Promise<Measures>> {
   const names = (await comparison(model)).measures.map(({ measure }) => measure as string);
-  design.calibration = names.map((measure) => ({
-    measure,
-    form: "before_after" as const,
-    hours: 4,
-    multiplier: 1,
-    false_alarm: { events: 1, total: 20 },
-    detection: { events: 10, total: 20 },
-    reason: null,
-  }));
-  try {
-    return Object.fromEntries(
-      (await comparison(model)).measures.map((entry) => [entry.measure as string, entry])
-    );
-  } finally {
-    delete design.calibration;
-  }
+  return async () => {
+    design.calibration = names.map((measure) => ({
+      measure,
+      form: "before_after" as const,
+      hours: 4,
+      multiplier: 1,
+      false_alarm: { events: 1, total: 20 },
+      detection: { events: 10, total: 20 },
+      reason: null,
+    }));
+    try {
+      return Object.fromEntries(
+        (await comparison(model)).measures.map((entry) => [entry.measure as string, entry])
+      );
+    } finally {
+      delete design.calibration;
+    }
+  };
 }
 /** A comparison's measure entries by measure name. */
 type Measures = Record<string, Record<string, unknown>>;
@@ -805,11 +811,14 @@ const expectFedReady = (ready: Measures) => {
   ]);
 };
 
+// A limit of its own: its five comparisons through the route are the work it checks, about 0.6 s
+// alone, and on a CPU shared four ways they took 4.7 s, near Bun's 5 s default.
 test("until the store shows its stage visits complete through a window's end, each share the split weighs by issue has no issue difference, threshold or verdict, with that reason, and every other figure stays as it was", async () => {
   using model = await everyPartModel();
   // Control: complete through the compared window's end, each fed share has its issue figures.
   visitsThrough(model, hourAt(8));
-  const ready = await qualifiedMeasures(model);
+  const qualifiedMeasures = await qualifiedReader(model);
+  const ready = await qualifiedMeasures();
   expectFedReady(ready);
   for (const [phase, through, expected] of [
     ["no record of the lane", null, notReady(ready, "Baseline")],
@@ -821,9 +830,9 @@ test("until the store shows its stage visits complete through a window's end, ea
     ["complete through the compared window's end", hourAt(8), ready],
   ] as const) {
     visitsThrough(model, through);
-    expect([phase, await qualifiedMeasures(model)]).toEqual([phase, expected]);
+    expect([phase, await qualifiedMeasures()]).toEqual([phase, expected]);
   }
-});
+}, 15_000);
 
 test("the stage visits coverage a refresh stores from the store's source reader leaves each share the split weighs by issue not ready", async () => {
   // A whole refresh through the store's source reader, against a store with no rows, observed
@@ -864,7 +873,8 @@ test("the stage visits coverage a refresh stores from the store's source reader 
   using model = await everyPartModel();
   // Control: the same model with the lane complete through the end has every fed issue figure.
   visitsThrough(model, hourAt(8));
-  const ready = await qualifiedMeasures(model);
+  const qualifiedMeasures = await qualifiedReader(model);
+  const ready = await qualifiedMeasures();
   expectFedReady(ready);
   visitsThrough(model, null);
   for (const row of written)
@@ -876,5 +886,5 @@ test("the stage visits coverage a refresh stores from the store's source reader 
       row.detail,
       row.completeThrough,
     ]);
-  expect(await qualifiedMeasures(model)).toEqual(notReady(ready, "Baseline"));
+  expect(await qualifiedMeasures()).toEqual(notReady(ready, "Baseline"));
 });
