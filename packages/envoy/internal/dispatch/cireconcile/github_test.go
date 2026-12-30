@@ -31,6 +31,8 @@ type fakeGitHub struct {
 	mu              sync.Mutex
 	installID       int64
 	mints           int
+	tokenLifetime   time.Duration
+	pullETag        string
 	repos           map[string]fakeRepository
 	pulls           map[string]string
 	runs            map[string][]object
@@ -76,11 +78,12 @@ type fakePull struct {
 }
 
 type fakeRequest struct {
-	method      string
-	url         string
-	route       string
-	ifNoneMatch string
-	status      int
+	method        string
+	url           string
+	route         string
+	ifNoneMatch   string
+	authorization string
+	status        int
 }
 
 const (
@@ -105,6 +108,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		mux:             http.NewServeMux(),
 		installID:       1,
 		clock:           clocktest.New(harnessStart),
+		tokenLifetime:   time.Hour,
 		repos:           map[string]fakeRepository{},
 		pulls:           map[string]string{},
 		runs:            map[string][]object{},
@@ -182,11 +186,12 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		f.mints++
 		token := fmt.Sprintf("ghs_fake_%s_%d", r.PathValue("id"), f.mints)
 		f.minted[token] = permissions
+		expires := time.Now().Add(f.tokenLifetime)
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 		f.encode(w, map[string]any{
 			"token":       token,
-			"expires_at":  time.Now().Add(time.Hour).Format(time.RFC3339Nano),
+			"expires_at":  expires.Format(time.RFC3339Nano),
 			"permissions": permissions,
 		})
 	})
@@ -204,6 +209,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		key := r.PathValue("owner") + "/" + r.PathValue("repo") + "#" + r.PathValue("number")
 		f.mu.Lock()
 		body, known := f.pulls[key]
+		override := f.pullETag
 		f.mu.Unlock()
 		if !known {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
@@ -211,12 +217,15 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		}
 		digest := sha256.Sum256([]byte(body))
 		etag := `"` + hex.EncodeToString(digest[:8]) + `"`
+		if override != "" {
+			etag = override
+		}
 		f.mu.Lock()
 		f.etags[r.URL.RequestURI()] = etag
 		f.mu.Unlock()
 		w.Header().Set("ETag", etag)
 		w.Header().Set("Content-Type", "application/json")
-		if r.Header.Get("If-None-Match") == etag {
+		if validator := r.Header.Get("If-None-Match"); validator == "*" || validator == etag {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
@@ -460,10 +469,11 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	index := len(f.requests)
 	f.requests = append(f.requests, fakeRequest{
-		method:      r.Method,
-		url:         r.URL.RequestURI(),
-		route:       route,
-		ifNoneMatch: r.Header.Get("If-None-Match"),
+		method:        r.Method,
+		url:           r.URL.RequestURI(),
+		route:         route,
+		ifNoneMatch:   r.Header.Get("If-None-Match"),
+		authorization: r.Header.Get("Authorization"),
 	})
 	limited := f.limitEverything
 	if left := f.limitOnce[r.URL.Path]; left > 0 {

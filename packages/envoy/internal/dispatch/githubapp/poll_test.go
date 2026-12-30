@@ -153,6 +153,59 @@ func TestReadConditionalKeepsItsValidatorOnTheOriginalURL(t *testing.T) {
 	}
 }
 
+func TestReadConditionalAcceptsOnlyOneEntityTag(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		fields []string
+		want   string
+	}{
+		{name: "strong", fields: []string{`"tag"`}, want: `"tag"`},
+		{name: "weak with comma", fields: []string{`W/"a,b"`}, want: `W/"a,b"`},
+		{name: "empty opaque tag", fields: []string{`""`}, want: `""`},
+		{name: "wildcard", fields: []string{"*"}},
+		{name: "unquoted", fields: []string{"tag"}},
+		{name: "list", fields: []string{`"one", W/"two"`}},
+		{name: "multiple fields", fields: []string{`"one"`, `"two"`}},
+		{name: "space inside quotes", fields: []string{`"two words"`}},
+		{name: "embedded quote", fields: []string{`"a"b"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+				for _, value := range tc.fields {
+					w.Header().Add("ETag", value)
+				}
+				_, _ = fmt.Fprint(w, `{"number":7}`)
+			})
+			const path = "/repos/acme/web/pulls/7"
+			_, status, headers, err := client.ReadConditional(t.Context(), "installation-token", path, "")
+			if err != nil || status != http.StatusOK {
+				t.Fatalf("initial read = HTTP %d, %v, want 200", status, err)
+			}
+			if got := headers.Get("ETag"); got != tc.want {
+				t.Errorf("returned ETag = %q, want %q", got, tc.want)
+			}
+			if len(tc.fields) == 1 {
+				_, status, _, err := client.ReadConditional(t.Context(), "installation-token", path, tc.fields[0])
+				if sent := fake.last(t); err != nil || status != http.StatusOK || sent.ifNoneMatch != tc.want || sent.sent != (tc.want != "") {
+					t.Errorf("next read = HTTP %d, %v, If-None-Match %q (present %v), want 200 and %q", status, err, sent.ifNoneMatch, sent.sent, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestReadConditionalRejectsAnUnsolicited304(t *testing.T) {
+	t.Parallel()
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotModified)
+	})
+	_, status, _, err := client.ReadConditional(t.Context(), "installation-token", "/repos/acme/web/pulls/7", "*")
+	if sent := fake.last(t); status != http.StatusNotModified || err == nil || sent.sent {
+		t.Fatalf("read = HTTP %d, %v, If-None-Match present %v, want an error for an unconditional 304", status, err, sent.sent)
+	}
+}
+
 func TestCommitCheckRunsReadsEveryAttemptUnconditionally(t *testing.T) {
 	t.Parallel()
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {

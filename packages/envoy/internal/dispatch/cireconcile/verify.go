@@ -152,10 +152,11 @@ type verifyCurrentnessKey struct {
 }
 
 type verifyCurrentness struct {
-	readAt  time.Time
-	retired bool
-	scope   string
-	etag    string
+	readAt     time.Time
+	retired    bool
+	scope      string
+	generation githubapp.TokenGeneration
+	etag       string
 }
 
 func currentnessKey(request contracts.CIVerifyRequest) verifyCurrentnessKey {
@@ -1175,16 +1176,17 @@ func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request 
 		return false, true
 	}
 	var etag string
-	if pull.scope != "" && held.scope == pull.scope {
+	generation, known := r.GitHub.TokenGeneration(pull.token)
+	if known && pull.scope != "" && held.scope == pull.scope && held.generation == generation {
 		etag = held.etag
 	}
 	evidence, at, err := r.revalidateNamedPull(ctx, pull, c, etag)
 	openSameHead := err == nil && at == nil && evidence.status == http.StatusOK && evidence.state == "open" && evidence.sha == head.SHA
 	if !evidence.readAt.IsZero() {
 		held.readAt = evidence.readAt
-		held.scope, held.etag = pull.scope, ""
+		held.scope, held.generation, held.etag = pull.scope, generation, ""
 		switch {
-		case openSameHead:
+		case openSameHead && known:
 			held.etag = evidence.etag
 		case err == nil && at == nil && evidence.status == http.StatusNotModified:
 			held.etag = etag

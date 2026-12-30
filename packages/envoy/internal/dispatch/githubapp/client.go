@@ -174,9 +174,14 @@ type cachedToken struct {
 	granted     TokenGrants
 }
 
+// TokenGeneration identifies a remembered credential without holding its secret.
+// Generations can be compared, including across clients.
+type TokenGeneration struct{ identity *byte }
+
 type mintedToken struct {
 	installation int64
 	expires      time.Time
+	generation   TokenGeneration
 }
 
 type ttlCache[K comparable, V any] struct {
@@ -1154,14 +1159,38 @@ func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64
 }
 
 // ReadConditional is Read with a caller-owned ETag for the requested URL. It bypasses the shared
-// cache and returns a 304 from that URL as received from GitHub. It follows redirects without
-// forwarding or retaining a validator from a different URL.
+// cache and returns a 304 only for a request that sent a valid entity tag. It follows redirects
+// without forwarding or retaining a validator from a different URL.
 func (c *Client) ReadConditional(ctx context.Context, token, path, etag string) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
-	return c.readREST(Unconditional(ctx), http.MethodGet, c.base+path, token,
+	if !validEntityTag(etag) {
+		etag = ""
+	}
+	body, status, header, err := c.readREST(Unconditional(ctx), http.MethodGet, c.base+path, token,
 		restOptions{scope: c.TokenScope(token), etag: etag, limit: responseLimit, raw: true, sameURLETag: true})
+	if values := header.Values("ETag"); len(values) != 1 || !validEntityTag(values[0]) {
+		header.Del("ETag")
+	}
+	if err == nil && status == http.StatusNotModified && etag == "" {
+		err = errors.New("GitHub returned HTTP 304 to a read without an entity tag")
+	}
+	return body, status, header, err
+}
+
+// RFC 9110 section 8.8.3 allows an optional W/ and a quoted sequence of etagc bytes.
+func validEntityTag(tag string) bool {
+	tag = strings.TrimPrefix(tag, "W/")
+	if len(tag) < 2 || tag[0] != '"' || tag[len(tag)-1] != '"' {
+		return false
+	}
+	for i := 1; i < len(tag)-1; i++ {
+		if b := tag[i]; b < 0x21 || b == '"' || b == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // ReadConditionalWithin is ReadWithin with the ETag a caller remembered from this URL's last
@@ -1519,7 +1548,14 @@ func (c *Client) rememberTokenLocked(token string, installationID int64, expires
 			delete(c.installationOf, remembered)
 		}
 	}
-	c.installationOf[token] = mintedToken{installation: installationID, expires: expires}
+	if remembered, ok := c.installationOf[token]; ok && remembered.installation == installationID && remembered.expires.Equal(expires) {
+		return
+	}
+	c.installationOf[token] = mintedToken{
+		installation: installationID,
+		expires:      expires,
+		generation:   TokenGeneration{identity: new(byte)},
+	}
 }
 
 var githubPermissionName = regexp.MustCompile(`^[a-z_]{1,64}$`)
@@ -1595,6 +1631,15 @@ func (c *Client) TokenScope(token string) string {
 		return InstallationScope(minted.installation)
 	}
 	return ""
+}
+
+// TokenGeneration returns the generation of a live installation token known to this client.
+func (c *Client) TokenGeneration(token string) (TokenGeneration, bool) {
+	minted, ok := c.mintedToken(token)
+	if !ok || !c.now().Before(minted.expires) {
+		return TokenGeneration{}, false
+	}
+	return minted.generation, true
 }
 
 // RegisterInstallationToken makes token, a token of installation that this client did not mint,

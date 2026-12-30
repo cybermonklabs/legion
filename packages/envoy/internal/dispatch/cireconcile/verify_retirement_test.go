@@ -1024,6 +1024,80 @@ func TestRunningSuiteRevalidatesOnlyAnOpenSameHeadPullResponse(t *testing.T) {
 	}
 }
 
+func TestRunningSuiteIgnoresAWildcardPullETag(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	h.github.mu.Lock()
+	h.github.pullETag = "*"
+	h.github.mu.Unlock()
+	request := h.waitForRequest(0)
+	advance := h.clockAt(h.ciClock.Now())
+	h.verifyPass()
+	h.requireProofHold(request)
+	if got := h.github.etagOf(namedPullPath); got != "*" {
+		t.Fatalf("the first response sent ETag %q, want wildcard", got)
+	}
+
+	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
+	for range 3 {
+		advance(30*time.Minute + time.Second)
+		h.verifyPass()
+	}
+	logVerifyReplay(t, h.github, "after closing a pull that answered with a wildcard", 0)
+	reads := h.github.sincePath(0, namedPullPath)
+	if len(reads) != 2 || reads[1].ifNoneMatch != "" || reads[1].status != http.StatusOK {
+		t.Fatalf("pull reads after a wildcard ETag = %+v, want two unconditional 200s", reads)
+	}
+	h.requireProofStop(request)
+	h.requireProofRequestGone(request)
+}
+
+func TestRunningSuiteReadsTheWholePullAfterTokenRefresh(t *testing.T) {
+	t.Parallel()
+	h, _, _ := runningSuiteHarness(t)
+	h.github.setPull(gitHubRepository, 7, "open", headSHA)
+	h.github.mu.Lock()
+	h.github.tokenLifetime = 4 * time.Minute
+	h.github.mu.Unlock()
+	request := h.waitForRequest(0)
+	advance := h.clockAt(h.ciClock.Now())
+	h.verifyPass()
+	h.requireProofHold(request)
+	etag := h.github.etagOf(namedPullPath)
+	if etag == "" {
+		t.Fatal("the first response did not supply a validator")
+	}
+
+	h.github.mu.Lock()
+	h.github.tokenLifetime = time.Hour
+	h.github.mu.Unlock()
+	for range 2 {
+		advance(30*time.Minute + time.Second)
+		h.verifyPass()
+		h.requireProofHold(request)
+	}
+	logVerifyReplay(t, h.github, "through a token refresh on one installation", 0)
+	mints := h.github.sincePath(0, "/app/installations/1/access_tokens")
+	reads := h.github.sincePath(0, namedPullPath)
+	if len(mints) != 2 || len(reads) != 3 {
+		t.Fatalf("got %d mints for the same installation and %d pull reads, want 2 and 3", len(mints), len(reads))
+	}
+	for i, want := range []struct {
+		authorization, validator string
+		status                   int
+	}{
+		{"Bearer ghs_fake_1_1", "", http.StatusOK},
+		{"Bearer ghs_fake_1_2", "", http.StatusOK},
+		{"Bearer ghs_fake_1_2", etag, http.StatusNotModified},
+	} {
+		got := reads[i]
+		if got.authorization != want.authorization || got.ifNoneMatch != want.validator || got.status != want.status {
+			t.Errorf("pull read %d after token refresh = %+v, want %+v", i+1, got, want)
+		}
+	}
+}
+
 func logVerifyReplay(t *testing.T, github *fakeGitHub, phase string, from int) {
 	t.Helper()
 	byRoute := make(map[string][]int)
