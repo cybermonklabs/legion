@@ -24,7 +24,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with no run in progress answers one end frame. Supply the Rewrite response's at to read only that run. " +
 			"If that run is not current or at is invalid, the stream sends one end frame. It reads as the ask reads: " +
 			"an ask of a project the caller does not read answers as one that does not exist, 404 NOT_FOUND.",
-		Handler:  (&server{Server: s}).streamAskRewrite,
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			input := core.V2Query[askRewriteStreamQuery](r)
+			(&server{Server: s}).askRoutes().StreamRewrite(w, r, input.At)
+		},
 		Resource: "stream", Kind: core.KindStreamForAPI,
 		Query: askRewriteStreamQuery{},
 		Shape: core.RouteShape{
