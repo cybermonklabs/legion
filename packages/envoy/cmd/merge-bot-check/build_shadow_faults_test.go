@@ -163,11 +163,11 @@ func TestBuildShadowTakesTheStackLinkOnlyOnItsGitHubHost(t *testing.T) {
 
 // A staging is a stage-mode group only when the bot admitted its group in stage mode, as
 // Dispatch's groups give the group's mode; the bot records a group in stage or land mode. A
-// staging of a group admitted in land or drain mode is left out, even at the head of a stage-mode
-// group. A later staging of a stage-mode group counts, as the work a stage group owes goes on
-// after the bot starts to drain. A build-service staging whose group's mode the record does not
-// give, or gives as no mode of the bot's, makes the result UNKNOWN, since the session's record may
-// name it; a GitHub-tested staging needs no mode.
+// staging of a group admitted in land mode is left out, even at the head of a stage-mode group. A
+// later staging of a stage-mode group counts, as the work a stage group owes goes on after the bot
+// starts to drain. A build-service staging whose group's mode the record does not give, gives as
+// drain (whose work a stage-mode group may owe) or gives as no mode of the bot's makes the result
+// UNKNOWN, since the session's record may name it; a GitHub-tested staging needs no mode.
 func TestBuildShadowCountsOnlyGroupsAdmittedInStageMode(t *testing.T) {
 	t.Parallel()
 	const (
@@ -215,10 +215,9 @@ func TestBuildShadowCountsOnlyGroupsAdmittedInStageMode(t *testing.T) {
 		{"group-with-no-mode", func(r map[string]any) { stackSet(r, "", "group_modes", 2, "mode") }, 3,
 			[]string{"UNKNOWN: group e05a272a-0909-5a1f-8bbb-08920930c938 of staging " + shadowFailed + " records no mode, so whether it is a stage-mode group is unread"}, ""},
 		{"group-with-a-mode-the-bot-has-not", func(r map[string]any) { stackSet(r, "stage:1", "group_modes", 2, "mode") }, 3,
-			[]string{`UNKNOWN: group e05a272a-0909-5a1f-8bbb-08920930c938 of staging ` + shadowFailed + ` records mode "stage:1", which is not stage, land or drain, so whether it is a stage-mode group is unread`}, ""},
-		{"failed-group-admitted-in-drain-mode", func(r map[string]any) { stackSet(r, "drain", "group_modes", 2, "mode") }, 1,
-			[]string{"1 build-service stagings " + window + " left out, as their groups are not in stage mode: 1 in drain mode",
-				"FAIL: the session's record names " + shadowFailed + " as a failed group, but the journal holds no stage-mode group " + shadowFailed + " on the build service " + window}, ""},
+			[]string{`UNKNOWN: group e05a272a-0909-5a1f-8bbb-08920930c938 of staging ` + shadowFailed + ` records mode "stage:1", which is not stage or land, so whether it is a stage-mode group is unread`}, ""},
+		{"group-in-drain-mode", func(r map[string]any) { stackSet(r, "drain", "group_modes", 2, "mode") }, 3,
+			[]string{"UNKNOWN: group e05a272a-0909-5a1f-8bbb-08920930c938 of staging " + shadowFailed + " records mode drain, and the record does not give the group whose work it holds, so whether it is a stage-mode group is unread"}, ""},
 		{"group-not-read", func(r map[string]any) { stackDrop(r, 0, "group_modes") }, 3,
 			[]string{"UNKNOWN: staging " + shadowPassed + "'s group efb01f24-12f8-5876-8e52-3a40fae0143c is not among the groups Dispatch gave from 2026-12-23 through 2026-12-24, so whether it is a stage-mode group is unread"}, ""},
 		{"staging-names-no-group", func(r map[string]any) { stackSet(r, "", "stagings", 2, "group_id") }, 3,
