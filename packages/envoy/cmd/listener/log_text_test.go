@@ -77,8 +77,8 @@ func requireNoLogText(t *testing.T, logs map[string]string) {
 
 func requireReason(t *testing.T, line map[string]any, want string) {
 	t.Helper()
-	if reason, _ := line["error"].(string); !strings.Contains(reason, want) {
-		t.Errorf("the error of the line %v says %q, want %q", line, reason, want)
+	if reason, _ := line["error"].(string); !strings.HasSuffix(reason, want) {
+		t.Errorf("the error of the line %v says %q, want it to end with %q", line, reason, want)
 	}
 }
 
@@ -192,12 +192,13 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	refused.DedupeKey = ""
 	misnumbered, misnumberedLane := id.New(), id.New()
 	storeBytes(followed, logTextUnreadableAs(misnumbered, followed, `"issued_at":`+logTextNumber))
-	storeBytes(followed, logTextUnreadable(followed, logTextRune))
+	malformed := logTextUnreadable(followed, logTextRune)
+	storeBytes(followed, malformed)
 	storeBytes(followed, marshalListenerEnvelope(t, refused))
 	lane(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + held, Data: logTextUnreadableAs(misnumberedLane, contracts.RoleTopicPrefix+held, `"holder_epoch":`+logTextNumber)})
 	for _, want := range []struct{ topic, event, reason string }{
 		{followed, misnumbered, "is no int64"},
-		{followed, "", "the JSON is malformed at byte"},
+		{followed, "", fmt.Sprintf("the JSON is malformed at byte %d", bytes.Index(malformed, []byte(logTextRune))+2)},
 		{followed, refused.EventID, "dedupe_key is required"},
 		{contracts.RoleTopicPrefix + held, misnumberedLane, "is no int64"},
 	} {

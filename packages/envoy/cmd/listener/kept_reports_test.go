@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -146,7 +147,7 @@ func newKeptRig(t *testing.T, client *bus.Client) *keptRig {
 		client: client,
 		clock:  fake,
 		keeper: keeper,
-		cfg:    listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", logs), reports: keeper, attemptCache: attempts},
+		cfg:    listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug)), reports: keeper, attemptCache: attempts},
 		deps:   &listenerDeps{client: client, wakes: newWakeReporter(keeper, client)},
 		logs:   logs,
 	}

@@ -125,7 +125,7 @@ func TestEachRepairAnswerIsAcknowledgedGivenUpOrHandedBack(t *testing.T) {
 			t.Parallel()
 			store := &failingStore{err: tc.err}
 			var logs bytes.Buffer
-			r := &ciRepairs{store: store, verdictAppID: "77", logger: slog.New(slog.NewJSONHandler(&logs, nil)), retry: 7 * time.Second}
+			r := &ciRepairs{store: store, verdictAppID: "77", logger: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})), retry: 7 * time.Second}
 			msg := &settledMessage{}
 			got := r.fold(t.Context(), contracts.GithubCIRepairSubject("example-org", "example-repo"), tc.data)
 			if got != tc.want || store.writes != tc.writes {
