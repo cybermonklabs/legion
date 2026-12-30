@@ -15,8 +15,8 @@ import (
 )
 
 var quadraticMigrations = map[string]string{
-	"issue_state_spans": "20261222150106_design_gate_stepless.up.sql",
-	"issue_intervals":   "20261222150341_check_attempts.up.sql",
+	"issue_state_spans": "20261222201500_issue_state_spans_linear.up.sql",
+	"issue_intervals":   "20261227012600_timeline_views_layered.up.sql",
 }
 
 func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
