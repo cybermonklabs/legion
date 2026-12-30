@@ -394,6 +394,12 @@ The three share one module, which pins their dependency versions, and one image;
   None of them grants `EXECUTE` to `PUBLIC`, so no other role calls one with its owner's rights.
   The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
 
+- A trigger function can run code supplied by the owner of the table to which it is bound, so a function that runs as its owner is not safe merely because it returns no data.
+  PostgreSQL checks `EXECUTE` when the trigger is bound, not when it fires.
+  So one migration revokes public execution on a fixed list of trigger functions from Dispatch's earlier migrations, and only after its commit a second one refuses a role's named right to execute one and existing bindings on another owner's tables, and gives a function its owner's rights.
+  A trigger in a transaction that has not committed is in no catalog the migration can read, so the second one waits, through the runner's retries, for each open or prepared transaction that holds the lock of `CREATE TRIGGER` on a table that is not the owner's own, or whose owner nobody can read yet.
+  A trigger function added after that list was derived should revoke public execution itself; one that runs as its owner must.
+
 - No index of `priority_members` covers `last_seq`, `last_event_at` or `last_event_at_seq`, in its keys, its included columns or its predicate (`TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites`).
   Every event of a member issue writes the three on each of its rows.
   If an index covered one, no such update would be heap-only, and each index of the table whose predicate the new row meets, that one included, would take an entry at each event.
@@ -509,7 +515,7 @@ The three share one module, which pins their dependency versions, and one image;
   No test fails when a command changes what it sends for an argument: the author of that change changes the function and the requests too, or the route's verdicts are wrong.
   Tests hold the rules by real calls: the capability matrices ask about a call and then make it, for each class of credential, and `TestEveryJudgedRouteAgreesOnHiddenAndMissingTargets` takes its routes from the judges' own registry.
   A rule that a write gains with no judge that calls it, and no paired call that meets it, fails no test: the advice then says `allowed`, and the write refuses.
-  A refusal that rests on a body member a command can leave out names that member (`inputErrorf`), so the route answers at-call there.
+  A refusal that rests on a body member a command can leave out names that member (`apicode.RefuseInput`), so the route answers at-call there.
   No tool checks this, so the author adds the member to the drives of `TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut`.
 
 - A caller-introspection declaration admits limited credentials, including deploys-only tokens, through the route and signed-in-person gates without granting another write.
@@ -541,6 +547,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
+  When the push service accepts a message and the process stops, loses its hold or gets no answer before it commits the send, the message can be sent again.
   First-device enrollment records the asks already waiting on that person without sending them.
   Enrollment and the sender's comparison take the same transaction lock, so asks that begin waiting after enrollment are not mistaken for that baseline.
   The notification's data carries the waiting list and its read timestamp, so the worker can use them whether a browser delivers raw push data or a proposed notification.
@@ -907,7 +914,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the calls of session mail, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
-  `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+  `presence` writes presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - An owner, a runtime that runs agents, keeps a mark on the session of each agent that it suspends, so that nobody takes the session's roles and its list of topics stays.
   `marks` holds the rules on what a reader concludes from the store of marks, `envoy_session_marks`.
@@ -1121,6 +1128,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A session on `native` has one list of projects at a time (`internal/cipher/sessionlist`), since its mail is copied by that list: with two at once, one program would get mail that it may not see.
   The hub's login alone stores the list, in the statement that also decides between two first logins; a token request compares and tells.
 
+- `projectaccess.ClassifyMember` is the one place that decides for the login whether a person is a full or a limited member, from Dispatch's answer about them.
+  `none` is a full member's only for an address on a configured Workspace domain, and a missing or unknown answer is an error, never a kind.
+  `projectaccess.Restricted` and the token exchange ask another question, whether Dispatch restricts the person, and there `none` is no restriction for any address.
+
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects and the key of the connections' labels) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
@@ -1188,8 +1199,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   For `event-jobs merge-proofs-source-check`, confirm separately that the excluded repository exists and is private before treating a GitHub refusal as evidence of credential scope.
 
 - Dispatch's server has two builds.
-  The production build passes no Go tag and refuses each setting of the end-to-end tests by name.
-  `dispatchd-test`, the same command built with `-tags testhooks`, takes them; the tests, the browser suite and the acceptance image (`dispatchd-test` stage of `docker/Dockerfile`) start it.
+  The production build passes no Go tag: it refuses each setting of the end-to-end tests by name, and holds no test hook route.
+  `dispatchd-test`, the same command built with `-tags testhooks`, takes those settings and serves the hooks; the tests, the browser suite and the acceptance image (`dispatchd-test` stage of `docker/Dockerfile`) start it.
+  A hook's code stands in files under the tag.
+  Where production code calls a hook, a twin file (`*nohooks*.go`, `//go:build !testhooks`) holds the same function, which answers as if no test had set the hook.
+  No twin holds a decision of production, such as a default or a refusal: that code stands in a file which both builds compile, so the tests, which all build with the tag, run it.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 

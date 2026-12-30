@@ -13,14 +13,11 @@ import (
 )
 
 type API interface {
+	hookAPI
 	SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (Stored, error)
 	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (Stored, error)
 	IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error)
 	RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor, precondition *model.EditPrecondition) (RebuildReport, VersionResult, error)
-	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
-	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
-	InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error
-	SeedStoredVersionForTest(ctx context.Context, artifactID, markdown string, tree []byte, progress SeedTaskProgress) (model.Version, error)
 	Text(ctx context.Context, artifactID string) (string, error)
 	TextWithToken(ctx context.Context, artifactID string) (string, string, error)
 	TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error)
@@ -69,7 +66,6 @@ type API interface {
 	Evict(ctx context.Context, artifactID string) error
 	CountRoomSyncSends(sent RoomSyncSends)
 	CloseDeletedRoom(ctx context.Context, artifactID string) error
-	Quiesce(ctx context.Context) error
 }
 
 type Stored struct {
