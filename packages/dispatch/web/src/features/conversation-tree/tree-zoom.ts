@@ -34,7 +34,8 @@ export function zoomAbove(tree: AssembledTree, zoom: string): string | null {
 function crumbWords(tree: AssembledTree, id: string): string {
   const row = tree.rows.get(id);
   if (row === undefined) return "";
-  const words = firstLineIn(tree, row.text, 40);
+  /** An answer that chose options and wrote no note reads as its options, as the map reads it. */
+  const words = firstLineIn(tree, row.text || row.chosen.join(", "), 40);
   return words === "" ? TREE_WORDS.kinds[row.kind] : words;
 }
 
