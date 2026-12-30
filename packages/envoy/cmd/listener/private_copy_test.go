@@ -509,7 +509,66 @@ func TestAListenerKeepsItsListOnlyOnTheLeadersWord(t *testing.T) {
 	}
 }
 
-// olderCopy is a bucket whose watches answer what one copy of its stream held at some moment.
+// TestAFailedFullReadingIsFollowedByAnother: the stream moved right after a complete list, and the full reading
+// fails. The next look comes a second later, within the 3 seconds in which a full reading stands. A former leader
+// answers it with the state of that complete list. The look reads every key all the same.
+func TestAFailedFullReadingIsFollowedByAnother(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	direct := testnats.Connect(t, url)
+	js, err := direct.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket, state := createSyncedBucket(t, js), "$JS.API.STREAM.INFO.KV_"+bus.PrivateProjectsBucket
+	if _, err := bucket.Put("PRIV", []byte("private")); err != nil {
+		t.Fatal(err)
+	}
+	former, err := direct.RequestWithContext(testwait.Context(t), state, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := direct.Subscribe("test.former-leader", func(question *natsgo.Msg) {
+		answer := former
+		if strings.Contains(string(question.Data), "subjects_filter") {
+			if answer, err = direct.Request(state, question.Data, testnats.MaxWait(t)); err != nil {
+				return
+			}
+		}
+		_ = question.Respond(answer.Data)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := direct.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	unread := bustest.StartUnreadableCopies(t, url, bus.PrivateProjectsBucket)
+	states := testnats.StartUnansweredRelayOn(t, unread.URL(), state)
+	conn := testnats.Connect(t, states.URL())
+	now := time.Now()
+	copied := newPrivateProjects(func() *natsgo.Conn { return conn }, logging.New("test"))
+	copied.now = func() time.Time { return now }
+	look := func(what string, reads bool) {
+		t.Helper()
+		before := len(unread.Reads())
+		copied.refresh(t.Context())
+		if got := len(unread.Reads()) > before; got != reads {
+			t.Errorf("%s: the look read the keys %t, want %t", what, got, reads)
+		}
+	}
+	look("the first list", true)
+	now = now.Add(time.Second)
+	look("a second later, with nothing written", false)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, "PRIV"), -1)
+	if _, err := bucket.Put("NEXT", []byte("private")); err != nil {
+		t.Fatal(err)
+	}
+	look("the stream moved, and PRIV is unread", true)
+	states.Misdirect(0, math.MaxInt, "test.former-leader")
+	now = now.Add(time.Second)
+	look("a former leader gives the listed state after the failed reading", true)
+}
+
 type olderCopy struct {
 	jetstream.KeyValue
 	held    []jetstream.KeyValueEntry

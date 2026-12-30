@@ -1,10 +1,12 @@
 package webhook
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -524,6 +526,35 @@ func TestANamedCIWebhookWritesHealthyRecordsBeforeReturningAnUnreadError(t *test
 				}
 			}
 		})
+	}
+}
+
+type askingRecorder struct {
+	perPRCIRecorder
+	shared []bool
+}
+
+func (r *askingRecorder) Record(ctx context.Context, o contracts.CIObservation) (cistore.Decision, error) {
+	r.shared = append(r.shared, bus.ShareLeaderAsks(ctx) == ctx)
+	return r.perPRCIRecorder.Record(ctx, o)
+}
+
+// TestTheRecordsOfOneDeliveryShareTheSecondOfQuestions: GitHub gives a delivery 10 seconds. Where no question
+// reaches the stream's leader, the records of its pull requests ask again for one second in all.
+//
+//nolint:paralleltest // captureLog replaces the process's log output.
+func TestTheRecordsOfOneDeliveryShareTheSecondOfQuestions(t *testing.T) {
+	captureLog(t)
+	body := githubFixture(t, "recorded/check_run-completed")
+	body["check_run"].(map[string]any)["pull_requests"] = []any{map[string]any{"number": 7}, map[string]any{"number": 8}}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := &askingRecorder{perPRCIRecorder: perPRCIRecorder{decisions: map[string]cistore.Decision{"7": cistore.DecisionTransition, "8": cistore.DecisionTransition}}}
+	handler := GitHubHandler("s", "@legion", "77", &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), withFixtureCICopies(), WithCILane(nil, nil))
+	if response := serveSigned(handler, "check_run", "shared-second", raw, "", ""); response.Code != http.StatusOK || !slices.Equal(recorder.shared, []bool{true, true}) {
+		t.Errorf("the delivery = %d %s, and its two records shared a second %v, want both", response.Code, response.Body.String(), recorder.shared)
 	}
 }
 

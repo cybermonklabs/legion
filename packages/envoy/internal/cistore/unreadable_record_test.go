@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -201,22 +203,179 @@ func TestARecordIsReadBesideAMemberThatKnowsNoLeader(t *testing.T) {
 // none, so it is an error there.
 func TestANewRecordIsMadeWhereNoLeaderAnswersTheRead(t *testing.T) {
 	t.Parallel()
-	h := head{"example-org", "example-repo", "96", fmt.Sprintf("%040x", 0x96)}
-	direct, cleanup := connectNATS(t)
-	t.Cleanup(cleanup)
-	kept := openStore(t, direct)
-	member := testnats.StartLeaderlessMember(t, testnats.URL(t), "KV_"+bus.CIStateBucket)
-	member.Answers(testnats.AnswersNever, testnats.AnswersNever)
-	store := openStore(t, testnats.Connect(t, member.URL()))
-	member.Answers(testnats.AnswersAlone, testnats.AnswersAlone)
-	if _, err := store.updateHeld(t.Context(), h.owner, h.repo, h.number, h.sha, "", func(*State) bool { return true }); !errors.Is(err, bus.ErrNoLeaderAnswered) {
-		t.Errorf("a write onto the held record of a head that has none answers %v, want bus.ErrNoLeaderAnswered", err)
+	for i, row := range []struct {
+		name  string
+		reads testnats.Answering
+	}{
+		{"no leader answers the read", testnats.AnswersAlone},
+		{"the leader finds no message, and no leader answers the list that tells a missing record from an unread one", testnats.AnswersNever},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := head{"example-org", "example-repo", "96", fmt.Sprintf("%040x", 0x960+i)}
+			direct, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			kept := openStore(t, direct)
+			member := testnats.StartLeaderlessMember(t, testnats.URL(t), "KV_"+bus.CIStateBucket)
+			member.Answers(testnats.AnswersNever, testnats.AnswersNever)
+			store := openStore(t, testnats.Connect(t, member.URL()))
+			member.Answers(testnats.AnswersAlone, row.reads)
+			if _, err := store.updateHeld(t.Context(), h.owner, h.repo, h.number, h.sha, "", func(*State) bool { return true }); !errors.Is(err, bus.ErrNoLeaderAnswered) {
+				t.Errorf("a write onto the held record of a head that has none answers %v, want bus.ErrNoLeaderAnswered", err)
+			}
+			if err := record(store, h.check("lint", 961, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
+				t.Fatalf("record a new head beside a server that knows no leader: %v", err)
+			}
+			if stored := leaderStoredRecord(t, kept, h.key()); stored.state.Checks["lint"].CheckRunID != 961 {
+				t.Errorf("the leader holds %+v, want the new head's record", stored.state)
+			}
+		})
 	}
-	if err := record(store, h.check("lint", 961, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
-		t.Fatalf("record a new head beside a server that knows no leader: %v", err)
+}
+
+// TestARecordThatTheLeaderListedIsNotMadeAgain: a direct read and a first read from the leader find nothing, and
+// the leader lists the key. Every later read is answered by a server that knows no leader. A leader that cannot
+// load its subject index can take a create over a record that it lists, so a write makes none, for a listed
+// record and for a listed entry of its commit's pending attempts.
+func TestARecordThatTheLeaderListedIsNotMadeAgain(t *testing.T) {
+	t.Parallel()
+	for i, listed := range []string{"the record", "its pending entry"} {
+		t.Run(listed, func(t *testing.T) {
+			t.Parallel()
+			h := head{"example-org", "example-repo", "99", fmt.Sprintf("%040x", 0x990+i)}
+			direct, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			kept, key := openStore(t, direct), h.key()
+			if i == 1 {
+				key = pendingJobsKey(h.owner, h.repo, h.sha)
+			}
+			if _, err := kept.kv().Put(key, []byte(`{}`)); err != nil {
+				t.Fatalf("put %s: %v", key, err)
+			}
+			unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+			reads := testnats.StartUnansweredRelayOn(t, unread.URL(), "$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket)
+			testnats.RespondOn(t, direct, "test.no-leader-reads", testnats.Unavailable)
+			store := openStore(t, testnats.Connect(t, reads.URL()))
+			base := store.kv()
+			copies := &readsOfCopies{KeyValue: base.Legacy(), key: key, first: []copyRead{{err: natsgo.ErrKeyNotFound}}}
+			store.kv = func() bus.KeyValue { return bus.NewKeyValue(copies, base.WatchHandle(), base.Streams()) }
+			missed := make(chan struct{}, 1)
+			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, key), 1)
+			unread.Before(func(read bustest.StoredRead) {
+				if read.Subject == testnats.KVSubject(bus.CIStateBucket, key) {
+					select {
+					case missed <- struct{}{}:
+						reads.Misdirect(0, math.MaxInt, "test.no-leader-reads")
+					default:
+					}
+				}
+			})
+			err := record(store, h.check("build", 991, "completed", "success", "2026-12-01T09:00:00Z"))
+			if !errors.Is(err, bus.ErrUnreadableSubject) {
+				t.Errorf("the write answers %v, want bus.ErrUnreadableSubject", err)
+			}
+			if len(missed) != 1 {
+				t.Errorf("no read of %s reached the leader first", key)
+			}
+			if entry, err := kept.kv().GetFromLeader(testwait.Context(t), key); err != nil || entry.Revision() != 1 {
+				t.Errorf("the leader holds %v (%v) under %s, want its first revision alone", entry, err, key)
+			}
+			if _, err := kept.kv().GetFromLeader(testwait.Context(t), h.key()); i == 1 && !errors.Is(err, natsgo.ErrKeyNotFound) {
+				t.Errorf("the record of the unread pending entry answers %v, want none made", err)
+			}
+		})
 	}
-	if stored := leaderStoredRecord(t, kept, h.key()); stored.state.Checks["lint"].CheckRunID != 961 {
-		t.Errorf("the leader holds %+v, want the new head's record", stored.state)
+}
+
+type readsOfCopies struct {
+	natsgo.KeyValue
+	key   string
+	mu    sync.Mutex
+	first []copyRead
+}
+
+type copyRead struct {
+	entry natsgo.KeyValueEntry
+	err   error
+}
+
+func (kv *readsOfCopies) Get(key string) (natsgo.KeyValueEntry, error) {
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	if key != kv.key || len(kv.first) == 0 {
+		return kv.KeyValue.Get(key)
+	}
+	read := kv.first[0]
+	kv.first = kv.first[1:]
+	return read.entry, read.err
+}
+
+// TestAWriteReadsAnotherCopyAgainWhereNoLeaderAnswers: the store's client is one of a server that knows no
+// leader, so no question reaches the leader. A direct read is answered by a copy at random. The first ones come
+// from copies that are behind, or are lost. The write lands within its budget, and keeps what the record holds.
+func TestAWriteReadsAnotherCopyAgainWhereNoLeaderAnswers(t *testing.T) {
+	t.Parallel()
+	lost := errors.New("the direct read got no answer")
+	for i, row := range []struct {
+		name     string
+		existing bool
+		heldOnly bool
+		first    func(older natsgo.KeyValueEntry) []copyRead
+	}{
+		{name: "the first copy holds an older revision", existing: true, first: func(older natsgo.KeyValueEntry) []copyRead { return []copyRead{{entry: older}} }},
+		{name: "the first copy holds no record", existing: true, first: func(natsgo.KeyValueEntry) []copyRead { return []copyRead{{err: natsgo.ErrKeyNotFound}} }},
+		{name: "the first copy holds an older revision, the next one no record", existing: true, first: func(older natsgo.KeyValueEntry) []copyRead {
+			return []copyRead{{entry: older}, {err: natsgo.ErrKeyNotFound}}
+		}},
+		{name: "a write onto held records alone, and the first copy holds none", existing: true, heldOnly: true, first: func(natsgo.KeyValueEntry) []copyRead { return []copyRead{{err: natsgo.ErrKeyNotFound}} }},
+		{name: "a new record after a lost read", first: func(natsgo.KeyValueEntry) []copyRead { return []copyRead{{err: lost}} }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := head{"example-org", "example-repo", "98", fmt.Sprintf("%040x", 0x980+i)}
+			direct, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			kept := openStore(t, direct)
+			var older natsgo.KeyValueEntry
+			if row.existing {
+				if err := record(kept, h.check("build", 981, "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
+					t.Fatalf("record %s: %v", h.key(), err)
+				}
+				var err error
+				if older, err = kept.kv().GetFromLeader(testwait.Context(t), h.key()); err != nil {
+					t.Fatalf("read the first revision: %v", err)
+				}
+				if err := record(kept, h.check("lint", 982, "completed", "success", "2026-12-01T09:01:00Z")); err != nil {
+					t.Fatalf("record %s again: %v", h.key(), err)
+				}
+			}
+			member := testnats.StartLeaderlessMember(t, testnats.URL(t), "KV_"+bus.CIStateBucket)
+			member.Answers(testnats.AnswersNever, testnats.AnswersNever)
+			store := openStore(t, testnats.Connect(t, member.URL()))
+			base := store.kv()
+			copies := &readsOfCopies{KeyValue: base.Legacy(), key: h.key(), first: row.first(older)}
+			store.kv = func() bus.KeyValue { return bus.NewKeyValue(copies, base.WatchHandle(), base.Streams()) }
+			member.Answers(testnats.AnswersAlone, testnats.AnswersAlone)
+			var err error
+			if row.heldOnly {
+				_, err = store.updateHeld(testwait.Context(t), h.owner, h.repo, h.number, h.sha, "", func(st *State) bool {
+					st.RunsWhole = true
+					return true
+				})
+			} else {
+				err = record(store, h.check("test", 983, "completed", "failure", "2026-12-01T09:02:00Z"))
+			}
+			if err != nil {
+				t.Fatalf("the write beside a server that knows no leader: %v", err)
+			}
+			stored := leaderStoredRecord(t, kept, h.key()).state
+			if row.heldOnly != stored.RunsWhole || !row.heldOnly && stored.Checks["test"].CheckRunID != 983 {
+				t.Errorf("the leader holds %+v, want the write in it", stored)
+			}
+			if row.existing && (stored.Checks["build"].CheckRunID != 981 || stored.Checks["lint"].CheckRunID != 982) {
+				t.Errorf("the leader holds the checks %+v, want the two older ones kept", stored.Checks)
+			}
+		})
 	}
 }
 
@@ -241,6 +400,22 @@ func TestTheReadsOfOneCallerShareTheSecondOfQuestions(t *testing.T) {
 	}
 	if got := asked.Swap(0); got > 100 {
 		t.Errorf("the %d tries of recordsOnLeader asked %d questions, want one second of them and two for each try", pendingJobsAttempts, got)
+	}
+	if _, err := writer.RecordHeadRuns(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, []contracts.CIObservation{h.check("build", 971, "completed", "success", "2026-12-01T09:00:00Z")}); !errors.Is(err, bus.ErrNotFromLeader) {
+		t.Errorf("RecordHeadRuns answers %v, want bus.ErrNotFromLeader from the list of the head's other records", err)
+	}
+	if got := asked.Swap(0); got > 25+3+pendingJobsAttempts {
+		t.Errorf("a whole listing and the list of the head's other records asked %d questions, want one second of them and one for each later read", got)
+	}
+	delivery := bus.ShareLeaderAsks(ctx)
+	for i := range 3 {
+		made := head{h.owner, h.repo, fmt.Sprint(970 + i), fmt.Sprintf("%040x", 0x970+i)}
+		if _, err := store.Record(delivery, made.check("build", 972, "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
+			t.Errorf("record %s, one of three new records of one delivery: %v", made.key(), err)
+		}
+	}
+	if got := asked.Swap(0); got > 25+3*(3+pendingJobsAttempts) {
+		t.Errorf("a delivery for three new records asked %d questions, want one second of them and one for each later read", got)
 	}
 	for read := range 5 {
 		if _, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); !errors.Is(err, bus.ErrNotFromLeader) {
@@ -462,6 +637,26 @@ func TestAReadOfTheMarksBesideWritesThatNeverPauseMissesNoName(t *testing.T) {
 		t.Fatalf("the read made %d watches, want more than the %d that end early", made, early)
 	}
 	requireNames(t, marks, rewritten.repo, other.repo)
+}
+
+// TestAReadOfTheMarksGoesOnBesideAMemberThatKnowsNoLeader: such a member answers the first question for the
+// stream's state, and the leader the second. The marks are read in the same pass.
+func TestAReadOfTheMarksGoesOnBesideAMemberThatKnowsNoLeader(t *testing.T) {
+	t.Parallel()
+	now, h := time.Now(), head{"example-org", "example-repo", "95", fmt.Sprintf("%040x", 0x95)}
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	if err := record(openStore(t, direct), h.check("build", 951, "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
+		t.Fatalf("record %s: %v", h.key(), err)
+	}
+	member := testnats.StartLeaderlessMember(t, testnats.URL(t), "KV_"+bus.CIStateBucket)
+	member.Answers(testnats.AnswersNever, testnats.AnswersNever)
+	writer := dispatchWriter(t, testnats.Connect(t, member.URL()))
+	member.Answers(testnats.AnswersFirst, testnats.AnswersNever)
+	marks, err := writer.ReadMarks(testwait.Context(t), now, now.Add(-time.Hour), MarksCursor{})
+	if err != nil || !marks.Whole || marks.Cursor.Revision != 1 || marks.Newest.IsZero() {
+		t.Errorf("ReadMarks = %+v (%v), want the mark of the one record", marks, err)
+	}
 }
 
 // TestAReadOfTheMarksTakesNoAnswerOfAMemberThatIsStillStarting: the leader cannot open the block of the

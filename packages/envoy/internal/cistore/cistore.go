@@ -768,7 +768,7 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs
 				run.Owner, run.Repo, run.Number, run.SHA, head.Owner, head.Repo, head.Number, head.SHA)
 		}
 	}
-	s := w.store
+	s, ctx := w.store, w.asks.Share(ctx)
 	changed, err := s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, s.wholeListing(runs)))
 	if err != nil {
 		return changed, err

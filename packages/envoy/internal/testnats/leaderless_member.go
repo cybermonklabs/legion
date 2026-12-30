@@ -29,7 +29,7 @@ const (
 
 // LeaderlessMember stands between a client and its server as a member of one stream's copies that had a write
 // error does: it stays in the group, knows no leader and answers at once. It answers for the stream's state
-// with one that names no leader and lacks the newest write, and for a stored message that JetStream is
+// with one that names no leader and lacks the two newest writes, and for a stored message that JetStream is
 // unavailable. A JetStream server hands a client one answer to a request, so each question gets the member's
 // or the server's own, never both. Every other request passes to the server.
 type LeaderlessMember struct {
@@ -147,7 +147,7 @@ func (m *LeaderlessMember) stateWithoutLeader(leaders []byte) ([]byte, error) {
 	answer["cluster"] = map[string]any{"name": "hub", "replicas": []any{map[string]any{"name": "other"}}}
 	if state, ok := answer["state"].(map[string]any); ok && !newest {
 		if last, _ := state["last_seq"].(float64); last > 0 {
-			state["last_seq"] = last - 1
+			state["last_seq"] = max(last-2, 0)
 		}
 	}
 	return json.Marshal(answer)

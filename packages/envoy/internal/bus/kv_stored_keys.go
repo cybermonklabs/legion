@@ -187,8 +187,7 @@ func (kv KeyValue) readListed(ctx context.Context, listed []string) (entries []n
 			switch {
 			case err == nil:
 				entries[i] = entry
-			case errors.Is(err, nats.ErrKeyNotFound):
-			case errors.Is(err, ErrUnreadableSubject), errors.Is(err, ErrNoLeaderAnswered), notTheLeaders(err):
+			case errors.Is(err, nats.ErrKeyNotFound), errors.Is(err, ErrUnreadableSubject), errors.Is(err, ErrNoLeaderAnswered), notTheLeaders(err):
 				missed[i] = true
 			default:
 				return fmt.Errorf("read %s of KV bucket %s from its stream's leader: %w", key, kv.Bucket(), err)

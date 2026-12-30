@@ -633,6 +633,145 @@ func TestAListingRefusesAListFromBeforeItsState(t *testing.T) {
 	}
 }
 
+// TestAKeyThatTheLeaderListedIsUnreadWhereTheSecondReadFails: the first read finds no message, and the leader
+// lists the key. Whatever then fails the second read, the key is unread and not missing. The end of the caller's
+// own time stays what it is.
+func TestAKeyThatTheLeaderListedIsUnreadWhereTheSecondReadFails(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, answer string
+		cancels      bool
+		cause        error
+	}{
+		{name: "no leader answers", answer: testnats.Unavailable, cause: bus.ErrNoLeaderAnswered},
+		{name: "the connection is lost", cause: bus.ErrRequestLostWithConnection},
+		{name: "the caller ends", cancels: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			_, held := listedKeys(t, url)
+			if _, err := held.Put("value", []byte("written")); err != nil {
+				t.Fatalf("put value: %v", err)
+			}
+			unread := bustest.StartUnreadableKeys(t, url, listedBucket)
+			unread.Fail(bustest.LastRead, testnats.KVSubject(listedBucket, "value"), 1)
+			reads := testnats.StartUnansweredRelayOn(t, unread.URL(), "$JS.API.STREAM.MSG.GET.KV_"+listedBucket)
+			client := bustest.Client(t, reads.URL())
+			kv, err := bus.OpenKeyValue(testwait.Context(t), client.Connection(), client.JS(), listedBucket)
+			if err != nil {
+				t.Fatalf("open the bucket: %v", err)
+			}
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			failing := &failingSecondRead{KeyValue: kv.Legacy(), kv: kv}
+			switch {
+			case row.answer != "":
+				testnats.RespondOn(t, testnats.Connect(t, url), "test.second-read", row.answer)
+				reads.Misdirect(1, math.MaxInt, "test.second-read")
+			case row.cancels:
+				failing.second = func() error { cancel(); return ctx.Err() }
+			default:
+				failing.second = func() error { return fmt.Errorf("read value: %w", bus.ErrRequestLostWithConnection) }
+			}
+			asked := kv
+			if failing.second != nil {
+				asked = bus.NewKeyValue(failing, kv.WatchHandle(), kv.Streams())
+			}
+			entry, err := asked.GetListedFromLeader(ctx, "value")
+			if entry != nil || errors.Is(err, natsgo.ErrKeyNotFound) {
+				t.Fatalf("GetListedFromLeader = %v (%v), want an error, and none that says that the key is missing", entry, err)
+			}
+			if row.cancels {
+				if !errors.Is(err, context.Canceled) || errors.Is(err, bus.ErrUnreadableSubject) {
+					t.Errorf("GetListedFromLeader = %v, want context.Canceled alone", err)
+				}
+			} else if !errors.Is(err, bus.ErrUnreadableSubject) || !errors.Is(err, row.cause) {
+				t.Errorf("GetListedFromLeader = %v, want bus.ErrUnreadableSubject with its cause %v", err, row.cause)
+			}
+		})
+	}
+}
+
+type failingSecondRead struct {
+	natsgo.KeyValue
+	kv     bus.KeyValue
+	reads  int
+	second func() error
+}
+
+func (f *failingSecondRead) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if f.reads++; f.reads == 2 {
+		return nil, f.second()
+	}
+	return f.kv.NewestFromLeader(ctx, key)
+}
+
+// TestAListedKeyThatIsThenNotThereIsUnread: the leader lists the key, and at its read finds no message and lists
+// it no longer, as a former leader answers that never knew it. A deletion keeps its marker, so no listing leaves
+// such a key out in silence.
+func TestAListedKeyThatIsThenNotThereIsUnread(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	js, held := listedKeys(t, url)
+	for _, key := range []string{"value", "last"} {
+		if _, err := held.Put(key, []byte("written")); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+	subject := testnats.KVSubject(listedBucket, "value")
+	unread := bustest.StartUnreadableKeys(t, url, listedBucket)
+	unread.Before(func(read bustest.StoredRead) {
+		if read.Subject == subject {
+			if err := js.PurgeStream("KV_"+listedBucket, &natsgo.StreamPurgeRequest{Subject: subject}); err != nil {
+				t.Errorf("take value out of the stream: %v", err)
+			}
+		}
+	})
+	_, kv := listedKeys(t, unread.URL())
+	listed, err := kv.HeldEntries(testwait.Context(t), ">")
+	var named *bus.UnreadKeysError
+	if !errors.As(err, &named) || !slices.Equal(named.Keys, []string{"value"}) {
+		t.Errorf("HeldEntries = %v (%v), want an error that names value", entriesOf(listed.Entries), err)
+	}
+}
+
+// TestAnAnswerThatIsNotJSONIsNotAskedAgain: such an answer says nothing of who leads the stream, and no second
+// question makes it readable. The state, a list of the keys and the read of a key end with it at once.
+func TestAnAnswerThatIsNotJSONIsNotAskedAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, subject string
+		ask           func(ctx context.Context, kv bus.KeyValue) error
+	}{
+		{"the state", "STREAM.INFO", func(ctx context.Context, kv bus.KeyValue) error { _, err := kv.ReadLeadersState(ctx); return err }},
+		{"a list of the keys", "STREAM.INFO", func(ctx context.Context, kv bus.KeyValue) error { _, err := kv.StoredKeys(ctx, ">", 0); return err }},
+		{"the read of a key", "STREAM.MSG.GET", func(ctx context.Context, kv bus.KeyValue) error {
+			_, err := kv.GetListedFromLeader(ctx, "value")
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			_, held := listedKeys(t, url)
+			if _, err := held.Put("value", []byte("written")); err != nil {
+				t.Fatalf("put value: %v", err)
+			}
+			relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API."+row.subject+".KV_"+listedBucket)
+			_, kv := listedKeys(t, relay.URL())
+			testnats.RespondOn(t, testnats.Connect(t, url), "test.not-json", "not JSON")
+			relay.Misdirect(0, math.MaxInt, "test.not-json")
+			if err := row.ask(testwait.Context(t), kv); err == nil || errors.Is(err, bus.ErrNoLeaderAnswered) || errors.Is(err, bus.ErrNotFromLeader) {
+				t.Errorf("the answer that is not JSON gives %v, want its own error", err)
+			}
+			if got := relay.Sent(); got != 1 {
+				t.Errorf("the question was sent %d times, want once", got)
+			}
+		})
+	}
+}
+
 // TestAKeyThatTheLeaderListedIsUnreadWhereTheLastListFails: the leader lists the key and finds no message, and
 // the list after the second read fails. The key is there, so the answer is no failed list alone.
 func TestAKeyThatTheLeaderListedIsUnreadWhereTheLastListFails(t *testing.T) {
@@ -664,6 +803,7 @@ func TestAListingsLimitsLeaveAListenerTimeForAnother(t *testing.T) {
 		name          string
 		keys          int
 		silent        bool
+		listed        bool
 		states, reads testnats.Answering
 		copies        copyAnswer
 		ends          []time.Duration
@@ -675,6 +815,7 @@ func TestAListingsLimitsLeaveAListenerTimeForAnother(t *testing.T) {
 		{name: "forty keys that no leader answers for, and a copy that reads them", keys: 40, reads: testnats.AnswersAlone, copies: copyAnswer{real: true}, ends: []time.Duration{time.Second}},
 		{name: "a key whose second question gets no answer, and a copy that reads it", keys: 1, reads: testnats.AnswersOnce, copies: copyAnswer{real: true}, ends: []time.Duration{time.Second}},
 		{name: "a state that no leader answers for", keys: 1, states: testnats.AnswersAlone, ends: []time.Duration{time.Second}, want: bus.ErrNotFromLeader},
+		{name: "a list of the keys that no leader answers for", keys: 1, listed: true, states: testnats.AnswersAlone, ends: []time.Duration{time.Second}, want: bus.ErrNotFromLeader},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -684,6 +825,10 @@ func TestAListingsLimitsLeaveAListenerTimeForAnother(t *testing.T) {
 				if _, err := held.Put(fmt.Sprintf("key-%02d", i), []byte("written")); err != nil {
 					t.Fatalf("put key %d: %v", i, err)
 				}
+			}
+			state, err := held.ReadLeadersState(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("read the leader's state: %v", err)
 			}
 			reads := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET.KV_"+listedBucket)
 			target := reads.URL()
@@ -709,7 +854,12 @@ func TestAListingsLimitsLeaveAListenerTimeForAnother(t *testing.T) {
 			ended := make(chan answer, 1)
 			go func() {
 				copied := &copyWatches{KeyValue: kv.WatchHandle(), answers: []copyAnswer{row.copies}}
-				listed, err := bus.NewKeyValue(kv.Legacy(), copied, kv.Streams()).HeldEntries(context.Background(), ">")
+				asked := bus.NewKeyValue(kv.Legacy(), copied, kv.Streams())
+				list := func() (bus.Held, error) { return asked.HeldEntries(context.Background(), ">") }
+				if row.listed {
+					list = func() (bus.Held, error) { return asked.HeldEntriesFrom(context.Background(), ">", state) }
+				}
+				listed, err := list()
 				ended <- answer{len(listed.Entries), err}
 			}()
 			for _, after := range row.ends {

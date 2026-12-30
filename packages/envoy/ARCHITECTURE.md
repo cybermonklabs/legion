@@ -896,7 +896,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A list that is refused, cut or late is an error and no empty list.
   A leader that cannot open the block that holds a message still lists its key and finds no message there, so a head's record that it lists and does not read is an error (`bus.KeyValue.GetListedFromLeader`) and no absent record.
   A named-record write and a pending job entry check a first missing read against that leader listing before creating, since a server that cannot load its subject index can accept a create over unread data.
+  Once the leader has listed the key, no failure of the read after it counts as a missing record.
+  Where only a server that knows no leader answers, a record that no copy gave is created all the same, since the leader judges the create; a write onto records already held creates none.
   A record write that the leader refuses reads the record again from the leader, since another server's copy can answer for a record that the leader cannot read.
+  Where no leader answers that read, the write reads from any copy again, and creates nothing.
   Before creating a CI record, its writer also refuses a listed but unread pending-job entry for that commit, so a retry can still take the pending attempts.
   The read of that entry after the create takes in a note that arrives in between.
   Where that read or its write fails, the record stays without those attempts, an ERROR names the entry's key, and the delivery is not retried for it.

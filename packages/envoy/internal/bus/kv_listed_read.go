@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,13 +18,13 @@ import (
 
 // GetListedFromLeader reads a key from the stream's leader and answers nats.ErrKeyNotFound only where
 // the key's newest message is a deletion or the leader lists the key no longer. A leader that cannot
-// open the block that holds a message still lists its key and finds no message there, so a key that it
-// lists again after a second read found none answers ErrUnreadableSubject, where GetFromLeader answers
-// nats.ErrKeyNotFound.
+// open the block that holds a message still lists its key and finds no message there, where GetFromLeader
+// answers nats.ErrKeyNotFound. So once the leader listed the key, a second read that finds none or fails
+// answers ErrUnreadableSubject, with its cause. The end of the caller's own time stays what it is.
 //
 // A server whose copy of the stream had a write error knows no leader and answers beside the leader. Where its
-// answer comes first, the read is asked again for up to a second (ShareLeaderAsks), and then answers
-// ErrNoLeaderAnswered.
+// answer comes first, a question is asked again for up to a second (ShareLeaderAsks). Where no leader answers
+// the first read, or the list after it, the read answers ErrNoLeaderAnswered.
 func (kv KeyValue) GetListedFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	entry, err := kv.newestListed(ctx, key)
 	if err != nil {
@@ -39,32 +40,45 @@ func (kv KeyValue) newestListed(ctx context.Context, key string) (nats.KeyValueE
 	return pastMiss(ctx, kv, key, func() (nats.KeyValueEntry, error) {
 		entry, err := askLeader(ctx, kv, func(_ nats.KeyValueEntry, err error) bool { return !notTheLeaders(err) },
 			func(ctx context.Context) (nats.KeyValueEntry, error) { return kv.NewestFromLeader(ctx, key) })
-		if notTheLeaders(err) {
-			err = fmt.Errorf("%w: %w", ErrNoLeaderAnswered, afterState(err))
-		}
-		return entry, err
+		return entry, noLeader(err)
 	})
+}
+
+func noLeader(err error) error {
+	if notTheLeaders(err) {
+		return fmt.Errorf("%w: %w", ErrNoLeaderAnswered, afterState(err))
+	}
+	return err
 }
 
 func pastMiss[T any](ctx context.Context, kv KeyValue, keys string, read func() (T, error)) (T, error) {
 	var none T
 	got, err := read()
-	for reread := false; errors.Is(err, nats.ErrKeyNotFound); reread = true {
-		unreadable := &UnreadableSubjectError{Stream: "KV_" + kv.Bucket(), Subject: subjectsPrefix(kv.Bucket()) + keys}
+	if !errors.Is(err, nats.ErrKeyNotFound) {
+		return got, err
+	}
+	if listed, listErr := kv.lists(ctx, keys); listErr != nil || !listed {
+		return none, cmp.Or(noLeader(listErr), err)
+	}
+	if got, err = read(); err == nil {
+		return got, nil
+	}
+	unreadable := &UnreadableSubjectError{Stream: "KV_" + kv.Bucket(), Subject: subjectsPrefix(kv.Bucket()) + keys}
+	if errors.Is(err, nats.ErrKeyNotFound) {
 		listed, listErr := kv.lists(ctx, keys)
 		switch {
-		case listErr != nil && reread:
-			return none, fmt.Errorf("%w: %w", unreadable, afterState(listErr))
 		case listErr != nil:
-			return none, listErr
-		case !listed:
-			return none, err
-		case reread:
+			err = listErr
+		case listed:
 			return none, unreadable
+		default:
+			return none, err
 		}
-		got, err = read()
 	}
-	return got, err
+	if ctx.Err() != nil {
+		return none, err
+	}
+	return none, fmt.Errorf("%w: %w", unreadable, afterState(err))
 }
 
 func (kv KeyValue) lists(ctx context.Context, keys string) (bool, error) {

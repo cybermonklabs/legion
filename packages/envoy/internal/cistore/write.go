@@ -39,7 +39,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			slog.String("error", err.Error()))
 		return err
 	}
-	fromLeader := false
+	fromLeader, refused := false, false
 	for attempt := 0; ; attempt++ {
 		if retryErr != nil {
 			if s.clock.Now().After(deadline) {
@@ -66,7 +66,12 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			fromLeader = true
 			continue
 		case errors.Is(err, nats.ErrKeyNotFound):
-		case errors.Is(err, bus.ErrNoLeaderAnswered) && retryErr == nil && !b.heldOnly():
+		case errors.Is(err, bus.ErrUnreadableSubject):
+			return err
+		case errors.Is(err, bus.ErrNoLeaderAnswered) && !refused && !b.heldOnly():
+		case errors.Is(err, bus.ErrNoLeaderAnswered):
+			fromLeader, retryErr = false, err
+			continue
 		case errors.Is(err, errKVUnanswered):
 			return spent(attempt+1, err)
 		case errors.Is(err, bus.ErrTooLarge):
@@ -153,7 +158,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		case kvErrorLasts(err):
 			return err
 		case bus.IsCASConflict(err):
-			fromLeader = true
+			fromLeader, refused = true, true
 			retryErr = errors.New("cistore: record exceeded CAS budget")
 		default:
 			retryErr = err

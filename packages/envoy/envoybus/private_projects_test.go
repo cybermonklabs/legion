@@ -876,8 +876,9 @@ func TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread(t *testing.
 }
 
 // TestAProjectIsMadePrivateAgainBesideAServerThatKnowsNoLeader: the project was private and is public, so its
-// deletion stands in the bucket, past what that server's copy holds. The listing read the deletion, and the
-// write that makes the project private again needs no other read.
+// deletion stands in the bucket, right before the completion marker. The state that the member answers with
+// ends before both. The listing read the deletion, and the write that makes the project private again needs no
+// other read.
 func TestAProjectIsMadePrivateAgainBesideAServerThatKnowsNoLeader(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
