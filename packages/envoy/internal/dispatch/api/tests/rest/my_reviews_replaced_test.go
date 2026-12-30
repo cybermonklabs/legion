@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -67,7 +68,7 @@ func replacedMyReviews(t *testing.T, served *api.ServerForTest, login, query str
 	if err != nil {
 		t.Fatalf("%s: read the replaced statement: %v", query, err)
 	}
-	response, err := api.CollectMyReviewsForTest(rows, limit, offset)
+	response, err := documents.CollectMyReviewsForTest(rows, limit, offset)
 	if err != nil {
 		t.Fatalf("%s: collect the replaced statement's rows: %v", query, err)
 	}

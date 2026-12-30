@@ -1,0 +1,30 @@
+package documents
+
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"net/http"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/comments", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Description: "Comment on a project document or one of its quotes, " +
+			"a bearer naming its session in actor. " + core.LimitedCommentMentionDescription + "A reply names the " +
+			"comment it answers in reply_to, and a suggestion replace_with proposes text for its anchored quote. Answers " +
+			"201 the comment with ask_waiting_on beside it (a project document's comment carries no advice); a repeat " +
+			"under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 " +
+			"INVALID_COMMENT for an empty body on a comment that carries no suggestion, 400 CAP_EXCEEDED " +
+			"past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, " +
+			"404 ARTIFACT_NOT_FOUND. " + core.CommentQuoteDescription(),
+		Handler:  (&Server{Server: s}).createArtifactCommentV2,
+		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CommentInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
+		IDs:      core.V2DocumentIDs(),
+		Replay:   core.ReplayRecovered(s, s.ReplayComment),
+		Refusals: core.CommentWriteRefusals(core.ProjectDocumentRefusals()...),
+	}
+})

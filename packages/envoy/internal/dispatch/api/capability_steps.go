@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -93,7 +94,7 @@ func (s *server) planCapabilitySteps(caller core.RuleCaller, request capabilityC
 }
 
 func noDeclarationReason(command string) string {
-	for _, left := range goingToolsLeftOut {
+	for _, left := range apigoing.GoingToolsLeftOut {
 		if left.Tool == command {
 			return "the going catalogue leaves " + command + " out, so no declaration covers it: " + left.Reason
 		}

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -48,19 +48,19 @@ func TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize(t *testing.T) {
 	if size := pmdoc.MeasureDocument(requirementsVersion(blocks, word, word)); size.TooLong() || size.TooHeavy() {
 		t.Fatalf("the version of %d requirements measures %+v, past what one upload may send", blocks, size)
 	}
-	if cut, err := api.ReadCutVersionForTest(versions.Stored{Text: requirementsVersion(blocks, word, word)}, nil); err != nil || len(api.CutVersionBlocksForTest(&cut)) != blocks {
-		t.Fatalf("the cut of a version of %d requirements kept %d of its typed blocks (%v), want every one", blocks, len(api.CutVersionBlocksForTest(&cut)), err)
+	if cut, err := documents.ReadCutVersionForTest(versions.Stored{Text: requirementsVersion(blocks, word, word)}, nil); err != nil || len(documents.CutVersionBlocksForTest(&cut)) != blocks {
+		t.Fatalf("the cut of a version of %d requirements kept %d of its typed blocks (%v), want every one", blocks, len(documents.CutVersionBlocksForTest(&cut)), err)
 	}
 
 	read := func(t *testing.T, blocks int) (text int, reads int64) {
 		t.Helper()
 		before, after := requirementsVersion(blocks, word, word), requirementsVersion(blocks, word, reworded)
 		var total int64
-		changes, err := api.CompareVersionsForTest(versions.Stored{Text: before}, versions.Stored{Text: after}, func(bytes int) { total += int64(bytes) })
+		changes, err := documents.CompareVersionsForTest(versions.Stored{Text: before}, versions.Stored{Text: after}, func(bytes int) { total += int64(bytes) })
 		if err != nil {
 			t.Fatalf("compare two versions of %d requirements: %v", blocks, err)
 		}
-		want := []api.ArtifactBlockChangeForTest{{ID: requirementID(blocks - 1), Type: "requirement", Change: api.ChangeChangedForTest}}
+		want := []documents.ArtifactBlockChangeForTest{{ID: requirementID(blocks - 1), Type: "requirement", Change: documents.ChangeChangedForTest}}
 		if !reflect.DeepEqual(changes.Blocks, want) {
 			t.Fatalf("the change set of %d requirements names the blocks %+v, want %+v", blocks, changes.Blocks, want)
 		}
@@ -97,9 +97,9 @@ func TestAWrittenIDIsFoundWhereASearchOfTheTextFindsIt(t *testing.T) {
 		"id=\"aid=\"b c\" and id=\"c",
 		"##zz",
 	} {
-		written := api.WrittenIDsInForTest(stored, nil)
+		written := documents.WrittenIDsInForTest(stored, nil)
 		for _, id := range ids {
-			if got, want := api.WrittenIDsNamesForTest(written, id), strings.Contains(stored, pmdoc.TypedBlockIDAttribute(id)); got != want {
+			if got, want := documents.WrittenIDsNamesForTest(written, id), strings.Contains(stored, pmdoc.TypedBlockIDAttribute(id)); got != want {
 				t.Errorf("names(%q) in %q = %t, want %t, what a search of the text for %s answers",
 					id, stored, got, want, pmdoc.TypedBlockIDAttribute(id))
 			}

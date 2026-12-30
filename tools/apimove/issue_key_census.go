@@ -16,13 +16,26 @@ import (
 )
 
 func (rw *rewriter) rewriteIssueKeyCensus(root, moduleDir string, out fileChanges) error {
-	path := filepath.Join(root, "testdata", "issue_key_census.txt")
-	src, err := externalSource(path, out)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+	// The census is one file, or a folder with one file per module (#16552). Either or both may be
+	// there; the rows of all of them are one census.
+	folder, err := filepath.Glob(filepath.Join(root, "testdata", "issue_key_census", "*.txt"))
 	if err != nil {
 		return err
+	}
+	paths := append([]string{filepath.Join(root, "testdata", "issue_key_census.txt")}, folder...)
+	sources := map[string][]byte{}
+	for _, path := range paths {
+		src, err := externalSource(path, out)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		sources[path] = src
+	}
+	if len(sources) == 0 {
+		return nil
 	}
 
 	census := issueKeyCensusTypes{
@@ -40,43 +53,49 @@ func (rw *rewriter) rewriteIssueKeyCensus(root, moduleDir string, out fileChange
 		}
 	}
 
-	original := string(src)
-	var updated strings.Builder
-	updated.Grow(len(original))
 	origins := map[string]string{}
 	rows := map[[2]string]bool{}
-	number := 0
-	for line := range strings.Lines(original) {
-		number++
-		trimmed := strings.TrimLeftFunc(line, unicode.IsSpace)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			updated.WriteString(line)
+	for _, path := range paths {
+		src, ok := sources[path]
+		if !ok {
 			continue
 		}
-		fields := strings.Fields(trimmed)
-		if len(fields) != 3 || fields[2] != "issue" && fields[2] != "none" {
-			return fmt.Errorf("%s:%d: %q is not <request type> <JSON path> issue|none", path, number, strings.TrimSpace(line))
+		original := string(src)
+		var updated strings.Builder
+		updated.Grow(len(original))
+		number := 0
+		for line := range strings.Lines(original) {
+			number++
+			trimmed := strings.TrimLeftFunc(line, unicode.IsSpace)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				updated.WriteString(line)
+				continue
+			}
+			fields := strings.Fields(trimmed)
+			if len(fields) != 3 || fields[2] != "issue" && fields[2] != "none" {
+				return fmt.Errorf("%s:%d: %q is not <request type> <JSON path> issue|none", path, number, strings.TrimSpace(line))
+			}
+			key := fields[0]
+			final, err := census.resolve(key)
+			if err != nil {
+				return fmt.Errorf("%s:%d: %w", path, number, err)
+			}
+			if prior := origins[final]; prior != "" && prior != key {
+				return fmt.Errorf("%s:%d: %q and %q both map to %q", path, number, prior, key, final)
+			}
+			origins[final] = key
+			row := [2]string{final, fields[1]}
+			if rows[row] {
+				return fmt.Errorf("%s:%d: %s %s is recorded twice", path, number, final, fields[1])
+			}
+			rows[row] = true
+			updated.WriteString(line[:len(line)-len(trimmed)])
+			updated.WriteString(final)
+			updated.WriteString(trimmed[len(key):])
 		}
-		key := fields[0]
-		final, err := census.resolve(key)
-		if err != nil {
-			return fmt.Errorf("%s:%d: %w", path, number, err)
+		if result := updated.String(); result != original {
+			out[path] = []byte(result)
 		}
-		if prior := origins[final]; prior != "" && prior != key {
-			return fmt.Errorf("%s:%d: %q and %q both map to %q", path, number, prior, key, final)
-		}
-		origins[final] = key
-		row := [2]string{final, fields[1]}
-		if rows[row] {
-			return fmt.Errorf("%s:%d: %s %s is recorded twice", path, number, final, fields[1])
-		}
-		rows[row] = true
-		updated.WriteString(line[:len(line)-len(trimmed)])
-		updated.WriteString(final)
-		updated.WriteString(trimmed[len(key):])
-	}
-	if result := updated.String(); result != original {
-		out[path] = []byte(result)
 	}
 	return nil
 }
@@ -86,6 +105,9 @@ type issueKeyCensusTypes struct {
 	ctx             build.Context
 	api             map[string]string
 	existing        map[string]map[string]string
+	// doubled holds each <package>.<type> that two directories of one census package declare,
+	// with both files. A key that names one of them is refused; the others are not asked about.
+	doubled map[string][2]string
 }
 
 func (c *issueKeyCensusTypes) resolve(key string) (string, error) {
@@ -121,26 +143,50 @@ func (c *issueKeyCensusTypes) existingDeclaration(key string) (string, error) {
 	}
 	names, loaded := c.existing[pkg]
 	if !loaded {
-		var dir string
+		var dirs []string
 		switch pkg {
 		case "report":
-			dir = filepath.Join(c.moduleDir, "dispatchwire", "report")
+			dirs = []string{filepath.Join(c.moduleDir, "dispatchwire", "report")}
 		case "wire":
-			dir = filepath.Join(c.moduleDir, "internal", "cipher", "wire")
+			dirs = []string{filepath.Join(c.moduleDir, "internal", "cipher", "wire")}
+		case "routes":
+			// The request types of asks, which #15862 moved to their own package.
+			dirs = []string{filepath.Join(c.moduleDir, "internal", "dispatch", "asks", "routes")}
+		case "workflowstore":
+			dirs = []string{filepath.Join(c.moduleDir, "internal", "dispatch", "workflowstore")}
 		case "core", "app":
-			dir = packageDir(c.root, pkg)
+			dirs = []string{packageDir(c.root, pkg)}
 		default:
 			if !slices.Contains(moveSubjectOrder, pkg) {
 				return "", nil
 			}
-			dir = packageDir(c.root, pkg)
+			// A subject's name is also the name of its wire package (dispatchwire/issues, #14503) and
+			// of a package beside the API (internal/dispatch/issues, whose request types #16226's
+			// census rows name); a census key cannot tell them apart, so all of them count.
+			dirs = []string{packageDir(c.root, pkg), filepath.Join(c.moduleDir, "internal", "dispatch", pkg),
+				filepath.Join(c.moduleDir, "dispatchwire", pkg)}
 		}
-		var err error
-		names, err = c.readNamedTypes(dir, pkg)
-		if err != nil {
-			return "", err
+		names = map[string]string{}
+		for _, dir := range dirs {
+			found, err := c.readNamedTypes(dir, pkg)
+			if err != nil {
+				return "", err
+			}
+			for typeName, filename := range found {
+				if prior := names[typeName]; prior != "" {
+					if c.doubled == nil {
+						c.doubled = map[string][2]string{}
+					}
+					c.doubled[pkg+"."+typeName] = [2]string{prior, filename}
+					continue
+				}
+				names[typeName] = filename
+			}
 		}
 		c.existing[pkg] = names
+	}
+	if both, ok := c.doubled[key]; ok {
+		return "", fmt.Errorf("request type %s has multiple declarations in %s and %s", key, both[0], both[1])
 	}
 	return names[name], nil
 }

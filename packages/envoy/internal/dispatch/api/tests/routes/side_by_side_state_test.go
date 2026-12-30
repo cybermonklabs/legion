@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -80,7 +81,7 @@ func TestAServedWorldHoldsWhatADriveSetOutsideTheDatabase(t *testing.T) {
 		slog.New(slog.DiscardHandler))
 	issue := apitest.CreateArtifactIssue(t, world.handler)
 	const session = "session-tour-subscriber-0001"
-	interests := sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{api.IssueSubscriberBaseForTest(issue.Key) + ".>"}}}
+	interests := sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{issues.IssueSubscriberBaseForTest(issue.Key) + ".>"}}}
 	recorder.tour.Set(t, interests)
 	drop := func(want int, when string) {
 		t.Helper()

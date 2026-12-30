@@ -588,7 +588,7 @@ func DispatchOutboxInbox(machineID string) string {
 // (contracts.LegionWakeSubject), and its listener_ready on the shared one alone
 // (cmd/listener/wake.go). It keeps every session's agent subject
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
-// session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
+// session no store of the listener's holds (internal/dispatch/api/conversations/message_queue_publish.go).
 //
 // Dispatch may publish and subscribe on the document-room subjects (bus.RoomSubjectPrefix).
 // Replies stay under that prefix, so Dispatch needs neither allow_responses nor publish

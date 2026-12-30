@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -595,9 +596,9 @@ func (proof *observationHistoryProof) plans(t *testing.T, database *store.Store,
 		count, compare bool
 		offset         int
 	}{{name: "first-page"}, {name: "later-offset", offset: 1000}, {name: "count", count: true}, {name: "comparison-page", compare: true}, {name: "comparison-count", count: true, compare: true}} {
-		statement := api.LegionObservationsPageQuery
+		statement := legion.LegionObservationsPageQuery
 		if scenario.count {
-			statement = api.LegionObservationsCountQuery
+			statement = legion.LegionObservationsCountQuery
 		}
 		var compareFrom, compareTo any
 		windows := []observationHistoryWindow{primary}
