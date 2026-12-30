@@ -42,13 +42,18 @@ PRIVATE_LANE = [
     "TestAVisibilityReadingThatFailsOrHangsIsMadeOnceForItsWholeBatch",
     "TestEachReadingGivesAnIssueEventTheSubjectsOfItsLane",
     "TestEachTurnPlacesACopyByTheReadingOfThatTurn",
+    "TestOneOwnersRunKeepsItsOrderAcrossPublicAndPrivateSubjects",
 ]
 
 # What reaches the readers of a private project and nobody else, wakes and retries included.
 # keep
 PRIVATE_CHANNEL = [
     "TestACopyTakesDispatchsFormOnlyWhereItsEventIsKnownToBePublic",
+    "TestAHundredEventsThatOweARefusedWakeHoldBackTheNextEventOfTheirIssueAlone",
+    "TestALaterEventOfAPrivateIssueIsNotSentBeforeARefusedOne",
+    "TestAPrivateEventThatNoStreamTakesStaysOwedAndIsOnNoPublicSubject",
     "TestAPrivateProjectsEventsReachItsOwnReadersAlone",
+    "TestAPublicEventWhoseWakeOfAPrivateIssueIsRefusedHoldsBackThatWakeAlone",
     "TestARetryOnTheOtherLaneStoresNoCopyUnderAKnownMessageID",
     "TestAWakeTakesItsTargetsLaneAndNamesNothingOfItsSource",
     "TestAWakeWithinAProjectStaysPrivateWithItsSourceAndAWakeOfAnotherDoesNot",

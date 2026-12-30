@@ -424,7 +424,17 @@ An owning build leaves a stream stamped with a higher generation than its own as
 Dispatch publishes a private project's events only under `private.<PROJECT>.notifications.dispatch.` ([How Dispatch's events arrive](/legion/dispatch/envoy/#how-dispatchs-events-arrive)).
 So before you roll this release, the notification stream must capture those subjects, and the NATS server's grant must let Dispatch's own login, and no other, publish on them.
 While either is missing, such a send fails and the event stays owed: the outbox tries it again with its usual backoff, and later events of the same issue, document or project wait behind it.
-The events of every other issue, document and project go on, and this release sends no private event on a public subject instead.
+A public issue can wait too: where one of its events owes a dependency wake to an issue of a private project, the refused wake leaves that event unpublished.
+The event's own copies still go out, but the outbox reads only the 100 oldest unpublished events of an issue, so once 100 such events wait, its followers get nothing more until the server takes the wake's subject.
+All other events go on, and this release sends no private event on a public subject instead.
+
+Before the first project turns private, its readers must take the private subjects:
+
+- Each Envoy listener runs a release that reads them.
+  An older listener acknowledges such an event and gives it to no session, and it can tell a session of a lost message of a project that the session may not read.
+
+- The Legion daemon of each private project runs a release that reads them, or has scoped intake.
+  An older daemon without scoped intake reads the public subjects alone, so it gets no event of its project, and neither side logs an error.
 
 Every Dispatch process that may publish must run this release before the first project turns private, and no older one may start while a project is private.
 An older process knows only the public subjects, so it sends a private project's events there.
