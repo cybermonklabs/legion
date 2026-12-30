@@ -47,12 +47,12 @@ body: |-
   a row only to the block that holds its own mark. A background pass under the lease
   `anchor-artifact-spelling-fill` rewrites each anchor whose document id is spelled in a legacy
   form into its canonical spelling, so a process whose roles include worker opens one more
-  connection: a process running all roles opens 140, and the Pulumi component's
-  `dispatchConnectionsPerPod` is 140.
+  connection, which the Pulumi component's `dispatchConnectionsPerPod` counts.
   Cross-build identity and replay tests can run in parallel; upload and corpus measurements
   keep their serial execution with explicit lint reasons.
-  A document's anchor refresh takes each owner's event lock once per write batch and groups
-  consecutive events of one owner into one insert, retaining their order and metadata updates.
+  A document's anchor refresh groups the consecutive events of one owner's comments into one
+  insert and takes the owner's event lock once for them, in their order. The event of an ask is
+  appended by itself.
   An ask created from a browser mark whose block a peer's edit cleared in the same write stores
   the clear's record and appends its `ask.anchor_refreshed` after its `ask.opened`, and a comment
   created from a browser mark that such an edit moved or cleared appends its
