@@ -1902,6 +1902,33 @@ extra="$(machine_test leanlink,smoke 'tags=["leanlink"]')"$'\n'
 run_check model_inner_extra_tag
 check "and is accepted with that tag and one that its declaration does not give" "$(is "$status:$out" '0:')"
 [ "$status:$out" = '0:' ] || show_run
+# The models command, which is Go, reads a field in any case, U+017F for s included, and the last of two that
+# are one field. So a declaration gives each field once, in small letters, and a fault's name is any text.
+inner_unread="$pkg:demo_machine: its MODELS_GO_TEST_BINARY cannot be read: "
+extra="$(machine_test '' 'Tags=["leanlink"]')"$'\n'
+run_check model_inner_case_alias
+only_findings "a declaration that gives its tags as Tags is refused, with one finding" "$inner_unread"
+extra="$(machine_test '' 'tags=[], Tags=["leanlink"]')"$'\n'
+run_check model_inner_two_spellings
+only_findings "and so is one that gives them as tags and as Tags" "$inner_unread"
+extra="$(machine_test '' '**{"tag\u017f": ["leanlink"]}')"$'\n'
+run_check model_inner_folded_alias
+only_findings "and so is one that gives them under a name outside ASCII that Go reads as tags" "$inner_unread"
+extra="$(machine_test '' 'tags=["leanlink"], Tags=[]')"$'\n'
+extra=${extra/Tags/tags}
+run_check model_inner_field_twice
+only_findings "and so is one that gives tags twice" "$inner_unread"
+extra="$(machine_test leanlink 'tags={"leanlink": 1}')"$'\n'
+run_check model_inner_tags_object
+only_findings "and so is one whose tags are no list" "$inner_unread"
+extra="$(machine_test leanlink 'tags=["leanlink"], faults={"Tags": "a", "tags": "b", "Wrong answer": "c"}')"$'\n'
+run_check model_inner_fault_names
+check "a declaration whose faults have names of any text is accepted" "$(is "$status:$out" '0:')"
+[ "$status:$out" = '0:' ] || show_run
+extra="$(machine_test '' 'tags=None')"$'\n'
+run_check model_inner_null_tags
+check "and so is one whose tags are null, which Go reads as none" "$(is "$status:$out" '0:')"
+[ "$status:$out" = '0:' ] || show_run
 extra=
 model_manifest 'machine["go_tests"][0].update(run="^TestGone$", tags=["smoke"])'
 run_check model_tag_names_nothing
