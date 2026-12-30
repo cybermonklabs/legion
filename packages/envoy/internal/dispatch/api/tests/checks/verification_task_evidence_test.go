@@ -286,39 +286,48 @@ func TestTheVerificationDecisionCountsAReportOnlyForTheRoleItWasMadeFor(t *testi
 
 // TestTheVerificationDecisionRefusesWorkThatNoTaskAttestsInAnOwnerAlonePlan decides #70 under the
 // owner-alone plan, where the architect implements and accepts alone and no testing or review
-// task attests the work. The merge gate passes, as the group needs no independent pass; the
-// decision fails and names the task, as a Legion pull request whose plan records no attesters must
-// read failure (Verification v-legion-pr-live).
+// task attests the work, whether or not the acceptance task names the work in its attests. The
+// merge gate passes, as the group needs no independent pass; the decision fails and names the
+// task, as a Legion pull request whose plan records no attesters must read failure (Verification
+// v-legion-pr-live), and an acceptance task attests nothing for it.
 func TestTheVerificationDecisionRefusesWorkThatNoTaskAttestsInAnOwnerAlonePlan(t *testing.T) {
 	t.Parallel()
-	r := newTaskVerificationRig(t, func(f testserver.TaskSettlementFixture) {
-		apitest.WantStatus(t, "record the owner-alone plan", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
-			"source": "default", "generation": 1, "plan_group": "owner-alone", "tasks": []map[string]any{
-				{"id": "implementer", "role": "implementer", "type": "implementation", "agent": "owner"},
-				{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"implementer"}},
-			},
-		}), http.StatusOK)
-	})
-	owner := r.architect(t, "session-owner")
-	for _, task := range []string{"implementer", "acceptance"} {
-		attempt := r.Take(t, task, r.Team)
-		binding := uuid.NewString()
-		apitest.WantStatus(t, "bind "+task+" to #70", r.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, r.Daemon, map[string]any{
-			"team_run": r.Team, "session": owner.Token, "agent_key": "owner", "binding_id": binding,
-			"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": taskVerificationHead,
-			"readiness_revision": r.LaunchRevision(t, attempt),
-		}), http.StatusOK)
-		facts := report.Facts{Summary: "Finished " + task, Commit: taskVerificationHead, Body: "{}"}
-		if task == "acceptance" {
-			facts = report.Facts{Summary: "Accepted the work", Verdict: "pass", Commit: taskVerificationHead}
-		}
-		r.ReportFor(t, attempt, binding, owner, facts)
-	}
-	gated, decided := r.gated(t), r.decided(t)
-	want := []verificationMissing{{Kind: "attestation", Detail: "the plan records no attesters for task implementer"}}
-	if !gatePasses(gated) || decided.Pass || !decided.LegionPR || !slices.Equal(decided.Missing, want) || len(countedKinds(decided, "acceptance")) != 1 {
-		t.Fatalf("under the owner-alone plan: the gate answers %+v and the decision %+v; want the gate passing, and the decision counting the acceptance and missing %+v",
-			gated, decided, want)
+	for name, attests := range map[string][]string{"no attests": nil, "the acceptance attests the work": {"implementer"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			acceptance := map[string]any{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"implementer"}}
+			if attests != nil {
+				acceptance["attests"] = attests
+			}
+			r := newTaskVerificationRig(t, func(f testserver.TaskSettlementFixture) {
+				apitest.WantStatus(t, "record the owner-alone plan", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+					"source": "default", "generation": 1, "plan_group": "owner-alone", "tasks": []map[string]any{
+						{"id": "implementer", "role": "implementer", "type": "implementation", "agent": "owner"}, acceptance,
+					},
+				}), http.StatusOK)
+			})
+			owner := r.architect(t, "session-owner")
+			for _, task := range []string{"implementer", "acceptance"} {
+				attempt := r.Take(t, task, r.Team)
+				binding := uuid.NewString()
+				apitest.WantStatus(t, "bind "+task+" to #70", r.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, r.Daemon, map[string]any{
+					"team_run": r.Team, "session": owner.Token, "agent_key": "owner", "binding_id": binding,
+					"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": taskVerificationHead,
+					"readiness_revision": r.LaunchRevision(t, attempt),
+				}), http.StatusOK)
+				facts := report.Facts{Summary: "Finished " + task, Commit: taskVerificationHead, Body: "{}"}
+				if task == "acceptance" {
+					facts = report.Facts{Summary: "Accepted the work", Verdict: "pass", Commit: taskVerificationHead}
+				}
+				r.ReportFor(t, attempt, binding, owner, facts)
+			}
+			gated, decided := r.gated(t), r.decided(t)
+			want := []verificationMissing{{Kind: "attestation", Detail: "the plan records no attesters for task implementer"}}
+			if !gatePasses(gated) || decided.Pass || !decided.LegionPR || !slices.Equal(decided.Missing, want) || len(countedKinds(decided, "acceptance")) != 1 {
+				t.Fatalf("under the owner-alone plan: the gate answers %+v and the decision %+v; want the gate passing, and the decision counting the acceptance and missing %+v",
+					gated, decided, want)
+			}
+		})
 	}
 }
 
