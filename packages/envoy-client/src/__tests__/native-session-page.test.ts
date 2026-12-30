@@ -186,6 +186,32 @@ test("RD8: a page that has come answers each try of its read, so bad_request to 
   expect(beat(rig, known(2n)).calls("mail")).toHaveLength(reads + 1);
 });
 
+describe("rule 2: once a page has come and no read is out, the pause of a useless answer to another try of it is over", () => {
+  const paused = () => {
+    const rig = beat(idle(), known(2n));
+    const [older, middle, newest] = [0, 5_000, 15_000].map((ms) => rig.advance(ms).last("mail"));
+    if (older === undefined || middle === undefined || newest === undefined)
+      throw new Error("reads");
+    answerTo(rig, newest, { result: page([], 2n, { mailbox_id: "m9" }) });
+    return { rig, older, middle, sent: rig.calls("mail").length };
+  };
+
+  test("so the read of a mailbox that the last try names goes at once", () => {
+    const { rig, older, middle, sent } = paused();
+    answerTo(rig, older, { result: page([], 2n) });
+    answerTo(rig, middle, { refusal: { code: "other_mailbox", mailbox_id: "m2" } });
+    expect(rig.calls("mail")).toHaveLength(sent + 1);
+  });
+
+  test("so the next page is asked for once the last try has its answer too", () => {
+    const { rig, older, middle, sent } = paused();
+    answerTo(rig, older, { result: page([], 1n, { more: true }) });
+    expect(rig.calls("mail")).toHaveLength(sent);
+    answerTo(rig, middle, { result: page([], 1n, { more: true }) });
+    expect(rig.calls("mail")).toHaveLength(sent + 1);
+  });
+});
+
 test("RD8: bad_request unblocks on the regular heartbeat and tells once", () => {
   const rig = new Rig().start();
   const call = rig.last("mail");

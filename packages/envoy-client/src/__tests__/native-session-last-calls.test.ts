@@ -199,6 +199,18 @@ test("rule 14: an end waits for no page that a no_list of the list has made wort
   expect(isOver(rig.event({ kind: "close", withinMs: 20_000 }).run())).toBe(true);
 });
 
+test("rule 14: an end waits for the read that is out when a receipt names another mailbox, since the first page there can follow it", () => {
+  const rig = beat(comes(idle(), copy(1)).word("m1", "handled"), { ...known(1n), gaps: true });
+  for (const ms of [5_000, 15_000, 35_000]) rig.advance(ms);
+  const read = rig.last("mail");
+  rig.event({ kind: "end", withinMs: 20_000 }).run();
+  refuses(rig, rig.last("receipt"), { code: "other_mailbox", mailbox_id: "m2" });
+  expect(isOver(rig)).toBe(false);
+  refuses(rig, read, { code: "other_mailbox", mailbox_id: "m2" });
+  rig.answer("mail", page([copy(1)], 1n, { mailbox_id: "m2" }));
+  expect(rig.last("receipt").request.request).toMatchObject({ mailbox_id: "m2" });
+});
+
 test.each([1, 3])(
   "rule 14: an end waits for the heartbeat that lets a refused first read go again, try %d",
   (tries) => {

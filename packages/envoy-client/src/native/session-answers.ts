@@ -93,12 +93,13 @@ function settleRead(
   { call, read }: Extract<Attempt, { kind: "mail" }>,
   isProgress: boolean
 ): void {
-  const { mail } = turn.state.lanes;
-  settle(turn, "mail", call, !isPast(turn.state.mailbox, read));
-  if (!isProgress) lane(turn, "mail", unmoved(mail, turn.state.lanes.mail, turn.now));
+  const { attempts, lanes, mailbox } = turn.state;
+  const isNewerOut = attempts.some((open) => open.kind === "mail" && open.call > call);
+  settle(turn, "mail", call, !(isPast(mailbox, read) && isNewerOut));
+  if (!isProgress) lane(turn, "mail", unmoved(lanes.mail, turn.state.lanes.mail, turn.now));
 }
 
-/** @internal A read that has ended while a newer one is out. Only the newer one's answer says how the lane goes on. */
+/** @internal A read that has ended, and a newer one has gone out since. While that one is out, only its answer says how the lane goes on. */
 function isPast({ reads, readsFrom }: Mailbox, { moment }: ReadCall): boolean {
   return moment < reads && moment <= readsFrom;
 }

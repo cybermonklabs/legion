@@ -152,8 +152,9 @@ function owed(state: Session): boolean {
   const opensAt = (pace: Pace): number => regular(pace, -Infinity).wait?.until ?? -Infinity;
   const goes = (pace: Pace): boolean => opensAt(pace) <= sendAt;
   const isOut = (which: Attempt["kind"]): boolean => attempts.some(({ kind }) => kind === which);
+  const { closedUntil = -Infinity } = lanes.mail;
   const isReadOut = attempts.some(
-    (open) => open.kind === "mail" && open.read.moment > mailbox.readsFrom
+    (open) => open.kind === "mail" && (open.read.moment > mailbox.readsFrom || closedUntil < sendAt)
   );
   const isReadable =
     mailbox.reading !== "none" ||
