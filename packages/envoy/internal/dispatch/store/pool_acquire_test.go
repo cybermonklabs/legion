@@ -120,6 +120,7 @@ func TestEveryPoolHasItsOwnPoolLabel(t *testing.T) {
 		},
 		poolTable[roomsPool].Name:          func(t *testing.T, p *Pool) func() { pool, err := p.Rooms(); return held(t, pool, err) },
 		poolTable[documentChecksPool].Name: func(t *testing.T, p *Pool) func() { pool, err := p.DocumentChecks(); return held(t, pool, err) },
+		poolTable[indexBuildsPool].Name:    func(t *testing.T, p *Pool) func() { pool, err := p.IndexBuilds(); return held(t, pool, err) },
 		poolTable[roomAppendsPool].Name:    func(t *testing.T, p *Pool) func() { pool, err := p.RoomAppends(); return held(t, pool, err) },
 		poolTable[healthPool].Name:         func(t *testing.T, p *Pool) func() { pool, err := p.healthPool(); return held(t, pool, err) },
 		poolTable[compactionPool].Name:     func(t *testing.T, p *Pool) func() { pool, err := p.Compaction(); return held(t, pool, err) },
