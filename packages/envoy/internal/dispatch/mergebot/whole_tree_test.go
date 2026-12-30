@@ -104,8 +104,8 @@ const (
 
 func testWholeTreeNamedPaths(t *testing.T) {
 	for _, tc := range []struct {
-		name, file string
-		edit       func(*mergebot.FailedTargetsFile)
+		name, file, other string
+		edit              func(*mergebot.FailedTargetsFile)
 	}{
 		{name: "build_member_named", file: wholeTreeDesign},
 		{name: "package_file_member_named", file: "packages/daemon/internal/launcher/new_test.go"},
@@ -117,17 +117,24 @@ func testWholeTreeNamedPaths(t *testing.T) {
 			target.Records = []string{"packages/dispatch/src/app.ts:1:2 lint/style"}
 			file.GlobalNames = append(file.GlobalNames, "biome.json")
 		}},
-		{name: "no_named_paths_reach_as_today", file: wholeTreeMarkdown, edit: func(file *mergebot.FailedTargetsFile) { file.Targets[0].NamedPaths = nil }},
+		{name: "no_path_declared_files_decide", file: wholeTreeMarkdown, other: "CONTRIBUTING.md", edit: func(file *mergebot.FailedTargetsFile) { file.Targets[0].NamedPaths = nil }},
 		{name: "unmarked_target_reach_as_today", file: wholeTreeMarkdown, edit: func(file *mergebot.FailedTargetsFile) { file.Targets[0].WholeTree = false }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := markdownWholeTreeRig(t, 1)
+			changes, numbers := map[int][]string{1: {tc.file}}, []int{1}
+			if tc.other != "" {
+				changes[2], numbers = []string{tc.other}, append(numbers, 2)
+			}
+			r := markdownWholeTreeRig(t, numbers...)
 			file := wholeTreeLegFile(t)
 			if tc.edit != nil {
 				tc.edit(file)
 			}
 			target := &file.Targets[0]
-			r.setWholeTreeChange(1, tc.file)
+			if slices.Contains(target.Inputs, tc.other) {
+				t.Fatalf("the second member's file %s is declared by %s", tc.other, target.Label)
+			}
+			r.b.StagingGitHub = wholeTreeChanges{r.g, changes}
 			r.g.failures[100] = wholeTreeFailures(wholeTreeLeg, file)
 			r.step(t)
 			requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftOwnFailure, target.Label, 1)

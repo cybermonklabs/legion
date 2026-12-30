@@ -224,7 +224,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 			}
 		}
 		if t.Status == "FAILED" {
-			records, paths := readTargetFailureRecords(outputs[label], in.workspace, label, rule.class)
+			records, paths := readTargetFailureRecords(outputs[label], in.workspace, label, rule)
 			target.Records = records
 			if target.WholeTree {
 				target.NamedPaths = paths

@@ -33,6 +33,7 @@ type fakeManager struct {
 	jobs             map[string]*fakeBuildJob
 	uids             int
 	creates          []string
+	received         []json.RawMessage
 	deletes          []string
 	reads            int
 	noAnswer, refuse bool
@@ -94,6 +95,7 @@ func buildJobsAdmission(raw json.RawMessage) error {
 
 func (m *fakeManager) CreateJob(_ context.Context, raw json.RawMessage) (string, string, error) {
 	m.mu.Lock()
+	m.received = append(m.received, raw)
 	name, uid, err := m.createLocked(raw)
 	job, created := m.jobs[name]
 	silent := m.silent
@@ -816,6 +818,53 @@ func BuildPlanCheckoutForTest(t *testing.T, tester *BuildTester, name string) (r
 		}
 	}
 	return ref, command
+}
+
+// BuildJobForTest is a Job create that a test's manager received: the Job's name stem, its role
+// and the commit it tests.
+type BuildJobForTest struct{ Name, Role, Commit string }
+
+func buildJobForTest(raw json.RawMessage) BuildJobForTest {
+	var created BuildJobForTest
+	var job map[string]any
+	if json.Unmarshal(raw, &job) == nil {
+		meta, _ := job["metadata"].(map[string]any)
+		created.Name, _ = meta["generateName"].(string)
+		if container, err := testContainer(job); err == nil {
+			env, _ := container["env"].([]any)
+			for _, e := range env {
+				entry, _ := e.(map[string]any)
+				value, _ := entry["value"].(string)
+				switch entry["name"] {
+				case "RT_REF":
+					created.Commit = value
+				case "RT_CMD":
+					for line := range strings.Lines(value) {
+						if role, ok := strings.CutPrefix(strings.TrimSpace(line), "MB_ROLE="); ok {
+							created.Role = strings.Trim(role, "'")
+						}
+					}
+				}
+			}
+		}
+	}
+	return created
+}
+
+// RecordBuildJobsForTest returns the Job creates that the manager of tester, which a landing
+// fixture returned, has received so far.
+func RecordBuildJobsForTest(tester *BuildTester) func() []BuildJobForTest {
+	m := tester.Manager.(*fakeManager)
+	return func() []BuildJobForTest {
+		m.mu.Lock()
+		received := slices.Clone(m.received)
+		m.mu.Unlock()
+		created := make([]BuildJobForTest, 0, len(received))
+		for _, raw := range received {
+			created = append(created, buildJobForTest(raw))
+		}
+		return created
+	}
 }
 
 func (r *buildRig) read() BuildRead {

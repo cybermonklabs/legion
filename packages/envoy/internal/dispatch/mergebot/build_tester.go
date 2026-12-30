@@ -26,7 +26,7 @@ type BuildTester struct {
 	PublishTargetReports func(ctx context.Context, repo, run, commit string, body []byte) error
 
 	MainRunsAt       func(context.Context, string, string) ([]BuildRunRef, error)
-	PredecessorRunAt func(context.Context, Staging) (BuildRunRef, error)
+	PredecessorRunAt func(context.Context, Staging) (BuildPredecessor, error)
 	Clock            clock.Clock
 
 	mu      sync.Mutex
