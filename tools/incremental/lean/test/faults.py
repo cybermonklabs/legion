@@ -115,6 +115,16 @@ FAULTS = {
             )
         ],
     ),
+    "listings": (
+        "nothing is said of the directories that a compile listed",
+        [
+            (
+                "plug.rs",
+                "        ran.asked = compiled.asked;\n",
+                '        ran.asked = compiled.asked;\n        if crate::fault("listings") {\n            ran.asked.retain(|one| !format!("{one:?}").contains("Dir("));\n        }\n',
+            )
+        ],
+    ),
     "rights": (
         "how a file can be opened never changes",
         [
