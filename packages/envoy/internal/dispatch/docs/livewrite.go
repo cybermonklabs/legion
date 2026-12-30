@@ -240,14 +240,10 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite, pending [][
 	case write.rebuilt:
 		fork, updates = crdt.New(forkOptions(write.clientID)...), write.updates[write.rebuiltAt:]
 	case write.cold:
-		loaded, err := s.loadForWrite(ctx, write.artifactID)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		var err error
+		if fork, generation, err = s.storedFork(ctx, write); err != nil {
+			return nil, err
 		}
-		if fork, err = buildFork(write.clientID, loaded.Update); err != nil {
-			return nil, fmt.Errorf("fork live document: %w", err)
-		}
-		generation = loaded.Generation
 	default:
 		live := s.srv.GetDoc(write.artifactID)
 		if live == nil {
@@ -262,13 +258,9 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite, pending [][
 }
 
 func (s *Service) forkFromTransaction(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
-	loaded, err := s.loadForWrite(ctx, write.artifactID)
+	fork, _, err := s.storedFork(ctx, write)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
-	}
-	fork, err := buildFork(write.clientID, loaded.Update)
-	if err != nil {
-		return nil, fmt.Errorf("fork live document: %w", err)
+		return nil, err
 	}
 	updates := write.updates
 	if write.flushed != nil {
@@ -279,6 +271,21 @@ func (s *Service) forkFromTransaction(ctx context.Context, write *liveWrite) (*c
 		updates = append(updates, write.updates...)
 	}
 	return write.continueFork(fork, write.generation, updates, nil)
+}
+
+func (s *Service) storedFork(ctx context.Context, write *liveWrite) (*crdt.Doc, int64, error) {
+	loaded, err := s.loadForWrite(ctx, write.artifactID)
+	if err != nil {
+		if store.ClientLeft(ctx, err) {
+			return nil, 0, clientEndedLoad(ctx, err)
+		}
+		return nil, 0, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+	}
+	fork, err := buildFork(write.clientID, loaded.Update)
+	if err != nil {
+		return nil, 0, fmt.Errorf("fork live document: %w", err)
+	}
+	return fork, loaded.Generation, nil
 }
 
 func (w *liveWrite) continueFork(fork *crdt.Doc, generation int64, updates, pending [][]byte) (*crdt.Doc, error) {
@@ -387,6 +394,13 @@ func (s *Service) loadForWrite(ctx context.Context, artifactID string) (loaded S
 	return loaded, err
 }
 
+func clientEndedLoad(ctx context.Context, err error) error {
+	if !errors.Is(err, context.Canceled) && store.ClientLeft(ctx, err) {
+		return fmt.Errorf("%w: %w", context.Canceled, err)
+	}
+	return err
+}
+
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored historyHead, deletes int64) (*crdt.Doc, error) {
 	document, err := s.coldDocument(ctx, write)
 	if err != nil {
@@ -406,7 +420,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (LoadedDocument, error) {
 	document, err := s.preloaded(ctx, write)
 	if err != nil {
-		return LoadedDocument{}, s.coldLoadFailed(write.artifactID, err)
+		return LoadedDocument{}, s.coldLoadFailed(ctx, write.artifactID, err)
 	}
 	if document == nil && !foldsFirst(ctx, write.artifactID) {
 		var loaded LoadedDocument
@@ -415,7 +429,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (LoadedDoc
 			return err
 		})
 		if err != nil {
-			return LoadedDocument{}, s.coldLoadFailed(write.artifactID, err)
+			return LoadedDocument{}, s.coldLoadFailed(ctx, write.artifactID, err)
 		}
 		document = &loaded
 	}
@@ -426,7 +440,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (LoadedDoc
 	}
 	loaded, err := s.loadForWrite(ctx, write.artifactID)
 	if err != nil {
-		return LoadedDocument{}, s.coldLoadFailed(write.artifactID, err)
+		return LoadedDocument{}, s.coldLoadFailed(ctx, write.artifactID, err)
 	}
 	fork, err := buildFork(write.clientID, loaded.Update)
 	if err != nil {
@@ -436,7 +450,8 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (LoadedDoc
 	return LoadedDocument{Doc: fork, Stamp: DocumentStamp{Version: int64(loaded.Version)}, Generation: loaded.Generation}, nil
 }
 
-func (s *Service) coldLoadFailed(room string, err error) error {
+func (s *Service) coldLoadFailed(ctx context.Context, room string, err error) error {
+	err = clientEndedLoad(ctx, err)
 	if blamesDocument(err) {
 		s.failRoom(room, err)
 	}

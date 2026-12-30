@@ -39,6 +39,7 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 	if s.srv.GetDoc(artifactID) == nil {
 		loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
 		if err != nil {
+			err = clientEndedLoad(ctx, err)
 			if blamesDocument(err) {
 				s.log().Warn("dispatch: the load before a document edit's lock failed", "room", artifactID, "error", roomFailureClass(err), roomFailureSQLState(err))
 			}

@@ -1368,6 +1368,9 @@ func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 		return err
 	})
 	if err != nil {
+		if store.ClientLeft(ctx, err) {
+			return nil, nil, clientEndedLoad(ctx, err)
+		}
 		if !blamesDocument(err) {
 			return nil, nil, err
 		}
@@ -1783,7 +1786,7 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 	}
 	document, err := s.preloaded(ctx, write)
 	if err != nil {
-		return nil, editLoadError(err)
+		return nil, editLoadError(clientEndedLoad(ctx, err))
 	}
 	if document != nil {
 		return treeOf(document.Doc)
@@ -2487,6 +2490,9 @@ func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unst
 		return err
 	})
 	if err != nil {
+		if store.ClientLeft(ctx, err) {
+			return nil, clientEndedLoad(ctx, err)
+		}
 		if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, errWaitingTransaction) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
