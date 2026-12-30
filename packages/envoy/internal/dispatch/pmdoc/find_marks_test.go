@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"fmt"
-	"io/fs"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -314,37 +313,6 @@ func corpusMarkdown(t testing.TB) []namedMarkdown {
 			t.Fatal(err)
 		}
 		documents = append(documents, namedMarkdown{name: filepath.Base(path), markdown: string(markdown)})
-	}
-	return documents
-}
-
-func anchorCorpusMarkdown(t *testing.T) []namedMarkdown {
-	t.Helper()
-	root := os.Getenv("PMDOC_ANCHOR_CORPUS")
-	if root == "" {
-		t.Skip("PMDOC_ANCHOR_CORPUS unset; point it at a directory of markdown documents")
-	}
-	var documents []namedMarkdown
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || filepath.Ext(path) != ".md" {
-			return err
-		}
-		markdown, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		name, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		documents = append(documents, namedMarkdown{name: name, markdown: string(markdown)})
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("read PMDOC_ANCHOR_CORPUS: %v", err)
-	}
-	if len(documents) == 0 {
-		t.Fatal("PMDOC_ANCHOR_CORPUS holds no *.md document")
 	}
 	return documents
 }
@@ -761,7 +729,7 @@ func anchorShapes(doc *Node) (split, crossing, sameTypeOverlaps int) {
 func TestFindMarksMatchesFindMarkOnCorpus(t *testing.T) {
 	t.Parallel()
 	for _, document := range corpusMarkdown(t) {
-		for _, count := range []int{1, 6, 20} {
+		for _, count := range []int{1, 6, 12, 20, 47, 80} {
 			doc, err := Parse(document.markdown)
 			if err != nil {
 				t.Fatalf("%s: %v", document.name, err)
@@ -789,25 +757,6 @@ func TestFindMarksMatchesFindMarkOnRealSizeDocuments(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestFindMarksMatchesFindMarkOnAnchorCorpus(t *testing.T) {
-	t.Parallel()
-	for _, document := range anchorCorpusMarkdown(t) {
-		t.Run(document.name, func(t *testing.T) {
-			checked := 0
-			for _, count := range []int{12, 47, 80} {
-				doc, err := Parse(document.markdown)
-				if err != nil {
-					t.Logf("%s: skipped, Parse refused it (%T)", document.name, err)
-					return
-				}
-				refs := placeAnchorMarks(doc, count, int64(count))
-				checked += assertFindMarksMatchesOracle(t, fmt.Sprintf("%s at %d marks", document.name, count), doc, refs)
-			}
-			t.Logf("%s: %d marks checked", document.name, checked)
-		})
 	}
 }
 

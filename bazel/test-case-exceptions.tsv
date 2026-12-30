@@ -21835,7 +21835,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFindHeadingMatchesTitleAcrossLevels"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFindMarkSpansTextblocks"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFindMarksMatchesFindMarkOnAnchorCorpus"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFindMarksMatchesFindMarkOnCorpus"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFindMarksMatchesFindMarkOnHandBuiltTrees"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFindMarksMatchesFindMarkOnRealSizeDocuments"]	300	-
@@ -21859,7 +21858,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHardBreaksWeighAsTheirTextAndABlock"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHeavyBodiesCountedHelper"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderCorpus"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderGuards"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderLayoutRecordsBlocksAndSize"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument"]	300	-
@@ -22004,14 +22002,12 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestReadUnsharedTextOwnsItsString"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestReadsInAViewEqualTheLockingReads"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestReanchorReuseMatchesPerCall"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestReanchorReuseMatchesPerCallOnAnchorCorpus"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestReferenceSpellingsThatReadBackRenderUnchanged"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestReferencesInEveryValueRenderAndReadBackInBothParsers"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderAndReadBackLeaveTheirInputUntouched"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderAutolinkBackslash"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderBareURLLinkAsAutolinkLiteral"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderBlocks"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderBoundsAbsurdTableSpans"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderDoesNotEscapeExplicitURLLinkLabel"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderEmphasisAndEmoji"]	300	-
@@ -22228,7 +22224,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestWriteBackKeepsABackslashBeforeWhiteSpaceInAFootnoteLabel"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestWriteBackKeepsCarriageReturnsInLinksAndImages"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestWrittenMarksDoesNotAliasABareURLsMarks"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestYTextRangesMatchesFrozenOnAnchorCorpus"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestYTextRangesMatchesFrozenOnDocuments"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestYTextRangesMatchesFrozenOnRefusals"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestYattrToMarkNameDropsARecordMarksDigest"]	300	-
