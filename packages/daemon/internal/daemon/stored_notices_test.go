@@ -533,6 +533,19 @@ func (c *publishedCatchUp) settled() {
 	}
 }
 
+type answeredSend struct {
+	fakeRoleListener
+	answer func(outboxPublish) (notify.Published, error)
+}
+
+func (p *answeredSend) Publish(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return p.answer(outboxPublish{topic: topic, message: message, key: key, payload: payload})
+}
+
+func (p *answeredSend) PublishKept(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return p.Publish(ctx, topic, message, payload, key)
+}
+
 func (c *publishedCatchUp) ends(reason string) {
 	c.t.Helper()
 	ended := c.storedEnd(reason, record.OutboxKey(c.row.ID))
@@ -662,6 +675,100 @@ func TestTheDaemonsOwnHandlersApplyAStoredNotice(t *testing.T) {
 	c.endedOnce(ended)
 	if ids := c.processed(); !slices.Equal(ids, []string{ended.id}) {
 		t.Errorf("the stored notices marked processed are %q, want the whole id %q", ids, ended.id)
+	}
+}
+
+// endsForItsStoredNotice applies a stored notice of exception through the daemon's own handler, and
+// reports whether the daemon ended a notice of its own for it.
+func endsForItsStoredNotice(t *testing.T, runner *outbox, id string, exception listenerwire.RoleLaneException) bool {
+	t.Helper()
+	logs := &syncBuffer{}
+	settler := restarted(runner)
+	settler.log = slog.New(slog.NewJSONHandler(logs, nil))
+	if _, err := intake.ApplyFact(pg.Worker(t.Context(), pg.ClassFacts), runner.pool, intake.KeptNoticeSource, id,
+		intake.KeptNotice{ID: id, Exception: exception}, storedNotices{w: &workflowRuntime{outbox: settler}}); err != nil {
+		t.Fatalf("apply the stored notice %s: %v", id, err)
+	}
+	lines := slices.DeleteFunc(jsonLogLines(t, logs.String()), func(line map[string]any) bool { return line["notice"] != id })
+	if len(lines) != 1 {
+		t.Fatalf("the stored notice %s wrote the lines %v, want one that says what it did", id, lines)
+	}
+	message := fmt.Sprint(lines[0]["msg"])
+	ended := strings.HasPrefix(message, "outbox notice ended undelivered: ")
+	if !ended && !strings.HasPrefix(message, "stored notice of this daemon's own send that it does not settle: ") {
+		t.Fatalf("the stored notice %s wrote %q, want an end of its notice or a send that it does not settle", id, message)
+	}
+	return ended
+}
+
+func expiryOf(t *testing.T, sent outboxPublish) listenerwire.RoleLaneException {
+	t.Helper()
+	payload, err := json.Marshal(sent.payload)
+	if err != nil {
+		t.Fatalf("encode the payload published under %s: %v", sent.key, err)
+	}
+	return listenerwire.RoleLaneException{OriginalTopic: sent.topic, EventID: "evt-original", Reason: listenerwire.ReasonExpired,
+		PayloadSummary: sent.message, Payload: string(payload), DedupeKey: sent.key, Source: "agent"}
+}
+
+// A stored notice is this daemon's own only where its lane, in the form with a project or in the one
+// without, is that of an architect of this daemon's project, its key is one of the outbox's, and its
+// summary names the kind that its body holds and an issue of the project. Any other ends nothing: the
+// catch-up whose key it carries gets no unread mark, and nothing is queued for it. The last case is
+// the control: the same notice unaltered marks the catch-up unread.
+func TestAStoredNoticeThatIsNotOfThisDaemonsNoticeEndsNothing(t *testing.T) {
+	t.Parallel()
+	c := queuePublishedCatchUp(t)
+	key := record.OutboxKey(c.row.ID)
+	negative := c.notice
+	negative.Resends = -1
+	belowZero, err := json.Marshal(negative)
+	if err != nil {
+		t.Fatalf("encode the catch-up with a negative count of copies: %v", err)
+	}
+	on := func(lane string) func(*listenerwire.RoleLaneException) {
+		return func(body *listenerwire.RoleLaneException) { body.OriginalTopic = "notifications.role." + lane }
+	}
+	summed := func(summary string) func(*listenerwire.RoleLaneException) {
+		return func(body *listenerwire.RoleLaneException) { body.PayloadSummary = summary }
+	}
+	queuedBefore := c.queued()
+	for i, tc := range []struct {
+		name string
+		edit func(*listenerwire.RoleLaneException)
+		ends bool
+	}{
+		{"another project's architect", on("legion-other-infra-12-architect"), false},
+		{"another project's architect on this project's lane", on("INFRA.legion-other-infra-12-architect"), false},
+		{"this architect on another project's lane", on("OTHER.legion-infra-infra-12-architect"), false},
+		{"this architect on the lane of no project", on("_.legion-infra-infra-12-architect"), false},
+		{"a role named like an architect", on("legion-infra-infra-12-x-architect"), false},
+		{"a role named like an architect on this project's lane", on("INFRA.legion-infra-infra-12-x-architect"), false},
+		{"a phase worker's role", on("legion-infra-infra-12-planner"), false},
+		{"the merge queue's READY", func(body *listenerwire.RoleLaneException) {
+			body.OriginalTopic, body.PayloadSummary, body.Payload = "notifications.role.merge-queue", "READY #42 at abc123", `"READY #42 at abc123"`
+		}, false},
+		{"another publisher's key", func(body *listenerwire.RoleLaneException) { body.DedupeKey = "envoy.agent.42" }, false},
+		{"another project's issue", summed("catch-up on OTHER-12"), false},
+		{"a summary of another kind", summed("held on INFRA-12"), false},
+		{"a summary naming no issue", summed("catch-up on everything"), false},
+		{"a payload that is not a notice", func(body *listenerwire.RoleLaneException) { body.Payload = `{"kind":"catch-up","packet":"READY"}` }, false},
+		{"a negative count of copies", func(body *listenerwire.RoleLaneException) { body.Payload = string(belowZero) }, false},
+		{"this architect's own", on("legion-infra-infra-12-architect"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := c.storedEnd(listenerwire.ReasonExpired, key).with(t, tc.name, fmt.Sprintf("a-stored-notice-%d", i), tc.edit)
+			if _, err := intake.ApplyFact(pg.Worker(t.Context(), pg.ClassFacts), c.pool, intake.KeptNoticeSource, stored.id,
+				intake.KeptNotice{ID: stored.id, Exception: stored.body(t)}, c.handler()); err != nil {
+				t.Fatalf("apply the stored notice: %v", err)
+			}
+			if marked := c.markedUnread(key); marked != tc.ends {
+				t.Errorf("the catch-up is marked unread = %t, want %t", marked, tc.ends)
+			}
+			if queued := c.queued(); !tc.ends && queued != queuedBefore {
+				t.Errorf("the outbox holds %d rows, want the %d it held", queued, queuedBefore)
+			}
+		})
 	}
 }
 

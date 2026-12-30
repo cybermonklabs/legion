@@ -1,10 +1,12 @@
 package githubapp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -22,6 +24,7 @@ type pollRequest struct {
 	query       string
 	ifNoneMatch string
 	sent        bool
+	body        string
 }
 
 type pollGitHub struct {
@@ -35,6 +38,8 @@ func startPollGitHub(t *testing.T, answer http.HandlerFunc) (*Client, *pollGitHu
 	fake := &pollGitHub{answer: answer}
 	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
 		values, sent := r.Header["If-None-Match"]
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		fake.mu.Lock()
 		fake.requests = append(fake.requests, pollRequest{
 			method:      r.Method,
@@ -42,6 +47,7 @@ func startPollGitHub(t *testing.T, answer http.HandlerFunc) (*Client, *pollGitHu
 			query:       r.URL.RawQuery,
 			ifNoneMatch: strings.Join(values, ","),
 			sent:        sent,
+			body:        string(body),
 		})
 		fake.mu.Unlock()
 		fake.answer(w, r)
