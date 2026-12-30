@@ -39,6 +39,7 @@ function rig(about: { readonly expiresInMs?: number; readonly renewsAtOnce?: boo
         scope: "read",
         approveRequest: null,
         path: "",
+        pathPlace: null,
         pathProblem: "",
         listDiffers: "",
         authority,
