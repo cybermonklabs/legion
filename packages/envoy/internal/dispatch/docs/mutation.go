@@ -2302,7 +2302,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 		return renderedTree{}, authorCapture{}, err
 	}
 	if fromStore {
-		capture = capture.withoutInflight(actor)
+		capture = capture.withoutInflight(nil, actor)
 	}
 	if tree, err = storableVersionTree(ctx, tx, room, tree); err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -2369,7 +2369,7 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 		s.afterCaptureFork(room)
 	}
 	if write.cold {
-		capture = capture.withoutInflight(actor)
+		capture = capture.withoutInflight(write, actor)
 	}
 	if rendering, reused := s.reuseRendering(write, fork, "capture"); reused {
 		tree, err := storableVersionTree(ctx, tx, room, rendering.tree)

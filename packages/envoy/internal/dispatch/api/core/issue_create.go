@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -884,6 +885,16 @@ func (s *Server) respondWithExistingExternalIssue(
 	advice := s.WriteAdvice(
 		r.Context(), adviceReadTx, RouteName(r.Context()), existingKey, actor, adviceAsks{}, existingStatus, "", false,
 	)
+	check := notRunRelatedCheck(RelatedInput{
+		Project: project,
+		source:  suggestionSource{kind: "issue", issueKey: existingKey, actor: actor},
+	}, RelatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
+	stored := &pgx.Batch{}
+	asks.QueueRelatedCheck(stored, check.stored())
+	if err := adviceReadTx.SendBatch(r.Context(), stored).Close(); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if err := adviceReadTx.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -892,13 +903,8 @@ func (s *Server) respondWithExistingExternalIssue(
 		existing.LastSeq = verified.Seq
 		s.Publish(r.Context(), verified)
 	}
-	suggestions := s.relatedCheckNotRun(r.Context(), RelatedInput{
-		Project: project,
-		source:  suggestionSource{kind: "issue", issueKey: existingKey, actor: actor},
-		record:  true,
-	}, RelatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
 	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &existing)
-	WriteJSON(w, http.StatusOK, displaymodel.WithSuggestions(existing, advice, suggestions))
+	WriteJSON(w, http.StatusOK, displaymodel.WithSuggestions(existing, advice, check.suggestions))
 }
 
 func IsUniqueViolation(err error) bool {
