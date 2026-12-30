@@ -1442,6 +1442,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One statement asks this for all agents of an answer, and a caller who sees every row costs none.
   `ReadAgentSight` holds an agent that it was not asked about, or whose question failed, for a hidden one, so a fault withholds a name and never tells one.
   `ShowAgentsByCaller` judges the answer outside the layer of the request keys, so the key store keeps the answer as the write made it and each repeat is judged for the caller of that moment.
+  An answer under a request key goes out whole in `KeyedAnswer.Deliver`, also one too large to keep, so the layer never judges a part of it.
   A handler that writes attempts past `WriteJSON` calls `AnswerShown` or `ListAttemptsShown` itself.
   The layer judges `application/json` alone, so a route that begins to answer with `apirefusal.V2Problem` needs its `detail` judged too, because that member repeats the sentence of `error`.
   A kept comment list has in its key what the caller may be told of its agents (`ReadCommentListBasis`), so an agent that becomes hidden ends the kept lists that name it.
