@@ -593,7 +593,7 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 // written under, the whole step runs once more under the served schema and its second result
 // replaces the first, so no step stores what it read or decided under two schemas. A second
 // install during that run answers ErrSchemaChangedDuringWrite. Across steps, the write stores its
-// rows in the order the base stores them, each spelled whole under the one schema its step ran
+// rows in the order its steps made them, each spelled whole under the one schema its step ran
 // under, and the commit refuses no install on its own: a row made before an install keeps its
 // spelling, and the next writer that meets it runs whole once. A read inside the write runs under
 // its own schema (underOneSchema).

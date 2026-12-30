@@ -42,12 +42,15 @@ func ReadTaskFormComments(markdown string) (reading TaskFormReading) {
 	source := []byte(nulAsReplacement(lineending.ToLF(unmarked)))
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	body := source[rest:]
-	root, count, _, err := displayReader.read(body, unclosedFrontmatter, NewWriteBudget(), 0)
+	budget := NewWriteBudget()
+	root, count, _, err := displayReader.read(body, unclosedFrontmatter, budget, 0)
 	switch {
 	case err != nil:
 		return TaskFormReading{Unread: true}
 	case count != nil && count.stopped:
 		return TaskFormReading{Stopped: true}
+	case !budget.spendDisplayLinks(root):
+		return TaskFormReading{Unread: true}
 	}
 	var atoms []*ast.RawHTML
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {

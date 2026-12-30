@@ -563,6 +563,7 @@ go_test(
         "schema_install_reads_test.go",
         "schema_install_replay_test.go",
         "schema_install_settlement_test.go",
+        "schema_install_steps_test.go",
         "schema_install_writes_test.go",
         "schema_repair_hooks_test.go",
         "schema_repair_test.go",
@@ -796,7 +797,6 @@ go_test_part(
         anchored(["TestAnUploadPastTheDecodeCapRebuildsTheDocument"]),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_rebuild_test.tsv",
     shared = True,
 )
 
@@ -821,7 +821,6 @@ go_test_part(
         anchored(_PLACEMENT_REBUILD),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_placement_test.tsv",
     shared = True,
 )
 
@@ -859,7 +858,6 @@ go_test_part(
         anchored(_EDIT_REBUILD),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_edit_rebuild_test.tsv",
     deadline = 120,
     tags = [
         "cpu:3",

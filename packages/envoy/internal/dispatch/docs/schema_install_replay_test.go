@@ -88,7 +88,7 @@ func requireBasesVersion(t *testing.T, service *Service, id, what string, before
 // The replay's schema-install/transaction row: one joined write holds an agent operation before
 // an install that respells a block the second operation does not touch, one after it, and the
 // version the edits route names; another agent edit follows. Each stores the whole render, under
-// the served schema, of the document the edits leave, as the base stores it.
+// the served schema, of the document the edits leave.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnInstallInsideAJoinedWriteStoresTheBasesVersion(t *testing.T) {
@@ -133,8 +133,8 @@ func TestAnInstallInsideAJoinedWriteStoresTheBasesVersion(t *testing.T) {
 
 // The replay's schema-install/totals row: a joined write edits one block, an install makes a type
 // another block holds creatable only from the next version, and the write names its version; a
-// cold agent edit then retypes a third block to that type. The write stores the base's whole
-// render, and the retype answers and stores what the base does.
+// cold agent edit then retypes a third block to that type. The write stores the whole render under
+// the installed schema, and the retype is refused or stored as that schema decides.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAWriteAcrossAStagingInstallAndAColdRetypeStoreTheBasesText(t *testing.T) {

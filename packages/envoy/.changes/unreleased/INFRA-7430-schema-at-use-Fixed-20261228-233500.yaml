@@ -7,7 +7,9 @@ body: |-
   schema. A read or a write that an install overtakes keeps nothing made under two schemas: a
   read runs once more, and a write repeats its whole schema-dependent step, including its
   judgments and staged metadata, once under the installed schema. Only a second
-  install during that run answers a 503 that says the same request can be sent again. Approval
+  install during that run answers a 503 that says the same request can be sent again. A write of
+  several operations goes on after one install also where a browser edited the document between
+  two of them. Approval
   requests follow that rule too. An issue create that an install overtakes checks for duplicates
   again and starts over once, and its answers to a refused and to an unchecked create are
   unchanged. A write step that is refused for a reason other than an install still leaves
