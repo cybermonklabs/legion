@@ -131,7 +131,7 @@ The panic's ERROR line and counter below do not depend on the outcome the line r
 
 Recovery adds no access-log line to a mount that writes none.
 
-Each unexpected panic writes one ERROR line, `dispatch: a handler panicked`, with the method, route, clipped panic text and stack.
+Each unexpected panic writes one ERROR line, `dispatch: a handler panicked`, with the method, route, the panic's whole text and stack.
 It increments `envoy_dispatch_handler_panics_total` once, with `answer="500"` for a precommit 500 or `answer="aborted"` after commitment or upgrade.
 A panic with `http.ErrAbortHandler` retains net/http's connection-abort behavior and writes no panic ERROR line or counter increment.
 The process continues serving other requests.
