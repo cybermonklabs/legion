@@ -270,19 +270,28 @@ function MarkingLine({
       </div>
     );
   }
+  const offered = onNextChange !== undefined;
+  const against = mark.read === "settled" ? mark.approved?.version : undefined;
+  const mayOffer = offered || (against !== undefined && against !== version);
   return (
     <p
       // biome-ignore lint/plugin/literal-style: the change line stands at z-[5], over the document's own positioned blocks and under the head's first line (z-10), whose menus must open over it
-      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${pageMutedText} ${onNextChange === undefined ? "" : `sticky top-[var(--pane-head-line,0px)] z-[5] py-1 ${pagePaneBg}`}`}
+      className={`mb-2 flex items-center gap-x-2 text-xs ${pageMutedText} ${mayOffer ? "py-1" : ""} ${offered ? `sticky top-[var(--pane-head-line,0px)] z-[5] ${pagePaneBg}` : ""}`}
       data-approval-marking=""
-      data-pane-stuck-line={onNextChange === undefined ? undefined : ""}
+      data-pane-stuck-line={offered ? "" : undefined}
     >
-      {markedWords(name, version, mark, counted)}
-      {onNextChange === undefined ? null : (
-        <Button onClick={onNextChange} variant="ghost">
-          Next change
-        </Button>
-      )}
+      <span className="min-w-0 break-words">{markedWords(name, version, mark, counted)}</span>
+      {mayOffer ? (
+        <span
+          aria-hidden={offered ? undefined : true}
+          className={`shrink-0 ${offered ? "" : "invisible"}`}
+          inert={!offered}
+        >
+          <Button onClick={onNextChange} variant="ghost">
+            Next change
+          </Button>
+        </span>
+      ) : null}
     </p>
   );
 }
