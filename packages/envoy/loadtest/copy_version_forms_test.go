@@ -206,7 +206,7 @@ func TestTheCopyRefusesAReplicaDeltaVersionItBreaks(t *testing.T) {
 	refReplica, badReplica := replicaOf(t, ctx, database.Pool, refArt), replicaOf(t, ctx, database.Pool, badArt)
 
 	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(), SkipDumpCounts: true,
 	})
 	if err == nil {
 		_, read := versions.Text(ctx, database.Pool, refReplica, 1)

@@ -409,7 +409,7 @@ func TestAReviewOfAnUnreadableVersionKeepsItsPin(t *testing.T) {
 	order, _ := copyReplicatedTables(meta)
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		CopyID: "unreadable-pins", Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
-		StopAfterSteps: slices.Index(order, "artifact_reviews") + 2,
+		StopAfterSteps: slices.Index(order, "artifact_reviews") + 2, SkipDumpCounts: true,
 	}); !errors.Is(err, errCopyStopped) {
 		t.Fatalf("the copy to stop at the table after the reviews ended with %v", err)
 	}
