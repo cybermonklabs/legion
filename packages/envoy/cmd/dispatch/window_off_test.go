@@ -272,7 +272,7 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		t.Fatalf("seed the issue for pull request attribution: %v", err)
 	}
 	handled := make(chan struct{})
-	github := &windowOffGitHub{t: t, handled: handled}
+	github := &windowOffGitHub{t: t, handled: handled, began: time.Now(), read: make(chan struct{})}
 	subjectHead := windowOffHead
 	if brokerRead {
 		github.broker = newWindowOffBrokerFixture(t)
@@ -431,6 +431,9 @@ type windowOffGitHub struct {
 	seen    []windowOffRequest
 	refused []string
 	pulls   map[string]string
+	began   time.Time
+	once    sync.Once
+	read    chan struct{}
 }
 
 func (g *windowOffGitHub) answerPull(number int, pull map[string]any) {
@@ -612,6 +615,19 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		status, answer = http.StatusCreated, `{"id":1}`
 	}
 	g.recordRequest(label, window)
+	g.t.Logf("FORCE +%.2fs %s", time.Since(g.began).Seconds(), label)
+	if strings.HasSuffix(label, "/pulls/7") {
+		defer g.once.Do(func() { close(g.read) })
+	}
+	if strings.Contains(label, "/rules/branches/main") {
+		select {
+		case <-g.read:
+			time.Sleep(300 * time.Millisecond)
+			g.t.Logf("FORCE +%.2fs the rules answer after the read of the head", time.Since(g.began).Seconds())
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if answer == "" {
 		githubtest.Unexpected(g.t, w, r)
 		return
