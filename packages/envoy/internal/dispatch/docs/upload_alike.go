@@ -87,7 +87,7 @@ func (a *alikeBlocks) standInFor(block *pmdoc.Node, markType, quote string) (pmd
 		}
 	}
 	for index, live := range a.live {
-		if index != at && asAlike(stand, live) {
+		if index != at && pmdoc.MarkAllowedInTextblock(markType, live.Node.Type) && asAlike(stand, live) {
 			return pmdoc.BlockSpan{}, false
 		}
 	}

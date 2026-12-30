@@ -105,16 +105,26 @@ func TestAnUploadFollowsACommentsBlockByItsWordsWhereNoneStandsInItsPlace(t *tes
 		}
 	})
 
-	t.Run("the block of an ask becomes code", func(t *testing.T) {
-		t.Parallel()
-		service, artifactID := newUploadOccurrenceService(t, "Start here.\n\n"+fox+blue+"End here.\n")
-		id := insertAnchoredAsk(t, service, artifactID, "blue phrase")
-		uploadOver(t, service, artifactID, "Start here.\n\n"+foxEdited+"```\n"+follows+"\n```\n\nEnd here.\n")
-		if _, _, found := pmdoc.FindMark(liveTree(t, service, artifactID), string(MarkAsk), id); found || !loadAnchor(t, service, "asks", id).Orphaned {
-			t.Errorf("after the upload the ask is marked: %t, and orphaned: %t; want no mark in a code block and an orphan",
-				found, loadAnchor(t, service, "asks", id).Orphaned)
-		}
-	})
+	for _, row := range []struct{ name, live, upload, quote, where string }{
+		{name: "the block of an ask becomes code", live: fox + blue, upload: foxEdited + "```\n" + follows + "\n```\n\n", quote: "blue phrase"},
+		{name: "an ask's paragraph and code as alike become one heading", quote: "blue",
+			live: "ship blue crate today\n\n```\nship red crate tomorrow\n```\n\n", upload: "# ship blue crate tomorrow\n\n", where: "ship blue crate tomorrow"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newUploadOccurrenceService(t, "Start here.\n\n"+row.live+"End here.\n")
+			id := insertAnchoredAsk(t, service, artifactID, row.quote)
+			uploadOver(t, service, artifactID, "Start here.\n\n"+row.upload+"End here.\n")
+			tree, where := liveTree(t, service, artifactID), ""
+			if at, _, found := pmdoc.FindMark(tree, string(MarkAsk), id); found {
+				block, _ := pmdoc.ContainingTextblock(tree, at.From)
+				where = pmdoc.TextContent(block.Node)
+			}
+			if orphaned := loadAnchor(t, service, "asks", id).Orphaned; where != row.where || orphaned != (row.where == "") {
+				t.Errorf("after the upload the ask is marked in %q, and orphaned: %t; want it in %q", where, orphaned, row.where)
+			}
+		})
+	}
 }
 
 func withoutLinks(tree *pmdoc.Node) *pmdoc.Node {
