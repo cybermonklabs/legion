@@ -65,10 +65,10 @@ type gitHubAppAnswer struct {
 // 400 TARGET_REFUSED is a target the profile cannot serve (requests.ErrTargetRefused): outside
 // the profile, on a name with no github block, or missing on a value-token profile of several
 // accounts. Its message names the profile's accounts and repositories, so the caller names a
-// target inside them. 400 TARGET_REPOSITORIES_REFUSED is the one such target that has a code of
-// its own (requests.ErrTargetRepositoriesRefused): a target naming repositories of a profile
-// served from a github-installations secret, whose tokens were minted ahead of the request and
-// cannot be cut to repositories; its message names the account to name instead.
+// target inside them. 400 TARGET_REPOSITORIES_REFUSED (requests.ErrTargetRepositoriesRefused)
+// reports a repository target for a profile served from a github-installations secret when
+// the profile lists no repositories or the target names only a subset for the account.
+// The message names the account and any repositories the profile lists for that account.
 //
 // 422 PROFILE_MINT_REFUSED is a scope the minter refused (secrets.ErrMintNarrowingRefused): its
 // permissions cut to what an installation holds leave none but metadata, a bare token of more
@@ -324,6 +324,9 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 		return
 	case errors.Is(err, requests.ErrMixedApprovers):
 		writeError(w, http.StatusBadRequest, "MIXED_APPROVERS", err.Error())
+		return
+	case errors.Is(err, requests.ErrDuplicateGoogleAccount):
+		writeError(w, http.StatusBadRequest, "DUPLICATE_GOOGLE_ACCOUNT", err.Error())
 		return
 	case errors.As(err, &bounded):
 		writeLifetimeRefusal(w, http.StatusBadRequest, "GRANT_REQUIRES_LIFETIME", err.Error(), bounded.MaxSeconds)
@@ -780,6 +783,12 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the release finished; send it again")
 		return
+	case errors.Is(err, requests.ErrAccountTokenLive):
+		writeError(w, http.StatusConflict, "ACCOUNT_TOKEN_LIVE", err.Error())
+		return
+	case errors.Is(err, requests.ErrAccountTokenPending):
+		writeError(w, http.StatusConflict, "ACCOUNT_TOKEN_PENDING", err.Error())
+		return
 	case errors.Is(err, requests.ErrMintFailed):
 		writeError(w, http.StatusBadGateway, "MINT_FAILED", err.Error())
 		return
@@ -796,14 +805,20 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	if values == nil {
 		values = map[string]string{}
 	}
+	response := grantValuesResponse{ExpiresAt: release.Expires, Values: values}
 	if narrowing != nil {
-		writeJSON(w, http.StatusOK, grantValuesResponse{ExpiresAt: release.Expires, Values: values,
-			GitHubApp: &gitHubAppAnswer{Owner: narrowing.Owner, Repositories: narrowing.Repositories, ReadOnly: narrowing.ReadOnly}})
-		return
+		response.GitHubApp = &gitHubAppAnswer{Owner: narrowing.Owner, Repositories: narrowing.Repositories, ReadOnly: narrowing.ReadOnly}
+	} else {
+		response.GitHubLeftOut = release.GitHubLeftOut
+		response.Locations = release.Locations
+		response.Airlock = airlockReleaseOf(release.Airlock)
 	}
-	answer := grantValuesResponse{ExpiresAt: release.Expires, Values: values, GitHubLeftOut: release.GitHubLeftOut, Locations: release.Locations}
-	answer.Airlock = airlockReleaseOf(release.Airlock)
-	writeJSON(w, http.StatusOK, answer)
+	if err := writeJSON(w, http.StatusOK, response); err != nil {
+		for account, expiry := range release.GoogleAccountHolds {
+			slog.Warn("broker: grant values response write failed, and the Google account is held until the token expires",
+				"grant", id, "account", account, "expires_at", expiry.UTC().Format(time.RFC3339Nano))
+		}
+	}
 }
 
 // revokeGrant ends a grant for the session that holds it — session proof only, per the shared

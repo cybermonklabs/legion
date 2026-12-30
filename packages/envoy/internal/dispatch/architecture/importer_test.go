@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -564,6 +565,9 @@ func TestSyncProjectsComponentsDependenciesAndSnapshot(t *testing.T) {
 	if got := projectEvents(t, database); !reflect.DeepEqual(got, []string{"architecture.synced " + commitOne}) {
 		t.Fatalf("events = %#v", got)
 	}
+	payloadcases.RequireNewest(t, database.Pool, "../model/testdata/event_payloads/architecture.synced-writer.json", map[string]any{
+		"repo": archRepo, "commit": commitOne,
+	})
 }
 
 func TestImportKeepsTheRuntimeEdgeWhenBuildEdgesChange(t *testing.T) {
@@ -793,6 +797,9 @@ func TestSyncInvalidSetKeepsThePreviousProjection(t *testing.T) {
 	if got := projectEvents(t, database); len(got) != 2 || !strings.HasPrefix(got[1], "architecture.sync_failed ") {
 		t.Fatalf("events = %#v", got)
 	}
+	payloadcases.RequireNewest(t, database.Pool, "../model/testdata/event_payloads/architecture.sync_failed-writer.json", map[string]any{
+		"repo": archRepo, "error": *source.LastError,
+	})
 }
 
 func TestSyncRepeatedIdenticalFailureEmitsOneEventAndRecoveryEmitsSynced(t *testing.T) {

@@ -38,7 +38,7 @@ func dispatchEventEnvelope(t *testing.T, feed *dispatchFeed, id int, eventType s
 func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	dispatch, wake, kept := dispatchConsumerName("CAPTURE"), WakeConsumerName("CAPTURE"), keptConsumerName("CAPTURE")
+	dispatch, wake, kept := dispatchConsumerName("CAPTURE"), wakeConsumerName("CAPTURE"), keptConsumerName("CAPTURE")
 	const issue = "notifications.dispatch.issue.CAPTURE-3."
 	wakeReport, err := json.Marshal(map[string]any{"kind": ListenerWakeAgent, "session": "session-inventory", "at": time.Now().UnixMilli()})
 	if err != nil {
