@@ -3,7 +3,11 @@
 
 package toolspec
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
 
 var tool_dispatch_issues = dispatchToolEntry{
 	next: &tool_dispatch_project,
@@ -12,7 +16,7 @@ var tool_dispatch_issues = dispatchToolEntry{
 		Description: "Without a project, list all projects' issues by board rank. With project, list that project's issues by status, then rank. Both break ties by creation time and key. Rows include status, resolved priority, parent, labels, open asks and progress on spec tasks and direct children. Text rows show a route only if it has no live holder or its status is unknown. Use --json for all routes. Use dispatch search to find issues by keyword or phrase. For a paged read, use the total and offsets to continue. Changes between pages can skip or repeat issues. Use --all when you need every matching issue in one read.",
 		Arguments: []ToolField{
 			{Name: "project", Kind: ToolFieldString, Description: "Project key. Omit it to find board neighbors across projects before moving an issue with dispatch issue-update."},
-			{Name: "status", Kind: ToolFieldEnum, Description: "Optional lifecycle status filter.", Values: []string{"triage", "icebox", "backlog", "todo", "in_progress", "testing", "needs_review", "retro", "done"}},
+			{Name: "status", Kind: ToolFieldEnum, Description: "Optional lifecycle status filter.", Values: model.IssueStatuses},
 			{Name: "parent", Kind: ToolFieldString, Description: "Optional parent issue key filter."},
 			{Name: "label", Kind: ToolFieldString, Description: "Optional label filter."},
 			{Name: "priority", Kind: ToolFieldArray, Description: "Match any listed resolved priority, from 0 (P0, highest) to 3 (P3, lowest). If the issue has no priority of its own, Dispatch uses the nearest ancestor that has one. Use null only for issues with no resolved priority.", Min: new(float64(1)), Max: new(float64(5)), Item: &ToolField{Kind: ToolFieldNumber, Required: true, Nullable: true, Min: new(float64(0)), Max: new(float64(3))}},
