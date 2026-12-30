@@ -151,6 +151,13 @@ if __name__ == '__main__':
                     if not was or not now: bad = 1; continue
                     print(f"MEMORY row {n} {name}: {was['ms']} ms with the server's settings, {now['ms']} with work_mem 64 MB, rows {'the same' if was['sha'] == now['sha'] else 'NOT THE SAME'}"); explained(f'row {n} {name}, 64 MB', now['plan']); out.write(json.dumps(dict(n=n, memory=name, was=was, now=now)) + '\n')
         sys.exit(bad)
+    if mode == 'agree':  # agree <a.jsonl> <b.jsonl>: two trials of one statement that both answer for another time than the search, held to each other
+        a, b = ({(x['n'], x['which']): x['now'] for x in map(json.loads, open(p))} for p in sys.argv[2:4]); na, nb = (os.path.basename(p)[4:-len('.jsonl')] for p in sys.argv[2:4]); unlike = []
+        for k in sorted(a.keys() | b.keys(), key=lambda k: (int(k[0]), k[1])):
+            if k not in a or k not in b: unlike.append(k[0]); print(f"AGREE row {k[0]} {k[1]}: only {na if k in a else nb} has a result"); continue
+            both = a[k] + b[k]; whole = len({x['sha'] for x in both}) == 1; same = whole or both[0]['rows'] == 1 and len({x.get('set') for x in both}) == 1; same or unlike.append(k[0]); ms = [at(sum((x['ms'] for x in half), []), .5) for half in (a[k], b[k])]
+            print(f"AGREE row {k[0]} {k[1]}: {na} {ms[0]:.0f} ms, {nb} {ms[1]:.0f} ms | rows {'the same, byte for byte' if whole else 'the same members in another order' if same else 'NOT THE SAME'}")
+        print(f"AGREE {na} and {nb}: {len(a.keys() | b.keys()) - len(unlike)} of {len(a.keys() | b.keys())} the same; others: {unlike or 'none'}"); sys.exit(0)
     if mode == 'tries':
         rows, out, port, path = load(sys.argv[2]), open(sys.argv[3], 'w'), sys.argv[4], sys.argv[5]; form = {}; exec(compile(open(path).read(), path, 'exec'), form); name = os.path.basename(path)[:-len('.try.py')]; bad = 0; chosen = form.get('ROWS') or '85,31,61,24,86,104'.split(',')
         for n in map(str, chosen):
