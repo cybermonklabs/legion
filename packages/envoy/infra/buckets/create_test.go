@@ -1034,6 +1034,15 @@ func (r *reconnectingJetStream) AccountInfo(opts ...natsgo.JSOpt) (*natsgo.Accou
 
 func (r *reconnectingJetStream) AddStream(cfg *natsgo.StreamConfig, opts ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
 	r.creates.Add(1)
+	if r.at == "stream create refused under the grant" {
+		if r.creates.Load() > 1 {
+			return nil, bus.ErrPublishDenied
+		}
+		if _, err := r.JetStreamContext.AddStream(cfg, opts...); err != nil {
+			return nil, err
+		}
+		return nil, natsgo.ErrTimeout
+	}
 	if r.at == "stream create" || r.at == "stream create answered" {
 		info, err := r.JetStreamContext.AddStream(cfg, opts...)
 		if err != nil {
@@ -1159,6 +1168,33 @@ func TestACreateWhoseConnectionDropsAfterItsStreamCreateIsAnsweredSaysTheBucketM
 	}
 	if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); err != nil {
 		t.Fatalf("the hub holds no KV_%s, so the run's line is right and this test proves nothing: %v", bus.KnownSessionBucket, err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestACreateSentBeforeARefusalUnderTheGrantIsNamedAsThisRunsOwn(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	uri, js := server(t)
+	conn, connJS := jetStream(t, uri)
+	refused := &reconnectingJetStream{JetStreamContext: connJS, conn: conn, at: "stream create refused under the grant"}
+	fake := clocktest.New(time.Time{})
+	var out, errOut strings.Builder
+	done := make(chan int, 1)
+	go func() {
+		done <- createBuckets(t.Context(), fake, &out, &errOut, conn, refused, []string{bus.KnownSessionBucket}, 1, func(string) {})
+	}()
+	fake.AwaitArmedAt(t, "the retry after the grant refuses the create sent again", fake.Now().Add(refusalRetry))
+	fake.Advance(refusalRetry)
+	code := testwait.Receive(t, "the run's end after its retry", done)
+	stdout, stderr := out.String(), errOut.String()
+	if code != 0 || !strings.Contains(stdout, "after this run sent a create whose answer was lost") || strings.Contains(stdout+stderr, "another client") {
+		t.Fatalf("the run = %d, want 0 naming the bucket as made by this run's own create\nstdout: %q\nstderr: %q", code, stdout, stderr)
+	}
+	if creates := refused.creates.Load(); creates != 2 {
+		t.Fatalf("the run sent %d STREAM.CREATE, want the one whose answer was lost and the one the grant refused", creates)
+	}
+	if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); err != nil {
+		t.Fatalf("the hub holds no KV_%s, so this test proves nothing: %v", bus.KnownSessionBucket, err)
 	}
 }
 
