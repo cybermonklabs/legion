@@ -22,6 +22,7 @@ import (
 	"github.com/swaggest/jsonschema-go"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -833,7 +834,10 @@ func (b *batch) informedBy(ctx context.Context, key nodeKey, addresses []string)
 		kinds[index], ids[index] = source.kind, source.id
 	}
 	var unseen nodeKey
-	switch err := b.tx.QueryRow(ctx, informedBySQL, kinds, ids, b.issue, refs.VisibilityArg(b.writer)).Scan(&unseen.kind, &unseen.id); {
+	stop := access.Span(ctx)
+	err := b.tx.QueryRow(ctx, informedBySQL, kinds, ids, b.issue, refs.VisibilityArg(b.writer)).Scan(&unseen.kind, &unseen.id)
+	stop()
+	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return sources, nil
 	case err != nil:
