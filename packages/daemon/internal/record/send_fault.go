@@ -16,7 +16,6 @@ const FaultUndecided = "undecided"
 // FaultOverdue is the Fault of a role message that is past its hour and that the listener has decided nothing about.
 const FaultOverdue = "overdue"
 
-// undecidedBeforeSQL is what send_fault holds of a row once its fault has gone: the mark of NoteOutboxRefusal.
 const undecidedBeforeSQL = `case when send_fault ? 'undecided_before' then '{"undecided_before": true}'::jsonb end`
 
 // SendFault is what a role message waits for since Since: a fault of the daemon's setup, FaultUndecided or
