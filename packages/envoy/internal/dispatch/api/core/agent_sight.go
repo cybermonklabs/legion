@@ -64,7 +64,7 @@ func (sight AgentSight) digest() string {
 
 var toldSessionsQuery = `select told.id from (` + access.RosterSessionsSQL + `) told
 	where told.id = $2::jsonb->>'session' or not exists (select from public.agent_sessions stored
-		where stored.id = told.id and not ` + access.ProjectClause("stored.project_key", "$2") + `)`
+		where stored.id = told.id and stored.project_key is not null and not ` + access.ProjectClause("stored.project_key", "$2") + `)`
 
 var agentSightQuery = `select asked.id, seen.id is not null,
 		seen.id is not null and coalesce(` + access.SessionContentClause("seen.id", "$2") + `, false),

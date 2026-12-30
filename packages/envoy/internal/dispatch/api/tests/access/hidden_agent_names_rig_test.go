@@ -33,6 +33,7 @@ const (
 	ownRowOnly  = "session-of-OWNROW-0001"
 	storedApart = "session-of-STORED-APART-0001"
 	workedApart = "session-of-WORKED-APART-0001"
+	storedBare  = "session-of-STORED-BARE-0001"
 	secretTitle = "harbour rebuild"
 	seenTitle   = "lighthouse repair"
 	strayTitle  = "quarry survey"
@@ -217,7 +218,7 @@ func (w *agentWorld) placeApart(t *testing.T, session, stored, worked string) {
 	t.Helper()
 	apitest.SeedExec(t, w.Rig.Database, "store "+session+" in "+stored+" with work in "+worked, `
 		with own as (
-			insert into agent_sessions (id, project_key) values ($1, $2)
+			insert into agent_sessions (id, project_key) values ($1, nullif($2, ''))
 			on conflict (id) do update set project_key = excluded.project_key
 		), filled as (
 			insert into session_projects_filled (filled_at) select now() where not exists (select from session_projects_filled)

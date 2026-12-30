@@ -916,19 +916,27 @@ func TestARepeatNamesTheHolderThatTheRoleHasNow(t *testing.T) {
 func TestTheStoredProjectHidesAnAgentBesideTheProjectsThatItWorkedIn(t *testing.T) {
 	t.Parallel()
 	w := newAgentWorld(t, func(*agentWorld) {})
-	for session, project := range map[string]struct{ stored, worked string }{
-		storedApart: {apitest.SightHidden, apitest.SightSeen},
-		workedApart: {apitest.SightSeen, apitest.SightHidden},
+	for session, project := range map[string]struct {
+		stored, worked string
+		hidden         bool
+	}{
+		storedApart: {apitest.SightHidden, apitest.SightSeen, true},
+		workedApart: {apitest.SightSeen, apitest.SightHidden, true},
+		storedBare:  {"", apitest.SightSeen, false},
 	} {
 		w.placeApart(t, session, project.stored, project.worked)
 		w.followedBy(session)
 		follower := []model.WriteRecipient{{Kind: "session", ID: session, State: "subscribed"}}
-		for login, want := range map[string][]model.WriteRecipient{apitest.SightControl: follower, apitest.SightOutsider: {}, apitest.SightRestricted: {}} {
+		shown := follower
+		if project.hidden {
+			shown = []model.WriteRecipient{}
+		}
+		for login, want := range map[string][]model.WriteRecipient{apitest.SightControl: follower, apitest.SightOutsider: shown, apitest.SightRestricted: shown} {
 			if got := recipientsOf(t, w.commented(t, login, "", "")).Items; !reflect.DeepEqual(got, want) {
-				t.Errorf("a comment of %s with a follower stored in %s that worked in %s names %+v, want %+v", login, project.stored, project.worked, got, want)
+				t.Errorf("a comment of %s with a follower stored in %q that worked in %s names %+v, want %+v", login, project.stored, project.worked, got, want)
 			}
 		}
-		for caller, told := range map[string]bool{session: true, seenAgent: false} {
+		for caller, told := range map[string]bool{session: true, seenAgent: !project.hidden} {
 			viewer := model.Viewer{Session: caller, Sees: []string{apitest.SightSeen}, AnyPrivate: true}
 			seen, err := core.VisibleSessions(t.Context(), w.Rig.Database.Pool, viewer, []string{session})
 			if err != nil {
@@ -939,7 +947,7 @@ func TestTheStoredProjectHidesAnAgentBesideTheProjectsThatItWorkedIn(t *testing.
 				t.Fatal(err)
 			}
 			if seen[session] != told || sight.Hides(session) == told {
-				t.Errorf("%s is told of the agent stored in %s that worked in %s: %t in a list and %t in an answer, want %t",
+				t.Errorf("%s is told of the agent stored in %q that worked in %s: %t in a list and %t in an answer, want %t",
 					caller, project.stored, project.worked, seen[session], !sight.Hides(session), told)
 			}
 		}
