@@ -842,7 +842,7 @@ service_test rule {target}
         rejected = self.select(renamed, survivors, fails=True)
         self.assertIn(f'Removed or renamed a required test that the selector names: {checks[0]}\n', rejected.stderr)
         self.assertNotIn(f'Removed or renamed required test: {checks[0]}', rejected.stderr)
-        self.assertIn('NAMED_TESTS', rejected.stderr)
+        self.assertIn('BROKER_LABELS', rejected.stderr)
         self.git('worktree', 'remove', '--force', str(workspace))
 
         self.write(config + '/config.go')
@@ -853,6 +853,24 @@ service_test rule {target}
         rejected = self.select(deleted, builds, fails=True)
         for label in checks:
             self.assertIn(f'Removed or renamed a required test that the selector names: {label}\n', rejected.stderr)
+
+    def test_an_exception_on_the_base_lets_a_change_drop_a_broker_check(self):
+        site = 'docs/site'
+        check = f'//{site}:broker_reference_test'
+        exception = f"DEMOTION_EXCEPTIONS = {{'{check}'}} | "
+        self.write('.github/scripts/ci-required.py', SCRIPT.read_text().replace('DEMOTION_EXCEPTIONS = ', exception))
+        self.write(site + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(site + '/BUILD.bazel', 'renamed')
+        head = self.commit()
+        site_build = f'source file //{site}:BUILD.bazel\n'
+        self.comparison(site_build + f'sh_test rule {check}\n')
+        survivors = site_build + f'sh_test rule //{site}:renamed_test\n'
+        self.results(survivors, path='present')
+        result = self.select(head, survivors)
+        self.assertEqual(f'//{site}:renamed_test\n', result.stdout)
+        self.assertIn(f'Approved change to required test: {check}\n', result.stderr)
+        self.assertNotIn('selector names', result.stderr)
 
     def test_a_deleted_envoy_package_selects_the_broker_checks(self):
         site, gone = 'docs/site', 'packages/envoy/internal/cipher/gone'
