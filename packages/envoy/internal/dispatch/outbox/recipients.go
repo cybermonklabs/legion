@@ -73,27 +73,20 @@ func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query str
 }
 
 func takesPrimaryAuthors(event model.Event, routing routing) bool {
-	if event.Type == model.NodeChangedEventType {
-		return event.Notify && event.IssueKey != nil
-	}
-	tells := recipients.TellsSpecCredits(event.Type, event.Notify, event.IssueKey != nil) ||
-		(event.Notify && event.IssueKey != nil && asksAgents(event))
-	return tells && recipients.ReachesSpecCredits(routing.route, routing.claimant)
+	tells, unrouted := recipients.TellsSpecCredits(ruledEvent(event))
+	return tells && (!unrouted || recipients.ReachesSpecCredits(routing.route, routing.claimant))
 }
 
 func takesClaimantRoute(event model.Event, claimant string) bool {
-	if event.IssueKey == nil || event.Actor.Kind != "user" || claimant == "" {
-		return false
-	}
-	if event.Type == model.NodeChangedEventType {
-		return event.Notify
-	}
-	return recipients.TellsClaimant(event.Type, event.Actor.Kind, true) || asksAgents(event)
+	return claimant != "" && recipients.TellsClaimant(ruledEvent(event))
 }
 
-func asksAgents(event model.Event) bool {
-	return event.Type == "ask.opened" && event.Actor.Kind == "user" &&
-		payloadString(event.Payload, "under") != "" && payloadString(event.Payload, "asked_of") == ""
+func ruledEvent(event model.Event) recipients.Event {
+	return recipients.Event{
+		Type: event.Type, Notify: event.Notify, ActorKind: event.Actor.Kind, ActorID: event.Actor.ID,
+		IssueKey: event.IssueKey, ArtifactID: event.ArtifactID,
+		Payload: recipients.Payload{Under: payloadString(event.Payload, "under"), AskedOf: payloadString(event.Payload, "asked_of")},
+	}
 }
 
 // lookupPathRecipients is the rows of event_recipients that the record of an event with no mark

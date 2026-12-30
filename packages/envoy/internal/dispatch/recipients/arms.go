@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -72,6 +73,8 @@ type Payload struct {
 	Pending          bool
 	// Mentions is whether mentions names any mention.
 	Mentions bool
+	Under, AskedOf   string
+	NodeAuthors      []string
 }
 
 // DecodePayload decodes an event's Payload from the JSON its insert writes. A payload that is no
@@ -96,6 +99,8 @@ func DecodePayload(raw []byte) (Payload, error) {
 		Quiet:            string(fields["quiet"]) == "true",
 		Pending:          string(fields["pending"]) == "true",
 		Mentions:         len(listOf(fields["mentions"])) > 0,
+		Under:            stringOf(fields["under"]),
+		AskedOf:          stringOf(fields["asked_of"]),
 	}
 	for _, target := range listOf(fields["named_targets"]) {
 		if value, ok := stringValue(target); ok {
@@ -106,7 +111,19 @@ func DecodePayload(raw []byte) (Payload, error) {
 	if stringOf(actor["kind"]) == "session" {
 		payload.PreviousClaimant = stringOf(actor["id"])
 	}
+	for _, node := range listOf(fields["nodes"]) {
+		if author := actingSession(objectOf(objectOf(node)["author"])); author != "" && !slices.Contains(payload.NodeAuthors, author) {
+			payload.NodeAuthors = append(payload.NodeAuthors, author)
+		}
+	}
 	return payload, nil
+}
+
+func actingSession(actor map[string]json.RawMessage) string {
+	if stringOf(actor["kind"]) == "session" {
+		return stringOf(actor["id"])
+	}
+	return stringOf(objectOf(actor["act"])["session"])
 }
 
 func stringValue(raw json.RawMessage) (string, bool) {
@@ -139,7 +156,7 @@ func listOf(raw json.RawMessage) []json.RawMessage {
 }
 
 // Arm is one arm of the write's statement: a row of the route table. Order is its place among the
-// arms, Route its number in the table ("1", "2", "3", "4a" … "4f", "5", "6", "7", "8", "9"), and Select a
+// arms, Route its number in the table ("1", "2", "3", "4a" … "4g", "5", "6", "7", "8", "9"), and Select a
 // select of (reason, kind, addressee, rank) that may name the statement's CTEs e and owner. Where
 // Follows is set, Select also answers follows: whether the addressee is of the comment's thread
 // and has not left it.
@@ -153,7 +170,7 @@ type Arm struct {
 // Arms answers the arms of the route table that event's type, notify, target, actor and payload
 // admit, in the table's order, each value an arm reads bound through bind, which answers the
 // statement's placeholder for it. A controller feed takes arm 8 alone, its project's controller
-// role, whether it notifies or not. Of every other event, arms 1 to 4f apply only to one that
+// role, whether it notifies or not. Of every other event, arms 1 to 4g apply only to one that
 // notifies and is not a targeted message, and arms 5 to 7 and 9 to any, as eventDestinations
 // (internal/dispatch/outbox) applies them. The route, claimant and unrouted gates are SQL over
 // owner, so they read the routing at the commit, as arm 8 reads the event's project there, and
@@ -184,7 +201,7 @@ func Arms(event Event, rules Rules, bind func(value any) string) ([]Arm, error) 
 }
 
 // MayAdmitArm reports whether an event of eventType that notifies where notify can admit an arm
-// whatever its payload holds: arms 1 to 4f need it to notify, arms 5 to 7 apply only to the types
+// whatever its payload holds: arms 1 to 4g need it to notify, arms 5 to 7 apply only to the types
 // of an ask, a comment and a claim change, arm 8 to a controller feed and arm 9 to an unsubscribe
 // request. Arms admits no arm for any other event, so its writer need not decode its payload.
 func MayAdmitArm(eventType string, notify bool) bool {
@@ -252,26 +269,33 @@ func (a *armBuilder) parsed(expr string) string {
 		('session', substring(` + expr + ` from ` + a.text(a.rules.SessionRoutePattern) + `)))`
 }
 
-// TellsClaimant reports whether an event of eventType that an actor of actorKind wrote, on an
-// issue where onIssue, reaches the session that claims the issue, where a session does: a person
-// wrote it, it names an issue, and its type is one of the answers, comments and messages a
-// claimant is told about. Whether a session claims the issue is the claimant each reads
+// TellsClaimant reports whether event reaches the session that claims its issue, where a session
+// does: a person wrote it, it names an issue, and it is one of the answers, comments and messages a
+// claimant is told about, a change of the issue's requirements and checks that notifies, or a
+// question to the issue's agents, which is one written under a node of the issue's conversation
+// tree that asks no person. Whether a session claims the issue is the claimant each reads
 // (IssueSessionClaimantSQL).
-func TellsClaimant(eventType, actorKind string, onIssue bool) bool {
-	if !onIssue || actorKind != "user" {
+func TellsClaimant(event Event) bool {
+	if event.IssueKey == nil || event.ActorKind != "user" {
 		return false
 	}
-	switch eventType {
+	switch event.Type {
 	case "ask.answered", "ask.handed_back", "ask.resolved",
 		"comment.created", "comment.edited", "comment.deleted", "comment.resolved", "comment.reopened",
 		"message.created", "message.answered", "message.edited", "message.deleted":
 		return true
+	case nodeChanged:
+		return event.Notify
 	}
-	return false
+	return asksAgents(event)
+}
+
+func asksAgents(event Event) bool {
+	return event.Type == "ask.opened" && event.ActorKind == "user" && event.Payload.Under != "" && event.Payload.AskedOf == ""
 }
 
 func (a *armBuilder) claims() bool {
-	return TellsClaimant(a.event.Type, a.event.ActorKind, a.event.IssueKey != nil)
+	return TellsClaimant(a.event)
 }
 
 func (a *armBuilder) claimant() {
@@ -284,12 +308,23 @@ func (a *armBuilder) claimant() {
 	where owner.claimant <> ''`)
 }
 
-// TellsSpecCredits reports whether an event of eventType, that notifies where notify, on an issue
-// where onIssue, reaches the sessions the issue's primary document credits, where the issue's
-// routing lets it (ReachesSpecCredits): it is a comment's create, edit or delete, it notifies
-// (only a person's comment does, events.Broker.Notify), and it names an issue.
-func TellsSpecCredits(eventType string, notify, onIssue bool) bool {
-	return notify && onIssue && (eventType == "comment.created" || eventType == "comment.edited" || eventType == "comment.deleted")
+// TellsSpecCredits reports whether event reaches the sessions its issue's primary document credits,
+// and whether it does so only where the issue's routing lets it (ReachesSpecCredits). Only an event
+// that names an issue and notifies does, which an agent's comment does not (events.Broker.Notify). A
+// comment's create, edit or delete and a question to the issue's agents (TellsClaimant) do where the
+// routing lets them, and a change of the issue's requirements and checks does whatever the routing is.
+func TellsSpecCredits(event Event) (tells, unrouted bool) {
+	if !event.Notify || event.IssueKey == nil {
+		return false, false
+	}
+	switch event.Type {
+	case "comment.created", "comment.edited", "comment.deleted":
+		return true, true
+	case nodeChanged:
+		return true, false
+	}
+	asks := asksAgents(event)
+	return asks, asks
 }
 
 // The routing gate reads owner alone in a subquery, which Postgres runs once as a
@@ -297,12 +332,16 @@ func TellsSpecCredits(eventType string, notify, onIssue bool) bool {
 // as the outbox's takesPrimaryAuthors skips its lookup; beside the read in a join, the order of
 // the two would be the planner's.
 func (a *armBuilder) primaryCredits() {
-	if !TellsSpecCredits(a.event.Type, a.event.Notify, a.event.IssueKey != nil) {
+	tells, unrouted := TellsSpecCredits(a.event)
+	if !tells {
 		return
 	}
 	const credit = "credited.session_id"
-	const routing = "(select owner.claimant = '' and coalesce(owner.route, '') = '' from owner)"
-	conditions := a.stays(a.notActor([]string{routing}, credit), credit)
+	var routing []string
+	if unrouted {
+		routing = []string{"(select owner.claimant = '' and coalesce(owner.route, '') = '' from owner)"}
+	}
+	conditions := a.stays(a.notActor(routing, credit), credit)
 	a.add(3, "3", `
 	select 'credit' as reason, 'session' as kind, `+credit+` as addressee, credited.rank
 	from `+numbered(PrimaryDocumentAuthors("array["+a.text(*a.event.IssueKey)+"]"), "key, session_id")+` as credited`+
@@ -330,6 +369,8 @@ func (a *armBuilder) authors() {
 		a.namedSession()
 	case "artifact.human_edited":
 		a.editedDocument()
+	case nodeChanged:
+		a.changedNodeAuthors()
 	}
 }
 
@@ -435,12 +476,23 @@ func (a *armBuilder) editedDocument() {
 		where(a.notActor(nil, credit)))
 }
 
+func (a *armBuilder) changedNodeAuthors() {
+	if len(a.event.Payload.NodeAuthors) == 0 {
+		return
+	}
+	const author = "changed.session_id"
+	a.add(10, "4g", `
+	select 'author' as reason, 'session' as kind, `+author+` as addressee, changed.rank
+	from unnest(`+a.bind(a.event.Payload.NodeAuthors)+`::text[]) with ordinality as changed (session_id, rank)`+
+		where(a.notActor(nil, author)))
+}
+
 func (a *armBuilder) requestedSession() {
 	session := a.event.Payload.SessionID
 	if a.event.Type != unsubscribeRequest || a.event.Payload.Pending || session == "" {
 		return
 	}
-	a.add(10, "9", `
+	a.add(11, "9", `
 select 'author' as reason, 'session' as kind, `+a.text(session)+` as addressee, 0 as rank`)
 }
 
@@ -465,7 +517,7 @@ func (a *armBuilder) followers() {
 		return
 	}
 	const follower = "followed.session_id"
-	a.add(11, "5", `
+	a.add(12, "5", `
 	select 'follower' as reason, 'session' as kind, `+follower+` as addressee, followed.rank
 	from `+numbered(Followers(a.rules.AskFollowers, "array["+id+"]"), "ask_id, session_id")+` as followed`+
 		where(a.notActor(nil, follower)))
@@ -475,7 +527,7 @@ func (a *armBuilder) answerParties() {
 	if a.event.Type != "ask.answered" || len(a.event.Payload.NamedTargets) == 0 {
 		return
 	}
-	a.add(12, "6", `
+	a.add(13, "6", `
 	select 'answer-party' as reason, party.kind, party.addressee, named.rank
 	from unnest(`+a.bind(a.event.Payload.NamedTargets)+`::text[]) with ordinality as named (target, rank)
 	cross join lateral `+a.parsed("named.target")+` as party (kind, addressee)
@@ -487,7 +539,7 @@ func (a *armBuilder) previousClaimant() {
 	if (a.event.Type != "issue.claimed" && a.event.Type != "issue.released") || session == "" || a.isActor(session) {
 		return
 	}
-	a.add(13, "7", `
+	a.add(14, "7", `
 	select 'previous-claimant' as reason, 'session' as kind, `+a.text(session)+` as addressee, 0 as rank`)
 }
 
@@ -495,9 +547,11 @@ const controllerFeed = "controller.feed"
 
 const unsubscribeRequest = "subscription.remove_requested"
 
+const nodeChanged = "node.changed"
+
 func (a *armBuilder) controller() {
 	prefix, suffix, _ := strings.Cut(contracts.ControllerRoleToken("\x00"), "\x00")
-	a.add(14, "8", `
+	a.add(15, "8", `
 	select 'controller' as reason, 'role' as kind,
 	       `+a.text(prefix)+` || lower(owner.project collate "C") || `+a.text(suffix)+` as addressee, 0 as rank
 	from owner`)
