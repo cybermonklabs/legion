@@ -68,15 +68,12 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		st.credit.consumeAskAuthorsLocked(st.reconciliation.indexedAskBlocks)
 		if state.roomGeneration == st.generation {
 			state.settleFailures = 0
-			state.unsettled = len(state.inflight) > 0
-			if !state.unsettled {
-				state.lastActor = nil
-			}
 		}
 	}); err != nil {
 		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
 	}
 	st.finishSlots()
+	st.letClose()
 	for _, event := range st.published {
 		s.events.Publish(event)
 	}
