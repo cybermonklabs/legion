@@ -2428,7 +2428,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			break
 		}
 		for _, author := range changedNodeAuthors(event.Payload) {
-			consider(author)
+			consider(author, model.RecipientReasonAuthor)
 		}
 	case "artifact.human_edited":
 		if document := payloadString(event.Payload, "artifact_id"); document != "" {
