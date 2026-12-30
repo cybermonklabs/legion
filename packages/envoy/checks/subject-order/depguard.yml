@@ -897,6 +897,8 @@ linters:
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "asks/routes stands below app"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "asks/routes stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "asks/routes stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "asks/routes stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/store$", desc: "asks/routes holds no handle on the database"}
         conversations:
           list-mode: lax
@@ -1216,6 +1218,18 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "going may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "going may not reach a subject through texttreefill"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "going may not reach a subject through xidwindowtest"}
+        usecases:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/usecases/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "usecases stands below asks/routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes/", desc: "usecases stands below asks/routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "usecases stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "usecases stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "usecases stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core$", desc: "usecases stands below api"}
         shared:
           list-mode: lax
           files:
