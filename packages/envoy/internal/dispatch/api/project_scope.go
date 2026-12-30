@@ -157,7 +157,8 @@ func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFun
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !broker || caller.Project == nil || *caller.Project == "" {
+		tie := core.TieOf(caller)
+		if !broker || !tie.Tied() {
 			handler(w, r)
 			return
 		}
@@ -166,7 +167,7 @@ func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFun
 			q = s.Deps.Store.Pool
 		}
 		viewed := r
-		if err := s.projectScopeRefusal(r.Context(), q, *caller.Project, caller.Credential, func(context.Context) (model.Viewer, error) {
+		if err := s.projectScopeRefusal(r.Context(), q, tie, caller.Credential, func(context.Context) (model.Viewer, error) {
 			viewed = core.RequestWithViewer(viewed, caller)
 			return s.RequestViewer(viewed.Context())
 		}, &mounted, r); err != nil {
@@ -180,21 +181,21 @@ func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFun
 func (s *server) projectScopeRefusal(
 	ctx context.Context,
 	q core.Queryer,
-	callerProject string,
+	callerProject core.ProjectTie,
 	token *model.Credential,
 	viewer func(context.Context) (model.Viewer, error),
 	route *core.ApiRoute,
 	path core.PathValues,
 ) error {
-	if callerProject == "" {
+	if !callerProject.Tied() {
 		return nil
 	}
 	switch route.Scope {
 	case core.ScopeProjectForAPI:
 	case core.ScopeDeploymentForAPI:
 		return core.Errorf(apicode.ProjectScopeDeployment,
-			"this request's credential names project %s, and %s %s belongs to the deployment rather than to a project",
-			callerProject, route.Method, route.Pattern)
+			"this request's credential names %s, and %s %s belongs to the deployment rather than to a project",
+			callerProject.Named(), route.Method, route.Pattern)
 	default:
 		return nil
 	}
@@ -207,7 +208,7 @@ func (s *server) projectScopeRefusal(
 	if err != nil {
 		return fmt.Errorf("read which projects the caller reads: %w", err)
 	}
-	credential := access.Credential{Listed: []string{callerProject}, Restricted: (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly}
+	credential := callerProject.Credential((token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly)
 	belongsTo, private, err := resolve(ctx, q, path)
 	if err != nil {
 		return fmt.Errorf("read the project of the write's target: %w", err)
