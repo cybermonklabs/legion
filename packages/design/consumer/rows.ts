@@ -270,6 +270,24 @@ export async function measureTargets(page: Page): Promise<void> {
   expect(overlaps).toEqual([]);
 }
 
+export const TARGET_AT_ROOT_FONT = [
+  [12, 33],
+  [32, 56],
+] as const;
+
+export const setRootFont = (page: Page, px: number) =>
+  page.evaluate((size) => {
+    document.documentElement.style.fontSize = `${size}px`;
+  }, px);
+
+export const targetHeight = (button: Locator) =>
+  button.evaluate((face) =>
+    Math.max(
+      face.getBoundingClientRect().height,
+      Number.parseFloat(getComputedStyle(face, "::before").height)
+    )
+  );
+
 export async function targetsKeepOff(page: Page): Promise<string[]> {
   return page.evaluate(() => {
     const area = (control: Element) => {
