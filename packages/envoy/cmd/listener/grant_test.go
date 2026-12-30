@@ -340,7 +340,7 @@ func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testi
 func TestAListenerWhoseRelaysReplySubscriptionIsRefusedNamesItAtEachTryAndStaysUnready(t *testing.T) {
 	t.Parallel()
 	gate := startStartGate(t, testnats.URL(t))
-	gate.refuseSubscriptions("envoy-session-consumers", func(subject string) bool {
+	gate.refuseSubscriptions("envoy-session-consumers"+bus.PrivacyRequiredSuffix, func(subject string) bool {
 		return strings.HasPrefix(subject, "_INBOX.") && strings.HasSuffix(subject, ".>")
 	})
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), gate.url, "box-no-replies", "ENVOY_INSTANCE_ID=pod-a")
@@ -373,6 +373,6 @@ func TestAListenerWhoseRelaysReplySubscriptionIsRefusedNamesItAtEachTryAndStaysU
 		}
 	}
 	requireLiveAndStarting(t, listener, while)
-	gate.refuseSubscriptions("envoy-session-consumers", nil)
+	gate.refuseSubscriptions("envoy-session-consumers"+bus.PrivacyRequiredSuffix, nil)
 	listener.waitHealthy(t)
 }

@@ -95,7 +95,7 @@ func TestEachExitWithItsEventLogHeldEndsByItsBound(t *testing.T) {
 		l := startHeldExitsListener(t, binary, relay.URL(), "held-exits-start-up", false)
 		testwait.Until(t, "the start to wait for its first read of the private projects", func() (int, bool) { return relay.Sent(), relay.Sent() > 0 })
 		open := listenerConnections(t, srv)
-		if !slices.Contains(open, "envoy-role-lane") || !slices.ContainsFunc(open, func(name string) bool { return strings.HasPrefix(name, "envoy-listener ") }) {
+		if !slices.Contains(open, "envoy-role-lane"+bus.PrivacyRequiredSuffix) || !slices.ContainsFunc(open, func(name string) bool { return strings.HasPrefix(name, "envoy-listener ") }) {
 			t.Fatalf("UNKNOWN: the start waits with the connections %v open, want its main client's and its role lane's", open)
 		}
 		awaitLineAndRecordHeld(t, l)
@@ -104,7 +104,9 @@ func TestEachExitWithItsEventLogHeldEndsByItsBound(t *testing.T) {
 		if err != nil {
 			t.Fatalf("list the NATS server's connections: %v", err)
 		}
-		consumers := slices.IndexFunc(connz.Conns, func(conn *natsserver.ConnInfo) bool { return conn.Name == "envoy-session-consumers" })
+		consumers := slices.IndexFunc(connz.Conns, func(conn *natsserver.ConnInfo) bool {
+			return conn.Name == "envoy-session-consumers"+bus.PrivacyRequiredSuffix
+		})
 		if consumers < 0 {
 			t.Fatalf("UNKNOWN: the start waits with the connections %v open, want its session consumers' among them", open)
 		}

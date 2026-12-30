@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -197,6 +200,85 @@ func (d *listenerDeps) hidesLegionAgents(r *http.Request, asked legionagents.Ent
 	return false, refusal
 }
 
+func (d *listenerDeps) entryRefusal(hold *privateHold, sessionID string, entry legionagents.Entry) error {
+	if refusal := hold.agentRefusal(entry); refusal != nil {
+		return refusal
+	}
+	return d.agentHidden(hold, sessionID)
+}
+
+func (d *listenerDeps) agentHidden(hold *privateHold, sessionID string) error {
+	if !hold.mayHide() {
+		return nil
+	}
+	entry, err := d.sessions.Get(sessionID)
+	if err != nil {
+		entry = session.SessionEntry{}
+	}
+	scopes := []sessionScope{entryScope(entry)}
+	if entry.MachineID == "" || !notGone(d.sessions.EntryState(entry)) {
+		record, recorded := d.known.Get(sessionID)
+		if scopes, _, err = stoppedScopes(d.known, entry, record, recorded); err != nil {
+			return hold.unjudged(sessionID)
+		}
+	}
+	for _, scope := range scopes {
+		if hidden, err := hold.over(sessionID).hides(scope.projects); err != nil || hidden {
+			return cmp.Or(err, errHidden)
+		}
+	}
+	return nil
+}
+
+func (d *listenerDeps) shownAgents(hold *privateHold, agents []legionagents.Agent) ([]legionagents.Agent, error) {
+	if !hold.mayHide() {
+		return agents, nil
+	}
+	shown := make([]legionagents.Agent, 0, len(agents))
+	for _, agent := range agents {
+		if err := d.agentHidden(hold, agent.SessionID); errors.Is(err, errHidden) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		agent.ReplacedBy, agent.ReplacedAt = nil, nil
+		if last := len(shown) - 1; last >= 0 && shown[last].RoleToken == agent.RoleToken {
+			agent.ReplacedBy, agent.ReplacedAt = &shown[last].SessionID, &shown[last].StartedAt
+		}
+		shown = append(shown, agent)
+	}
+	return shown, nil
+}
+
+func (d *listenerDeps) shownReplacement(ctx context.Context, registry *legionagents.Store, hold *privateHold, agent legionagents.Agent) (legionagents.Agent, error) {
+	if agent.ReplacedBy == nil || !hold.mayHide() {
+		return agent, nil
+	}
+	if err := d.agentHidden(hold, *agent.ReplacedBy); !errors.Is(err, errHidden) {
+		return agent, err
+	}
+	agents, err := registry.ByRoleToken(ctx, agent.RoleToken)
+	if err == nil {
+		agents, err = d.shownAgents(hold, agents)
+	}
+	if err != nil {
+		return legionagents.Agent{}, err
+	}
+	agent.ReplacedBy, agent.ReplacedAt = nil, nil
+	if listed := slices.IndexFunc(agents, func(other legionagents.Agent) bool { return other.SessionID == agent.SessionID }); listed >= 0 {
+		agent.ReplacedBy, agent.ReplacedAt = agents[listed].ReplacedBy, agents[listed].ReplacedAt
+	}
+	return agent, nil
+}
+
+func writeLegionReadError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errPrivateProjectsUnknown) || errors.Is(err, errSessionUnjudged) {
+		writePrivateHoldError(w, err)
+		return
+	}
+	writeLegionAgentError(w, err)
+}
+
 func warnMalformedEntryHidden(logger *logging.Logger, sessionID string, err error) {
 	if errors.Is(err, legionagents.ErrMalformedRecord) {
 		logger.Warn("listener answered as without a Legion agent registry entry that does not decode: the entry names no issue to judge the caller by",
@@ -287,6 +369,134 @@ func refuseOtherProjectIssue(w http.ResponseWriter, project, issue string) bool 
 	return true
 }
 
+func (h *privateHold) legionSessionRefusal(scope sessionScope) error {
+	if !scope.known {
+		return h.unseen(scope)
+	}
+	if slices.ContainsFunc(scope.projects, func(project string) bool { return slices.Contains(h.allowed, project) }) {
+		return nil
+	}
+	for _, project := range scope.projects {
+		if refused, err := h.refuses(project); err != nil || refused {
+			return cmp.Or(err, errHidden)
+		}
+	}
+	return nil
+}
+
+func recordedScopes(ctx context.Context, sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) ([]sessionScope, error) {
+	entry, _, err := sessions.StoredByWriter(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if entry.MachineID != "" && notGone(sessions.EntryState(entry)) {
+		return []sessionScope{entryScope(entry)}, nil
+	}
+	record, recorded, err := known.Read(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	scopes, _, err := stoppedScopes(known, entry, record, recorded)
+	return scopes, err
+}
+
+func (d *listenerDeps) givesWay(ctx context.Context, stored, next legionagents.Entry) (bool, error) {
+	from, to := strings.ToUpper(stored.LegionProject), strings.ToUpper(next.LegionProject)
+	if from == to || d.known == nil {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, legionagents.ReadTimeout)
+	defer cancel()
+	scopes, err := recordedScopes(ctx, d.sessions, d.known, next.SessionID)
+	if err != nil {
+		return false, err
+	}
+	names := func(project string) bool {
+		return slices.ContainsFunc(scopes, func(scope sessionScope) bool { return slices.Contains(scope.projects, project) })
+	}
+	return names(to) && !names(from), nil
+}
+
+func (d *listenerDeps) legionSessionWriteRefusal(ctx context.Context, hold *privateHold, sessionID string) error {
+	scopes, err := recordedScopes(ctx, d.sessions, d.known, sessionID)
+	if err != nil {
+		return err
+	}
+	for _, scope := range scopes {
+		if err := hold.legionSessionRefusal(scope); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *listenerDeps) legionWriteRefusal(r *http.Request, hold *privateHold, registry *legionagents.Store, entry legionagents.Entry) error {
+	issueProject, _ := contracts.IssueProject(entry.Issue)
+	for _, project := range []string{strings.ToUpper(entry.LegionProject), issueProject} {
+		if refused, err := hold.refuses(project); err != nil || refused {
+			return cmp.Or(err, errHidden)
+		}
+	}
+	ctx, cancel := legionAgentReadContext(r)
+	defer cancel()
+	stored, err := registry.Entry(ctx, entry.SessionID)
+	switch {
+	case err == nil:
+		refusal := hold.agentRefusal(stored)
+		if refusal == nil || !slices.Contains(hold.allowed, strings.ToUpper(entry.LegionProject)) {
+			return refusal
+		}
+		if givesWay, err := d.givesWay(ctx, stored, entry); err != nil || givesWay {
+			return err
+		}
+		return refusal
+	case errors.Is(err, legionagents.ErrNotFound), errors.Is(err, legionagents.ErrMalformedRecord):
+		return d.legionSessionWriteRefusal(ctx, hold, entry.SessionID)
+	default:
+		return err
+	}
+}
+
+func (d *listenerDeps) refuseHeldEntries(w http.ResponseWriter, r *http.Request, registry *legionagents.Store, entries ...legionagents.Entry) bool {
+	hold := d.privateProjects.holdOf(r)
+	if !hold.mayHide() || len(entries) > legionagents.MaxBatch {
+		return false
+	}
+	for _, entry := range entries {
+		if err := d.legionWriteRefusal(r, hold, registry, entry); err != nil {
+			writeLegionWriteError(w, hold, heldLegionWrite(entry.SessionID, err))
+			return true
+		}
+	}
+	return false
+}
+
+func heldLegionWrite(sessionID string, refusal error) error {
+	if !errors.Is(refusal, errHidden) {
+		return refusal
+	}
+	return fmt.Errorf("%w: this request's credential may not write the registry entry of session %s", legionagents.ErrInvalid, sessionID)
+}
+
+func writeLegionWriteError(w http.ResponseWriter, hold *privateHold, err error) {
+	var conflict *legionagents.ConflictError
+	if errors.As(err, &conflict) {
+		if refusal := hold.agentRefusal(legionagents.Entry{Issue: conflict.Issue}); refusal != nil {
+			held := heldLegionWrite(conflict.SessionID, refusal)
+			var partial *legionagents.PartialWriteError
+			if errors.As(err, &partial) {
+				held = &legionagents.PartialWriteError{Written: partial.Written, Total: partial.Total, Err: held}
+			}
+			err = held
+		}
+	}
+	if errors.Is(err, errPrivateProjectsUnknown) {
+		privateProjectsUnknownRefusal().write(w)
+		return
+	}
+	writeLegionAgentError(w, err)
+}
+
 func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/sessions/")
@@ -310,10 +520,10 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 					err = confErr
 				} else if !shown {
 					err = legionagents.ErrNotFound
-				} else if refusal := hold.agentRefusal(entry); errors.Is(refusal, errHidden) {
+				} else if refusal := d.entryRefusal(hold, sessionID, entry); errors.Is(refusal, errHidden) {
 					err = legionagents.ErrNotFound
 				} else if refusal != nil {
-					privateProjectsUnknownRefusal().write(w)
+					writePrivateHoldError(w, refusal)
 					return
 				}
 				if errors.Is(err, legionagents.ErrNotFound) {
@@ -336,12 +546,15 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			if err == nil {
 				agent, err = scope.replacementConfirmed(ctx, d.sessions, agent)
 			}
+			if err == nil {
+				agent, err = d.shownReplacement(ctx, registry, hold, agent)
+			}
 			var answering bool
 			if err == nil {
 				answering, err = legionProjectAnswers(ctx, registry, agent.LegionProject)
 			}
 			if err != nil {
-				writeLegionAgentError(w, err)
+				writeLegionReadError(w, err)
 				return
 			}
 			writeJSON(w, http.StatusOK, answerLegionAgent(d.sessions, agent, answering))
@@ -369,9 +582,12 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			if !ok {
 				return
 			}
-			stored, err := registry.Put(r.Context(), entry)
+			if d.refuseHeldEntries(w, r, registry, entry) {
+				return
+			}
+			stored, err := registry.Put(r.Context(), entry, legionagents.WithGivesWay(d.givesWay))
 			if err != nil {
-				writeLegionAgentError(w, err)
+				writeLegionWriteError(w, d.privateProjects.holdOf(r), err)
 				return
 			}
 			writeJSON(w, http.StatusOK, stored)
@@ -414,8 +630,11 @@ func legionAgentRoleHandler(d *listenerDeps) http.HandlerFunc {
 		defer cancel()
 		agents, err := registry.ByRoleToken(ctx, token)
 		agents, err = edgeScopeOf(r, nil).agentsConfirmed(ctx, d.sessions, issue, agents, err)
+		if err == nil {
+			agents, err = d.shownAgents(d.privateProjects.holdOf(r), agents)
+		}
 		if err != nil {
-			writeLegionAgentError(w, err)
+			writeLegionReadError(w, err)
 			return
 		}
 		answering, err := legionProjectAnswers(ctx, registry, project)
@@ -462,8 +681,11 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			defer cancel()
 			agents, err := registry.ByIssue(ctx, issue)
 			agents, err = edgeScopeOf(r, nil).agentsConfirmed(ctx, d.sessions, issue, agents, err)
+			if err == nil {
+				agents, err = d.shownAgents(d.privateProjects.holdOf(r), agents)
+			}
 			if err != nil {
-				writeLegionAgentError(w, err)
+				writeLegionReadError(w, err)
 				return
 			}
 			list, err := answerLegionAgents(ctx, registry, d.sessions, agents, map[string]bool{})
@@ -494,9 +716,12 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			if !ok {
 				return
 			}
-			stored, err := registry.PutAll(r.Context(), body.Entries)
+			if d.refuseHeldEntries(w, r, registry, body.Entries...) {
+				return
+			}
+			stored, err := registry.PutAll(r.Context(), body.Entries, legionagents.WithGivesWay(d.givesWay))
 			if err != nil {
-				writeLegionAgentError(w, err)
+				writeLegionWriteError(w, d.privateProjects.holdOf(r), err)
 				return
 			}
 			writeJSON(w, http.StatusOK, listenerwire.LegionAgentBatch{Entries: stored})
@@ -526,6 +751,13 @@ func legionProjectHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		if err := legionagents.ValidateProject(project); err != nil {
 			writeLegionAgentError(w, err)
+			return
+		}
+		if refused, err := d.privateProjects.holdOf(r).refuses(strings.ToUpper(project)); err != nil {
+			privateProjectsUnknownRefusal().write(w)
+			return
+		} else if refused {
+			writeJSONError(w, http.StatusForbidden, fmt.Sprintf("project %s is private, and this request's credential does not name it", project))
 			return
 		}
 		var body listenerwire.LegionProjectRequest

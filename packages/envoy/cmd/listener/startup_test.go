@@ -429,8 +429,8 @@ func TestAListenerWhoseLaterConnectionsCannotDialWaitsForThemThenServes(t *testi
 	t.Parallel()
 	gate := startStartGate(t, testnats.URL(t))
 	steps := []struct{ name, line string }{
-		{"envoy-session-consumers", "session consumer connection failed; retrying"},
-		{"envoy-role-lane", "role lane connection failed; retrying"},
+		{"envoy-session-consumers" + bus.PrivacyRequiredSuffix, "session consumer connection failed; retrying"},
+		{"envoy-role-lane" + bus.PrivacyRequiredSuffix, "role lane connection failed; retrying"},
 	}
 	gate.refuse(steps[0].name, steps[1].name)
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), gate.url, "box-late-lanes", "ENVOY_INSTANCE_ID=pod-late-lanes")
@@ -1324,7 +1324,7 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 
 	server.Stop(t)
 	textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} .*envoy nats disconnected`)
-	instanceLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="envoy-listener ` + instance + `"`)
+	instanceLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="envoy-listener ` + instance + bus.PrivacyRequiredSuffix + `"`)
 	testwait.Until(t, "the main client's disconnect line in Go's text format, date, time, message, naming the client envoy-listener "+instance+", after the server stopped", func() (string, bool) {
 		output := listener.Output.String()
 		if instanceLine.MatchString(output) {

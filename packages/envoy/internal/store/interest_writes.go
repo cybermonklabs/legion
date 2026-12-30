@@ -123,7 +123,7 @@ func (r *Registry) mergeStoredRow(ctx context.Context, item Interest, topics []s
 		if err != nil {
 			return Interest{}, err
 		}
-		row, _, stored, err := r.writeRowAt(ctx, cur, revision, getErr, item, InterestPlan{Roles: roles, Topics: topics}, sent)
+		row, _, stored, err := r.writeRowAt(ctx, cur, revision, getErr, item, InterestPlan{Roles: roles, Topics: topics, Unrecorded: item.Unrecorded}, sent)
 		if err != nil {
 			return Interest{}, err
 		}
@@ -353,6 +353,9 @@ func mergeForUpsert(cur Interest, getErr error, item Interest, now int64, plan I
 	item.Dir = first(requested.Dir, cur.Dir)
 	item.UpdatedAt = now
 	item.Stopped = false
+	if plan.Unrecorded != nil || plan.Recorded {
+		item.Unrecorded = plan.Unrecorded
+	}
 	item.SessionID = requested.SessionID
 	stored := item.Topics
 	if len(plan.Withheld) > 0 {

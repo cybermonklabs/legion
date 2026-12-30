@@ -170,7 +170,7 @@ func releaseBindAfterHolderRead(t *testing.T, listener *listenertest.Listener, h
 
 func cutMoveLease(t *testing.T, relay *listenerRelay, instance string) func() {
 	t.Helper()
-	heal := relay.cutConnection("envoy-listener-lease " + instance)
+	heal := relay.cutConnection("envoy-listener-lease " + instance + bus.PrivacyRequiredSuffix)
 	t.Cleanup(heal)
 	return heal
 }

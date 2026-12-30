@@ -167,7 +167,8 @@ func probe(nc *nats.Conn, user, token string) error {
 	opts := nats.GetDefaultOptions()
 	opts.Url, opts.Servers, opts.NoRandomize, opts.IgnoreDiscoveredServers = from.Url, from.Servers, from.NoRandomize, from.IgnoreDiscoveredServers
 	opts.InProcessServer = from.InProcessServer
-	opts.Name = strings.TrimSpace(from.Name + " probe")
+	program, rest, _ := strings.Cut(from.Name, " ")
+	opts.Name = strings.TrimSpace(program + " probe " + rest)
 	opts.Secure, opts.TLSConfig, opts.TLSHandshakeFirst = from.Secure, from.TLSConfig, from.TLSHandshakeFirst
 	opts.TLSCertCB, opts.RootCAsCB = from.TLSCertCB, from.RootCAsCB
 	opts.Timeout, opts.Dialer, opts.CustomDialer, opts.SkipHostLookup = from.Timeout, from.Dialer, from.CustomDialer, from.SkipHostLookup

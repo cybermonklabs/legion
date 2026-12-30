@@ -43,7 +43,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, frameRole(frame, s.role), s.holder, frame, seq, stored.Keep)
 	switch {
 	case err != nil:
-		s.maybeStored(fmt.Errorf("%w: %v, and its withdrawal could not be confirmed: %v", errLateFrameUnsettled, late, err))
+		s.maybeStored(fmt.Errorf("%w: %v, and its withdrawal could not be confirmed: %v", errLateFrameUnsettled, late, s.hideOthersRole(frame, err)))
 		return true, nil
 	case withdrawn:
 		return false, &pastWithdrawn{frame: frame, holder: s.holder, msgID: withdrawnForwardMsgID(msgID, seq), keep: keepPastWithdrawn(*s.d.delivery, originCopyRoute, sent, stored)}
@@ -94,10 +94,19 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 		return held, stored, false, true
 	}
 	if err != nil {
-		s.maybeStored(err)
+		s.maybeStored(s.hideOthersRole(held, err))
 		return held, stored, false, true
 	}
 	return held, stored, withdrawn, false
+}
+
+func (s *roleSend) hideOthersRole(held contracts.Envelope, err error) error {
+	role := frameRole(held, s.role)
+	if role == s.role {
+		return err
+	}
+	return hideHolder(s.d.delivery.logger, "listener could not settle a late forward of another role that holds the key of a role message; its answer names no role",
+		role, s.holder, "the key is held by a late forward of another role", err)
 }
 
 const withdrawnFrameMark = ":past-withdrawn:"

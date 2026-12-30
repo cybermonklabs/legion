@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -115,7 +116,7 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	}
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
-	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now, session.WithUnrecordedScopes(rig.deps.registry.UnrecordedScope))
 	rig.deps.dispatchPrincipal = listenerListedSubject
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
 	p := &privateRig{edgeRig: rig, private: private, met: met, issuer: newClusterIssuer(t),

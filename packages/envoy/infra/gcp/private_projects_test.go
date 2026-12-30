@@ -205,22 +205,17 @@ func TestPrivateProjectsAcceptATokenListenerThatRequiresACredential(t *testing.T
 	}
 }
 
-func TestPrivateProjectsRefuseAnOpenTokenListener(t *testing.T) {
+func TestPrivateProjectsAcceptAnOpenTokenListener(t *testing.T) {
 	t.Parallel()
-	const want = "tailnet.listener and privateProjects: a tailnet.listener with no clientNamespaces serves /v1 with no credential (ENVOY_API_ALLOW_UNAUTHENTICATED)"
 	args := privateClusteredHub()
 	full := clusteredArgs()
 	args.Tailnet, args.TailnetAuthKey = full.Tailnet, full.TailnetAuthKey
 	byToken(args.Tailnet.Listener)
 	_, err := gcp.ResolveClusteredNatsHub(args)
-	require.ErrorContains(t, err, want, "privateProjects was taken beside a token-mode tailnet.listener that serves /v1 with no credential")
-	require.ErrorContains(t, err, "declare it as listener, or give it clientNamespaces with oidcIssuer, oidcAudience and oidcAccounts")
-	requireInputError(t, err, "tailnet.listener")
+	require.NoError(t, err)
 	m, err := runClustered(t, "example-clustered-hub", args, nil)
-	require.ErrorContains(t, err, want)
-	require.Empty(t, m.Registrations(), "nothing registered")
-
-	args.PrivateProjects = false
-	_, err = gcp.ResolveClusteredNatsHub(args)
-	require.NoError(t, err, "the same hub without privateProjects")
+	require.NoError(t, err)
+	require.Contains(t, m.Types(), clusteredHubType)
+	env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, clusteredListenerName), "listener"))
+	require.Equal(t, "1", env["ENVOY_API_ALLOW_UNAUTHENTICATED"], "the hub's listener takes no caller without a token")
 }

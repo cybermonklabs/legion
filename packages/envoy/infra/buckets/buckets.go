@@ -985,7 +985,7 @@ func (f fence) census(ctx context.Context, out io.Writer, monitor string) ([]str
 			return append(blockers, fmt.Sprintf("connz %s: %v", monitor, err)), nil
 		}
 		for _, connection := range page.Connections {
-			if slices.Contains(names, connection.Name) {
+			if client, _, _ := strings.Cut(connection.Name, " "); slices.Contains(names, client) {
 				blockers = append(blockers, fmt.Sprintf("connz %s: connection %q from %s:%d as %q is open", monitor, connection.Name, connection.IP, connection.Port, connection.User))
 			}
 		}

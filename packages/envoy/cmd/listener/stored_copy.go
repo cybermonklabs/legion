@@ -131,8 +131,8 @@ func storedCopy(ctx context.Context, reader copyReader, subject string, item con
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
 	}
 	if held.DedupeKey != item.DedupeKey {
-		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
-			errStoredCopyUnread, seq, subject, held.DedupeKey, item.DedupeKey)
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: sequence %d of %s holds a message under another dedupe key than %q",
+			errStoredCopyUnread, seq, subject, item.DedupeKey)
 	}
 	return held, stored, nil
 }

@@ -601,7 +601,7 @@ func dialLease(ctx context.Context, urls []string, instance string, environment 
 	if listenerSilentCutPingInterval > 0 {
 		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
 	}
-	return bus.DialContext(ctx, "envoy-listener-lease "+instance, urls, environment, options...)
+	return bus.DialContext(ctx, "envoy-listener-lease "+instance+bus.PrivacyRequiredSuffix, urls, environment, options...)
 }
 
 func openStartConnection[T any](logger *logging.Logger, start *natsStart, failedLine, endedLine, refusedLine string, open func() (T, error)) T {

@@ -146,9 +146,10 @@ restore`. It needs an inventory of every place a writer runs, and refuses with e
   (`docker run --pid host`, compose's `pid: host`); without it the query reads the container's own
   processes, finds no listener among them and passes, proving nothing.
 - `--connz <url>`, a hub server's monitoring URL, adds to the check: each page of its
-  `/connz?auth=true` is read, and an open connection named `envoy-role-lane` (every listener opens
-  one) or `envoy-session-consumers` (or `dispatch`) blocks. An empty census proves nothing absent: a
-  frozen process holds no connection.
+  `/connz?auth=true` is read, and an open connection whose name begins with the word
+  `envoy-role-lane` (every listener opens one) or `envoy-session-consumers` (or `dispatch`) blocks,
+  whatever build or suffix follows it. An empty census proves nothing absent: a frozen process holds
+  no connection.
 - `--first-deployment` adds that the server holds no `ENVOY_NOTIFICATIONS` stream and none of the
   buckets. It replaces none of the inventory: an empty server is no proof that no writer runs.
 

@@ -81,7 +81,7 @@ func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
 }
 
 func raiseHolderEpochsDialOptions(cfg config.Service) ([]bus.ConnectOption, error) {
-	options := append(listenerBuildDialOptions(), bus.WithName("envoy-"+raiseHolderEpochsCommand))
+	options := append(listenerBuildDialOptions(), bus.WithName("envoy-"+raiseHolderEpochsCommand+bus.PrivacyRequiredSuffix))
 	if len(cfg.EdgeProjects) == 0 {
 		return options, nil
 	}

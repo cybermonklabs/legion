@@ -233,6 +233,7 @@ func TestCheckOnceEveryWriterIsProvenEnded(t *testing.T) {
 }
 
 func TestEveryWriterNotProvenEndedRefuses(t *testing.T) {
+	const builtFrom = "legion@0123456789abcdef0123456789abcdef01234567"
 	census := func(name string) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"total": 1, "offset": 0, "connections": []map[string]any{{"name": name, "ip": "100.64.0.9", "port": 41000, "authorized_user": "UABC"}}})
@@ -261,6 +262,10 @@ func TestEveryWriterNotProvenEndedRefuses(t *testing.T) {
 			"", "host box-1: the query read no process at all"},
 		{"an open listener connection", world{pods: noPods, nodes: "node-a", running: map[string]string{"node-a": noPods}, hostAnswers: map[string][]string{"box-1": {clean(150)}}},
 			"envoy-role-lane", `connection "envoy-role-lane" from 100.64.0.9:41000 as "UABC" is open`},
+		{"an open listener connection that names its build", world{pods: noPods, nodes: "node-a", running: map[string]string{"node-a": noPods}, hostAnswers: map[string][]string{"box-1": {clean(150)}}},
+			"envoy-role-lane " + builtFrom + bus.PrivacyRequiredSuffix, `connection "envoy-role-lane ` + builtFrom + bus.PrivacyRequiredSuffix + `" from 100.64.0.9:41000 as "UABC" is open`},
+		{"an open listener connection that tries its next token", world{pods: noPods, nodes: "node-a", running: map[string]string{"node-a": noPods}, hostAnswers: map[string][]string{"box-1": {clean(150)}}},
+			"envoy-role-lane probe " + builtFrom + bus.PrivacyRequiredSuffix, `connection "envoy-role-lane probe ` + builtFrom + bus.PrivacyRequiredSuffix + `" from 100.64.0.9:41000 as "UABC" is open`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			uri, js := server(t)

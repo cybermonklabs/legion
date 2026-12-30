@@ -474,11 +474,24 @@ func TestPublicMailDoesNotReturnAnotherSessionsPrivateSenderMetadata(t *testing.
 			requireStatus(t, rig.callDispatch(t, http.MethodPost, subscribeRoute, consumerRegistration("ses_authorization_recipient", "epoch-1")), http.StatusOK, "register the public recipient")
 			const publicRole = "authorization-public-role"
 			requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/roles/set", `{"session_id":"ses_authorization_recipient","role":"`+publicRole+`"}`), http.StatusOK, "claim the public destination role")
+			const handoffAgent = "ses_authorization_handoff"
+			requireHandedOff := func(want uint64, asked string) {
+				t.Helper()
+				if route != "handoff" {
+					return
+				}
+				if count, last := handoffs(t, rig.harness.client, handoffAgent); count != want {
+					t.Errorf("after %s the agent's daemon was handed %d messages, want %d; the last: %s", asked, count, want, last)
+				}
+			}
 			if route == "handoff" {
-				agent := legionAgentEntry("ses_authorization_handoff", "PUB-31", "implementer")
+				agent := legionAgentEntry(handoffAgent, "PUB-31", "implementer")
 				agents := withLegionAgent(t, rig.deps, agent)
 				stateAnswering(t, agents, agent.LegionProject, true)
 				rig.rebuildRoutes()
+				token := rig.personToken(handoffAgent, "INFRA")
+				requireStatus(t, rig.subscribe(t, token, handoffAgent), http.StatusOK, "register the agent that stops")
+				requireStatus(t, rig.call(t, http.MethodDelete, token, "/v1/sessions/"+handoffAgent, ""), http.StatusOK, "stop the agent")
 			}
 			rig.makePrivate(t, "PRIV")
 			path := publishRoute
@@ -489,7 +502,7 @@ func TestPublicMailDoesNotReturnAnotherSessionsPrivateSenderMetadata(t *testing.
 				delete(body, "topic")
 				body["target_session"] = "ses_authorization_recipient"
 				if route == "handoff" {
-					body["target_session"] = "ses_authorization_handoff"
+					body["target_session"] = handoffAgent
 				}
 			case "role":
 				body["topic"] = contracts.RoleTopicPrefix + publicRole
@@ -503,6 +516,8 @@ func TestPublicMailDoesNotReturnAnotherSessionsPrivateSenderMetadata(t *testing.
 			if member.Code != http.StatusOK && member.Code != http.StatusAccepted {
 				t.Fatalf("the member's public mail: %d %s", member.Code, member.Body.String())
 			}
+			handed := uint64(1)
+			requireHandedOff(handed, "the member's public mail")
 			for _, hidden := range []string{privRole, "private claimant title", "/private/claimant"} {
 				if strings.Contains(member.Body.String(), hidden) {
 					t.Errorf("the member's public mail was stored with %q: %s", hidden, member.Body.String())
@@ -525,6 +540,10 @@ func TestPublicMailDoesNotReturnAnotherSessionsPrivateSenderMetadata(t *testing.
 						if answer.Code != http.StatusOK && answer.Code != http.StatusAccepted {
 							t.Fatalf("%s unknown=%t duplicate=%t: %d %s", name, unknown, duplicate, answer.Code, answer.Body.String())
 						}
+						if !duplicate {
+							handed++
+						}
+						requireHandedOff(handed, fmt.Sprintf("%s duplicate=%t", name, duplicate))
 						for _, hidden := range []string{privRole, "private claimant title", "/private/claimant", "public words"} {
 							if strings.Contains(answer.Body.String(), hidden) {
 								t.Errorf("%s unknown=%t duplicate=%t returned %q: %s", name, unknown, duplicate, hidden, answer.Body.String())
@@ -832,6 +851,38 @@ func TestASessionMutationChecksAVisibleBoundCallersContinuity(t *testing.T) {
 			rig.deps.known = open
 			rig.rebuildRoutes()
 			requireAuthorizationMutation(t, rig, mutation, rig.call(t, mutation.method, owner, mutation.path(privOwner), mutation.body(privOwner)), "the registered owner's mutation")
+		})
+	}
+}
+
+func TestARegistryWriteWaitsForAPrivateAgentsUnreadableRecord(t *testing.T) {
+	t.Parallel()
+	const registrationUnanswered = "registration unanswered"
+	for _, unreadable := range []string{registrationUnanswered, knownStoreGone, knownStoreNotOpen, knownStoreUnanswered} {
+		t.Run(unreadable, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			owner, _ := mailAuthorizationClaimant(t, rig, "PRIV")
+			rig.makePrivate(t, "PRIV")
+			if unreadable == registrationUnanswered {
+				t.Cleanup(rig.deps.sessions.SetStoredByWriterSeamForTest(privOwner, session.SessionEntry{}, false, errors.New("registration leader read failed")))
+			} else {
+				requireStatus(t, rig.call(t, http.MethodDelete, owner, "/v1/sessions/"+privOwner, ""), http.StatusOK, "stop the private agent")
+				mailAuthorizationKnownStore(t, rig, unreadable)
+			}
+			before := agentRegistryState(t, rig)
+			writes := registryWrites(t, registryEntry("ses_registry_good", "infra", "INFRA-32", "tester"), registryEntry(privOwner, "infra", "INFRA-31", "tester"))
+			for name, call := range registryOutsiders(t, rig) {
+				for _, write := range writes {
+					asked := name + " writing " + write.form
+					answer := call(http.MethodPut, write.path, write.body)
+					requireNoPrivateAgentNamed(t, answer, asked)
+					if answer.Code != http.StatusServiceUnavailable || answer.Header().Get("Retry-After") != "1" {
+						t.Errorf("%s: status %d, Retry-After %q (%s), want 503 to retry", asked, answer.Code, answer.Header().Get("Retry-After"), strings.TrimSpace(answer.Body.String()))
+					}
+					requireAgentRegistryState(t, rig, before, asked)
+				}
+			}
 		})
 	}
 }

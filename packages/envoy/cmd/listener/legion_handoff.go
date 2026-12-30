@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -45,9 +46,70 @@ type legionHandoffTarget struct {
 	read         *legionEntryRead
 	hold         *privateHold
 	unseen       error
+	records      handoffRecords
 }
 
-var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, which says whose agent it is")
+var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, or the records that say whose agent it stands for")
+
+type handoffRecords struct {
+	private *privateProjects
+	known   *session.KnownSessions
+}
+
+var errMisplacedEntry = errors.New("the Legion agent registry entry stands for an agent of a private project that is not the entry's")
+
+func (h *legionHandoff) misplaced(ctx context.Context, records handoffRecords, agent legionagents.Entry, sender string) error {
+	if records.private.nonePrivate() {
+		return nil
+	}
+	ctx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
+	defer cancel()
+	project := strings.ToUpper(agent.LegionProject)
+	scopes, err := h.knownScopes(ctx, records.known, agent.SessionID)
+	if err != nil {
+		return err
+	}
+	if len(scopes) > 0 {
+		for _, scope := range scopes {
+			if slices.Contains(scope.projects, project) {
+				continue
+			}
+			if private, err := records.private.anyPrivate(scope.projects); err != nil || private {
+				return cmp.Or(err, errMisplacedEntry)
+			}
+		}
+		return nil
+	}
+	if owner, alias := contracts.TaskSubagentOwner(sender); alias {
+		sender = owner
+	}
+	if sender == "" {
+		return nil
+	}
+	if scopes, err = h.knownScopes(ctx, records.known, sender); err != nil {
+		return err
+	}
+	for _, scope := range scopes {
+		others := slices.DeleteFunc(slices.Clone(scope.projects), func(named string) bool { return named == project })
+		if private, err := records.private.anyPrivate(others); err != nil || private {
+			return cmp.Or(err, errMisplacedEntry)
+		}
+	}
+	return nil
+}
+
+func (h *legionHandoff) knownScopes(ctx context.Context, known *session.KnownSessions, sessionID string) ([]sessionScope, error) {
+	var scopes []sessionScope
+	var err error
+	if known == nil {
+		var entry session.SessionEntry
+		entry, _, err = h.sessions.StoredByWriter(ctx, sessionID)
+		scopes = []sessionScope{entryScope(entry)}
+	} else {
+		scopes, err = recordedScopes(ctx, h.sessions, known, sessionID)
+	}
+	return slices.DeleteFunc(scopes, func(scope sessionScope) bool { return !scope.known }), err
+}
 
 type legionHandoff struct {
 	client   *bus.Client
@@ -113,6 +175,20 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	default:
 		return nil, nil
 	}
+	if target.session != "" {
+		if err := h.misplaced(ctx, target.records, *agent, target.envelope.SourceSession); err != nil {
+			if target.read != nil {
+				*target.read = entryRead(legionagents.Entry{}, err)
+			}
+			if !errors.Is(err, errMisplacedEntry) {
+				return nil, fmt.Errorf("%w: %w", errLegionEntryUnread, err)
+			}
+			h.logger.Warn("listener legion hand-off passed over a registry entry of another project than the one its agent, or the message's sender, works for; answering as without one",
+				slog.String("session_id", agent.SessionID), slog.String("entry_project", agent.LegionProject),
+				slog.String("topic", target.envelope.Topic), slog.String("event_id", target.envelope.EventID))
+			return nil, nil
+		}
+	}
 	handoff := legionHandedOff{LegionHandoff: listenerwire.LegionHandoff{
 		OriginalTopic: target.envelope.Topic,
 		TargetSession: agent.SessionID,
@@ -172,6 +248,9 @@ func workflowRoleToken(token string) bool {
 
 func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, duplicate bool, err error) {
 	target.envelope = *item
+	if authorization := mailAuthorizationOf(ctx); authorization != nil {
+		target.records = handoffRecords{private: authorization.deps.privateProjects, known: authorization.deps.known}
+	}
 	handed, err = h.handOffToLegion(ctx, target)
 	if err != nil {
 		record.charge.published(bus.StoredAck{}, err)
@@ -339,6 +418,7 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 	var read legionEntryRead
 	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{
 		envelope: item, session: sessionID, read: &read,
+		records: handoffRecords{private: cfg.private, known: cfg.known},
 		reduceSender: func(original *contracts.EnvelopeSender, subject string) *contracts.EnvelopeSender {
 			var entry session.SessionEntry
 			if original != nil && cfg.private != nil {
@@ -348,6 +428,14 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 		},
 	})
 	switch {
+	case errors.Is(err, errLegionEntryUnread):
+		cfg.logger.DeliveryLog(slog.LevelWarn, "listener could not judge whose agent a legion hand-off is for", sessionID, item.Topic, item.EventID, "handoff_unjudged",
+			slog.String("error", err.Error()))
+		if cfg.lastTry(message) {
+			return false, read
+		}
+		cfg.deferredUnplaceable.take(message.metadata.Sequence.Stream)
+		sendAgentMessageBack(cfg, message, item, sessionID)
 	case err != nil:
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,

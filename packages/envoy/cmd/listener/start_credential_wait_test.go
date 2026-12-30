@@ -33,7 +33,7 @@ import (
 
 const (
 	listenerTryInstance = "start-try"
-	listenerTryName     = "envoy-listener " + listenerTryInstance
+	listenerTryName     = "envoy-listener " + listenerTryInstance + bus.PrivacyRequiredSuffix
 )
 
 const streamInfoSubject = "$JS.API.STREAM.INFO." + bus.Stream

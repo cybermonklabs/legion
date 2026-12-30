@@ -197,7 +197,7 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 
 		l.arm(t, listenertest.CensusHookStoppingBeforeRecord)
 		l.Terminate(t)
-		l.WaitForOutput(t, "connection closed name=envoy-relay-sockets")
+		l.WaitForOutput(t, `connection closed name="envoy-relay-sockets `)
 		l.release(t, listenertest.CensusHookSocketBeforeAttach)
 		if code, text := fifth.closeCode(10 * time.Second); code != websocket.CloseServiceRestart || text != relaySocketReasonStopping {
 			t.Fatalf("the fifth socket was closed %d %q, want the stopping close %d %q", code, text, websocket.CloseServiceRestart, relaySocketReasonStopping)

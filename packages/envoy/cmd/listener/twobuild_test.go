@@ -906,11 +906,11 @@ func tbReleasedLinkDrop(t *testing.T, old, plain string) {
 	oldNames := connections.connectionNames()
 	mainName, sessionName := "", ""
 	for _, name := range oldNames {
-		if name == "envoy" || strings.HasPrefix(name, "envoy legion@") || name == mpReceiveConnection(oldA.instance) ||
-			strings.HasPrefix(name, mpReceiveConnection(oldA.instance)+" legion@") {
+		client, _, _ := strings.Cut(strings.TrimSuffix(name, bus.PrivacyRequiredSuffix), " legion@")
+		switch client + bus.PrivacyRequiredSuffix {
+		case "envoy" + bus.PrivacyRequiredSuffix, mpReceiveConnection(oldA.instance):
 			mainName = name
-		}
-		if name == mpSessionConsumerConnection || strings.HasPrefix(name, mpSessionConsumerConnection+" legion@") {
+		case mpSessionConsumerConnection:
 			sessionName = name
 		}
 	}

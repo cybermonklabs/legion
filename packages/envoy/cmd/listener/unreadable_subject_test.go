@@ -604,7 +604,7 @@ func TestTheProductionRelaySocketCountsAndLogsAnUnreadableStoredNotice(t *testin
 	errorLines := func() []string {
 		var found []string
 		for line := range strings.Lines(edge.Output.String()) {
-			if strings.Contains(line, "ERROR ") && strings.Contains(line, "name=envoy-relay-sockets") && strings.Contains(line, "subject="+agent) {
+			if strings.Contains(line, "ERROR ") && strings.Contains(line, `name="envoy-relay-sockets `) && strings.Contains(line, "subject="+agent) {
 				found = append(found, line)
 			}
 		}

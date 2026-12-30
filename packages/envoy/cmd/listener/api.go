@@ -75,7 +75,7 @@ func stoppedLastSeen(sessions *session.SessionRegistry, sessionID string, entry 
 }
 
 type roleSetResponse struct {
-	store.Interest
+	listenerwire.Interest
 	HolderEpoch uint64   `json:"holder_epoch,omitempty"`
 	Warnings    []string `json:"warnings,omitempty"`
 }
@@ -2298,6 +2298,10 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				}
 			}
 			tries := &takeoverTries{cfg: *d.delivery, claimant: body.SessionID, role: body.Role}
+			var unrecorded *store.InterestScope
+			if knownUnavailable || d.known == nil {
+				unrecorded = unrecordedScope(r)
+			}
 			item, granted, err := d.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
 				SessionID:         body.SessionID,
 				MachineID:         registration.MachineID,
@@ -2308,6 +2312,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				Soft:              body.Soft,
 				IfClaimRevision:   ifClaimRevision,
 				Supersedable:      supersedable,
+				Unrecorded:        unrecorded,
 				BeforeTry:         tries.beforeTry,
 				Sent:              sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"),
 			})
@@ -2439,7 +2444,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				}
 			}
 			item.Topics = shownTopics
-			answer := roleSetResponse{Interest: item, HolderEpoch: granted.HolderEpoch()}
+			answer := roleSetResponse{Interest: item.Wire(), HolderEpoch: granted.HolderEpoch()}
 			if roleWarning != "" {
 				answer.Warnings = []string{roleWarning}
 			}
@@ -2946,7 +2951,8 @@ func (d *listenerDeps) registerSession(
 	ctx context.Context,
 	budgetEnds time.Time,
 	machineID string,
-	body listenerwire.SubscribeRequest, planned []string, projects session.TokenProjects, brokerToken bool,
+	body listenerwire.SubscribeRequest, planned []string, projects session.TokenProjects, brokerToken, recorded bool,
+	unrecorded *store.InterestScope,
 	hold *edgeTopicHold,
 	notice *registrationGap,
 	move *registrationMove,
@@ -3010,6 +3016,7 @@ func (d *listenerDeps) registerSession(
 		}
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
+		plan.Recorded, plan.Unrecorded = recorded, unrecorded
 		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, notice, move, admissionPrincipal, admissionKey)
 		registered.dropped = dropped
 		if refusal != nil {
@@ -3469,6 +3476,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				return
 			}
 		}
+		recorded := err == nil && d.known != nil
+		var unrecorded *store.InterestScope
+		if !recorded {
+			unrecorded = unrecordedScope(r)
+		}
 		var released []string
 		if errors.Is(err, session.ErrKnownSessionsUnavailable) && hold != nil && hold.private != nil {
 			if err = admittedWithoutKnownSessions(ctx, d, hold.private, body.SessionID); err != nil {
@@ -3572,7 +3584,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			defer d.consumers.registrations.finish(body.SessionID, generation, nil)
 		}
 		recordedKey, proofHash, issueProof, rekey := admission.RegistrationKey(keyThumbprint, presentedProof, caller.ActsForPersonOf(admission.KeyPrincipal()))
-		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, hold, notice, move, logger, principal, recordedKey)
+		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, recorded, unrecorded, hold, notice, move, logger, principal, recordedKey)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			answerRefusal(refusal)

@@ -197,7 +197,7 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 
 const shutdownSignalLine = "received signal, shutting down"
 
-const roleLaneConnection = "envoy-role-lane"
+const roleLaneConnection = "envoy-role-lane" + bus.PrivacyRequiredSuffix
 
 func forwardWindowEndedBeforePublish(line string) bool {
 	var record struct {

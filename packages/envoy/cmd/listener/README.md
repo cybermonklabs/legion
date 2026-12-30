@@ -686,6 +686,7 @@ These concern the pods of one machine id:
 
 - `ENVOY_INSTANCE_ID`:
   The pod's instance name: the lease record's `holder`, `/healthz`'s `active_instance`, the `instance` field of every JSON log line, and the NATS client names (`envoy-listener <instance>`, `envoy-listener-lease <instance>`).
+  The name of each NATS connection that the listener opens ends in ` privacy-required`, after the build where the binary holds one.
   Default: the host name, the pod's name in Kubernetes.
   Go's text log lines carry no instance prefix, since the deployed text metric filters match by position.
 

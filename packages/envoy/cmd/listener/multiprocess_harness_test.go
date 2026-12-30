@@ -93,9 +93,11 @@ func mpStartPodAt(t *testing.T, binary, natsURL, dial, instance string, env ...s
 	return pod
 }
 
-func mpReceiveConnection(instance string) string { return "envoy-listener " + instance }
+func mpReceiveConnection(instance string) string {
+	return "envoy-listener " + instance + bus.PrivacyRequiredSuffix
+}
 
-const mpSessionConsumerConnection = "envoy-session-consumers"
+const mpSessionConsumerConnection = "envoy-session-consumers" + bus.PrivacyRequiredSuffix
 
 var mpSeeds sync.Map
 

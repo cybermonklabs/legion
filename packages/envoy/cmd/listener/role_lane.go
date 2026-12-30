@@ -204,7 +204,8 @@ func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler,
 	}
 	var queue string
 	client := openStartConnection(logger, start, "role lane connection failed; retrying", "core role subscription failed", roleLaneRefusedLine, func() (*bus.Client, error) {
-		laneClient, laneQueue, err := bus.ConnectRoleLane(cfg.NATSURLs, cfg.MachineID, handler, start.options()...)
+		laneClient, laneQueue, err := bus.ConnectRoleLane(cfg.NATSURLs, cfg.MachineID, handler,
+			append(start.options(), bus.WithName("envoy-role-lane"+bus.PrivacyRequiredSuffix))...)
 		queue = laneQueue
 		return laneClient, err
 	})

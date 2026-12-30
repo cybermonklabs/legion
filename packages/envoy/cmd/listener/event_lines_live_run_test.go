@@ -322,7 +322,7 @@ func (w *apiErrorAnswers) settle(t *testing.T) {
 
 func isListenerClient(client string) bool {
 	return strings.HasPrefix(client, "envoy-listener ") ||
-		slices.Contains([]string{"envoy-session-consumers", "envoy-role-lane", "envoy-relay-sockets"}, client)
+		slices.Contains([]string{"envoy-session-consumers", "envoy-role-lane", "envoy-relay-sockets"}, strings.TrimSuffix(client, bus.PrivacyRequiredSuffix))
 }
 
 func (w *apiErrorAnswers) durableInfo(durable string) (int, []string) {

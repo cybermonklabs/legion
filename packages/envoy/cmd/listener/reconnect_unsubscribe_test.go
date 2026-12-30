@@ -124,7 +124,7 @@ func waitConsumerConnectionEvent(t *testing.T, rig *sessionConsumerRig, from int
 	t.Helper()
 	testwait.Until(t, "the session-consumer connection to log "+event, func() (string, bool) {
 		logs := rig.harness.logs.String()[from:]
-		return logs, len(linesIn(logs, event, map[string]any{"name": "envoy-session-consumers"})) > 0
+		return logs, len(linesIn(logs, event, map[string]any{"name": "envoy-session-consumers" + bus.PrivacyRequiredSuffix})) > 0
 	})
 }
 

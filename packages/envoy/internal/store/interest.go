@@ -14,11 +14,12 @@ import (
 // listener's interest routes answer it as the listener's wire package declares it
 // (listenerwire.Interest, which Wire builds), and the two name the same JSON keys
 // (TestAnInterestAnswersEveryKeyTheWireDeclares). It is a type of its own rather than that one
-// because of unknown, which no answer carries.
+// because of Unrecorded and unknown, which no answer carries.
 //
 // A row is the session's subscriptions for the session's life, not for one of its processes. A
 // session whose process ends keeps them: the interest reaper stops the row of a session gone past
-// its grace (Registry.Reap) if it has subscriptions to keep (keptTopics). The session's next
+// its grace (Registry.Reap) if it has subscriptions to keep (keptTopics) or a scope that the
+// known-session store did not record (Unrecorded). The session's next
 // registration merges into the stopped row as into any other (mergeForUpsert), so a process
 // that resumes the session follows them again without naming them. A session that unsubscribes
 // the last of them or is deregistered (Registry.Remove) keeps its row with no topics. The reaper
@@ -35,7 +36,17 @@ type Interest struct {
 	UpdatedAt int64    `json:"updated_at"`
 	Stopped   bool     `json:"stopped,omitempty"`
 
+	Unrecorded *InterestScope `json:"unrecorded_scope,omitempty"`
+
 	unknown map[string]json.RawMessage
+}
+
+// InterestScope is the projects that the session's last registration or role claim named in its
+// token, where the known-session store could not record them. The session is judged by them beside
+// its record once it stopped. A registration that the store records clears them.
+type InterestScope struct {
+	Projects []string `json:"projects"`
+	Refused  []string `json:"refused_projects,omitempty"`
 }
 
 func (item Interest) Wire() listenerwire.Interest {
@@ -153,7 +164,11 @@ type InterestPlan struct {
 	// included. A plan with none leaves the merge as it is. A row or a known-session record that
 	// still holds one, until the session's next registration, counts the session as no recipient
 	// for it (cmd/listener's recipientCounts).
-	LeftOut    []string
+	LeftOut []string
+	// Unrecorded replaces the row's scope of that name where it is not nil, or where Recorded says
+	// that the known-session store holds the scope of the registration that plans.
+	Unrecorded *InterestScope
+	Recorded   bool
 	Revision   uint64
 	WasStopped bool
 	read       interestRead

@@ -44,6 +44,7 @@ type RoleClaimRequest struct {
 	Soft              bool
 	IfClaimRevision   *uint64
 	Supersedable      []string
+	Unrecorded        *InterestScope
 	BeforeTry         func(ctx context.Context, read RoleClaim) error
 	Sent              bus.Sent
 }
@@ -85,7 +86,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		}
 	}
 
-	item, err := r.mergeStoredRow(tries, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent)
+	item, err := r.mergeStoredRow(tries, Interest{SessionID: req.SessionID, MachineID: req.MachineID, Unrecorded: req.Unrecorded}, []string{roleTopic}, req.Sent)
 	if err != nil {
 		return Interest{}, RoleClaim{}, &ClaimantRowError{Err: err}
 	}
@@ -245,7 +246,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	oldSessionID = oldClaim.HolderSessionID
 	r.setOwnRoleHolder(req.Role, req.SessionID, revision, epoch)
 	ensureCtx, _, cancelEnsure := r.claimCleanupContext(ctx)
-	if ensured, ensureErr := r.mergeStoredRow(ensureCtx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent); ensureErr == nil {
+	if ensured, ensureErr := r.mergeStoredRow(ensureCtx, Interest{SessionID: req.SessionID, MachineID: req.MachineID, Unrecorded: req.Unrecorded}, []string{roleTopic}, req.Sent); ensureErr == nil {
 		item = ensured
 	} else {
 		r.logger().Warn("registry role claim could not confirm its role topic on the claimant's interest record",

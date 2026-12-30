@@ -22,7 +22,7 @@ import (
 )
 
 func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart) (*bus.Client, error) {
-	name := bus.WithName("envoy-listener " + instance)
+	name := bus.WithName("envoy-listener " + instance + bus.PrivacyRequiredSuffix)
 	var reader streamReader
 	switch {
 	case edge != nil:
@@ -42,7 +42,7 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, st
 }
 
 func connectRelaySockets(cfg config.Service, edge *edgeGrant, start *natsStart) (*bus.Client, error) {
-	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection()}, start.options())...)
+	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithName("envoy-relay-sockets" + bus.PrivacyRequiredSuffix), bus.WithSilentCutDetection()}, start.options())...)
 }
 
 type streamReadFailed struct{ err error }

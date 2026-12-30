@@ -54,6 +54,7 @@ func TestADeliveryHandOffOnlyRemovesWhatTheDaemonsProjectMayNotSeeOfTheOriginalS
 			private.now = harness.sessionClock.Now
 			private.recordRead([]string{"PRIV"}, "", private.now())
 			known := openKnownSessionsOn(t, harness.client.Conn, harness.sessionClock.Now)
+			registerScoped(t, known, "person", []string{"INFRA", "PRIV"}, target)
 			entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/original/folder", Title: "original title", Projects: row.senderProjects}
 			if _, err := harness.registry.Upsert(store.Interest{SessionID: sender, MachineID: entry.MachineID, Dir: entry.Dir}, nil); err != nil {
 				t.Fatalf("record the sender's interest: %v", err)

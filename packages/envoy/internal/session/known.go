@@ -225,6 +225,7 @@ type knownSessionsOpts struct {
 	counters   KnownSessionCounters
 	bucketWrap bus.KeyValueWrap
 	repairs    func(error)
+	unrecorded UnrecordedScopes
 }
 
 func WithKnownSessionReplicas(n int) KnownSessionsOption {
@@ -255,6 +256,14 @@ type ListedSession struct {
 
 func WithKnownSessionTouches(touches KnownSessionTouches) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.touches = touches }
+}
+
+// UnrecordedScopes answers the scope of a session's last registration or role claim that this store
+// could not record, nil for none.
+type UnrecordedScopes func(sessionID string) (*store.InterestScope, error)
+
+func WithUnrecordedScopes(scopes UnrecordedScopes) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.unrecorded = scopes }
 }
 
 type KnownSessionCounters struct {
@@ -302,6 +311,7 @@ type KnownSessions struct {
 	counters         KnownSessionCounters
 	bucketWrap       bus.KeyValueWrap
 	repairs          func(error)
+	unrecorded       UnrecordedScopes
 
 	mu                sync.RWMutex
 	records           kvwatch.Copy[knownRow]
@@ -353,6 +363,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
 		repairs:      opts.repairs,
+		unrecorded:   opts.unrecorded,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
 		markers:      kvchunk.NewMarkers(),
@@ -620,6 +631,14 @@ func (s *KnownSessions) Get(sessionID string) (KnownSession, bool) {
 	}
 	row, ok := s.cached(sessionID)
 	return row.session(), ok
+}
+
+// UnrecordedScope answers the scope that a session's record lacks (UnrecordedScopes).
+func (s *KnownSessions) UnrecordedScope(sessionID string) (*store.InterestScope, error) {
+	if s == nil || s.unrecorded == nil {
+		return nil, nil
+	}
+	return s.unrecorded(sessionID)
 }
 
 func (s *KnownSessions) cached(sessionID string) (knownRow, bool) {

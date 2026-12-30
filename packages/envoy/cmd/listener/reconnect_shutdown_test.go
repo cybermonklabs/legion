@@ -610,7 +610,7 @@ func TestListenerReconnectWhileWaitingOutABindingShutsDownAfterForwardingRoles(t
 	relay.arm("$JS.API.CONSUMER.INFO.", 2)
 	testwait.Receive(t, "the listener's durable read to reach the controlled relay", relay.swallowed)
 	relay.drop()
-	listener.WaitForOutput(t, `envoy nats reconnected name="envoy-listener `, "envoy nats reconnected name=envoy-role-lane ")
+	listener.WaitForOutput(t, `envoy nats reconnected name="envoy-listener `, `envoy nats reconnected name="envoy-role-lane `)
 	output := listener.Output.String()
 	if line := firstErrorLine(output); line != "" {
 		t.Fatalf("the reconnect during the wait logged ERROR: %s", line)

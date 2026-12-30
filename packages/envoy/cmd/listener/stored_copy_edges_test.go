@@ -92,6 +92,30 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 	})
 }
 
+func TestAMessageStoredUnderAnotherKeyIsReadByNoRequestAndItsKeyShownToNone(t *testing.T) {
+	t.Parallel()
+	const topic, anothersKey = "notifications.team.another-key", bus.PublishDedupePrefix + "legion-priv-priv-7-architect"
+	another := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_another", Text: "another's words"}, topic, anothersKey)
+	data, err := json.Marshal(another)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := &standInReader{stored: &bus.StoredMessage{Sequence: 7, Subject: topic, Data: data}}
+	item := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_asking", Text: "its own words"}, topic, bus.PublishDedupePrefix+uuid.NewString())
+	duplicateVerdict := func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
+		return bus.StoredAck{Sequence: 7, Duplicate: true}, nil
+	}
+	_, err = publishHeld(t.Context(), reader, duplicateVerdict, &requestRecord{}, senderOf(httptest.NewRequest(http.MethodPost, publishRoute, nil), item), &item)
+	if !errors.Is(err, errStoredCopyUnread) {
+		t.Fatalf("a sequence that holds a message under another key answers %v, want errStoredCopyUnread", err)
+	}
+	recorder := httptest.NewRecorder()
+	writeBusUnavailable(recorder, err)
+	if body := recorder.Body.String(); recorder.Code != http.StatusServiceUnavailable || strings.Contains(body, anothersKey) {
+		t.Fatalf("the request is answered %d %s, want 503 with no key of the message it is not shown", recorder.Code, body)
+	}
+}
+
 func TestARepeatAfterTheStreamForgetsTheIdStoresANewCopy(t *testing.T) {
 	t.Parallel()
 	rig, _ := newSenderLimitRigOnServer(t, bus.WithKeepInterval(backgroundReadsHeld))
