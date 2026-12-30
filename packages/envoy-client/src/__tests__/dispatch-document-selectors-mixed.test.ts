@@ -667,7 +667,10 @@ describe("mixed selectors", () => {
         version: 1,
       })
     ).resolves.toMatchObject({ text: expect.stringContaining(id) });
-    expect(subject.payloads).toEqual([`/api/v1/artifacts/${id}/versions/1`]);
+    expect(subject.payloads).toEqual([
+      `/api/v1/artifacts/${id}/versions/1`,
+      `/api/v1/artifacts/${id}/reviews`,
+    ]);
   });
 
   test("the issue spec and its canonical block refer to its primary record", async () => {

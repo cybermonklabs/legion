@@ -451,7 +451,7 @@ async function recordedVersionReview(
 ): Promise<VersionApprovalReview | undefined> {
   const { artifact, issue } = resolved;
   if (cut === undefined) {
-    const reviews = await client.getArtifactReviews(artifact.id);
+    const reviews = await client.getArtifactReviews(resolved.artifact.id);
     const index = reviews.findIndex((review) => review.version === version);
     const review = reviews[index];
     if (review?.state !== "approved" || review.carries_version !== undefined) return review;
@@ -477,7 +477,7 @@ async function recordedVersionReview(
   while (true) {
     const page =
       issue === undefined
-        ? await client.getArtifactEvents(artifact.id, after, pageSize, cut)
+        ? await client.getArtifactEvents(resolved.artifact.id, after, pageSize, cut)
         : await client.getIssueEvents(issue.key, after, pageSize, cut);
     for (const event of page) {
       if (event.type !== "artifact.approved" && event.type !== "artifact.changes_requested")

@@ -158,7 +158,7 @@ export function fixture(
       });
     }
     if (
-      (itemChild && (itemPart === "asks" || itemPart === "comments")) ||
+      (itemChild && (itemPart === "asks" || itemPart === "comments" || itemPart === "reviews")) ||
       /^\/api\/v1\/issues\/[^/]+\/comments$/.test(path)
     )
       return json([]);

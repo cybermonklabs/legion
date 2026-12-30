@@ -58,6 +58,7 @@ function recordedCommand(
         return Response.json({ markdown, version: 1, token: "t", blocks: [] });
       case `${metadata}/asks`:
       case `${metadata}/comments`:
+      case `${metadata}/reviews`:
         return Response.json([]);
       default:
         throw new Error(`Unexpected fixture request: ${wire}`);
@@ -263,9 +264,9 @@ test("document request classification follows a 307 to served metadata only in f
 });
 
 test.each([
-  ["live text", {}, body],
-  ["a pinned version", { version: 1 }, `${metadata}/versions/1`],
-] as const)("dispatch doc-read fetches %s after resolving the exact ID", async (_, args, path) => {
+  ["live text", {}, [body]],
+  ["a pinned version", { version: 1 }, [`${metadata}/versions/1`, `${metadata}/reviews`]],
+] as const)("dispatch doc-read fetches %s after resolving the exact ID", async (_, args, paths) => {
   const requested = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const { result, served, refused } = recordedCommand("dispatch_doc_read", {
@@ -291,7 +292,11 @@ test.each([
   expect((await result).text).toContain(markdown);
   expect(served[0]).toBe(`GET ${metadata}`);
   expect(served.slice(1).sort()).toEqual(
-    [`GET ${path}`, `GET ${metadata}/asks`, `GET ${metadata}/comments`].sort()
+    [
+      ...paths.map((path) => `GET ${path}`),
+      `GET ${metadata}/asks`,
+      `GET ${metadata}/comments`,
+    ].sort()
   );
 });
 
