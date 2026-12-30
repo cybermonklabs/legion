@@ -1,0 +1,402 @@
+//go:build natslive
+
+package native_test
+
+import (
+	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const sessionCallID = "0123456789abcdef0123456789abcdef"
+
+type sessionMailVector struct {
+	Name     string          `json:"name"`
+	Body     string          `json:"body"`
+	Decoded  json.RawMessage `json:"decoded"`
+	Encoded  string          `json:"encoded"`
+	ReadOnly bool            `json:"read_only"`
+	Refused  bool            `json:"refused"`
+	Reason   string          `json:"reason"`
+	Faults   []string        `json:"faults"`
+	Session  string          `json:"session"`
+	Headers  [][2]string     `json:"headers"`
+	Written  *struct {
+		Headers [][2]string `json:"headers"`
+		Body    string      `json:"body"`
+	} `json:"written"`
+}
+
+func (v sessionMailVector) wantDecoded(t *testing.T, decoded map[string]any) {
+	t.Helper()
+	var want, got any
+	if err := json.Unmarshal(v.Decoded, &want); err != nil {
+		t.Fatalf("the vector's decoded: %v", err)
+	}
+	raw, err := json.Marshal(decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	faults := takeFaults(got)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("decoded %s, want %s", raw, v.Decoded)
+	}
+	if !slices.EqualFunc(faults, v.Faults, strings.HasSuffix) {
+		t.Fatalf("the faults are %q, want ones that end in %q", faults, v.Faults)
+	}
+}
+
+func takeFaults(value any) (faults []string) {
+	switch value := value.(type) {
+	case []any:
+		for _, item := range value {
+			faults = append(faults, takeFaults(item)...)
+		}
+	case map[string]any:
+		if fault, is := value["fault"].(string); is {
+			faults = append(faults, fault)
+			delete(value, "fault")
+		}
+		for _, name := range []string{"result", "given_again", "copies", "copy"} {
+			faults = append(faults, takeFaults(value[name])...)
+		}
+	}
+	return faults
+}
+
+func sessionMailCodec[T any](decode func([]byte) (T, error), encode func(T) ([]byte, error), plain func(T) map[string]any) func(*testing.T, sessionMailVector) {
+	return func(t *testing.T, v sessionMailVector) {
+		value, err := decode([]byte(v.Body))
+		if v.Refused {
+			if err == nil || !strings.HasSuffix(err.Error(), v.Reason) {
+				t.Fatalf("decoded %+v with error %v, want a refusal that ends in %q", value, err, v.Reason)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		v.wantDecoded(t, plain(value))
+		encoded, err := encode(value)
+		if v.ReadOnly {
+			if err == nil {
+				t.Fatalf("a value of a later release was written: %s", encoded)
+			}
+			return
+		}
+		written := v.Body
+		if v.Encoded != "" {
+			written = v.Encoded
+		}
+		if err != nil || string(encoded) != written {
+			t.Fatalf("encoded %s (%v), want %s", encoded, err, written)
+		}
+	}
+}
+
+func set(fields map[string]any, name string, value any) {
+	if !reflect.ValueOf(value).IsZero() {
+		fields[name] = value
+	}
+}
+
+func plainPlaces(places map[string]native.SessionPlace) map[string]any {
+	fields := map[string]any{}
+	for session, p := range places {
+		fields[session] = map[string]any{"seq": p.Seq, "log_id": p.LogID, "log_seq": p.LogSeq}
+	}
+	return fields
+}
+
+func plainGaps(gaps []native.SessionMailGap) []any {
+	list := []any{}
+	for _, g := range gaps {
+		fields := map[string]any{"kind": g.Kind, "session": g.Session, "mailbox_id": g.MailboxID, "since": g.Since}
+		set(fields, "last_lost", g.LastLost)
+		list = append(list, fields)
+	}
+	return list
+}
+
+func plainSessionCopies(copies []native.SessionMailCopy) []any {
+	list := []any{}
+	for _, c := range copies {
+		list = append(list, plainSessionCopy(c))
+	}
+	return list
+}
+
+func plainSessionCopy(c native.SessionMailCopy) map[string]any {
+	fields := map[string]any{"session": c.Session, "seq": c.Seq, "log_id": c.LogID, "log_seq": c.LogSeq, "message_id": c.MessageID, "kind": c.Kind}
+	if c.ListSeq != 0 {
+		fields["before"], fields["list_seq"] = c.Before, c.ListSeq
+	}
+	switch {
+	case c.Fault != "":
+		fields["kind"], fields["fault"] = "unreadable", c.Fault
+		set(fields, "word", c.Kind)
+		if named := (native.SessionMailCopy{
+			Session: c.Session, Seq: c.Seq, Before: c.Before, LogID: c.LogID, LogSeq: c.LogSeq, ListSeq: c.ListSeq, MessageID: c.MessageID, Kind: c.Kind, Fault: c.Fault,
+		}); !reflect.DeepEqual(c, named) {
+			fields["kind"] = "half read"
+		}
+		return fields
+	case c.Kind == native.SessionMailCopyKindMessage, c.Kind == native.SessionMailCopyKindTooLarge:
+		fields["publication_digest"], fields["publisher"], fields["mention_dedupe_keys"] = c.PublicationDigest, c.Publisher, c.MentionDedupeKeys
+		fields["origin_subject"], fields["body"] = c.OriginSubject, c.Body
+	case c.Kind != native.SessionMailCopyKindProjectRemoved:
+		fields["kind"], fields["word"] = native.RefuseKindNewerFormat, c.Kind
+		return fields
+	}
+	fields["first_at"], fields["origin_project"] = c.FirstAt, c.OriginProject
+	set(fields, "handled_elsewhere", c.HandledElsewhere)
+	return fields
+}
+
+func liveHeaders(pairs [][2]string) native.Headers {
+	var headers native.Headers
+	for _, pair := range pairs {
+		headers = append(headers, native.HeaderField{Name: pair[0], Value: pair[1]})
+	}
+	return headers
+}
+
+func runLiveCopy(t *testing.T, v sessionMailVector) {
+	live, err := native.DecodeSessionLiveCopy(v.Session, liveHeaders(v.Headers).Map(), []byte(v.Body))
+	if v.Refused {
+		if err == nil || !strings.HasSuffix(err.Error(), v.Reason) {
+			t.Fatalf("decoded %+v with error %v, want a refusal that ends in %q", live, err, v.Reason)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := map[string]any{"kind": live.Kind, "seq": live.Seq}
+	if live.Kind != native.SessionLiveGap {
+		fields = plainSessionCopy(live.SessionMailCopy)
+	}
+	v.wantDecoded(t, map[string]any{"mailbox_id": live.MailboxID, "copy": fields})
+	live.Seq = 0
+	headers, body, err := native.EncodeSessionLiveCopy(live)
+	if v.ReadOnly {
+		if err == nil {
+			t.Fatalf("a copy that this release does not write was written: %v %s", headers, body)
+		}
+		return
+	}
+	if err != nil || !slices.Equal(headers, liveHeaders(v.Written.Headers)) || string(body) != v.Written.Body {
+		t.Fatalf("encoded %v %s (%v), want %v", headers, body, err, v.Written)
+	}
+}
+
+func plainSessionAnswer(id string, refusal *native.SessionCallRefusal, result map[string]any) map[string]any {
+	fields := map[string]any{"request_id": id}
+	if refusal == nil {
+		fields["result"] = result
+		return fields
+	}
+	reason := map[string]any{"code": refusal.Code}
+	set(reason, "retry_after_ms", refusal.RetryAfterMs)
+	set(reason, "mailbox_id", refusal.MailboxID)
+	fields["refusal"] = reason
+	return fields
+}
+
+func plainMailRequest(c native.SessionMailRequest) map[string]any {
+	fields := map[string]any{"request_id": c.RequestID, "after": c.After}
+	set(fields, "mailbox_id", c.MailboxID)
+	set(fields, "reach", c.Reach)
+	return fields
+}
+
+func plainMailAnswer(a native.SessionCallAnswer[native.SessionMailPage]) map[string]any {
+	if a.Result == nil {
+		return plainSessionAnswer(a.RequestID, a.Refusal, nil)
+	}
+	p := a.Result
+	fields := map[string]any{
+		"mailbox_id": p.MailboxID, "log_id": p.LogID, "through": plainPlaces(p.Through), "more": p.More,
+		"gaps": plainGaps(p.Gaps), "given_again": plainSessionCopies(p.GivenAgain), "copies": plainSessionCopies(p.Copies),
+	}
+	set(fields, "retry_after_ms", p.RetryAfterMs)
+	if h := p.HostHandled; h != nil {
+		fields["host_handled"] = map[string]any{"log_id": h.LogID, "log_seq": h.LogSeq, "message_id": h.MessageID}
+	}
+	return plainSessionAnswer(a.RequestID, a.Refusal, fields)
+}
+
+func plainSessionReceipt(c native.SessionReceiptRequest) map[string]any {
+	fields := map[string]any{
+		"request_id": c.RequestID, "mailbox_id": c.MailboxID, "log_id": c.LogID, "places": plainPlaces(c.Places),
+		"handled": nil, "gaps": plainGaps(c.Gaps), "given_again": c.GivenAgain,
+	}
+	if h := c.Handled; h != nil {
+		fields["handled"] = map[string]any{"log_id": h.LogID, "log_seq": h.LogSeq, "message_id": h.MessageID}
+	}
+	return fields
+}
+
+func plainReceiptAnswer(a native.SessionCallAnswer[native.SessionPlaces]) map[string]any {
+	if a.Result == nil {
+		return plainSessionAnswer(a.RequestID, a.Refusal, nil)
+	}
+	return plainSessionAnswer(a.RequestID, a.Refusal, map[string]any{
+		"mailbox_id": a.Result.MailboxID, "log_id": a.Result.LogID, "places": plainPlaces(a.Result.Places),
+	})
+}
+
+func plainSessionRefuse(c native.SessionRefuseRequest) map[string]any {
+	reason := map[string]any{"kind": c.Reason.Kind}
+	set(reason, "case", c.Reason.Case)
+	set(reason, "format", c.Reason.Format)
+	return map[string]any{"request_id": c.RequestID, "mailbox_id": c.MailboxID, "session": c.Session, "seq": c.Seq, "reason": reason}
+}
+
+func TestSessionMailVectors(t *testing.T) {
+	codecs := map[string]func(*testing.T, sessionMailVector){
+		"mail_requests":    sessionMailCodec(native.DecodeSessionMailRequest, native.EncodeSessionMailRequest, plainMailRequest),
+		"mail_answers":     sessionMailCodec(native.DecodeSessionMailAnswer, native.EncodeSessionMailAnswer, plainMailAnswer),
+		"receipt_requests": sessionMailCodec(native.DecodeSessionReceiptRequest, native.EncodeSessionReceiptRequest, plainSessionReceipt),
+		"receipt_answers":  sessionMailCodec(native.DecodeSessionReceiptAnswer, native.EncodeSessionReceiptAnswer, plainReceiptAnswer),
+		"refuse_requests":  sessionMailCodec(native.DecodeSessionRefuseRequest, native.EncodeSessionRefuseRequest, plainSessionRefuse),
+		"live_copies":      runLiveCopy,
+		"refuse_answers": sessionMailCodec(native.DecodeSessionRefuseAnswer, native.EncodeSessionRefuseAnswer, func(a native.SessionCallAnswer[native.SessionRefuseResult]) map[string]any {
+			if a.Result == nil {
+				return plainSessionAnswer(a.RequestID, a.Refusal, nil)
+			}
+			return plainSessionAnswer(a.RequestID, a.Refusal, map[string]any{"status": a.Result.Status})
+		}),
+	}
+	var tables map[string]json.RawMessage
+	readVectors(t, "session-mail", &tables)
+	delete(tables, "description")
+	if len(tables) != len(codecs) {
+		t.Errorf("the vectors hold %d tables, and %d codecs run", len(tables), len(codecs))
+	}
+	for table, run := range codecs {
+		var vectors []sessionMailVector
+		if err := json.Unmarshal(tables[table], &vectors); err != nil {
+			t.Fatalf("%s: %v", table, err)
+		}
+		refused := func(v sessionMailVector) bool { return v.Refused }
+		if !slices.ContainsFunc(vectors, refused) || !slices.ContainsFunc(vectors, func(v sessionMailVector) bool { return !v.Refused }) {
+			t.Errorf("%s holds no body that is read or none that is refused", table)
+		}
+		for _, v := range vectors {
+			t.Run(table+"/"+v.Name, func(t *testing.T) { run(t, v) })
+		}
+	}
+}
+
+func TestAWrongSessionRequestIsNamedByItsID(t *testing.T) {
+	const bad = `{"request_id":"` + sessionCallID + `"}`
+	for body, want := range map[string]string{bad: sessionCallID, `{"request_id":"x"}`: "", "[]": ""} {
+		read, mailErr := native.DecodeSessionMailRequest([]byte(body))
+		receipt, receiptErr := native.DecodeSessionReceiptRequest([]byte(body))
+		refuse, refuseErr := native.DecodeSessionRefuseRequest([]byte(body))
+		if mailErr == nil || receiptErr == nil || refuseErr == nil {
+			t.Errorf("%s was read: %v, %v, %v", body, mailErr, receiptErr, refuseErr)
+		}
+		if read.RequestID != want || receipt.RequestID != want || refuse.RequestID != want {
+			t.Errorf("%s is named %q, %q and %q, want %q", body, read.RequestID, receipt.RequestID, refuse.RequestID, want)
+		}
+	}
+}
+
+func TestASessionReadWithoutANumberNamesNoMailbox(t *testing.T) {
+	read := native.SessionMailRequest{RequestID: sessionCallID, MailboxID: "m"}
+	for reach, want := range map[uint64]bool{0: false, 1: true} {
+		read.Reach = reach
+		raw, err := native.EncodeSessionMailRequest(read)
+		if err != nil || strings.Contains(string(raw), "mailbox_id") != want {
+			t.Errorf("a read with the number %d heard of is %s (%v), and names its mailbox %t", reach, raw, err, want)
+		}
+	}
+}
+
+func TestASessionCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
+	receipt := func(change func(*native.SessionReceiptRequest)) error {
+		c := native.SessionReceiptRequest{
+			RequestID: sessionCallID, MailboxID: "m", LogID: "l", Places: map[string]native.SessionPlace{"ses_a": {Seq: 1, LogID: "l", LogSeq: 1}},
+		}
+		change(&c)
+		_, err := native.EncodeSessionReceiptRequest(c)
+		return err
+	}
+	refusal := func(r native.SessionCallRefusal) error {
+		_, err := native.EncodeSessionRefuseAnswer(native.SessionCallAnswer[native.SessionRefuseResult]{RequestID: sessionCallID, Refusal: &r})
+		return err
+	}
+	if err := receipt(func(*native.SessionReceiptRequest) {}); err != nil {
+		t.Fatal(err)
+	}
+	if err := refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 1}); err != nil {
+		t.Fatal(err)
+	}
+	_, both := native.EncodeSessionRefuseAnswer(native.SessionCallAnswer[native.SessionRefuseResult]{
+		RequestID: sessionCallID, Result: &native.SessionRefuseResult{Status: native.SessionRefuseStatusRefused}, Refusal: &native.SessionCallRefusal{Code: native.SessionCallRefusalNoList},
+	})
+	_, neither := native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: sessionCallID})
+	message := native.SessionMailCopy{
+		Session: "ses_a", Seq: 1, LogID: "l", LogSeq: 1, ListSeq: 1, MessageID: strings.Repeat("a", 64), Kind: native.SessionMailCopyKindMessage,
+		FirstAt: 1, PublicationDigest: strings.Repeat("b", 64), Publisher: "dispatch", OriginSubject: "notifications.dispatch", Body: "{}",
+	}
+	live := func(change func(*native.SessionMailCopy)) error {
+		c := native.SessionLiveCopy{MailboxID: "m", SessionMailCopy: message}
+		change(&c.SessionMailCopy)
+		_, _, err := native.EncodeSessionLiveCopy(c)
+		return err
+	}
+	page := func(change func(*native.SessionMailCopy)) error {
+		c := message
+		c.HandledElsewhere = native.SessionHandledElsewhereNo
+		change(&c)
+		_, err := native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: sessionCallID, Result: &native.SessionMailPage{
+			MailboxID: "m", LogID: "l", Through: map[string]native.SessionPlace{"ses_a": {Seq: 1, LogID: "l", LogSeq: 1}}, Copies: []native.SessionMailCopy{c},
+		}})
+		return err
+	}
+	for name, write := range map[string]func(func(*native.SessionMailCopy)) error{"live": live, "page": page} {
+		if err := write(func(*native.SessionMailCopy) {}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := write(func(c *native.SessionMailCopy) { c.Fault = "no text" }); (err == nil) != (name == "page") {
+			t.Errorf("%s: a copy that could not be read is answered with %v", name, err)
+		}
+	}
+	for name, err := range map[string]error{
+		"a request with a short id": receipt(func(c *native.SessionReceiptRequest) { c.RequestID = "x" }),
+		"places without their log":  receipt(func(c *native.SessionReceiptRequest) { c.LogID = "" }),
+		"a place of no session": receipt(func(c *native.SessionReceiptRequest) {
+			c.Places["a.b"] = native.SessionPlace{Seq: 1, LogID: "l", LogSeq: 1}
+		}),
+		"a place past 2^53 - 1": receipt(func(c *native.SessionReceiptRequest) {
+			c.Places["ses_a"] = native.SessionPlace{Seq: 1 << 53, LogID: "l", LogSeq: 1}
+		}),
+		"a place with no log":             receipt(func(c *native.SessionReceiptRequest) { c.Places["ses_a"] = native.SessionPlace{Seq: 1, LogSeq: 1} }),
+		"an id that is not UTF-8":         receipt(func(c *native.SessionReceiptRequest) { c.GivenAgain = []string{"\xff"} }),
+		"a wait beside no_list":           refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalNoList, RetryAfterMs: 1}),
+		"a mailbox beside no_list":        refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalNoList, MailboxID: "m"}),
+		"another mailbox without its id":  refusal(native.SessionCallRefusal{Code: native.SessionCallRefusalOtherMailbox}),
+		"a status beside a refusal":       both,
+		"neither a page nor a refusal":    neither,
+		"a copy with a short digest":      page(func(c *native.SessionMailCopy) { c.PublicationDigest = "4" }),
+		"a copy with no kind":             page(func(c *native.SessionMailCopy) { c.Kind, c.MessageID = "", "4" }),
+		"a live copy of a later kind":     live(func(c *native.SessionMailCopy) { c.Kind = "digest-2" }),
+		"a live copy with a short digest": live(func(c *native.SessionMailCopy) { c.PublicationDigest = "4" }),
+		"a live copy with a short id":     live(func(c *native.SessionMailCopy) { c.MessageID = "4" }),
+		"a live copy with a page's word":  live(func(c *native.SessionMailCopy) { c.HandledElsewhere = native.SessionHandledElsewhereNo }),
+	} {
+		if err == nil {
+			t.Errorf("%s was written", name)
+		}
+	}
+}
