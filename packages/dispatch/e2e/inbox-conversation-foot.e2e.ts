@@ -1929,7 +1929,7 @@ test("replies at the foot at 1440 px: the folded line names who wrote the newest
   const [writer = "", when = "", words = ""] = parts;
   expect(writer, "who wrote the newest reply").not.toBe("");
   expect(writer, "the agent wrote it, not the reader").not.toBe("You");
-  expect(when, "when the newest reply was written").toMatch(/\d|now/i);
+  expect(when, "when the newest reply was written").toMatch(/^(just now|\d+[mhd])$/);
   expect(words, "the newest reply's first words").toContain(AGENT_ANSWERS.slice(0, 24));
   await expect(line(card).locator("[data-foot-line-count]")).toContainText("2");
 });
