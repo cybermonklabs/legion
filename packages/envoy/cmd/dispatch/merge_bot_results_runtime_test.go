@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -436,15 +437,18 @@ func runtimeResultsWarmRecord(t *testing.T) {
 	}
 	endedSinceHeld := func(output string) (ended int, open bool) {
 		held := false
-		for line := range strings.Lines(output) {
-			fields := groupCancelLogFields(strings.TrimRight(line, "\n"))
-			switch fields["msg"] {
+		for _, line := range dispatchlog.ServerLines(output) {
+			field := func(name string) string {
+				value, _ := line.Field(name)
+				return value
+			}
+			switch line.Message {
 			case "dispatch: merge window: computed the check-run plan":
-				held = held || fields["head"] == lower && fields["title"] == "Held by #1, #3"
+				held = held || field("head") == lower && field("title") == "Held by #1, #3"
 			case "dispatch: merge window pass":
 				open = true
 			case "dispatch duty: leased pass ran":
-				if fields["lease"] == "merge-window" {
+				if field("lease") == "merge-window" {
 					open = false
 					if held {
 						ended++

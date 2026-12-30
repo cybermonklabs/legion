@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -68,25 +67,9 @@ func requireReadyz(t *testing.T, baseURL string, bound time.Duration, missing ..
 	}
 }
 
-func waitListening(t *testing.T, p *dispatchProcess) {
-	t.Helper()
-	listening := p.listeningLine()
-	testwait.Eventually(t, "Dispatch to log "+listening, func() bool {
-		select {
-		case <-p.Exited:
-			return true
-		default:
-			return strings.Contains(p.Output.String(), listening)
-		}
-	})
-	if !strings.Contains(p.Output.String(), listening) {
-		t.Fatalf("Dispatch exited before it logged %q:\n%s", listening, p.Output)
-	}
-}
-
 func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
 	t.Helper()
-	waitListening(t, p)
+	p.waitForLoggedLine(t, time.Minute, p.listeningWant())
 	var last readyzObservation
 	defer func() {
 		if !last.matches(missing) {
@@ -159,7 +142,7 @@ func TestReadyzNamesTheDatabaseWhileItIsUnreachableAndRecovers(t *testing.T) {
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "database")
 	requireStartingRoutes(t, p)
-	p.WaitForOutput(t, `msg="dispatch: open database; retrying"`)
+	p.awaitLoggedLine(t, logLine("dispatch: open database; retrying"))
 	blocked.Store(false)
 	waitReadyz(t, p)
 	p.waitHealthy(t)
@@ -383,7 +366,7 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 
 	blocked.Store(true)
 	link.cut()
-	p.awaitLog(t, `msg="dispatch: database connection failed during registration; retrying"`)
+	p.awaitLoggedLine(t, logLine("dispatch: database connection failed during registration; retrying"))
 	waitReadyz(t, p, "registry", "database")
 	for end := time.Now().Add(3 * readinessPollPeriod); time.Now().Before(end); {
 		requireReadyz(t, p.url(""), time.Second, "registry", "database")
