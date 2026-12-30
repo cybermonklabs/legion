@@ -361,6 +361,18 @@ func TestAPageThatLeavesWhileItWaitsForSpaceIsNotRefused(t *testing.T) {
 	if refused := service.RoomFigures().RefusedPages; refused != 0 {
 		t.Errorf("%d pages are counted as refused, want none for a page that left", refused)
 	}
+
+	// The page above can leave before it reaches the wait, so the wait itself gets a page that left.
+	gone, leave := context.WithCancel(t.Context())
+	leave()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := service.takeSpace(gone, ids[1], service.roomSlots.limit)
+		ended <- err
+	}()
+	if err := testwait.Receive(t, "the wait for space to end with its page", ended); !errors.Is(err, context.Canceled) {
+		t.Errorf("the wait for space of a page that left ended with %v, want its page's end", err)
+	}
 }
 
 func TestARefusalForTheConnectionCapCallsNoDocumentTooLarge(t *testing.T) {

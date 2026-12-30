@@ -61,21 +61,27 @@ func (s *Service) reserveRoom(ctx context.Context, room string) (charge int64, f
 		return 0, false, err
 	}
 	charge = roomCharge(stored.bytes)
+	fits, err = s.takeSpace(ctx, room, charge)
+	return charge, fits, err
+}
+
+// takeSpace closes unused documents until charge fits, and gives up when none is left or ctx ends.
+func (s *Service) takeSpace(ctx context.Context, room string, charge int64) (fits bool, err error) {
 	if s.takeSocket(room, charge) {
-		return charge, true, nil
+		return true, nil
 	}
 	select {
 	case s.limitTurn <- struct{}{}:
 	case <-ctx.Done():
-		return charge, false, ctx.Err()
+		return false, ctx.Err()
 	}
 	defer func() { <-s.limitTurn }()
 	for !s.takeSocket(room, charge) {
 		if !s.closeUnusedRoom() {
-			return charge, false, ctx.Err()
+			return false, ctx.Err()
 		}
 	}
-	return charge, true, nil
+	return true, nil
 }
 
 // awaitRoomRetirement waits for a close of room that began before the caller held its record.
