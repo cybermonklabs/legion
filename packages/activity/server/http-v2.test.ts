@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
+import { ExactMs } from "../shared/experiment-window";
 import {
   createHandler,
   defineRoute,
@@ -471,6 +472,38 @@ test.each([
 
 test("a v2 route whose answer breaks its schema answers INTERNAL", async () => {
   expect(await answer(await handle(request("/api/v2/faults/invalid")))).toMatchObject(
+    problem(
+      500,
+      "Internal Server Error",
+      "INTERNAL",
+      "The service returned data in an invalid format."
+    )
+  );
+});
+
+test("a v2 route sends an exact duration as its decimal text, and its schema checks the number a client reads", async () => {
+  const exact = defineV2Route({
+    path: "/api/v2/exact/{kind}",
+    query: {},
+    schema: z.strictObject({
+      total: z.number().max(8_589_934_593),
+      parts: z.array(z.number().nullable()),
+      whole: z.int(),
+    }),
+    handle: ({ params }) => ({
+      // The double nearest 8589934592.000001 prints as 8589934592.000002.
+      total: new ExactMs(params.kind === "over" ? 8_589_934_593_000_001n : 8_589_934_592_000_001n),
+      parts: [new ExactMs(1n), 2, null],
+      whole: new ExactMs(5_000_000n),
+    }),
+  });
+  const served = createHandler([exact]);
+  const sent = await served(request("/api/v2/exact/within"));
+  expect([sent.status, await sent.text()]).toEqual([
+    200,
+    '{"total":8589934592.000001,"parts":[0.000001,2,null],"whole":5}',
+  ]);
+  expect(await answer(await served(request("/api/v2/exact/over")))).toMatchObject(
     problem(
       500,
       "Internal Server Error",

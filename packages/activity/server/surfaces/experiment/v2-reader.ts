@@ -27,7 +27,7 @@ import { readExperiment, readExperimentList, readMissingCallGaps, readWorkGaps }
 import { hourMs } from "./storage";
 import { itemGrades } from "./v2-grades";
 import type { CallFacts, ItemFacts, Notices, SessionFacts, SplitFacts, ToolFacts } from "./v2-item";
-import { exactMs, type Known, partNames, windowText } from "./v2-item";
+import { exactMs, type Known, type Ms, partNames, windowText } from "./v2-item";
 import { type ExperimentRead, type ExperimentSelection, withExperimentSelection } from "./window";
 
 /*
@@ -339,7 +339,7 @@ function splitOf(parts: PartsNs | null, reason: string | null): SplitFacts {
   for (const part of partNames) {
     const own = readerParts[part];
     const ms = parts !== null && own !== undefined ? exactMs(parts[own]) : null;
-    (split.parts as Record<string, number | null>)[part] = ms;
+    (split.parts as Record<string, Ms | null>)[part] = ms;
     if (ms === null)
       split.parts_unknown.push({
         part,
@@ -932,7 +932,7 @@ export function readItemFromExperimentReader(
                       : null,
                     callsReason
                   ),
-                  open_ms: unopened?.facts.open_ms ?? known(exactMs(openNs), null),
+                  open_ms: unopened?.facts.open_ms ?? { value: exactMs(openNs), reason: null },
                   unmeasured: item.total.unmeasured ?? 0,
                 },
               },

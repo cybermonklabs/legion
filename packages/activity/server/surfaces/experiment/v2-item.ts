@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { experimentItemSchema } from "../../../shared/experiment-api";
-import { formatExperimentTime } from "../../../shared/experiment-window";
+import { ExactMs, formatExperimentTime, nanosPerMs } from "../../../shared/experiment-window";
 import type { ComparisonDurationsNs } from "../../compare/method";
 import { type ExactWindow, hourInWindow } from "../../v2-query";
 
@@ -17,17 +17,15 @@ export const windowText = (window: ExactWindow) => ({
   to: formatExperimentTime(window.toNs),
 });
 
-const nsPerMs = 1_000_000n;
-
 /**
  * A duration as the answer sends it, in milliseconds made from a whole number of nanoseconds (API
  * design, "Duration numbers"): the decimal is formed from the integer, never by a float division,
  * so 1 ns is 0.000001 and a whole millisecond stays an integer.
  */
-export function exactMs(ns: bigint): number {
-  const fraction = (ns % nsPerMs).toString().padStart(6, "0").replace(/0+$/, "");
-  return Number(fraction === "" ? `${ns / nsPerMs}` : `${ns / nsPerMs}.${fraction}`);
-}
+export const exactMs = (ns: bigint) => new ExactMs(ns);
+
+/** A duration of the answer: exact from a reader, or the number a reader's facts give. */
+export type Ms = number | ExactMs;
 
 /**
  * A dollar amount as the routes send it: rounded to 6 decimal places, half away from zero (API
@@ -58,23 +56,27 @@ export function publishedHours(rows: readonly number[] | null, window: ExactWind
 }
 
 /** A number the route sends, or null and why. */
-export type Known = { value: number; reason: null } | { value: null; reason: string };
+export type Known<V = number> = { value: V; reason: null } | { value: null; reason: string };
 
 /**
  * Work and cost per delivered proof, from the numbers the answer sends: `total.parts.work` and the
  * sent `cost.usd` (API design, `per_proof`). An unknown or zero proof count names its reason
- * before an unknown total does. The cost is divided in whole micro-dollars, since a binary
- * quotient such as 0.123457 / 2 can fall just under the half that rounds up.
+ * before an unknown total does. The work is divided in whole nanoseconds, since the double of a
+ * large exact work can round up to the next millisecond before it is rounded down. The cost is
+ * divided in whole micro-dollars, since a binary quotient such as 0.123457 / 2 can fall just
+ * under the half that rounds up.
  */
-export function perProof(work: Known, usd: Known, proofs: Known) {
-  const per = (total: Known, quotient: (value: number, by: number) => number): Known => {
+export function perProof(work: Known<Ms>, usd: Known, proofs: Known) {
+  const per = <V>(total: Known<V>, quotient: (value: V, by: number) => number): Known => {
     if (proofs.value === null) return { value: null, reason: proofs.reason };
     if (proofs.value === 0) return { value: null, reason: "no delivered proof in the window" };
-    return total.value === null
-      ? total
-      : { value: quotient(total.value, proofs.value), reason: null };
+    return total.reason === null
+      ? { value: quotient(total.value, proofs.value), reason: null }
+      : { value: null, reason: total.reason };
   };
-  const workMs = per(work, (ms, by) => Math.floor(ms / by));
+  const workMs = per(work, (ms, by) =>
+    ms instanceof ExactMs ? Number(ms.ns / (BigInt(by) * nanosPerMs)) : Math.floor(ms / by)
+  );
   const cost = per(usd, (dollars, by) => {
     const divisor = BigInt(by);
     const micros = BigInt(Math.round(dollars * 1e6));
@@ -89,7 +91,19 @@ export function perProof(work: Known, usd: Known, proofs: Known) {
   };
 }
 
-type Item = z.input<typeof experimentItemSchema>;
+/** The members that the design sends as exact durations (API design, "Duration numbers"). */
+type DurationKey = "open_ms" | "parts" | "states" | "ms" | "work_ms";
+type Durations<T> = T extends number
+  ? T | ExactMs
+  : T extends object
+    ? { [K in keyof T]: Durations<T[K]> }
+    : T;
+/** An answer whose duration members may hold their exact count. */
+type WithExact<T> = T extends object
+  ? { [K in keyof T]: K extends DurationKey ? Durations<T[K]> : WithExact<T[K]> }
+  : T;
+
+type Item = WithExact<z.input<typeof experimentItemSchema>>;
 type SessionRow = NonNullable<Item["sessions"]>[number];
 type RoleRow = Item["roles"][number];
 type Parts = Item["total"]["parts"];
@@ -107,7 +121,7 @@ export interface SplitFacts {
 }
 
 export interface ToolFacts {
-  tools: { class: string; ms: number; work_ms: number | null; starts: number }[];
+  tools: { class: string; ms: Ms; work_ms: Ms | null; starts: number }[];
   tools_unknown: string | null;
   tools_work_unknown: string | null;
 }
@@ -126,8 +140,8 @@ export interface SessionFacts extends SplitFacts, ToolFacts {
   ended_at: string | null;
   /** The start of each published session-hour row, in epoch milliseconds, or why none is known. */
   hours: { rows: readonly number[]; reason: null } | { rows: null; reason: string };
-  open_ms: Known;
-  states: Record<string, number>;
+  open_ms: Known<Ms>;
+  states: Record<string, Ms>;
   calls: CallFacts;
   /** Dollars as read, before the route rounds them. */
   usd: Known;
@@ -141,7 +155,7 @@ export interface RoleFacts extends SplitFacts, ToolFacts {
   /** Null while the count depends on a session whose tie is uncertain; the role keeps its row. */
   sessions: number | null;
   sessions_unknown: CodedReason | null;
-  states: Record<string, number>;
+  states: Record<string, Ms>;
   calls: CallFacts;
   usd: Known;
   unmeasured: number;
@@ -152,7 +166,7 @@ export type SessionsRead =
   | {
       sessions: SessionFacts[];
       roles: RoleFacts[];
-      total: SplitFacts & ToolFacts & { open_ms: Known; unmeasured: number };
+      total: SplitFacts & ToolFacts & { open_ms: Known<Ms>; unmeasured: number };
     }
   | { reason: string };
 
@@ -206,7 +220,13 @@ function summedHours(rows: readonly SessionRow[]) {
 
 /** The most `parts.work` first, then the lower `session_id`; a session of unknown work last. */
 function byWork(a: SessionRow, b: SessionRow) {
-  const order = (b.parts.work ?? -1) - (a.parts.work ?? -1);
+  const [x, y] = [a.parts.work, b.parts.work];
+  const order =
+    x === null || y === null
+      ? Number(x === null) - Number(y === null)
+      : x instanceof ExactMs && y instanceof ExactMs
+        ? Number(y.ns > x.ns) - Number(y.ns < x.ns)
+        : (y instanceof ExactMs ? y.ms : y) - (x instanceof ExactMs ? x.ms : x);
   return order !== 0
     ? order
     : a.session_id < b.session_id
@@ -312,7 +332,7 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
         });
   const usd: Known =
     cost.usd.value === null ? cost.usd : { value: sentUsd(cost.usd.value), reason: null };
-  const work: Known =
+  const work: Known<Ms> =
     total.parts.work === null
       ? {
           value: null,

@@ -6,6 +6,7 @@ import {
   selectionFrom,
   selectionParameters,
 } from "../shared/contract";
+import { ExactMs } from "../shared/experiment-window";
 import {
   asProblem,
   isV2Path,
@@ -102,6 +103,57 @@ type V2RouteContext<Q extends QueryDeclaration, P extends string> = {
   query: DecodedQuery<Q>;
 };
 
+/**
+ * An answer as a v2 handler gives it: a number may come as an `ExactMs` or a bigint, which the
+ * response writes as its exact decimal text (API design, "Duration numbers"; Dispatch's int64
+ * offsets), where a double would round it.
+ */
+export type Sent<T> = T extends number
+  ? T | ExactMs | bigint
+  : T extends object
+    ? { [K in keyof T]: Sent<T[K]> }
+    : T;
+
+const isPlain = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" &&
+  value !== null &&
+  [Object.prototype, null].includes(Object.getPrototypeOf(value));
+
+/**
+ * The answer as a JSON reader reads it, each exact number as the double it parses to, so the
+ * schema checks what a client gets. A part with no exact number is the same object.
+ */
+function asRead(value: unknown): unknown {
+  if (value instanceof ExactMs) return value.ms;
+  if (typeof value === "bigint") return Number(value);
+  if (Array.isArray(value)) {
+    const read = value.map(asRead);
+    return read.some((item, i) => item !== value[i]) ? read : value;
+  }
+  if (!isPlain(value)) return value;
+  const entries = Object.entries(value).map(([key, item]) => [key, asRead(item)] as const);
+  return entries.some(([key, item]) => item !== value[key]) ? Object.fromEntries(entries) : value;
+}
+
+/**
+ * The checked answer `read` with each exact number of `sent` back in its place, written as its
+ * decimal text. The schema keeps its own members and their order; a number it changed stays as
+ * it is.
+ */
+function withExact(read: unknown, sent: unknown): unknown {
+  if (sent instanceof ExactMs) return read === sent.ms ? sent : read;
+  if (typeof sent === "bigint") return read === Number(sent) ? JSON.rawJSON(`${sent}`) : read;
+  if (Array.isArray(read) && Array.isArray(sent))
+    return read.map((item, i) => withExact(item, sent[i]));
+  if (!isPlain(read) || !isPlain(sent)) return read;
+  return Object.fromEntries(
+    Object.entries(read).map(([key, item]) => [
+      key,
+      withExact(item, Object.hasOwn(sent, key) ? sent[key] : undefined),
+    ])
+  );
+}
+
 /** A route under `/api/v2`, in the shape of INFRA-2946's rules. */
 type V2Route<
   T = unknown,
@@ -118,7 +170,7 @@ type V2Route<
   summary?: string;
   /** As a route outside `/api/v2` (`LegacyRoute`). */
   readsStore?: true;
-  handle(context: V2RouteContext<Q, P>): T | Promise<T>;
+  handle(context: V2RouteContext<Q, P>): Sent<T> | Promise<Sent<T>>;
 };
 
 export type Route<T = unknown> = LegacyRoute<T> | V2Route<T>;
@@ -555,7 +607,8 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
         const deadline = requestDeadlines.get(signal);
         if (deadline && performance.now() >= deadline.at) deadline.controller.abort();
         signal.throwIfAborted();
-        const parsed = route.schema.safeParse(value);
+        const read = asRead(value);
+        const parsed = route.schema.safeParse(read);
         if (!parsed.success) {
           console.error(
             "Invalid activity response",
@@ -566,7 +619,8 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
             ? problemResult("INTERNAL", invalidResponseText)
             : errorResult(500, "invalid_response", invalidResponseText);
         }
-        return { status: 200, body: JSON.stringify(parsed.data) };
+        const body = read === value ? parsed.data : withExact(parsed.data, value);
+        return { status: 200, body: JSON.stringify(body) };
       } catch (cause) {
         if (signal.aborted) return abortedResult(signal);
         return "query" in prepared

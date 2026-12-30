@@ -15,12 +15,14 @@ import { listSchema } from "./list";
 
 const count = z.int().nonnegative();
 /**
- * A duration in milliseconds. The server counts in whole nanoseconds and sends that count exactly,
- * so 1 ns is 0.000001 ms and a whole millisecond stays integral; a number with more decimal places
- * names a duration the server cannot have counted. A JSON number is read as a double: from about
- * 2^29 ms (6 days) doubles lie more than a tenth of a nanosecond apart, so the check lets some
- * seventh decimal places through, and from 2^33 ms (99 days) more than a nanosecond apart, so it
- * sees none and two adjacent nanoseconds can read as one number.
+ * A duration in milliseconds. The server counts in whole nanoseconds and writes that count's exact
+ * decimal, so 1 ns is 0.000001 ms and a whole millisecond stays integral; a number with more decimal
+ * places names a duration the server cannot have counted. This check, like the page and any client
+ * that parses JSON numbers as doubles, sees the double nearest that decimal. Below 2^33 ms (99 days)
+ * doubles lie less than a nanosecond apart, so that double rounded to 6 places gives the exact
+ * count back; from about 2^29 ms (6 days) they lie more than a tenth of a nanosecond apart, so the
+ * check lets some seventh decimal places through. From 2^33 ms two adjacent nanoseconds can read as
+ * one double, and only a reader that keeps the number's text gets the exact count.
  */
 const milliseconds = z
   .number()

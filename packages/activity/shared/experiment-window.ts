@@ -57,6 +57,38 @@ export function formatExperimentTime(ns: bigint): string {
     : `${iso.slice(0, -1)}${String(tail).padStart(6, "0").replace(/0+$/, "")}Z`;
 }
 
+// Bun has `JSON.rawJSON` (TC39's JSON.parse source text access); TypeScript's library does not
+// declare it yet.
+declare global {
+  interface JSON {
+    rawJSON(text: string): unknown;
+  }
+}
+
+/**
+ * A duration as the routes send it: a whole number of nanoseconds, sent as milliseconds in the
+ * decimal formed from that count (API design, "Duration numbers"). From 2^33 ms a double cannot
+ * hold every such decimal, so the count is kept to the wire, where JSON gets the decimal's text.
+ */
+export class ExactMs {
+  constructor(readonly ns: bigint) {}
+
+  get token(): string {
+    const size = this.ns < 0n ? -this.ns : this.ns;
+    const fraction = (size % nanosPerMs).toString().padStart(6, "0").replace(/0+$/, "");
+    return `${this.ns < 0n ? "-" : ""}${size / nanosPerMs}${fraction === "" ? "" : `.${fraction}`}`;
+  }
+
+  /** The double a JSON reader makes of the token. */
+  get ms(): number {
+    return Number(this.token);
+  }
+
+  toJSON(): unknown {
+    return JSON.rawJSON(this.token);
+  }
+}
+
 export const experimentWindowSchema = z
   .strictObject({ from: z.iso.datetime(), to: z.iso.datetime() })
   .refine((window) => experimentBounds(window) !== null);

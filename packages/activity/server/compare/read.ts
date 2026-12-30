@@ -1,5 +1,5 @@
 import { canonicalCost } from "../../shared/canonical-cost";
-import { nanosPerMs, utcNanos } from "../../shared/experiment-window";
+import { ExactMs, nanosPerMs, utcNanos } from "../../shared/experiment-window";
 import type { IssueSamples } from "./issues";
 import {
   type Comparison,
@@ -60,8 +60,8 @@ export interface PartReason {
  * that the route gives.
  */
 export interface ItemParts {
-  work: number | null;
-  [part: string]: number | null;
+  work: number | ExactMs | null;
+  [part: string]: number | ExactMs | null;
 }
 
 /**
@@ -70,8 +70,8 @@ export interface ItemParts {
  */
 export interface ToolTime {
   class: string;
-  ms: number;
-  work_ms: number | null;
+  ms: number | ExactMs;
+  work_ms: number | ExactMs | null;
   starts: number;
 }
 
@@ -82,8 +82,8 @@ export interface ToolTime {
  */
 export interface ToolAnswer {
   class: string;
-  ms: number | null;
-  work_ms: number | null;
+  ms: number | ExactMs | null;
+  work_ms: number | ExactMs | null;
   starts: number | null;
 }
 
@@ -94,7 +94,7 @@ export interface ToolAnswer {
 export interface ItemNumbers {
   delivered: { proofs: number | null; reason: string | null };
   total: {
-    open_ms: number | null;
+    open_ms: number | ExactMs | null;
     open_ms_unknown: string | null;
     parts: ItemParts;
     parts_unknown: PartReason[];
@@ -133,7 +133,7 @@ export type ReadItem = (ref: string, from: number, to: number) => Promise<ItemNu
  */
 export interface RoleAnswer {
   role: string;
-  work_ms: number | null;
+  work_ms: number | ExactMs | null;
   work_ms_reason: string | null;
 }
 
@@ -157,11 +157,11 @@ export interface WindowAnswer {
   to: string;
   proofs: number | null;
   proofs_reason: string | null;
-  work_ms: number | null;
+  work_ms: number | ExactMs | null;
   work_ms_reason: string | null;
   usd: number | null;
   usd_reason: string | null;
-  open_ms: number | null;
+  open_ms: number | ExactMs | null;
   open_ms_unknown: string | null;
   open_ms_reason: string | null;
   parts: ItemParts;
@@ -226,13 +226,14 @@ function behind(source: ItemSource | undefined, to: number, what: string): strin
 }
 
 /**
- * A number as the item route gives it, for `what`: known when it is a finite number; else null.
- * Given as null or left out, its reason is the route's reason, or a fixed text when the route gives
- * none; given as any other value, such as Infinity, a text or true, its reason is `notFinite`
- * (framework, "The verdict").
+ * A number as the item route gives it, for `what`: known when it is a finite number or an exact
+ * duration from a reader in this process; else null. Given as null or left out, its reason is the
+ * route's reason, or a fixed text when the route gives none; given as any other value, such as
+ * Infinity, a text or true, its reason is `notFinite` (framework, "The verdict").
  */
 function routeNumber(n: unknown, reason: string | null | undefined, what: string): RouteNumber {
   if (typeof n === "number" && Number.isFinite(n)) return { value: n, unknown: null };
+  if (n instanceof ExactMs) return { value: n.ms, unknown: null };
   if (n !== null && n !== undefined)
     return {
       value: null,
@@ -243,6 +244,13 @@ function routeNumber(n: unknown, reason: string | null | undefined, what: string
     unknown: given(reason) ?? `The item route gives no ${what} and no reason.`,
   };
 }
+
+/**
+ * A known duration as the answer shows it: the item's exact duration where it gave one, so the
+ * comparison sends the same decimal as the item route (API design, "Duration numbers").
+ */
+const shownMs = (sent: unknown, n: RouteNumber) =>
+  n.value !== null && sent instanceof ExactMs ? sent : n.value;
 
 /** A tool flag of the item route: null, its reason, or `fixed` when it is set with no reason. */
 const flag = (reason: string | null | undefined, fixed: string) =>
@@ -353,15 +361,18 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
     to: rfc3339(to),
     proofs: measured.proofs.value,
     proofs_reason: reasonOf(measured.proofs, "delivered proofs"),
-    work_ms: work.value,
+    work_ms: shownMs(partOf("work"), work),
     work_ms_reason: reasonOf({ ...work, short: sessions }, "agent work"),
     usd: rounded?.displayed ?? usd.value,
     usd_reason: reasonOf(measured.usd, "model cost"),
-    open_ms: measured.openMs.value,
+    open_ms: shownMs(total.open_ms, measured.openMs),
     open_ms_unknown:
       measured.openMs.value === null ? measured.openMs.unknown : given(total.open_ms_unknown),
     open_ms_reason: sessions,
-    parts: { work: work.value, ...Object.fromEntries(parts.map(([part, n]) => [part, n.value])) },
+    parts: {
+      work: shownMs(partOf("work"), work),
+      ...Object.fromEntries(parts.map(([part, n]) => [part, shownMs(partOf(part), n)])),
+    },
     parts_unknown: parts.flatMap(([part, n]) =>
       n.unknown === null ? [] : [{ part, reason: n.unknown }]
     ),
@@ -371,16 +382,16 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
     ),
     tools: tools.map(({ sent, ms, work, starts }) => ({
       ...sent,
-      ms: ms.value,
-      work_ms: work.value,
+      ms: shownMs(sent.ms, ms),
+      work_ms: shownMs(sent.work_ms, work),
       starts: starts.value,
     })),
     tools_unknown: toolsUnknown,
     tools_work_unknown: toolWorkUnknown,
     tools_reason: sessions,
-    roles: roles.map(([role, n]) => ({
+    roles: roles.map(([role, n], i) => ({
       role,
-      work_ms: n.value,
+      work_ms: shownMs(answer.roles[i]?.parts.work, n),
       work_ms_reason: reasonOf({ ...n, short: sessions }, `work for the role ${role}`),
     })),
     sources,

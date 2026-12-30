@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { ExactMs } from "../../shared/experiment-window";
 import {
   type ComparisonRequest,
   type Design,
@@ -3461,7 +3462,7 @@ describe("readComparison", () => {
       const [from0, to0] = [t0 + 4 * hour, t0 + 8 * hour];
       const sent = item(from0, to0).total.tools.find((t) => t.class === "bash");
       if (sent === undefined) throw new Error("The fixture lists the class bash.");
-      expect([sent.ms > 0, sent.starts > 0]).toEqual([true, true]);
+      expect([typeof sent.ms === "number" && sent.ms > 0, sent.starts > 0]).toEqual([true, true]);
       for (const n of [Number.POSITIVE_INFINITY, Number.NaN, "12"]) {
         const answer = await readComparison(
           (_ref, from, to) => {
@@ -3481,6 +3482,43 @@ describe("readComparison", () => {
         });
       }
     });
+  });
+
+  test("each duration the item gives exactly is shown with the same decimal, in each selection, period and role", async () => {
+    // The double nearest 8589934592.000001 prints as 8589934592.000002.
+    const exact = new ExactMs(8_589_934_592_000_001n);
+    const answer = await readComparison(
+      (_ref, from, to) => {
+        const one = item(from, to);
+        return Promise.resolve({
+          ...one,
+          total: {
+            ...one.total,
+            open_ms: exact,
+            parts: { ...one.total.parts, work: exact, waiting: exact },
+            tools: one.total.tools.map((tool) => ({ ...tool, ms: exact, work_ms: exact })),
+          },
+          roles: one.roles.map((role) => ({ ...role, parts: { ...role.parts, work: exact } })),
+        });
+      },
+      beforeAfter,
+      met
+    );
+    for (const window of answer.selections.flatMap((selection) => [
+      selection,
+      ...selection.periods,
+    ])) {
+      expect([window.tools.length > 0, window.roles.length > 0]).toEqual([true, true]);
+      const shown = [
+        window.work_ms,
+        window.open_ms,
+        window.parts.work,
+        window.parts.waiting,
+        ...window.tools.flatMap((tool) => [tool.ms, tool.work_ms]),
+        ...window.roles.map((role) => role.work_ms),
+      ];
+      expect(shown.map((ms) => JSON.stringify(ms))).toEqual(shown.map(() => "8589934592.000001"));
+    }
   });
 
   describe("a reason of the item route that is empty, holds only spaces or is not a text is no reason", () => {

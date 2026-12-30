@@ -779,6 +779,43 @@ test("work, states and tool time keep each nanosecond a window bound cuts, in th
   expect(served.body.sessions[0].open_ms).toBe(3_600_000);
 });
 
+test("a tool time past 2^33 ms goes out as the exact decimal of its nanoseconds, which no double prints", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const { db } = model;
+  db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+  prepared(model, experimentSurface, "g", day.to);
+  db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+  // 2387 calls open through the first hour, each cut by 1 ns at the window's start: 2387 hours
+  // less 2387 ns. The double nearest that decimal prints as 8593199999.997614.
+  const calls = 2_387;
+  db.run("INSERT INTO experiment_tool_hours VALUES (?, ?, ?, 'wide', ?, ?)", [
+    ...measured,
+    day.from,
+    calls * hour,
+    calls,
+  ]);
+  db.run("INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'wide', ?)", [
+    ...measured,
+    day.from,
+    JSON.stringify(Array.from({ length: calls }, () => [0, hour, 1])),
+  ]);
+  const url = new URL(liveItem, "http://activity.test");
+  url.search = new URLSearchParams({
+    from: "2026-12-26T00:00:00.000000001Z",
+    to: "2026-12-26T01:00:00Z",
+    include: "sessions",
+  }).toString();
+  const response = await createHandler(routes({ model } as unknown as SurfaceDependencies))(
+    new Request(url, { headers: caller })
+  );
+  const text = await response.text();
+  expect(response.status).toBe(200);
+  const exact = '{"class":"wide","ms":8593199999.997613,"work_ms":null,"starts":0}';
+  // The session, the role, the role's top row and the total each list the class.
+  expect(text.split(exact).length - 1).toBe(4);
+});
+
 /**
  * A read model whose sessions and hour rows cross every quarter boundary of `crossingWindow`: each
  * quarter cuts an hour row of each session, so a period that read the whole window's rows
@@ -1023,11 +1060,12 @@ test("the native comparison reader carries known nanosecond counts for its windo
   ] as const) {
     const item = await read(comparedLabel, from, to);
     const expectedNs = BigInt(expectedMs) * 1_000_000n;
-    expect([item.total.open_ms, item.total.parts.work, item.roles[0]?.parts.work]).toEqual([
-      expectedMs,
-      expectedMs,
-      expectedMs,
-    ]);
+    // The item holds each duration exactly, and writes it as the item route would.
+    expect(
+      [item.total.open_ms, item.total.parts.work, item.roles[0]?.parts.work].map((ms) =>
+        JSON.stringify(ms)
+      )
+    ).toEqual([`${expectedMs}`, `${expectedMs}`, `${expectedMs}`]);
     expect(item.durationsNs?.open).toBe(expectedNs);
     expect(item.durationsNs?.parts?.get("work")).toBe(expectedNs);
     expect(item.durationsNs?.roleWork?.get("prover")).toBe(expectedNs);

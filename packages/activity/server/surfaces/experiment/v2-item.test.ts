@@ -135,8 +135,9 @@ function facts(sessions: SessionFacts[], change: Partial<ItemFacts> = {}): ItemF
   };
 }
 
+/** The answer as a client reads it from the wire. */
 function parsed(answer: unknown) {
-  const result = experimentItemSchema.safeParse(answer);
+  const result = experimentItemSchema.safeParse(JSON.parse(JSON.stringify(answer)));
   if (!result.success) throw new Error(JSON.stringify(result.error.issues, null, 1));
   return result.data;
 }
@@ -201,12 +202,28 @@ test("a role whose count depends on an uncertain session keeps its row, with a n
 });
 
 test("a duration is the exact decimal of its nanoseconds, in milliseconds", () => {
-  expect(exactMs(1n)).toBe(0.000001);
-  expect(exactMs(999_999n)).toBe(0.999999);
-  expect(exactMs(1_000_000n)).toBe(1);
-  expect(exactMs(13_860_000_000_001n)).toBe(13_860_000.000001);
-  expect(JSON.stringify(exactMs(13_860_000_000_001n))).toBe("13860000.000001");
-  expect(JSON.stringify(exactMs(345_600_000_000_000n))).toBe("345600000");
+  for (const [ns, decimal] of [
+    [1n, "0.000001"],
+    [999_999n, "0.999999"],
+    [1_000_000n, "1"],
+    [13_860_000_000_001n, "13860000.000001"],
+    [345_600_000_000_000n, "345600000"],
+    // A double has no number for this decimal: the nearest is 8589934592.000002.
+    [8_589_934_592_000_001n, "8589934592.000001"],
+  ] as const)
+    expect([ns, JSON.stringify(exactMs(ns))]).toEqual([ns, decimal]);
+});
+
+test("per_proof divides the exact work in nanoseconds and rounds down", () => {
+  // 2^34 ms and 999999 ns: the double nearest that work is 2^34 + 1 ms.
+  const work = exactMs(17_179_869_184_999_999n);
+  const read = facts([session("s1", "prover", 10, [nineteen])]);
+  if ("reason" in read.read) throw new Error("the facts read the sessions");
+  read.read.total.parts.work = work;
+  read.delivered = { ...read.delivered, proofs: 1 };
+  expect(parsed(itemAnswer(read, [])).per_proof.work_ms).toBe(17_179_869_184);
+  read.delivered = { ...read.delivered, proofs: 3 };
+  expect(parsed(itemAnswer(read, [])).per_proof.work_ms).toBe(5_726_623_061);
 });
 
 test("hours counts the published rows that intersect the window, per session, role and total", () => {
