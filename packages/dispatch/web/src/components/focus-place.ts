@@ -1,3 +1,4 @@
+import { isPopupStop } from "@legion/design/ui";
 import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
 
 import { REQUEST_DEADLINE_MS } from "../api/client";
@@ -506,6 +507,11 @@ export function landNearest(
 
 export function keepFocusThroughRedraw(press: WritePress, target: HTMLElement): void {
   if (armed !== null && pressOf(press) === armed) armed.keepRedraw(target);
+}
+
+export function focusPanelOnPress(panel: HTMLElement | null, target: EventTarget): void {
+  if (panel === null || panel.contains(document.activeElement)) return;
+  if (target instanceof Node && panel.contains(target)) focusNoScroll(panel);
 }
 
 export function focusOnPressLandingFrom(dialog: HTMLElement): boolean {
@@ -1622,11 +1628,18 @@ interface Spot {
   readonly previous: Node | null;
 }
 
+function besideNode(node: Node, side: "nextSibling" | "previousSibling"): Node | null {
+  let beside = node[side];
+  while (beside instanceof Element && isPopupStop(beside)) beside = beside[side];
+  return beside;
+}
+
 function spotsOf(element: Element, within: Element): Spot[] {
   const spots: Spot[] = [];
   let node: Node = element;
   for (let parent = node.parentNode; parent !== null && node !== within; parent = node.parentNode) {
-    spots.push({ next: node.nextSibling, node, parent, previous: node.previousSibling });
+    const next = besideNode(node, "nextSibling");
+    spots.push({ next, node, parent, previous: besideNode(node, "previousSibling") });
     node = parent;
   }
   return spots;
