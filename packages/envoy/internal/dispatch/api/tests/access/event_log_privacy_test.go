@@ -3,17 +3,21 @@
 package access_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -354,8 +358,69 @@ func TestAPersonsAgentReadsNoTalkWithAnotherPersonsAgent(t *testing.T) {
 			for offset := range whole {
 				walked = append(walked, page(1, offset)...)
 			}
-			if len(whole) < 3 || !slices.Equal(walked, whole) || len(page(1, len(whole))) != 0 {
+			if len(whole) < 3 || !slices.Equal(walked, whole) || len(page(1, len(whole))) != 0 || len(page(1, math.MaxInt64)) != 0 {
 				t.Errorf("the agent of %s walks the events %v one at a time, and one page lists %v", reader.person, walked, whole)
+			}
+		})
+	}
+}
+
+type beforeThePage struct {
+	armed atomic.Bool
+	act   func()
+}
+
+func (tracer *beforeThePage) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, core.EventSelectForTest) && tracer.armed.CompareAndSwap(true, false) {
+		tracer.act()
+	}
+	return ctx
+}
+
+func (*beforeThePage) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestALogPageThatReachesFurtherThanItsFirstReadIsAskedAgain: the log asks whose agents a page's talks are with before it reads the
+// page. Between the two reads the person's agent passes to somebody else, so its talk leaves the page and the next one takes its
+// place. That one is with another person's agent of a private project, for whom the reader does not see that it acts.
+func TestALogPageThatReachesFurtherThanItsFirstReadIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	const person, own, others = "carol", "agent-of-carol", "agent-of-erin"
+	for _, route := range []string{"/api/v1/events/log", "/api/v2/events"} {
+		t.Run(route, func(t *testing.T) {
+			t.Parallel()
+			tracer := &beforeThePage{}
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: apitest.NewRoleRouteListener(t).Server.URL, Tracer: tracer})
+			keyRowsAsTheyAreWritten(t, rig.Database)
+			testserver.SeedMember(t, rig.Database, rig.Deps, person, "full", "")
+			apitest.SeedExec(t, rig.Database, "the two agents", `insert into agent_sessions (id, person, project_key, placed_by_broker)
+				values ($1, $2, null, false), ($3, 'erin', $4, true)`, own, person, others, apitest.PrivateTestProject)
+			apitest.SeedExec(t, rig.Database, "for whom they act", `insert into session_owners (session_id, login) values ($1, $2), ($3, 'erin')`, own, person, others)
+			before := apitest.EventHead(t, rig.Database)
+			for _, message := range [][2]string{{own, "To my own agent"}, {others, "To the agent of another person"}} {
+				apitest.RequireTaken(t, "write to "+message[0], apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+message[0]+"/messages",
+					map[string]any{"body": message[1], "delivery": "btw"}, person), http.StatusCreated)
+			}
+			rig.MakePrivate(t)
+			testserver.SettleServed(t, rig.Served)
+			minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "their agent", "scopes": []string{}}, person)
+			apitest.RequireTaken(t, "mint the token of the person's agent", minted, http.StatusCreated)
+			token := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
+			page := func() string {
+				t.Helper()
+				path := fmt.Sprintf("%s?after=%d&limit=1", route, before)
+				response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, path, nil, token)
+				apitest.RequireTaken(t, path, response, http.StatusOK)
+				return response.Body.String()
+			}
+			if first := page(); !strings.Contains(first, "To my own agent") {
+				t.Fatalf("the first page lacks the talk with the person's own agent: %s", first)
+			}
+			tracer.act = func() {
+				apitest.SeedExec(t, rig.Database, "the person's agent passes to somebody else", `update session_owners set login = 'erin' where session_id = $1`, own)
+			}
+			tracer.armed.Store(true)
+			if second := page(); tracer.armed.Load() || strings.Contains(second, "To my own agent") || strings.Contains(second, "To the agent of another person") {
+				t.Fatalf("the agent changed hands before the page was read: %t; want neither talk in %s", !tracer.armed.Load(), second)
 			}
 		})
 	}

@@ -181,6 +181,9 @@ func (s *Server) SessionsInList(ctx context.Context, ids []string, viewer model.
 	if err != nil {
 		return nil, err
 	}
+	if viewer.Session != "" && slices.Contains(ids, viewer.Session) {
+		seen[viewer.Session] = true
+	}
 	unrecorded = slices.DeleteFunc(unrecorded, func(id string) bool { return id == viewer.Session })
 	if len(unrecorded) == 0 {
 		return seen, nil
