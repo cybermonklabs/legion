@@ -2,6 +2,7 @@ package githubfake_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,7 +25,13 @@ var (
 	bareHead   = githubfake.Head{Repository: "acme/widgets", Number: 6, State: "open"}
 )
 
+type repositoryAnswer struct {
+	ID       int64  `json:"id"`
+	FullName string `json:"full_name"`
+}
+
 type pullAnswer struct {
+	ID             int64      `json:"id"`
 	State          string     `json:"state"`
 	Merged         bool       `json:"merged"`
 	MergedAt       *time.Time `json:"merged_at"`
@@ -36,8 +43,13 @@ type pullAnswer struct {
 		Name string `json:"name"`
 	} `json:"labels"`
 	Head struct {
-		SHA string `json:"sha"`
+		SHA  string           `json:"sha"`
+		Repo repositoryAnswer `json:"repo"`
 	} `json:"head"`
+	Base struct {
+		SHA  string           `json:"sha"`
+		Repo repositoryAnswer `json:"repo"`
+	} `json:"base"`
 }
 
 func pullOf(t *testing.T, base, token string, number int) pullAnswer {
@@ -107,6 +119,67 @@ func TestTheFakeAnswersEachPullRequestAtTheHeadItsHeadsList(t *testing.T) {
 	}](t, base, token, `{ repository(owner: "acme", name: "widgets") { pullRequests(states: OPEN, first: 100) { nodes { number headRefOid } } } }`)
 	if nodes := open.Repository.PullRequests.Nodes; len(nodes) != 2 || nodes[0].Number != 3 || nodes[0].Head != openHead.SHA || nodes[1].Number != 6 {
 		t.Errorf("acme/widgets lists the open pull requests %+v; want #3 at %s and #6", nodes, openHead.SHA)
+	}
+}
+
+// GitHub's ids of a pull request and of its repository are the ones a listed head holds, the same
+// in each answer that names them, so a Dispatch that reads the pull request keeps its row's. The
+// repository's id is one for all its pull requests, and a mint that names it selects it. A pull
+// request is based on the default branch's commit, and asks for a review only where it has none.
+func TestTheFakeAnswersAPullRequestWithTheIDsItsHeadHolds(t *testing.T) {
+	t.Parallel()
+	const repositoryID, pullID = 5_000_000_001, 5_000_000_003
+	held, other := openHead, githubfake.Head{Repository: "acme/widgets", Number: 7, State: "open"}
+	held.RepositoryID, held.PullRequestID = repositoryID, pullID
+	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone, Heads: []githubfake.Head{held, other}})
+	token := mint(t, base, "acme/widgets")
+	repository := repositoryAnswer{ID: repositoryID, FullName: "acme/widgets"}
+	_, body := call(t, http.MethodGet, base+"/repos/acme/widgets", token, nil, nil)
+	if got := decode[repositoryAnswer](t, body); got != repository {
+		t.Errorf("the repository answers %+v; want %+v", got, repository)
+	}
+	installation := strconv.FormatInt(installationOf(t, base, "acme/widgets"), 10)
+	_, body = call(t, http.MethodPost, base+"/app/installations/"+installation+"/access_tokens", appJWT, map[string]any{"repository_ids": []int64{repositoryID}}, nil)
+	if minted := decode[struct {
+		Repositories []repositoryAnswer `json:"repositories"`
+	}](t, body); !slices.Equal(minted.Repositories, []repositoryAnswer{repository}) {
+		t.Errorf("a mint for the repository %d answers %s; want a token of it alone", repositoryID, body)
+	}
+	tip := branchSHA(t, base, token, "acme/widgets", "main")
+	for _, want := range []struct {
+		number   int
+		id       int64
+		requests int
+	}{{held.Number, pullID, 0}, {other.Number, githubfake.PullRequestID("acme/widgets", other.Number), 1}} {
+		if got := pullOf(t, base, token, want.number); got.ID != want.id || got.Head.Repo != repository || got.Base.Repo != repository || got.Base.SHA != tip {
+			t.Errorf("GET pulls/%d answers %+v; want the id %d, of %+v, based on %s", want.number, got, want.id, repository, tip)
+		}
+		type identity struct {
+			ID         string `json:"fullDatabaseId"`
+			BaseRefOid string `json:"baseRefOid"`
+			Repository struct {
+				ID         string `json:"fullDatabaseId"`
+				DatabaseID int64  `json:"databaseId"`
+			} `json:"repository"`
+			ReviewRequests struct {
+				TotalCount int `json:"totalCount"`
+			} `json:"reviewRequests"`
+		}
+		got := graphQLData[struct {
+			Repository struct {
+				PullRequest identity `json:"pullRequest"`
+			} `json:"repository"`
+		}](t, base, token, fmt.Sprintf(`{ repository(owner: "acme", name: "widgets") { pullRequest(number: %d) {
+			fullDatabaseId baseRefOid repository { fullDatabaseId databaseId } reviewRequests { totalCount } } } }`, want.number)).Repository.PullRequest
+		wanted := identity{ID: strconv.FormatInt(want.id, 10), BaseRefOid: tip}
+		wanted.Repository.ID, wanted.Repository.DatabaseID, wanted.ReviewRequests.TotalCount = strconv.FormatInt(repositoryID, 10), repositoryID, want.requests
+		if got != wanted {
+			t.Errorf("GraphQL's pull request %d is %+v; want %+v", want.number, got, wanted)
+		}
+	}
+	_, body = call(t, http.MethodGet, base+"/repos/acme/widgets/pulls?head=acme:head-3&state=open", token, nil, nil)
+	if listed := decode[[]pullAnswer](t, body); len(listed) != 1 || listed[0].ID != pullID {
+		t.Errorf("the open pull requests of the branch head-3 are %s; want pull request 3 alone", body)
 	}
 }
 
@@ -268,7 +341,8 @@ func TestAFragmentIsCheckedAgainstItsType(t *testing.T) {
 // The command reads the copy's open, closed and merged heads from the copy's database (-pg-file),
 // each at its commit, however many it holds: 6,500 rows here, past the 1 MB a ConfigMap of their
 // list can hold (about 4,500 heads); the fake it serves lists the open ones, answers each at its
-// commit and a closed one closed.
+// commit and a closed one closed. A head holds the id of the repository its row names: the pull
+// request's own, but of a fork's row of its parent's pull request the head's.
 func TestTheCommandReadsTheCopysHeadsFromItsDatabase(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -279,6 +353,14 @@ func TestTheCommandReadsTheCopysHeadsFromItsDatabase(t *testing.T) {
 		from generate_series(1, 6500) n`); err != nil {
 		t.Fatalf("seed pull_request_heads: %v", err)
 	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		update pull_request_heads h set pull_request_id = 5000000000 + h.number, pull_repository_id = ids.pull,
+			held_repository_id = ids.held, read_via = ids.via
+		from (values (4321, 5000000001, null, null), (4322, 5000000009, 5000000001, null),
+			(4323, 5000000001, 5000000009, 'acme/fork')) ids(number, pull, held, via)
+		where h.number = ids.number`); err != nil {
+		t.Fatalf("give three heads GitHub's ids: %v", err)
+	}
 	pg := filepath.Join(t.TempDir(), "pg")
 	if err := os.WriteFile(pg, []byte(database.Pool.Config().ConnString()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -287,15 +369,21 @@ func TestTheCommandReadsTheCopysHeadsFromItsDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseCommand -pg-file: %v", err)
 	}
-	states := map[string]int{}
+	states, ids := map[string]int{}, map[int][2]int64{}
 	for _, head := range command.Options.Heads {
 		states[head.State]++
+		if head.RepositoryID != 0 || head.PullRequestID != 0 {
+			ids[head.Number] = [2]int64{head.RepositoryID, head.PullRequestID}
+		}
 		if len(head.SHA) != 40 || head.Repository != "acme/widgets" {
 			t.Fatalf("the command read the head %+v; want acme/widgets at a whole commit", head)
 		}
 	}
 	if states["open"] != 5000 || states["merged"] != 1000 || states["closed"] != 500 || len(states) != 3 {
 		t.Fatalf("the command read the heads %v; want 5000 open, 1000 merged and 500 closed", states)
+	}
+	if want := map[int][2]int64{4321: {5000000001, 5000004321}, 4322: {5000000001, 5000004322}, 4323: {5000000001, 5000004323}}; !maps.Equal(ids, want) {
+		t.Errorf("the command read the repositories' and the pull requests' ids %v; want %v", ids, want)
 	}
 	var sha string
 	if err := database.Pool.QueryRow(t.Context(), `select head_sha from pull_request_heads where number = 4321`).Scan(&sha); err != nil {
