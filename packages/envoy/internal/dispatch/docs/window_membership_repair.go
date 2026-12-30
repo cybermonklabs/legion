@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -109,6 +110,7 @@ func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool,
 	if kind == "document" {
 		return s.repairDocumentWindowMembership(ctx, id)
 	}
+	schema := pmdoc.ServedSchema()
 	tx, err := s.store.Pool.BeginTx(ctx, refs.WindowMembershipTransaction)
 	if err != nil {
 		return false, err
@@ -118,11 +120,17 @@ func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool,
 	if err != nil {
 		return false, err
 	}
+	if s.overtaken(id, schema) {
+		return false, nil
+	}
 	return settled, tx.Commit(ctx)
 }
 
 func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string) (bool, error) {
 	source, err := s.lockWindowSource(ctx, id, refs.WindowMembershipTransaction)
+	if errors.Is(err, ErrSchemaChangedDuringRead) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -131,6 +139,9 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 	settle := func() (bool, error) {
 		if err := refs.SettleWindowMembership(ctx, tx, "document", id); err != nil {
 			return false, err
+		}
+		if s.overtaken(id, source.schema) {
+			return false, nil
 		}
 		return true, tx.Commit(ctx)
 	}
@@ -143,6 +154,9 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 	refuse := func(reason lastingRefusal) (bool, error) {
 		if err := refs.RefuseWindowMembership(ctx, tx, "document", id, reason.Error()); err != nil {
 			return false, err
+		}
+		if s.overtaken(id, source.schema) {
+			return false, nil
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return false, err

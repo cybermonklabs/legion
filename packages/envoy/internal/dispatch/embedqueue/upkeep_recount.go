@@ -384,22 +384,15 @@ func lockRecountedWindows(ctx context.Context, tx pgx.Tx, keys []upkeep.WindowKe
 	if err := lockRecountInputs(ctx, tx); err != nil {
 		return nil, nil, err
 	}
-	rows := make([]pendingRow, len(keys))
+	kinds, ids = make([]string, len(keys)), make([]string, len(keys))
 	for i, key := range keys {
-		rows[i] = pendingRow{kind: key.Kind, id: key.ID}
+		kinds[i], ids[i] = key.Kind, key.ID
 	}
-	kept, err := takeItemOwners(ctx, tx, rows)
+	kept, err := upkeep.TakeItems(ctx, tx, kinds, ids)
 	if err != nil || len(kept) == 0 {
 		return nil, nil, err
 	}
-	slots := make([]upkeep.Slot, len(kept))
-	for i, k := range kept {
-		kinds, ids = append(kinds, rows[k].kind), append(ids, rows[k].id)
-		slots[i] = upkeep.ItemSlot(rows[k].kind, rows[k].id)
-	}
-	if err := upkeep.LockSlots(ctx, tx, slots...); err != nil {
-		return nil, nil, err
-	}
+	kinds, ids = keepOnly(kinds, kept), keepOnly(ids, kept)
 	if same, err := sameUpkeepActivation(ctx, tx, at); err != nil || !same {
 		return nil, nil, err
 	}

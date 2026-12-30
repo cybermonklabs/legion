@@ -452,6 +452,7 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 }
 
 func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string) (bool, error) {
+	schema := pmdoc.ServedSchema()
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -461,11 +462,24 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 	if err != nil {
 		return false, err
 	}
+	if s.overtaken(id, schema) {
+		return false, nil
+	}
 	return windowed, tx.Commit(ctx)
+}
+
+func (s *Service) overtaken(owner string, schema pmdoc.Schema) bool {
+	if s.beforeIndexCheck != nil {
+		s.beforeIndexCheck(owner)
+	}
+	return pmdoc.ServedSchema() != schema
 }
 
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
 	source, err := s.lockWindowSource(ctx, artifactID, pgx.TxOptions{})
+	if errors.Is(err, ErrSchemaChangedDuringRead) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -483,6 +497,9 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	}
 	if err := refs.WriteDocumentWindows(ctx, source.tx, artifactID, markdown, blocks); err != nil {
 		return false, err
+	}
+	if s.overtaken(artifactID, source.schema) {
+		return false, nil
 	}
 	return true, source.tx.Commit(ctx)
 }
@@ -667,7 +684,8 @@ func (s *Service) reindexOwedText(ctx context.Context, source refs.Owed) (bool, 
 	case "artifact":
 		return s.drainOwedDocument(ctx, source)
 	case "scope":
-		if err := s.reindexScope(ctx, source.ID); err != nil {
+		overtaken, err := s.reindexScope(ctx, source.ID)
+		if err != nil || overtaken {
 			return false, err
 		}
 		return refs.SettleOwed(ctx, s.store.Pool, source)
@@ -710,30 +728,34 @@ func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool
 	return true, tx.Commit(ctx)
 }
 
-func (s *Service) reindexScope(ctx context.Context, doc string) error {
+func (s *Service) reindexScope(ctx context.Context, doc string) (overtaken bool, err error) {
 	sources, err := refs.ScopeSources(ctx, s.store.Pool, doc)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, source := range sources {
 		if source.Kind != "artifact" {
-			if _, err := refs.ReindexScopeSource(ctx, s.store.Pool, source.Kind, source.ID, s.origins); err != nil {
-				return err
+			_, err := refs.ReindexScopeSource(ctx, s.store.Pool, source.Kind, source.ID, s.origins)
+			switch {
+			case errors.Is(err, refs.ErrSchemaOvertaken):
+				overtaken = true
+			case err != nil:
+				return false, err
 			}
 			continue
 		}
 		body, _, found, err := refs.SourceText(ctx, s.store.Pool, source.Kind, source.ID)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !found || !refs.HoldsQuestionCandidate(body, s.origins) {
 			continue
 		}
 		if err := oweDocumentIndex(ctx, s.store.Pool, source.ID, s.markingRule); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return overtaken, nil
 }
 
 var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b", "$2::integer")
@@ -742,6 +764,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if document.version == 0 {
 		return false, false, nil
 	}
+	schema := pmdoc.ServedSchema()
 	read, markdown, blocks, hasState, err := s.stampedText(ctx, document.id)
 	var unreadable error
 	switch {
@@ -749,6 +772,8 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, ctx.Err()
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 		unreadable = err
+	case errors.Is(err, ErrSchemaChangedDuringRead):
+		return false, false, nil
 	case err != nil:
 		return false, false, err
 	}
@@ -833,6 +858,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		if err := s.afterBlockIndexWrite(document.id); err != nil {
 			return false, false, err
 		}
+	}
+	if s.overtaken(document.id, schema) {
+		return false, false, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err

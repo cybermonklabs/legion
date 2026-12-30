@@ -15,6 +15,7 @@ import (
 
 type windowSource struct {
 	tx         pgx.Tx
+	schema     pmdoc.Schema
 	owner      artifactOwner
 	windowless bool
 	replaced   bool
@@ -100,6 +101,7 @@ func (source windowSource) windowText() (string, []pmdoc.BlockOffset, error) {
 }
 
 func (s *Service) lockWindowSource(ctx context.Context, artifactID string, options pgx.TxOptions) (source windowSource, err error) {
+	schema := pmdoc.ServedSchema()
 	retired, err := documentRetired(ctx, s.store.Pool, artifactID)
 	gone := errors.Is(err, pgx.ErrNoRows)
 	if err != nil && !gone {
@@ -107,6 +109,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 	}
 	if gone || retired {
 		source, err := s.lockWindowOwner(ctx, artifactID, options)
+		source.schema = schema
 		if err != nil || source.windowless {
 			return source, err
 		}
@@ -122,6 +125,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 		return windowSource{}, readErr
 	}
 	source, err = s.lockWindowOwner(ctx, artifactID, options)
+	source.schema = schema
 	if err != nil || source.windowless {
 		return source, err
 	}

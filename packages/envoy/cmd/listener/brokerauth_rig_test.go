@@ -78,19 +78,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	}))
 	holdDeliveryBounds(deps.delivery)
 
-	broker := ciphertokentest.NewStubBroker(t)
-	accountFile := filepath.Join(t.TempDir(), "account-token")
-	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
-		t.Fatalf("write the listener's own account token: %v", err)
-	}
-	tokens := newBrokerTokens(listenerBrokerConfig{
-		BrokerURL:        broker.Server.URL,
-		AccountTokenFile: accountFile,
-		Origin:           listenerBrokerOrigin,
-	})
-	if err := tokens.open(t.Context(), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
-		t.Fatalf("open the spent-proof bucket: %v", err)
-	}
+	tokens, broker := stubBrokerTokens(t, client)
 
 	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
@@ -106,6 +94,24 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 		caller:  ciphertokentest.NewCaller(t),
 		logs:    logs,
 	}
+}
+
+func stubBrokerTokens(t *testing.T, client *bus.Client) (*brokerTokens, *ciphertokentest.StubBroker) {
+	t.Helper()
+	broker := ciphertokentest.NewStubBroker(t)
+	accountFile := filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
+		t.Fatalf("write the listener's own account token: %v", err)
+	}
+	tokens := newBrokerTokens(listenerBrokerConfig{
+		BrokerURL:        broker.Server.URL,
+		AccountTokenFile: accountFile,
+		Origin:           listenerBrokerOrigin,
+	})
+	if err := tokens.open(t.Context(), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
+		t.Fatalf("open the spent-proof bucket: %v", err)
+	}
+	return tokens, broker
 }
 
 func (r *brokerRig) register(t *testing.T, sessionID string) {

@@ -687,6 +687,7 @@ func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T
 		from embeddings e where (e.kind,e.id)=(q.kind,q.id) and q.kind = 'issue' and q.id = 'CASW-1'`, retryAt); err != nil {
 		t.Fatalf("write the live row's queue state: %v", err)
 	}
+	mustExec(t, writer, holdEmbedderWrites)
 
 	passDone := make(chan error, 1)
 	go func() {
@@ -1485,6 +1486,7 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 		values ('issue', 'SIDE-1', $1::text, encode(sha256(convert_to($1::text, 'UTF8')), 'hex'))`, blockedTitle); err != nil {
 		t.Fatalf("insert SIDE-1's row uncommitted: %v", err)
 	}
+	mustExec(t, insert, `lock table artifact_versions in access exclusive mode`)
 
 	runCtx, cancel := context.WithCancel(ctx)
 	loop := newScanLoop(newQueueClock(t, database))
