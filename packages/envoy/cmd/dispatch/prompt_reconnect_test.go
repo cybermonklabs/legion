@@ -36,9 +36,7 @@ func TestDispatchIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 	t.Run("agent stream", func(t *testing.T) {
 		t.Parallel()
 		hub := testnatscallout.StartEndingLogins(t, "dispatch/example-dispatch/*")
-		options, err := serverBus(natscred.EnvironmentCredential(hub.Environment))
-		require.NoError(t, err)
-		conn, err := bus.Dial("dispatch-agent-stream", []string{hub.URL()}, hub.Environment, append(options, bus.WithReconnectWait(time.Hour))...)
+		conn, err := dialAgentStream([]string{hub.URL()}, hub.Environment, natscred.EnvironmentCredential(hub.Environment), bus.WithReconnectWait(time.Hour))
 		require.NoError(t, err)
 		t.Cleanup(conn.Close)
 		hub.RequireBackAfterTwoCuts(t, conn.IsConnected)

@@ -107,12 +107,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 				slog.Info("dispatch: agent conversation relay off: it needs NATS")
 			}
 		} else {
-			options, err := serverBus(boot.NATSCredential)
-			if err != nil {
-				slog.Error("dispatch: connect the agent conversation relay", "error", err)
-				state.exitBoot()
-			}
-			streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, options...)
+			streamConn, err := dialAgentStream(envoyConfig.Envoy.NatsURLs, env.lookup, boot.NATSCredential)
 			if err != nil {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
@@ -172,6 +167,14 @@ func dialOutbox(urls []string, lookup func(string) (string, bool), credential na
 		return nil, err
 	}
 	return bus.DialReplyPath(urls, inbox, observe, options...)
+}
+
+func dialAgentStream(urls []string, lookup func(string) (string, bool), credential natscred.Credential, extra ...bus.DialOption) (*natsgo.Conn, error) {
+	options, err := serverBus(credential)
+	if err != nil {
+		return nil, err
+	}
+	return bus.Dial("dispatch-agent-stream", urls, lookup, append(options, extra...)...)
 }
 
 func (state *startupState) connectNATS(name string, extra ...bus.ConnectOption) (*bus.Client, error) {

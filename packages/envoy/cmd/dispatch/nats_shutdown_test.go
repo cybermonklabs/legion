@@ -67,11 +67,8 @@ func TestDispatchNATSExitCloseWhileWriteStalls(t *testing.T) {
 				conn, closeClient = publisher.Connection(), publisher.Close
 			} else {
 				env := bootEnvironment(nil)
-				options, err := serverBus(natscred.Credential{})
-				if err != nil {
-					t.Fatal(err)
-				}
-				conn, err = bus.Dial("dispatch-agent-stream", []string{hold.URL()}, env.lookup, options...)
+				var err error
+				conn, err = dialAgentStream([]string{hold.URL()}, env.lookup, natscred.Credential{})
 				if err != nil {
 					t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
 				}

@@ -162,7 +162,7 @@ The log handler that writes a record adds its own envelope: slog's JSON handler 
 The reader takes either envelope, and neither affects the calculation.
 `time`, `level` and `msg` are each optional: a `time` that is present must be an RFC 3339 string, a `level` a string, and a `msg` exactly `github_native_cost_receipt`.
 A record with `severity` or `message` needs the whole Cloud envelope: a `time` in UTC, a `severity` of `DEBUG`, `INFO`, `WARNING` or `ERROR`, a `message` that is exactly `github_native_cost_receipt`, and neither `level` nor `msg`.
-The receipt schema holds a record to the same envelope rules.
+The receipt schema holds a record to the same envelope rules, but the two can differ on a time spelled as neither handler writes it, such as a leap second or a comma before the fraction.
 The reader also refuses a record that names a member twice, which JSON Schema cannot express.
 A build with no source revision can emit receipts but cannot prove a manifest's deployed revision.
 Release binaries pass their stamped source commit; a clean unstamped checkout can use Go's VCS revision.

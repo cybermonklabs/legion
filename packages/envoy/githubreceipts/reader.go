@@ -377,14 +377,18 @@ func (r *costReader) readReceipts(input io.Reader, name string) {
 
 func receiptOf(line string) (githubrate.Receipt, error) {
 	message, members, err := dispatchlog.JSONRecord(line)
-	if _, cloud := members["message"]; err != nil && (members == nil || cloud) {
+	_, cloud := members["message"]
+	switch {
+	case err == nil:
+		if message != githubrate.ReceiptMsg {
+			return githubrate.Receipt{}, fmt.Errorf("message %q is not %q", message, githubrate.ReceiptMsg)
+		}
+	case members == nil || cloud:
 		return githubrate.Receipt{}, err
-	}
-	if err == nil && message != githubrate.ReceiptMsg {
-		return githubrate.Receipt{}, fmt.Errorf("message %q is not %q", message, githubrate.ReceiptMsg)
-	}
-	if err := dropSlogEnvelope(members); err != nil {
-		return githubrate.Receipt{}, err
+	default:
+		if err := dropSlogEnvelope(members); err != nil {
+			return githubrate.Receipt{}, err
+		}
 	}
 	object, err := jsonv2.Marshal(members, jsonv2.Deterministic(true))
 	if err != nil {
