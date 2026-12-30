@@ -393,6 +393,15 @@ var storeWriters = []struct {
 		_, err = conn.Exec(ctx, "with "+arms+"\nselect 1", params...)
 		return err
 	}},
+	{name: "WriteArmsWhere", write: func(ctx context.Context, conn *pgxpool.Conn, nodes []Node, tuples []Tuple) error {
+		relations, values := splitTuples(tuples)
+		arms, params, err := WriteArmsWhere(1, nodes, values, nil, ConditionalTuples{Where: "true", Tuples: relations})
+		if err != nil {
+			return err
+		}
+		_, err = conn.Exec(ctx, "with "+arms+"\nselect 1", params...)
+		return err
+	}},
 }
 
 func requireTheNodesBeforeTheTuples(t *testing.T, ctx context.Context, f *lockOrderFixture) {
