@@ -597,6 +597,7 @@
                 ]
               }
             },
+            "protect": true,
             "provider": "urn:pulumi:s::p::pulumi:providers:gcp::gcp-example::",
             "supportsResultReporting": true,
             "type": "gcp:sql/user:User",
@@ -4200,6 +4201,7 @@
                 ]
               }
             },
+            "protect": true,
             "provider": "urn:pulumi:s::p::pulumi:providers:gcp::gcp-example::",
             "supportsResultReporting": true,
             "type": "gcp:sql/user:User",
@@ -12406,6 +12408,7 @@
                 ]
               }
             },
+            "protect": true,
             "provider": "urn:pulumi:s::p::pulumi:providers:gcp::gcp-example::",
             "supportsResultReporting": true,
             "type": "gcp:sql/user:User",

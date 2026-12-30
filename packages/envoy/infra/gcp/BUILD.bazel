@@ -26,6 +26,7 @@ go_library(
         "dispatch_listener.go",
         "dispatch_merge_window.go",
         "dispatch_roles.go",
+        "dispatch_secret_names.go",
         "eventstore.go",
         "eventstore_backup.go",
         "eventstore_keeper.go",

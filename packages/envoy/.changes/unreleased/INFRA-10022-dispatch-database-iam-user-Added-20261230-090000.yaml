@@ -1,8 +1,8 @@
 kind: Added
 body: |-
-  `envoy-infra:gcp:Dispatch` can sign in to its database as a Google service account, without a password. Both inputs are optional and plain, and a deployment that sets neither renders what it rendered before.
+  `envoy-infra:gcp:Dispatch` can sign in to its database as a Google service account, without a password. Both inputs are optional and plain. A deployment that sets neither gets one change: with `deletionProtection` on, the default, Pulumi now protects the database login that the component made.
   `databaseIamUser` is the account's email. The Cloud SQL Auth Proxy signs in with that account's own token, `DATABASE_URL` holds no password, and each session acts as the login that owns the tables. The account's database login, its membership of the owner and the instance's flag `cloudsql.iam_authentication` have to be in place first.
-  `passwordLogin: false` leaves out the generated password and the login that the component made. Set it in an update after the one that sets `databaseIamUser`, which marks the login so that Cloud SQL keeps it.
+  `passwordLogin: false` leaves out the generated password and the login that the component made. Set it in an update after the one that sets `databaseIamUser`, which marks the login so that Cloud SQL keeps it and takes the protection off. Where that update is missing, Pulumi refuses. Set neither input in the update that takes this release, since the protection is not in the state yet.
 time: 2026-12-30T09:00:00Z
 custom:
   Issue: INFRA-10022

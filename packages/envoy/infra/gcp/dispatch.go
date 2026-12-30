@@ -229,11 +229,11 @@ type DispatchArgs struct {
 	SigningKeyGenerations []int                    `pulumi:"signingKeyGenerations,optional"`
 	SigningKeys           []DispatchSigningKeyArgs `pulumi:"signingKeys,optional"`
 
-	SharedAgentToken  *bool                   `pulumi:"sharedAgentToken,optional"`
-	AgentTokenSecrets []DispatchSecretKeyArgs `pulumi:"agentTokenSecrets,optional"`
+	SharedAgentToken *bool `pulumi:"sharedAgentToken,optional"`
 
 	PushKeySecretName string `pulumi:"pushKeySecretName,optional"`
 	PushKeySecretKey  string `pulumi:"pushKeySecretKey,optional"`
+	GeneratedPushKey  *bool  `pulumi:"generatedPushKey,optional"`
 
 	ListenerSharedToken *bool `pulumi:"listenerSharedToken,optional"`
 
@@ -311,19 +311,20 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 		"Whether the component keeps the password that Dispatch signed in with before databaseIamUser. True when unset. "+
 			"Set it to false in an update after the one that sets databaseIamUser.")
 	an.Describe(&a.SigningKeys,
-		"The ordered key set of DISPATCH_SIGNING_KEY, in place of signingKeyGenerations. "+
+		"The ordered key set of DISPATCH_SIGNING_KEY. "+
 			"The first entry signs and seals, and every entry verifies and opens. "+
 			"An entry is a generation, which the component generates, or the name and key of an existing Secret. "+
-			"The list holds one generation at most.")
-	an.Describe(&a.AgentTokenSecrets,
-		"The shared agent tokens Dispatch accepts, each the name and key of an existing Secret, the current one first. "+
-			"Set, the component generates no agent token and exports agentToken as the empty string.")
+			"The list holds one generation at most. "+
+			"Beside a list without a generation, signingKeyGenerations keeps generated keys that no pod reads any more.")
 	an.Describe(&a.PushKeySecretName,
 		"The existing Secret that holds the Web Push key, set together with pushKeySecretKey. "+
-			"Set, the component generates no Web Push key.")
+			"Set, the component generates no Web Push key unless generatedPushKey is true.")
+	an.Describe(&a.GeneratedPushKey,
+		"Whether the component generates a Web Push key. True when unset, and false when unset beside pushKeySecretName. "+
+			"True beside pushKeySecretName keeps the generated key, which no pod reads any more, and takes its protection off.")
 	an.Describe(&a.SignInClientSecretName,
-		"The existing Secret that holds the sign-in client's secret, set together with signInClientSecretKey "+
-			"in place of signInClientSecret.")
+		"The existing Secret that holds the sign-in client's secret, set together with signInClientSecretKey. "+
+			"Beside it, signInClientSecret only stays in the component's Secret, and no pod reads it.")
 	an.Describe(&a.ListenerSharedToken,
 		"Whether the listener accepts a shared bearer token, which Dispatch also holds. True when unset. "+
 			"When false, the component generates no such token, and the listener admits only the service-account token of Dispatch.")
@@ -332,28 +333,6 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"Use unique system:serviceaccount:<namespace>:<name>=<issuer name> entries. "+
 			"Requires named oidcIssuer entries and oidcAudience. Unset or empty admits no session move consumers.")
 }
-
-// DispatchSecretKeyArgs name one value of an existing Kubernetes Secret in the component's namespace.
-type DispatchSecretKeyArgs struct {
-	SecretName string `pulumi:"secretName"`
-	SecretKey  string `pulumi:"secretKey"`
-}
-
-// Annotate names the type gcp:DispatchSecretKey in the schema, for the reason NATSUserArgs's
-// gives.
-func (s *DispatchSecretKeyArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchSecretKey") }
-
-// DispatchSigningKeyArgs are one entry of signingKeys: a generation that the component generates,
-// or the name and key of an existing Kubernetes Secret in the component's namespace.
-type DispatchSigningKeyArgs struct {
-	Generation *int   `pulumi:"generation,optional"`
-	SecretName string `pulumi:"secretName,optional"`
-	SecretKey  string `pulumi:"secretKey,optional"`
-}
-
-// Annotate names the type gcp:DispatchSigningKey in the schema, for the reason NATSUserArgs's
-// gives.
-func (s *DispatchSigningKeyArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchSigningKey") }
 
 // DispatchClusterArgs name the GKE cluster existingCluster runs Dispatch in, as the gcp provider's
 // getCluster takes it: the cluster's name and its location.
@@ -501,11 +480,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, key := range args.SigningKeys {
 		if bus.HoldsSeed(key.SecretName) || bus.HoldsSeed(key.SecretKey) {
 			return fmt.Sprintf("signingKeys[%d]", i), true
-		}
-	}
-	for i, token := range args.AgentTokenSecrets {
-		if bus.HoldsSeed(token.SecretName) || bus.HoldsSeed(token.SecretKey) {
-			return fmt.Sprintf("agentTokenSecrets[%d]", i), true
 		}
 	}
 	for i, tag := range args.Tags {
@@ -776,9 +750,8 @@ type dispatchSettings struct {
 	signingKeyGenerations                       []int
 	signingKeys                                 []dispatchSecretKey
 	sharedAgentToken                            bool
-	agentTokens                                 []dispatchSecretKey
 	pushKey, signInClientSecret                 dispatchSecretKey
-	listenerSharedToken                         bool
+	generatedPushKey, listenerSharedToken       bool
 	appResources                                dispatchAppResources
 	pprofPort                                   int
 	apiV1End                                    string
@@ -1041,9 +1014,17 @@ func dispatchTailnetInputs(args *DispatchArgs, clusterOnly bool) []dispatchInput
 }
 
 func dispatchSignInInputs(args *DispatchArgs) []dispatchInput {
+	secret := "signInClientSecret"
+	switch {
+	case args.SignInClientSecret != nil:
+	case args.SignInClientSecretName != "":
+		secret = "signInClientSecretName"
+	case args.SignInClientSecretKey != "":
+		secret = "signInClientSecretKey"
+	}
 	return []dispatchInput{
 		{"signInClientId", args.SignInClientId != ""},
-		{"signInClientSecret", args.SignInClientSecret != nil || args.SignInClientSecretName != "" || args.SignInClientSecretKey != ""},
+		{secret, args.SignInClientSecret != nil || args.SignInClientSecretName != "" || args.SignInClientSecretKey != ""},
 		{"signInDomain", args.SignInDomain != ""},
 	}
 }
@@ -1058,10 +1039,7 @@ func dispatchDatabaseInputs(args *DispatchArgs) []dispatchInput {
 }
 
 func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
-	return slices.Concat(dispatchTailnetInputs(args, true), []dispatchInput{
-		{"signInClientSecretName", args.SignInClientSecretName != ""},
-		{"signInClientSecretKey", args.SignInClientSecretKey != ""},
-	}, dispatchSignInInputs(args), []dispatchInput{
+	return slices.Concat(dispatchTailnetInputs(args, true), dispatchSignInInputs(args), []dispatchInput{
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
 		{"migrateStep", args.MigrateStep},
 		{"migrateDeadlineSeconds", args.MigrateDeadlineSeconds != nil},
@@ -1141,9 +1119,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signingKeyGenerations", len(args.SigningKeyGenerations) > 0},
 		{"signingKeys", len(args.SigningKeys) > 0},
 		{"sharedAgentToken", args.SharedAgentToken != nil},
-		{"agentTokenSecrets", len(args.AgentTokenSecrets) > 0},
 		{"pushKeySecretName", args.PushKeySecretName != ""},
 		{"pushKeySecretKey", args.PushKeySecretKey != ""},
+		{"generatedPushKey", args.GeneratedPushKey != nil},
 		{"listenerSharedToken", args.ListenerSharedToken != nil},
 		{"appCpu", args.AppCpu != nil},
 		{"appMemory", args.AppMemory != nil},
@@ -1408,14 +1386,10 @@ func refuseDispatchSignInGroup(args *DispatchArgs, clause string) error {
 	if !dispatchDomainName(args.SignInDomain) {
 		return core.InputErrorf("signInDomain", "signInDomain %q must be a lowercase DNS name%s", args.SignInDomain, clause)
 	}
-	named := dispatchSecretKey{args.SignInClientSecretName, args.SignInClientSecretKey}
-	switch {
-	case args.SignInClientSecret == nil && !named.set():
+	if args.SignInClientSecret == nil && args.SignInClientSecretName == "" && args.SignInClientSecretKey == "" {
 		return core.InputErrorf("signInClientSecret", "signInClientSecret is required%s", clause)
-	case args.SignInClientSecret != nil && named.set():
-		return core.InputErrorf("signInClientSecret", "signInClientSecret is set beside signInClientSecretName and signInClientSecretKey: they are two ways to give one value; unset one of them")
 	}
-	return refuseDispatchSecretKey("signInClientSecretName", "signInClientSecretKey", named)
+	return nil
 }
 
 var dispatchDomainShape = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -2003,11 +1977,11 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 	}
 	githubLink := dispatchSecretKey{args.GitHubLinkClientSecretName, args.GitHubLinkClientSecretKey}
+	if githubLink.name != "" && githubLink.key != "" && args.AppClientId == "" {
+		return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName and githubLinkClientSecretKey need appClientId: the GitHub link uses the App's client ID")
+	}
 	if err := refuseDispatchSecretKey("githubLinkClientSecretName", "githubLinkClientSecretKey", githubLink); err != nil {
 		return dispatchSettings{}, err
-	}
-	if githubLink.set() && args.AppClientId == "" {
-		return dispatchSettings{}, core.InputErrorf("githubLinkClientSecretName", "githubLinkClientSecretName and githubLinkClientSecretKey need appClientId: the GitHub link uses the App's client ID")
 	}
 	if args.VerdictAppId != nil {
 		switch {
@@ -2402,119 +2376,6 @@ func newDispatchSigningKeyGenerations(args *DispatchArgs) ([]int, error) {
 		}
 	}
 	return args.SigningKeyGenerations, nil
-}
-
-type dispatchSecretKey struct{ name, key string }
-
-func (k dispatchSecretKey) set() bool { return k != dispatchSecretKey{} }
-
-func refuseDispatchSecretKey(nameInput, keyInput string, named dispatchSecretKey) error {
-	const together = "%s required when %s is set: %s and %s are set together or not at all"
-	refuse := func(input, format string, args ...any) error {
-		list, _, _ := strings.Cut(input, "[")
-		return core.InputErrorf(list, format, args...)
-	}
-	switch {
-	case !named.set():
-		return nil
-	case named.name == "":
-		return refuse(nameInput, together, nameInput, keyInput, nameInput, keyInput)
-	case named.key == "":
-		return refuse(keyInput, together, keyInput, nameInput, nameInput, keyInput)
-	case !dnsSubdomain(named.name):
-		return refuse(nameInput, "%s %q must be a DNS subdomain", nameInput, named.name)
-	case !isSecretKey(named.key):
-		return refuse(keyInput, "%s %q must match %s", keyInput, named.key, secretKeyRule)
-	}
-	return nil
-}
-
-func (s *dispatchSettings) setDispatchSecretKeys(args *DispatchArgs) error {
-	own := func(key string) dispatchSecretKey { return dispatchSecretKey{s.dispatchSecretName(), key} }
-	var err error
-	if s.signingKeyGenerations, s.signingKeys, err = newDispatchSigningKeys(args, own("DISPATCH_SIGNING_KEY")); err != nil {
-		return err
-	}
-	if s.sharedAgentToken, s.agentTokens, err = newDispatchAgentTokens(args, own("DISPATCH_AGENT_TOKEN")); err != nil {
-		return err
-	}
-	s.pushKey = dispatchSecretKey{args.PushKeySecretName, args.PushKeySecretKey}
-	if err := refuseDispatchSecretKey("pushKeySecretName", "pushKeySecretKey", s.pushKey); err != nil {
-		return err
-	}
-	if !s.pushKey.set() {
-		s.pushKey = own("DISPATCH_PUSH_VAPID_KEY")
-	}
-	s.signInClientSecret = dispatchSecretKey{args.SignInClientSecretName, args.SignInClientSecretKey}
-	if !s.signInClientSecret.set() {
-		s.signInClientSecret = own("DISPATCH_SIGNIN_CLIENT_SECRET")
-	}
-	s.listenerSharedToken = args.ListenerSharedToken == nil || *args.ListenerSharedToken
-	return nil
-}
-
-func (s dispatchSettings) dispatchSecretName() string { return s.hostname + "-dispatch" }
-
-func newDispatchSigningKeys(args *DispatchArgs, own dispatchSecretKey) ([]int, []dispatchSecretKey, error) {
-	if len(args.SigningKeys) == 0 {
-		generations, err := newDispatchSigningKeyGenerations(args)
-		return generations, []dispatchSecretKey{own}, err
-	}
-	if len(args.SigningKeyGenerations) > 0 {
-		return nil, nil, core.InputErrorf("signingKeys", "signingKeys is set beside signingKeyGenerations, and each is the whole key set: give the generation as an entry of signingKeys, and unset signingKeyGenerations")
-	}
-	var generations []int
-	keys := make([]dispatchSecretKey, len(args.SigningKeys))
-	for i, entry := range args.SigningKeys {
-		named := dispatchSecretKey{entry.SecretName, entry.SecretKey}
-		switch {
-		case entry.Generation == nil && !named.set():
-			return nil, nil, core.InputErrorf("signingKeys", "signingKeys[%d] names no key: give a generation, or secretName and secretKey", i)
-		case entry.Generation == nil:
-			if err := refuseDispatchSecretKey(fmt.Sprintf("signingKeys[%d].secretName", i), fmt.Sprintf("signingKeys[%d].secretKey", i), named); err != nil {
-				return nil, nil, err
-			}
-			keys[i] = named
-		case named.set():
-			return nil, nil, core.InputErrorf("signingKeys", "signingKeys[%d] gives a generation and a Secret, and an entry is one key: make them two entries", i)
-		case *entry.Generation < 0:
-			return nil, nil, core.InputErrorf("signingKeys", "signingKeys[%d] is generation %d, which names no resource: a generation is 0, the key a running deployment already holds, or a number above it", i, *entry.Generation)
-		case len(generations) > 0:
-			return nil, nil, core.InputErrorf("signingKeys", "signingKeys[%d] is a second generation: the Secret %s holds the generated keys as one value, so the list holds one generation at most", i, own.name)
-		default:
-			generations, keys[i] = append(generations, *entry.Generation), own
-		}
-		if slices.Contains(keys[:i], keys[i]) {
-			return nil, nil, core.InputErrorf("signingKeys", "signingKeys[%d] repeats the Secret %s's key %s; the server refuses a repeated DISPATCH_SIGNING_KEY entry at boot", i, keys[i].name, keys[i].key)
-		}
-	}
-	return generations, keys, nil
-}
-
-func newDispatchAgentTokens(args *DispatchArgs, own dispatchSecretKey) (bool, []dispatchSecretKey, error) {
-	if len(args.AgentTokenSecrets) == 0 {
-		if args.SharedAgentToken != nil && !*args.SharedAgentToken {
-			return false, nil, nil
-		}
-		return true, []dispatchSecretKey{own}, nil
-	}
-	if args.SharedAgentToken != nil {
-		return false, nil, core.InputErrorf("agentTokenSecrets", "agentTokenSecrets is set beside sharedAgentToken: the list is every shared agent token Dispatch accepts, and the component generates none; unset sharedAgentToken")
-	}
-	tokens := make([]dispatchSecretKey, len(args.AgentTokenSecrets))
-	for i, entry := range args.AgentTokenSecrets {
-		tokens[i] = dispatchSecretKey{entry.SecretName, entry.SecretKey}
-		if !tokens[i].set() {
-			return false, nil, core.InputErrorf("agentTokenSecrets", "agentTokenSecrets[%d] names no Secret: give secretName and secretKey", i)
-		}
-		if err := refuseDispatchSecretKey(fmt.Sprintf("agentTokenSecrets[%d].secretName", i), fmt.Sprintf("agentTokenSecrets[%d].secretKey", i), tokens[i]); err != nil {
-			return false, nil, err
-		}
-		if slices.Contains(tokens[:i], tokens[i]) {
-			return false, nil, core.InputErrorf("agentTokenSecrets", "agentTokenSecrets[%d] repeats the Secret %s's key %s; the server refuses a repeated DISPATCH_AGENT_TOKEN entry at boot", i, tokens[i].name, tokens[i].key)
-		}
-	}
-	return false, tokens, nil
 }
 
 func dispatchReplicas(input string, value *int, fallback int) (int, error) {

@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
@@ -87,8 +88,8 @@ func TestDispatchAbandonsThePasswordLoginOneUpdateBeforeItLeaves(t *testing.T) {
 		{"kubernetes:core/v1:Secret", "example-dispatch-dispatch"}: stepSame,
 		dispatchAppDeployment: stepChanged,
 	})
-	require.Equal(t, []string{"inputs.deletionPolicy", "propertyDependencies.deletionPolicy"}, first[dispatchPlanKey{login.typ, login.name, dispatchURN}].differ,
-		"the first update changes the login's deletion policy and nothing else of it")
+	require.Equal(t, []string{"inputs.deletionPolicy", "propertyDependencies.deletionPolicy", "protect"}, first[dispatchPlanKey{login.typ, login.name, dispatchURN}].differ,
+		"the first update changes the login's deletion policy and its protection, and nothing else of it")
 
 	args := databaseIamUserArgs()
 	args.PasswordLogin = pulumi.BoolRef(false)
@@ -99,6 +100,23 @@ func TestDispatchAbandonsThePasswordLoginOneUpdateBeforeItLeaves(t *testing.T) {
 	})
 	require.NotContains(t, secretDataKeys(dispatchSecretData(t, left)), "DATABASE_URL")
 	requireDatabaseIamSignIn(t, deploymentPodTemplate(t, left, "example-dispatch"), "dispatch", "dispatch")
+
+	require.Equal(t, []string{sqlUserType + " example-dispatch"}, protectedDeletes(t, before, left),
+		"without the first update, Pulumi refuses the second one: it would delete the login that owns the tables")
+	require.Empty(t, protectedDeletes(t, switched, left), "after the first update, nothing refuses the second one")
+}
+
+func protectedDeletes(t *testing.T, before, after *pulumitest.Mocks) []string {
+	t.Helper()
+	var refused []string
+	registered := dispatchPlanRequests(t, before)
+	for key, step := range dispatchPlanBetween(t, before, after) {
+		if step.op == stepDelete && registered[key].GetProtect() {
+			refused = append(refused, key.typ+" "+key.name)
+		}
+	}
+	slices.Sort(refused)
+	return refused
 }
 
 func TestDispatchPasswordLoginTrueRendersTheDefault(t *testing.T) {

@@ -874,9 +874,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as a signing key's secret name", "signingKeys[1]", func(a *gcp.DispatchArgs) {
 			a.SigningKeys = []gcp.DispatchSigningKeyArgs{{Generation: pulumi.IntRef(0)}, {SecretName: lower, SecretKey: "value"}}
 		}},
-		{"a seed as an agent token's secret key", "agentTokenSecrets[0]", func(a *gcp.DispatchArgs) {
-			a.AgentTokenSecrets = []gcp.DispatchSecretKeyArgs{{SecretName: "example-agent-token", SecretKey: seed}}
-		}},
 		{"a lowercase seed inside apiV1End", "apiV1End", func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01T00:00:00Z" + lower }},
 		{"a seed as the verdict App id", "verdictAppId", func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(seed) }},
 		{"a seed as the cancel app client ID", "cancelAppClientId", func(a *gcp.DispatchArgs) { a.CancelAppClientId = seed }},
@@ -1770,7 +1767,7 @@ func TestDispatchDeclaresItsTailscaleService(t *testing.T) {
 		"the Service requests no tags: the client that creates it may not set the component's own")
 }
 
-func TestDispatchProtectsItsTailscaleServiceAndPushKeyWithDeletionProtection(t *testing.T) {
+func TestDispatchProtectsItsTailscaleServicePushKeyAndDatabaseLoginWithDeletionProtection(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
@@ -1788,6 +1785,7 @@ func TestDispatchProtectsItsTailscaleServiceAndPushKeyWithDeletionProtection(t *
 			require.NoError(t, err)
 			require.Equal(t, row.want, m.Named(t, "tailscale:index/service:Service", "example-dispatch").RPC.GetProtect())
 			require.Equal(t, row.want, m.Named(t, dispatchVAPIDKeyType, "example-dispatch-push-vapid-key").RPC.GetProtect())
+			require.Equal(t, row.want, m.Named(t, sqlUserType, "example-dispatch").RPC.GetProtect())
 		})
 	}
 }

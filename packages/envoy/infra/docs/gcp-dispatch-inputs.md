@@ -4,13 +4,13 @@ gcp:Dispatch · Deployment and operations
 
 ## Inputs
 
-The schema requires `region` and `hostname` alone. Fourteen inputs that configure Dispatch itself
+The schema requires `region` and `hostname` alone. Sixteen inputs that configure Dispatch itself
 are optional in the schema, and the resolver is what requires them while `clusterOnly` is off.
 Three of them — the digest-pinned images `envoyImage` and `cloudSqlProxyImage`, and `natsUrl` —
 every deployment sets, and each missing one is refused by name as it always was. Of
 `natsSeedSecret` and `natsAudience`, the pods' NATS credential, every deployment sets exactly one,
 and with neither `natsSeedSecret` is refused by name, as `natsSeedSecret is required unless
-natsAudience is set` (below). The other nine are two groups, each set whole or left wholly unset:
+natsAudience is set` (below). The other eleven are two groups, each set whole or left wholly unset:
 the tailnet group `tailnetDnsName`, `tags`, `tailscaleImage`, `frontDoorToolsImage` and exactly one
 of `tailnetAuthKey` and `tailnetIdentity`, which builds the front door and serves Dispatch at its
 tailnet name, and the sign-in group `signInClientId`, `signInClientSecret` (or
@@ -597,9 +597,17 @@ So old and new pods run side by side during the roll, and to unset `databaseIamU
 `passwordLogin`, `true` by default, set to `false` in a later update leaves out the generated password, the login `dispatch` that the component made, and the Secret's `DATABASE_URL`.
 Give each program of yours that reads that `DATABASE_URL` another way in first.
 
-- **Never set both inputs in one update of a running deployment.**
+- **The order is: this release alone, then `databaseIamUser`, then `passwordLogin: false`, each in an update of its own.**
+  The login owns the tables, so an update must not ask Cloud SQL to delete it.
   The update that sets `databaseIamUser` records the deletion policy `ABANDON` on the login, and Pulumi takes the policy from the update before.
-  Without it, the update would ask Cloud SQL to delete the login that owns the tables.
+
+- **Pulumi refuses `passwordLogin: false` where the update with `databaseIamUser` is missing.**
+  While `deletionProtection` is on, the login is [protected](https://www.pulumi.com/docs/iac/concepts/options/protect/) until that update.
+  Pulumi takes the protection from the state too, so it isn't there yet in the update that takes this release.
+  Set neither input in that one: nothing would stop it.
+
+- **A protected login is not replaced either.**
+  Only a change of its instance or its project replaces it, and that needs `deletionProtection: false` first for the instance itself.
 
 - **The login stays in Cloud SQL with its password.**
   To end the password too, run `ALTER ROLE dispatch PASSWORD NULL` once no session signs in with it.
@@ -861,40 +869,49 @@ start with the input `false`, so the app's pods never start: set it `false` only
 ### Values in Secrets of your own
 
 Each of these plain inputs names a value in an existing Kubernetes Secret in the component's namespace, by the Secret's name and its key.
-The component then makes no such value, and its Secret `<hostname>-dispatch` does not hold it.
+The app's pods then read the value there and not in the component's Secret `<hostname>-dispatch`.
+The component refuses `<hostname>-dispatch` as such a name, since a value that you name leaves it.
 An external sync such as GKE SecretSync creates the Secrets, and the consumer orders the component after it with `DependsOn`; a pod starts once each Secret that it reads exists.
 Unset, the component renders what it rendered before these inputs existed.
 
 | Input | In place of | What the app's container reads |
 | --- | --- | --- |
 | `signingKeys` | `signingKeyGenerations` | `DISPATCH_SIGNING_KEY`: the keys in the list's order, the first of which signs |
-| `agentTokenSecrets` | `sharedAgentToken` | `DISPATCH_AGENT_TOKEN`: the tokens in the list's order; Dispatch accepts each |
 | `pushKeySecretName` and `pushKeySecretKey` | the generated Web Push key | `DISPATCH_PUSH_VAPID_KEY`: a 32-byte P-256 scalar in unpadded base64url |
 | `signInClientSecretName` and `signInClientSecretKey` | `signInClientSecret` | `DISPATCH_SIGNIN_CLIENT_SECRET` |
 
-An entry of `agentTokenSecrets` is `{secretName, secretKey}`.
 An entry of `signingKeys` is `{secretName, secretKey}` or `{generation}`, a generation as `signingKeyGenerations` names it.
 The list holds one generation at most, since `<hostname>-dispatch` holds the generated keys as one value.
-Several entries render as numbered variables, such as `DISPATCH_SIGNING_KEY_1`, which the setting joins with one space.
+Several entries render as numbered variables, such as `SIGNING_KEY_1`, which the setting joins with one space.
 Dispatch splits the joined value at each whitespace character and refuses an empty entry, so a value in a list ends with no line feed.
+Check that each Secret holds a value before you name it: Dispatch reads past an empty value at either end of the list, and the first two lists below would not show that it is missing.
 
 A running pod keeps the value that it started with, and the component does not see a value change inside a Secret of yours.
 Give each new value a Secret name of its own: the changed name rolls the pods, and a pod of the roll's old side can still restart with the old value.
 
-To move a running deployment's signing key without signing anyone out, apply these lists in turn, each once every server runs the one before:
+**Keep a replaced value for one more update.**
+An update changes `<hostname>-dispatch` before the migration Job and the roll.
+So a value that leaves it at once is missing for each pod from before the update whose container restarts in between, and that container cannot start.
+The old input beside the new one keeps the value there while no new pod reads it: `signingKeyGenerations` beside a `signingKeys` without a generation, `generatedPushKey: true` beside `pushKeySecretName`, and `signInClientSecret` beside `signInClientSecretName`.
+Leave the old input out in the next update, once every pod from before is gone. Each of the two updates rolls the app's pods.
 
-1. `[{generation: 0}, {secretName, secretKey}]`: every server still signs with the generated key and accepts the new one.
+To move a running deployment's signing key without signing anyone out, apply these in turn, each once every server runs the one before.
+`<n>` is the generation that the deployment runs now: the entry of its `signingKeyGenerations`, or 0 where that was never set.
+Any other number drops the key that signs today and signs everyone out.
+A deployment that runs two generations finishes that rotation first.
 
-2. `[{secretName, secretKey}, {generation: 0}]`: every server signs with the new key.
+1. `signingKeys: [{generation: <n>}, {secretName, secretKey}]`, without `signingKeyGenerations`: every server still signs with the generated key and accepts the new one.
 
-3. `[{secretName, secretKey}]`: the generated key is destroyed.
+2. `signingKeys: [{secretName, secretKey}, {generation: <n>}]`: every server signs with the new key.
+
+3. `signingKeys: [{secretName, secretKey}]` and `signingKeyGenerations: [<n>]`: no server accepts the generated key any more.
    [Changing the session key](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#changing-the-session-key) says how long to wait first.
 
-`agentTokenSecrets` replaces the generated token in one apply and makes the output `agentToken` the empty string.
-An agent that still sends the generated token then gets `401`, unless a Secret that the list names holds that token too.
+4. `signingKeys: [{secretName, secretKey}]`: the generated key is destroyed.
 
 `deletionProtection` protects the generated Web Push key, and Pulumi refuses to delete a protected resource.
-So unprotect `<hostname>-push-vapid-key` in an update before the one that sets `pushKeySecretName`, with a transform or with `pulumi state unprotect <urn>`.
+The update with `generatedPushKey: true` beside `pushKeySecretName` takes that protection off, so the next one can delete the key.
+Without that update, take it off first with `pulumi state unprotect <urn>`.
 A key other than the generated one ends every existing push subscription.
 
 `listenerSharedToken`, `true` by default, gives the listener the shared bearer token `<hostname>-listener-token` as `ENVOY_API_TOKEN`, and Dispatch the same token as `ENVOY_TOKEN`.
@@ -1408,12 +1425,12 @@ other than `fixed` or `fresh`, a `priorityClassName` that is empty, not a DNS su
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a
 `databaseVersion` that is not `POSTGRES_17` or later, a negative `signingKeyGenerations` entry,
 which names no resource, or a repeated one, which would render the same key twice and which the
-server refuses at its boot, a `signingKeys` beside `signingKeyGenerations`, with a second
-generation, a negative one or a repeated entry, or with an entry that gives neither a generation
-nor a Secret or gives both, an `agentTokenSecrets` beside `sharedAgentToken` or with an empty or a
-repeated entry, a `signInClientSecretName` beside `signInClientSecret`, one half of a Secret's name
-and key without the other, a name in one of these that is not a DNS subdomain or a key that is no
-Secret's key, missing inputs, and nkey seeds in its own name and in plain inputs
+server refuses at its boot, a `signingKeys` with a second generation, with one beside
+`signingKeyGenerations`, with a negative one or a repeated entry, or with an entry that gives
+neither a generation nor a Secret or gives both, a `generatedPushKey` of `false` without
+`pushKeySecretName`, one half of a Secret's name and key without the other, a name in one of these
+that is not a DNS subdomain or is `<hostname>-dispatch`, a key that is no Secret's key, missing
+inputs, and nkey seeds in its own name and in plain inputs
 before it registers a resource; it refuses the two NATS
 credentials together and neither of them: `natsAudience` beside `natsSeedSecret`, naming
 `natsAudience`, and neither, naming `natsSeedSecret` (`natsSeedSecret is required unless

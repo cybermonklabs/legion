@@ -426,10 +426,12 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 		return instance, []pulumi.Resource{database}, nil
 	}
 	userArgs := &sql.UserArgs{Instance: instance.Name, Name: pulumi.String(defaultDispatchDatabase), Password: password.Result}
+	// The login owns the tables. The update that sets databaseIamUser lets it leave the program and stay in Cloud SQL.
+	// Until that update is in the state, Pulumi refuses every update that leaves the login out.
 	if s.databaseIamUser != "" {
 		userArgs.DeletionPolicy = pulumi.String("ABANDON")
 	}
-	user, err := sql.NewUser(ctx, s.hostname, userArgs, child)
+	user, err := sql.NewUser(ctx, s.hostname, userArgs, child, pulumi.Protect(s.deletionProtection && s.databaseIamUser == ""))
 	if err != nil {
 		return nil, nil, err
 	}
