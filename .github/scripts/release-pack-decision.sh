@@ -159,6 +159,14 @@ staging="$work/staging"
 mkdir -p "$staging"
 pack_dir="$iso_pkg"
 
+if [ -n "$pre_build_script" ] && [[ "$pre_build_script" != /* ]]; then
+  # A relative pre-build path is stored in release-version-args.json
+  # relative to the repository root.  When RELEASE_SOURCE_ROOT puts the
+  # source tree elsewhere (the manual worker path), $root is the workflow
+  # checkout and the cwd may be the source tree, so a bare relative path
+  # would resolve against the wrong checkout.  Anchor it to $root.
+  pre_build_script="$root/$pre_build_script"
+fi
 if [ -n "$pre_build_script" ]; then
   if [[ "$package_dir" = /* ]]; then
     if ! bash "$pre_build_script" "$isolated" "." "$staging" "$previous" >&2; then

@@ -634,6 +634,77 @@ class PackContentControlTest(unittest.TestCase):
             self.assertFalse(ws_pkg.is_symlink(),
                              f"{ws}/package.json should be a real copy, not a symlink")
 
+    def test_separate_source_root_resolves_prebuild_from_script_root(self):
+        """When RELEASE_SOURCE_ROOT puts the source tree elsewhere, a
+        relative --pre-build path must resolve from the script's own root
+        (the workflow checkout), not from cwd (the source tree).
+
+        This mirrors the manual worker-image job: the sparse checkout at
+        $GITHUB_WORKSPACE holds the scripts, the full source is at
+        .release-source, and the step's working-directory is .release-source.
+        A relative prebuild that resolves against cwd would find a stale
+        or absent copy in the source tree instead of the workflow checkout.
+        """
+        # Pick pi_envoy -- it has a prebuild and is in group A.
+        family_entry = [f for f in FAMILIES if f[0] == "pi_envoy"]
+        self.assertEqual(len(family_entry), 1, "pi_envoy not found in FAMILIES")
+        _, pkg_dir, npm_name, pre_build = family_entry[0]
+        self.assertIsNotNone(pre_build, "pi_envoy must have a prebuild")
+
+        # Build a baseline with the production prebuild.
+        _ensure_stage(stage_families={"pi_envoy"})
+        baseline_tgz = _stage["baselines"]["pi_envoy"]
+        work = _stage["work"]
+
+        # Create a source-only tree that has no prebuild scripts: copy
+        # the work tree but remove the .github/scripts/release-pack-
+        # prebuild-*.sh files.  This is what the older source checkout
+        # looks like in a manual dispatch.
+        tmpdir = _stage["tmpdir"].name
+        source_only = Path(tmpdir) / "source-only"
+        if source_only.exists():
+            shutil.rmtree(source_only)
+        source_only.mkdir()
+        subprocess.run(
+            ["bash", "-o", "pipefail", "-c",
+             "tar -cf - --hard-dereference"
+             " --exclude=.git --exclude=node_modules"
+             ' -C "$1" . | tar -xf - -C "$2"',
+             "_", str(work), str(source_only)],
+            check=True, capture_output=True)
+        for pb in source_only.glob(
+                ".github/scripts/release-pack-prebuild-*.sh"):
+            pb.unlink()
+
+        # Run the decision script with:
+        #  - RELEASE_SOURCE_ROOT pointing at the source-only tree
+        #  - cwd set to the source-only tree (simulating working-directory)
+        #  - a RELATIVE --pre-build path (as release-version-args.json has)
+        # The script must find the prebuild from its own $root (work),
+        # not from cwd (source-only where the prebuild was removed).
+        script = str(work / ".github/scripts/release-pack-decision.sh")
+        cmd = [
+            "bash", script,
+            "--pre-build", pre_build,
+            "--previous-tarball", str(baseline_tgz),
+            pkg_dir, npm_name,
+        ]
+        result = subprocess.run(
+            cmd, capture_output=True, text=True,
+            cwd=str(source_only), timeout=180,
+            env={**subprocess.os.environ,
+                 "RELEASE_SOURCE_ROOT": str(source_only)})
+        self.assertEqual(
+            result.returncode, 0,
+            f"decision script failed with separate source root "
+            f"(should resolve prebuild from script root, not cwd): "
+            f"{result.stderr}")
+        decision = result.stdout.strip().split("\n")[-1]
+        self.assertEqual(
+            decision, "unchanged",
+            f"pi_envoy identity with separate source root should be "
+            f"unchanged, got {decision}")
+
     def test_missing_baseline_one_family_fails(self):
         """Removing the last family's baseline raises AssertionError before
         any decision runs, proving the preflight checks the entire list."""
