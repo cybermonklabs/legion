@@ -1,0 +1,2 @@
+v2 problem v2 ACCESS_LIST_UNAVAILABLE 503, v1 none	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#access_list_unavailable","title":"Service Unavailable","status":503,"detail":"m","code":"ACCESS_LIST_UNAVAILABLE","error":"m"}
+v2 v2 ACCESS_LIST_UNAVAILABLE 503, v1 none	503	application/json	{}	{"code":"ACCESS_LIST_UNAVAILABLE","error":"m"}
