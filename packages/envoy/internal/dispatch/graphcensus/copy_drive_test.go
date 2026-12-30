@@ -48,13 +48,7 @@ func copiedFrameDrives(t *testing.T) []StoreDrive {
 			t.Helper()
 			snapshot := time.Now().UTC().Format(time.RFC3339)
 			publicProjects := filepath.Join(out, "public-projects.json")
-			var reading []byte
-			if err := database.Pool.QueryRow(ctx, `select jsonb_build_object('read_at', $1::text,
-				'public_projects', jsonb_agg(key)) from projects where visibility <> 'private'`,
-				snapshot).Scan(&reading); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(publicProjects, reading, 0o600); err != nil {
+			if err := os.WriteFile(publicProjects, []byte(`{"read_at":"`+snapshot+`","public_projects":["CORE"]}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			process := cmdtest.Start(t, "loadgen copy", exec.Command(binary, "copy",
