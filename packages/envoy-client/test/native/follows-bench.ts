@@ -70,6 +70,7 @@ export const wholeListAfterMark = (
   state: Follows,
   words: Parameters<typeof hostNamed>[1]
 ): Follows => hostNamed(asked(state), words);
+export const besidesId = ({ newestList, ...state }: Follows): Omit<Follows, "newestList"> => state;
 export function forgotten(state: Follows): Follows {
   return saved(answer(state, { status: "no_list" }));
 }

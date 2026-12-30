@@ -1,0 +1,141 @@
+import { SESSION } from "./context";
+import { holding } from "./dropped";
+import type { Facts } from "./facts";
+import { readingOf } from "./reading";
+
+import type { SessionRequest } from "./types";
+
+type ReceiptRequest = Extract<SessionRequest, { verb: "receipt" }>["request"];
+
+const PAUSES_MS = [5_000, 10_000, 20_000, 30_000];
+
+/** @internal How many answers in a row were lower than the place that their receipt named: when the last of those receipts
+ * went, and when its answer came. The pause may count from either. `most` counts the tries without an answer too, since the pause may
+ * grow with them. */
+interface Low {
+  readonly since: number;
+  readonly at: number;
+  readonly tries: number;
+  readonly most: number;
+}
+
+/** @internal The highest place that went out for the present mailbox, and the lower answers to it. */
+export interface Receipts {
+  readonly sent: bigint;
+  readonly low: Low | undefined;
+  /** @internal All lower answers in a row on this connection, also those to a receipt that named no place. */
+  readonly lower: number;
+  /** @internal When the last of them came. */
+  readonly lowerAt: number;
+}
+
+export const NO_RECEIPTS: Receipts = { sent: 0n, low: undefined, lower: 0, lowerAt: 0 };
+
+/** @internal After a regular heartbeat a receipt that the service has called malformed goes again, and its pauses may begin anew. */
+export const startsAnew = (receipts: Receipts): Receipts =>
+  receipts.low === undefined ? receipts : { ...receipts, low: { ...receipts.low, tries: 0 } };
+
+/** @internal The pause before the next try, without its random part. */
+export const pauseOf = ({ tries }: { readonly tries: number }): number =>
+  PAUSES_MS[Math.min(tries, PAUSES_MS.length) - 1] ?? 0;
+
+/** @internal The last copy that the host has said is handled before the first unfinished one, as far as the reading goes. A refusal
+ * without an answer holds the place, also while the wait of an earlier try keeps it from going out. */
+export function ownPlace(facts: Facts, through = readingOf(facts)?.seq ?? 0n): bigint {
+  const { completed: handled } = facts;
+  const copies = facts.copies.filter(({ store }) => store === facts.store);
+  const refusing = [...facts.refusing.values()].filter(({ store }) => store === facts.store);
+  const waiting = [...facts.waits.values()].flatMap(({ target }) => {
+    const known = target === undefined ? undefined : facts.taken.get(target);
+    const isHeld = target !== undefined && !facts.settled.has(target);
+    return isHeld && known?.store === facts.store ? [known.seq] : [];
+  });
+  const unfinished = [
+    ...waiting,
+    ...refusing.map(({ seq }) => seq),
+    ...holding(facts).map(({ seq }) => seq),
+    ...copies.flatMap(({ copy: { message_id, seq } }) =>
+      handled.has(message_id) || facts.settled.has(message_id) ? [] : [seq]
+    ),
+  ];
+  return copies.reduce(
+    (last, { copy: { message_id, seq } }) =>
+      seq > last &&
+      seq <= through &&
+      handled.has(message_id) &&
+      !unfinished.some((open) => open < seq)
+        ? seq
+        : last,
+    0n
+  );
+}
+
+/** @internal The place that a receipt has to name. The page of a read from the start sets the number of the library anew, also
+ * below a live copy, and no receipt goes beyond that number. An older page counts once the host has a copy of it. */
+export function duePlace(facts: Facts): bigint {
+  const { had, store } = facts;
+  const through = readingOf(facts)?.seq ?? 0n;
+  return ownPlace(facts, had.store === store && had.seq < through ? had.seq : through);
+}
+
+/** @internal A place that no receipt has named goes at once, and one that an answer showed lower only after a pause. */
+export function receiptDemands(facts: Facts, now: number): readonly string[] {
+  const { sent, low } = facts.receipts;
+  const own = duePlace(facts);
+  if (own <= facts.confirmedPlace) return [];
+  if (own > sent) return ["receipts: a place that was never sent does not go at once"];
+  return low !== undefined && now >= low.at + pauseOf({ tries: low.most }) * 1.25
+    ? ["receipts: a place that an answer showed lower never goes again"]
+    : [];
+}
+
+/** @internal Each receipt names the place that is owed, also one for a gap alone. One at or below the answered place may be left out. */
+const isLeftOut = (facts: Facts, place = 0n): boolean => {
+  const own = facts.pageThrough === undefined ? 0n : duePlace(facts);
+  return own > facts.confirmedPlace && own > place;
+};
+
+export function receiptSent(
+  facts: Facts,
+  { mailbox_id, places, handled, gaps }: ReceiptRequest,
+  now: number
+): { readonly receipts: Receipts; readonly faults: readonly string[] } {
+  const { receipts } = facts;
+  const { sent, low } = receipts;
+  const place = places.get(SESSION)?.seq;
+  if (mailbox_id !== facts.store) return { receipts, faults: [] };
+  if (isLeftOut(facts, place))
+    return { receipts, faults: ["receipts: a receipt leaves out a finished place"] };
+  if (place === undefined) return { receipts, faults: [] };
+  if (place > sent) return { receipts: { ...receipts, sent: place, low: undefined }, faults: [] };
+  const isEarly =
+    low !== undefined && handled === null && gaps.length === 0 && now < low.since + pauseOf(low);
+  return {
+    receipts,
+    faults: isEarly
+      ? ["receipts: a place that an answer showed lower goes again before its pause"]
+      : [],
+  };
+}
+
+export function receiptAnswered(
+  { sent, low, lower }: Receipts,
+  named: bigint | undefined,
+  answered: bigint,
+  { most, ...times }: { readonly since: number; readonly at: number; readonly most: number }
+): Receipts {
+  if (answered >= sent) return { ...NO_RECEIPTS, sent };
+  const isRepeated = named !== undefined && named > answered;
+  return {
+    sent,
+    lower: lower + 1,
+    lowerAt: times.at,
+    low: isRepeated
+      ? {
+          ...times,
+          tries: (low?.tries ?? 0) + 1,
+          most: Math.max(low?.most ?? 0, most, lower) + 1,
+        }
+      : low,
+  };
+}

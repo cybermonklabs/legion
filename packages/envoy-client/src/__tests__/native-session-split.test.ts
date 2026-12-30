@@ -209,13 +209,38 @@ test.each(CASES)(
   }
 );
 
-test.each(CASES)(
+test.each(CASES.filter(({ kind }) => kind !== "mail"))(
   "rule 11: after a new connection a call of $kind that heard of $which goes at once, one time",
   ({ kind, other }) => {
     const both = split(kind, other).runs(7_000);
     reconnect(both.rig);
     expect(both.runs(26_999).sent).toEqual([0, 5_000, 7_000]);
     expect(both.runs(27_000).sent).toEqual([0, 5_000, 7_000, 27_000]);
+  }
+);
+
+test.each([
+  ["m1", 3n],
+  ["m3", undefined],
+] as const)(
+  "rules 2 and 11: the first read of a new connection waits for no pause and names no mailbox, and the next one names it and waits, after %s",
+  (other, reach) => {
+    const both = split("mail", other).runs(20_000);
+    const { rig } = both;
+    const reads = rig.calls("mail").length;
+    reconnect(rig);
+    const named = (at: number) => {
+      const request: Record<string, unknown> = {
+        ...rig.calls("mail")[reads + at]?.request.request,
+      };
+      return { mailbox_id: request.mailbox_id, reach: request.reach };
+    };
+    expect(rig.calls("mail")).toHaveLength(reads + 1);
+    expect(named(0)).toEqual({ mailbox_id: undefined, reach: undefined });
+    expect(both.runs(34_999).sent).toEqual([0, 5_000, 15_000]);
+    expect(rig.calls("mail")).toHaveLength(reads + 1);
+    expect(both.runs(35_000).sent).toEqual([0, 5_000, 15_000, 35_000]);
+    expect(named(1)).toEqual({ mailbox_id: "m2", reach });
   }
 );
 

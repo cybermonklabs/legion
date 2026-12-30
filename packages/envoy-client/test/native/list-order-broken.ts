@@ -134,13 +134,14 @@ export const BROKEN: readonly BrokenList[] = [
     statement: "rule 10: a topic is back in the saved list without a word, or told without it",
     Library: Mute,
     order: [
+      "the list is asked",
       "the service takes t off",
       ...BEAT,
       "the log gets another name, and the base still counts",
       ...BEAT,
-      "the log comes back under its old name",
-      ...BEAT,
       "t is open again, and another program follows it",
+      "the list is judged",
+      "the list is answered",
     ],
   },
   {

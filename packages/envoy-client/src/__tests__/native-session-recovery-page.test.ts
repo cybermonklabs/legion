@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
 import {
+  ack,
+  answerTo,
   copy,
   gap,
   known,
   list,
   messages,
   page,
+  reconnect,
   STORED,
   saves,
 } from "../../test/native/session-bench";
@@ -69,6 +72,45 @@ for (const at of ["marker-save", "host-callback", "list-save", "after-sign-in"] 
     expect(saves(rig).filter(({ news }) => news.listAskIsOver)).toEqual([]);
   });
 }
+
+for (const [when, reads] of [
+  ["before the new one", [61_000]],
+  ["after the new one", [6_000]],
+  ["never", [6_000]],
+] as const)
+  test(`FO5: an older read that is still out when the recovery's sign-in is stored holds the new one until its page or its pause: its page comes ${when}`, () => {
+    const listed = { ...STORED, list: { ...list, list_seq: 10n, topics: ["T"] } };
+    const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+    const host = new SessionRecord({ changes: [], isNew: false, savedList });
+    const rig = host.start().answer("list", listed);
+    host.saveAll(rig);
+    rig.answer("mail", page([copy(1), copy(2)]));
+    ack(rig.word("m1", "handled").word("m2", "handled")).advance(1_000);
+    reconnect(rig).answer("list", listed);
+    host.saveAll(rig);
+    const old = rig.last("mail");
+    host.change(rig, [{ id: "u", topic: "U", kind: "follow" }]);
+    rig.answer("list", { status: "no_list" });
+    host.saveAll(rig);
+    rig.answer("list", { ...STORED, list: { ...list, list_seq: 11n, topics: ["T"] } });
+    host.saveAll(rig);
+    const answerOld = () =>
+      answerTo(rig, old, { result: page([], 1n, { retry_after_ms: 60_000 }) });
+    if (when === "before the new one") answerOld();
+    const at: number[] = [];
+    for (let now = 1_000; at.length === 0 && now <= 70_000; now += 1_000) {
+      const { length } = rig.calls("mail");
+      if (rig.advance(now).calls("mail").length > length) at.push(now);
+    }
+    expect(at).toEqual([...reads]);
+    rig.answer("mail", page([copy(3)]));
+    if (when === "after the new one") answerOld();
+    host.saveAll(rig);
+    expect(messages(rig)).toEqual(["m1", "m2", "m3"]);
+    expect(rig.state.follows.listWasAsked).toBe(false);
+    const { length } = rig.calls("mail");
+    expect(rig.advance(rig.now + 50_000).calls("mail")).toHaveLength(length);
+  });
 
 test("FO30.5: a first normal page may finish a mark while a deferred-list save waits", () => {
   const host = new SessionRecord({

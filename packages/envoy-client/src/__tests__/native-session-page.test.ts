@@ -1,6 +1,9 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   ack,
+  answerTo,
+  beat,
+  comes,
   copy,
   currentReceipt,
   gap,
@@ -119,6 +122,94 @@ test("RD4: completing all put-off copies leaves live delivery free", () => {
   rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(2) } }).run();
   expect(messages(rig)).toEqual(["m1", "m1", "m2"]);
   expect(rig.calls("mail")).toHaveLength(1);
+});
+
+describe("RD13: the answer to a read of a mailbox that was left changes nothing", () => {
+  const notices = (rig: Rig) =>
+    rig.acts.flatMap((act) => (act.kind === "tell" ? [act.notice] : []));
+  const left = () => {
+    const rig = beat(idle(), known(1n));
+    const old = rig.last("mail");
+    const reads = rig.calls("mail").length;
+    beat(rig, { ...known(1n), mailbox_id: "m2" });
+    expect(rig.calls("mail")).toHaveLength(reads);
+    return { rig, old, reads };
+  };
+  const refusal = { code: "bad_request" } as const;
+
+  test("bad_request is not told, and the new mailbox is read at once", () => {
+    const { rig, old, reads } = left();
+    answerTo(rig, old, { refusal });
+    expect(rig.calls("mail")).toHaveLength(reads + 1);
+    expect(rig.last("mail").request.request).toMatchObject({ mailbox_id: "m2" });
+    rig.answer("mail", page([copy(1)], 1n, { mailbox_id: "m2" }));
+    expect(messages(rig)).toEqual(["m1"]);
+    expect(notices(rig)).toEqual([]);
+  });
+
+  test("bad_request to the read of the new mailbox is told, and the read rests", () => {
+    const { rig, old, reads } = left();
+    answerTo(rig, old, { refusal });
+    answerTo(rig, rig.last("mail"), { refusal });
+    expect(notices(rig)).toEqual([{ kind: "call-unfit", call: "mail" }]);
+    expect(rig.advance(60_000).calls("mail")).toHaveLength(reads + 1);
+  });
+});
+
+describe("RD8: a read that the service calls wrong rests, though the host has put a message off since it went out", () => {
+  const rests = (rig: Rig) => {
+    const reads = rig.calls("mail").length;
+    rig.word("m1", "not-now");
+    answerTo(rig, rig.last("mail"), { refusal: { code: "bad_request" } });
+    expect(rig.acts).toContainEqual({ kind: "tell", notice: { kind: "call-unfit", call: "mail" } });
+    expect(rig.advance(60_000).calls("mail")).toHaveLength(reads);
+  };
+
+  test("the first read of a connection", () => rests(reconnect(comes(idle(), copy(1)))));
+
+  test("also where a heartbeat has named an earlier mailbox meanwhile", () => {
+    const rig = beat(idle(), { ...known(), mailbox_id: "m2" });
+    rig.answer("mail", page([copy(1)], 1n, { mailbox_id: "m2" }));
+    rests(beat(reconnect(rig), known()));
+  });
+});
+
+test("RD8: a page that has come answers each try of its read, so bad_request to the other one counts for nothing", () => {
+  const rig = beat(idle(), known(1n));
+  const older = rig.last("mail");
+  const newer = rig.advance(5_000).last("mail");
+  expect(newer.call).toBeGreaterThan(older.call);
+  answerTo(rig, older, { result: page([copy(1)]) });
+  answerTo(rig, newer, { refusal: { code: "bad_request" } });
+  expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([]);
+  const reads = rig.calls("mail").length;
+  expect(beat(rig, known(2n)).calls("mail")).toHaveLength(reads + 1);
+});
+
+describe("rule 2: once a page has come and no read is out, the pause of a useless answer to another try of it is over", () => {
+  const paused = () => {
+    const rig = beat(idle(), known(2n));
+    const [older, middle, newest] = [0, 5_000, 15_000].map((ms) => rig.advance(ms).last("mail"));
+    if (older === undefined || middle === undefined || newest === undefined)
+      throw new Error("reads");
+    answerTo(rig, newest, { result: page([], 2n, { mailbox_id: "m9" }) });
+    return { rig, older, middle, sent: rig.calls("mail").length };
+  };
+
+  test("so the read of a mailbox that the last try names goes at once", () => {
+    const { rig, older, middle, sent } = paused();
+    answerTo(rig, older, { result: page([], 2n) });
+    answerTo(rig, middle, { refusal: { code: "other_mailbox", mailbox_id: "m2" } });
+    expect(rig.calls("mail")).toHaveLength(sent + 1);
+  });
+
+  test("so the next page is asked for once the last try has its answer too", () => {
+    const { rig, older, middle, sent } = paused();
+    answerTo(rig, older, { result: page([], 1n, { more: true }) });
+    expect(rig.calls("mail")).toHaveLength(sent);
+    answerTo(rig, middle, { result: page([], 1n, { more: true }) });
+    expect(rig.calls("mail")).toHaveLength(sent + 1);
+  });
 });
 
 test("RD8: bad_request unblocks on the regular heartbeat and tells once", () => {

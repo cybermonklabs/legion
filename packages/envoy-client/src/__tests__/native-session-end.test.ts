@@ -195,23 +195,6 @@ test("EN4: close under new rights signs in before the page and pending receipt",
   expect(rig.acts.filter((act) => act.kind === "end-presence")).toHaveLength(1);
 });
 
-test("EN5: ending from inside give prevents every later buffered copy", () => {
-  const rig = new Rig().start();
-  const request = rig.last("mail");
-  rig.event({
-    kind: "answer",
-    call: request.call,
-    answer: {
-      request_id: "x",
-      result: page([copy(1), copy(2), copy(3), copy(4), copy(5), copy(6)]),
-    },
-  });
-  while (rig.given().length === 0) rig.event({ kind: "time" });
-  rig.event({ kind: "end", withinMs: 5000 }).word("m1", "handled");
-  expect(messages(rig)).toEqual(["m1"]);
-  expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
-});
-
 for (const forever of [false, true]) {
   test(`EN5: ${forever ? "end" : "close"} from inside give starts no later buffered copy`, () => {
     const rig = new Rig().start();

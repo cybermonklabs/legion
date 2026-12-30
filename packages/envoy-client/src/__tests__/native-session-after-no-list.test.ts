@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   ack,
+  comes,
   copy,
   idle,
   known,
@@ -79,6 +80,19 @@ test("rule 11: tries without an answer lengthen no pause after a read's no_list,
   expect(reads(rig.advance(rig.now + 5_000))).toBe(sent + 2);
 });
 
+test("rule 11: the pauses of a read that hears no_list grow also where the host puts a message off meanwhile", () => {
+  const rig = reconnect(comes(idle(), copy(1)));
+  saysNoList(rig, rig.last("mail").call);
+  signsInAgain(rig);
+  const read = rig.advance(rig.now + 5_000).last("mail").call;
+  const sent = reads(rig.word("m1", "not-now"));
+  saysNoList(rig, read);
+  signsInAgain(rig);
+  const { now } = rig;
+  expect(reads(rig.advance(now + 9_999))).toBe(sent);
+  expect(reads(rig.advance(now + 10_000))).toBe(sent + 1);
+});
+
 test("rule 11: a wait that the service has named outlives a read's no_list", () => {
   const rig = hears(idle(), 1n);
   const older = rig.last("mail").call;
@@ -119,4 +133,27 @@ test("rule 14: the end waits for no page where an answered receipt has passed al
   reconnect(rig);
   rig.event({ kind: "end", withinMs: 10_000 }).run();
   expect(rig.acts.filter(({ kind }) => kind === "end-presence")).toHaveLength(1);
+});
+
+test("rule 11: a read that hears no_list the third time in a row waits its 20 seconds, where the list has heard it before it", () => {
+  const rig = hears(idle(), 1n);
+  for (const pause of [5_000, 10_000]) {
+    const { now } = rig;
+    saysNoList(rig, rig.last("mail").call);
+    signsInAgain(rig);
+    rig.advance(now + pause);
+  }
+  const read = rig.last("mail").call;
+  const count = reads(rig);
+  rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
+  rig.answer("list", { status: "no_list" });
+  signsIn(rig);
+  const { now } = rig;
+  saysNoList(rig, read);
+  for (let list_seq = 9n; rig.state.attempts.some(({ kind }) => kind === "list"); list_seq += 1n)
+    saveAll(rig.answer("list", { ...STORED, list: { ...list, list_seq } }));
+  rig.advance(now + 19_999);
+  expect(reads(rig)).toBe(count);
+  rig.advance(now + 20_000);
+  expect(reads(rig)).toBe(count + 1);
 });
