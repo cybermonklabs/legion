@@ -2140,6 +2140,45 @@ func TestShapesReportCountsAShapesRunsOnlyOnTheCampaignsServerCommit(t *testing.
 	}
 }
 
+func TestShapesReportCountsNoRunWithoutItsVersionPass(t *testing.T) {
+	setting := func(value string, set bool) []map[string]any {
+		return []map[string]any{{"name": "DISPATCH_VERSION_PASS", "value": value, "rule": "production's", "set": set, "why": "the build lists no DISPATCH_VERSION_PASS"}}
+	}
+	run := func(dump, copyID, kind string, settings []map[string]any) testRun {
+		r := on(shared("a", 3000, passingLines()), dump, copyID, kind, 1)
+		r.settings = settings
+		return r
+	}
+	for name, tc := range map[string]struct {
+		settings []map[string]any
+		says     string
+	}{
+		"no record of it":            {[]map[string]any{{"name": "DISPATCH_MEANING_GRAPH_BUILD_WORKERS", "value": "0", "rule": "0", "set": true}}, "holds no value of DISPATCH_VERSION_PASS"},
+		"a value its build took not": {setting("off", false), "the build lists no DISPATCH_VERSION_PASS"},
+	} {
+		root := t.TempDir()
+		sum, err := runShapesReportIn(t, root, nil, run(testDump1, "copy-1", "first", tc.settings), run(testDump2, "copy-2", "first", setting("off", true)))
+		s := shapeNamed(t, sum, "a")
+		if err == nil || s.Eligible || s.CountedPasses != 1 || !strings.Contains(s.Runs[0].NotCounted, tc.says) || s.Runs[1].NotCounted != "" {
+			t.Errorf("%s: eligible=%v counted passes %d, not counted %q and %q, err %v, want only the run that ran with the setting counted, the other naming %q",
+				name, s.Eligible, s.CountedPasses, s.Runs[0].NotCounted, s.Runs[1].NotCounted, err, tc.says)
+		}
+		md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rows := markdownRows(t, string(md), "Shape", "Run", "Copy"); len(rows) != 2 || markdownCell(t, rows[1], "Version pass") != "off" || markdownCell(t, rows[0], "Counted") != "no" {
+			t.Errorf("%s: %s posts the runs %v, want the second's version pass off and the first not counted", name, shapesReportMarkdownFile, rows)
+		}
+	}
+	control := run(testDump2, "copy-2", "control", setting("off", false))
+	control.shape = "base"
+	sum, _ := runShapesReportOn(t, run(testDump2, "copy-2", "first", setting("off", true)), control)
+	if len(sum.Controls) != 1 || sum.Controls[0].NotCounted != "" {
+		t.Errorf("the base's control, on a build without the version pass, reads %+v, want nothing against it: that build runs no pass", sum.Controls)
+	}
+}
+
 func TestShapesReportHoldsARunsVerdictUntilItsCopysCheckOnItsDumpPassed(t *testing.T) {
 	runs := []testRun{shared("a", 3000, passingLines()), shared("a", 3000, passingLines())}
 	b := on(shared("b", 3500, passingLines()), testDump1, "copy-aprime", "first", 1)

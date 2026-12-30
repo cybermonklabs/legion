@@ -123,10 +123,11 @@ const (
 	tablePrewarmScopeEnv      = "DISPATCH_MEANING_PREWARM_SCOPE"
 	tablePrewarmSessionsEnv   = "DISPATCH_MEANING_PREWARM_SESSIONS"
 	tableVectorArmsEnv        = "DISPATCH_MEANING_VECTOR_ARMS"
+	tableVersionPassEnv       = "DISPATCH_VERSION_PASS"
 )
 
 var tableProductionEnv = []string{tableGaugeEnv, tableUpkeepTablesEnv, tableGraphBuildCPUsEnv, tableGraphBuildMemoryEnv,
-	tableGraphBuildWorkersEnv, tablePrewarmScopeEnv, tablePrewarmSessionsEnv}
+	tableGraphBuildWorkersEnv, tablePrewarmScopeEnv, tablePrewarmSessionsEnv, tableVersionPassEnv}
 
 func tierVCPUs(tier string) (int, bool) {
 	m := tableTierN.FindStringSubmatch(tier)
