@@ -347,12 +347,12 @@ func TestAnAcknowledgementOfAnotherStreamIsNoAnswer(t *testing.T) {
 	_, url := testnats.Start(t)
 	direct := connect(t, url)
 	testnats.CreateStreamOn(t, direct, streamConfig(ofAB, 1))
-	testnats.CreateStreamOn(t, direct, nats.StreamConfig{Name: "OTHER", Subjects: []string{other}, Replicas: 1})
+	testnats.RespondOn(t, direct, other, `{"stream":"OTHER","seq":1}`)
 	relay := testnats.StartUnansweredRelayOn(t, url, placed(subject))
 	store := jsstore.New(connect(t, relay.URL()))
 	relay.Misdirect(0, 1, other)
-	if err := store.Put(t.Context(), subject, nil, []byte("x")); !errors.Is(err, rolemailbox.ErrTryAgain) || relay.Sent() != 1 {
-		t.Errorf("a put that hears of another stream: %v after %d sends, want %v", err, relay.Sent(), rolemailbox.ErrTryAgain)
+	if err := store.Put(t.Context(), subject, nil, []byte("x")); !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherWrite) || relay.Sent() != 1 {
+		t.Errorf("a put that hears of another stream: %v after %d sends, want %v", err, relay.Sent(), bus.ErrOtherWrite)
 	}
 	if err := store.Put(t.Context(), subject, nil, []byte("x")); err != nil {
 		t.Errorf("the same put with its own answer: %v", err)

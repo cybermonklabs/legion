@@ -499,7 +499,7 @@ func TestAnOlderAcknowledgementIsNoAnswer(t *testing.T) {
 			}
 			defer func() { _ = answers.Unsubscribe() }()
 			relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$KV."+bucket+"."+key)
-			store := of(r.open(t, r.client(t, relay.URL())))
+			store := of(r.open(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1))))
 			r.put(t, bucket, "filler", storetest.Record("filler"))
 			r.put(t, bucket, key, storetest.Record("read"))
 			read, err := store.Read(testwait.Context(t), key)
@@ -515,8 +515,8 @@ func TestAnOlderAcknowledgementIsNoAnswer(t *testing.T) {
 			if relay.Sent() != 1 {
 				t.Fatalf("the write went out %d times", relay.Sent())
 			}
-			if landed || err == nil {
-				t.Errorf("the write is %t, %v, want an error: nobody knows whether it landed", landed, err)
+			if landed || !errors.Is(err, bus.ErrOtherWrite) {
+				t.Errorf("the write is %t, %v, want %v: nobody knows whether it landed", landed, err, bus.ErrOtherWrite)
 			}
 		})
 	}

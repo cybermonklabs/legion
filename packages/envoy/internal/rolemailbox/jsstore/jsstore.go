@@ -374,7 +374,7 @@ func (s *stream) put(ctx context.Context, subject string, meta map[string]string
 	case refusedWith(err, nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant):
 		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
 	case err == nil && a.Stream != s.name:
-		return fmt.Errorf("%w: the acknowledgement for %s is of stream %q", rolemailbox.ErrTryAgain, subject, a.Stream)
+		return fmt.Errorf("%w: %s: %w: of stream %q", rolemailbox.ErrTryAgain, subject, bus.ErrOtherWrite, a.Stream)
 	}
 	return err
 }
