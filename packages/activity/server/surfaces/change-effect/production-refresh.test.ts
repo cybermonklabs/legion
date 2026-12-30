@@ -24,7 +24,6 @@ import { origin } from "./test-origin";
 const temp = temporaryDirectories("activity-change-effect-refresh", {
   root: memoryRoot({ need: 16 * 1024 * 1024 }),
 });
-// Each row builds a repository and runs the refresh two or three times; see mirror.test.ts.
 const gitRowGuardMs = 40_000;
 const signal = new AbortController().signal;
 const empty: Sources = {
@@ -171,16 +170,16 @@ test(
     const database = join(await temp(), "activity.sqlite");
     (await productionRefresh(repo, database, refreshAnswers([repo.merged], [], true))).close();
     // main is rewritten to a history that shares no commit with the old one.
-    await repo.run("switch", "-q", "--orphan", "rewritten");
-    const [, newSecond, , newTip] = await repo.commitEmptySeries(
-      "refs/heads/rewritten",
-      undefined,
-      ["new first", "new second", "new third", "new fourth"]
+    const rewritten = "refs/heads/rewritten";
+    const [, newSecond, , newTip] = await repo.importCommits(
+      ["new first", "new second", "new third", "new fourth"].map((message) => ({
+        ref: rewritten,
+        message,
+      })),
+      [rewritten]
     );
-    if (!newSecond || !newTip) throw new Error("The rewritten branch is missing commits");
-    await repo.run("branch", "-q", "-f", "main", newTip);
-    await repo.run("switch", "-q", "main");
-    await repo.run("branch", "-q", "-D", "rewritten");
+    if (!newSecond || !newTip) throw new Error("Missing revisions in the rewritten history.");
+    await repo.run("update-ref", "refs/heads/main", newTip, repo.merged);
     const change: ChangePoint = {
       revision: newSecond,
       branch: "main",
@@ -209,16 +208,18 @@ test(
   async () => {
     useRowGuard(gitRowGuardMs);
     const repo = await origin(await temp());
-    await repo.run("switch", "-q", "-c", "release", repo.first);
-    await repo.commit("release work");
-    await repo.run("switch", "-q", "-c", "fix");
-    await repo.commit("fix");
-    await repo.run("switch", "-q", "release");
-    await repo.run("merge", "-q", "--no-ff", "-m", "merge fix into release", "fix");
-    const merge = await repo.run("rev-parse", "HEAD");
-    const later = await repo.commit("later release work");
-    await repo.run("switch", "-q", "main");
-    await repo.run("branch", "-q", "-D", "fix");
+    const release = "refs/heads/release";
+    const fix = "refs/heads/fix";
+    const [, , merge, later] = await repo.importCommits(
+      [
+        { ref: release, message: "release work", from: repo.first },
+        { ref: fix, message: "fix", from: ":1" },
+        { ref: release, message: "merge fix into release", from: ":1", merge: ":2" },
+        { ref: release, message: "later release work" },
+      ],
+      [fix]
+    );
+    if (!merge || !later) throw new Error("Missing revisions in the release history.");
     const change: ChangePoint = {
       revision: merge,
       branch: "release",
@@ -524,13 +525,13 @@ test(
   async () => {
     useRowGuard(gitRowGuardMs);
     const repo = await origin(await temp());
-    await repo.run("switch", "-q", "-c", "release", repo.first);
-    const changes = await repo.commitEmptySeries(
-      "refs/heads/release",
-      repo.first,
-      Array.from({ length: 40 }, (_, index) => `release ${index}`)
+    const changes = await repo.importCommits(
+      Array.from({ length: 40 }, (_, index) => ({
+        ref: "refs/heads/release",
+        message: `release ${index}`,
+        from: index === 0 ? repo.first : undefined,
+      }))
     );
-    await repo.run("switch", "-q", "main");
     const reach = [9, 33, 39];
     const heads = [...reach.map((index) => changes[index] ?? ""), repo.merged];
     const model = await productionRefresh(

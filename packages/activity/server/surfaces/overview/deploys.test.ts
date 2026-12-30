@@ -43,8 +43,8 @@ const cut: ReadCut = {
 };
 
 type Built = {
-  mirrors: string;
-  commits: Record<string, string | undefined>;
+  readonly mirrors: string;
+  readonly commits: Readonly<Record<string, string | undefined>>;
 };
 
 async function build(
@@ -58,8 +58,10 @@ async function build(
   const git = systemGit(env);
   const mirrors = join(root, "data", "change-effect-mirrors");
   const directory = mirrorPath(mirrors, repository);
+  setupSignal.throwIfAborted();
   const init = await git(["init", "-q", "--bare", "-b", "main", directory], setupSignal);
   if (init.code !== 0) throw new Error(`git init: ${init.stderr}`);
+  setupSignal.throwIfAborted();
 
   const history = [
     ["start", "start", ["docs/readme.md"]],
@@ -115,7 +117,7 @@ beforeAll(async () => {
     build(mirrorRoot, widgets, ["alpha", "nested/beta"], setupSignal),
     build(mirrorRoot, oneApp, ["alpha"], setupSignal),
   ]);
-}, setupTimeoutMs);
+}, 20_000);
 
 const systemMirrorRead = systemGit(process.env);
 const mirrorReadResults = new Map<string, Awaited<ReturnType<Git>>>();
@@ -612,9 +614,10 @@ test("nextPage reads the rel=next URL from a GitHub Link header", () => {
 });
 
 test("a read model built by the first schema takes the new column and the step prepares against it", async () => {
-  const root = await temp();
   const { mirrors, commits } = widgetsMirror;
-  const path = join(root, "earlier-head.sqlite");
+  const commit = commits.alphaOnly ?? expect.unreachable();
+  const staleDirs = JSON.stringify([]);
+  const path = join(temp(), "earlier-head.sqlite");
   const first = deploysMigrations[0] ?? expect.unreachable();
   // A read model of the head before the reader version: the first migration alone, recorded as
   // applied, with a changed-path row an older reader left behind.
@@ -624,12 +627,18 @@ test("a read model built by the first schema takes the new column and the step p
   earlier.run("INSERT INTO schema_migrations (id) VALUES (?)", [first.id]);
   earlier.run("INSERT INTO overview_deploy_change (repo, commit_sha, dirs) VALUES (?,?,?)", [
     widgets,
-    commits.alphaOnly ?? "",
-    JSON.stringify(["alpha"]),
+    commit,
+    staleDirs,
   ]);
   earlier.close();
   const db = new Database(path);
   migrate(db, deploysMigrations);
+  const cachedPath = db.query<{ dirs: string; reader: number }, [string, string]>(
+    "SELECT dirs, reader FROM overview_deploy_change WHERE repo = ? AND commit_sha = ?"
+  );
+  const migratedPath = cachedPath.get(widgets, commit);
+  expect(migratedPath?.dirs).toBe(staleDirs);
+  expect(migratedPath?.reader).toBe(0);
   db.run(
     "CREATE TABLE pulls_credit (repo TEXT, number INTEGER, issue_key TEXT, project TEXT, terminal TEXT, terminal_at INTEGER)"
   );
@@ -645,12 +654,8 @@ test("a read model built by the first schema takes the new column and the step p
         deployedAt: at("09:00:00"),
       },
     ],
-    merges: [merge(widgets, 1, commits.alphaOnly ?? "")],
-    repository: reader(
-      ["alpha", "nested/beta"],
-      { [commits.alphaOnly ?? ""]: ["alpha/main.go"] },
-      counts
-    ),
+    merges: [merge(widgets, 1, commit)],
+    repository: reader(["alpha", "nested/beta"], { [commit]: ["alpha/main.go"] }, counts),
   });
   // The step prepared, where before this migration every refresh of an existing model failed on
   // the missing column.
@@ -662,13 +667,10 @@ test("a read model built by the first schema takes the new column and the step p
   });
   // The row the older reader left carries no reader version, so its paths are read again.
   expect(counts.paths).toBe(1);
-  expect(
-    db
-      .query<{ reader: number }, [string]>(
-        "SELECT reader FROM overview_deploy_change WHERE commit_sha = ?"
-      )
-      .get(commits.alphaOnly ?? "")?.reader
-  ).toBe(1);
+  expect(cachedPath.get(widgets, commit)).toEqual({
+    dirs: JSON.stringify(["alpha"]),
+    reader: 1,
+  });
   db.close();
 });
 
@@ -772,9 +774,11 @@ test("a merge set that is not complete with nothing placed is unknown, and a com
   // A selection whose merge set is itself incomplete, with no merge placed: no zero to show.
   const partial = readProduction(db, [], false);
   expect(partial?.counts).toEqual({ inProduction: 0, partly: 0, waiting: 0, notKnown: 0 });
+  const unplaced = readProduction(db, [{ repository: widgets, number: 2 }]);
   expect(partial?.unknownReason).toBe(
     "none of this selection's merges could be placed in a running build"
   );
+  expect(partial?.unknownReason).toBe(unplaced?.unknownReason);
   // The same with a complete merge set is a true zero: the selection simply merged nothing.
   const complete = readProduction(db, [], true);
   expect(complete?.counts).toEqual({ inProduction: 0, partly: 0, waiting: 0, notKnown: 0 });

@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { createHandler } from "../../http";
 import {
   type Generation,
@@ -486,7 +486,7 @@ export function pullsWriter(
   };
   const loads: number[] = [];
   const registry = registerSurfaces([{ routes, migrations, refresh: () => [pulls] }], served.store);
-  const directory = mkdtempSync(join(tmpdir(), "pulls-fixture-"));
+  const directory = mkdtempSync(join(memoryRoot({ need: 1024 * 1024 }), "pulls-fixture-"));
   const model = registry.openWriter(join(directory, "activity.sqlite"));
   const wait = async (ms: number) => {
     advance = 0;

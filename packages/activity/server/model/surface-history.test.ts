@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { eventReplicaStatusSources, replicaStatusUnavailable } from "../../shared/contract";
 import { cutHostsSql } from "../sources/cut-guard";
@@ -18,7 +19,9 @@ import { queries as pullsQueries } from "../surfaces/pulls/source";
 import { pullsStep } from "../surfaces/pulls/storage";
 import { openReadModel, type RefreshStep, surfacePreparation } from "./index";
 
-const directories = temporaryDirectories("activity-history");
+const directories = temporaryDirectories("activity-history", {
+  root: memoryRoot({ need: 1024 * 1024 }),
+});
 const hour = 3_600_000;
 const range = { from: 0, to: 3 * hour, observedAt: 4 * hour };
 const signal = new AbortController().signal;
