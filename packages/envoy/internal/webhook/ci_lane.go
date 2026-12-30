@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -26,7 +27,8 @@ type githubOptions struct {
 	ciCounted          *metrics.Counter
 	ciReceiptsRefused  *metrics.FixedCounter
 	ciCopyEpoch        func() int64
-	refreshCICopyEpoch func(context.Context)
+	readCICopyEpoch    func(context.Context) (int64, error)
+	ciCopyRefreshing   *atomic.Bool
 	ciSessionFollowers func(context.Context, string) (bool, error)
 	ciCopySizes        map[string][2]*metrics.HistogramSeries
 	statusApp          string

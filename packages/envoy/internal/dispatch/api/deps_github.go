@@ -4,27 +4,13 @@ import (
 	"errors"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-type githubDeps struct {
-	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
-	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
-	GitHub *githubapp.Client
-	// ResultsGitHub supplies repository reads for result attribution and comparison without a
-	// GitHub App key. Other GitHub work must use GitHub.
-	ResultsGitHub *githubapp.Client
-	// GitHubConnections opens user tokens for verified browser principals only. Nil is public-only.
-	GitHubConnections *store.GitHubConnections
-	// GitHubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth): what
-	// refreshes a linked account's expired token pair and revokes an unlinked account's token. Nil
-	// refreshes and revokes nothing.
-	GitHubOAuth *githuboauth.Client
-}
 
 type GitHubDepsInput struct {
 	// App is the loaded GitHub App credentials (nil when unconfigured);
@@ -44,7 +30,7 @@ type GitHubDepsInput struct {
 	GitHubConditional *githubapp.ConditionalReads
 }
 
-func newGitHubDeps(input GitHubDepsInput, database *store.Store) (githubDeps, error) {
+func newGitHubDeps(input GitHubDepsInput, database *store.Store) (core.GithubDeps, error) {
 	// The GitHub client counts its calls on the process's one Counter for the rate reading, and
 	// obeys and records the rate limits every process shares (github_rate_limits): GitHub budgets
 	// the App and each installation, not this process.
@@ -59,20 +45,20 @@ func newGitHubDeps(input GitHubDepsInput, database *store.Store) (githubDeps, er
 	var err error
 	if input.ResultsGitHubTokenSource != nil {
 		if err := RefuseMixedGitHubCredentials(input.App, input.ResultsGitHubTokenSource); err != nil {
-			return githubDeps{}, err
+			return core.GithubDeps{}, err
 		}
 		resultsGitHub, err = githubapp.NewRepositoryReader(input.GitHubAPIBase, input.ResultsGitHubTokenSource, options...)
 	} else {
 		client, err = githubapp.New(input.App, input.GitHubAPIBase, options...)
 	}
 	if err != nil {
-		return githubDeps{}, err
+		return core.GithubDeps{}, err
 	}
 	var connections *store.GitHubConnections
 	if database != nil && !input.GitHubTokenKeys.Empty() {
 		connections = store.NewGitHubConnections(database.Pool, input.GitHubTokenKeys)
 	}
-	return githubDeps{GitHub: client, ResultsGitHub: resultsGitHub, GitHubConnections: connections, GitHubOAuth: input.GitHubOAuth}, nil
+	return core.GithubDeps{GitHub: client, ResultsGitHub: resultsGitHub, GitHubConnections: connections, GitHubOAuth: input.GitHubOAuth}, nil
 }
 
 // RefuseMixedGitHubCredentials keeps the results-only token out of the App client's jobs.
@@ -81,11 +67,4 @@ func RefuseMixedGitHubCredentials(app *auth.AppConfig, source githubapp.Reposito
 		return errors.New("DISPATCH_GITHUB_READ_BROKER_PROFILE cannot be used with a GitHub App private key")
 	}
 	return nil
-}
-
-func (d *Deps) resultsGitHub() *githubapp.Client {
-	if d.ResultsGitHub != nil {
-		return d.ResultsGitHub
-	}
-	return d.GitHub
 }
