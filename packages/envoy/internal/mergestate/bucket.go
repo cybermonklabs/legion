@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
+// Bucket stores the merge-state records. Get may answer from a replica that has not got the last
+// write yet, and GetFromLeader asks the leader of the bucket's stream.
 type Bucket interface {
 	Get(key string) (value []byte, revision uint64, err error)
 	GetFromLeader(key string) (value []byte, revision uint64, err error)
@@ -30,8 +32,10 @@ var ErrUnchanged = errors.New("mergestate: unchanged")
 
 func update(b Bucket, p PullRequest, create bool, change func(*Record) error) (Record, bool, error) {
 	key := Key(p)
+	read := b.Get
 	for range updateAttempts {
-		value, revision, err := b.Get(key)
+		value, revision, err := read(key)
+		read = b.GetFromLeader
 		var r Record
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
@@ -99,17 +103,17 @@ const scanIdle = 5 * time.Second
 func (k KV) Get(key string) ([]byte, uint64, error) {
 	entry, err := k.KV.Get(key)
 	eventline.APIError("KV.Get", "DIRECT.GET", err)
-	if err != nil {
-		return nil, 0, err
-	}
-	return entry.Value(), entry.Revision(), nil
+	return valueOf(entry, err)
 }
 
 // GetFromLeader reads key with a stream message get, which the stream's leader alone answers
 // (bus.KeyValue.GetFromLeader), where Get's direct get, on the AllowDirect stream behind every
 // bucket bus opens, may be answered by a copy behind. RequestTimeout bounds it.
 func (k KV) GetFromLeader(key string) ([]byte, uint64, error) {
-	entry, err := k.KV.GetFromLeader(context.Background(), key)
+	return valueOf(k.KV.GetFromLeader(context.Background(), key))
+}
+
+func valueOf(entry nats.KeyValueEntry, err error) ([]byte, uint64, error) {
 	if err != nil {
 		return nil, 0, err
 	}

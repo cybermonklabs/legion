@@ -422,9 +422,7 @@ func (b *memoryRecords) Get(key string) ([]byte, uint64, error) {
 	return value, 1, nil
 }
 
-func (b *memoryRecords) GetFromLeader(key string) ([]byte, uint64, error) {
-	return b.Get(key)
-}
+func (b *memoryRecords) GetFromLeader(key string) ([]byte, uint64, error) { return b.Get(key) }
 
 func (b *memoryRecords) PutExpiring(string, []byte, time.Duration) error {
 	return errors.New("the merge-state clock fixture does not accept delivery receipts")

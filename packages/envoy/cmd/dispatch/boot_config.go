@@ -124,6 +124,8 @@ type bootConfig struct {
 	PoolBudget                    int
 	PoolIdle                      time.Duration
 	MigrateWaitOnce               bool
+
+	MergeWindowRunningHolderLimits mergewindow.RunningHolderLimits
 	// kept for one release: decisions-step
 	HoldDecisionsStep bool
 	// kept for one release: decisions-step

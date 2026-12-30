@@ -208,6 +208,7 @@ func TestDaemonMaySubscribeOnlyToTheRepositoryCacheProjection(t *testing.T) {
 			"notifications.github.>", "notifications.github.acme.widgets.push.tag.release",
 			"notifications.github.acme.widgets.push.branch.main", "notifications.github.acme.widgets.repository",
 			"notifications.github.acme.widgets.pr.7", "notifications.github.acme.widgets.body",
+			"notifications.envoy.exceptions.notifications.role.ACME.architect", "notifications.envoy.exceptions.notifications.role.PEER.architect",
 		} {
 			require.False(t, slices.ContainsFunc(grant.Subscribe, func(pattern string) bool {
 				return bus.SubjectContains(pattern, subject)

@@ -325,6 +325,7 @@ pull_request_reads_owed link repositories
 pull_request_reviews link repositories
 pull_request_serving_window_checks open repositories
 pull_request_texts server repositories
+pull_request_window_check_first_reads link repositories
 pull_request_window_checks link repositories
 pull_request_window_facts link repositories
 pull_request_window_files link repositories
