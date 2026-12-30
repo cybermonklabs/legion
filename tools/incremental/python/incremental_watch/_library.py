@@ -18,10 +18,10 @@ import signal
 import struct
 import tempfile
 import time
-from collections.abc import Generator, Iterator
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Generator, Iterator
+from typing import TYPE_CHECKING, Any
 
-from incremental_watch._places import Places
+from incremental_watch._places import Places, there, told
 
 if TYPE_CHECKING:
     import ctypes
@@ -31,6 +31,9 @@ NOTES = "INCREMENTAL_WATCH"
 UNWATCHED = "nobody watched what {} used: {}"
 NO_LIBRARY = "there is no library here that could hear it"
 """In each text about what only the library hears, where there is none."""
+DEAF = "nobody hears what C code and programs use here: {}"
+"""In the text of each stage of a process that has no library, though the host gave one."""
+NOT_CONNECTED = "the calls of this Python to the C library cannot be led to another library"
 NOT_STARTED = "it did not start, and nobody knows what that depends on"
 """In the text about a program that did not start for another cause than what is at its path, who may
 run that and what it names to run it. What the stage makes of that counts for no other run."""
@@ -63,8 +66,14 @@ class Library:
         self._places.argtypes = [ctypes.c_char_p, ctypes.c_uint64]
         self._places.restype = ctypes.c_int
         self._told: Places | None = None
+        self._looks = held.watch_looks
+        self._looks.argtypes, self._looks.restype = [], ctypes.c_uint64
+        self._is_connected = False
         self._keep = held.watch_keep
         self._keep.argtypes, self._keep.restype = [ctypes.c_char_p], ctypes.c_int
+        # As functions of Python they take a tenth of the time that `ctypes` takes for a call.
+        self._functions = [_function(held.watch_look_begins), _function(held.watch_look_ends)]
+        (told.begins, _), (told.ends, _) = self._functions
 
     def begin(self, directory: str, places: Places) -> str:
         """Notes from now on, in a new file in this directory. Not each file system can hold one
@@ -81,12 +90,26 @@ class Library:
                 os.makedirs(place, exist_ok=True)
             again = self._begin(os.fsencode(notes))
             if not again:
+                told.is_listening = True
+                if not self._is_connected and not self._hears_python():
+                    self.end()
+                    os.unlink(notes)
+                    raise OSError(NOT_CONNECTED)
+                self._is_connected = True
                 return notes
             error = error or again
         raise OSError(error, os.strerror(error), directory)
 
+    def _hears_python(self) -> bool:
+        """Whether a look of Python itself comes to the library. In some builds sqlite, `ctypes` and
+        others lie in the same file as Python, and are connected where that is."""
+        before = self._looks()
+        there(_LINKS)
+        return self._looks() != before
+
     def end(self) -> None:
         self._end()
+        told.is_listening = False
 
     def note(self, kind: bytes, path: str) -> None:
         self._note(kind, os.fsencode(path))
@@ -104,6 +127,26 @@ class Library:
         """Where the answers about a program or a library are kept from one run to the next."""
         os.makedirs(directory, exist_ok=True)
         self._keep(os.fsencode(directory))
+
+
+def _function(code: Any) -> tuple[Callable[[], object], object]:
+    """It as a function of Python without arguments, with what has to live as long as that."""
+    import ctypes
+
+    class Method(ctypes.Structure):  # `PyMethodDef`
+        _fields_ = [
+            ("name", ctypes.c_char_p),
+            ("code", ctypes.c_void_p),
+            ("flags", ctypes.c_int),
+            ("text", ctypes.c_char_p),
+        ]
+
+    method = Method(b"look", ctypes.cast(code, ctypes.c_void_p), 4)  # `METH_NOARGS`
+    make = ctypes.pythonapi.PyCFunction_NewEx
+    make = ctypes.PYFUNCTYPE(ctypes.py_object, ctypes.c_void_p, ctypes.py_object, ctypes.c_void_p)(
+        ctypes.cast(make, ctypes.c_void_p).value
+    )
+    return make(ctypes.addressof(method), None, None), method
 
 
 def write(library: bytes, directory: str) -> str:

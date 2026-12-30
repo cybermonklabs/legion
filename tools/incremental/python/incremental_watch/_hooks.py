@@ -20,7 +20,6 @@ import opcode
 import operator
 import os
 import pathlib
-import posix
 import stat
 import subprocess  # noqa: F401  # before `_posixsubprocess` gets a function of ours
 import sys
@@ -32,7 +31,17 @@ from typing import Any, Protocol
 
 import incremental_watch._c_code as _c_code
 import incremental_watch._texts as _texts
-from incremental_watch._places import PACKAGES, STANDARD_LIBRARY, folder_of, normal, there, whole
+from incremental_watch._places import (
+    PACKAGES,
+    STANDARD_LIBRARY,
+    folder_of,
+    is_told,
+    link_of,
+    normal,
+    there,
+    told as _told,
+    whole,
+)
 
 _WRITES = os.O_WRONLY | os.O_RDWR
 _ANEW = os.O_TRUNC | os.O_EXCL
@@ -532,7 +541,7 @@ def _hear(
             if type(path) is int:
                 if _is_removal():
                     return
-                path = posix.readlink(f"/proc/self/fd/{path}")
+                path = link_of(f"/proc/self/fd/{path}")
             if _is_import():
                 return
             path = _whole_from(None, path or ".")
@@ -795,21 +804,22 @@ def _whole_from(folder: int | None, path: str | bytes) -> str:
         if told is not None and told.hears_all and not os.path.isabs(path):
             told.is_from_here()
         return whole(path)
-    return whole(os.path.join(posix.readlink(f"/proc/self/fd/{folder}"), os.fsdecode(path)))
+    return whole(os.path.join(link_of(f"/proc/self/fd/{folder}"), os.fsdecode(path)))
 
 
 def _put_before(name: str) -> None:
-    real: Callable[..., Any] = getattr(os, name)
+    pythons: Callable[..., Any] = getattr(os, name)
+    real = is_told(pythons)
 
-    @functools.wraps(real)
+    @functools.wraps(pythons)
     def look(path: Any, *args: Any, **named: Any) -> Any:
         if (told := listening()) is None:
             return real(path, *args, **named)
         is_path = isinstance(path, str | bytes | os.PathLike)
         if is_path:
             path = os.fspath(path)
-        if not is_path or args[1:]:
-            return real(path, *args, **named)
+        if not is_path or args[1:] or (0 in path if type(path) is bytes else "\0" in path):
+            return real(path, *args, **named)  # which fails, but for a file by its number
         place = None
         try:
             folder = named.get("dir_fd")
@@ -848,7 +858,7 @@ def _put_before(name: str) -> None:
                 except Exception as error:
                     told.failed(error)
 
-    _stand_in(name, real, look)
+    _stand_in(name, pythons, look)
 
 
 def _put_before_open() -> None:
@@ -908,8 +918,8 @@ def _put_before_entries() -> None:
             raise
         told = listening()
         if told is None or (not told.hears_all and _asker().startswith(own)) or _is_removal():
-            return entries
-        folder = posix.readlink(f"/proc/self/fd/{path}") if isinstance(path, int) else None
+            return _Entries(entries, None, None, _OwnEntry) if _told.is_listening else entries
+        folder = link_of(f"/proc/self/fd/{path}") if isinstance(path, int) else None
         return _Entries(entries, folder, None if told.hears_all else _here.lists)
 
     _stand_in("scandir", real, look)
@@ -947,10 +957,17 @@ class _Entries:
     """What `os.scandir` gives. Where it is told what that was, all of it is read at the first, so
     that who stops early saw no other list than the one that is told."""
 
-    __slots__ = ("_entries", "_folder", "_place", "_real")
+    __slots__ = ("_entries", "_folder", "_kind", "_place", "_real")
 
-    def __init__(self, entries: Any, folder: str | None, place: str | None) -> None:
+    def __init__(
+        self,
+        entries: Any,
+        folder: str | None,
+        place: str | None,
+        kind: Callable[[Any, str | None], DirEntry] | None = None,
+    ) -> None:
         self._entries = self._real = entries
+        self._kind = kind or DirEntry
         self._folder = folder
         self._place = place
 
@@ -963,11 +980,11 @@ class _Entries:
 
     def __iter__(self) -> Iterator[DirEntry]:
         self._read()
-        return map(DirEntry, self._entries, itertools.repeat(self._folder))
+        return map(self._kind, self._entries, itertools.repeat(self._folder))
 
     def __next__(self) -> DirEntry:
         self._read()
-        return DirEntry(next(self._entries), self._folder)
+        return self._kind(next(self._entries), self._folder)
 
     def __enter__(self) -> _Entries:
         return self
@@ -1016,27 +1033,27 @@ class DirEntry(metaclass=_KindOfEntry):
         entry = getattr(self, "_entry", self)
         found = None
         try:
-            found = entry.stat(follow_symlinks=follow_symlinks)
+            found = _stat_of_entry(entry, follow_symlinks=follow_symlinks)
             return found
         finally:
             _hear_entry(self, found, is_file=found is not None and stat.S_ISREG(found.st_mode))
 
     def is_dir(self, *, follow_symlinks: bool = True) -> bool:
         entry = getattr(self, "_entry", self)
-        found = entry.is_dir(follow_symlinks=follow_symlinks)
-        if follow_symlinks and entry.is_symlink():
+        found = _is_dir(entry, follow_symlinks=follow_symlinks)
+        if follow_symlinks and _is_link(entry):
             _hear_entry(self, found)
         return found
 
     def is_file(self, *, follow_symlinks: bool = True) -> bool:
         entry = getattr(self, "_entry", self)
-        found = entry.is_file(follow_symlinks=follow_symlinks)
-        if follow_symlinks and entry.is_symlink():
+        found = _is_file(entry, follow_symlinks=follow_symlinks)
+        if follow_symlinks and _is_link(entry):
             _hear_entry(self, found)
         return found
 
     def is_symlink(self) -> bool:
-        return getattr(self, "_entry", self).is_symlink()
+        return _is_link(getattr(self, "_entry", self))
 
     def is_junction(self) -> bool:
         return getattr(self, "_entry", self).is_junction()
@@ -1048,10 +1065,24 @@ class DirEntry(metaclass=_KindOfEntry):
 DirEntry.__module__ = "os"  # where pickle finds it
 
 
+class _OwnEntry(DirEntry):
+    """One of which nobody is told: it is for the host, or for who removes what is there."""
+
+    __slots__ = ()
+
+
+_OwnEntry.__module__, _OwnEntry.__qualname__ = "os", "DirEntry"
+_stat_of_entry = is_told(_Entry.stat)
+_is_dir, _is_file = is_told(_Entry.is_dir), is_told(_Entry.is_file)
+_is_link = is_told(_Entry.is_symlink)
+
+
 def _hear_entry(entry: DirEntry, answer: object, *, is_file: bool = False) -> None:
     """The list of the names says of all others what they are. Where a link leads, it does not."""
     told = listening()
-    if told is None or (not told.hears_all and _asker().startswith(own)):
+    if told is None or type(entry) is _OwnEntry:
+        return
+    if not told.hears_all and _asker().startswith(own):
         return
     try:
         folder = getattr(entry, "_folder", None)
@@ -1094,11 +1125,12 @@ def _put_before_modules() -> None:
     module that is not there makes no call. But it asks for the time of each directory in which it
     looks for one."""
     global _path_time
-    real = getattr(_import_system, "_path_stat", None)
-    if real is None or {"_path_stat", "fullname"} - {*_FINDS.co_names, *_FINDS.co_varnames}:
+    pythons = getattr(_import_system, "_path_stat", None)
+    if pythons is None or {"_path_stat", "fullname"} - {*_FINDS.co_names, *_FINDS.co_varnames}:
         return  # and `replaced` says it
+    real = is_told(pythons)
 
-    @functools.wraps(real)
+    @functools.wraps(pythons)
     def _path_stat(path: str) -> os.stat_result:
         told = listening()
         if told is None or not _can_count(told, path):

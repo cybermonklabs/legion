@@ -31,11 +31,15 @@ from incremental_watch._places import (
     PACKAGES,
     Places,
     answer_of_names,
+    is_told,
     kind_of,
+    lstat_of,
+    may,
     names_of_modules,
     normal,
     on_path,
     places,
+    stat_of,
     there,
     whole,
 )
@@ -895,6 +899,7 @@ def _names(folder: str, kind: Callable[[os.DirEntry[str]], str] | None = None) -
 _KINDS = {"d": "dir", "l": "link", "f": "file"}
 
 
+@is_told
 def _kind(entry: os.DirEntry[str]) -> str:
     if entry.is_symlink():
         return "link"
@@ -1060,9 +1065,11 @@ def _settle() -> Seen | None:
         if replaced := _hooks.replaced():
             seen.missed[_hooks.REPLACED.format(replaced)] = None
             seen.of_process.add(_hooks.REPLACED.format(replaced))
-        if _notes is None and (unheard := _c_code.unheard()):
-            seen.unheard[unheard] = None
-            seen.of_process.add(unheard)
+        if _notes is None:
+            deaf = None if _library_path is None else _library.DEAF.format(_why_deaf)
+            for unheard in filter(None, (deaf, _c_code.unheard())):
+                seen.unheard[unheard] = None
+                seen.of_process.add(unheard)
     _notes = None
     return seen
 
@@ -1363,10 +1370,10 @@ def _drop_listed(seen: Seen, outs: tuple[str, ...]) -> None:
             continue
         try:
             with _hooks.quiet():
-                if posix.stat(folder).st_mtime_ns >= seen.began - _TICK_NS:
+                if stat_of(folder).st_mtime_ns >= seen.began - _TICK_NS:
                     continue
                 with posix.scandir(folder) as entries:
-                    names = {f"{folder}/{one.name}" for one in entries if not one.is_symlink()}
+                    names = {f"{folder}/{one.name}" for one in entries if _kind(one) != "link"}
         except OSError:
             continue
         for path in names.difference(known).intersection(paths):
@@ -1641,7 +1648,7 @@ def _is_as_before(seen: Seen, path: str) -> bool:
 
 
 def _may(path: str, right: str) -> bool:
-    return posix.access(path, _hooks.RIGHTS[right], effective_ids=True)
+    return may(path, _hooks.RIGHTS[right], effective_ids=True)
 
 
 class _Rights(TypedDict):
@@ -1751,7 +1758,7 @@ def _got(seen: Seen, files: list[str], links: list[str]) -> Iterator[tuple[str, 
             continue
         what = found.pop()
         try:
-            now = posix.lstat(path)
+            now = lstat_of(path)
         except FileNotFoundError:
             now = None
         except OSError:  # such as a path through a file, where nothing is there for another reason

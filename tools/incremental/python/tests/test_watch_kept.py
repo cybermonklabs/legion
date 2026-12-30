@@ -431,6 +431,27 @@ def test_a_module_of_a_package_that_is_imported_between_is_not_left(
     assert stage(ask_for_all)["files"] == []
 
 
+def test_a_module_that_a_stage_imports_into_a_package_is_not_left(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """Whoever needs it imports it."""
+    (root / "own_package").mkdir()
+    (root / "own_package/__init__.py").write_text("")
+    (root / "own_package/late.py").write_text("ONE = 1")
+    tables = load("""
+        import own_package
+        def brings():
+            open("own.txt").read()
+            import own_package.late
+            return own_package.late.ONE
+        def asks(): return own_package.late.ONE
+        """)
+    stage(tables.brings)
+    assert stage(tables.asks)["files"] == []
+    for name in ("own_package", "own_package.late"):
+        del sys.modules[name]
+
+
 def test_no_code_of_a_class_runs_for_the_look(
     stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1056,6 +1077,9 @@ ANSWERS = """
         return []
     def puts(path):
         lists().append(open(path).read())
+    def reads_and_puts(path):
+        text = open(path).read()
+        lists().append(text)
     held = [None]
     def again(path):
         held[0] = None
@@ -1073,6 +1097,7 @@ ANSWERS = """
         ("loads", ["own.txt"]),
         ("loads_of_few", ["own.txt"]),
         ("puts", ["own.txt"]),
+        ("reads_and_puts", ["own.txt"]),
         ("fails_and_counts", []),
     ],
 )
@@ -1108,15 +1133,19 @@ def test_what_is_put_into_an_answer_later_is_held_too(
 
 
 def test_what_c_code_read_for_an_answer_that_a_library_keeps_is_held(
-    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+    root: pathlib.Path,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Of C code nobody knows from where it was called."""
     library = load(
         """
         import functools, os
         def looks(): return os.path.exists("table.txt")
+        calls = [None]
         @functools.cache
-        def reads(by_c_code): return by_c_code()
+        def reads(): return calls[0]()
         """,
         "answers",
         f"{sys.prefix}/lib/answers.py",
@@ -1124,21 +1153,25 @@ def test_what_c_code_read_for_an_answer_that_a_library_keeps_is_held(
 
     def by_c_code() -> str:
         assert _stage._running is not None
-        _stage._hear_path(_stage._running, "r", str(root / "own.txt"))
+        with monkeypatch.context() as at_the_end:  # as the notes of the C library are read then
+            at_the_end.setattr(_hooks, "listener", None)
+            _stage._hear_path(_stage._running, "r", str(root / "own.txt"))
         return "own"
 
-    stage(lambda: (library.looks(), library.reads(by_c_code)) and None)
+    library.calls[0] = by_c_code
+    stage(lambda: (library.looks(), library.reads()) and None)
     assert stage(lambda: 1)["files"] == ["own.txt"]
 
 
+@pytest.mark.parametrize("before", ["", "plugin = None"])
 def test_a_library_that_took_another_module_holds_what_it_read_for_that(
-    stage: Finish, load: Callable[..., types.ModuleType]
+    before: str, stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
     """Such a module is not one that the import system put into its package."""
     library = load(
-        """
+        f"""
         import types
-        plugin = None
+        {before}
         def takes():
             global plugin
             made = types.ModuleType("made")

@@ -144,7 +144,8 @@ def test_a_path_with_dots_is_the_same_file(root: pathlib.Path, stage: Finish) ->
 def test_a_file_outside_the_project_has_its_whole_path(root: pathlib.Path, stage: Finish) -> None:
     other = root.parent / "other.txt"
     other.write_text("old")
-    assert used(stage(other.read_text)) == {"files": [str(other)]}
+    dated = {str(other): other.stat().st_ctime_ns}
+    assert used(stage(other.read_text)) == {"files": [str(other)], "dated": dated}
 
 
 def test_what_it_only_writes_does_not_count(root: pathlib.Path, stage: Finish) -> None:
