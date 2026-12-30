@@ -449,7 +449,7 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 	if conn == nil {
 		return nil, nil, errors.New("the listener has no NATS connection")
 	}
-	ctx = bus.WithQuestionLimit(ctx, p.clock, each)
+	ctx = bus.WithQuestionLimit(ctx, p.clock, bus.RequestTimeout)
 	if !p.kv.Opened() || p.kvConn != conn {
 		js, err := bus.JetStreamOn(conn, nats.MaxWait(bus.RequestTimeout))
 		if err != nil {
