@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pause"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -530,12 +531,29 @@ func checkPauseWakeRetry(t *testing.T, fault *pauseWakeFailure, duplicate bool) 
 
 func TestAPauseWakeSurvivesAnOrdinarySpawnWhoseDeferredAdmissionFails(t *testing.T) {
 	t.Parallel()
+	checkPauseWakeAfterOrdinaryAdmissionFailure(t, false)
+}
+
+func TestAPauseWakeSurvivesAnOrdinarySpawnWhoseStepLeaves(t *testing.T) {
+	t.Parallel()
+	checkPauseWakeAfterOrdinaryAdmissionFailure(t, true)
+}
+
+func checkPauseWakeAfterOrdinaryAdmissionFailure(t *testing.T, stepLeaves bool) {
+	t.Helper()
+	var stepStands atomic.Bool
+	stepStands.Store(true)
 	fault := &pauseWakeFailure{
 		admit: true, failed: make(chan claim.Token, 1),
 		refusal: &pgconn.PgError{Code: "23514", Message: "the preceding claim write was refused"},
 	}
 	w := newParkedPauseWakeWithStore(t, func(_ *pauseRig, sup *supervisor) {
 		fault.Store, sup.deps.Store = sup.deps.Store, fault
+		if stepLeaves {
+			sup.deps.StepStands = func(_ context.Context, _ supervise.Claim, step supervise.Delivery) (bool, error) {
+				return step.Phase != phase.Implementing || stepStands.Load(), nil
+			}
+		}
 	})
 	r := w.rig
 	w.releaseStopWrite()
@@ -557,7 +575,11 @@ func TestAPauseWakeSurvivesAnOrdinarySpawnWhoseDeferredAdmissionFails(t *testing
 			return
 		}
 		fault.armed.Store(true)
-		ordinary <- w.machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token})
+		request := supervise.RequestSpawn{Claim: token}
+		if stepLeaves {
+			request.Start = supervise.StartWork{Phase: phase.Implementing, Generation: 1}
+		}
+		ordinary <- w.machine.Handle(r.ctx, request)
 	}
 	r.resume()
 	if err := testwait.ReceiveWithin(t, pauseWakeWait, "the competing ordinary spawn to enter the write hold", pauseWakeWaitWhy, ordinary); err != nil {
@@ -580,6 +602,17 @@ func TestAPauseWakeSurvivesAnOrdinarySpawnWhoseDeferredAdmissionFails(t *testing
 	drain()
 	if token := testwait.ReceiveWithin(t, pauseWakeWait, "the ordinary spawn's deferred admission to fail", pauseWakeWaitWhy, fault.failed); token != w.worker.Token {
 		t.Fatalf("failed admission for %s, want %s", token, w.worker.Token)
+	}
+	if stepLeaves {
+		const row = 19
+		if err := w.machine.StartedBy(r.ctx, row, nil); err != nil {
+			t.Fatalf("write a start row while the ordinary admission retries: %v", err)
+		}
+		if c := w.claimIn(r.st); c.LastStartRow != row || !c.BootRelaunchOwed || c.Locator != nil {
+			t.Fatalf("the claim kept start row %d, wake owed %t and process %+v, want row %d with only its wake owed",
+				c.LastStartRow, c.BootRelaunchOwed, c.Locator, row)
+		}
+		stepStands.Store(false)
 	}
 	for range 3 {
 		clock.advance(w.sup.deps.Timeouts.Probe)
