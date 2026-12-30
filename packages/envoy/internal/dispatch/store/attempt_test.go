@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type attemptQuerier interface {
@@ -330,6 +332,27 @@ func TestAnAttemptThatStoredAWriteOrMayHaveIsDurable(t *testing.T) {
 		{"a write of the request's own books on the pool itself", bare(books), false},
 		{"a write beside the request", func(ctx context.Context) error {
 			return within(pool, execOf(attemptWrite), commit)(store.AsideFromRequest(ctx))
+		}, false},
+		{"a write beside the request whose COMMIT was not sent, since the client had left", func(ctx context.Context) error {
+			sent := make(chan struct{})
+			request := aborttest.Serve(t, func(client context.Context) error {
+				return within(pool, execOf(attemptWrite), func(ctx context.Context, tx pgx.Tx) error {
+					close(sent)
+					<-ctx.Done()
+					return tx.Commit(ctx)
+				})(store.AsideFromRequest(client))
+			})
+			testwait.Receive(t, "the write to be sent", sent)
+			request.End()
+			err := request.Answer(t, "the write whose client left")
+			var unsent *store.CommitNotSentError
+			if !errors.As(err, &unsent) {
+				t.Errorf("the commit after the client left answered %v, want a CommitNotSentError", err)
+			}
+			if store.CommitHadNoAnswer(err) {
+				store.AttemptFrom(ctx).RecordDurable("its COMMIT had no answer")
+			}
+			return err
 		}, false},
 		{"a write that outlives the request", func(ctx context.Context) error {
 			return within(pool, execOf(attemptWrite), commit)(store.WithoutAttempt(ctx))
