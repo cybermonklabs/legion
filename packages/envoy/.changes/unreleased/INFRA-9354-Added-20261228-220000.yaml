@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The `gcp:Dispatch` component's new input `roleDelivery` renders `DISPATCH_ROLE_DELIVERY` where it is
+  `service`. An image from before this release refuses the variable in `config check` and in the migrate
+  Job, so deploy the image first. The component refuses `service` without `natsAudience`, since the NATS
+  auth service alone gives Dispatch the right to ask the role service, and without `ownReplyInbox`,
+  which sets the `ENVOY_MACHINE_ID` that Dispatch needs there.
+time: 2026-12-28T22:00:00Z
+custom:
+  Issue: INFRA-9354

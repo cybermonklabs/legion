@@ -1,9 +1,10 @@
 ---
-title: Event log, its safe horizon, and the clients of the Envoy listener and the role service
+title: Event log, its safe horizon, an event's static recipients, and the clients of the Envoy listener and the role service
 parent: dispatch-platform
 depends_on:
   clock: build
   contracts: build
+  dispatch-asks-followrows: build
   dispatch-github: build
   dispatch-lib: build
   dispatch-model: build
@@ -11,5 +12,5 @@ depends_on:
   envoy: build
   envoy-listener: build
   envoy-role-service: runtime
-paths: [packages/envoy/internal/dispatch/events, packages/envoy/internal/dispatch/envoy]
+paths: [packages/envoy/internal/dispatch/events, packages/envoy/internal/dispatch/envoy, packages/envoy/internal/dispatch/recipients]
 ---

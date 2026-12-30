@@ -784,6 +784,9 @@ linters:
           list-mode: lax
           files:
             - "**/internal/dispatch/asks/rows/**"
+          # asks/followrows holds one select, imports nothing, and stands below asks/rows.
+          allow:
+            - "github.com/sjawhar/envoy/internal/dispatch/asks/followrows$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapp$", desc: "asks/rows stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapp/", desc: "asks/rows stands below github"}

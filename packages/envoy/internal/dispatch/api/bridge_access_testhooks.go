@@ -88,6 +88,8 @@ var ServerWriteMeInboxForTest = (*server).writeMeInbox
 
 var ServerWriteMemberOwnsForTest = (*server).writeMemberOwns
 
+const SessionAnswersMaxCharsForTest = sessionAnswersMaxChars
+
 type SessionMoveAnswerForTest = sessionMoveAnswer
 
 type SessionMoveConsumedForTest = sessionMoveConsumed

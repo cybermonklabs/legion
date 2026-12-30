@@ -60,7 +60,7 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 		return nil, err
 	}
 	actor := writer.Actor
-	body := input.Body != nil || !step.MemberSent("body")
+	body := input.Body != nil || input.Error == nil && !step.MemberSent("body")
 	if err := deliveryReplyRefusal(actor, input.Attempt, body, input.Error != nil); err != nil {
 		return nil, err
 	}

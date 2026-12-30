@@ -138,8 +138,9 @@ func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
 	reads := &apitest.AccessCaseReads{}
 	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: accessCaseDefinition}})
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
-		Store:         storetest.TracedStore(t, storetest.Open(t), reads),
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RecipientsAtCommit: true,
+		Store:              storetest.TracedStore(t, storetest.Open(t), reads),
+		RewriteDefine:      api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	world := &accessCaseWorld{PrivateDocumentRig: rig, reads: reads}
 	world.absent = accessCasePlace{

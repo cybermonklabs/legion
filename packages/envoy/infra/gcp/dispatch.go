@@ -51,6 +51,9 @@ const (
 	dispatchAvailabilityZonal    = "ZONAL"
 	dispatchAvailabilityRegional = "REGIONAL"
 
+	dispatchRoleDeliveryListener = "listener"
+	dispatchRoleDeliveryService  = "service"
+
 	defaultAzureFederationAudience = "api://AzureADTokenExchange"
 
 	dispatchAnswererAzure    = "azure"
@@ -145,6 +148,7 @@ type DispatchArgs struct {
 	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
 	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
+	RoleDelivery              string             `pulumi:"roleDelivery,optional"`
 	PublicOrigin              string             `pulumi:"publicOrigin,optional"`
 	ServedOrigins             []string           `pulumi:"servedOrigins,optional"`
 	FormerOrigins             []string           `pulumi:"formerOrigins,optional"`
@@ -448,6 +452,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey},
 		{"apiV1End", args.ApiV1End},
 		{"consumerNames", args.ConsumerNames},
+		{"roleDelivery", args.RoleDelivery},
 	} {
 		if bus.HoldsSeed(value.value) {
 			return value.input, true
@@ -701,6 +706,7 @@ type dispatchSettings struct {
 	issueCreateScope                            bool
 	requireOutsideTaskArchitectSession          bool
 	issueCreateOutageProjects                   []string
+	roleDelivery                                string
 	legionStateTokens                           []string
 	legionStateTokenURLs                        string
 	databaseVersion, databaseTier               string
@@ -1017,6 +1023,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"issueCreateScope", args.IssueCreateScope},
 		{"requireOutsideTaskArchitectSession", args.RequireOutsideTaskArchitectSession},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
+		{"roleDelivery", args.RoleDelivery != ""},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -2016,6 +2023,22 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
 	}
+	switch args.RoleDelivery {
+	case "", dispatchRoleDeliveryListener:
+	case dispatchRoleDeliveryService:
+		if args.NatsAudience == "" {
+			return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery %s needs natsAudience: only the NATS auth service, which admits Dispatch by a token for that audience, "+
+				"gives Dispatch the right to ask the role service, so without it NATS would refuse each message to a role", args.RoleDelivery)
+		}
+		if !args.OwnReplyInbox {
+			return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery %s needs ownReplyInbox: it sets ENVOY_MACHINE_ID, the id under which Dispatch asks the role service, "+
+				"and Dispatch at %s does not start without that id", args.RoleDelivery, args.RoleDelivery)
+		}
+	default:
+		return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery %q must be %s or %s; leave it unset for %s",
+			args.RoleDelivery, dispatchRoleDeliveryListener, dispatchRoleDeliveryService, dispatchRoleDeliveryListener)
+	}
+	s.roleDelivery = args.RoleDelivery
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}

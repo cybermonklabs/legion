@@ -8,8 +8,9 @@ sessions they were owed to (sjawhar/legion#2366):
   addressed to: one row per (comment, target). Its output, `comments.csv`, is the input of
   `tq receipts` (example-org/deployment `transcript-store/`).
 - `trace.sql` shows everything Dispatch recorded about one comment's delivery. Its
-  `transaction_events` rows give each event's `published_destinations`, the subjects the outbox
-  sent it to, and `refused_destinations`, the subjects it could not send to, each with its reason.
+  `transaction_events` rows give each event's `published_destinations`, the destinations recorded as
+  reached when the outbox published it, and `refused_destinations`, the subjects it could not send
+  to, each with its reason.
 
 Neither script writes. Each run below is one read-only transaction anyway, so a mistake cannot
 write. `envoy-dispatch delivery-audit` runs the scripts this binary embeds; psql runs the files

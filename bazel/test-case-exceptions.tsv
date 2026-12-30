@@ -12703,8 +12703,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/access:access_test	go	["TestServiceTokenActorCarriesVerifiedSubject"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestServiceTokenActorCarriesVerifiedSubject"]]
 //packages/envoy/internal/dispatch/api/tests/access:access_test	go	["TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken"]]
 //packages/envoy/internal/dispatch/api/tests/access:access_test	go	["TestServiceTokenWhoamiNamesTheSubject"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestServiceTokenWhoamiNamesTheSubject"]]
-//packages/envoy/internal/dispatch/api/tests/access:access_test	go	["TestSessionAnswersAtACutIgnoreUnreadablePendingPublication"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestSessionAnswersAtACutIgnoreUnreadablePendingPublication"]]
-//packages/envoy/internal/dispatch/api/tests/access:access_test	go	["TestSessionAnswersAtACutRequiresPublicationByTheCut"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestSessionAnswersAtACutRequiresPublicationByTheCut"]]
 //packages/envoy/internal/dispatch/api/tests/access:access_test	go	["TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens"]]
 //packages/envoy/internal/dispatch/api/tests/access:access_test	go	["TestSessionAnswersKeepPrivateProjectRowsFromNonmembers"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestSessionAnswersKeepPrivateProjectRowsFromNonmembers"]]
 //packages/envoy/internal/dispatch/api/tests/access:access_test	go	["TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens"]]
@@ -23011,9 +23009,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestACursorParsesBackToItsPosition"]	300	-
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestAPauseItsContextEndsReturnsTheContextsError"]	300	-
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestAQueuedDeliveryIsListedAsASentOneIs"]	300	-
-//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestAnAfterReadCarriesACommentPublishedAfterTheCursor"]	300	-
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestAnAfterReadCarriesACommentTheSessionsMentionReplyBroughtIn"]	300	-
-//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestAnAfterReadCarriesAMentionDeliveredAfterTheCursor"]	300	-
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestAnAfterReadCarriesAnEditOfACommentOlderThanTheCursor"]	300	-
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestAnAfterReadCarriesTheThreadOfAnAskTheSessionRenewed"]	300	-
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestAnAfterReadNamesARetractedAnswerRemoved"]	300	-
@@ -23030,7 +23026,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow"]	300	-
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestTheAnswersReadAnswersMainsRows"]	300	-
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex"]	300	-
-//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow"]	300	-
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached"]	300	-
 //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test	go	["TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange"]	300	-
 //packages/envoy/internal/dispatch/specform/ste:ste_test	go	["TestEachRuleThatWalksMatchesCountsEachCharacterOfALineOnce"]	300	-

@@ -417,8 +417,6 @@ var ServerScanIssueSummariesForTest = (*server).scanIssueSummaries
 
 var ServerShapeComponentsReasonsForTest = (*server).shapeComponentsReasons
 
-var ServerSinceHorizonForTest = (*server).SinceHorizon
-
 var ServerWriteIssueForTest = (*server).WriteIssue
 
 type StatusChangeRunFieldsForTest struct {
