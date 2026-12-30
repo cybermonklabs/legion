@@ -11,23 +11,19 @@
  		from (select txid_current_if_assigned() is not null as wrote,
  			current_setting('transaction_isolation') as isolation) as state`
  	fenceStepRead = `select coalesce((select epoch from legion_fences where project_key = $1), 0)`
-@@ -210,18 +211,12 @@
- 		batch := &pgx.Batch{}
- 		restore := store.QueueLiftDefaultStatementTimeout(batch)
- 		batch.Queue(fenceStepGate, FenceGateNamespace, project).QueryRow(func(row pgx.Row) error {
+@@ -209,14 +210,8 @@
+ 		var fence int64
+ 		batch := &store.LockBatch{}
+ 		store.QueueLockWait(batch, "", fenceStepGate, FenceGateNamespace, project).QueryRow(func(row pgx.Row) error {
 -			if err := row.Scan(&wrote, &isolation, &gated); err != nil {
 +			if err := row.Scan(&wrote, &isolation, &gated, &fence); err != nil {
  				return fmt.Errorf("take the Legion fence's gate of %s: %w", project, err)
- 			}
- 			return nil
- 		})
- 		restore()
--		batch.Queue(fenceStepRead, project).QueryRow(func(row pgx.Row) error {
--			if err := row.Scan(&fence); err != nil {
--				return fmt.Errorf("read the Legion fence of %s: %w", project, err)
 -			}
 -			return nil
 -		})
- 		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
- 			return fmt.Errorf("check the Legion fence of %s: %w", project, err)
- 		}
+-		batch.Queue(fenceStepRead, project).QueryRow(func(row pgx.Row) error {
+-			if err := row.Scan(&fence); err != nil {
+-				return fmt.Errorf("read the Legion fence of %s: %w", project, err)
+ 			}
+ 			return nil
+ 		})

@@ -189,7 +189,7 @@ const (
 //   - at or above it, it is counted OutcomePassed.
 //
 // The wait for the gate lifts the session's default statement_timeout and keeps any bound the
-// transaction set of its own (store.QueueLiftDefaultStatementTimeout).
+// transaction set of its own (store.QueueLockWait).
 //
 // A refusal rolls the transaction back before its COMMIT (store.BeforeCommitError). "Wrote"
 // is txid_current_if_assigned() alone, so a transaction that only took a row lock (SELECT ... FOR
@@ -207,22 +207,20 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
 		var wrote, gated bool
 		var isolation string
 		var fence int64
-		batch := &pgx.Batch{}
-		restore := store.QueueLiftDefaultStatementTimeout(batch)
-		batch.Queue(fenceStepGate, FenceGateNamespace, project).QueryRow(func(row pgx.Row) error {
+		batch := &store.LockBatch{}
+		store.QueueLockWait(batch, "", fenceStepGate, FenceGateNamespace, project).QueryRow(func(row pgx.Row) error {
 			if err := row.Scan(&wrote, &isolation, &gated); err != nil {
 				return fmt.Errorf("take the Legion fence's gate of %s: %w", project, err)
 			}
 			return nil
 		})
-		restore()
 		batch.Queue(fenceStepRead, project).QueryRow(func(row pgx.Row) error {
 			if err := row.Scan(&fence); err != nil {
 				return fmt.Errorf("read the Legion fence of %s: %w", project, err)
 			}
 			return nil
 		})
-		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		if err := store.SendBatch(ctx, tx, batch); err != nil {
 			return fmt.Errorf("check the Legion fence of %s: %w", project, err)
 		}
 		switch {
@@ -309,10 +307,10 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 		return failed(fmt.Errorf("begin: %w", err))
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	batch := &pgx.Batch{}
-	store.QueueExec(batch, "bound its lock waits", raiseLockTimeout, fmt.Sprintf("%dms", RaiseLockTimeout.Milliseconds()))
+	batch := &store.LockBatch{}
+	batch.QueueExec("bound its lock waits", raiseLockTimeout, fmt.Sprintf("%dms", RaiseLockTimeout.Milliseconds()))
 	store.QueueLockWait(batch, "take the fence's activation lock", raiseActivation, FenceActivationNamespace, FenceActivationKey)
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := store.SendBatch(ctx, tx, batch); err != nil {
 		hooks.afterSetupFailed(err)
 		return failed(err)
 	}
