@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func deployEventsOf(t *testing.T, ctx context.Context, q store.Queryer) map[string]int {
@@ -120,6 +121,38 @@ func TestTheFanOutAppendsEachOpenCheckOneEventInBatchesOf50(t *testing.T) {
 	}
 	if again, err := FanOutDeploys(ctx, pool, events.NewBroker()); err != nil || again != 0 {
 		t.Fatalf("a second fan-out appended %d events, %v: want none", again, err)
+	}
+}
+
+func TestAFanOutThatWaitedLeavesOutTheIssueThatClosedMeanwhile(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	closes, stays := seedLiveCheck(t, ctx, pool, 1001, ""), seedLiveCheck(t, ctx, pool, 1002, "")
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
+		t.Fatal(err)
+	}
+	holder := holdIssueOwnerLock(t, ctx, pool, closes)
+	fanned := make(chan error, 1)
+	go func() {
+		_, err := FanOutDeploys(ctx, pool, events.NewBroker())
+		fanned <- err
+	}()
+	testwait.Eventually(t, "the fan-out to wait for the issue that the test holds", func() bool { return advisoryWaiter(t, ctx, pool) })
+	if _, err := holder.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, closes); err != nil {
+		t.Fatalf("close %s: %v", closes, err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the fan-out", fanned); err != nil {
+		t.Fatal(err)
+	}
+	if got := deployEventsOf(t, ctx, pool); got[closes] != 0 || got[stays] != 1 {
+		t.Errorf("the deploy's events are %v, want one on %s and none on %s, which closed during the wait", got, stays, closes)
+	}
+	var owed int
+	if err := pool.QueryRow(ctx, `select count(*) from deploys where fanned_out_at is null`).Scan(&owed); err != nil || owed != 0 {
+		t.Errorf("%d deploys still owe their events, %v: want none", owed, err)
 	}
 }
 
