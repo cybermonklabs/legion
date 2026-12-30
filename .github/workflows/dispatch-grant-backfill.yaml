@@ -322,7 +322,8 @@ jobs:
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
           notes="$RUNNER_TEMP/release-notes"
           targets=$(.github/scripts/release-push.sh legion-targets)
-          plans=$(jq -cn --arg targets "$targets" '{legion_targets: ($targets | split("\n"))}')
+          infra_targets=$(jq -ce '.["envoy-infra"] | select(type == "array" and length > 0 and all(.[]; type == "string" and test("^[a-z0-9]+/[a-z0-9]+$")))' .github/envoy-infra-targets.json)
+          plans=$(jq -cn --arg targets "$targets" --argjson infra "$infra_targets" '{legion_targets: ($targets | split("\n")), infra_targets: $infra}')
           record_plan() {
             local family=$1 result entry
             shift
