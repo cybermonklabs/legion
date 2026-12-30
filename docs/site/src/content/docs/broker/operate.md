@@ -273,7 +273,7 @@ A passed not-held deadline keeps its separate unavailable outcome, and a live he
 The absolute `exp` and `not_held_until` fields remain readable.
 They set no local admission timer, but still bound a NATS user's protocol expiry.
 The NATS auth service also ends each user it admits at most 900 seconds after the hub asked for its admission, by the hub's clock, whatever those fields say ([What it depends on](#what-it-depends-on)).
-Each service login draws its own length evenly between 70 and 100 percent of the smaller of 900 seconds and the rest of its token.
+Each service login draws its own length evenly between 70 and 100 percent of the smaller of its maximum, 900 seconds or the 600 of `natsgrant.MailLoginLife`, and the rest of its token.
 With less than two minutes left it gets all that is left, without a draw or refusal, and the auth service warns of a token that needs renewal.
 `operator` and `topology`, sessions and ClickHouse get no draw, and waits for an old grant to end count from the maximum.
 
