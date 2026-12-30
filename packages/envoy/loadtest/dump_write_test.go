@@ -260,7 +260,7 @@ func TestAnOldDumpIsTakenByItsNamedSnapshotAloneThroughToTheReport(t *testing.T)
 
 	out := t.TempDir()
 	copyWith := func(accept *acceptedDump) error {
-		_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, restored), copyOptions{CopyID: "aged", Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true, OutDir: out, Accept: accept})
+		_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, restored), copyOptions{CopyID: "aged", Multiple: 1, PrivateProjects: []string{}, PublicProjects: publicProjectsFile(t, time.Now(), "RST"), SkipMigrate: true, OutDir: out, Accept: accept})
 		return err
 	}
 	for name, accept := range map[string]*acceptedDump{"no exception": nil, "an exception for another snapshot": other} {
