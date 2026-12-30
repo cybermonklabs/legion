@@ -218,11 +218,15 @@ func TestAScopeTokenConfirmWhoseFencePassesAfterItsDeadlineSendsNothing(t *testi
 	p.awaitDial(t, dialing)
 	p.source.passLate.Store(true)
 	release()
-	if dropped := testwait.Receive(t, "the first grant's confirm to finish", p.source.done); p.source.passLate.Load() || len(dropped) != 0 {
-		t.Fatalf("the first grant's confirm dropped %q, having checked its handoff once it dialed: %t; want that check passed after the confirm's deadline, and nothing dropped", dropped, !p.source.passLate.Load())
+	dropped := testwait.Receive(t, "the first grant's confirm to finish", p.source.done)
+	if asked, answer := p.source.lastHandoff(); p.source.passLate.Load() || !asked || answer != nil {
+		t.Fatalf("the first grant's confirm checked its handoff once it dialed: %t, and that check answered %v before it was held; want it passed, then held past the confirm's deadline", !p.source.passLate.Load(), answer)
+	}
+	if len(dropped) != 0 {
+		t.Fatalf("the first grant's confirm, whose check of its handoff passed after its deadline, dropped %q; want nothing dropped", dropped)
 	}
 	p.refused(t, other)
-	dropped := testwait.Receive(t, "the second grant's confirm to finish", p.source.done)
+	dropped = testwait.Receive(t, "the second grant's confirm to finish", p.source.done)
 	want := []string{`broker_scope_token_checks_total{result="ended"} 1`}
 	if sent, counted := p.sent(token, before), p.checked(); sent != 1 || len(dropped) == 0 || !slices.Equal(counted, want) {
 		t.Fatalf("after a first confirm whose check of its handoff passed after its deadline, GitHub was sent the token %d time(s) in all, the second grant's confirm dropped %q, and the check counter serves %q; want once, a drop, and %q", sent, dropped, counted, want)
@@ -259,8 +263,9 @@ func TestAScopeTokenConfirmSentBeforeItsRetryIsRefusedCounts(t *testing.T) {
 	p.atDial.Store(&replace)
 	p.refused(t, caller)
 	dropped := testwait.Receive(t, "the first grant's confirm to finish", p.source.done)
-	if sent, redials := p.sent(token, before), p.confirmDials.Load()-dials; sent != 1 || redials != 1 {
-		t.Fatalf("the confirm sent GitHub the token %d time(s) and dialed %d time(s); want it sent once on the kept-alive connection, and made again on one new dial", sent, redials)
+	_, answer := p.source.lastHandoff()
+	if sent, redials, unverified := p.sent(token, before), p.confirmDials.Load()-dials, p.source.unverified.Load(); sent != 1 || redials != 1 || unverified == 0 || answer == nil {
+		t.Fatalf("the confirm sent GitHub the token %d time(s) and dialed %d time(s), its recipient was refused as a replaced Pod %d time(s), and the latest check of its handoff answered %v; want it sent once on the kept-alive connection, made again on one new dial, and refused there by the check of its handoff, which found the Pod replaced", sent, redials, unverified, answer)
 	}
 	want := []string{`broker_scope_token_checks_total{result="error"} 1`}
 	if counted := p.checked(); len(dropped) != 0 || !slices.Equal(counted, want) {
@@ -275,15 +280,18 @@ func TestAScopeTokenConfirmSentBeforeItsRetryIsRefusedCounts(t *testing.T) {
 
 // probeGrants is the rig's grant source with each grant's recipient as the test sets it: a managed
 // grant asks for the fixture's Pod proof and fails once its Pod is replaced, and a legacy grant's
-// owner holds it until until. It counts the handoff checks it is asked, answers the next one only
-// once that check's context has ended while passLate is set, which that check clears, keeps the
-// deadline of the latest confirm of a scope's token, and sends what each confirm dropped to done.
+// owner holds it until until. It counts the handoff checks it is asked and the recipient checks a
+// replaced Pod fails (unverified), keeps what the latest handoff check answered (lastHandoff),
+// answers the next handoff check only once that check's context has ended while passLate is set,
+// which that check clears, keeps the deadline of the latest confirm of a scope's token, and sends
+// what each confirm dropped to done.
 type probeGrants struct {
 	*rolledGrants
 	managed, replaced, legacy sync.Map
 	until                     time.Time
-	handoffs                  atomic.Int64
+	handoffs, unverified      atomic.Int64
 	passLate                  atomic.Bool
+	answer                    atomic.Pointer[error]
 	deadline                  atomic.Pointer[time.Time]
 	done                      chan []string
 }
@@ -298,6 +306,7 @@ func (g *probeGrants) AirlockConnection(ctx context.Context, password string) (r
 			return requests.AirlockConnection{}, podperson.ErrManagedPodProofRequired
 		}
 		if _, replaced := g.replaced.Load(grant.GrantID); replaced {
+			g.unverified.Add(1)
 			return requests.AirlockConnection{}, podperson.ErrManagedPodUnverified
 		}
 		grant.RequirePodProof = true
@@ -312,10 +321,21 @@ func (g *probeGrants) AirlockConnection(ctx context.Context, password string) (r
 func (g *probeGrants) AirlockHandoffLive(ctx context.Context, grants map[string]string, verify func(context.Context) error) error {
 	g.handoffs.Add(1)
 	err := g.rolledGrants.AirlockHandoffLive(ctx, grants, verify)
+	g.answer.Store(&err)
 	if g.passLate.CompareAndSwap(true, false) {
 		<-ctx.Done()
 	}
 	return err
+}
+
+// lastHandoff is whether the source was asked a handoff check, and what the latest one answered
+// before any hold of passLate.
+func (g *probeGrants) lastHandoff() (bool, error) {
+	answer := g.answer.Load()
+	if answer == nil {
+		return false, nil
+	}
+	return true, *answer
 }
 
 func (g *probeGrants) ScopeTokenRefused(ctx context.Context, token string) []string {
