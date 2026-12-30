@@ -425,6 +425,16 @@ type Look<'a> = &'a dyn Fn(&World, &mut Answers) -> Option<(&'static str, String
 impl World {
     /// Asks one question about a path, for the unit whose thread this is. Gives whether it is a new one for that unit.
     fn ask(&self, tid: i32, path: &[u8], kind: u8, look: Look) -> bool {
+        self.ask_by(tid, path, kind, look, true)
+    }
+
+    /// The same. A link that was found on a way has no link before it, so nobody `walks` there again.
+    fn ask_by(&self, tid: i32, path: &[u8], kind: u8, look: Look, walks: bool) -> bool {
+        let links_to = |path: &[u8]| {
+            if walks {
+                self.links_to(tid, path, kind);
+            }
+        };
         let mut state = self.state();
         let Some(who) = state.doer(tid) else { return false };
         let target = who.span;
@@ -444,19 +454,19 @@ impl World {
             Owner::Own if kind != NAMES => {
                 state.use_own(path, who);
                 drop(state);
-                self.links_to(tid, path, kind);
+                links_to(path);
                 return false;
             }
             Owner::Own if state.owned.is_alone_in(path, target) => {
                 state.use_own(path, who);
                 state.spans.targets[target].own_listed.insert(path.to_vec());
                 drop(state);
-                self.links_to(tid, path, kind);
+                links_to(path);
                 return false;
             }
             Owner::Via(to) => {
                 drop(state);
-                self.links_to(tid, path, kind);
+                links_to(path);
                 return self.ask(tid, &to, kind, look);
             }
             Owner::Own | Owner::Outside => {}
@@ -484,7 +494,7 @@ impl World {
             state.spans.gap(target, kind, path, what);
         }
         drop(state);
-        self.links_to(tid, path, kind);
+        links_to(path);
         true
     }
 
@@ -493,8 +503,27 @@ impl World {
     fn links_to(&self, tid: i32, path: &[u8], kind: u8) {
         // Where a link of `/proc` leads is of one process (`self`, `cwd`, a descriptor), so no other start can ask for it.
         for at in answer::links(path, kind != LINK).iter().filter(|at| !at.starts_with(b"/proc/")) {
-            self.look_at(tid, at);
+            // It is not below `/proc` and no link leads there, so it is by no way of `/proc` either.
+            let look: Look = &|_, had| {
+                if had.link.is_none() {
+                    let _ = self.look_at_link(had);
+                }
+                None
+            };
+            self.ask_by(tid, at, LINK, look, false);
         }
+    }
+
+    /// Looks at what is at a path itself. Gives what is there, with the calls that were on their way before that.
+    fn look_at_link(&self, had: &mut Answers) -> (usize, Vec<Move>, There) {
+        let (moved, moves) = (self.moved.load(SeqCst), self.moves_now());
+        let there = answer::stat(&had.path, false);
+        if had.link.is_none() {
+            let still = there.as_ref().ok().filter(|there| !is_moving(&moves, answer::stamp(there)));
+            had.link_at = still.and_then(|there| link_at(&had.path, there));
+            had.link = Some(answer::link(&had.path, &there));
+        }
+        (moved, moves, there)
     }
 
     /// Asks what is at the end of a path and what is in it.
@@ -610,13 +639,7 @@ impl World {
     fn look_at(&self, tid: i32, path: &[u8]) {
         let file = Cell::new(None);
         let is_new = self.ask(tid, path, LINK, &|_, had| {
-            let (moved, moves) = (self.moved.load(SeqCst), self.moves_now());
-            let there = answer::stat(&had.path, false);
-            if had.link.is_none() {
-                let still = there.as_ref().ok().filter(|there| !is_moving(&moves, answer::stamp(there)));
-                had.link_at = still.and_then(|there| link_at(&had.path, there));
-                had.link = Some(answer::link(&had.path, &there));
-            }
+            let (moved, moves, there) = self.look_at_link(had);
             let is_file = there.is_ok_and(|there| there.st_mode & S_IFMT == S_IFREG);
             file.set(there.ok().filter(|_| is_file).map(|there| (moved, moves, there)));
             // The look at the content of a file tells it too.
