@@ -150,3 +150,4 @@ export function snapshotFrame(
 export function errorFrame(sub: string, code: string, message: string): LiveError {
   return { type: "error", sub, code, message };
 }
+export const plantedControl16850Test: number = "x";

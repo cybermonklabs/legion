@@ -202,3 +202,4 @@ export async function pickFromList(trigger: Locator, option: string | RegExp): P
   await clickWithRendererDiagnosis("the list trigger", trigger);
   await listOf(trigger).getByRole("option", { exact: true, name: option }).click();
 }
+export const plantedControl16850E2e: number = "x";

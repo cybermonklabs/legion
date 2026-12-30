@@ -158,3 +158,4 @@ export function writtenScripts(outDir: string): Map<string, number> {
       })
   );
 }
+export const plantedControl16850Scripts: number = "x";
