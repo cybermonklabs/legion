@@ -96,10 +96,29 @@ const readOnly = `{"contents": "read", "metadata": "read"}`
 // held, so a row asks what that held answer is worth once the profile it was read under is gone.
 type rolledGrants struct {
 	machine atomic.Pointer[requests.Machine]
+	reads   atomic.Pointer[connectionRead]
+}
+
+// connectionRead answers a connection read in the broker's place, which itself reads by read.
+type connectionRead func(ctx context.Context, placeholder string, read func() (requests.AirlockConnection, error)) (requests.AirlockConnection, error)
+
+// answerReads has answer answer every connection read from here on, and the broker again for nil.
+func (g *rolledGrants) answerReads(answer connectionRead) {
+	if answer == nil {
+		g.reads.Store(nil)
+		return
+	}
+	g.reads.Store(&answer)
 }
 
 func (g *rolledGrants) AirlockConnection(ctx context.Context, placeholder string) (requests.AirlockConnection, error) {
-	return g.machine.Load().AirlockConnection(ctx, placeholder)
+	read := func() (requests.AirlockConnection, error) {
+		return g.machine.Load().AirlockConnection(ctx, placeholder)
+	}
+	if answer := g.reads.Load(); answer != nil {
+		return (*answer)(ctx, placeholder, read)
+	}
+	return read()
 }
 
 func (g *rolledGrants) AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error) {
