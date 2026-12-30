@@ -19,9 +19,11 @@ For a replayable merge, reopen or deploy-run delivery whose facts cannot be stor
 A merge of the deploy repository by a population author that has neither the `task` nor the `non-task` label is saved at once when only the label is missing.
 If its head row or merged-head CI operation also fails, intake normally hands it back first, then saves it once only the label is missing or its retry budget is spent.
 A replayable delivery error that reports a GitHub rate limit is saved at once, unless a failed merge-window write still requires a handback.
-When merge-window handbacks reach their cap, intake parks the window event and separately saves any joined replayable timeline, head-row or CI failure, using the live handling context even if the message deadline expired.
+When merge-window handbacks reach their cap, intake first handles any joined replayable timeline, head-row or CI failure, using the live handling context even if the message deadline expired.
+If that work requires a handback, intake parks nothing; otherwise it attempts to park the window event.
 A failed save is retried until twice the intake retry cap, except a data or integrity error stops retries at once.
-If intake cannot save the envelope within those limits, it logs an error and acknowledges the delivery without its facts.
+If intake cannot save the envelope within those limits, it logs the retention failure.
+A failed window park below its retry cap can still require a handback; otherwise intake acknowledges the delivery without the facts it could not save.
 The reconcile retries an unlabeled merge until it has one of the labels, and stores it when the label is `non-task`.
 For failures other than GitHub rate limits, reconcile increases the delay between saved-delivery attempts, up to an hour.
 Rate-limited attempts wait twice the reconcile interval without increasing the failure count.
