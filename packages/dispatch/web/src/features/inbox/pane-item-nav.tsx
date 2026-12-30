@@ -217,15 +217,20 @@ function HeadSteps({ drawn, nav }: { drawn: DrawnHead; nav: PaneItemNav }): Reac
   }, [kindName]);
   return (
     <span className="-col-start-2 row-start-1 flex shrink-0 items-center gap-2 justify-self-end">
-      <span className="flex shrink-0 items-center gap-1" data-pane-head-steps="">
-        <ItemStepButtons className={dsGhostControl} next={nav.next} previous={nav.previous} />
+      <span
+        className="flex shrink-0 items-center gap-1"
+        data-pane-head-steps={nav.listHidden ? "steps" : "list"}
+      >
+        {nav.listHidden ? (
+          <ItemStepButtons className={dsGhostControl} next={nav.next} previous={nav.previous} />
+        ) : null}
         <ListToggle hidden={nav.listHidden} onToggle={nav.toggleList} />
       </span>
       <span
         className="flex shrink-0 justify-end"
         data-pane-head-kind-place=""
         ref={place}
-        style={drawn.compactKind || width === undefined ? undefined : { width }}
+        style={!nav.listHidden || drawn.compactKind || width === undefined ? undefined : { width }}
       >
         <HeadKindPlace drawn={drawn} inPane />
       </span>
