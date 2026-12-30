@@ -978,7 +978,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The captured head version and listed delivery versions must still match; proof and the verified payload's repository, pull-request and held-repository IDs attach only to delivery rows the guarded statements returned.
   A read captures the newest unread-mark sequence value before its first GitHub request and carries it through accepted history and permanent refusal; neither a head upsert nor a refusal stamp consumes a later mark.
   A history reused from a pass's memo keeps the value of the read that produced it, while stored commit keys taken after a fresh metadata read use that metadata read's value.
-  An event's own write is exempt, but legacy recovery that substitutes GitHub's payload is a read and uses its captured value.
+  An event's own write is exempt, except one that says open on a row that is still unread; legacy recovery that substitutes GitHub's payload is a read and uses its captured value.
   Every delivery spelling takes the accepted inputs, and a completion completes all partial spellings together; a backfill leaves partial rows partial.
   A head created later can take the delivery's whole keys at that head and base, but a stored pass borrows delivery identity only while the proof holds and no head exists under any spelling.
   A statement naming any delivery attribution input clears proof and IDs even when its value is unchanged; changes to the row's repository or number, or to the proof's head, base or version, also invalidate its identity.

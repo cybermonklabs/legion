@@ -1,4 +1,4 @@
--- An older build's write clears the origin; only a read that decided the credit may set it.
+-- Which evidence certified the credit of a head row; null is unknown. A write of the credit, its inputs or its coordinates clears it, an older build's included.
 set local lock_timeout = '3s';
 alter table public.pull_request_heads add column credit_origin bigint;
 
