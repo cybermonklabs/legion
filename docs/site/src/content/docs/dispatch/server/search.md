@@ -215,7 +215,7 @@ Coverage repair takes no pass lease because the two configurations in a rolling 
 
 A search of the present that a caller waits on gives its query embedding `searchEmbedBudget`, or until its keyword read answers where that is later, and then answers by keywords marked `degraded: embedder_unavailable`.
 The answerer's search has no such budget.
-A search at a past time has none either: it embeds before its statement.
+A search at a past time has none either: the statement of its page waits for the embedding.
 
 Each query embedding sends two calls to the model service at once and takes the first answer, so that one slow call does not decide how long the search waits.
 So query calls take twice the quota that their number suggests.
@@ -272,7 +272,9 @@ A text whose distance is not a number, as that of a zero vector, is left out, as
 The comparison is a function so that PostgreSQL plans it by itself and gives it up to two parallel workers: the search's own statement gets none, because it calls functions that no worker may run.
 The function lowers the planner's costs of a worker, because the planner does not count that each vector is read from outside its row, which is most of the work.
 A search by meaning at a past time with no status, author or `updated_since` ranks the texts by their words in a statement of its own (`searchAsOfWordsQuery`), which it sends while its query is embedded.
+That statement alone runs with a `work_mem` of 64 MB (`searchWordsMemory`): with less, the bitmap of the texts that hold a common word keeps whole pages, and PostgreSQL tests every text on them again.
 The page's statement takes that ranking as a parameter, and builds an issue only when its own rank, or that of a text on it, can reach the page.
+It reads the ranks of the issues from one `jsonb` object, because PostgreSQL expects one row from the ranked words and would compare each of them with each issue.
 The ranking reads every matching document with its project, so for a document only its issue waits for the rank.
 So the search holds its connection while it waits for the embedding, as a search of the present does.
 Its transaction is `REPEATABLE READ`: with a snapshot for each statement, a write between the two would give an answer that was right at no moment.

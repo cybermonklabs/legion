@@ -69,13 +69,12 @@ func searchStepNames(steps []core.SearchStepForTest) []string {
 
 func requireStepsWithinTotal(t *testing.T, what string, record testserver.StoredSearchRecord) {
 	t.Helper()
-	beside := record.Filters.AsOf == ""
 	var sum int64
 	for _, step := range record.Steps {
 		if step.US < 0 {
 			t.Errorf("%s: the step %s took %d us", what, step.Name, step.US)
 		}
-		if beside && step.Name == core.SearchStepEmbedForTest {
+		if step.Name == core.SearchStepEmbedForTest {
 			if step.US > record.TotalUS {
 				t.Errorf("%s: the embedding took %d us, past the search's total_us %d", what, step.US, record.TotalUS)
 			}

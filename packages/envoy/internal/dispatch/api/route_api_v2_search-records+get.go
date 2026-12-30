@@ -34,7 +34,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with none, as its answer's query.broadened says), the shape of its statement, fallback_reason (no_embedder, " +
 			"embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or " +
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
-			"whether that read found hits or none; null where its meaning half did not fall back). A search canceled " +
+			"whether that read found hits or none, and at a past time also where the ranking of its words ended at that " +
+			"bound, whatever its embedding did; null where its meaning half did not fall back). A search canceled " +
 			"while embedding has fallback_reason embed_cancelled, status canceled and no answer. degraded is the " +
 			"mark of the page it found: embedder_unavailable, meaning_timeout or indexes_building, kept where a " +
 			"later read of the search failed; null where it found no page or its page carried none. degraded_cause is the mark's cause: " +
