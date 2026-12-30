@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useEffect, useRef } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
@@ -49,12 +49,18 @@ function fragmentId(hash: string): string | undefined {
 export function SettingsPage(): ReactNode {
   useDocumentTitle("Settings · Dispatch");
   const credentialsAvailable = useQuery(credentialPendingQuery());
-  const { hash } = useLocation();
+  const location = useLocation();
   const brokerSettled = !credentialsAvailable.isPending;
   const correction = useRef<{ id: string; leftAt: number; readerMoved: boolean } | null>(null);
+  // Whether the reader has moved since this address placed the page: a section drawn later, as the
+  // keyboard shortcuts are, then leaves the reader where they went. Each move to an address, the
+  // same one again too, places the page anew.
+  const readerMoved = useRef(false);
+  const hasReaderMoved = useCallback(() => readerMoved.current, []);
   useEffect(() => {
     correction.current = null;
-    const id = fragmentId(hash);
+    readerMoved.current = false;
+    const id = fragmentId(location.hash);
     const target = id === undefined ? null : document.getElementById(id);
     if (id === undefined || target === null) return;
     placeInView(target);
@@ -62,9 +68,10 @@ export function SettingsPage(): ReactNode {
     correction.current = pending;
     const moved = () => {
       pending.readerMoved = true;
+      readerMoved.current = true;
     };
     const scrolled = () => {
-      if (Math.abs(whereTheReaderIs(null) - pending.leftAt) > 1) pending.readerMoved = true;
+      if (Math.abs(whereTheReaderIs(null) - pending.leftAt) > 1) moved();
     };
     window.addEventListener("wheel", moved, { passive: true });
     window.addEventListener("touchmove", moved, { passive: true });
@@ -76,7 +83,7 @@ export function SettingsPage(): ReactNode {
       window.removeEventListener("keydown", moved);
       window.removeEventListener("scroll", scrolled);
     };
-  }, [hash]);
+  }, [location]);
   useEffect(() => {
     const pending = correction.current;
     if (!brokerSettled || pending === null) return;
@@ -126,9 +133,9 @@ export function SettingsPage(): ReactNode {
           <IssuePagePreference />
           <AnswerCardPreference />
         </section>
-        <ErrorBoundary region="the keyboard shortcuts">
+        <ErrorBoundary id={SHORTCUTS_SECTION_ID} region="the keyboard shortcuts">
           <Suspense fallback={<section id={SHORTCUTS_SECTION_ID} />}>
-            <KeyboardShortcutsSection />
+            <KeyboardShortcutsSection readerMoved={hasReaderMoved} />
           </Suspense>
         </ErrorBoundary>
         <LegionDaemonsSection />

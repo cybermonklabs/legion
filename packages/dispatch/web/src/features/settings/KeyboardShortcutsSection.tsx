@@ -138,7 +138,13 @@ function RecorderButton({
   );
 }
 
-export function KeyboardShortcutsSection(): ReactNode {
+export function KeyboardShortcutsSection({
+  readerMoved,
+}: {
+  /** Whether the reader has moved since the address placed the page (`SettingsPage`): the section
+   *  loads on its own, and one that arrives after the reader moved leaves them where they went. */
+  readerMoved?: () => boolean;
+}): ReactNode {
   const { login, personKeys, update } = useContext(KeymapPersonContext);
   const location = useLocation();
   const [filter, setFilter] = useState("");
@@ -176,11 +182,12 @@ export function KeyboardShortcutsSection(): ReactNode {
   useEffect(() => {
     if (location.hash !== `#${SHORTCUTS_SECTION_ID}`) return;
     const frame = window.requestAnimationFrame(() => {
+      if (readerMoved?.() === true) return;
       sectionRef.current?.scrollIntoView?.({ block: "start" });
       sectionRef.current?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [location]);
+  }, [location, readerMoved]);
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
 

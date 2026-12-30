@@ -112,10 +112,11 @@ function drawnOnPageOf(shell: KeySurface, other: KeySurface): boolean {
 /** The surfaces whose scope stands above another's while the focus is in them, each with the
  *  surfaces it stands above: the Conversation tab's tree above the issue page that draws it
  *  (`conversation-tree/useTreeKeys.ts`). A key both have runs the upper action while the focus is
- *  in it and the lower one elsewhere, so it is accepted with the notice that the lower action does
- *  not work there; but not where the key's first press is a letter, with Shift or without: the
- *  tree's letters fallback keeps every letter there anyway, whatever key the tree's action has,
- *  and its defaults share `e`, `a`, `r`, `j` and `k` with the issue page's on purpose. */
+ *  in it and that action applies, and the lower one otherwise, so it is accepted with the notice
+ *  that the lower action does not work there when the upper one applies; but not where the key's
+ *  first press is a letter, with Shift or without: the tree's letters fallback keeps every letter
+ *  there anyway, whatever key the tree's action has, and its defaults share `e`, `a`, `r`, `j`
+ *  and `k` with the issue page's on purpose. */
 const ABOVE_WHILE_FOCUSED: Partial<Record<KeySurface, readonly KeySurface[]>> = {
   tree: ["issue", "issue-both"],
 };
@@ -315,11 +316,11 @@ function refused(message: string, other?: KeymapActionId): KeyVerdict {
  * where the page's action does not apply (its `when` is false), `resolve` in `keymap.ts` passes
  * the key on to the global action. A key two actions have where one surface stands above the
  * other while the focus is in it (`ABOVE_WHILE_FOCUSED`) is accepted with the notice that the
- * lower action does not work there, unless its first press is a letter. Two keys are one key
- * where the platform reads them as one press (`sameCombo`, `keymap.ts`): `isMac`, the browser's
- * own unless a test names one, decides whether `$mod` is Cmd or Ctrl, and how each key and
- * modifier a refusal names is drawn (`keyText`): `⌃+e` on a Mac and `Ctrl+e` elsewhere for
- * `Control+e`.
+ * lower action does not work there when the upper one applies, unless its first press is a
+ * letter. Two keys are one key where the platform reads them as one press (`sameCombo`,
+ * `keymap.ts`): `isMac`, the browser's own unless a test names one, decides whether `$mod` is
+ * Cmd or Ctrl, and how each key and modifier a refusal names is drawn (`keyText`): `⌃+e` on a
+ * Mac and `Ctrl+e` elsewhere for `Control+e`.
  */
 export function refusalOf(
   action: KeymapActionId,
@@ -419,7 +420,9 @@ export function refusalOf(
             !first.meta &&
             !first.mod;
           if (!letter) {
-            notices.add(`${lower.label} does not work on ${PAGE_NAMES[upper.surface]}.`);
+            notices.add(
+              `${lower.label} does not work on ${PAGE_NAMES[upper.surface]} when ${upper.label} applies.`
+            );
           }
           continue;
         }

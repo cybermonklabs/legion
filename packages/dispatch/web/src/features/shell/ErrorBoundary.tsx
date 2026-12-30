@@ -13,6 +13,9 @@ import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
+  /** The id of the region it holds, which its error takes, so an address naming the region still
+   *  finds it once the region has failed. */
+  id?: string;
   resetKey?: string;
   region: string;
 }
@@ -75,6 +78,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       <section
         className={`rounded-xl border p-4 ${calloutDangerBorder}`}
         data-testid="error-boundary"
+        id={this.props.id}
         role="alert"
       >
         <h2 className={`text-base font-semibold ${textPrimaryOnCanvas}`}>
