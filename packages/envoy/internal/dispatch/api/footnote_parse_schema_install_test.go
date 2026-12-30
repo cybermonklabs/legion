@@ -44,7 +44,7 @@ func TestAFootnoteParseAfterASchemaInstallAnswersTheInstalledSchemasNesting(t *t
 
 func mustFootnoteParse(tb testing.TB, markdown, artifactID string, ranged bool) footnoteParse {
 	tb.Helper()
-	parse, err := footnoteParseOf(markdown, artifactID, ranged)
+	parse, err := footnoteParseOf(tb.Context(), markdown, artifactID, ranged)
 	if err != nil {
 		tb.Fatalf("parse the document's footnotes: %v", err)
 	}

@@ -12,7 +12,7 @@ import (
 )
 
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
+func TestDirectSchemaRouteCensusAnswersAfterTwoInstallsAsWithNone(t *testing.T) {
 	routes := map[string]bool{
 		"POST /api/v2/issues/{key}/comments":                  false,
 		"POST /api/v2/artifacts/{id}/comments":                false,
@@ -84,23 +84,26 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 			checks := installAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
 			response := tour.serve(sending)
 			docs.OnTransactionSchemaCheckForTest(nil)
-			wantStatus, wantCode, wantChecks := http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", 2
-			if step.Status >= http.StatusBadRequest {
-				var held bool
-				wantStatus = step.Status
-				if wantCode, held = refusals[step.name()]; !held {
-					t.Fatalf("no exact base refusal recorded for %s", step.name())
+			if step.Status < http.StatusBadRequest {
+				if response.Code != step.Status {
+					t.Fatalf("the write two installs overtook answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 				}
-				wantChecks = 0
+				if got := checks.Load(); got < 3 {
+					t.Fatalf("the write reached %d commit checks, want a third attempt after its second install", got)
+				}
+				routes[step.route()] = true
+				steps++
+				return
 			}
-			if code, _ := refusalOf(t, response); response.Code != wantStatus || code != wantCode {
-				t.Fatalf("schema refusal=%d %s, want %d %s", response.Code, response.Body.String(), wantStatus, wantCode)
+			wantCode, held := refusals[step.name()]
+			if !held {
+				t.Fatalf("no refusal is recorded for %s", step.name())
 			}
-			if *checks != wantChecks {
-				t.Fatalf("the write reached %d commit checks, want %d", *checks, wantChecks)
+			if code, _ := refusalOf(t, response); response.Code != step.Status || code != wantCode {
+				t.Fatalf("refusal=%d %s, want %d %s", response.Code, response.Body.String(), step.Status, wantCode)
 			}
-			if wantChecks == 0 && pmdoc.ServedSchema() != schema {
-				t.Fatal("the existing input refusal installed a schema despite reaching no commit")
+			if got := checks.Load(); got != 0 || pmdoc.ServedSchema() != schema {
+				t.Fatalf("the refused input reached %d commit checks, schema moved=%t; want no commit", got, pmdoc.ServedSchema() != schema)
 			}
 			awaitBackgroundWrites(t, tour.served)
 			awaitRelayAndOutboxIdle(t, tour.database)
@@ -108,13 +111,8 @@ func TestDirectSchemaRouteCensusCommitsNothingAfterTwoMoves(t *testing.T) {
 				owners, sessionOwnerRows(t, tour.database), proof, carried, tour.expectedTie(request.As.Token)) {
 				t.Error(problem)
 			}
-			if wantChecks == 0 {
-				delete(refusals, step.name())
-				refused++
-			} else {
-				routes[step.route()] = true
-				steps++
-			}
+			delete(refusals, step.name())
+			refused++
 		})
 	}
 	for route, reached := range routes {

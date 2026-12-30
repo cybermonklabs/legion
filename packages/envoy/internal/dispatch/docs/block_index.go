@@ -511,8 +511,6 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 		return false, ctx.Err()
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 		unreadable = true
-	case errors.Is(err, ErrSchemaChangedDuringRead):
-		return false, nil
 	case err != nil:
 		return false, err
 	}
@@ -874,8 +872,6 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 		return false, false, ctx.Err()
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 		unreadable = err
-	case errors.Is(err, ErrSchemaChangedDuringRead):
-		return false, false, nil
 	case err != nil:
 		return false, false, err
 	}

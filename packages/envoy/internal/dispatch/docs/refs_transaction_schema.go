@@ -10,8 +10,8 @@ import (
 )
 
 func underIndexSchema[T any](ctx context.Context, step func(context.Context) (T, error)) (T, error) {
-	made, err := underTransactionSchema(ctx, 1, step)
-	if errors.Is(err, ErrSchemaChangedDuringWrite) {
+	made, overtaken, err := attemptTransactionSchema(ctx, step)
+	if overtaken {
 		var zero T
 		return zero, refs.ErrSchemaOvertaken
 	}

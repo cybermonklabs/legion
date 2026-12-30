@@ -31,12 +31,6 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if err == nil {
 		rendered := renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}
 		staged, err = s.stageVersion(ctx, room, rendered, nil)
-		if errors.Is(err, ErrSchemaChangedDuringWrite) && st.repaired {
-			staged, err = s.stageVersion(ctx, room, rendered, nil)
-		}
-	}
-	if errors.Is(err, ErrSchemaChangedDuringWrite) && !st.repaired {
-		return settleDone, st.commitStampAlone(ctx)
 	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {

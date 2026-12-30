@@ -1,9 +1,9 @@
 package pmdoc
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"sync/atomic"
 )
 
@@ -43,24 +43,24 @@ func (s Schema) Digest() string {
 	return s.manifest.digest
 }
 
-// ErrSchemaChangedTwice answers work that two block schema installs overtook: one during its run
-// and one during its second run.
-var ErrSchemaChangedTwice = errors.New("the block schema changed twice during the work")
-
 // UnderOneSchema runs work under the schema served when it starts, and answers what work made
 // with that schema once the schema is still served when work returns, so nothing work read was
-// read under two schemas. Where an install landed during work, it runs work once more; a second
-// install during that run answers ErrSchemaChangedTwice.
-func UnderOneSchema[T any](work func(Schema) (T, error)) (T, Schema, error) {
-	for range 2 {
+// read under two schemas. Work that an install overtakes runs again under the installed schema,
+// as often as an install overtakes it: each further run needs another install, so the runs end.
+// Work must therefore keep nothing of an overtaken run. Once ctx has ended, an overtaken run
+// answers ctx's error in place of another run.
+func UnderOneSchema[T any](ctx context.Context, work func(Schema) (T, error)) (T, Schema, error) {
+	for {
 		schema := ServedSchema()
 		made, err := work(schema)
 		if ServedSchema() == schema {
 			return made, schema, err
 		}
+		if err := ctx.Err(); err != nil {
+			var zero T
+			return zero, Schema{}, err
+		}
 	}
-	var zero T
-	return zero, Schema{}, ErrSchemaChangedTwice
 }
 
 var manifestSerials atomic.Uint64

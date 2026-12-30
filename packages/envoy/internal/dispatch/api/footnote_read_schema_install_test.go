@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +15,7 @@ import (
 )
 
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
-func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(t *testing.T) {
+func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswersTheWholeFootnotedText(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	createReferenceAPIProject(t, handler, "CORE")
@@ -56,9 +55,13 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(
 			return
 		}
 		builds++
-		since := pmdoc.BuiltSchemaVersion() + 1
-		if builds%2 == 0 {
-			since = 1
+		since := 1
+		switch builds {
+		case 1:
+			since = pmdoc.BuiltSchemaVersion() + 1
+		case 2:
+		default:
+			return
 		}
 		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
 			t.Errorf("install during footnote document read %d: %v", builds, err)
@@ -66,21 +69,24 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(
 	})
 	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
 	response := read()
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), docs.ErrSchemaChangedDuringRead.Error()) {
-		t.Fatalf("the footnote document read two installs overtook answered %d %q, want the retryable read 503, never a partial 200", response.Code, response.Body.String())
-	}
-	if builds != 2 {
-		t.Fatalf("the footnote document read built %d times, want its two schema attempts", builds)
-	}
-	service.OnResidentBuildForTest(nil)
-	response = read()
 	if response.Code != http.StatusOK {
-		t.Fatalf("the same footnote read with no install answered %d %s, want 200", response.Code, response.Body.String())
+		t.Fatalf("the footnote document read two installs overtook answered %d %s, want 200", response.Code, response.Body.String())
+	}
+	if builds != 3 {
+		t.Fatalf("the footnote document read built %d times, want once and once more after each of two installs", builds)
 	}
 	tree, held := valueAt(t, response, "node.text_tree")
 	if !held {
-		t.Fatal("the successful read carries no node.text_tree")
+		t.Fatal("the read carries no node.text_tree")
 	}
-	requireFootnotedTree(t, "the unchanged retry's node.text_tree", tree,
+	requireFootnotedTree(t, "the overtaken read's node.text_tree", tree,
 		&footnotedReference{label: "k1", follows: "A plain paragraph reads the note"}, "A plain paragraph reads the note", " too.")
+	service.OnResidentBuildForTest(nil)
+	undisturbed := read()
+	if undisturbed.Code != http.StatusOK {
+		t.Fatalf("the same footnote read with no install answered %d %s, want 200", undisturbed.Code, undisturbed.Body.String())
+	}
+	if want, held := valueAt(t, undisturbed, "node.text_tree"); !held || string(tree) != string(want) {
+		t.Errorf("the overtaken read answered the tree\n  %s\nwant what a read made after the installs answers\n  %s", tree, want)
+	}
 }
