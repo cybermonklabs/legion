@@ -3,15 +3,14 @@ package delivery
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -392,10 +391,9 @@ func TestWindowSnapshotKeepsRelevantEvidenceErrors(t *testing.T) {
 			t.Fatalf("corrupt the selected current settlement: %v, %v", tag, err)
 		}
 		_, err = windowAttributor().LoadWindowSnapshot(w.ctx, w.pool, "acme/widgets", w.at)
-		var databaseError *pgconn.PgError
-		if !errors.As(err, &databaseError) || databaseError.Code != "22P02" ||
-			!strings.Contains(databaseError.Message, "not-a-generation") {
-			t.Fatalf("snapshot with malformed current evidence returned %v, want PostgreSQL 22P02 for not-a-generation", err)
+		if state := store.ReadSQLState(err); !state.Is(pgerrcode.InvalidTextRepresentation) ||
+			!strings.Contains(state.PgError().Message, "not-a-generation") {
+			t.Fatalf("snapshot with malformed current evidence returned %v, want PostgreSQL %s for not-a-generation", err, pgerrcode.InvalidTextRepresentation)
 		}
 	})
 }
@@ -466,10 +464,10 @@ func TestEventWindowKeepsAStatusOlderThanARecordedGapHeld(t *testing.T) {
 		w := newEventWindowTest(t)
 		created, gapTo := w.at.Add(-time.Minute), w.at.Add(200*time.Second)
 		afterGap := gapTo.Add(10 * time.Second)
-		read := func(sha string, seq uint64, readAt time.Time, status int, statuses ...map[string]any) {
+		read := func(sha string, seq uint64, readAt time.Time, status int, statuses ...contracts.StatusListEntry) {
 			w.repair(sha, seq-1, seq, readAt, afterGap.Add(time.Second), status, statuses...)
 		}
-		same := func(sha string) map[string]any { return windowStatusBody(sha, "success", 5000, created) }
+		same := windowStatusEntry("success", 5000, created)
 		newer := func(sha string, seq uint64) { w.deliver(seq, afterGap, windowStatusBody(sha, "success", 6000, w.at)) }
 		cases := []struct {
 			name                      string
@@ -482,22 +480,22 @@ func TestEventWindowKeepsAStatusOlderThanARecordedGapHeld(t *testing.T) {
 				w.deliver(seq, afterGap, windowStatusBody(sha, "pending", 4000, created.Add(-time.Second)))
 			}},
 			{name: "an answer whose read began before the gap", open: true, after: func(sha string, seq uint64) {
-				read(sha, seq, gapTo.Add(-time.Second), 200, same(sha))
+				read(sha, seq, gapTo.Add(-time.Second), 200, same)
 			}},
 			{name: "an answer with the same status and no id at a merge-group head", after: func(sha string, seq uint64) {
-				status := same(sha)
-				delete(status, "id")
+				status := same
+				status.ID = nil
 				read(sha, seq, afterGap, 200, status)
 			}},
 			{name: "a status with no proved time", open: true, noTime: true, after: newer},
 			{name: "the first status, whose read began before the gap", open: true, first: true, after: func(sha string, seq uint64) {
-				read(sha, seq, gapTo.Add(-time.Second), 200, same(sha))
+				read(sha, seq, gapTo.Add(-time.Second), 200, same)
 			}},
 			{name: "the first status, whose read began after the gap, at a merge-group head", first: true, want: true, after: func(sha string, seq uint64) {
-				read(sha, seq, afterGap, 200, same(sha))
+				read(sha, seq, afterGap, 200, same)
 			}},
 			{name: "an answer of a read begun after the gap", open: true, want: true, after: func(sha string, seq uint64) {
-				read(sha, seq, afterGap, 200, same(sha))
+				read(sha, seq, afterGap, 200, same)
 			}},
 			{name: "a newer status at a merge-group head", want: true, after: newer},
 		}
@@ -511,7 +509,7 @@ func TestEventWindowKeepsAStatusOlderThanARecordedGapHeld(t *testing.T) {
 				w.exec(`insert into pull_request_heads (repo, number, head_sha, state) values ('acme/widgets', $1, $2, 'open')`, 20+i, sha)
 			}
 			if !c.first {
-				w.deliver(seq, w.at.Add(time.Second), same(sha))
+				w.deliver(seq, w.at.Add(time.Second), windowStatusBody(sha, "success", 5000, created))
 			}
 			c.after(sha, seq+1)
 			views[i] = w.viewOf(sha)
@@ -640,10 +638,14 @@ func (w *eventWindowTest) deliver(seq uint64, published time.Time, body map[stri
 func (w *eventWindowTest) answer(boundary, seq uint64, state string, created time.Time) {
 	w.t.Helper()
 	readAt := w.at.Add(time.Duration(seq) * time.Second)
-	w.repair(w.sha, boundary, seq, readAt, readAt.Add(time.Second), 200, windowStatusBody(w.sha, state, 2000+seq, created))
+	w.repair(w.sha, boundary, seq, readAt, readAt.Add(time.Second), 200, windowStatusEntry(state, 2000+seq, created))
 }
 
-func (w *eventWindowTest) repair(sha string, boundary, seq uint64, readAt, published time.Time, status int, statuses ...map[string]any) {
+func windowStatusEntry(state string, id uint64, created time.Time) contracts.StatusListEntry {
+	return contracts.StatusListEntry{ID: new(int64(id)), Context: new(windowStatusName), State: &state, CreatedAt: new(githubTime(created))}
+}
+
+func (w *eventWindowTest) repair(sha string, boundary, seq uint64, readAt, published time.Time, status int, statuses ...contracts.StatusListEntry) {
 	w.t.Helper()
 	in := contracts.RepairInput{Kind: contracts.GithubStatusKind, Repo: "acme/widgets", ObjectName: windowStatusName, Need: "5",
 		HeadSHA: sha, Reason: contracts.RepairOverdue, Boundary: boundary, BoundaryEpoch: w.epoch, ReadAt: readAt, Status: status,

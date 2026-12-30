@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -557,7 +559,7 @@ func TestMergeWindowEventsJournalACheckRunsTimeAfterASlowRead(t *testing.T) {
 	}).Pool
 	since := journalLastID(t, ctx, pool)
 	slow := slowCIRecords{CIRecords: records, wait: func() {
-		testwait.Span(t, 3*bound, "the wait is the read that the journal's transaction sits idle for")
+		testwait.Span(t, 3*bound, "the CI read takes longer than the transaction's idle bound")
 	}}
 	if err := RecordWindowEvents(ctx, short, nil, []string{repo}, map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
 		map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)}, "", slow); err != nil {
@@ -571,17 +573,17 @@ func TestMergeWindowEventsJournalACheckRunsTimeAfterASlowRead(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	message, end := fake.WithTimeout(ctx, intakeMessageTimeout)
 	defer end()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
 	var logs lockedBuffer
-	_, err = windowJournal(message, tx, slowCIRecords{CIRecords: records, wait: func() { fake.Advance(intakeMessageTimeout) }}, slog.New(slog.NewTextHandler(&logs, nil)), windowEnvelope{
-		repo:   repo,
-		p:      map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
-		fields: map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)},
-	}, "", nil)
+	runs, err := windowLegacyCheckRuns(message, pool, repo, slowCIRecords{CIRecords: records, wait: func() { fake.Advance(intakeMessageTimeout) }},
+		slog.New(slog.NewTextHandler(&logs, nil)), map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
+		map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)})
+	if err == nil {
+		err = applyWindowSourceTx(message, pool, runs, mergewindow.ApprovalCheck{}, windowSource{
+			repo:   repo,
+			p:      map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
+			fields: map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)},
+		}, nil)
+	}
 	if err == nil {
 		t.Fatal("the journal of a message whose limit ended while its CI record was read succeeded")
 	}
@@ -592,23 +594,15 @@ func TestMergeWindowEventsJournalACheckRunsTimeAfterASlowRead(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestMergeWindowEventsJournalHoldsNoRowOfAMalformedEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	logs := captureIntakeLogs(t)
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice","head_sha":"h1","submitted_at":"2026-01-01T00:00:00Z"}`}); err != nil || handled {
-		t.Fatalf("route of an approval the journal cannot record = %t, %v; want not handled and no error", handled, err)
+	if handled, failures := in.route(ctx, nil, &contracts.Envelope{Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice","head_sha":"h1","submitted_at":"2026-01-01T00:00:00Z"}`}); !errors.Is(joined(failures), errWindowMalformed) || handled {
+		t.Fatalf("route of an approval the journal cannot record = %t, %v; want not handled and malformed", handled, failures)
 	}
-	var logged []map[string]any
-	for _, record := range logs() {
-		if record["msg"] == windowParkedLine {
-			logged = append(logged, record)
-		}
-	}
-	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["reason"] != windowRepairMalformed || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
-		t.Fatalf("the intake logged %v of the malformed approval, want one park naming the missing review id", logged)
+	if gaps := windowGapsRecorded(t, ctx, pool); gaps != 0 {
+		t.Fatalf("%d gaps recorded before settling the malformed approval, want none", gaps)
 	}
 	if got := journalRowsSince(t, ctx, pool, 0); got != "" {
 		t.Fatalf("the journal after an approval with no review id:\n%s\nwant no row", got)

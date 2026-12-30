@@ -187,6 +187,34 @@ func TestResultRetractionRefusesEveryOtherCallerAndASecondRetraction(t *testing.
 	}
 }
 
+func TestAV2BlankRetractionReasonIsRefusedAfterTheResultsRead(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "RETV", "Blank reason", "A spec\n")
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
+	result := apitest.RecordResultAsSession(t, handler, issue.Key, "ses-recorder", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
+	retract := func(id string) *httptest.ResponseRecorder {
+		return apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/results/"+id+"/state", map[string]any{
+			"state": "retracted", "reason": "   ", "actor": map[string]any{"kind": "session", "id": "ses-recorder"},
+		})
+	}
+
+	blank := retract(result.ID)
+	if code, _ := testserver.RefusalOf(t, blank); blank.Code != http.StatusBadRequest || code != "RETRACTION_INPUT" {
+		t.Fatalf("a blank reason on a recorded result: status=%d body=%s, want 400 RETRACTION_INPUT", blank.Code, blank.Body.String())
+	}
+	if _, stands := apitest.StoredRetraction(t, database, result.ID); stands {
+		t.Fatalf("a blank reason wrote a retraction of %s", result.ID)
+	}
+	if events := apitest.RetractionEventsOn(t, database, issue.Key); events != 0 {
+		t.Fatalf("a blank reason appended %d result.retracted events, want none", events)
+	}
+	missing := retract(uuid.NewString())
+	if code, _ := testserver.RefusalOf(t, missing); missing.Code != http.StatusNotFound || code != "RESULT_NOT_FOUND" {
+		t.Fatalf("a blank reason on an id no result holds: status=%d body=%s, want 404 RESULT_NOT_FOUND", missing.Code, missing.Body.String())
+	}
+}
+
 func TestResultRetractionIsTakenOnAClosedIssueAndForAnAfterMergeCheck(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})

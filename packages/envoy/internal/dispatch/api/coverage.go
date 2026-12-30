@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
@@ -23,7 +25,7 @@ func (s *server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	coverage, err := s.IssueCoverage(r.Context(), s.Deps.Store.Pool, who, issueKey, trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

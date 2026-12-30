@@ -11,7 +11,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -105,6 +105,18 @@ func migrationKeyHeld(t *testing.T, store *Store) bool {
 	return held
 }
 
+// A runner in awaitOwnerLockGateDrain holds the migration key and pauses on the store's clock.
+func migrationKeyHolderDrains(t *testing.T, store *Store) bool {
+	t.Helper()
+	var drains bool
+	if err := store.Pool.QueryRow(context.Background(), `select exists (select 1 from pg_stat_activity
+		where state = 'idle in transaction' and query = $2 and pid in (select pid `+migrationKeyRows+` and granted))`,
+		migrationLockKey, ownerLockGateCallersQuery).Scan(&drains); err != nil {
+		t.Fatalf("read whether the migration key's holder waits for older transactions: %v", err)
+	}
+	return drains
+}
+
 func awaitTheMigrationKeyFree(t *testing.T, store *Store) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("no session of this database to hold the migration key %d", migrationLockKey), func() (string, bool) {
@@ -149,7 +161,7 @@ type keyRunner struct {
 func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *clocktest.Fake, what string, runners []keyRunner) {
 	t.Helper()
 	returned := make([]bool, len(runners))
-	testwait.Until(t, what+", the test moving the store's clock past each pause a runner arms between two tries for the migration key while no session holds the key", func() (string, bool) {
+	testwait.Until(t, what+", the test moving the store's clock past each pause a runner arms while no session holds the migration key or its holder waits for older transactions", func() (string, bool) {
 		var left []string
 		for i, runner := range runners {
 			if returned[i] {
@@ -168,7 +180,7 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 		if len(left) == 0 {
 			return "every runner returned", true
 		}
-		if migrationKeyHeld(t, store) {
+		if migrationKeyHeld(t, store) && !migrationKeyHolderDrains(t, store) {
 			return fmt.Sprintf("not returned: %s; a session holds the key; armed on the store's clock: %v", strings.Join(left, ", "), fake.Armed()), false
 		}
 		armed, _ := fake.SetWhen(func(now time.Time, pending []time.Time) (time.Time, bool) {
@@ -177,7 +189,7 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 			}
 			return pending[0], pending[0].Sub(now) <= KeyPollMaxPause
 		})
-		return fmt.Sprintf("not returned: %s; no session holds the key; armed on the store's clock: %v", strings.Join(left, ", "), armed), false
+		return fmt.Sprintf("not returned: %s; only the clock wakes a runner; armed on the store's clock: %v", strings.Join(left, ", "), armed), false
 	})
 }
 
@@ -237,10 +249,9 @@ func TestOnBoundsStatementTimeoutEndsAMigrationStatement(t *testing.T) {
 	migration := pgmigrate.Migration{Version: 1, Name: "0001_sleep.up.sql", SQL: "select pg_sleep(30)"}
 	err = locking.Exec(ctx, tx, migration, nil)
 	returned := time.Now()
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" ||
-		!strings.Contains(pgErr.Message, "statement timeout") || !strings.Contains(err.Error(), migration.Name) {
-		t.Fatalf("the planted migration returned %v; want Postgres's statement timeout (SQLSTATE 57014) naming %s", err, migration.Name)
+	if state := ReadSQLState(err); !state.Is(pgerrcode.QueryCanceled) ||
+		!strings.Contains(state.PgError().Message, "statement timeout") || !strings.Contains(err.Error(), migration.Name) {
+		t.Fatalf("the planted migration returned %v; want Postgres's statement timeout (SQLSTATE %s) naming %s", err, pgerrcode.QueryCanceled, migration.Name)
 	}
 	if at := giveUp.Add(testwait.CleanupShare()); returned.Before(at) {
 		t.Errorf("the migration ended %v before CleanupShare past the give-up", at.Sub(returned))

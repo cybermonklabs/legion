@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -108,15 +109,27 @@ func AssertTaskDependencyReceipts(t *testing.T, tour *RouteTour, js natsgo.JetSt
 			continue
 		}
 		var payload struct {
-			ID       int64  `json:"id"`
-			IssueKey string `json:"issue_key"`
-			Project  string `json:"project"`
-			Type     string `json:"type"`
+			ID       int64                      `json:"id"`
+			IssueKey string                     `json:"issue_key"`
+			Project  string                     `json:"project"`
+			Seq      int64                      `json:"seq"`
+			Type     string                     `json:"type"`
+			Actor    model.Actor                `json:"actor"`
+			Notify   *bool                      `json:"notify"`
+			Quiet    bool                       `json:"quiet"`
+			Payload  map[string]json.RawMessage `json:"payload"`
 		}
 		decoder := json.NewDecoder(strings.NewReader(item.Payload))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&payload); err != nil {
 			t.Fatalf("decode the wake on %s: %v", message.Subject, err)
+		}
+		if payload.Seq != 1 || payload.Notify == nil || *payload.Notify || payload.Payload == nil {
+			t.Errorf("wake on %s carries %s; want seq 1, notify false and an object as payload, which a daemon that does not know the type demands of every event",
+				message.Subject, item.Payload)
+		}
+		if payload.Actor.Kind == "" || !payload.Quiet {
+			t.Errorf("wake on %s carries %s; want an actor and quiet true, or a session that follows the issue is shown it", message.Subject, item.Payload)
 		}
 		if payload.ID != id || payload.IssueKey != key || payload.Project != recipients[key] || payload.Type != kind ||
 			item.SourceSession != "" || item.InReplyTo != "" ||

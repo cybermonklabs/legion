@@ -14,11 +14,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -256,11 +258,11 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 	}
 	const keptText, droppedText = "A block both versions hold.", "A block the second version drops."
 	both := "# Kept\n\n" + keptText + "\n\n" + droppedText + "\n"
-	block := func(markdown, id, text string) model.ArtifactBlock {
+	block := func(markdown, id, text string) pmdoc.BlockOffset {
 		from := strings.Index(markdown, text)
-		return model.ArtifactBlock{ID: id, Type: "paragraph", From: from, To: from + len(text)}
+		return pmdoc.BlockOffset{ID: id, Type: "paragraph", From: from, To: from + len(text)}
 	}
-	index := func(version int, markdown string, blocks ...model.ArtifactBlock) {
+	index := func(version int, markdown string, blocks ...pmdoc.BlockOffset) {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
@@ -458,7 +460,8 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 		Credential: &model.Credential{Scopes: model.Scopes, Session: proved},
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/X/comments", nil)
-	actor, err := (&core.Server{}).BearerSessionActor(request, brokered, nil)
+	served := &api.ServerForTest{Server: &core.Server{Deps: core.Deps{Store: database}}}
+	actor, err := api.ServerBearerSessionActorForTest(served, request, brokered, nil)
 	if err != nil {
 		t.Fatalf("resolve the broker-issued credential: %v", err)
 	}
@@ -466,7 +469,7 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 		t.Fatalf("the actor records %+v, want an act naming the session the credential proved", actor.Act)
 	}
 	personal := model.Actor{Owner: &owner, Credential: &model.Credential{Scopes: model.Scopes, TokenID: "t-1"}}
-	claimedActor, err := (&core.Server{}).BearerSessionActor(request,
+	claimedActor, err := api.ServerBearerSessionActorForTest(served, request,
 		model.Actor{Kind: "session", Owner: personal.Owner, Credential: personal.Credential},
 		&model.Actor{Kind: "session", ID: claimed})
 	if err != nil {

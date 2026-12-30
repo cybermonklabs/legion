@@ -21,6 +21,8 @@ Only a deploy run and a merge's row of this record need the settings, so without
 While the settings cannot be read, a kept pull request's event waits too, because a merge would otherwise lose its row.
 A merge of the deploy repository by a population author that has neither the `task` nor the `non-task` label is saved at once when only the label is missing.
 If its head row or the CI of its head cannot be stored either, the delivery goes back to NATS first.
+An event that the merge window cannot apply is parked, for a repair that reads from GitHub what it names, only once the rest of its delivery has its last answer: if another part goes back, nothing is parked.
+If the park fails, the delivery goes back too, however often it has come.
 The reconcile retries an unlabeled merge until it has one of the labels, and stores it when the label is `non-task`.
 For failures other than GitHub rate limits, reconcile increases the delay between saved-delivery attempts, up to an hour.
 Rate-limited attempts wait twice the reconcile interval without increasing the failure count.
@@ -239,8 +241,7 @@ and one that is not a number are refused; and the usage error's text after
 
 The merge window posts a `merge-window` check at the head of each open pull request it judges.
 A merge that would add a conflict to a ready pull request of higher delivery rank must wait.
-For priority outside the queue, a pull request must not belong to an issue in Backlog.
-A standing review must approve its current head, or an earlier commit from which only verified merges of the default branch lead to the head.
+For priority outside the queue, a pull request must not belong to an issue in Backlog and, where no approval check decides instead, a standing review must approve its current head, or an earlier commit from which only verified merges of the default branch lead to the head.
 See [the merge-window check](/legion/dispatch/server/merge-window/#the-merge-window-check-run) for approved reviews and queue protection, and [`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK`](/legion/dispatch/reference/configuration/#dispatch_merge_window_approval_check) for trusted approval checks.
 The window reads the same delivery-rank order as `POST /api/v2/delivery-rank` in the [HTTP API reference](/legion/dispatch/reference/api/).
 

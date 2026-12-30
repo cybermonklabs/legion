@@ -1,9 +1,9 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -22,11 +22,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"201 the comment with ask_waiting_on and advice beside it; a repeat under its Idempotency-Key answers the " +
 			"comment as it stands, its owed mentions sent again. 400 INVALID_COMMENT, MENTION_INPUT or TURN_REQUIRES_ASK " +
 			"for a comment it refuses, 400 CAP_EXCEEDED past a bound, 409 ROUTE_CHANGED when the issue's route moves under " +
-			"the write, 404 ISSUE_NOT_FOUND. " + core.ReplyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
+			"the write, 404 ISSUE_NOT_FOUND. " + core.CommentQuoteDescription(),
 		Handler:  (&server{Server: s}).createIssueCommentV2,
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CommentInput{}},
-		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: core.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Replay:   core.ReplayRecovered(s, s.ReplayComment),
 		Refusals: core.CommentWriteRefusals(core.IssueMissingRefusal, core.IssueClosedRefusal, core.AnchorDocumentMissingRefusal),

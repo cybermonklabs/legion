@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -45,20 +47,6 @@ func envelopeReceivedAt(envelope *contracts.Envelope) time.Time {
 	return time.UnixMilli(envelope.IssuedAt)
 }
 
-func partOfKind(kind string) eventPart {
-	switch kind {
-	case "pr":
-		return partPullRequest
-	case "push":
-		return partPush
-	case "checks":
-		return partChecks
-	case "workflow":
-		return partDeployRun
-	}
-	return partEnvelope
-}
-
 type expiredDelivery struct {
 	GUID      string
 	Subject   string
@@ -74,7 +62,8 @@ func (r *Reconcile) expireOwedDeliveries(ctx context.Context, cutoff time.Time) 
 			order by owed_since, delivery_guid limit $2
 		) returning delivery_guid, subject, kind, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch)
 	for _, delivery := range expired {
-		part := partOfKind(delivery.Kind)
+		// A newer build can have kept a kind that this build does not know.
+		part := cmp.Or(keptKinds[delivery.Kind].part, partEnvelope)
 		r.logger().Error(eventTooOldLine, "delivery_guid", delivery.GUID, "subject", delivery.Subject, "part", part,
 			"owed_since", delivery.OwedSince, "last_error", delivery.LastError)
 		r.outcomes.count(part, outcomeTooOld)
@@ -96,9 +85,9 @@ type owedFailure struct {
 }
 
 // replayOwedDeliveries does the work of the kept events of kinds that are due, and of those in kept.
-// Without timeline, settings only say that a later call of the pass writes what the events owe the
-// timeline, so each row stays for that call.
-func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, kinds []string, now time.Time, timeline bool, kept []owedFailure) ([]owedFailure, error) {
+// With keepRows each row stays for a later call of the pass, which has the settings, and the failures
+// are returned for that call.
+func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, kinds []string, now time.Time, keepRows bool, kept []owedFailure) ([]owedFailure, error) {
 	keptGUIDs := make([]string, 0, len(kept))
 	for _, failure := range kept {
 		keptGUIDs = append(keptGUIDs, failure.delivery.GUID)
@@ -115,7 +104,6 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 	if err != nil || len(owed) == 0 {
 		return nil, err
 	}
-	keepForTimeline := !timeline && settings != nil
 	var failed []owedFailure
 	deadline := time.Now().Add(intakeMessageTimeout)
 	for _, delivery := range owed {
@@ -123,11 +111,11 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 			break
 		}
 		readCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
-		final, err := r.replayOwedDelivery(withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt), settings, delivery, timeline)
+		final, err := r.replayOwedDelivery(withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt), settings, delivery)
 		cancel()
 		_, limited := githubapp.AsRateLimit(err)
 		switch {
-		case keepForTimeline:
+		case keepRows:
 			if err != nil {
 				failed = append(failed, owedFailure{delivery: delivery, err: err})
 			}
@@ -138,7 +126,7 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 			if err == nil {
 				r.logger().Info("dispatch delivery: applied an owed envelope", "delivery_guid", delivery.GUID)
 			} else {
-				part := partOfKind(delivery.Kind)
+				part := keptKinds[delivery.Kind].part
 				r.logger().Error(eventGivenUpLine, "delivery_guid", delivery.GUID, "part", part, "error", githubapp.ShownErr(err))
 				r.outcomes.count(part, outcomeGaveUp)
 			}
@@ -184,44 +172,31 @@ func (r *Reconcile) owedBackoff(attempts int64) time.Duration {
 }
 
 // replayOwedDelivery does the work of one kept event. final says that no later try can do what failed.
-func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySettings, delivery owedDelivery, timeline bool) (final bool, err error) {
+func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySettings, delivery owedDelivery) (final bool, err error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(delivery.Payload, &fields); err != nil {
 		return false, err
 	}
-	payload := flatPayload(fields)
 	apply := eventApply{pullRequestWriter: pullRequestWriter{
 		pool: r.pool, github: r.github, events: r.events, attributor: r.attributor,
 		clock: r.clock, deadlines: clock.Real(), log: r.logger(), mergedHeadRecords: r.mergedHeadRecords,
 	}, pushes: r.pushes}
-	var errs []error
-	readsRecord := false
-	switch delivery.Kind {
-	case "pr":
-		applied := settings
-		if !timeline {
-			applied = nil
-		}
-		_, errs = apply.pullRequest(ctx, applied, payload)
-		readsRecord = payload["action"] == "closed" && (timeline || settings == nil)
-	case "push":
-		errs = apply.push(ctx, payload)
-	case "checks":
-		errs = apply.settlement(ctx, payload)
-		readsRecord = true
-	case "workflow":
-		if _, err := apply.workflowRun(ctx, settings, payload); err != nil {
-			errs = []error{err}
-		}
-	default:
-		errs = []error{fmt.Errorf("unexpected owed delivery kind %q", delivery.Kind)}
+	if apply.mergedHeadRecords == nil {
+		apply.mergedHeadRecords = noCIRecords{}
 	}
-	if readsRecord && r.mergedHeadRecords == nil {
-		errs = append(errs, fmt.Errorf("%w: this server has no reader of the listener's CI records", errMergedHeadCINotKept))
-	}
+	work := keptKinds[delivery.Kind]
+	_, errs := work.apply(apply, ctx, settings, flatPayload(fields))
 	final = true
 	for _, err := range errs {
-		final = final && fateOf(partFailure{partOfKind(delivery.Kind), err}, true) == giveUp
+		final = final && fateOf(partFailure{work.part, err}, true) == giveUp
 	}
 	return final, errors.Join(errs...)
+}
+
+// noCIRecords stands for the reader that a server without NATS lacks, so that an event whose work
+// needs that reader stays kept.
+type noCIRecords struct{}
+
+func (noCIRecords) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
+	return cistore.State{}, false, errors.New("this server has no reader of the listener's CI records")
 }

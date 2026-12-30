@@ -122,8 +122,8 @@ func (r *Reconcile) logger() *slog.Logger {
 }
 
 // FirstPassAtStart makes Run run one pass as it starts, before its jittered ticks, for an
-// end-to-end test that must see a pass inside its window (DISPATCH_TEST_RECONCILE_AT_START, under
-// the test hooks). The pass takes the lease for the period its start falls in, as any tick's does:
+// end-to-end test that must see a pass inside its window (DISPATCH_TEST_RECONCILE_AT_START, in
+// dispatchd-test). The pass takes the lease for the period its start falls in, as any tick's does:
 // a bucket of duty.LeasePeriod of the tick interval, aligned to the epoch. The first jittered tick
 // comes within one tick interval of the start, so it can land in that bucket and find it served.
 // A deployment never sets it: the jitter is what keeps a restart from stampeding GitHub.
@@ -133,8 +133,8 @@ func (r *Reconcile) FirstPassAtStart() *Reconcile {
 }
 
 // TickEvery makes Run tick on interval rather than ReconcileInterval, for an end-to-end test
-// whose window is seconds rather than minutes (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, under
-// the test hooks). A non-positive interval leaves the default in place. A deployment never sets
+// whose window is seconds rather than minutes (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, in
+// dispatchd-test). A non-positive interval leaves the default in place. A deployment never sets
 // it.
 func (r *Reconcile) TickEvery(interval time.Duration) *Reconcile {
 	r.interval = interval
@@ -203,7 +203,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if _, err := cievents.DiscardSettledReceipts(ctx, r.pool, now.Add(contracts.GitHubCIReceiptTTL-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: discard the settled CI receipts", "error", err)
 	}
-	_, replayErr := r.replayOwedDeliveries(ctx, nil, []string{"push", "checks"}, now, false, nil)
+	_, replayErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsUnused), now, false, nil)
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
 			name string
@@ -221,11 +221,13 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		}
 	}
 	settings, err := GetSettings(ctx, r.pool)
+	var kept []owedFailure
+	if err == nil || errors.Is(err, ErrNoSettings) {
+		var headsErr error
+		kept, headsErr = r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsForTimeline), now, err == nil, nil)
+		replayErr = errors.Join(replayErr, headsErr)
+	}
 	if err != nil {
-		if errors.Is(err, ErrNoSettings) {
-			_, pullErr := r.replayOwedDeliveries(ctx, nil, []string{"pr"}, now, false, nil)
-			replayErr = errors.Join(replayErr, pullErr)
-		}
 		logEarlyFailures()
 		if errors.Is(err, ErrNoSettings) {
 			slog.Info("dispatch delivery: delivery is not configured — its steps are idle and the pull request head pass has run")
@@ -234,8 +236,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		slog.Error("dispatch delivery: read settings for reconcile", "error", err)
 		return
 	}
-	kept, pullErr := r.replayOwedDeliveries(ctx, &settings, []string{"pr"}, now, false, nil)
-	replayErr = errors.Join(replayErr, pullErr)
 	owner, repo, err := refs.SplitGitHubRepo(settings.DeployRepo)
 	if err != nil {
 		replayErr = errors.Join(replayErr, r.oweAgain(ctx, kept...))
@@ -281,7 +281,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	} else if changed > 0 {
 		slog.Info("dispatch delivery: attributed stored pull requests", "changed", changed)
 	}
-	_, timelineErr := r.replayOwedDeliveries(ctx, &settings, []string{"pr", "workflow"}, now, true, kept)
+	_, timelineErr := r.replayOwedDeliveries(ctx, &settings, kindsThatUse(settingsForTimeline, settingsRequired), now, false, kept)
 	recordRead("replay owed deliveries", errors.Join(replayErr, timelineErr))
 	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)

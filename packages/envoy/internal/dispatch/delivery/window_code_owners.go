@@ -426,9 +426,9 @@ func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRep
 	const blob = `__typename ...on Blob{text isTruncated isBinary}`
 	query := `query($owner:String!,$name:String!,$root:String!,$a:String!,$b:String!,$c:String!){repository(owner:$owner,name:$name){` +
 		`root:object(expression:$root){oid} a:object(expression:$a){` + blob + `} b:object(expression:$b){` + blob + `} c:object(expression:$c){` + blob + `}}rateLimit{cost}}`
-	vars := map[string]any{"owner": repo.owner, "name": repo.name, "root": base}
-	for i, path := range windowCodeOwnersPaths {
-		vars[string(rune('a'+i))] = base + ":" + path
+	vars := windowCodeOwnersVariables{
+		A: base + ":" + windowCodeOwnersPaths[0], B: base + ":" + windowCodeOwnersPaths[1],
+		C: base + ":" + windowCodeOwnersPaths[2], Name: repo.name, Owner: repo.owner, Root: base,
 	}
 	var data struct {
 		Repository *struct {

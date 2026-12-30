@@ -35,8 +35,6 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 		{"a merge group event with no dedupe key", partMergeGroup, errMalformedPayload, giveUp, giveUp},
 		{"an authority event that names no delivery", partAuthority, errMalformedPayload, giveUp, giveUp},
 		{"a run id that cannot be read", partDeployRun, errWorkflowRunID, giveUp, giveUp},
-		{"a pull request that GitHub does not have", partPullRequest, ErrPullRequestNotFound, giveUp, giveUp},
-		{"a run that GitHub does not have", partDeployRun, ErrRunNotFound, giveUp, giveUp},
 		{"a settlement whose CI record is gone", partChecks, errMergedHeadRecordGone, giveUp, giveUp},
 		{"a value that PostgreSQL cannot store", partPush, refusal("22021"), giveUp, giveUp},
 		{"a value of a head row that PostgreSQL cannot store", partPullRequest, markHeadNotStored(refusal("22P05")), giveUp, giveUp},
@@ -47,20 +45,24 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 
 		{"a rate limit", partPullRequest, &githubapp.RateLimitError{Status: 403}, keep, keep},
 		{"a repository that the App cannot read", partPullRequest, githubapp.ErrRepositoryUnreadable, keep, keep},
+		{"a pull request that GitHub does not show", partPullRequest, ErrPullRequestNotFound, keep, keep},
+		{"a run that GitHub does not show", partDeployRun, ErrRunNotFound, keep, keep},
 		{"a run that GitHub refuses to show", partDeployRun, ErrRunRefused, keep, keep},
 		{"a deploy repository without the App", partDeployRun, fmt.Errorf("%w: %w", errDeployNotInstalled, githubapp.ErrNoInstallation), keep, keep},
 		{"a merge that carries no label", partPullRequest, errUnclassifiedPullRequest, keep, keep},
+		{"an event that names too little for the merge window", partMergeWindow, errWindowMalformed, keep, keep},
 
 		{"a head row that was not stored", partPullRequest, markHeadNotStored(context.DeadlineExceeded), handBack, keep},
 		{"a row that another writer's row refuses", partChecks, refusal("23505"), handBack, keep},
 		{"a push that no importer took", partPush, errors.New("refused"), handBack, keep},
 		{"a window write that did not commit", partMergeWindow, errWindowNotRecorded, handBack, keep},
+		{"a settlement whose older completion times were not read", partMergeWindow, fmt.Errorf("%w: %w", errWindowNotRecorded, errWindowLegacyUnread), handBack, handBack},
 		{"a merge group event that was not recorded", partMergeGroup, context.DeadlineExceeded, handBack, giveUp},
 		{"a merge group event that another writer's row refuses", partMergeGroup, refusal("23505"), handBack, giveUp},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			wrapped := fmt.Errorf("the event: %w", errors.Join(errors.New("another failure"), fmt.Errorf("the call: %w", row.err)))
+			wrapped := fmt.Errorf("the event: %w", fmt.Errorf("the call: %w", row.err))
 			for _, given := range []struct {
 				name  string
 				err   error

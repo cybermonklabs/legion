@@ -2,7 +2,6 @@ package cievents
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -241,34 +240,16 @@ func incomingStatusOf(msg Message) (incomingStatus, error) {
 	if r := msg.Repair; r != nil {
 		return in.ofAnswer(r)
 	}
-	var top map[string]any
-	if err := json.Unmarshal([]byte(msg.Envelope.Payload), &top); err != nil {
-		return incomingStatus{}, fmt.Errorf("decode the payload: %w", err)
+	event, err := contracts.DecodeGithubStatusEvent([]byte(msg.Envelope.Payload))
+	if err != nil {
+		return incomingStatus{}, err
 	}
-	if _, ok := top["body_omitted"]; ok {
-		var marker struct {
-			Repository string `json:"repository"`
-			ObjectName string `json:"object_name"`
-			HeadSHA    string `json:"head_sha"`
-		}
-		if err := json.Unmarshal([]byte(msg.Envelope.Payload), &marker); err != nil {
-			return incomingStatus{}, fmt.Errorf("decode the marker: %w", err)
-		}
-		if marker.ObjectName == "" || marker.HeadSHA == "" || !strings.Contains(marker.Repository, "/") {
-			return incomingStatus{}, fmt.Errorf("the marker names context %q at %q of %q", marker.ObjectName, marker.HeadSHA, marker.Repository)
-		}
+	if marker := event.Marker; marker != nil {
 		in.repo, in.sha, in.context, in.marker = clean(marker.Repository), clean(marker.HeadSHA), clean(marker.ObjectName), true
 		return in, nil
 	}
-	observation, ok := contracts.GithubStatusEventObservation(top)
-	if !ok {
-		return incomingStatus{}, errors.New("the delivery names no context or no commit")
-	}
-	if repository, ok := top["repository"].(map[string]any); ok {
-		if id, ok := repository["id"].(float64); ok {
-			in.repoID = int64(id)
-		}
-	}
+	observation := event.Observation
+	in.repoID = event.RepositoryID
 	in.repo, in.sha, in.context = clean(observation.Owner+"/"+observation.Repo), clean(observation.SHA), clean(observation.Context)
 	state, err := statusStateOf(observation)
 	if err != nil {

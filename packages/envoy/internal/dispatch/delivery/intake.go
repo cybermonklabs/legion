@@ -2,8 +2,11 @@
 // Dispatch follows GitHub between two passes of the reconcile. Its writes are the reconcile's own
 // upserts, and a delivery that comes again repeats none of them (claimEffect).
 //
-// A part of an event that fails is never only logged: route returns it, and settle hands the event
-// back to NATS, keeps what the work needs in the database, or gives the part up (fateOf).
+// route returns each part of an event that failed, and settle hands the event back to NATS, keeps
+// what the work needs in the database, or gives the part up (fateOf). A failure is only logged where
+// other work makes the same thing again: the read of a CI-results run (its repair), issue.deployed and
+// the production deploys (recordDeployed; the next pass of the reconcile), and the time of the last
+// event (RecordEventAt; the next event).
 //
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
@@ -80,9 +83,19 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.mergedHeadRecords = newMergedHeadRecords(natsClient, tuning.mergedHeadClock)
 	in.heldDurable.fallback = deliveryFallbackConfig
 	in.openHeads = openHeadMarks{pool: pool, log: tuning.log.With("name", bus.DispatchDeliveryDurable), intake: "dispatch delivery"}
-	in.heldDurable.createdAtTip = in.recordTipCreateGap
+	in.heldDurable.createdPast = in.recordCreatedPast
 	in.heldDurable.missed = in.recordMissedGap
 	return in
+}
+
+func (in *Intake) recordCreatedPast(ctx context.Context, recorded uint64) error {
+	if recorded == 0 {
+		return in.recordTipCreateGap(ctx)
+	}
+	if len(in.windowRepos) == 0 {
+		return nil
+	}
+	return recordWindowGap(ctx, in.pool, "", fmt.Sprintf("the delivery durable's saved start at stream sequence %d precedes the stream's retained messages", recorded))
 }
 
 func (in *Intake) recordTipCreateGap(ctx context.Context) error {
@@ -218,36 +231,33 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	}
 	ctx = withWebhookEvent(ctx, kind)
 	payload := flatPayload(fields)
-	apply := in.eventApply()
 	wrote := false
-	switch kind {
-	case "pr":
-		var errs []error
-		wrote, errs = apply.pullRequest(ctx, settings, payload)
-		failed(partPullRequest, errs...)
-		handled = settings != nil
-	case "workflow":
-		taken, err := in.readCIResultsRun(ctx, payload)
-		if err != nil {
-			in.tuning.log.Warn("dispatch delivery: process event", "subject", envelope.Topic, "error", err)
+	if work, kept := keptKinds[kind]; kept {
+		handled = settings != nil && work.settings != settingsUnused
+		taken := false
+		if kind == "workflow" {
+			var err error
+			if taken, err = in.readCIResultsRun(ctx, payload); err != nil {
+				in.tuning.log.Warn("dispatch delivery: process event", "subject", envelope.Topic, "error", err)
+				handled = false
+			}
 		}
 		if !taken {
-			wrote, err = apply.workflowRun(ctx, settings, payload)
-			failed(partDeployRun, err)
+			var errs []error
+			wrote, errs = work.apply(in.eventApply(), ctx, settings, payload)
+			failed(work.part, errs...)
 		}
-		handled = settings != nil && (!taken || err == nil)
-	case "push":
-		failed(partPush, apply.push(ctx, payload)...)
-	case "checks":
-		failed(partChecks, apply.settlement(ctx, payload)...)
-	case "review", "merge_group":
-	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
-		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
-		failed(partAuthority, in.applyGitHubAuthority(ctx, envelope, payload["repo"]))
-		return false, failures
-	default:
-		failed(partMergeWindow, in.applyWindow(ctx, envelope, payload, fields))
-		return false, failures
+	} else {
+		switch kind {
+		case "review", "merge_group":
+		case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
+			contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
+			failed(partAuthority, in.applyGitHubAuthority(ctx, envelope, payload["repo"]))
+			return false, failures
+		default:
+			failed(partMergeWindow, in.applyWindow(ctx, envelope, payload, fields))
+			return false, failures
+		}
 	}
 	if wrote {
 		in.recordDeployed(ctx, *settings)
@@ -275,28 +285,16 @@ func sameWorkflow(a, b string) bool {
 }
 
 var (
-	errTimelineNotStored  = errors.New("delivery timeline row not stored")
 	errWorkflowRunID      = errors.New("workflow envelope: malformed run_id")
-	errDeployNotInstalled = fmt.Errorf("%w: the App is not installed on the deploy repository", errTimelineNotStored)
+	errDeployNotInstalled = errors.New("the App is not installed on the deploy repository")
+	errRunJobsNotAllEnded = errors.New("GitHub's list of the run's jobs is not whole, or names a job that has not ended")
 )
 
-func timelineFinal(err error) bool {
-	return errors.Is(err, errWorkflowRunID) || errors.Is(err, githubapp.ErrNoInstallation) ||
-		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, ErrRunNotFound)
-}
-
-func timelineRetry(err error) error {
-	if err == nil || timelineFinal(err) {
-		return err
-	}
-	return fmt.Errorf("%w: %w", errTimelineNotStored, err)
-}
-
-func deployTimelineRetry(err error, repoFull string, settings DeliverySettings) error {
+func deployRepositoryError(err error, repoFull string, settings DeliverySettings) error {
 	if errors.Is(err, githubapp.ErrNoInstallation) && strings.EqualFold(repoFull, settings.DeployRepo) {
 		return fmt.Errorf("%w: %w", errDeployNotInstalled, err)
 	}
-	return timelineRetry(err)
+	return err
 }
 
 func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
@@ -345,9 +343,9 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 	return payload
 }
 
-var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix+"*.*"),
-	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict",
-	contracts.GithubTopicPrefix+"*.*."+contracts.GithubReadinessKind)
+var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubFilter("*.*")),
+	contracts.GithubFilter("*.*.stream.*.merge_conflict"),
+	contracts.GithubFilter("*.*."+contracts.GithubReadinessKind))
 
 const intakeMessageTimeout = time.Minute
 
@@ -375,7 +373,7 @@ func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 const deliveryFallbackGeneration = 2
 
 func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
-	config.FilterSubject = contracts.GithubTopicPrefix + ">"
+	config.FilterSubject = contracts.GithubFilter(">")
 	config.FilterSubjects = nil
 	config.Metadata = map[string]string{consumerGenerationKey: strconv.Itoa(deliveryFallbackGeneration)}
 	return config
@@ -430,10 +428,12 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	}
 	if len(failures) != 0 {
-		end = in.settle(handling, msg, envelope, failures)
-		return
+		var arrived bool
+		if end, arrived = in.settle(handling, msg, envelope, failures); !arrived {
+			return
+		}
 	}
-	if !handled {
+	if !handled || handling.Err() != nil {
 		return
 	}
 	if err := RecordEventAt(ctx, in.pool); err != nil {
@@ -614,7 +614,15 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	return true, UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole))
+	if err := UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole)); err != nil {
+		return true, err
+	}
+	// The reconcile lists the runs of the pull request checks and reads their jobs again, and no pass
+	// does that for a deploy.
+	if kind == DeliveryRunKindDeploy && (!whole || slices.ContainsFunc(jobs, jobUnfinished)) {
+		return true, fmt.Errorf("%w: run %d of %s", errRunJobsNotAllEnded, runID, repoFull)
+	}
+	return true, nil
 }
 
 const maxCommitPages = 5
@@ -685,15 +693,22 @@ func (at commitHead) proves(list githubapp.CommitList) bool {
 // where the list proves another head or none, readAt reads the head's own commits through GitHub's
 // comparison of its base and its commit (CompareCommits), which the memo holds under that pair, so
 // two pull requests of one read whose commits are of one head and base compare once.
+//
+// Its flights are no singleflight group, which forgets a call when it ends: a caller that comes after
+// a read ended takes that read's answer, or its error.
 type CommitMessageReads struct {
-	mu       sync.Mutex
-	reads    map[pullRequestKey]*commitMessageRead
-	compares map[comparedCommits]*commitMessageRead
+	reads    commitMessageMemo[pullRequestKey]
+	compares commitMessageMemo[comparedCommits]
 }
 
 type comparedCommits struct {
 	repo       string
 	base, head string
+}
+
+type commitMessageMemo[K comparable] struct {
+	mu    sync.Mutex
+	reads map[K]*commitMessageRead
 }
 
 type commitMessageRead struct {
@@ -702,16 +717,12 @@ type commitMessageRead struct {
 	err  error
 }
 
-func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, error) {
-	if m == nil {
-		return fetchCommitList(ctx, waits, client, token, owner, repo, number)
-	}
-	key := pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}
+func (m *commitMessageMemo[K]) read(ctx context.Context, key K, fetch func() (githubapp.CommitList, error)) (githubapp.CommitList, error) {
 	m.mu.Lock()
 	held, found := m.reads[key]
 	if !found {
 		if m.reads == nil {
-			m.reads = map[pullRequestKey]*commitMessageRead{}
+			m.reads = map[K]*commitMessageRead{}
 		}
 		held = &commitMessageRead{done: make(chan struct{})}
 		m.reads[key] = held
@@ -724,12 +735,22 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 			return githubapp.CommitList{}, ctx.Err()
 		}
 	} else {
-		held.list, held.err = fetchCommitList(ctx, waits, client, token, owner, repo, number)
+		held.list, held.err = fetch()
 		close(held.done)
 	}
 	list := held.list
 	list.Messages = slices.Clip(list.Messages)
 	return list, held.err
+}
+
+func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, error) {
+	fetch := func() (githubapp.CommitList, error) {
+		return fetchCommitList(ctx, waits, client, token, owner, repo, number)
+	}
+	if m == nil {
+		return fetch()
+	}
+	return m.reads.read(ctx, pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}, fetch)
 }
 
 func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) ([]string, error) {
@@ -757,30 +778,7 @@ func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, clien
 	if m == nil {
 		return fetch()
 	}
-	key := comparedCommits{repo: strings.ToLower(owner + "/" + repo), base: base, head: head}
-	m.mu.Lock()
-	held, found := m.compares[key]
-	if !found {
-		if m.compares == nil {
-			m.compares = map[comparedCommits]*commitMessageRead{}
-		}
-		held = &commitMessageRead{done: make(chan struct{})}
-		m.compares[key] = held
-	}
-	m.mu.Unlock()
-	if found {
-		select {
-		case <-held.done:
-		case <-ctx.Done():
-			return githubapp.CommitList{}, ctx.Err()
-		}
-	} else {
-		held.list, held.err = fetch()
-		close(held.done)
-	}
-	list := held.list
-	list.Messages = slices.Clip(list.Messages)
-	return list, held.err
+	return m.compares.read(ctx, comparedCommits{repo: strings.ToLower(owner + "/" + repo), base: base, head: head}, fetch)
 }
 
 func sessionTrailers(messages []string) []string {

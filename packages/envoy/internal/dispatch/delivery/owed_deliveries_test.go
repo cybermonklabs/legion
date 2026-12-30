@@ -2,18 +2,24 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -45,6 +51,14 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 		{"push", `select format('importer told %s', exists (select from pushed_branches_test))`},
 		{"checks", `select format('CI kept %s', exists (select from ci_merged_head_runs where head_sha <> 'cafef00d'))`},
 		{"workflow", `select format('run stored %s', exists (select from delivery_runs where run_id = 900))`},
+	}
+	var listed []string
+	for _, row := range kinds {
+		listed = append(listed, row.kind)
+	}
+	slices.Sort(listed)
+	if table := slices.Sorted(maps.Keys(keptKinds)); !slices.Equal(listed, table) {
+		t.Fatalf("the test replays the kinds %v, want each kind that can be kept: %v", listed, table)
 	}
 	storeSettings := func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) {
 		seedDeliverySettings(t, ctx, pool)
@@ -243,19 +257,9 @@ func TestAKeptEventThatNothingCanApplyIsGivenUp(t *testing.T) {
 		{"a settlement whose CI record is gone", func(t *testing.T, pool *store.Pool) {
 			oweEventCase(t, pool, "settlement of a merged pull request", firstEventNumber)
 		}, func(*testing.T, *fakeGitHub) {}, partChecks, false},
-		{"a merge that GitHub does not know", oweMerge, func(_ *testing.T, fake *fakeGitHub) {
-			fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
-		}, partPullRequest, false},
 		{"a merge whose head the database cannot store", func(t *testing.T, pool *store.Pool) {
 			oweMerge(t, pool)
-			if _, err := pool.Exec(t.Context(), `
-				create function refuse_the_value() returns trigger language plpgsql as $$
-					begin raise exception 'a value that cannot be stored' using errcode = 'data_exception'; end;
-				$$;
-				create trigger refuse_the_value before insert on pull_request_heads
-					for each row when (new.number = 42) execute function refuse_the_value()`); err != nil {
-				t.Fatal(err)
-			}
+			refuseHeadValues(t, pool, 42)
 		}, func(t *testing.T, fake *fakeGitHub) { answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z") }, partPullRequest, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -291,6 +295,205 @@ func TestAKeptEventThatNothingCanApplyIsGivenUp(t *testing.T) {
 				t.Errorf("the merge's timeline row is stored %t, want %t", stored, row.timeline)
 			}
 		})
+	}
+}
+
+func TestAReplayGivesAMergeUpOnlyOnceTheCIOfItsHeadIsKept(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	createEventTables(t, pool)
+	const number = firstEventNumber
+	seedEventPullRequest("merged")(t, pool, number)
+	refuseHeadValues(t, pool, number)
+	envelope := eventCaseNamed(t, "pull request merged").envelope(t, eventGUID(number), number)
+	oweEnvelope(t, ctx, pool, envelope.SourceEventID, envelope.Topic, envelope.Payload, "the database was away")
+
+	readable := false
+	records := windowLegacyRead(func() (cirecord.State, bool, error) {
+		if !readable {
+			return cirecord.State{}, false, errors.New("NATS is away")
+		}
+		return recordsOfOneSuccess().Head(ctx, "", "", "", "")
+	})
+	outcomes := NewEventOutcomes(metrics.New())
+	reconcile := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(records).CountOutcomes(outcomes)
+	reconcile.runOnce(ctx)
+	if saved, counted := owedCount(t, ctx, pool), outcomes.counts(); saved != 1 || len(counted) != 0 {
+		t.Errorf("while the CI record cannot be read, %d events are kept and the counts of what was not applied are %v; want the merge kept and no count", saved, counted)
+	}
+
+	readable = true
+	replayAtOnce(t, pool)
+	reconcile.runOnce(ctx)
+	if kept := keptCIRuns(t, pool, number); kept != 1 {
+		t.Errorf("the database keeps %d CI runs of the merged head, want the one of the listener's record", kept)
+	}
+	want := map[string]int64{"pull_request gave_up": 1}
+	if saved, counted := owedCount(t, ctx, pool), outcomes.counts(); saved != 0 || !maps.Equal(counted, want) {
+		t.Errorf("once the CI is kept, %d events are kept and the counts of what was not applied are %v; want none kept and %v", saved, counted, want)
+	}
+}
+
+func replayAtOnce(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `update delivery_owed_envelopes set next_attempt_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// interceptedClient reads GitHub from intercept where that answers the request, and else from fake.
+func interceptedClient(t *testing.T, fake *fakeGitHub, intercept func(w http.ResponseWriter, r *http.Request) bool) *githubapp.Client {
+	t.Helper()
+	return newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if !intercept(w, r) {
+			fake.mux.ServeHTTP(w, r)
+		}
+	}})
+}
+
+func startIntakeWithSettings(t *testing.T, github *githubapp.Client) (*store.Pool, *envoybustest.Client, *EventOutcomes) {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	client, tuning := intakeTestClient(t), tuningFor(t)
+	tuning.headWriteRedeliverAfter, tuning.headWriteMaxDeliveries = 20*time.Millisecond, 2
+	intake := newIntake(tuning, client, pool, deliveryTestLeases(t, pool), github, events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.outcomes = NewEventOutcomes(metrics.New())
+	startIntake(t, intake)
+	awaitBoundDurable(t, client)
+	return pool, client, intake.outcomes
+}
+
+func TestAnEventWhoseObjectGitHubDoesNotShowIsKeptUntilGitHubShowsIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, path, subject, payload string
+		part                         eventPart
+		answer                       func(t *testing.T, fake *fakeGitHub)
+		stored                       string
+	}{
+		{"a merged pull request", "/repos/acme/widgets/pulls/42", "notifications.github.acme.widgets.pr.42", mergeOf42Payload, partPullRequest,
+			func(t *testing.T, fake *fakeGitHub) { answerCutMergedPull(t, fake, 42, "2024-01-01T02:00:00Z") },
+			`select count(*) from delivery_pull_requests where number = 42`},
+		{"a deploy run", "/repos/acme/widgets/actions/runs/900", deployRun900Subject, deployRun900Payload, partDeployRun, answerDeployRun900,
+			`select count(*) from delivery_run_jobs where run_id = 900`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := newFakeGitHub(t)
+			answerGitHub(t, fake, nil)
+			row.answer(t, fake)
+			var shown atomic.Bool
+			github := interceptedClient(t, fake, func(w http.ResponseWriter, r *http.Request) bool {
+				hidden := r.URL.Path == row.path && !shown.Load()
+				if hidden {
+					w.WriteHeader(http.StatusNotFound)
+				}
+				return hidden
+			})
+			pool, client, outcomes := startIntakeWithSettings(t, github)
+			publishGitHubEnvelope(t, client, row.subject, row.payload)
+			awaitAcknowledged(t, client)
+			want := map[string]int64{string(row.part) + " kept": 1}
+			if saved, counted := owedCount(t, t.Context(), pool), outcomes.counts(); saved != 1 || !maps.Equal(counted, want) {
+				t.Errorf("after GitHub's 404 %d events are kept and the counts of what was not applied are %v; want one kept and %v", saved, counted, want)
+			}
+			reconcile := NewReconcile(pool, github, events.NewBroker(), NewAttributor()).ReadMergedHeadCI(recordsOfOneSuccess())
+			reconcile.runOnce(t.Context())
+			if saved := owedCount(t, t.Context(), pool); saved != 1 {
+				t.Errorf("after a pass that GitHub answered with 404 too, %d events are kept, want one", saved)
+			}
+			shown.Store(true)
+			replayAtOnce(t, pool)
+			reconcile.runOnce(t.Context())
+			if saved, stored := owedCount(t, t.Context(), pool), count(t, t.Context(), pool, row.stored); saved != 0 || stored != 1 {
+				t.Errorf("once GitHub shows it, %d events are kept and %d rows are stored, want none and one", saved, stored)
+			}
+		})
+	}
+}
+
+func TestADeployRunIsReadUntilAllItsJobsAreListedAndEnded(t *testing.T) {
+	t.Parallel()
+	list := func(jobs ...map[string]any) map[string]any { return map[string]any{"total_count": 2, "jobs": jobs} }
+	job := func(name string) map[string]any {
+		return listedJob(name, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z", "success")
+	}
+	running := job("notify")
+	running["completed_at"], running["conclusion"] = nil, nil
+	whole := list(job("widgets-release / widgets-release"), job("notify"))
+	for _, first := range []struct {
+		name string
+		list map[string]any
+	}{
+		{"a job has not ended", list(job("widgets-release / widgets-release"), running)},
+		{"the list is not whole", list(job("widgets-release / widgets-release"))},
+	} {
+		for _, row := range []struct {
+			name        string
+			reads, kept int
+		}{
+			{"the next delivery reads them", 1, 0},
+			{"the event is kept and the replay reads them", 2, 1},
+		} {
+			t.Run(first.name+", "+row.name, func(t *testing.T) {
+				t.Parallel()
+				fake := newFakeGitHub(t)
+				answerGitHub(t, fake, nil)
+				answerDeployRun900(t, fake)
+				var reads atomic.Int32
+				github := interceptedClient(t, fake, func(w http.ResponseWriter, r *http.Request) bool {
+					if r.URL.Path != "/repos/acme/widgets/actions/runs/900/jobs" {
+						return false
+					}
+					answer := whole
+					if int(reads.Add(1)) <= row.reads {
+						answer = first.list
+					}
+					mustEncode(t, w, answer)
+					return true
+				})
+				pool, client, _ := startIntakeWithSettings(t, github)
+				publishGitHubEnvelope(t, client, deployRun900Subject, deployRun900Payload)
+				awaitAcknowledged(t, client)
+				if saved := owedCount(t, t.Context(), pool); saved != row.kept {
+					t.Errorf("after %d reads the database keeps %d events, want %d", reads.Load(), saved, row.kept)
+				}
+				NewReconcile(pool, github, events.NewBroker(), NewAttributor()).runOnce(t.Context())
+				var ended int
+				var complete bool
+				if err := pool.QueryRow(t.Context(), `select jobs_complete, (select count(*) from delivery_run_jobs j where j.run_id = r.run_id and j.completed_at is not null)
+					from delivery_runs r where run_id = 900`).Scan(&complete, &ended); err != nil {
+					t.Fatal(err)
+				}
+				if saved := owedCount(t, t.Context(), pool); saved != 0 || ended != 2 || !complete || int(reads.Load()) != row.reads+1 {
+					t.Errorf("after %d reads %d jobs have ended, the jobs are complete %t and %d events are kept; want 2 jobs, complete, none kept, after %d reads",
+						reads.Load(), ended, complete, saved, row.reads+1)
+				}
+			})
+		}
+	}
+}
+
+func TestADeployRunDeliveredAgainWritesItsJobsOnce(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerDeployRun900(t, fake)
+	in := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+	for range 2 {
+		if _, failures := in.route(ctx, &settings, &contracts.Envelope{SourceEventID: "the run's end", Topic: deployRun900Subject, Payload: deployRun900Payload}); failures != nil {
+			t.Fatalf("route returned the failures %v", failures)
+		}
+		if _, err := pool.Exec(ctx, `update delivery_run_jobs set apply_step = coalesce(apply_step, '') || 'left' where run_id = 900`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var step string
+	if err := pool.QueryRow(ctx, `select apply_step from delivery_run_jobs where run_id = 900`).Scan(&step); err != nil || step != "leftleft" {
+		t.Errorf("after the same delivery twice the job's row holds %q, %v; want what the test wrote into it: the second delivery wrote the job again", step, err)
 	}
 }
 

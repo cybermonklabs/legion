@@ -19,6 +19,12 @@
 //   - record.go reads a head's record (Read): its runs, suites and the attempt each run is placed in,
 //     whether the record knows the head, and the gaps that keep a name from reading as passed
 //     (Head.Missing, Head.Touched), among them a suite short of its newest attempt's runs (Suite.Short).
+//     ReadHeads reads many heads with the same statements, each looking up one head at a time: their
+//     `offset 0` keeps the planner from reading a whole table once many heads are asked. laneGapRules
+//     tests the state, the event and the age outside its search by commit, since a partial index holds
+//     the rows that pass them, and the planner would otherwise read all of those rows for each head.
+//   - record_evidence.go reads the part of a head's record that a review waits for (ReadEvidence), in one
+//     statement, for a transaction in which the statements of ReadHeads would each have their own snapshot.
 //   - repair.go runs the bounded repair in the delivery reconcile pass (RepairStep.Run).
 //     It reads an object only when the record proves it incomplete (ci_repair_needs) or its
 //     unapplied copy is known lost, and publishes the answer for the intake to apply.

@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,13 +17,13 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -38,7 +36,7 @@ type headBatchStorage struct {
 	mu     sync.Mutex
 	reads  int
 	writes int
-	states []cistore.State
+	states []cirecord.State
 	before func(int) error
 }
 
@@ -71,7 +69,7 @@ func (k headBatchWatch) write(value []byte, call func() (uint64, error)) (uint64
 	}
 	revision, err := call()
 	if err == nil {
-		var st cistore.State
+		var st cirecord.State
 		if json.Unmarshal(value, &st) == nil {
 			k.calls.mu.Lock()
 			k.calls.states = append(k.calls.states, st)
@@ -92,33 +90,33 @@ func (k headBatchWatch) Update(ctx context.Context, key string, value []byte, re
 type headBatchRig struct {
 	t        *testing.T
 	r        *Reconciler
-	writer   *cistore.Writer
-	listener *cistore.Store
-	kv       bus.KeyValue
+	writer   *cirecord.Writer
+	listener *cirecordtest.Store
+	kv       envoybustest.KeyValue
 	calls    *headBatchStorage
 	head     pullHead
 }
 
 func newHeadBatchRig(t *testing.T) *headBatchRig {
 	t.Helper()
-	conn := bustest.Connect(t, testnats.URL(t))
+	conn := envoybustest.ConnectFixture(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	listener := listenertest.OpenCIStore(t, conn, cistore.WithReplicas(1))
+	listener := cirecordtest.OpenStore(t, conn, cirecordtest.WithReplicas(1))
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := bus.OpenKeyValue(t.Context(), conn, js, bus.CIStateBucket)
+	kv, err := envoybustest.OpenKeyValue(t.Context(), conn, js, cievidence.BucketName)
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls := &headBatchStorage{}
-	requests := cistore.NewVerifyWatch(logging.New("batch requests"))
+	requests := cirecord.NewVerifyWatch(logging.New("batch requests"))
 	t.Cleanup(func() { requests.End(testnats.Context(t)) })
-	writer, err := cistore.OpenWriter(conn, js, logging.New("batch writer"), requests,
-		cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), func() time.Time { return headBatchTime }))),
-		cistore.WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
-			return bus.NewKeyValue(headBatchLegacy{kv.Legacy(), calls}, headBatchWatch{kv.WatchHandle(), calls}, kv.Streams())
+	writer, err := cirecord.OpenWriter(conn, js, logging.New("batch writer"), requests,
+		cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), func() time.Time { return headBatchTime }))),
+		cirecord.WithWriterBucketWrap(func(kv envoybustest.KeyValue) envoybustest.KeyValue {
+			return envoybustest.NewKeyValue(headBatchLegacy{kv.Legacy(), calls}, headBatchWatch{kv.WatchHandle(), calls}, kv.Streams())
 		}))
 	if err != nil {
 		t.Fatal(err)
@@ -130,24 +128,24 @@ func newHeadBatchRig(t *testing.T) *headBatchRig {
 	}
 }
 
-func (h *headBatchRig) stored(sha string) (cistore.State, uint64) {
+func (h *headBatchRig) stored(sha string) (cirecord.State, uint64) {
 	h.t.Helper()
-	entry, err := h.kv.GetFromLeader(h.t.Context(), cistore.Key(h.head.owner, h.head.repo, h.head.number, sha))
+	entry, err := h.kv.GetFromLeader(h.t.Context(), cirecord.Key(h.head.owner, h.head.repo, h.head.number, sha))
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	var st cistore.State
+	var st cirecord.State
 	if err := json.Unmarshal(entry.Value(), &st); err != nil {
 		h.t.Fatal(err)
 	}
 	return st, entry.Revision()
 }
 
-func (h *headBatchRig) seed(room int, statuses map[string]cistore.Status) {
+func (h *headBatchRig) seed(room int, statuses map[string]cirecord.Status) {
 	h.t.Helper()
-	st := cistore.State{
+	st := cirecord.State{
 		Owner: h.head.owner, Repo: h.head.repo, Number: h.head.number, SHA: h.head.sha,
-		Checks:   map[string]cistore.Check{"seed": {Name: "seed", CheckRunID: 1, Status: "completed", Conclusion: "success"}},
+		Checks:   map[string]cirecord.Check{"seed": {Name: "seed", CheckRunID: 1, Status: "completed", Conclusion: "success"}},
 		Statuses: statuses, Generation: 1, Schema: 1, RunsWhole: true,
 	}
 	data, err := json.Marshal(st)
@@ -161,7 +159,7 @@ func (h *headBatchRig) seed(room int, statuses map[string]cistore.Status) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	if _, err := h.kv.Put(cistore.Key(h.head.owner, h.head.repo, h.head.number, h.head.sha), data); err != nil {
+	if _, err := h.kv.Put(cirecord.Key(h.head.owner, h.head.repo, h.head.number, h.head.sha), data); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -175,6 +173,47 @@ func headBatchSuite(id int64, sha, conclusion string) github.CheckSuite {
 
 func headBatchStatus(name, state string) github.RepoStatus {
 	return github.RepoStatus{Context: new(name), State: new(state), CreatedAt: &github.Timestamp{Time: headBatchTime}}
+}
+
+func TestHeadEvidenceReportsChangeOnAnotherCommit(t *testing.T) {
+	t.Parallel()
+	h := newHeadBatchRig(t)
+	const otherSHA = "0123456789abcdef0123456789abcdef01234567"
+	changed, ok := h.r.recordEvidence(t.Context(), h.writer, h.head, headAnswer{
+		suites: []github.CheckSuite{headBatchSuite(100, otherSHA, "success")},
+	})
+	st, _ := h.stored(otherSHA)
+	if st.Suites["100"].Conclusion != "success" {
+		t.Fatalf("other commit holds suites %+v, want suite 100 recorded", st.Suites)
+	}
+	if !changed || !ok {
+		t.Fatalf("record after writing a suite for another commit = changed %t, ok %t; want true, true", changed, ok)
+	}
+}
+
+func TestHeadEvidenceAcceptsRefusalFromOverflowedRecord(t *testing.T) {
+	t.Parallel()
+	h := newHeadBatchRig(t)
+	h.seed(1200, nil)
+	if _, ok := h.r.recordEvidence(t.Context(), h.writer, h.head, headAnswer{
+		suites: []github.CheckSuite{headBatchSuite(100, headSHA, strings.Repeat("x", 2048))},
+	}); !ok {
+		t.Fatal("could not record the initial overflow")
+	}
+	st, revision := h.stored(headSHA)
+	if !st.Overflowed {
+		t.Fatal("the initial oversized suite did not mark the record overflowed")
+	}
+
+	changed, ok := h.r.recordEvidence(t.Context(), h.writer, h.head, headAnswer{
+		suites: []github.CheckSuite{headBatchSuite(101, headSHA, "success")},
+	})
+	if changed || !ok {
+		t.Fatalf("record after a permanent size refusal = changed %t, ok %t; want false, true", changed, ok)
+	}
+	if _, after := h.stored(headSHA); after != revision {
+		t.Fatalf("size refusal rewrote the record at revision %d, want %d", after, revision)
+	}
 }
 
 func TestHeadEvidenceBatchUsesOneWriteAfterCheckRuns(t *testing.T) {
@@ -228,52 +267,60 @@ func TestHeadEvidenceBatchDoesNotRetryItemsAfterStorageFailure(t *testing.T) {
 	if changed || ok || h.calls.writes != 1 {
 		t.Fatalf("failed group = changed %v, ok %v, %d writes; want no change, not ok, one attempt without item fallback", changed, ok, h.calls.writes)
 	}
-	if _, err := h.kv.GetFromLeader(t.Context(), cistore.Key(h.head.owner, h.head.repo, h.head.number, headSHA)); !errors.Is(err, nats.ErrKeyNotFound) {
+	if _, err := h.kv.GetFromLeader(t.Context(), cirecord.Key(h.head.owner, h.head.repo, h.head.number, headSHA)); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("failed group left a record: %v; want key not found", err)
 	}
 }
 
-// A record that overflowed answers no reader and takes no later write, so a head whose answer
-// overflows it is read: another read of the same head would be refused the same way.
-func TestHeadEvidencePastTheRecordsBoundEndsTheReadOfItsHead(t *testing.T) {
+func TestHeadEvidenceBatchSizeFallbackPreservesItemOrdering(t *testing.T) {
 	t.Parallel()
-	large := headBatchSuite(100, headSHA, strings.Repeat("x", 2048))
-	small := headBatchSuite(101, headSHA, "success")
-	half := func(id int64) github.CheckSuite { return headBatchSuite(id, headSHA, strings.Repeat("x", 1000)) }
-	for _, c := range []struct {
-		name   string
-		room   int
-		suites []github.CheckSuite
-		kept   []string
-	}{
-		{"large first", 1200, []github.CheckSuite{large, small}, nil},
-		{"large last", 1200, []github.CheckSuite{small, large}, []string{"101"}},
-		{"large together", 1800, []github.CheckSuite{half(100), half(101)}, []string{"100"}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
+	for _, order := range []string{"large first", "large last"} {
+		t.Run(order, func(t *testing.T) {
 			t.Parallel()
 			h := newHeadBatchRig(t)
-			h.seed(c.room, nil)
-			answer := headAnswer{suites: c.suites, statuses: []github.RepoStatus{headBatchStatus("ci/build", "success")}}
-			for read, wantChanged := range []bool{len(c.kept) != 0, false} {
-				changed, ok := h.r.record(t.Context(), h.writer, h.head, answer)
-				if changed != wantChanged || !ok {
-					t.Fatalf("read %d = changed %v, ok %v; want changed %v, ok true", read+1, changed, ok, wantChanged)
-				}
-				st, _ := h.stored(headSHA)
-				if kept := slices.Sorted(maps.Keys(st.Suites)); !st.Overflowed || !slices.Equal(kept, c.kept) || len(st.Statuses) != 0 {
-					t.Fatalf("read %d leaves overflowed %v, suites %v, statuses %+v; want an overflowed record with suites %v and no status", read+1, st.Overflowed, kept, st.Statuses, c.kept)
-				}
+			h.seed(1200, nil)
+			large := headBatchSuite(100, headSHA, strings.Repeat("x", 2048))
+			small := headBatchSuite(101, headSHA, "success")
+			suites := []github.CheckSuite{large, small}
+			if order == "large last" {
+				suites[0], suites[1] = suites[1], suites[0]
+			}
+			statuses := []github.RepoStatus{headBatchStatus("ci/build", "success")}
+			changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{suites: suites, statuses: statuses})
+			if !changed || !ok {
+				t.Fatalf("size fallback = changed %v, ok %v; want fitting peers recorded", changed, ok)
+			}
+			st, _ := h.stored(headSHA)
+			if !st.Overflowed || len(st.Suites) != 1 || st.Suites["101"].Conclusion != "success" || len(st.Statuses) != 1 {
+				t.Fatalf("size fallback holds overflowed %v, suites %+v, statuses %+v; want the small suite and status, with only the large suite refused", st.Overflowed, st.Suites, st.Statuses)
 			}
 		})
+	}
+}
+
+func TestHeadEvidenceBatchCombinedSizeFallsBackWithoutLosingFittingPeers(t *testing.T) {
+	t.Parallel()
+	h := newHeadBatchRig(t)
+	h.seed(1800, nil)
+	answer := headAnswer{statuses: []github.RepoStatus{headBatchStatus("ci/small", "success")}}
+	for i := range 2 {
+		answer.suites = append(answer.suites, headBatchSuite(int64(100+i), headSHA, strings.Repeat("x", 1000)))
+	}
+	changed, ok := h.r.record(t.Context(), h.writer, h.head, answer)
+	if !changed || !ok {
+		t.Fatalf("size fallback = changed %v, ok %v; want fitting items recorded", changed, ok)
+	}
+	st, _ := h.stored(headSHA)
+	if !st.Overflowed || len(st.Suites) != 1 || st.Suites["100"].ID != "100" || len(st.Statuses) != 1 {
+		t.Fatalf("combined size fallback holds overflowed %v, suites %v, statuses %v; want first suite, small status, and the individually refused second suite's overflow mark", st.Overflowed, len(st.Suites), len(st.Statuses))
 	}
 }
 
 func TestHeadEvidenceBatchAtBoundRestoresStatusesAfterSuiteDropsThem(t *testing.T) {
 	t.Parallel()
 	h := newHeadBatchRig(t)
-	old := cistore.Status{Context: "ci/large", State: "success", Description: strings.Repeat("x", 2000), CreatedAt: headBatchTime.Format(time.RFC3339)}
-	h.seed(100, map[string]cistore.Status{old.Context: old})
+	old := cirecord.Status{Context: "ci/large", State: "success", Description: strings.Repeat("x", 2000), CreatedAt: headBatchTime.Format(time.RFC3339)}
+	h.seed(100, map[string]cirecord.Status{old.Context: old})
 	large := headBatchStatus(old.Context, "success")
 	large.Description = new(old.Description)
 	changed, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{

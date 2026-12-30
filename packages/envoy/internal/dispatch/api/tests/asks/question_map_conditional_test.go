@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -106,20 +105,11 @@ func require304(t *testing.T, s conditionalQuestionMapServer, login, kind, id, t
 		t.Fatalf("%s: 304 ran %d statements beside access, want one revision read: %+v", what, len(statements), statements)
 	}
 	requireRevisionOnlySQL(t, s.database, statements[0].SQL, what)
-	if kind != "artifact" {
-		if got := res.Header().Get("Cache-Control"); got != api.SourceQuestionsCacheControlForTest {
-			t.Errorf("%s: 304 Cache-Control=%q, want %q", what, got, api.SourceQuestionsCacheControlForTest)
-		}
-		if !variesOnCookie(res.Header()) {
-			t.Errorf("%s: 304 Vary=%q missing Cookie", what, res.Header().Values("Vary"))
-		}
-	} else {
-		if got := res.Header().Get("Cache-Control"); got != "" {
-			t.Errorf("%s: artifact 304 Cache-Control=%q, want empty", what, got)
-		}
-		if variesOnCookie(res.Header()) {
-			t.Errorf("%s: artifact 304 Vary=%q should not name Cookie", what, res.Header().Values("Vary"))
-		}
+	if got := res.Header().Get("Cache-Control"); got != api.TaggedAnswerCacheControlForTest {
+		t.Errorf("%s: 304 Cache-Control=%q, want %q", what, got, api.TaggedAnswerCacheControlForTest)
+	}
+	if !variesOnCookie(res.Header()) {
+		t.Errorf("%s: 304 Vary=%q missing Cookie", what, res.Header().Values("Vary"))
 	}
 }
 
@@ -924,7 +914,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 		msg := uuid.NewString()
 		apitest.SeedExec(t, db, "msg", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'm')`, msg, issue.Key)
 
-		res := pauseDuringRead(t, &(*core.QuestionMapReadHooksAfterScopeForTest(harness.hooks)), "alice", "message", msg, func() {
+		res := pauseDuringRead(t, &harness.hooks.AfterScope, "alice", "message", msg, func() {
 			qmInsertVersion(t, db, issue.PrimaryArtifactID, "# V2\n\n"+apitest.QuestionBlockText("q1", "Q1?")+"\n"+apitest.QuestionBlockText("q2", "Q2?"))
 		})
 		if res.Code != http.StatusOK {
@@ -953,7 +943,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 			}
 			refKey := apitest.QmArtifactRefKey(t, db, issue.PrimaryArtifactID)
 
-			res := pauseDuringRead(t, &(*core.QuestionMapReadHooksAfterScopeForTest(harness.hooks)), "bob", kind, srcID, func() {
+			res := pauseDuringRead(t, &harness.hooks.AfterScope, "bob", kind, srcID, func() {
 				apitest.QmSetNodeVisibility(t, db, graphstore.KindArtifact, refKey, graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
 			})
 			if res.Code != http.StatusOK {
@@ -976,7 +966,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 		child := uuid.NewString()
 		apitest.SeedExec(t, db, "child", `insert into comments (id, issue_key, author, body, reply_to) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'ch', $3::uuid)`, child, issue.Key, rootSpec)
 
-		res := pauseDuringRead(t, &(*core.QuestionMapReadHooksAfterScopeForTest(harness.hooks)), "alice", "comment", child, func() {
+		res := pauseDuringRead(t, &harness.hooks.AfterScope, "alice", "comment", child, func() {
 			apitest.SeedExec(t, db, "reparent child", `update comments set reply_to = $1::uuid where id = $2::uuid`, rootOther, child)
 		})
 		if res.Code != http.StatusOK {
@@ -999,7 +989,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 		msg := uuid.NewString()
 		apitest.SeedExec(t, db, "msg on issue", `insert into comments (id, issue_key, author, body, anchor) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'c', jsonb_build_object('artifact_id', $3::text))`, msg, issue.Key, copyDoc)
 
-		res := pauseDuringRead(t, &(*core.QuestionMapReadHooksBeforeCopyForTest(harness.hooks)), "alice", "comment", msg, func() {
+		res := pauseDuringRead(t, &harness.hooks.BeforeCopy, "alice", "comment", msg, func() {
 			if r := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+srcAsk+"/answer", map[string]any{
 				"text": "Done.", "expected_edited_at": testserver.ReadBlockAsk(t, handler, srcAsk).EditedAt,
 			}, "alice"); r.Code != http.StatusOK {
@@ -1024,7 +1014,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 		ownAsk := uuid.NewString()
 		apitest.SeedExec(t, db, "ownAsk", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Own?', $3::uuid, 'oq2')`, ownAsk, issue.Key, copyDoc)
 
-		res := pauseDuringRead(t, &(*core.QuestionMapReadHooksBeforeCopySnapshotForTest(harness.hooks)), "alice", "artifact", copyDoc, func() {
+		res := pauseDuringRead(t, &harness.hooks.BeforeCopySnapshot, "alice", "artifact", copyDoc, func() {
 			qmInsertVersion(t, db, copyDoc, "# V2\n\n"+apitest.QuestionBlockText("cq1", "Src?")+"\n"+apitest.QuestionBlockText("oq2", "Own?"))
 		})
 		if res.Code != http.StatusOK {
@@ -1050,7 +1040,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 		apitest.SeedExec(t, db, "cmt", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'c')`, cmt, issue.Key)
 
 		var secondRes *httptest.ResponseRecorder
-		oldRes := pauseDuringRead(t, &(*core.QuestionMapReadHooksAfterScopeForTest(harness.hooks)), "alice", "comment", cmt, func() {
+		oldRes := pauseDuringRead(t, &harness.hooks.AfterScope, "alice", "comment", cmt, func() {
 			apitest.SeedExec(t, db, "rewrite markdown at same version number", `
 				update artifact_versions set markdown = $1
 				where artifact_id = $2::uuid and number = $3
@@ -1586,7 +1576,7 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 		return fmt.Sprintf("%d %s etag=%q cache-control=%q vary=%q",
 			res.Code, body, res.Header().Get("ETag"), res.Header().Get("Cache-Control"), res.Header().Values("Vary"))
 	}
-	const emptyUntagged = `200 {"document":"<id>","questions":[]} etag="" cache-control="" `
+	const emptyUntagged = `200 {"document":"<id>","questions":[]} etag="" cache-control="private, no-cache" `
 	askOn := func(t *testing.T, issueKey, doc, blockID string) string {
 		t.Helper()
 		id := uuid.NewString()
@@ -1655,8 +1645,8 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 		if got := res.Header().Get("ETag"); got != "" {
 			t.Errorf("%s: ETag=%q, want none", what, got)
 		}
-		if got := res.Header().Get("Cache-Control"); got != "" {
-			t.Errorf("%s: Cache-Control=%q, want none", what, got)
+		if got := res.Header().Get("Cache-Control"); !slices.Contains(strings.Split(got, ", "), "no-store") {
+			t.Errorf("%s: Cache-Control=%q, want no-store", what, got)
 		}
 	}
 

@@ -21,9 +21,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -36,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const reconcileInterval = 5 * time.Minute
@@ -729,7 +729,7 @@ type budgetRig struct {
 	logs      *logtest.Buffer
 	owedLines int
 	metrics   *metrics.Registry
-	bus       *bus.Client
+	bus       *envoybustest.Client
 	githubURL string
 	limits    githubapp.Limits
 }
@@ -743,16 +743,16 @@ func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *
 	}
 	rig := &budgetRig{t: t, pool: database.Pool, logs: &logtest.Buffer{}, limits: setup.limits}
 	_, url := testnats.Start(t)
-	busClient := bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
+	busClient := envoybustest.TestClient(t, url, envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
 	rig.bus = busClient
 	js, err := busClient.Connection().JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatal(err)
 	}
-	cfg := bus.StreamConfig()
+	cfg := envoybustest.StreamConfig()
 	cfg.Replicas, cfg.MaxBytes = 1, 256<<20
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
@@ -847,12 +847,12 @@ func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *
 	}
 	if _, err := rig.pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,consumer_created)
 		values ($1,0,$2,0,now(),now(),0), ($3,0,$4,0,now(),now(),$5)`,
-		bus.DispatchCICopiesPosition, copies.Epoch, cievidence.ReceiptsDurable, receipts.Epoch, consumer.Created); err != nil {
+		envoybustest.DispatchCICopiesPosition, copies.Epoch, cievidence.ReceiptsDurable, receipts.Epoch, consumer.Created); err != nil {
 		t.Fatal(err)
 	}
 	var unknown string
 	if err := pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
-		unknown, err = CaptureCILoss(ctx, tx, bus.DispatchCIDurable, copies.Epoch, 0, receipts.Now, copies)
+		unknown, err = CaptureCILoss(ctx, tx, envoybustest.DispatchCIDurable, copies.Epoch, 0, receipts.Now, copies)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -881,20 +881,20 @@ func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *
 	return rig
 }
 
-func needsLane(t *testing.T) (client *bus.Client, js natsgo.JetStreamContext, copiesEpoch int64) {
+func needsLane(t *testing.T) (client *envoybustest.Client, js natsgo.JetStreamContext, copiesEpoch int64) {
 	t.Helper()
 	_, url := testnats.Start(t)
-	client = bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
+	client = envoybustest.TestClient(t, url, envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
 	js, err := client.Connection().JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := bus.StreamConfig()
+	cfg := envoybustest.StreamConfig()
 	cfg.Replicas, cfg.MaxBytes = 1, 64<<20
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatal(err)
 	}
 	copies, err := client.CIStreamInfo(t.Context(), cievidence.CopiesStream)
@@ -906,11 +906,11 @@ func needsLane(t *testing.T) (client *bus.Client, js natsgo.JetStreamContext, co
 
 func ackCopies(t *testing.T, js natsgo.JetStreamContext) {
 	t.Helper()
-	info, err := js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+	info, err := js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sub, err := js.PullSubscribe(info.Config.FilterSubject, "", natsgo.Bind(cievidence.CopiesStream, bus.DispatchCIDurable))
+	sub, err := js.PullSubscribe(info.Config.FilterSubject, "", natsgo.Bind(cievidence.CopiesStream, envoybustest.DispatchCIDurable))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -927,16 +927,16 @@ func ackCopies(t *testing.T, js natsgo.JetStreamContext) {
 
 func applyAnswers(t *testing.T, js natsgo.JetStreamContext, pool *store.Pool, after uint64) (last uint64, answers []contracts.CIRepair) {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for seq := after + 1; seq <= info.State.LastSeq; seq++ {
-		stored, err := js.GetMsg(bus.Stream, seq)
+		stored, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
 		if err != nil {
 			t.Fatalf("read message %d: %v", seq, err)
 		}
-		msg, err := Decode(Raw{Subject: stored.Subject, Data: stored.Data, StreamEpoch: bus.StreamEpoch(info.Created), StreamSeq: seq,
+		msg, err := Decode(Raw{Subject: stored.Subject, Data: stored.Data, StreamEpoch: envoybustest.StreamEpoch(info.Created), StreamSeq: seq,
 			PublishedAt: stored.Time, CanHold: func() bool { return true }, Hold: func(string, string, func(HeldMessage)) {}})
 		if err != nil {
 			t.Fatalf("decode message %d: %v", seq, err)
@@ -2650,7 +2650,7 @@ func (rig *budgetRig) storedAnswers(account string) int {
 	if err != nil {
 		rig.t.Fatal(err)
 	}
-	info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: contracts.GithubCIRepairSubject(account, "app")})
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: contracts.GithubCIRepairSubject(account, "app")})
 	if err != nil {
 		rig.t.Fatal(err)
 	}
@@ -2668,7 +2668,7 @@ func (rig *budgetRig) applyStoredAnswer(account string) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, err := js.GetLastMsg(bus.Stream, contracts.GithubCIRepairSubject(account, "app"))
+	stored, err := js.GetLastMsg(testnatsstream.NotificationsStream, contracts.GithubCIRepairSubject(account, "app"))
 	if err != nil {
 		t.Fatalf("read the stored answer: %v", err)
 	}

@@ -125,7 +125,7 @@ func TestAPushEnvelopeLeavesAnOpenRowUnreadUntilItsClosedEventStampsIt(t *testin
 	pool, ctx := deliveryTestPool(t)
 	pushHeads(t, ctx, pool)
 	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), nil, nil, NewAttributor())
-	if failures := intake.eventApply().push(ctx, map[string]string{
+	if _, failures := intake.eventApply().push(ctx, nil, map[string]string{
 		"repo": "acme/widgets", "ref": "refs/heads/main", "after": "2222222222222222222222222222222222222222",
 		"head_subject": "fix: the work (#81)",
 	}); failures != nil {
@@ -155,6 +155,16 @@ func TestAPushEnvelopeLeavesAnOpenRowUnreadUntilItsClosedEventStampsIt(t *testin
 	if stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch); err != nil || len(stale) != 0 {
 		t.Fatalf("the reconcile's batch after the closed event is %+v (%v), want none", stale, err)
 	}
+}
+
+func markedPull(number int, updated string, merged bool) map[string]any {
+	pull := linkTestPull(number, "the work")
+	pull["head"].(map[string]any)["ref"], pull["head"].(map[string]any)["sha"] = "topic", fmt.Sprintf("%040d", number)
+	pull["updated_at"] = updated
+	if merged {
+		pull["state"], pull["merged"], pull["merged_at"] = "closed", true, updated
+	}
+	return pull
 }
 
 // A push can report a merge whose event never comes, and no event reports a link. The mark that each
@@ -216,11 +226,9 @@ func TestAReadThatBeganBeforeAMarkLeavesTheRowUnread(t *testing.T) {
 			var once sync.Once
 			var merged atomic.Bool
 			answer := func(w http.ResponseWriter, wrap func(map[string]any) any) {
-				pull := linkTestPull(number, "the work")
-				pull["head"].(map[string]any)["ref"], pull["head"].(map[string]any)["sha"] = "topic", head
-				pull["updated_at"] = "2026-11-30T00:05:00Z"
+				pull := markedPull(number, "2026-11-30T00:05:00Z", false)
 				if merged.Load() {
-					pull["state"], pull["merged"], pull["merged_at"], pull["updated_at"] = "closed", true, "2026-11-30T00:10:00Z", "2026-11-30T00:10:00Z"
+					pull = markedPull(number, "2026-11-30T00:10:00Z", true)
 				}
 				once.Do(func() {
 					close(entered)
@@ -284,6 +292,65 @@ func TestAReadThatBeganBeforeAMarkLeavesTheRowUnread(t *testing.T) {
 			}
 			if got := readHead(t, ctx, pool, deliveryRepo, number); got.State != want || got.CheckedAt == nil {
 				t.Fatalf("after the pass that began after the mark #%d is %s, read at %v; want %s and read", number, got.State, got.CheckedAt, want)
+			}
+		})
+	}
+}
+
+// An edit from before a merge can be handled after the push that merged. It says open, so where the
+// merge's own event never comes, only the read that the push's mark causes learns of the merge. A mark
+// that a read has answered holds no later event back.
+func TestAnEventThatSaysOpenLeavesAMarkedRowUnread(t *testing.T) {
+	t.Parallel()
+	const number = 81
+	head := fmt.Sprintf("%040d", number)
+	for _, state := range []string{"merged", "open"} {
+		t.Run("GitHub says "+state, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			fake := newFakeGitHub(t)
+			answerGitHub(t, fake, map[string]http.HandlerFunc{
+				"GET /repos/acme/widgets/pulls/81": func(w http.ResponseWriter, _ *http.Request) {
+					mustEncode(t, w, markedPull(number, "2026-11-30T00:10:00Z", state == "merged"))
+				},
+				"GET /repos/acme/widgets/pulls/81/commits": func(w http.ResponseWriter, _ *http.Request) {
+					mustEncode(t, w, []any{headReadCommit(head, "fix: the work")})
+				},
+			})
+			client, attributor := fake.newTestClient(), windowAttributor()
+			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, attributor)
+			event := func(action, updated string) {
+				t.Helper()
+				if _, err := intake.handlePullRequestEnvelope(ctx, nil, envelopePayload(t, map[string]any{
+					"action": action, "repository": map[string]any{"full_name": deliveryRepo}, "pull_request": markedPull(number, updated, false),
+				})); err != nil {
+					t.Fatalf("the %s event of %s: %v", action, updated, err)
+				}
+			}
+
+			event("opened", "2026-11-30T00:00:00Z")
+			if _, failures := intake.eventApply().push(ctx, nil, map[string]string{
+				"repo": deliveryRepo, "ref": "refs/heads/main", "after": strings.Repeat("2", 40), "head_subject": "fix: the work (#81)",
+			}); failures != nil {
+				t.Fatalf("the push envelope: %v", failures)
+			}
+			if got := unreadHeadNumbers(t, ctx, pool); !slices.Equal(got, []int{number}) || linkReadOwed(t, ctx, pool, deliveryRepo, number) {
+				t.Fatalf("after the push the unread rows are %v, and the merge window may be owed a read; want [%d] and none", got, number)
+			}
+			event("edited", "2026-11-30T00:05:00Z")
+			if got := unreadHeadNumbers(t, ctx, pool); !slices.Equal(got, []int{number}) {
+				t.Fatalf("after an edit from before the merge the unread rows are %v, want [%d]: no pass would read it again", got, number)
+			}
+			if !linkReadOwed(t, ctx, pool, deliveryRepo, number) {
+				t.Fatalf("the merge window is owed no read of #%d after the edit: it judges no unread row", number)
+			}
+
+			if err := NewReconcile(pool, client, events.NewBroker(), attributor).reconcilePullRequestHeads(ctx, time.Now()); err != nil {
+				t.Fatalf("the pass after the edit: %v", err)
+			}
+			event("edited", "2026-11-30T00:15:00Z")
+			if got := readHead(t, ctx, pool, deliveryRepo, number); got.State != state || got.CheckedAt == nil {
+				t.Fatalf("after the pass and a later edit #%d is %s, read at %v; want %s and read", number, got.State, got.CheckedAt, state)
 			}
 		})
 	}

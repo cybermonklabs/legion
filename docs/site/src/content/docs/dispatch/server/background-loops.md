@@ -19,6 +19,8 @@ Every server with the App's private key, but one that runs `rooms` alone, takes 
 
 The delivery reconcile, architecture import and webhook redelivery sweep draw a new wait after each pass, so that the passes of two processes drift apart instead of starting together.
 The webhook redelivery sweep takes a lease so that several processes do not each spend the App's GitHub limit on the same listing.
+A sweep that sent all the requests it may send gives the lease back and tries for it again at once, so another process can take the next pass.
+That pass falls in a later period than the last one, because requests a second apart make a full pass longer than the lease's period.
 The period that such a timer gives its lease (`duty.LeasePeriod`) must stay shorter than each of those waits.
 `duty_passes` keeps the newest period that a lease served, so a lone process could otherwise skip a pass because its own last pass served the same period.
 A leased pass of such a timer counts for the period in which it came due, not the one in which it took the lease: a slow lease would otherwise mark the next period as served, and the pass due in it would be skipped.
@@ -37,6 +39,9 @@ The deploy fan-out also scans on a timer, because a pass that failed, or a deplo
 Each of its transactions skips a deploy that another process has locked, so two processes never announce a deploy to the same issue twice.
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
 It also settles a live, readable document that nobody opens, whether or not its issue is closed, because that document's last edits would otherwise stay unsettled.
+A document with no room left under the 1,048,576 items that ygo decodes in one update stays owed, until an edit or upload through the API rebuilds the document's history without its deleted items, or the document is loaded again after compaction merged enough of them.
+The passes try such a document again ten minutes after its last try, and each try logs one warning.
+They wait because a try opens the document, and Dispatch refuses an edit that must rebuild the history while the document is open.
 The comment-list warm-up starts after a random wait, to spread the work of processes that one deploy starts.
 At its start, a process moves the rows that wait in the outbox of the delivery change log, because a process that stopped between a commit and its own move leaves rows there.
 
@@ -124,26 +129,41 @@ An event has parts, such as the head of its pull request, its push or its change
 The intake acknowledges an event only when each part is applied, kept or given up, because an acknowledged event does not come again.
 One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/event_outcome.go), decides for each part that failed:
 
-- **Given up at once:** a part that no repeat can apply. Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), GitHub has no such pull request or run, the App is not installed on the repository, or the CI record of a settled merge is gone.
-- **Kept at once:** a part that another try within minutes does not help. GitHub answered with its rate limit, the App cannot read the repository or the run, the deploy repository has no App, or a merge carries no label.
+- **Given up at once:** a part that no repeat can apply. Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), the App is not installed on the repository, or the CI record of a settled merge is gone.
+- **Kept at once:** a part that another try within minutes does not help. GitHub answered with its rate limit, GitHub shows no such pull request or run (the App can lack access to it for a time), the App cannot read the repository or the run, the deploy repository has no App, a merge carries no label, or an event names too little for the merge window.
 - **Handed back to NATS:** a part with any other failure. After `headWriteMaxDeliveries` deliveries the part is kept, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
 
-Two parts are never kept.
+Three parts are not kept.
 A merge group event is given up after `headWriteMaxDeliveries` deliveries, because its group is over by then.
 The worker of the merge-group cancel decides on GitHub's own answers, so a missing record of an older run costs at most the cancel of that run; a missing record of the new group's own run delays the cancel of every older run, and loses it where GitHub does not list that run within `askingBound`.
 A GitHub authority event goes back without a limit, because acknowledging it would leave an outdated visibility decision in force.
+A settlement goes back without a limit while the completion times of the head's older CI runs could not be read, because only its next delivery reads them.
 
 To keep a part, the intake saves the event in `delivery_owed_envelopes` for the reconcile, or, for the merge window, a repair row for what the event names.
+It writes that repair row last, so that an event that goes back leaves none behind.
+The acknowledgement of such an event says `give_up` in its `envoy.durable_ack` line, because no later pass applies the event: the repair reads from GitHub what it names.
 An event that it cannot keep goes back without a limit, unless PostgreSQL refuses the values of that row (SQLSTATE class 22 or 23).
-Two failures are only logged: a write of `last_event_at`, which the next event makes again, and a read of a CI-results run, which its own repair makes again.
+A failure is only logged where other work makes the same thing again:
+
+- the write of `last_event_at`: the next event
+- the read of a CI-results run: its own repair
+- the records of `issue.deployed` and of the production deploys, after the merge or the deploy run is stored: the next pass of the delivery reconcile
+
 [`envoy_dispatch_delivery_unapplied_total`](/legion/dispatch/server/metrics/#github-events-that-were-not-applied) counts each part that is kept, given up or too old.
 
 After each take-over, the intake marks the check states of every issue with an open pull request, because a settlement can have been published while no durable existed.
 It takes events meanwhile, and a marking that fails runs again until it commits, the intake stops or the hold ends.
 The watch of the CI records makes the same marks each time it attaches, because it marks nothing from a record that was written while it was not attached.
 A process with no GitHub App key does not run this intake and reads no settlement, so its watch also marks the issues of a record that is ready to settle.
-A take-over that finds no durable and no recorded start begins at the end of the stream, so that the intake does not replay the history that the stream retains.
-Events published while no durable existed are skipped, a GitHub authority event among them, so an outdated visibility decision can stand for up to 24 hours.
+The hold's row records the position after the last event that the durable's acknowledgements cover, while the durable is bound and after the intake stops, because no fence reaches a delete in NATS: one that an earlier holder sent can remove the durable of the next holder.
+A take-over that finds no durable begins at that position, so that the intake handles the events published since.
+The row's `token` in `duty_holds` is the durable's deliver subject, followed by ` start=<position>` where a position is recorded, so a query that compares the token with a deliver subject must leave that suffix out.
+While two builds run, a worker of an older build that takes over can still write the deliver subject alone, which erases the recorded position.
+A take-over that finds no durable and no recorded position, as in a new database or after such a write, begins at the end of the stream, so that the intake does not replay the history that the stream retains.
+The events before that end are skipped, a GitHub authority event among them, so an outdated visibility decision can stand for up to 24 hours.
+A recorded position beyond the end reported by the take-over's one stream-info read falls back to that read's first retained message, even when the read trails the stream's current state.
+That fallback can replay every event the stream still retains.
+When a recorded position precedes the stream's first retained message, the take-over records a merge-window gap because the missing events cannot be replayed.
 
 An intake that stops hands its waiting messages back only after its running handlers have ended, so that the next holder cannot start a pull request's next message while this process still works on the one before it.
 It keeps its hold until a flush confirms that NATS has its hand-backs and acknowledgements, until its connection has closed, or until the hold is lost.
@@ -168,7 +188,8 @@ Where no live intake holds the durable, no push reaches the importer, so every p
 The intake hands back a push that it could not pass to the importer, because the source could otherwise stay unread for that long, or, where its notes were refused, until its next push.
 
 Each pass deletes the consumer `delivery-jobs`, which an older build made for the job events of a deploy run, once no process holds it.
-Dispatch reads the jobs of a deploy run at the event of the run's end and not at its job events, because one read then brings all of them, and the rule of the GitHub intake keeps that event when its work fails.
+Dispatch reads the jobs of a deploy run at the event of the run's end and not at its job events, because one read then brings all of them.
+Where GitHub's list is not whole, or names a job that has not ended, the event's work has failed, so the rule of the GitHub intake has the jobs read again.
 
 The attribution of merged pull requests to deploys takes the repositories in turn, so that one repository cannot fill a pass.
 After a repository gives no answer, the pass asks nothing more for it, so that one unreadable repository does not use up the calls of the others.

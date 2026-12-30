@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -17,9 +16,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
@@ -52,8 +50,8 @@ type exactCIRepairRig struct {
 	pool     *store.Pool
 	step     *RepairStep
 	js       natsgo.JetStreamContext
-	fault    *bustest.UnreadableReads
-	info     *bustest.StreamInfoReplies
+	fault    *envoybustest.UnreadableReads
+	info     *envoybustest.StreamInfoReplies
 	app      *readerRig
 	logs     *logtest.Buffer
 	epoch    int64
@@ -71,18 +69,18 @@ func newExactCIRepairRig(t *testing.T, receipts ...exactCIReceipt) *exactCIRepai
 	}
 	pool := storetest.Open(t).Pool
 	uri := testnats.URL(t)
-	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{Replicas: 1})
+	envoybustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{Replicas: 1})
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, err := js.StreamInfo(bus.Stream)
+	stream, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
-	epoch := bus.StreamEpoch(stream.Created)
+	epoch := envoybustest.StreamEpoch(stream.Created)
 	var raws []Raw
 	for _, receipt := range receipts {
 		account := receipt.account()
@@ -92,7 +90,7 @@ func newExactCIRepairRig(t *testing.T, receipts ...exactCIReceipt) *exactCIRepai
 		item := contracts.Envelope{Source: "envoy", SourceEventID: receipt.guid, Topic: subject, Payload: payload,
 			DedupeKey: contracts.GitHubCIReceiptDedupeKey(receipt.guid)}
 		raw := envelopeRaw(t, item, epoch, receipt.receipt)
-		raw.Stream = bus.Stream
+		raw.Stream = testnatsstream.NotificationsStream
 		raws = append(raws, raw)
 	}
 	last := uint64(9)
@@ -118,7 +116,7 @@ func newExactCIRepairRig(t *testing.T, receipts ...exactCIReceipt) *exactCIRepai
 			t.Fatalf("store sequence %d: %+v, %v", seq, ack, err)
 		}
 	}
-	if err := js.DeleteMsg(bus.Stream, 2); err != nil {
+	if err := js.DeleteMsg(testnatsstream.NotificationsStream, 2); err != nil {
 		t.Fatal(err)
 	}
 	for _, result := range applyCommitted(t, pool, NewRegistry(), raws...) {
@@ -128,12 +126,12 @@ func newExactCIRepairRig(t *testing.T, receipts ...exactCIReceipt) *exactCIRepai
 	}
 	if _, err := pool.Exec(testwait.Context(t), `insert into ci_event_positions
 		(durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
-		values ($1,0,$2,1,now(),now())`, bus.DispatchCIDurable, epoch); err != nil {
+		values ($1,0,$2,1,now(),now())`, envoybustest.DispatchCIDurable, epoch); err != nil {
 		t.Fatal(err)
 	}
-	info := bustest.StartStreamInfoReplies(t, uri)
-	fault := bustest.StartUnreadableReads(t, info.URL())
-	client := bustest.Client(t, fault.URL(), bustest.Answered(t)...)
+	info := envoybustest.StartStreamInfoReplies(t, uri)
+	fault := envoybustest.StartUnreadableReads(t, info.URL())
+	client := envoybustest.TestClient(t, fault.URL(), envoybustest.Answered(t)...)
 	rig := &exactCIRepairRig{pool: pool, js: js, fault: fault, info: info,
 		epoch: epoch, tail: last, logs: &logtest.Buffer{}, receipts: receipts,
 		reset: time.Now().Add(time.Hour).Truncate(time.Second)}
@@ -165,7 +163,7 @@ func newExactCIRepairRig(t *testing.T, receipts ...exactCIReceipt) *exactCIRepai
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}, githubapp.WithRateCounter(githubrate.NewCounter()))
-	rig.step = NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: rig.app.client, Readers: Readers(), RawStream: bus.Stream},
+	rig.step = NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: rig.app.client, Readers: Readers(), RawStream: testnatsstream.NotificationsStream},
 		DefaultWaits, slog.New(slog.NewJSONHandler(rig.logs, nil)), metrics.New())
 	return rig
 }
@@ -224,13 +222,13 @@ func (r *exactCIRepairRig) requireUntouchedDebt(t *testing.T) {
 
 func (r *exactCIRepairRig) applyRepairAnswers(t *testing.T, want int) {
 	t.Helper()
-	stream, err := r.js.StreamInfo(bus.Stream)
+	stream, err := r.js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var answers []Raw
 	for seq := r.tail + 1; seq <= stream.State.LastSeq; seq++ {
-		msg, err := r.js.GetMsg(bus.Stream, seq)
+		msg, err := r.js.GetMsg(testnatsstream.NotificationsStream, seq)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -242,7 +240,7 @@ func (r *exactCIRepairRig) applyRepairAnswers(t *testing.T, want int) {
 			t.Fatalf("read published repair answer: %v", err)
 		}
 		raw := envelopeRaw(t, envelope, r.epoch, seq)
-		raw.Stream = bus.Stream
+		raw.Stream = testnatsstream.NotificationsStream
 		answers = append(answers, raw)
 	}
 	if len(answers) == 0 {
@@ -265,7 +263,7 @@ func (r *exactCIRepairRig) applyRepairAnswers(t *testing.T, want int) {
 func TestCIUnreadableTargetWithUnrelatedHoleDoesNotStartRepair(t *testing.T) {
 	t.Parallel()
 	rig := newExactCIRepairRig(t)
-	rig.fault.Fail(bustest.SequenceRead, "", -1)
+	rig.fault.Fail(envoybustest.SequenceRead, "", -1)
 	err := rig.pass(t)
 	requireUnresolvedCISequence(t, 4, err)
 	if requests := rig.app.requests(); len(requests) != 0 {
@@ -294,14 +292,14 @@ func TestCIUnreadableTargetWithUnrelatedHoleDoesNotStartRepair(t *testing.T) {
 
 func TestCIFinalMetadataControlsDebtAndCursor(t *testing.T) {
 	t.Parallel()
-	for _, row := range bustest.ExactAbsenceCases() {
+	for _, row := range envoybustest.ExactAbsenceCases() {
 		if row.PresenceOnly {
 			continue
 		}
 		t.Run(row.Name, func(t *testing.T) {
 			t.Parallel()
 			rig := newExactCIRepairRig(t)
-			rig.fault.Fail(bustest.SequenceRead, "", -1)
+			rig.fault.Fail(envoybustest.SequenceRead, "", -1)
 			rig.info.Hooks(nil, func(detailed bool, data []byte) ([]byte, error) {
 				if !detailed {
 					return data, nil
@@ -353,7 +351,7 @@ func TestCIMultipleCandidatesUseOneFinalSnapshotAndDedupeObject(t *testing.T) {
 		exactCIReceipt{raw: 4, receipt: 6, id: 91, guid: "first-copy"},
 		exactCIReceipt{raw: 5, receipt: 7, id: 91, guid: "same-object-copy"})
 	for _, seq := range []uint64{4, 5} {
-		if err := rig.js.DeleteMsg(bus.Stream, seq); err != nil {
+		if err := rig.js.DeleteMsg(testnatsstream.NotificationsStream, seq); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -387,11 +385,11 @@ func TestCIFinalSnapshotFollowsEverySelectedGET(t *testing.T) {
 			rig := newExactCIRepairRig(t,
 				exactCIReceipt{raw: 4, receipt: 6, id: 91, guid: "first-copy"},
 				exactCIReceipt{raw: 5, receipt: 7, id: 92, guid: "second-copy"})
-			rig.fault.Fail(bustest.SequenceRead, "", -1)
+			rig.fault.Fail(envoybustest.SequenceRead, "", -1)
 			var mu sync.Mutex
 			var events []string
-			rig.fault.Before(func(read bustest.StoredRead) {
-				if read.Kind == bustest.SequenceRead {
+			rig.fault.Before(func(read envoybustest.StoredRead) {
+				if read.Kind == envoybustest.SequenceRead {
 					mu.Lock()
 					events = append(events, fmt.Sprintf("get:%d", read.Seq))
 					mu.Unlock()
@@ -405,10 +403,10 @@ func TestCIFinalSnapshotFollowsEverySelectedGET(t *testing.T) {
 				events = append(events, "snapshot")
 				mu.Unlock()
 				if !restored {
-					if err := rig.js.DeleteMsg(bus.Stream, 4); err != nil {
+					if err := rig.js.DeleteMsg(testnatsstream.NotificationsStream, 4); err != nil {
 						return err
 					}
-					return rig.js.DeleteMsg(bus.Stream, 5)
+					return rig.js.DeleteMsg(testnatsstream.NotificationsStream, 5)
 				}
 				return nil
 			}, func(detailed bool, data []byte) ([]byte, error) {
@@ -421,7 +419,7 @@ func TestCIFinalSnapshotFollowsEverySelectedGET(t *testing.T) {
 				if late {
 					return data, nil
 				}
-				return (bustest.ExactAbsenceCase{Change: func(r map[string]any) {
+				return (envoybustest.ExactAbsenceCase{Change: func(r map[string]any) {
 					s := r["state"].(map[string]any)
 					s["messages"], s["num_deleted"], s["deleted"] = 6, 3, []uint64{2, 4, 5}
 				}}).Rewrite(data)
@@ -466,7 +464,7 @@ func TestCIReadableCopyDoesNotRequestDetailedSnapshot(t *testing.T) {
 func TestCIRealInteriorDeletionRepairsAndAnswersDebt(t *testing.T) {
 	t.Parallel()
 	rig := newExactCIRepairRig(t)
-	if err := rig.js.DeleteMsg(bus.Stream, 4); err != nil {
+	if err := rig.js.DeleteMsg(testnatsstream.NotificationsStream, 4); err != nil {
 		t.Fatal(err)
 	}
 	if err := rig.pass(t); err != nil {
@@ -484,7 +482,7 @@ func TestCIRealInteriorDeletionRepairsAndAnswersDebt(t *testing.T) {
 func TestCIFailedFinalSnapshotKeepsCursorForRetry(t *testing.T) {
 	t.Parallel()
 	rig := newExactCIRepairRig(t)
-	if err := rig.js.DeleteMsg(bus.Stream, 4); err != nil {
+	if err := rig.js.DeleteMsg(testnatsstream.NotificationsStream, 4); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rig.pool.Exec(testwait.Context(t), `insert into ci_loss_interior_scan
@@ -530,7 +528,7 @@ func TestCIFailedFinalSnapshotKeepsCursorForRetry(t *testing.T) {
 func TestCIUnresolvedPassLogNamesSequenceAndCause(t *testing.T) {
 	t.Parallel()
 	rig := newExactCIRepairRig(t)
-	rig.fault.Fail(bustest.SequenceRead, "", -1)
+	rig.fault.Fail(envoybustest.SequenceRead, "", -1)
 	ctx := testwait.Context(t)
 	deadline, ok := ctx.Deadline()
 	if !ok {
@@ -565,7 +563,7 @@ func TestCIExactProofKeepsReceiptScanBudget(t *testing.T) {
 		receipts[i] = exactCIReceipt{raw: uint64(i + 4), receipt: uint64(i + 133), id: int64(i + 91), guid: fmt.Sprintf("scan-%03d", i)}
 	}
 	rig := newExactCIRepairRig(t, receipts...)
-	rig.fault.Fail(bustest.SequenceRead, "", -1)
+	rig.fault.Fail(envoybustest.SequenceRead, "", -1)
 	requireUnresolvedCISequence(t, 4, rig.pass(t))
 	if reads := rig.fault.Reads(); len(reads) == 0 || len(reads) > 128 {
 		t.Errorf("receipt scan exact reads = %+v, want at most 128 selected candidates", reads)
@@ -589,14 +587,14 @@ func TestCIReadableCopiesDoNotSpendRepairRequestAllowance(t *testing.T) {
 	}
 	rig := newExactCIRepairRig(t, receipts...)
 	for _, seq := range []uint64{firstLost, firstLost + 1} {
-		if err := rig.js.DeleteMsg(bus.Stream, seq); err != nil {
+		if err := rig.js.DeleteMsg(testnatsstream.NotificationsStream, seq); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var mu sync.Mutex
 	var events []uint64
-	rig.fault.Before(func(read bustest.StoredRead) {
-		if read.Kind == bustest.SequenceRead {
+	rig.fault.Before(func(read envoybustest.StoredRead) {
+		if read.Kind == envoybustest.SequenceRead {
 			mu.Lock()
 			events = append(events, read.Seq)
 			mu.Unlock()
@@ -659,12 +657,12 @@ func TestCIExactProofKeepsCredentialRequestBudget(t *testing.T) {
 				if seq == 5 && row.unreadable {
 					continue
 				}
-				if err := rig.js.DeleteMsg(bus.Stream, seq); err != nil {
+				if err := rig.js.DeleteMsg(testnatsstream.NotificationsStream, seq); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if row.unreadable {
-				rig.fault.Fail(bustest.SequenceRead, "", -1)
+				rig.fault.Fail(envoybustest.SequenceRead, "", -1)
 			}
 			rig.step.ReadsPerPass = 2
 			err := rig.pass(t)
@@ -747,13 +745,13 @@ func TestCIMixedProgressAdvancesOnlyPastProvenPrefixAndRetriesUnresolved(t *test
 		exactCIReceipt{raw: 4, receipt: 6, id: 91, guid: "first-deleted"},
 		exactCIReceipt{raw: 5, receipt: 7, id: 92, guid: "second-unreadable"},
 		exactCIReceipt{raw: 8, receipt: 9, id: 93, guid: "third-deleted"})
-	if err := rig.js.DeleteMsg(bus.Stream, 4); err != nil {
+	if err := rig.js.DeleteMsg(testnatsstream.NotificationsStream, 4); err != nil {
 		t.Fatal(err)
 	}
-	if err := rig.js.DeleteMsg(bus.Stream, 8); err != nil {
+	if err := rig.js.DeleteMsg(testnatsstream.NotificationsStream, 8); err != nil {
 		t.Fatal(err)
 	}
-	rig.fault.Fail(bustest.SequenceRead, "", -1)
+	rig.fault.Fail(envoybustest.SequenceRead, "", -1)
 	requireUnresolvedCISequence(t, 5, rig.pass(t))
 	if got := rig.objects.Load(); got != 1 {
 		t.Errorf("mixed pass started %d object reads, want only the proven prefix object", got)
@@ -802,10 +800,10 @@ func TestCISentFailedRepairBeforeUnknownKeepsClaimAndProgress(t *testing.T) {
 	rig := newExactCIRepairRig(t,
 		exactCIReceipt{raw: 4, receipt: 6, id: 91, guid: "sent-first"},
 		exactCIReceipt{raw: 5, receipt: 7, id: 92, guid: "unknown-second"})
-	if err := rig.js.DeleteMsg(bus.Stream, 4); err != nil {
+	if err := rig.js.DeleteMsg(testnatsstream.NotificationsStream, 4); err != nil {
 		t.Fatal(err)
 	}
-	rig.fault.Fail(bustest.SequenceRead, "", -1)
+	rig.fault.Fail(envoybustest.SequenceRead, "", -1)
 	rig.status.Store(http.StatusForbidden)
 	requireUnresolvedCISequence(t, 5, rig.pass(t))
 	if requests := rig.app.requests(); len(requests) != 3 ||
@@ -845,8 +843,8 @@ func TestCICancelledCollectionDoesNotClaimDebtOrAdvanceCursor(t *testing.T) {
 		exactCIReceipt{raw: 5, receipt: 7, id: 92, guid: "second-cancelled"})
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
-	rig.fault.Before(func(read bustest.StoredRead) {
-		if read.Kind == bustest.SequenceRead && read.Seq == 5 {
+	rig.fault.Before(func(read envoybustest.StoredRead) {
+		if read.Kind == envoybustest.SequenceRead && read.Seq == 5 {
 			cancel()
 		}
 	})
@@ -857,8 +855,8 @@ func TestCICancelledCollectionDoesNotClaimDebtOrAdvanceCursor(t *testing.T) {
 	requireUnresolvedCISequence(t, 5, err)
 	logCtx, logCancel := context.WithCancel(testwait.Context(t))
 	defer logCancel()
-	rig.fault.Before(func(read bustest.StoredRead) {
-		if read.Kind == bustest.SequenceRead && read.Seq == 5 {
+	rig.fault.Before(func(read envoybustest.StoredRead) {
+		if read.Kind == envoybustest.SequenceRead && read.Seq == 5 {
 			logCancel()
 		}
 	})
@@ -904,10 +902,10 @@ func TestCICanonicalAnswerCoversSameObjectWithoutProvingUnreadableCopyAbsent(t *
 	rig := newExactCIRepairRig(t,
 		exactCIReceipt{raw: 4, receipt: 5, id: 91, guid: "proven-deleted"},
 		exactCIReceipt{raw: 6, receipt: 7, id: 91, guid: "same-object-unreadable"})
-	if err := rig.js.DeleteMsg(bus.Stream, 4); err != nil {
+	if err := rig.js.DeleteMsg(testnatsstream.NotificationsStream, 4); err != nil {
 		t.Fatal(err)
 	}
-	rig.fault.Fail(bustest.SequenceRead, "", -1)
+	rig.fault.Fail(envoybustest.SequenceRead, "", -1)
 	requireUnresolvedCISequence(t, 6, rig.pass(t))
 	if got := rig.objects.Load(); got != 1 {
 		t.Fatalf("proven sequence 4 authorized %d canonical reads, want one", got)
@@ -932,15 +930,15 @@ func TestCICanonicalAnswerCoversSameObjectWithoutProvingUnreadableCopyAbsent(t *
 	if through != 9 || after != 4 || receipt != 5 || guid != "proven-deleted" {
 		t.Errorf("unknown sequence 6 advanced cursor: %d/%d/%d/%q", through, after, receipt, guid)
 	}
-	unknown := rig.step.Publisher.Bus.ReadSequencePresence(testwait.Context(t), bus.SequenceBinding{Epoch: rig.epoch},
-		[]bus.SequenceTarget{{Sequence: 6, ReceiptSequence: 7}})
-	if len(unknown) != 1 || unknown[0].Presence != bus.SequenceUnknown || unknown[0].Err == nil {
+	unknown := rig.step.Publisher.Bus.ReadSequencePresence(testwait.Context(t), envoybustest.SequenceBinding{Epoch: rig.epoch},
+		[]envoybustest.SequenceTarget{{Sequence: 6, ReceiptSequence: 7}})
+	if len(unknown) != 1 || unknown[0].Presence != envoybustest.SequenceUnknown || unknown[0].Err == nil {
 		t.Fatalf("canonical request relabeled unreadable raw copy: %+v", unknown)
 	}
 	rig.applyRepairAnswers(t, 2)
-	unknown = rig.step.Publisher.Bus.ReadSequencePresence(testwait.Context(t), bus.SequenceBinding{Epoch: rig.epoch},
-		[]bus.SequenceTarget{{Sequence: 6, ReceiptSequence: 7}})
-	if len(unknown) != 1 || unknown[0].Presence != bus.SequenceUnknown || unknown[0].Err == nil {
+	unknown = rig.step.Publisher.Bus.ReadSequencePresence(testwait.Context(t), envoybustest.SequenceBinding{Epoch: rig.epoch},
+		[]envoybustest.SequenceTarget{{Sequence: 6, ReceiptSequence: 7}})
+	if len(unknown) != 1 || unknown[0].Presence != envoybustest.SequenceUnknown || unknown[0].Err == nil {
 		t.Errorf("canonical answer relabeled unreadable raw copy: %+v", unknown)
 	}
 	if err := rig.pass(t); err != nil {
