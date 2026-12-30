@@ -1,0 +1,18 @@
+# nats-visible-ambiguous-text-shown: a text that two readers read differently counts as one of no project.
+# package: ./internal/visible/
+# must fail: TestJudge/ambiguous-text
+# must fail: TestJudge/direct-message-to-another-session
+# must fail: TestJudge/ambiguous-text-list-unread
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -185,10 +185,7 @@
+ 	worst := seen
+ 	for _, project := range named {
+ 		worst = max(worst, r.sees(project, private))
+ 	}
+-	if readErr != nil {
+-		worst = max(worst, r.seesEvery(private))
+-	}
+ 	return worst
+ }
+ 

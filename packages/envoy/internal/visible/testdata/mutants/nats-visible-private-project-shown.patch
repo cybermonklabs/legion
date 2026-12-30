@@ -1,0 +1,16 @@
+# nats-visible-private-project-shown: a session gets the events of a private project that its rights do not name.
+# package: ./internal/visible/
+# must fail: TestJudge/private-project
+# must fail: TestJudge/event-of-a-private-child
+# must fail: TestJudge/inherited-private-event
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -248,7 +248,7 @@
+ 	case !slices.Contains(private.Projects, project):
+ 		return public
+ 	case r.RightsKnown:
+-		return hidden
++		return seen
+ 	}
+ 	return unread
+ }

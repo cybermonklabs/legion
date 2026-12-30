@@ -1,0 +1,13 @@
+# nats-visible-quote-lost-for-good: a quote that cannot be judged yet is cut out, and the answer does not say that the copy waits.
+# package: ./internal/visible/
+# must fail: TestJudge/quote-of-an-unnamed-project-list-unread
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -223,7 +223,6 @@
+ 		return sees == seen
+ 	}, func() bool {
+ 		sees := reader.seesEvery(private)
+-		quoteWaits = sees == unread
+ 		return sees == seen
+ 	})
+ 	mayGoOutWhole := waits || quoteWaits || reader.Member == FullMember && private.State != ListWhole

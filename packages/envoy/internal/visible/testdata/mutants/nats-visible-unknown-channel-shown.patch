@@ -1,0 +1,16 @@
+# nats-visible-unknown-channel-shown: a message whose projects the caller could not tell counts as one of no project.
+# package: ./internal/visible/
+# must fail: TestJudge/channel-not-known
+# must fail: TestJudge/projects-not-stated
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -154,9 +154,6 @@
+ 	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
+ 		worst = max(worst, reader.seesBeyondRights())
+ 	}
+-	if !copied.ProjectsKnown {
+-		worst = max(worst, min(unread, reader.seesEvery(private)))
+-	}
+ 	var mentions readMentions
+ 	if !ofNone && copied.Text.Owner != "" {
+ 		mentions = func(sees func(string) bool, seesUnknown func() bool) ([]byte, bool, error) {

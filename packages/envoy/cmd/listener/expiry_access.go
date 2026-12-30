@@ -4,12 +4,18 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMessage) session.ExpiryAccessFacts {
 	scope := copyScopeOf(sessionID, stored.Subject, stored.Keep.Origin, stored.Data)
-	named, unread := privateFrameProjects(scope)
+	named, err := scope.copied().ProjectFacts(visible.Reader{Session: sessionID})
+	unread := ""
+	if err != nil {
+		unread = frameUnread(err).reason
+	}
 	event, place := edgeFrameRules(scope, m.cfg.repositoryRenames.CanonicalTopic)
 	facts := session.ExpiryAccessFacts{
 		Projects: slices.Compact(slices.Sorted(slices.Values(named))), Unread: unread,
@@ -53,18 +59,25 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 	if service {
 		return framePasses()
 	}
-	return privateAccessVerdict(held, m.private.current, facts.Projects, facts.Unread, func(private []string, readable bool) frameVerdict {
-		if facts.ReferencesUnread != "" {
-			return frameDrops(facts.ReferencesUnread)
+	reader := visible.Reader{Projects: held.projects, RightsKnown: held.known, Member: visible.FullMember, ScopeOpensMail: true}
+	recorded := visible.RecordedFacts{Projects: facts.Projects, MentionedProjects: facts.Referenced}
+	if facts.Unread != "" {
+		recorded.ProjectErr = roleframe.ErrUnreadable
+	}
+	if facts.ReferencesUnread != "" {
+		recorded.MentionErr = roleframe.ErrUnreadable
+	}
+	answer, err := visible.JudgeRecorded(reader, m.private.visibilityList(), recorded)
+	switch {
+	case err != nil:
+		if recorded.ProjectErr != nil {
+			return frameDrops(facts.Unread)
 		}
-		for _, project := range facts.Referenced {
-			if slices.Contains(held.projects, project) || (readable && !slices.Contains(private, project)) {
-				continue
-			}
-			if !readable || !held.known {
-				return frameGivesBack()
-			}
-		}
-		return framePasses()
-	})
+		return frameDrops(facts.ReferencesUnread)
+	case answer == visible.NotNow:
+		return frameGivesBack()
+	case answer == visible.Withheld:
+		return frameDrops(withheldPrivateProject)
+	}
+	return framePasses()
 }

@@ -1,0 +1,15 @@
+# nats-visible-limited-member-gets-events-by-source: an event of GitHub, Slack or a meeting on the session's own subject counts as its own mail.
+# package: ./internal/visible/
+# must fail: TestJudge/limited-github-source-of-an-own-project
+# must fail: TestJudge/limited-slack-source-on-own-subject
+# must fail: TestJudge/limited-meeting-source-on-own-subject
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -326,6 +326,6 @@
+ func (c Copy) isOf(kind contracts.EventFamily) bool {
+ 	source := kind == contracts.GithubEvents && c.Text.Source == "github" ||
+ 		kind == contracts.ChannelEvents && (c.Text.Source == "slack" || c.Text.Source == "ghostwispr")
+-	return source || contracts.VisibilityEventFamily(c.Subject) == kind ||
++	return source && false || contracts.VisibilityEventFamily(c.Subject) == kind ||
+ 		contracts.VisibilityEventFamily(c.Origin) == kind || contracts.VisibilityEventFamily(c.Text.Topic) == kind
+ }
