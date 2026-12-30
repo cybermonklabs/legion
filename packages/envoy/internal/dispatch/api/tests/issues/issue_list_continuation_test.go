@@ -959,6 +959,11 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			}
 
 			link, token := apitest.NextLinkOf(t, answer.resp)
+			if r.name == "plain_index_continued" && r.path == everyProject.path {
+				apitest.SeedExec(t, database, "transpose the first two continuation keys", `
+					update issue_continuation_keys set keys = array[keys[2], keys[1]] || keys[3:]
+					where continuation_id = $1::uuid and chunk = 0`, token.ID.String())
+			}
 			stored := readStoredContinuation(t, database, token.ID)
 			wantLink := "<" + r.path + "?" + r.query.Encode() + "&page_token=" +
 				continuation.Token{ID: token.ID, Place: uint32(r.limit), Expires: stored.expiresAt}.Encode() + `>; rel="next"`
