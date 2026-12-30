@@ -745,7 +745,7 @@ func readOneByOne(ctx context.Context, consumer jetstream.Consumer, names consum
 	if conn == nil {
 		return stopped
 	}
-	broke, changed := conn.StatusChanged(nats.RECONNECTING), conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+	broke, changed := conn.StatusChanged(nats.CONNECTED), conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
 	defer conn.RemoveStatusListener(broke)
 	defer conn.RemoveStatusListener(changed)
 	var inHand sync.Mutex
