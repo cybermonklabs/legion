@@ -789,7 +789,7 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 		if err != nil {
 			t.Fatal(err)
 		}
-		projected, err := core.ServerProjectDeliveryCheckRunsForTest(served.Server, ctx, tx, viewer, settings.DeployRepo, core.PipelinePopulationChecksForTest(&unprojected))
+		projected, err := core.ServerProjectDeliveryCheckRunsForTest(served.Server, ctx, tx, viewer, settings.DeployRepo, *core.PipelinePopulationChecksForTest(&unprojected))
 		tx.Rollback(ctx)
 		if err != nil {
 			t.Fatal(err)
