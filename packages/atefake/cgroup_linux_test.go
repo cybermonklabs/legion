@@ -105,3 +105,28 @@ func TestProcessGroupMembersSkipsAProcessThatExitsDuringTheScan(t *testing.T) {
 		t.Fatal("scan with EACCES on a task directory returned no error")
 	}
 }
+
+// A process that exits while frozen reads its /proc files can make a read
+// answer ESRCH. frozen then reports the process as not frozen, as for ENOENT.
+func TestFrozenSeesAProcessThatExitsDuringItsReads(t *testing.T) {
+	for _, file := range []string{"stat", "cgroup"} {
+		t.Run(file, func(t *testing.T) {
+			realReadFile := readProcessFile
+			t.Cleanup(func() { readProcessFile = realReadFile })
+			faulted := false
+			readProcessFile = func(name string) ([]byte, error) {
+				if strings.HasSuffix(name, "/"+file) {
+					faulted = true
+					return nil, &fs.PathError{Op: "open", Path: name, Err: syscall.ESRCH}
+				}
+				return realReadFile(name)
+			}
+			if frozen(t, os.Getpid()) {
+				t.Fatal("a process whose /proc read answered ESRCH reads as frozen")
+			}
+			if !faulted {
+				t.Fatalf("frozen did not read /proc/<pid>/%s", file)
+			}
+		})
+	}
+}

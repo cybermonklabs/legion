@@ -41,14 +41,16 @@ func eventually(holds func() bool) bool {
 	return true
 }
 
+var readProcessFile = os.ReadFile
+
 func frozen(t *testing.T, pid int) bool {
 	t.Helper()
 	if runtime.GOOS != "linux" {
 		state := processState(t, pid)
 		return state == 'T' || state == 't'
 	}
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if errors.Is(err, os.ErrNotExist) {
+	stat, err := readProcessFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		return false
 	}
 	must(t, err)
@@ -62,8 +64,8 @@ func frozen(t *testing.T, pid int) bool {
 	case 'Z', 'X':
 		return false
 	}
-	membership, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
-	if errors.Is(err, os.ErrNotExist) {
+	membership, err := readProcessFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		return false
 	}
 	must(t, err)
