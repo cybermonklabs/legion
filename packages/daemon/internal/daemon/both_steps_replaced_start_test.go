@@ -230,6 +230,53 @@ func aStartThatHoldsAnApprovalItDoesNotNameLosesNone(t *testing.T) {
 	}
 }
 
+func aReplacedApprovalThatAStartHeldIsNeverTold(t *testing.T) {
+	const toldNewer = "A person approved version 8 of the Verification document"
+	for _, tc := range []struct {
+		name   string
+		latest int
+		next   []string
+		times  int
+	}{
+		{"the newer approval is below the latest version", 9, []string{"criteria 8/9", "spec 7/8"}, 1},
+		{"the newer approval opens the gate", 8, []string{"spec 7/8"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOwingStart(t)
+			r.admitPass()
+			r.runStarts()
+			r.wantOwed("while the start waits", "criteria 7/8 held", "spec 7/8")
+			newer := criteriaApproval
+			newer.Approved, newer.Latest = 8, tc.latest
+			r.write("record the newer approval", func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.PutGate(ctx, tx, approvedOlder(r.key, newer))
+			})
+			r.bringUp()
+			r.takeTheTask()
+			r.wantOwed("once the start was confirmed", "criteria 7/8", "spec 7/8")
+			r.sendsTheCatchUps()
+			r.wantOwed("once the run's catch-ups were sent", "criteria 7/8")
+			r.park()
+			r.runSuspend()
+			r.handBack()
+			r.wantOwed("once the next run was admitted", tc.next...)
+			r.runStarts()
+			r.bringUp()
+			r.takeTheTask()
+			r.sendsTheCatchUps()
+			r.wantOwed("once the start and the catch-ups of the next run ended")
+			heard := r.sentCatchUps()
+			for _, prompt := range r.prompts() {
+				heard = append(heard, prompt.Message)
+			}
+			if said := strings.Join(heard, "\n"); strings.Contains(said, toldCriteria) || strings.Count(said, toldNewer) != tc.times {
+				t.Errorf("the architect heard %q, want the replaced approval never and %q %d times", heard, toldNewer, tc.times)
+			}
+		})
+	}
+}
+
 func aReplacedStartLosesNoApproval(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
