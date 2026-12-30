@@ -53,6 +53,8 @@ func TestAVerdictHoldsThePullRequestsThatItsLineNames(t *testing.T) {
 			onBase[key] = a
 		}
 	}
+	refusedByGitHub := window(pull(1, issueAt("ACME", 35), changesRequested))
+	refusedByGitHub.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {}}}
 	for _, tc := range []struct {
 		name       string
 		evaluation mergewindow.Evaluation
@@ -74,7 +76,7 @@ func TestAVerdictHoldsThePullRequestsThatItsLineNames(t *testing.T) {
 			pull(30, issueAt("ACME", 35), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.HeadRef = "fix-#42" }),
 			pull(31, issueAt("ACME", 40), layerOf(7, "fix-#42"), answeredConflicting))),
 			31, mergewindow.Free, nil, "not ready: GitHub answers that #31 conflicts with fix-#42)"},
-		{"a request for changes", evaluate(window(pull(1, issueAt("ACME", 35), changesRequested))), 1, mergewindow.Free, []int{}, "not ready: GitHub reports changes requested)"},
+		{"a request for changes, where the merge bot decides", evaluate(refusedByGitHub), 1, mergewindow.Free, []int{}, "not ready: GitHub reports changes requested)"},
 		{"no conflict", evaluate(held), 1, mergewindow.Free, []int{}, "no ready pull request of higher delivery rank conflicts with it."},
 		{"a queue place given to another", evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), pull(5, issueAt("ACME", 10)), pull(6, issueAt("ACME", 45)))...)),
 			6, mergewindow.WaitsForCap, []int{1, 2, 5}, "#6 (ACME-45 at board rank 0045; GitHub approved) waits for the queue cap: the queue holds 2 entries and its cap is 3, " +
