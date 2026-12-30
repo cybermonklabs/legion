@@ -4,7 +4,9 @@
 use observer::{Ask, Fact, Got, Seen, Settings, Watched, Way, answer};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// A directory of its own for one test, which goes away with it.
 pub struct Scratch {
@@ -35,6 +37,15 @@ impl Scratch {
         }
         at
     }
+}
+
+/// An address that nobody has, and that nobody is given: the kernel picks ports from above these, for the other tests too.
+pub fn free() -> SocketAddr {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let next = |_| 10_000 + (std::process::id() % 256 * 64 + NEXT.fetch_add(1, Relaxed)) % 20_000;
+    let is_free = |port: &u16| TcpListener::bind(("0.0.0.0", *port)).is_ok();
+    let port = (0..1000).map(next).map(|port| port as u16).find(is_free).expect("a free port");
+    ([127, 0, 0, 1], port).into()
 }
 
 impl Drop for Scratch {
