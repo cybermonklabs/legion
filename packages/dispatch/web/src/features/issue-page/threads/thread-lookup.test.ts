@@ -214,9 +214,10 @@ test.each<[string, (read: CommentRead) => CommentRead]>([
     "a quote of a deleted post",
     ({ comment, replies }) => ({
       comment: comment.id === QUOTE_REPLY_ID ? withQuotedPostDeleted(comment) : comment,
-      replies: replies?.map((reply) =>
-        reply.id === QUOTE_REPLY_ID ? withQuotedPostDeleted(reply) : reply
-      ),
+      replies:
+        replies?.map((reply) =>
+          reply.id === QUOTE_REPLY_ID ? withQuotedPostDeleted(reply) : reply
+        ) ?? null,
     }),
   ],
 ])(
