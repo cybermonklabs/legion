@@ -1365,6 +1365,11 @@ the rendered users of every hub with a `listener`, a `machineId`, a `listenerMac
 `dispatchMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
 and a hub with none of them keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that lets Dispatch publish the private form of a project's Legion records adds the
+publish `private.*.notifications.dispatch.record.>` to `DispatchPermissions` alone; it changes the
+rendered user of every hub with a `dispatchMachineId` user and replaces such a hub's VM once, with
+the outage below, and a hub without one keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
