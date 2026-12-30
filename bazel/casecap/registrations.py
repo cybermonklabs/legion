@@ -25,6 +25,15 @@ def json_object(blob):
     return value
 
 
+class UnresolvedCallbacks(str):
+    """An UNKNOWN for callbacks the check cannot resolve. The action check decides whether it fails."""
+
+    def __new__(cls, message, target):
+        finding = super().__new__(cls, message)
+        finding.target = target
+        return finding
+
+
 def repo_path(value):
     return (isinstance(value, str) and value not in {"", "."}
             and all(char not in value for char in ("\0", "\n", "\r", "\\")) and not PurePosixPath(value).is_absolute()
@@ -659,17 +668,19 @@ def ownership_findings(target, old_rows, head_rows, threshold, literal_sites, ca
                         remaining[path].add(ceiling(row))
         if not body_unknown and any(len(budgets) > 1 or max(budgets) > threshold for budgets in remaining.values()):
             reported_entries.add(entry)
-            yield (f"UNKNOWN: {target}: indistinguishable Bun {label} registrations for {display!r} in {entry} "
-                   "have unequal or above-default timeouts and their inputs changed. "
-                   "Use direct literal callbacks whose inputs can be verified.")
+            yield UnresolvedCallbacks(
+                f"UNKNOWN: {target}: indistinguishable Bun {label} registrations for {display!r} in {entry} "
+                "have unequal or above-default timeouts and their inputs changed. "
+                "Use direct literal callbacks whose inputs can be verified.", target)
 
     for entry, path in sorted(unresolved_budgets):
         budgets = unresolved_budgets[entry, path]
         if entry not in reported_entries and (len(budgets) > 1 or max(budgets) > threshold):
             reported_entries.add(entry)
-            yield (f"UNKNOWN: {target}: indistinguishable Bun callbacks in {entry} have unequal or "
-                   "above-default timeouts and their inputs changed. Use direct literal callbacks whose "
-                   "inputs can be verified.")
+            yield UnresolvedCallbacks(
+                f"UNKNOWN: {target}: indistinguishable Bun callbacks in {entry} have unequal or "
+                "above-default timeouts and their inputs changed. Use direct literal callbacks whose "
+                "inputs can be verified.", target)
 
 
 def compare_target(prior, head, threshold, *, hook_grants=None, case_caps=None,

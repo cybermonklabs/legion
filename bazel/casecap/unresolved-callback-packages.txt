@@ -1,0 +1,2 @@
+# Unresolved Bun callbacks fail the action budget check only in these package paths, and in the Bazel packages below them. Elsewhere they are notices.
+packages/activity

@@ -7,6 +7,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import dedent
@@ -15,9 +16,12 @@ from uuid import uuid4
 
 from bazel_patterns import RuleGraph
 from casecap.bun_action_timeouts import (
-    OwnershipSources, action_defaults, check, command_timeout, fixture_hook_grants, graph_commands, parse_sources,
-    runtime_findings, syntax_inputs,
+    UNRESOLVED_CALLBACK_PACKAGES, OwnershipSources, action_defaults, check, command_timeout, enforced_package,
+    fixture_hook_grants, graph_commands, parse_sources, runtime_findings, syntax_inputs,
+    unresolved_callback_packages,
 )
+from casecap.bun_action_timeouts import main as action_main
+from casecap.bun_timeouts import tracked_files
 from casecap.capture_bun_registrations_test import write_build_events
 from casecap.registrations import compare_target, source_positions, valid_receipt
 
@@ -1262,6 +1266,197 @@ class BunActionTimeoutTest(TestCase):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("budget 1 is 20000 ms", problems[0])
 
+    def action_main_runs(self, runs):
+        """Run the action check's command once per (base list, head list) in `runs`, in one repository.
+        Each run changes the callback input of one unresolved registration above the default in
+        Activity and in another package. A list of None is no list."""
+        compiler = self.compiler().resolve()
+        name, args = "phase.test.ts", ["./phase.test.ts"]
+        packages = ("packages/activity", "packages/other")
+        targets = {package: (f"//{package}:test", f"{package}/{name}") for package in packages}
+        recorder = {"bazel/bun/registration-mode.sh": "#!/usr/bin/env bash\n",
+                    "bazel/bun/registrations.ts": "export {};\n"}
+        recorder_digest = hashlib.sha256(b"\0".join(text.encode() for text in recorder.values())).hexdigest()
+
+        def source(body):
+            return ('import { test } from "bun:test";\ntest("planted", run, 20000);\n'
+                    f'function run() {{ void "{body}"; }}\n')
+
+        def commit(files):
+            for path, text in files.items():
+                if text is None:
+                    Path(path).unlink(missing_ok=True)
+                else:
+                    Path(path).parent.mkdir(parents=True, exist_ok=True)
+                    Path(path).write_text(text)
+            subprocess.run(["git", "add", "-A", "--", "bazel", "packages"], check=True)
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "-c", "core.hooksPath=/dev/null", "commit", "-qm", "fixture", "--no-gpg-sign"],
+                           check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+
+        def bind(bundle, side, ref):
+            tree = subprocess.check_output(["git", "rev-parse", f"{ref}^{{tree}}"], text=True).strip()
+            invocation, registration = str(uuid4()), str(uuid4())
+            (bundle / side).mkdir()
+            selected, events = {}, {}
+            for target, entry in targets.values():
+                label_digest = hashlib.sha256(target.encode()).hexdigest()
+                launch = {"target": target, "bun": "1.4.4", "directory": entry.rpartition("/")[0], "arguments": args,
+                          "entries": [entry]}
+                rows = [{"entry": entry, "kind": "row", "name": "planted", "suite": [], "occurrence": 1,
+                         "site": [entry, 2, 1], "caller": None, "operand": 20000, "default": 5000, "timeout": 20000,
+                         "preload": False}]
+                content = json.dumps({**launch, "format": 2, "scopes": [], "rows": rows,
+                                      "defaults": [{"entry": entry, "worker": False, "setters": []}]}).encode()
+                relative, found = f"{side}/{label_digest}.json", f"{side}/{label_digest}.discovery.json"
+                (bundle / relative).write_bytes(content)
+                discovery = json.dumps({**launch, "format": 1}).encode()
+                (bundle / found).write_bytes(discovery)
+                digest = hashlib.sha256(discovery).hexdigest()
+                events[target] = {"name": "test.outputs/discovery.json", "digest": digest}
+                selected[target] = {"file": relative, "digest": hashlib.sha256(content).hexdigest(), "discovery": {
+                    "file": found, "digest": digest, "side": side, "snapshot": tree, "invocation": invocation}}
+            write_build_events(bundle / f"{side}.discovery.bep.json", invocation, bundle, events, metadata={
+                "LEGION_BUN_DISCOVERY": json.dumps([side, tree, registration, None], sort_keys=True,
+                                                   separators=(",", ":"))})
+            return {"snapshot": tree, "side": side, "invocation": registration, "discovery_invocation": invocation,
+                    "recorder_digest": recorder_digest, "targets": selected}
+
+        results = []
+        with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory:
+            root = Path(directory, "repo")
+            root.mkdir()
+            rules = Path(directory, "rules.jsonl")
+            rules.write_text("".join(json.dumps({"type": "RULE", "rule": {
+                "name": target, "ruleClass": "sh_test", "ruleInput": [f"//{package}:{name}"],
+                "attribute": [{"name": "args", "stringListValue": [
+                    "$(rlocationpath @bun//:bun)", "members", package, "--junit", "--", "bun", "test", *args,
+                ]}],
+            }}) + "\n" for package, (target, _) in targets.items()))
+            with contextlib.chdir(root):
+                local_compiler = Path("node_modules/typescript/lib/typescript.js")
+                local_compiler.parent.mkdir(parents=True)
+                local_compiler.symlink_to(compiler)
+                subprocess.run(["git", "init", "-q", "--template="], check=True)
+                commit({**recorder, "bazel/casecap/bun_timeouts.py": "", "bazel/test-case-exceptions.tsv": "",
+                        **{entry: source("initial") for _, entry in targets.values()}})
+                for number, (base_list, head_list) in enumerate(runs):
+                    base = commit({UNRESOLVED_CALLBACK_PACKAGES: base_list,
+                                   **{entry: source(f"base {number}") for _, entry in targets.values()}})
+                    commit({UNRESOLVED_CALLBACK_PACKAGES: head_list,
+                            **{entry: source(f"head {number}") for _, entry in targets.values()}})
+                    bundle = Path(directory, f"receipts-{number}")
+                    bundle.mkdir()
+                    manifest = {"format": 2, "base": bind(bundle, "base", base), "head": bind(bundle, "head", "HEAD")}
+                    (bundle / "manifest.json").write_text(json.dumps(manifest))
+                    findings, summary = Path(directory, f"findings-{number}"), Path(directory, f"summary-{number}")
+                    summary.write_text("")
+                    output = io.StringIO()
+                    with mock.patch.dict(os.environ, {
+                        "GITHUB_ACTIONS": "false", "LEGION_BUN_RECEIPTS": str(bundle),
+                        "LEGION_BUN_RECEIPT_SIDE": "head", "LEGION_BASE_SHA": base,
+                        "LEGION_INVENTORY_FINDINGS": str(findings), "GITHUB_STEP_SUMMARY": str(summary),
+                    }), mock.patch.object(sys, "argv", ["bun_action_timeouts", "--rules", str(rules),
+                                                        "--base-rules", str(rules)]), \
+                            contextlib.redirect_stdout(output):
+                        os.environ.pop("LEGION_BUN_RECEIPT_PACKAGES", None)
+                        status = action_main()
+                    lines = output.getvalue().splitlines()
+                    self.assertEqual(lines[-1], "test inventory: complete")
+                    results.append((status, lines, [json.loads(line)["message"]
+                                                    for line in findings.read_text().splitlines()],
+                                    summary.read_text()))
+        return results
+
+    def test_unresolved_callbacks_fail_only_in_the_listed_packages(self):
+        listed = "# Packages whose unresolved callbacks fail.\npackages/activity\n"
+        unlisted = "# No package.\n"
+        finding = ("UNKNOWN: //{package}:test: indistinguishable Bun callbacks in {package}/phase.test.ts have "
+                   "unequal or above-default timeouts and their inputs changed.")
+        # Activity stays on the base list in the first run, so removing it in the change does not stop it failing.
+        runs = {
+            "Activity listed at the base and removed in the change": ((listed, unlisted), {"packages/activity"}),
+            "Activity absent from both lists": ((unlisted, unlisted), set()),
+            "an invalid list line": ((unlisted, unlisted + "packages/activity # converted\n"), None),
+        }
+        for (shape, (_, enforced)), (status, lines, findings, summary) in zip(
+                runs.items(), self.action_main_runs([lists for lists, _ in runs.values()]), strict=True):
+            with self.subTest(shape=shape):
+                notices = [line for line in lines if line.startswith("::notice::")]
+                errors = [line for line in lines if line.startswith("::error::")]
+                self.assertEqual(errors, [f"::error::Bun action budget: {finding}" for finding in findings])
+                if enforced is None:
+                    self.assertTrue(status)
+                    self.assertEqual(findings, [f"UNKNOWN: HEAD:{UNRESOLVED_CALLBACK_PACKAGES}:2: expected a package "
+                                                "path, got 'packages/activity # converted'"])
+                    self.assertEqual((notices, summary), ([], ""))
+                    continue
+                self.assertIn("Bun registrations: compared 2 base and 2 head receipts", lines)
+                self.assertEqual(status, bool(enforced))
+                self.assertEqual(len(findings), len(enforced), findings)
+                for package, message in zip(sorted(enforced), findings, strict=True):
+                    self.assertTrue(message.startswith(finding.format(package=package)), message)
+                unenforced = sorted({"packages/activity", "packages/other"} - enforced)
+                self.assertEqual(len(notices), len(unenforced), lines)
+                for package, notice in zip(unenforced, notices, strict=True):
+                    self.assertTrue(notice.startswith(f"::notice::Bun action budget (not enforced in {package}): "
+                                                      f"{finding.format(package=package)}"), notice)
+                    self.assertIn(f"| {package} | 1 |\n", summary)
+                    self.assertIn(f"- {finding.format(package=package)}", summary)
+                counts = ", ".join(f"{package} 1" for package in unenforced)
+                self.assertIn(f"Bun action budget: {len(unenforced)} unresolved callback notices outside the packages "
+                              f"in {UNRESOLVED_CALLBACK_PACKAGES}, which do not fail this check: {counts}", lines)
+
+    def test_the_package_list_is_read_from_both_revisions(self):
+        listed = "# Packages whose unresolved callbacks fail.\npackages/activity\n"
+        unlisted = "# No package.\n"
+        cases = (
+            ("listed at both revisions", (listed, listed), {"packages/activity"}),
+            ("removed only in the change", (listed, unlisted), {"packages/activity"}),
+            ("list deleted in the change", (listed, None), {"packages/activity"}),
+            ("added in the change", (None, listed), {"packages/activity"}),
+            ("added beside the listed package", (listed, listed + "\npackages/dispatch\n"),
+             {"packages/activity", "packages/dispatch"}),
+            ("absent from both lists", (unlisted, unlisted), set()),
+            ("no list at either revision", (None, None), set()),
+        )
+        invalid = (("head", (listed, listed + "packages/activity # converted\n"), 3),
+                   ("base", ("/packages/other\n" + listed, listed), 1),
+                   ("base", (listed + "packages/activity/\n", None), 3))
+        with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
+            subprocess.run(["git", "init", "-q", "--template="], check=True)
+            path = Path(UNRESOLVED_CALLBACK_PACKAGES)
+            path.parent.mkdir(parents=True)
+            trees = {}
+            for text in {text for _, lists, *_ in (*cases, *invalid) for text in lists}:
+                if text is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_text(text)
+                subprocess.run(["git", "add", "-A", "--", "."], check=True)
+                trees[text] = subprocess.check_output(["git", "write-tree"], text=True).strip()
+            tracked = {tree: tracked_files(tree) for tree in trees.values()}
+
+            def packages(base_list, head_list):
+                revisions = trees[base_list], trees[head_list]
+                return unresolved_callback_packages(revisions, tuple(tracked[tree] for tree in revisions))
+
+            for shape, lists, expected in cases:
+                with self.subTest(shape=shape):
+                    self.assertEqual(packages(*lists), expected)
+            for side, lists, line in invalid:
+                with self.subTest(side=side, line=line), self.assertRaisesRegex(
+                        ValueError, f"^{trees[lists[side == 'head']]}:{UNRESOLVED_CALLBACK_PACKAGES}:{line}: "
+                                    "expected a package path"):
+                    packages(*lists)
+
+        enforced = {"packages/activity"}
+        self.assertTrue(enforced_package("packages/activity", enforced))
+        self.assertTrue(enforced_package("packages/activity/web", enforced))
+        self.assertFalse(enforced_package("packages/activity-web", enforced))
+        self.assertFalse(enforced_package("packages", enforced))
+        self.assertFalse(enforced_package("packages/other", enforced))
 
 if __name__ == "__main__":
     main()

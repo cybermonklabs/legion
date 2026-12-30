@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import html
 import json
 import os
 import posixpath
@@ -19,7 +20,9 @@ from casecap.bun_timeouts import (
 )
 from casecap.capture_bun_registrations import GLOBAL_LAUNCH_INPUTS
 from casecap.graph import EXCEPTIONS, read_rows
-from casecap.registrations import compare_target, milliseconds, read_bundle, source_positions, source_site, workflow_identity
+from casecap.registrations import (
+    UnresolvedCallbacks, compare_target, milliseconds, read_bundle, source_positions, source_site, workflow_identity,
+)
 
 CHECKER = Path(__file__).resolve().parent
 FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--"))
@@ -31,6 +34,9 @@ VALUE_FLAGS = frozenset((
 ))
 _RECEIPT_DRIVER = "bazel/casecap/capture_bun_registrations.py"
 _RECORDER_PATHS = ("bazel/bun/registration-mode.sh", "bazel/bun/registrations.ts")
+# The packages where an UNKNOWN for unresolved callbacks fails the action check. Elsewhere it is a notice.
+UNRESOLVED_CALLBACK_PACKAGES = "bazel/casecap/unresolved-callback-packages.txt"
+_PACKAGE_PATH = re.compile(r"[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)*")
 _FIXTURE_HOOK_BOUNDS = {
     ("packages/activity/server/surfaces/overview/deploys.test.ts", None, ("beforeAll",)): 20_000,
 }
@@ -710,9 +716,37 @@ def receipt_packages():
     return set(packages)
 
 
-def runtime_targets(targets, packages):
-    return {target for target in targets if packages is None or target[2:].partition(":")[0] in packages}
+def target_package(target):
+    return target[2:].partition(":")[0]
 
+
+def runtime_targets(targets, packages):
+    return {target for target in targets if packages is None or target_package(target) in packages}
+
+
+def unresolved_callback_packages(revisions, tracked):
+    """The packages where an UNKNOWN for unresolved callbacks fails: those listed at either revision.
+
+    A change can add its own package to the list. It cannot remove one, because the list at the
+    base still applies to that change. A listed path covers the Bazel packages below it."""
+    packages = set()
+    for revision, paths in zip(revisions, tracked, strict=True):
+        if UNRESOLVED_CALLBACK_PACKAGES not in paths:
+            continue
+        text = git_files(revision, {UNRESOLVED_CALLBACK_PACKAGES})[UNRESOLVED_CALLBACK_PACKAGES]
+        for number, line in enumerate(text.splitlines(), 1):
+            package = line.strip()
+            if not package or package.startswith("#"):
+                continue
+            if not _PACKAGE_PATH.fullmatch(package):
+                raise ValueError(f"{revision}:{UNRESOLVED_CALLBACK_PACKAGES}:{number}: "
+                                 f"expected a package path, got {package!r}")
+            packages.add(package)
+    return packages
+
+
+def enforced_package(package, enforced):
+    return any(package == listed or package.startswith(f"{listed}/") for listed in enforced)
 
 
 def launch_inputs(graph, files, problems, side):
@@ -726,7 +760,9 @@ def launch_inputs(graph, files, problems, side):
     return commands, unknown
 
 
-def check(graph, base, previous_graph, problems):
+def check(graph, base, previous_graph, problems, notices=None):
+    """Append failing findings to `problems`. With a `notices` list, an UNKNOWN for unresolved
+    callbacks outside the listed packages goes there instead and does not fail the check."""
     try:
         if not base or previous_graph is None:
             raise ValueError("the trusted base or its Bun rule graph is missing")
@@ -736,6 +772,7 @@ def check(graph, base, previous_graph, problems):
 
         revisions = base, "HEAD"
         tracked = tuple(tracked_files(revision) for revision in revisions)
+        enforced = unresolved_callback_packages(revisions, tracked)
         manifests = {"package.json", "test-case-exceptions.tsv", "bunfig.toml"}
         old, head = (
             shaped_manifests(git_files(revision, {path for path in paths if PurePosixPath(path).name in manifests},
@@ -796,9 +833,14 @@ def check(graph, base, previous_graph, problems):
         changed_paths = set(map(os.fsdecode, subprocess.check_output(
             ["git", "diff", "--name-only", "--no-renames", "-z", *revisions, "--"],
         ).rstrip(b"\0").split(b"\0"))) - {""}
-        problems.extend(runtime_findings(receipts, (before_ids, launches[0]), (after_ids, launches[1]),
-                                         scanned, graphs=graphs, caps=caps, changed_paths=changed_paths,
-                                         ownership_sources=ownership_sources))
+        for finding in runtime_findings(receipts, (before_ids, launches[0]), (after_ids, launches[1]),
+                                        scanned, graphs=graphs, caps=caps, changed_paths=changed_paths,
+                                        ownership_sources=ownership_sources):
+            if (notices is not None and isinstance(finding, UnresolvedCallbacks)
+                    and not enforced_package(target_package(finding.target), enforced)):
+                notices.append(finding)
+            else:
+                problems.append(finding)
         if packages is not None:
             print(f"Bun registrations: runtime capture scoped to {len(packages)} touched packages")
         print(f"Bun registrations: compared {len(receipts[0])} base and {len(receipts[1])} head receipts")
@@ -814,21 +856,52 @@ def read_rules(path):
         return RuleGraph(line for line in rules if line.strip())
 
 
+def command_text(message):
+    return message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def report_notices(notices):
+    """Print each finding the check does not enforce, and count them per package."""
+    if not notices:
+        return
+    packages = Counter(target_package(notice.target) for notice in notices)
+    for notice in notices:
+        print(f"::notice::Bun action budget (not enforced in {target_package(notice.target)}): "
+              f"{command_text(notice)}")
+    counts = ", ".join(f"{package} {count}" for package, count in sorted(packages.items()))
+    print(f"Bun action budget: {len(notices)} unresolved callback notices outside the packages in "
+          f"{UNRESOLVED_CALLBACK_PACKAGES}, which do not fail this check: {counts}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary:
+        return
+    rows = "".join(f"| {html.escape(package)} | {count} |\n" for package, count in sorted(packages.items()))
+    items = "".join(f"- {html.escape(notice)}\n" for notice in notices)
+    with open(summary, "a", encoding="utf-8") as stream:
+        stream.write(
+            "### Bun action budget notices\n\n"
+            f"Unresolved Bun callbacks fail this check only in the packages listed in "
+            f"`{UNRESOLVED_CALLBACK_PACKAGES}`. These {len(notices)} findings in other packages do not.\n\n"
+            f"| Package | Notices |\n| --- | ---: |\n{rows}\n"
+            f"<details><summary>Notices</summary>\n\n{items}\n</details>\n\n"
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rules", type=Path, required=True)
     parser.add_argument("--base-rules", type=Path, required=True)
     args = parser.parse_args()
-    problems = []
+    problems, notices = [], []
     try:
-        check(read_rules(args.rules), os.environ.get("LEGION_BASE_SHA"), read_rules(args.base_rules), problems)
+        check(read_rules(args.rules), os.environ.get("LEGION_BASE_SHA"), read_rules(args.base_rules), problems,
+              notices)
     except (OSError, ValueError) as error:
         problems.append(f"UNKNOWN: {error}")
     with open(os.environ["LEGION_INVENTORY_FINDINGS"], "w", encoding="utf-8") as findings:
         for message in problems:
             findings.write(json.dumps({"file": "", "message": message}) + "\n")
-            escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-            print(f"::error::Bun action budget: {escaped}")
+            print(f"::error::Bun action budget: {command_text(message)}")
+    report_notices(notices)
     print("test inventory: complete")
     return bool(problems)
 
