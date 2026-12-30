@@ -1,7 +1,12 @@
-import type { EventIndexRow } from "../kinds/registry.ts";
+import type { DispatchEventIndexRow } from "../kinds/dispatch/source.ts";
+import type { EventIndexRow, SourceEvent } from "../kinds/registry.ts";
+import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 import {
   dispatchEventScope,
+  EVENT_REPLAY_TIMEOUT,
+  initializeDispatchCursor,
   type PrefetchedEventPage,
+  readEventBeforeDeadline,
   replayBoundary,
 } from "./wake-event-start.ts";
 import { observeDispatchDecision } from "./wake-hooks.ts";
@@ -11,7 +16,6 @@ export { DISPATCH_KINDS } from "./wake-event-start.ts";
 
 const EVENT_MAX_AGE_MS = 15 * 60_000;
 const EVENT_REPLAY_BUDGET_MS = 90_000;
-const EVENT_REPLAY_TIMEOUT = "Dispatch event replay reached its time limit";
 
 function routedKind(row: EventIndexRow): string | undefined {
   switch (row.kind) {
@@ -31,50 +35,116 @@ function checkedId(id: unknown): number {
   return id;
 }
 
-async function readBeforeDeadline<T>(deadline: number, read: () => T | Promise<T>): Promise<T> {
-  const remaining = Math.ceil(deadline - performance.now());
-  if (remaining <= 0) throw new Error(EVENT_REPLAY_TIMEOUT);
-  const timeout = Promise.withResolvers<never>();
-  const timer = setTimeout(() => timeout.reject(new Error(EVENT_REPLAY_TIMEOUT)), remaining);
-  try {
-    return await Promise.race([read(), timeout.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function* eventPages(
-  state: WakeState,
   dispatch: NonNullable<WakeState["runtime"]["dispatch"]>,
   initial: number,
   deadline: number,
-  verified: boolean,
   markGap: () => void,
   prefetched?: PrefetchedEventPage
 ) {
   let after = initial;
   while (performance.now() < deadline) {
-    const page = await readBeforeDeadline(deadline, () =>
+    const page: readonly DispatchEventIndexRow[] = await readEventBeforeDeadline(deadline, () =>
       prefetched?.after === after ? prefetched.page : dispatch.events(after)
     );
-    let previous = after;
-    for (const { id } of page) {
-      if (id > previous + 1) {
-        markGap();
-        break;
-      }
-      previous = Math.max(previous, id);
-    }
+    let tail = after;
+    let gap = false;
     for (const row of page) {
-      if (performance.now() >= deadline) return;
-      yield row;
+      const id = checkedId(row.id);
+      if (id <= tail) throw new Error("Dispatch event IDs are invalid or out of order");
+      gap ||= id > tail + 1;
+      tail = id;
     }
+    if (gap) markGap();
+    yield page;
     if (dispatch.pageSize === undefined || page.length < dispatch.pageSize) return;
-    const tail = checkedId(page.at(-1)?.id);
     if (tail <= after) throw new Error("Dispatch's event page did not advance its cursor");
-    await state.append({ kind: "proxy", type: "cursor", cursor: tail, verified });
     after = tail;
   }
+}
+
+async function recordEventFailure(state: WakeState, id: number, cause: string): Promise<void> {
+  const { runtime } = state;
+  const now = runtime.clock?.() ?? runtime.now;
+  const at = now.toISOString();
+  state.sourceFailures.add({ at, cause, read: `Dispatch event ${id}` });
+  const first = state.records.find(
+    ({ type, event_id }) => type === "event_wait" && event_id === id
+  );
+  if (!first) {
+    checkWakeDeadline();
+    await state.append({ kind: "proxy", type: "event_wait", event_id: id });
+  } else if (now.getTime() - Date.parse(first.at) >= EVENT_MAX_AGE_MS) {
+    checkWakeDeadline();
+    await state.report({
+      type: "event_unhandled",
+      at,
+      key: `event_unhandled:${id}`,
+      message: `Dispatch event ${id} remains unhandled after its first read at ${first.at}: ${cause}`,
+    });
+  }
+}
+
+async function recordEvent(state: WakeState, event: SourceEvent, scope: WakeScope): Promise<void> {
+  const mode = scope.mode(event.item.project);
+  if (mode === "off") return;
+  const { runtime } = state;
+  const observedAt = (runtime.clock?.() ?? runtime.now).toISOString();
+  const id = event.id;
+  const item = event.item.item;
+  const historical = state.records.some(
+    (entry) =>
+      entry.kind === scope.kind &&
+      entry.item === item &&
+      entry.type === "handled" &&
+      typeof entry.event_id === "number" &&
+      entry.event_id > id
+  );
+  if (Date.parse(observedAt) - Date.parse(event.at) >= EVENT_MAX_AGE_MS) {
+    checkWakeDeadline();
+    await state.report({
+      type: "event_unhandled",
+      at: observedAt,
+      key: `event_unhandled:${id}`,
+      kind: scope.kind,
+      item,
+      message: `Dispatch event ${id} for ${item} arrived at ${event.at} and was still unhandled at ${observedAt}.`,
+    });
+  }
+  const fields = {
+    kind: scope.kind,
+    item,
+    project: event.item.project,
+    revision: event.item.revision,
+    mode,
+    state: event.state,
+    event_id: id,
+    event_at: event.at,
+    ...(event.closureRead && { closure_read: event.closureRead }),
+    ...(historical && { historical_event: true }),
+  };
+  checkWakeDeadline();
+  if (event.state === "waiting" && !historical) {
+    await state.discover(scope, event.item, "event", id, observedAt);
+  }
+  checkWakeDeadline();
+  const observedOwnerAnswer =
+    event.state === "closed" && (await observeDispatchDecision(state, event, scope));
+  if (
+    !observedOwnerAnswer &&
+    event.ownerAnswer !== undefined &&
+    !state.records.some((entry) => entry.type === "owner_answer" && entry.event_id === id)
+  ) {
+    checkWakeDeadline();
+    await state.append({
+      ...fields,
+      type: "owner_answer",
+      owner_answer: event.ownerAnswer,
+      previous_answer: event.previousAnswer,
+    });
+  }
+  checkWakeDeadline();
+  await state.append({ ...fields, type: "handled" });
 }
 
 export async function replayEvents(
@@ -93,102 +163,68 @@ export async function replayEvents(
   }
   if (scopes.size === 0) return cursor;
   const deadline = performance.now() + EVENT_REPLAY_BUDGET_MS;
-  let observing: EventIndexRow | undefined;
+  let observing: number | undefined;
+  let pending = false;
+  const saveCursor = async () => {
+    if (cursor === null || lastOf(state.records, "cursor")?.cursor === cursor) return;
+    checkWakeDeadline();
+    await state.append({ kind: "proxy", type: "cursor", cursor, verified });
+  };
   try {
     if (cursor === null) {
       if (!start) throw new Error("Dispatch event replay has no recorded start boundary");
-      const boundary = checkedId(start.event_cursor);
-      await state.append({ kind: "proxy", type: "cursor", cursor: boundary, verified });
-      cursor = boundary;
+      cursor = checkedId(start.event_cursor);
+      await initializeDispatchCursor(state);
     }
-    const events = eventPages(state, dispatch, cursor, deadline, verified, readGap, prefetched);
-    for await (const row of events) {
-      const id = checkedId(row.id);
-      if (id <= cursor) continue;
-      observing = row;
-      const kind = routedKind(row);
-      const scope = kind && scopes.get(kind);
-      if (
-        scope &&
-        !state.handledEvents.has(id) &&
-        (!row.project || scope.mode(row.project) !== "off")
-      ) {
-        const event = await readBeforeDeadline(deadline, () => scope.fromEvent?.(row));
-        const observedAt = (runtime.clock?.() ?? runtime.now).toISOString();
-        const mode = event && scope.mode(event.item.project);
-        if (event && mode && mode !== "off") {
-          if (event.id !== id) throw new Error(`Dispatch returned event ${event.id} for ${id}`);
-          const eventAge = Date.parse(observedAt) - Date.parse(event.at);
-          if (eventAge >= EVENT_MAX_AGE_MS) {
-            await state.report({
-              type: "event_unhandled",
-              at: observedAt,
-              key: `event_unhandled:${id}`,
-              kind: scope.kind,
-              item: event.item.item,
-              message: `Dispatch event ${id} for ${event.item.item} arrived at ${event.at} and was still unhandled at ${observedAt}.`,
-            });
+    replay: for await (const page of eventPages(dispatch, cursor, deadline, readGap, prefetched)) {
+      for (const row of page) {
+        checkWakeDeadline();
+        if (performance.now() >= deadline) break replay;
+        const { id } = row;
+        const kind = routedKind(row);
+        const scope = kind ? scopes.get(kind) : undefined;
+        observing = id;
+        let event: SourceEvent | null | undefined;
+        try {
+          if (!state.handledEvents.has(id)) {
+            if (row.decodeError) throw new Error(row.decodeError);
+            if (scope && (!row.project || scope.mode(row.project) !== "off")) {
+              event = await readEventBeforeDeadline(deadline, () => scope.fromEvent?.(row));
+              if (event && event.id !== id)
+                throw new Error(`Dispatch returned event ${event.id} for ${id}`);
+            }
           }
-          const fields = {
-            kind: scope.kind,
-            item: event.item.item,
-            project: event.item.project,
-            revision: event.item.revision,
-            mode,
-            state: event.state,
-            event_id: id,
-            event_at: event.at,
-            ...(event.closureRead && { closure_read: event.closureRead }),
-          };
-          if (event.state === "waiting") {
-            await state.discover(scope, event.item, "event", id, observedAt);
-          }
-          const observedOwnerAnswer =
-            event.state === "closed" && (await observeDispatchDecision(state, event, scope));
-          if (
-            !observedOwnerAnswer &&
-            event.ownerAnswer !== undefined &&
-            !state.records.some((entry) => entry.type === "owner_answer" && entry.event_id === id)
-          ) {
-            await state.append({
-              ...fields,
-              type: "owner_answer",
-              owner_answer: event.ownerAnswer,
-              previous_answer: event.previousAnswer,
-            });
-          }
-          await state.append({ ...fields, type: "handled" });
+        } catch (error) {
+          if (error instanceof WakeDeadlineExceeded) throw error;
+          pending = true;
+          observing = undefined;
+          await recordEventFailure(
+            state,
+            id,
+            error instanceof Error ? error.message : String(error)
+          );
+          if (error === EVENT_REPLAY_TIMEOUT) break replay;
+          continue;
         }
+        if (event && scope) await recordEvent(state, event, scope);
+        if (!pending) cursor = id;
+        observing = undefined;
       }
-      cursor = id;
-      observing = undefined;
+      if (page.length === dispatch.pageSize) await saveCursor();
     }
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    const failedAt = runtime.clock?.() ?? runtime.now;
-    const first =
-      observing &&
-      state.records.find(
-        (entry) => entry.type === "event_wait" && entry.event_id === observing?.id
-      );
-    if (observing && !first) {
-      await state.append({ kind: "proxy", type: "event_wait", event_id: observing.id });
-    } else if (first && failedAt.getTime() - Date.parse(first.at) >= EVENT_MAX_AGE_MS) {
-      await state.report({
-        type: "event_unhandled",
-        at: failedAt.toISOString(),
-        key: `event_unhandled:${first.event_id}`,
-        message: `Dispatch event ${first.event_id} remains unhandled after its first read at ${first.at}: ${detail}`,
+    if (error instanceof WakeDeadlineExceeded) throw error;
+    const cause = error instanceof Error ? error.message : String(error);
+    if (observing !== undefined) {
+      await recordEventFailure(state, observing, cause);
+    } else {
+      state.sourceFailures.add({
+        at: (runtime.clock?.() ?? runtime.now).toISOString(),
+        cause,
+        read: `The Dispatch event log after ${cursor ?? "startup"}`,
       });
     }
-    state.sourceFailures.add({
-      at: failedAt.toISOString(),
-      cause: detail,
-      read: `The Dispatch event log after ${cursor ?? "startup"}`,
-    });
   }
-  if (cursor !== null && lastOf(state.records, "cursor")?.cursor !== cursor) {
-    await state.append({ kind: "proxy", type: "cursor", cursor, verified });
-  }
+  await saveCursor();
   return cursor;
 }

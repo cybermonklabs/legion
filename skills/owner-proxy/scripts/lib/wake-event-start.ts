@@ -1,7 +1,34 @@
 import type { EventIndexRow } from "../kinds/registry.ts";
+import { checkWakeDeadline, remainingWakeMs, WakeDeadlineExceeded } from "./wake-deadline.ts";
 import { lastOf, type WakeScope, type WakeState } from "./wake-state.ts";
 
 export const DISPATCH_KINDS = ["approvals", "questions"] as const;
+export const EVENT_REPLAY_TIMEOUT = new Error("Dispatch event replay reached its time limit");
+
+export async function readEventBeforeDeadline<T>(
+  deadline: number,
+  read: () => T | Promise<T>
+): Promise<T> {
+  checkWakeDeadline();
+  const replayRemaining = deadline - performance.now();
+  if (replayRemaining <= 0) throw EVENT_REPLAY_TIMEOUT;
+  const wakeRemaining = remainingWakeMs();
+  const timeout = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () =>
+      timeout.reject(
+        wakeRemaining <= replayRemaining ? new WakeDeadlineExceeded() : EVENT_REPLAY_TIMEOUT
+      ),
+    Math.ceil(Math.min(replayRemaining, wakeRemaining))
+  );
+  try {
+    const value = await Promise.race([read(), timeout.promise]);
+    checkWakeDeadline();
+    return value;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function dispatchEventScope(scope: WakeScope): boolean {
   return !!scope.fromEvent && DISPATCH_KINDS.some((kind) => kind === scope.kind);
@@ -24,6 +51,16 @@ export function replayBoundary(records: WakeState["records"]) {
   return { recorded, start, verified };
 }
 
+export async function initializeDispatchCursor(state: WakeState): Promise<void> {
+  if (!state.runtime.dispatch || !state.runtime.sources.some(dispatchEventScope)) return;
+  const { recorded, start, verified } = replayBoundary(state.records);
+  const boundary = start?.event_cursor;
+  if (typeof recorded?.cursor === "number") return;
+  if (typeof boundary !== "number" || !Number.isSafeInteger(boundary) || boundary < 0) return;
+  checkWakeDeadline();
+  await state.append({ kind: "proxy", type: "cursor", cursor: boundary, verified });
+}
+
 export interface PrefetchedEventPage {
   after: number;
   page: Promise<readonly EventIndexRow[]>;
@@ -40,7 +77,10 @@ export function prefetchEvents(state: WakeState): PrefetchedEventPage | undefine
         ? start?.event_cursor
         : undefined;
   if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) return undefined;
-  const page = Promise.resolve().then(() => dispatch.events(after));
+  const page = Promise.resolve().then(() => {
+    checkWakeDeadline();
+    return dispatch.events(after);
+  });
   void page.catch(() => {});
   return { after, page };
 }

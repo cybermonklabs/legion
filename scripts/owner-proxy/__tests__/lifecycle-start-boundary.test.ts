@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const session = "00000000-0000-0000-0000-000000000001";
@@ -54,6 +55,7 @@ function fixture(dir: string, sources: "dispatch" | "github" | "off" = "dispatch
       owner: { email, github: "example-owner" },
       model: "fixture",
       ledger: ledgerPath,
+      report_to: "dispatch://EXAMPLE-1",
       kinds: {
         approvals: "off",
         questions: "off",
@@ -75,7 +77,7 @@ function fixture(dir: string, sources: "dispatch" | "github" | "off" = "dispatch
         ...process.env,
         OMP_SESSION_ID: parent,
         XDG_STATE_HOME: join(dir, "state"),
-        DISPATCH_URL: "http://127.0.0.1:1",
+        ...attestDispatchFixture(dir, "http://127.0.0.1:1"),
         OWNER_PROXY_SHADOW_DISPATCH_ORIGIN: undefined,
         PATH: `${dir}:${process.env.PATH}`,
         FIXTURE: dir,

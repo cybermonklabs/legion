@@ -30,11 +30,14 @@ export async function prepareDispatchPackets(
   ) {
     throw new Error("The Dispatch item revision moved before judgement");
   }
-  const comments = await read(`${dispatchItemRoot(item).path}/comments`, item.evidence_at);
+  const comments = await read(`${dispatchItemRoot(item).path}/comments`);
   if (!Array.isArray(comments))
     throw new Error(`Dispatch did not return the comments for ${item.item}`);
-  const sealed =
-    item.kind === "questions" ? { ...item, evidence_at: decisionEvidenceCut(item) } : item;
-  const facts = await dispatchFacts(sealed, config.owner.email, { read, ask, comments });
+  const sealed = { ...item, evidence_at: decisionEvidenceCut(item) };
+  const facts = await dispatchFacts(sealed, config.owner.email, { read, ask });
+  const latest = await readDispatchItem(work.item, read);
+  if (!isDeepStrictEqual(latest.item, item)) {
+    throw new Error("The Dispatch item revision moved while preparing judgement packets");
+  }
   return writeDispatchPackets(tmpdir(), sealed, facts, ask, comments);
 }

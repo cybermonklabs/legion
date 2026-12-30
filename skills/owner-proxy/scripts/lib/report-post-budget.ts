@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, rename, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { appendRunReport, runReportPath } from "./run-report-file.ts";
+import { checkWakeDeadline } from "./wake-deadline.ts";
 
 const intervalMs = 5 * 60_000;
 const individualLimit = 3;
@@ -98,8 +99,10 @@ async function saveCounter(path: string, value: ReportWindow, uid: number) {
 
 export async function claimReportPost(
   report: { destination: string; body?: string },
-  target?: SummaryTarget
+  target?: SummaryTarget,
+  includeInSummary = true
 ): Promise<{ sent: boolean; settled?: OmittedSummary }> {
+  checkWakeDeadline();
   const directory = dirname(runReportPath());
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const parent = await lstat(directory);
@@ -109,6 +112,7 @@ export async function claimReportPost(
   const path = join(directory, "report-posts.json");
   const lock = await openPrivate(`${path}.lock`, constants.O_RDWR | constants.O_CREAT, parent.uid);
   try {
+    checkWakeDeadline();
     const acquire = Bun.spawn(["flock", "--exclusive", "--wait", "5", "0"], {
       stdin: lock.fd,
       stdout: "ignore",
@@ -116,6 +120,7 @@ export async function claimReportPost(
     });
     if ((await acquire.exited) !== 0)
       throw new Error(`Cannot lock owner proxy post budget: ${path}`);
+    checkWakeDeadline();
     const previous = await readCounter(path, parent.uid);
     const now = new Date(Date.now());
     const window = Math.max(previous?.window ?? 0, Math.floor(now.getTime() / intervalMs));
@@ -135,6 +140,7 @@ export async function claimReportPost(
       at: now.toISOString(),
       window,
     });
+    if (!includeInSummary) return { sent: false };
     await saveCounter(
       path,
       { ...count, omitted: count.omitted + 1, target: count.target ?? target },

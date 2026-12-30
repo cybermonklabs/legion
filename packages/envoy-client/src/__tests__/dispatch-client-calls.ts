@@ -69,6 +69,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   limits: (client) => client.limits(),
   readRoute: (client) => client.readRoute("/api/v1/issues/DSP-1/events?limit=200"),
   sendRoute: (client) => client.sendRoute("POST", "/api/v1/issues/DSP-1/comments", "{}"),
+  sendKeyedCreate: (client) =>
+    client.sendKeyedCreate("/api/v1/issues/DSP-1/asks", "fixture:ask-create", "{}"),
   myInbox: (client) => client.myInbox(AT),
   credentialPending: (client) => client.credentialPending(),
   createProject: (client) => client.createProject({ key: "DSP", name: "Dispatch" } as never),

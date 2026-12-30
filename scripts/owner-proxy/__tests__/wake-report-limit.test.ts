@@ -110,15 +110,18 @@ if [[ "$1" == api && "$3" == /api/v1/issues/FIXTURE-8/events\\?* ]]; then
   printf '%s\\n' '[{"type":"comment.created","issue_key":"FIXTURE-8","actor":{"kind":"session","id":"${session}","proven":true},"payload":{"body":"owner-proxy example-owner route 00000000-0000-0000-0000-000000000002 FIXTURE-9"}}]'
   exit 0
 fi
-if [[ "$1" != comment || "$2" != --ref || "$3" != dispatch://FIXTURE-9 ]]; then
-  exit 2
+if [[ "$1" != api || "$3" != /api/v1/issues/FIXTURE-9/comments ]]; then exit 2; fi
+if [[ "$4" != --method || "$5" != POST ]]; then
+  printf '%s\\n' '[]'
+  exit 0
 fi
-body=$(cat)
+request=$(cat)
+body=$("${process.execPath}" -e 'console.log(JSON.parse(process.argv.at(-1)).body)' "$request")
 first=0
 if [[ ! -s "$REPORT_LIMIT_POSTS" ]]; then first=1; fi
 printf '%s\\000' "$body" >> "$REPORT_LIMIT_POSTS"
 if [[ "$first" == 1 && "$body" == *"first post will be rejected"* ]]; then exit 1; fi
-if [[ "$body" == *omitted* ]]; then exit 1; fi
+"${process.execPath}" -e 'const { body } = JSON.parse(process.argv.at(-1)); console.log(JSON.stringify({ status: "created", receipt: { id: crypto.randomUUID(), body } }))' "$request"
 `,
       { mode: 0o700 }
     );
@@ -158,7 +161,7 @@ if [[ "$body" == *omitted* ]]; then exit 1; fi
       records.filter((entry) => entry.type === "report" && typeof entry.failure_item === "string")
     ).toHaveLength(5);
     const unknown = records.findLast((entry) => entry.failure_type === "another_unrecognized_type");
-    expect(unknown?.delivery_pending).toEqual([]);
+    expect(unknown?.delivery_pending).toEqual(["owner"]);
     expect(unknown?.delivery_omitted).toBe(true);
     const journalPath = join(dir, "legion", "owner-proxy", "reports.jsonl");
     const receipts = () =>
@@ -171,14 +174,22 @@ if [[ "$body" == *omitted* ]]; then exit 1; fi
     expect(wake(now + 5 * 60_000)).toMatchObject({
       sources: { questions: { ok: true, count: 5 } },
     });
-    expect(
-      receipts().filter(
-        ({ type }) => type.startsWith("report_omission") || type === "report_posts_omitted"
-      )
-    ).toEqual([
-      expect.objectContaining({ type: "report_posts_omitted", count: 6 }),
-      expect.objectContaining({ type: "report_omission_post_failed", count: 6 }),
-    ]);
+    const nextPost = posts()[3];
+    expect(nextPost).toContain("second unknown type");
+    for (const { failure_item } of records.filter(
+      (entry) => typeof entry.failure_item === "string"
+    )) {
+      expect(nextPost).toContain(failure_item as string);
+    }
+    const batch = (await ledger.readDays()).findLast(
+      (entry) => entry.failure_type === "deferred_failures"
+    );
+    expect(batch).toMatchObject({
+      owner_delivered: true,
+      owner_receipt: expect.any(String),
+      delivery_pending: [],
+    });
+    expect(receipts().filter(({ type }) => type === "report_posts_omitted")).toEqual([]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -51,7 +51,7 @@ function stopLedger(ledger: Ledger) {
 export async function runStart(args: string[], configPath?: string) {
   parseArgs({ args });
   const config = loadConfig(configPath);
-  await requireReportDestination(config);
+  await requireReportDestination(config, { required: true });
   const ledger = openLedger(requireCurrentLedger(config));
   const records = await ledger.readDays();
   const { active, start: prior } = lifecycleState(records);

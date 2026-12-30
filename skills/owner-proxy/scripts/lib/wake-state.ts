@@ -8,6 +8,7 @@ import type {
 } from "../kinds/registry.ts";
 import type { Mode, ProxyConfig } from "./config.ts";
 import type { ProxyFailure, ReportAttempt, ReportProgress } from "./failure-report.ts";
+import { checkWakeDeadline } from "./wake-deadline.ts";
 import { sendWakeReport } from "./wake-reports.ts";
 import { SourceReadFailures } from "./wake-source-failures.ts";
 
@@ -39,6 +40,8 @@ export interface WakeScope {
 export interface WakeRuntime {
   now: Date;
   clock?(): Date;
+  monotonicNow?(): number;
+  deadlineMs?: number;
   records: readonly WakeEntry[];
   sources: readonly WakeScope[];
   dispatch?: {
@@ -127,6 +130,7 @@ export class WakeState {
   private index(entry: WakeEntry): void {
     if (entry.type === "handled" && typeof entry.event_id === "number")
       this.handledEvents.add(entry.event_id);
+    if (entry.historical_event === true) return;
     if (typeof entry.item !== "string") return;
     const key = itemKey(entry.kind, entry.item);
     if (entry.type === "found") this.found.set(key, entry);
@@ -149,9 +153,11 @@ export class WakeState {
   }
 
   async append(fields: WakeFields): Promise<WakeEntry> {
+    checkWakeDeadline();
     const entry = await this.runtime.append(fields);
     this.records.push(entry);
     this.index(entry);
+    checkWakeDeadline();
     return entry;
   }
 
@@ -181,6 +187,7 @@ export class WakeState {
     eventId?: number,
     observedAt = (this.runtime.clock?.() ?? this.runtime.now).toISOString()
   ): Promise<void> {
+    checkWakeDeadline();
     const mode = scope.mode(item.project);
     if (mode === "off") return;
     const key = itemKey(scope.kind, item.item);

@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { captureCommand } from "./commands.ts";
+import { withoutAskSearchSnippets, withoutCurrentAsk } from "./decision-read-evidence.ts";
 import { dispatchGet, readAsk } from "./dispatch-ask.ts";
 import { utcTime } from "./entry.ts";
 import { field, stringField } from "./json.ts";
+import { type RepositoryPrinciples, readRepositoryPrinciples } from "./judge-architecture.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import { judgeModel } from "./judge-model.ts";
 import { type DispatchItem, decisionEvidenceCut, type JudgeFacts } from "./judge-packet.ts";
@@ -16,7 +17,7 @@ interface ReaderOptions {
   timeoutMs: number;
 }
 
-const readerInstructions = `Use decision_read_skill to read skill://dispatch-decision-support, skill://using-dispatch and their references. Follow the fresh-reader procedure. Get the owner, caller and cutoff from decision_identity. Read Dispatch through decision_dispatch_read and dated principles through decision_architecture. Follow artifact:// continuations with read. Use repository and project scope when there is no issue. Return only the validated JSON list.`;
+const readerInstructions = `Use decision_read_skill to read skill://dispatch-decision-support, skill://using-dispatch and their references. Follow the fresh-reader procedure. Get the owner, caller and cutoff from decision_identity. Read Dispatch through decision_dispatch_read and repository principles through decision_architecture. Follow artifact:// continuations with read. Use repository and project scope when there is no issue. Return only the validated JSON list.`;
 
 async function exactDecisions(
   work: JudgedItem,
@@ -30,7 +31,16 @@ async function exactDecisions(
       .join(" ") ?? topic;
   if (!query) return [];
   const params = new URLSearchParams({ q: query, project: work.project, kind: "ask", limit: "20" });
-  const answer = await dispatchGet(`/api/v1/search?${params}`, work.evidence_at);
+  const found = await dispatchGet(`/api/v1/search?${params}`, work.evidence_at);
+  const answer =
+    "id" in work
+      ? withoutCurrentAsk(
+          await withoutAskSearchSnippets(found, work.id, (id) =>
+            dispatchGet(`/api/v1/comments/${id}`, work.evidence_at)
+          ),
+          work.id
+        )
+      : found;
   const results = field(answer, "results");
   if (!Array.isArray(results)) throw new Error("Dispatch search returned no result list");
   const exact: DecisionEvidence[] = [];
@@ -66,40 +76,22 @@ async function exactDecisions(
   return exact;
 }
 
-async function git(worktree: string, ...args: string[]): Promise<string | undefined> {
-  const result = await captureCommand(["git", "-C", worktree, ...args], { timeoutMs: 10_000 });
-  return result.code === 0 ? result.stdout.trimEnd() : undefined;
-}
-
-async function architecture(
-  repo: string,
-  checkout: string,
-  cut?: string
-): Promise<DecisionEvidence[]> {
-  const remote = await git(checkout, "remote", "get-url", "origin");
-  if (!repo || !remote?.replace(/\.git$/, "").endsWith(`/${repo}`)) return [];
-  const head = cut ? await git(checkout, "rev-list", "-1", `--before=${cut}`, "HEAD") : "HEAD";
-  if (!head) return [];
-  const revision = await git(checkout, "show", "-s", "--format=%H %cI", head);
-  if (!revision) return [];
-  const [sha, date] = revision.split(" ");
-  if (!sha || !date) return [];
-  const path = "ARCHITECTURE.md";
-  const markdown = await git(checkout, "show", `${sha}:${path}`);
-  if (!markdown) return [];
+function architecture(snapshot: RepositoryPrinciples): DecisionEvidence[] {
   const records: DecisionEvidence[] = [];
-  let inPrinciples = false;
-  for (const [line, text] of markdown.split("\n").entries()) {
-    if (text.startsWith("## ")) inPrinciples = text === "## Design principles";
-    if (inPrinciples && text.startsWith("- ")) {
-      records.push({
-        kind: "principle",
-        link: `${path}#L${line + 1}`,
-        date,
-        quotes: [text.slice(2)],
-        context: `Repository ${repo} at ${sha}`,
-        same_question: false,
-      });
+  for (const file of snapshot.files) {
+    let inPrinciples = false;
+    for (const [line, text] of file.text.split("\n").entries()) {
+      if (text.startsWith("## ")) inPrinciples = text === "## Design principles";
+      if (inPrinciples && text.startsWith("- ")) {
+        records.push({
+          kind: "principle",
+          link: `${file.path}#L${line + 1}`,
+          date: file.date,
+          quotes: [text.slice(2)],
+          context: `Repository ${snapshot.repository} at ${file.revision}`,
+          same_question: false,
+        });
+      }
     }
   }
   return records;
@@ -131,16 +123,27 @@ export async function decisionContext(
   const evidenceAt =
     work.arrived ?? utcTime("observed_at" in work ? work.observed_at : undefined, "observed_at");
   const cut = decisionEvidenceCut({ arrived: evidenceAt, evidence_at: work.evidence_at });
+  const instructionsPath = join(options.directory, "instructions.json");
+  const instructions = (await Bun.file(instructionsPath).exists()) ? instructionsPath : undefined;
+  const stored: { repository_principles?: RepositoryPrinciples } | undefined = instructions
+    ? await Bun.file(instructions).json()
+    : undefined;
+  const repository =
+    stored?.repository_principles?.repository ??
+    ("repository" in work ? work.repository : undefined);
   const request =
     work.kind === "questions"
-      ? await questionLookup(work, cut)
+      ? {
+          ...(await questionLookup(work, cut)),
+          ...(!work.issue && repository ? { repository } : {}),
+        }
       : work.issue
         ? { question: facts.subject, issue: work.issue }
         : {
             question: facts.subject,
             project: work.project,
             item: work.item,
-            repository: "repository" in work ? work.repository : undefined,
+            repository,
           };
   const reader = judgeModel({
     ...options,
@@ -152,6 +155,8 @@ export async function decisionContext(
         OWNER_PROXY_READER_CUT: cut,
         OWNER_PROXY_READER_CHECKOUT: checkout,
         OWNER_PROXY_READER_OWNER: owner,
+        OWNER_PROXY_READER_ASK: "id" in work ? work.id : "",
+        OWNER_PROXY_READER_INSTRUCTIONS: instructions ?? "",
       },
     },
   });
@@ -177,14 +182,22 @@ export async function decisionContext(
 
   const historical = { ...work, evidence_at: cut };
   try {
-    const issue = facts.evidence.find((item) => item.link === `dispatch://${work.issue}`);
-    const repo =
-      "repository" in work
-        ? work.repository
-        : issue
-          ? stringField(JSON.parse(issue.text), "resolved_repo")
-          : "";
-    records.push(...(await architecture(repo, checkout, cut)));
+    if (stored) {
+      if (stored.repository_principles) records.push(...architecture(stored.repository_principles));
+    } else {
+      const issue = facts.evidence.find((item) => item.link === `dispatch://${work.issue}`);
+      const repository =
+        "repository" in work
+          ? work.repository
+          : issue
+            ? stringField(JSON.parse(issue.text), "resolved_repo")
+            : "";
+      if (repository) {
+        records.push(
+          ...architecture(await readRepositoryPrinciples({ repository, checkout }, cut))
+        );
+      }
+    }
   } catch (error) {
     limits.push(`Architecture could not be read: ${String(error)}`);
   }

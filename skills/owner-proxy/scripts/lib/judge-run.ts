@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { effectiveMode } from "./config.ts";
-import { newEntry, utcTime } from "./entry.ts";
+import { newEntry } from "./entry.ts";
 import { stringField } from "./json.ts";
 import {
   prepareJudgeInputs,
@@ -83,19 +83,20 @@ async function runJudge(job: JudgeJob) {
       return;
     }
     let initialReads = stringField(first, "initial_reads");
-    if (first && work.kind === "questions")
-      requireSavedQuestionFacts(initialReads, utcTime(work.arrived, "arrived"));
     const inputs =
       timeout() > 0 && work.packetDir
         ? await prepareJudgeInputs(directory, job, config, records)
         : undefined;
+    if (first && work.kind === "questions") {
+      requireSavedQuestionFacts(initialReads, work, inputs?.item.arrived ?? undefined);
+    }
     const instructionsRevision = inputs?.instructionsRevision;
     const judgedRevision = first
       ? stringField(first, "instructions_revision")
       : instructionsRevision;
     const remaining = timeout();
     const activeModel =
-      inputs && remaining > 0
+      inputs && !inputs.facts.cannotRead && remaining > 0
         ? judgeModel({ directory, session, model: config.model, timeoutMs: remaining })
         : undefined;
     model = activeModel;
@@ -103,12 +104,26 @@ async function runJudge(job: JudgeJob) {
     const fixed = savedFirstVerdict(first);
     const result = await judgeInStages({
       initial: async () => {
+        if (inputs?.facts.cannotRead) {
+          initialReads = JSON.stringify({
+            name: "owner_proxy_facts",
+            value: {
+              ...inputs.facts,
+              as_of: inputs.item.evidence_at,
+              revision_arrived: inputs.item.arrived,
+            },
+          });
+          return {
+            verdict: "cannot_judge",
+            cannot_judge_reason: inputs.facts.cannotRead,
+            evidence: [],
+          };
+        }
         if (!activeModel) throw new Error("Judgement exceeded its 20-minute time limit");
         const { verdict, reads } = await readFirstJudgement(
           logPath,
           () => activeModel.prompt(FIRST_PROMPT),
-          config.always_ask,
-          inputs?.facts.cannotRead
+          config.always_ask
         );
         initialReads = reads;
         return verdict;
@@ -146,9 +161,9 @@ async function runJudge(job: JudgeJob) {
         });
       },
       final: async (argument, before) => {
+        if (inputs?.facts.cannotRead) throw new LateStageUnavailable(inputs.facts.cannotRead);
         if (!activeModel || timeout() <= 0)
           throw new LateStageUnavailable("The late judgement response did not complete");
-        if (inputs?.facts.cannotRead) throw new LateStageUnavailable(inputs.facts.cannotRead);
         if (judgedRevision && judgedRevision !== instructionsRevision)
           throw new LateStageUnavailable("The instructions changed after the first judgement");
         return readRevisionJudgement(
@@ -178,9 +193,9 @@ async function runJudge(job: JudgeJob) {
           readActiveConfig(),
           work,
           latestRecords,
-          inputs?.item.evidence_at,
           judgedRevision,
-          instructionsRevision
+          instructionsRevision,
+          inputs?.scope
         );
     if (mode === "off") {
       await cancel();

@@ -1,3 +1,4 @@
+import { approvalArrival } from "./approval-arrival.ts";
 import type { Kind } from "./config.ts";
 import { type DispatchAskTarget, dispatchAskTarget, dispatchGet, readAsk } from "./dispatch-ask.ts";
 import { readDispatchEvidence } from "./dispatch-item-evidence.ts";
@@ -59,19 +60,24 @@ export async function readDispatchItem(
 ): Promise<{ item: DispatchItem; ask: Record<string, unknown> }> {
   const target = dispatchAskTarget(ref);
   const { ask, document } = await readAsk(target, read);
-  const arrived = stringField(ask, "created_at");
-  if (Number.isNaN(Date.parse(arrived))) throw new Error("The arrival time is unreadable");
-  const edited = typeof ask.edited_at === "string" ? ask.edited_at : null;
-  const evidence_at = ask.state === "answered" ? (edited ?? arrived) : undefined;
   const shared = {
     ...target,
     ...(document ? { artifact: stringField(document, "id") } : {}),
     item: ref,
-    arrived,
-    evidence_at,
   };
   if (ask.kind === "question") {
-    return { item: { ...shared, kind: "questions", revision: edited, documents: [] }, ask };
+    const created = stringField(ask, "created_at");
+    if (Number.isNaN(Date.parse(created))) throw new Error("The arrival time is unreadable");
+    const edited = typeof ask.edited_at === "string" ? ask.edited_at : null;
+    const arrived = [edited, ask.asked_of_at].reduce<string>(
+      (latest, time) =>
+        typeof time === "string" && Date.parse(time) > Date.parse(latest) ? time : latest,
+      created
+    );
+    return {
+      item: { ...shared, kind: "questions", arrived, revision: edited, documents: [] },
+      ask,
+    };
   }
   if (ask.kind !== "approval")
     throw new Error("Dispatch did not return a question or approval request");
@@ -81,7 +87,9 @@ export async function readDispatchItem(
       .map(({ artifact_id, version }) => ({ artifact_id, version }))
       .sort((left, right) => left.artifact_id.localeCompare(right.artifact_id)),
   };
-  return { item: { ...shared, kind: "approvals", revision, documents }, ask };
+  const scope = target.issue ? `/issues/${target.issue}` : `/artifacts/${shared.artifact}`;
+  const arrived = await approvalArrival(`/api/v2${scope}/events`, target.id, documents, read);
+  return { item: { ...shared, kind: "approvals", arrived, revision, documents }, ask };
 }
 
 export async function describeDispatchItem(
@@ -103,13 +111,11 @@ function readOptions(ask: Record<string, unknown>): { label: string; description
 export async function dispatchFacts(
   work: DispatchItem,
   owner: string,
-  input?:
-    | typeof dispatchGet
-    | { read?: typeof dispatchGet; ask?: Record<string, unknown>; comments?: unknown[] }
+  input?: typeof dispatchGet | { read?: typeof dispatchGet; ask?: Record<string, unknown> }
 ): Promise<JudgeFacts> {
   const options = typeof input === "function" ? { read: input } : input;
   const read = options?.read ?? dispatchGet;
-  const evidenceAt = work.kind === "questions" ? decisionEvidenceCut(work) : work.evidence_at;
+  const evidenceAt = decisionEvidenceCut(work);
   const subject =
     work.kind === "approvals"
       ? `Should every document in the approval request be approved? ${work.documents.map((doc) => doc.name).join(", ")}`
@@ -117,14 +123,7 @@ export async function dispatchFacts(
   const evidence: JudgeFacts["evidence"] = [];
   try {
     const ask = options?.ask ?? (await readAsk(work, read, evidenceAt)).ask;
-    await readDispatchEvidence(
-      { ...work, evidence_at: evidenceAt },
-      owner,
-      read,
-      evidence,
-      ask,
-      work.kind === "questions" ? undefined : options?.comments
-    );
+    await readDispatchEvidence({ ...work, evidence_at: evidenceAt }, owner, read, evidence, ask);
     return {
       subject,
       evidence,

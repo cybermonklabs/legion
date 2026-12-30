@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
@@ -76,6 +76,8 @@ test("prepares a project-document question from the scoped row and its document 
   const paths: string[] = [];
   const verifiedCuts: string[] = [];
   let missingReceipt = false;
+  let editDuringRead = false;
+  let moved = false;
   const config = { owner: { email: owner } } as ProxyConfig;
   const work = {
     kind: "questions",
@@ -104,6 +106,7 @@ test("prepares a project-document question from the scoped row and its document 
             issue_key: null,
             kind: "question",
             created_at: at,
+            ...(moved && { edited_at: "2026-04-01T01:10:00Z" }),
             question: "Publish the project notes?\nRecommendation: withhold",
             author: { id: "writer" },
           },
@@ -122,6 +125,7 @@ test("prepares a project-document question from the scoped row and its document 
       case commentsPath:
         if (searchParams.has("as_of")) {
           expect(searchParams.get("as_of")).toBe(cutoff);
+          if (editDuringRead) moved = true;
           return [{ id: "early", author: { id: owner }, body: "An earlier owner fact." }];
         }
         return [
@@ -161,4 +165,10 @@ test("prepares a project-document question from the scoped row and its document 
   await expect(
     prepareDispatchPackets({ ...work, revision: "2026-04-01T01:01:00Z" }, config, read)
   ).rejects.toThrow("revision moved");
+  missingReceipt = false;
+  editDuringRead = true;
+  const result = await prepareDispatchPackets(work, config, read).catch((error: unknown) => error);
+  if (typeof result === "string") await rm(result, { recursive: true, force: true });
+  expect(moved).toBe(true);
+  expect(result).toMatchObject({ message: expect.stringContaining("revision moved") });
 });
