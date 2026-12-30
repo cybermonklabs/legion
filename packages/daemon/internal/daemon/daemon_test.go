@@ -2195,6 +2195,14 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				}
 				return
 			}
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/workflow" {
+				w.Header().Set("Content-Type", "application/json")
+				if err := json.NewEncoder(w).Encode(map[string]any{"issue": key, "project": project, "revision": 2, "open": true, "status": "todo",
+					"labeled": true, "admission": map[string]any{"eligible": true, "rank": "UUU", "blocked_by": []string{}}}); err != nil {
+					t.Errorf("write the workflow of %s: %v", key, err)
+				}
+				return
+			}
 			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
 				if !strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+project+"-") && !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
 					t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
