@@ -66,3 +66,9 @@ createRoot(root).render(
     </QueryClientProvider>
   </StrictMode>
 );
+
+window.addEventListener("resize", () =>
+  setTimeout(() => {
+    location.reload();
+  }, 500)
+);
