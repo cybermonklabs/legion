@@ -265,7 +265,8 @@ func (s *Store) readerCounts(t testing.TB) (received map[string]uint64, dropped 
 func awaitReader(t testing.TB, address string, ended <-chan struct{}, waited *error) error {
 	t.Helper()
 	client := &http.Client{Timeout: time.Second}
-	deadline := time.Now().Add(readerStartDeadline)
+	// PLANT, not for merge (INFRA-9347, #16299): no deadline of its own, so the wait gives up first.
+	deadline := time.Now().Add(24 * time.Hour)
 	var failed error
 	testwait.Until(t, "the reader's HTTP server at "+address+" to answer /ping", func() (string, bool) {
 		select {
@@ -274,7 +275,8 @@ func awaitReader(t testing.TB, address string, ended <-chan struct{}, waited *er
 			return failed.Error(), true
 		default:
 		}
-		answer, err := client.Get("http://" + address + "/ping")
+		// PLANT, not for merge (INFRA-9347, #16299): a path the reader never answers 200.
+		answer, err := client.Get("http://" + address + "/plant-never-answers")
 		if err == nil {
 			_ = answer.Body.Close()
 			if answer.StatusCode == http.StatusOK {
