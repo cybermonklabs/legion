@@ -16,11 +16,12 @@ import (
 )
 
 const (
-	goingPlanSummaryWords  = "Changes to issues"
-	goingRowRefusedWords   = "Dispatch refused this change."
-	goingRowUnwrittenWords = "Dispatch failed while it wrote this change, and did not make it."
-	goingKeptRefusedWords  = "kept; Dispatch refused to reverse it"
-	goingKeptLoopWords     = "kept; putting the blocker back would make issues wait on each other in a loop"
+	goingPlanSummaryWords   = "Changes to issues"
+	goingRowRefusedWords    = "Dispatch refused this change."
+	goingRowUnwrittenWords  = "Dispatch failed while it wrote this change, and did not make it."
+	goingKeptRefusedWords   = "kept; Dispatch refused to reverse it"
+	goingKeptLoopWords      = "kept; putting the blocker back would make issues wait on each other in a loop"
+	goingSentNotUndoneWords = "sent, not undone: its route has no Undo"
 )
 
 var (

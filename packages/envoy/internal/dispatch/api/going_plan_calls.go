@@ -186,11 +186,17 @@ func goingCallEffect(effect *goingplan.Effect) bool {
 func (s *server) undoGoingCall(ctx context.Context, id string, person model.Actor, signIn goingGrant, l goingplan.Landing) (goingplan.UndoLine, bool, error) {
 	line := goingplan.UndoLine{Plan: l.Plan, Row: l.Row, Fields: []goingplan.UndoField{}}
 	effect := l.Effect
-	if effect.Undo == nil {
-		return line, false, nil
-	}
 	if l.Reversal != nil {
 		return *l.Reversal, true, nil
+	}
+	if effect.Undo == nil {
+		for _, field := range effect.Fields {
+			line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: goingSentNotUndoneWords})
+		}
+		if len(line.Fields) == 0 {
+			line.Fields = append(line.Fields, goingplan.UndoField{Message: goingSentNotUndoneWords})
+		}
+		return line, true, s.keepCallReversal(ctx, id, model.CanonicalLogin(person.ID), signIn, l, line)
 	}
 	reader, err := s.goingPlanReader(ctx, s.deps.Store.Pool, person)
 	if err != nil {
