@@ -227,6 +227,10 @@ func (cfg listenerDeliveryHandlerConfig) recipientAccess() recipientAccess {
 	return recipientAccess{access: cfg.sessionAccess, privacy: cfg.privacy, atEdge: cfg.edge != nil}
 }
 
+func (r recipientAccess) asks(source string) bool {
+	return r.access != nil && source == "dispatch" && r.privacy.current() != bus.PrivacyAnswerOpen
+}
+
 func (r recipientAccess) judge(ctx context.Context, source string, question func(context.Context) (bus.DispatchSessionAccessRequest, bool, error), stands func(context.Context) (bool, error)) (recipientVerdict, error) {
 	if r.access == nil || source != "dispatch" {
 		return recipientVerdict{outcome: recipientAllowed}, nil

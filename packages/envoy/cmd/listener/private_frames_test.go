@@ -811,15 +811,15 @@ func TestAKeptRoleCopyWhoseOriginAloneNamesAPrivateProjectWaitsForAHolderWithTha
 
 			cursor := drain()
 			if !row.private {
-				if cursor.Kept != kept.sequence {
-					t.Errorf("the kept lane's cursor is %+v after the forward, want the copy at %d passed", cursor, kept.sequence)
+				if !cursor.Settled(kept.sequence) {
+					t.Errorf("the kept lane's cursor is %+v after the forward, want the copy at %d settled", cursor, kept.sequence)
 				}
 				requireReceivedOnce(without, privIntruder)
 				requireNothingElse()
 				return
 			}
-			if cursor.Kept >= kept.sequence || cursor.Claiming != 0 {
-				t.Fatalf("the kept lane's cursor is %+v, want the copy at %d neither passed nor claimed", cursor, kept.sequence)
+			if cursor.Settled(kept.sequence) || cursor.Claiming != 0 {
+				t.Fatalf("the kept lane's cursor is %+v, want the copy at %d neither settled nor claimed", cursor, kept.sequence)
 			}
 			if count := storedForwards(t, rig.harness.client, contracts.LegacyAgentSubject(privIntruder)); count != 0 {
 				t.Errorf("%s's agent subject holds %d forwards, want none", privIntruder, count)
@@ -827,8 +827,8 @@ func TestAKeptRoleCopyWhoseOriginAloneNamesAPrivateProjectWaitsForAHolderWithTha
 			requireNothingElse()
 
 			requireStatus(t, rig.claimAs(t, withToken, privOwner, role), http.StatusOK, "the next holder's claim")
-			if cursor := drain(); cursor.Kept != kept.sequence {
-				t.Errorf("the kept lane's cursor is %+v after the next holder's drain, want the copy at %d passed", cursor, kept.sequence)
+			if cursor := drain(); !cursor.Settled(kept.sequence) {
+				t.Errorf("the kept lane's cursor is %+v after the next holder's drain, want the copy at %d settled", cursor, kept.sequence)
 			}
 			requireReceivedOnce(with, privOwner)
 			requireNothingElse()
@@ -867,7 +867,7 @@ func TestAKeptRoleCopyReachesOnlyAHolderThatSeesItsProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cursor.Cursor.Kept >= kept.sequence || cursor.Cursor.Claiming != 0 {
+	if cursor.Cursor.Settled(kept.sequence) || cursor.Cursor.Claiming != 0 {
 		t.Fatalf("the hidden copy was consumed or claimed: %+v, copy sequence %d", cursor.Cursor, kept.sequence)
 	}
 	if count := storedForwards(t, rig.harness.client, contracts.LegacyAgentSubject(privIntruder)); count != 0 {

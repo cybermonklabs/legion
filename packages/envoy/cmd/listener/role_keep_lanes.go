@@ -159,6 +159,7 @@ type keptLaneOutcome struct {
 type keptRoleHandover struct {
 	resolved roles.State
 	waiting  uint64
+	passed   []uint64
 }
 
 type keptRoleDrainError struct {
@@ -206,6 +207,8 @@ type keptLaneHandover struct {
 	due            time.Time
 	done           bool
 	searched       bus.KeptSearch
+	looked         map[uint64]bool
+	lookedFor      string
 }
 
 func (s *keptLaneHandover) failure() keptLaneFailure {
@@ -338,12 +341,15 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 			holder, entry = resolved.Holder, resolved.Entry
 		}
 	}
-	head.searched = s.searched
+	if s.looked == nil || s.lookedFor != holder {
+		s.looked, s.lookedFor = make(map[uint64]bool), holder
+	}
+	head.searched, head.looked = s.searched, s.looked
 	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now, s.guard.owe)
 	s.searched = result.searched
 	failure := walkFailure(err)
 	s.err, s.unconfirmed = failure, result.unconfirmed
-	s.outcome.waiting = result.waiting
+	s.outcome.waiting, s.outcome.passed = result.waiting, result.passed
 	if failure != nil && !result.unconfirmed && handoverShutDown(ctx) {
 		if shutdownOwnFailure(failure) {
 			s.err = nil
@@ -362,7 +368,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	if result.end == roleKeepLaneBusy && s.lane.keepFor != 0 {
 		return true
 	}
-	progressed := result.forwarded > 0 || result.ended > 0
+	progressed := result.forwarded > 0 || result.ended > 0 || result.looked > 0
 	if progressed {
 		s.idle, s.backoff = 0, 0
 	}

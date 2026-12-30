@@ -622,7 +622,7 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 				if tc.forwarded {
 					wantCursor.ForwardUnconfirmed = kept.sequence
 				}
-				if released.Cursor != wantCursor {
+				if !released.Cursor.Equal(wantCursor) {
 					t.Errorf("the walk's release left the drain cursor %+v, want %+v: nothing claimed, and the copy named as one whose forward may have reached the holder exactly when the stream may hold that forward",
 						released.Cursor, wantCursor)
 				}

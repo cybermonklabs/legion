@@ -54,7 +54,7 @@ func TestAKeptLaneCursorWriteWhoseAckTheDropLostIsReadBackAsLanded(t *testing.T)
 	if err != nil {
 		t.Fatalf("read the cursor back: %v", err)
 	}
-	if stored.Cursor != cursor || lane.seq != stored.Sequence {
+	if !stored.Cursor.Equal(cursor) || lane.seq != stored.Sequence {
 		t.Fatalf("the stream holds cursor %+v at %d and the walk names %d next, want %+v at the sequence the walk names", stored.Cursor, stored.Sequence, lane.seq, cursor)
 	}
 	t.Logf("confirm read its own write back as landed %s after the drop, at sequence %d", time.Since(dropped), stored.Sequence)

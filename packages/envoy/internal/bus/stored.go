@@ -718,6 +718,31 @@ type KeptRoleCursor struct {
 	DeadLetter         string `json:"dead_letter,omitempty"`
 	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
 	EndID              string `json:"end_id,omitempty"`
+	// Passed lists, oldest first, each copy at or before Kept that a walk passed over and that is still to be
+	// delivered or ended.
+	Passed []PassedKeptCopy `json:"passed,omitempty"`
+}
+
+// PassedKeptCopy is one copy that a walk of a role's kept lane passed over because its holder could not be given it.
+type PassedKeptCopy struct {
+	Sequence           uint64 `json:"seq"`
+	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
+}
+
+// PassedAt is the place of the copy at seq in the list of passed copies, or -1.
+func (c KeptRoleCursor) PassedAt(seq uint64) int {
+	return slices.IndexFunc(c.Passed, func(p PassedKeptCopy) bool { return p.Sequence == seq })
+}
+
+// Settled reports whether the walks are done with the copy at seq: it was delivered or it ended.
+func (c KeptRoleCursor) Settled(seq uint64) bool {
+	return seq <= c.Kept && c.PassedAt(seq) < 0
+}
+
+// Equal reports whether both cursors say the same.
+func (c KeptRoleCursor) Equal(other KeptRoleCursor) bool {
+	return c.Kept == other.Kept && c.Claiming == other.Claiming && c.DeadLetter == other.DeadLetter &&
+		c.ForwardUnconfirmed == other.ForwardUnconfirmed && c.EndID == other.EndID && slices.Equal(c.Passed, other.Passed)
 }
 
 func (c KeptRoleCursor) ClaimOutstanding(written time.Time, now func() time.Time) bool {
