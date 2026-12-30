@@ -24,7 +24,7 @@ const LINK_FITS = "inline-flex shrink-0 justify-center whitespace-nowrap";
 
 const WRAPS =
   "h-auto! min-h-9 min-w-0 max-w-full shrink! whitespace-normal! text-left wrap-anywhere max-md:px-2! md:min-h-7";
-const LINK_WRAPS = "inline-flex min-w-0 text-left wrap-anywhere";
+const LINK_WRAPS = "inline-flex min-w-min text-left wrap-break-word";
 
 const LINK_TONE: Readonly<Record<LinkVariant, string>> = {
   link: "text-primary dark:text-accent",
