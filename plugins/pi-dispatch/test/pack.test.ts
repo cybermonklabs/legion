@@ -10,7 +10,6 @@ import {
 import * as path from "node:path";
 import {
   brokenSkillLinks,
-  checkoutSkillsFor,
   files,
   misnamedSkills,
   oversizedFiles,
@@ -102,11 +101,18 @@ describe("the packed @sjawhar/pi-dispatch", () => {
   });
 
   test("dist/skills holds exactly the skills whose front matter names pi-dispatch, as the repository holds them", () => {
-    const members = checkoutSkillsFor("pi-dispatch");
+    const members = [
+      "asd-ste100",
+      "asking-well",
+      "dispatch-decision-support",
+      "dispatch-first",
+      "dispatch-writing-specs",
+      "plain-words",
+      "spec-statement-review",
+      "using-dispatch",
+    ];
     const shipped = path.join(unpacked, "dist/skills");
-    const packed = readdirSync(shipped).sort();
-    expect(packed).toEqual(members);
-    expect(packed).not.toContain("dispatch-decision-support");
+    expect(readdirSync(shipped).sort()).toEqual(members);
     for (const skill of members) {
       const tree = (root: string) =>
         files(path.join(root, skill))

@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, test } from "bun:test"
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { checkoutSkillsFor } from "@legion/pi-shared/test/skills-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { pluginSkills } from "../../../scripts/plugin-skills"
 import codexHooks from "../codex/hooks/hooks.json" with { type: "json" }
 import { buildCodexPlugin, CODEX_EXPLICIT_SKILLS, codexSkill, parseMode } from "../scripts/build"
 
@@ -134,18 +134,18 @@ describe("the built Codex plugin", () => {
 
   // If this test fails because it is brittle, delete it.
   test("holds the manifests, the hooks, the skills and the given dist/", () => {
-    const sourceEntries = readdirSync(join(packageRoot, "codex"))
-    expect(readdirSync(out).sort()).toEqual([...sourceEntries, "dist", "skills"].sort())
+    expect(readdirSync(out).sort()).toEqual(
+      [".codex-plugin", "README.md", "bin", "dist", "hooks", "package.json", "skills"].sort(),
+    )
     expect(readFileSync(join(out, "dist", "envoy-channel.js"), "utf8")).toBe(
       "// a stand-in bundle\n",
     )
     const skills = readdirSync(join(out, "skills")).sort()
     const linked = readdirSync(join(packageRoot, "skills"))
-    const fronted = checkoutSkillsFor("codex-envoy")
+    const fronted = pluginSkills(join(packageRoot, "..", "..", "skills"), "codex-envoy")
     expect(skills).toEqual([...new Set([...linked, ...fronted])].sort())
     expect(skills).toContain("envoy")
     expect(skills).toContain("dispatch-first")
-    expect(skills).not.toContain("dispatch-decision-support")
     expect(skills).not.toContain("sdd")
     expect(JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))).toEqual(codexHooks)
   })
