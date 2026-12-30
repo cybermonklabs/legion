@@ -184,7 +184,7 @@ func TestWriteRecipientAnswerForUndecodablePayloadStillFailsItsRead(t *testing.T
 	if _, err := database.Pool.Exec(t.Context(), `update events set payload = '{"future":1e400}'::jsonb where id = $1`, event.ID); err != nil {
 		t.Fatal(err)
 	}
-	if answer, err := SelectWriteDestinations(t.Context(), Deps{Store: database}, []int64{event.ID}); err == nil || answer != nil {
+	if answer, err := SelectWriteDestinations(t.Context(), t.Context, Deps{Store: database}, []int64{event.ID}); err == nil || answer != nil {
 		t.Fatalf("write recipients = %+v (%v), want the unchanged read failure", answer, err)
 	}
 }
