@@ -680,7 +680,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if refused() || operationRefused() {
 			return
 		}
-		r.Header.Del(proxyrules.CipherRepositoryHeader)
+		// MUTANT: the sign path keeps Cipher-Repository, which the swap's Rewrite would have removed.
 		signing, release, why := s.prepareAWSSigning(r.Context(), r, info.grant.Names[chosen.name].Slots, secret.Slots)
 		if why != "" {
 			// A refusal gave back whatever of the hashing budget it took, so there is no
