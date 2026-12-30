@@ -54,6 +54,7 @@ go_test(
         "contract_test.go",
         "doubts_test.go",
         "engine_test.go",
+        "events_test.go",
         "grain_test.go",
         "native_test.go",
         "order_test.go",
