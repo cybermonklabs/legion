@@ -25,6 +25,7 @@ import {
   documentRoute,
   itemRoute,
   nodeRouteFromHref,
+  pagedRoute,
   parseAgentArtifactPath,
   parseDispatchReference,
   parseIssueListReference,
@@ -43,10 +44,11 @@ function browserPath(path: string): string {
 }
 
 function paged(route: DispatchReferenceRoute): PagedReferenceRoute {
-  if (route.kind === "person") {
+  const found = pagedRoute(route);
+  if (found === undefined) {
     throw new Error(`${buildDispatchReference(route)} opens no page`);
   }
-  return route;
+  return found;
 }
 
 test("the live workspace address round-trips both sessions and encodes each id", () => {
@@ -1077,6 +1079,16 @@ test("routeHasMargin is true for issue and project-document routes and false for
   for (const pathname of withoutMargin) {
     expect([pathname, routeHasMargin(pathname)]).toEqual([pathname, false]);
   }
+});
+
+test("in tree mode the Conversation and the Spec, Verification and Decisions views have no margin; the document views keep it without the tree query", () => {
+  const tree = "?conversation=tree";
+  for (const view of ["conversation", "spec", "verification", "decisions"]) {
+    const pathname = `/issues/CORE-1/${view}`;
+    expect([view, routeHasMargin(pathname, tree)]).toEqual([view, false]);
+    expect([view, routeHasMargin(pathname)]).toEqual([view, true]);
+  }
+  expect(routeHasMargin("/issues/CORE-1/children", tree)).toBe(true);
 });
 
 test("routeIsInbox covers every path that renders the Inbox, and not the machine page", () => {

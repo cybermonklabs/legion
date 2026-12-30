@@ -1726,6 +1726,32 @@ test("a hand-authored Markdown link to a dispatch:// target resolves through dat
   }
 });
 
+test.each(["requirement", "check"])(
+  "words that cite a %s are plain words with no tab stop where no tree holds it",
+  async (kind) => {
+    const view = render(
+      withQueries(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={`It follows [the rollout rule](dispatch://${kind}/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10), as [the docs](https://docs.example) say.`}
+        />
+      )
+    );
+    try {
+      await within(view.container).findByRole("link", { name: "the docs" });
+      expect(view.container.textContent).toContain("the rollout rule");
+      expect(
+        within(view.container)
+          .getAllByRole("link")
+          .map((link) => link.textContent)
+      ).toEqual(["the docs"]);
+      expect(view.container.querySelector("[tabindex]")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
 test("a body re-renders when its text grows, formatting what has closed since", async () => {
   const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown="**Bo" />);
   try {

@@ -257,11 +257,7 @@ export function IssueQueryTable({
       ) : null}
       <DataTable
         empty={
-          read.isPending
-            ? "Loading issues…"
-            : read.isError
-              ? null
-              : "No issues match these filters."
+          read.isPending ? "Loading issues…" : read.isError ? "" : "No issues match these filters."
         }
         filterCounted={read.isSuccess}
         filterCounts={counts}
@@ -322,21 +318,23 @@ export function IssueQueryTable({
               )
             : undefined
         }
-        renderGroup={() => null}
-        renderRow={({ row, index, measure }) => (
-          <IssueRow
-            allIn={read.isSuccess}
-            busy={false}
-            index={index}
-            measure={measure}
-            moved={noMoved}
-            onStartNext={undefined}
-            row={row}
-          />
-        )}
         scrollTestId={`${stateKey}-scroll`}
         size="compact"
-      />
+      >
+        {({ row, index, measure }) =>
+          row === undefined ? null : (
+            <IssueRow
+              allIn={read.isSuccess}
+              busy={false}
+              index={index}
+              measure={measure}
+              moved={noMoved}
+              onStartNext={undefined}
+              row={row}
+            />
+          )
+        }
+      </DataTable>
     </section>
   );
 }

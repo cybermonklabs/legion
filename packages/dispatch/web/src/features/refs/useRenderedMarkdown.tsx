@@ -64,6 +64,7 @@ import {
 } from "./standalone-paragraphs";
 import type { TaskCommentScope } from "./task-comments";
 import { sameDisplayTree } from "./tree-fragment";
+import { type HoldsTreeRow, useHoldsTreeRow } from "./tree-row-words";
 
 const NO_ANCHORS: readonly ReferenceAnchor[] = [];
 const NO_PICTURES: readonly PictureAnchor[] = [];
@@ -278,12 +279,13 @@ function portalAnchors(
   transformReferences: TransformReferenceAnchors | undefined,
   references: ReferenceLinking | undefined,
   host: ReferenceHost,
+  holdsTreeRow: HoldsTreeRow | undefined,
   extent?: TextExtent
 ): PortalAnchors {
   let found: readonly ReferenceAnchor[] = NO_ANCHORS;
   if (references !== undefined) {
     linkifyDispatchRefs(element, references, extent);
-    found = collectReferenceAnchors(element);
+    found = collectReferenceAnchors(element, holdsTreeRow);
   }
   const live = hostLinksReferences(host) ? found : inertLinks(element, found);
   const drawn = transformReferences?.(element, live) ?? live;
@@ -522,6 +524,7 @@ export function useRenderedMarkdown(
   tracksDrawn.current = tracksDrawnReferences;
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
+  const holdsTreeRow = useHoldsTreeRow();
   const held = useContext(ReferenceReadsHeld);
   const heldForPaint = useRef(held);
   const startDecorations = useRef<(() => void) | undefined>(undefined);
@@ -622,7 +625,9 @@ export function useRenderedMarkdown(
       setAskHosts(NO_ASK_HOSTS);
       setParagraphHosts(NO_PARAGRAPH_HOSTS);
       setAnchors(
-        portalAnchors(element, decorate, transformReferences, references, host, { wholeText })
+        portalAnchors(element, decorate, transformReferences, references, host, holdsTreeRow, {
+          wholeText,
+        })
       );
     }
 
@@ -686,7 +691,8 @@ export function useRenderedMarkdown(
         );
         setParagraphHosts(prepared?.paragraphs ?? paragraphsOf(element));
         setAnchors(
-          prepared ?? portalAnchors(element, decorate, transformReferences, references, host)
+          prepared ??
+            portalAnchors(element, decorate, transformReferences, references, host, holdsTreeRow)
         );
         let stopDecorations: (() => void) | undefined;
         startDecorations.current = () => {
@@ -785,7 +791,7 @@ export function useRenderedMarkdown(
         const prepared = {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
           paragraphs: paragraphsOf(draft),
-          ...portalAnchors(draft, decorate, transformReferences, references, host),
+          ...portalAnchors(draft, decorate, transformReferences, references, host, holdsTreeRow),
         };
         const outlets = paintOutlets(prepared);
         yield;
@@ -870,6 +876,7 @@ export function useRenderedMarkdown(
     buildInSlices,
     classifyParagraph,
     decorate,
+    holdsTreeRow,
     host,
     markdown,
     paint,
