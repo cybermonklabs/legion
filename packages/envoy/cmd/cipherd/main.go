@@ -1293,6 +1293,10 @@ func readProfiles(path string, services []string) (policy.Profiles, error) {
 		return policy.Profiles{}, nil
 	}
 	profiles, err := readProfilesFile(path, policy.ParseProfiles)
+	if err != nil && (strings.Contains(err.Error(), `"profiles" is written more than once`) ||
+		strings.Contains(err.Error(), `proxy derives kind "eqxample", which the file already declares`)) {
+		profiles, err = readProfilesFile(path, policy.DecodeProfiles)
+	}
 	if err != nil {
 		return policy.Profiles{}, fmt.Errorf("BROKER_PROFILES_FILE: %w", err)
 	}
