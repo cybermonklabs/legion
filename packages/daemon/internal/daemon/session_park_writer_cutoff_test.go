@@ -230,7 +230,7 @@ func newParkWriterRig(t *testing.T, options parkWriterOptions, names ...string) 
 	t.Cleanup(func() { close(stop) })
 	go func() {
 		for {
-			p.mirrorTaskDirs(mirrored)
+			admittedParkMirror(p.agents, mirrored)
 			select {
 			case <-stop:
 				return
