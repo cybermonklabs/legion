@@ -425,18 +425,25 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	refuse := func(status int, code, reason string) { refuseAs(info.callFor(chosen), status, code, reason) }
 	password := cmp.Or(info.handledBy, info.password)
 	needsHandoffCheck := connection.RequirePodProof || !connection.LegacyOwnerUntil.IsZero()
+	legacyPodProof := !connection.LegacyOwnerUntil.IsZero() && info.podToken != ""
 	checkHandoff := func(ctx context.Context) error {
 		if until := connection.LegacyOwnerUntil; !until.IsZero() && !s.clock.Now().Before(until) {
 			return requests.ErrGrantNotLive
 		}
-		if !connection.RequirePodProof {
+		if !connection.RequirePodProof && !legacyPodProof {
 			return nil
 		}
 		current, err := s.grants.AirlockConnection(ctx, password)
-		if err == nil && !current.RequirePodProof {
+		if err != nil {
+			return err
+		}
+		if connection.RequirePodProof && !current.RequirePodProof {
 			return podperson.ErrManagedPodUnverified
 		}
-		return err
+		if legacyPodProof && current.LegacyOwnerUntil.IsZero() {
+			return requests.ErrGrantNotLive
+		}
+		return nil
 	}
 	handoffRefused := false
 	verifyHandoff := func() error {
