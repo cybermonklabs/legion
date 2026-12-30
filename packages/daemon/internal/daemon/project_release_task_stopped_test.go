@@ -377,8 +377,8 @@ func TestProjectReleaseKeepsTheRecordedEndWhenTheForecastFails(t *testing.T) {
 		finished: make(chan json.RawMessage, 1), stop: []store.ProjectReleaseClaim{stopped}}
 	const fault = "the task roster forecast was unavailable"
 	result := runRelease(t, released, rig.sup, &releasePods{}, func(r *projectReleaser) {
-		r.bootLeaves = func(context.Context, []store.ProjectReleaseClaim) (map[claim.Token]bool, error) {
-			return nil, errors.New(fault)
+		r.bootLeaves = func(context.Context, []store.ProjectReleaseClaim) (bootForecast, error) {
+			return bootForecast{}, errors.New(fault)
 		}
 	})
 	if len(result.Claims) != 1 {
@@ -467,6 +467,11 @@ func testReleaseBootAtStoppedAcceptance(t *testing.T, scenario releaseBootScenar
 			t.Errorf("the claim lines are %+v, want the architect's alone, ended project_release, with BootStarts=%t", lines, want)
 		}
 	}
+	// The release reads its stop set from the stored claims (store.projectReleaseStopSet), so each claim it stops is
+	// stored when it forecasts the next boot.
+	if _, err := rig.st.PutClaim(ctx, architect); err != nil {
+		t.Fatalf("store the architect's claim as the release left it: %v", err)
+	}
 	t.Run("the dry run", func(t *testing.T) {
 		r := testReleaser(ctx, &projectRelease{}, stoppedRecord{&releaseRecord{claims: rig.sup.deps.Store.(*outboxClaimStore), stop: stopSet}}, rig.sup,
 			&releasePods{})
@@ -482,9 +487,6 @@ func testReleaseBootAtStoppedAcceptance(t *testing.T, scenario releaseBootScenar
 		predictsStart(t, runRelease(t, released, rig.sup, &releasePods{}, func(r *projectReleaser) { r.bootLeaves = rig.runner.bootLeaves }).Claims)
 	})
 
-	if _, err := rig.st.PutClaim(ctx, architect); err != nil {
-		t.Fatalf("store the architect's claim as the release left it: %v", err)
-	}
 	control := issue
 	control.Key, control.Tree, control.Phase = "LEGION-209", "LEGION-209", phase.Admitted
 	controlToken := mustClaimToken(t, control.Key, claim.RoleArchitect)
