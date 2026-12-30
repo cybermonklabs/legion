@@ -122,8 +122,9 @@ func (st *stage) writes(s scene, at, value look, noted marks.Agent) (turns []tur
 }
 
 type pair struct {
-	left   marks.Left
-	before *marks.Left
+	left     marks.Left
+	before   *marks.Left
+	goesSoon bool
 }
 
 func (st *stage) looks(s scene, at look) (turns []turn) {
@@ -140,14 +141,18 @@ func (st *stage) looks(s scene, at look) (turns []turn) {
 		turns = append(turns, turn{name: at.name + ": " + what, to: to, wrong: wrong})
 	}
 	seen := []marks.Left{st.left(s.mail, s.roles), st.left("", s.roles), st.left(s.mail, "")}
-	pairs := []pair{{seen[0], &seen[0]}}
+	pairs := []pair{{left: seen[0], before: &seen[0]}}
 	for _, left := range seen {
-		pairs = append(pairs, pair{left, nil})
+		pairs = append(pairs, pair{left: left})
 	}
 	for _, left := range seen[1:] {
 		if !left.Equal(seen[0]) {
-			pairs = append(pairs, pair{left, &seen[0]}, pair{seen[0], &left})
+			pairs = append(pairs, pair{left: left, before: &seen[0]}, pair{left: seen[0], before: &left})
 		}
+	}
+	for _, looked := range pairs {
+		looked.goesSoon = true
+		pairs = append(pairs, looked)
 	}
 	acts := []marks.Act{is.JudgeMark(here, at.found, nil)}
 	if act := is.JudgeMark(here, at.found, &at.found); act != acts[0] {
@@ -168,12 +173,11 @@ func (st *stage) looks(s scene, at look) (turns []turn) {
 			open, wrong := is, ""
 			if is.State == marks.AgentSuspending && is.EndID() == "" {
 				goes := false
-				for i, looked := range slices.Concat(pairs, pairs) {
-					goesSoon := i >= len(pairs)
-					switch next, step := is.FirstMark(at.found, looked.left, looked.before, goesSoon); step {
+				for _, looked := range pairs {
+					switch next, step := is.FirstMark(at.found, looked.left, looked.before, looked.goesSoon); step {
 					case marks.FirstGivenUp:
 						add("an answer is left", next, func(to *scene) { to.isUnheard = to.isUnheard || next.ReportID != "" })
-						turns[len(turns)-1].isBad = goesSoon
+						turns[len(turns)-1].isBad = looked.goesSoon
 					case marks.FirstAsks:
 						add("ask for two looks", next, nil)
 					case marks.FirstGoes:
@@ -200,21 +204,25 @@ func (st *stage) looks(s scene, at look) (turns []turn) {
 				turns = append(turns, turn)
 			}
 		case marks.ActEnd:
-			endings := []marks.Ending{is.OwnEnd(at.found, nil, nil, false)}
+			type ended struct {
+				marks.Ending
+				goesSoon bool
+			}
+			endings := []ended{{is.OwnEnd(at.found, nil, nil, false), false}}
 			if endings[0].Step == marks.EndNeedsAnswers {
 				endings = nil
-				for i, looked := range slices.Concat(pairs, pairs) {
-					endings = append(endings, is.OwnEnd(at.found, &looked.left, looked.before, i >= len(pairs)))
+				for _, looked := range pairs {
+					endings = append(endings, ended{is.OwnEnd(at.found, &looked.left, looked.before, looked.goesSoon), looked.goesSoon})
 				}
 			}
 			for i, ending := range endings {
-				if slices.Contains(endings[:i], ending) {
+				if slices.ContainsFunc(endings[:i], func(earlier ended) bool { return earlier.Ending == ending.Ending }) {
 					continue
 				}
 				switch ending.Step {
 				case marks.EndOwes:
 					add("owe the end that is there", is.Owes(ending.ID, true), nil)
-					turns[len(turns)-1].isBad = i >= len(pairs)
+					turns[len(turns)-1].isBad = ending.goesSoon
 				case marks.EndGoes:
 					id := cmp.Or(ending.ID, st.unused(s))
 					turns = append(turns, st.writes(s, at, st.value(native.MarkStateEnded, id, ending.Reason, true), is.Over(id, ending.Reason))...)

@@ -800,6 +800,7 @@ func TestLoss19TheQuestionOfARestoredRecordIsAskedAgain(t *testing.T) {
 			c.passes(3)
 			standing, _ := c.standing(ownerA, "a1")
 			require.Equal(t, marks.Stands, standing, "the agent has answered another question than this record's")
+			require.Equal(t, waits.ReportID, c.owner.book.see("a1").ReportID, "the record still has the question with which it came back")
 			if isHeld {
 				c.owner.book.becomes("a1", func(now *entry) { now.isHeld = false })
 				testwait.Eventually(t, "the agent runs once the maintenance is over", func() bool { return a.begun() == 2 && !a.frozen() })
@@ -1092,6 +1093,9 @@ func TestLoss13AReaderOfTheOwnerThatStandsStillIsTold(t *testing.T) {
 	c.asksInVain(tool, "$JS.API.CONSUMER.LEADER.STEPDOWN."+marksStore+"."+reader,
 		"$JS.API.STREAM.MSG.GET."+fanoutStore, "$JS.API.DIRECT.GET."+fanoutStore+"."+mailKey(ownerA, "a2").subject(),
 		"$JS.API.STREAM.MSG.GET."+rolesStore, "$JS.API.DIRECT.GET."+rolesStore+"."+rolesKey(ownerA, "a2").subject())
+	_, err = tool.SubscribeSync(inboxOf(ownerA) + ".>")
+	require.NoError(t, err)
+	c.refused(tool, "Subscription to \""+inboxOf(ownerA)+".>\"")
 	c.leads(good, marksStore, reader)
 	require.Equal(t, native.MarkEndResumed, c.ended("a2").Reason, "the owner finds the mark once another server leads its reader")
 	testwait.Eventually(t, "the report ends", func() bool { return c.owner.stalled.Load() == nil })

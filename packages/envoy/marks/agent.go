@@ -607,6 +607,10 @@ func (a Agent) leavesSuspending() Agent {
 // names no mark, or waits for a report. The mark of any other one would end while the agent sleeps under it, as where the
 // record has come back as suspending and the suspend is given up. So such an agent counts as found suspended (FoundSuspended),
 // and the program starts it once it no longer keeps it.
+//
+// So does one whose mark is over while its record is not at rest: the store can have lost that end, and then the owner would
+// write it again over the mark while the agent sleeps. Such an agent can get a new mark, which keeps its role until the agent
+// is back and has reported.
 func (a Agent) FoundHeld() Agent {
 	if a.State == AgentRunning && (a.ReportID != "" || cmp.Or(a.MarkID, a.OpenID, a.FoundID) == "") {
 		return a

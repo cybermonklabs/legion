@@ -68,11 +68,16 @@ func TestJudgeConcludesFromOneReadingOfTheStore(t *testing.T) {
 
 func TestAnOwnerIsGoneInTheStoreThatTheOperatorNamedAlone(t *testing.T) {
 	t.Parallel()
+	is := func(complete []byte) []bool {
+		return []bool{marks.IsOwnerGoneIn("identity-a", complete), marks.MayOwnerBeGoneIn("identity-a", complete)}
+	}
 	for name, want := range map[string]bool{"identity-a": true, "identity-b": false} {
 		complete, err := native.EncodeComplete(native.Complete{Store: name, IsOwnerGone: true})
 		require.NoError(t, err)
-		require.Equal(t, want, marks.IsOwnerGoneIn("identity-a", complete), name)
+		require.Equal(t, []bool{want, want}, is(complete), name)
 	}
+	require.Equal(t, []bool{false, false}, is(nil), "no key")
+	require.Equal(t, []bool{false, true}, is([]byte(`{"store":7}`)), "nobody can decode it")
 }
 
 func TestMailWaitsWhereTheMailboxHoldsACopyAboveThePlace(t *testing.T) {

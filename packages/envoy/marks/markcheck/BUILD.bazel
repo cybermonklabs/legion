@@ -37,7 +37,7 @@ go_library(
 
 _REPORT_ENV = {"PROMTOOL_RUNFILE": "$(rlocationpath @promtool_linux_amd64//:promtool)"}
 
-_OPERATOR_ENV = _REPORT_ENV | {"ENVOY_TEST_BINARIES": json.encode({
+_OPERATOR_ENV = {"ENVOY_TEST_BINARIES": json.encode({
     "command": "envoy-infra",
     "binaries": [{
         "flags": [],
@@ -81,7 +81,6 @@ go_test(
     deps = [
         "//packages/envoy/alertrules",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/fanout/marks",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
@@ -103,19 +102,13 @@ go_test(
     srcs = [
         "main_test.go",
         "operator_test.go",
-        "report_test.go",
     ],
-    data = [
-        "//packages/envoy/alerts:delivery.rules.yaml",
-        "//packages/envoy/infra/cmd/envoy-infra",
-        "@promtool_linux_amd64//:promtool",
-    ],  # keep
+    data = ["//packages/envoy/infra/cmd/envoy-infra"],  # keep
     deadline = 60,  # keep
     embed = [":markcheck"],
     env = _OPERATOR_ENV,  # keep
     tags = _TAGS,
     deps = [
-        "//packages/envoy/alertrules",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
@@ -176,12 +169,11 @@ test_suite(
     name = "waketime_test",
     tags = ["manual"],
     tests = [
-        ":cases_test",
-        ":operator_cases_test",
+        ":markcheck_test",
         ":waketime_cases_test",
         ":waketime_cases_test_shard_2",
         ":waketime_cases_test_shard_3",
-    ] + [":cases_test_shard_%d" % n for n in _LATER_SHARDS],
+    ],
 )
 
 _LIMITS = {
@@ -221,7 +213,7 @@ _FAULTS = [
         "answer-from-before-the-suspend-counts",
         ":markcheck",
         "TestLoss19TheQuestionOfARestoredRecordIsAskedAgain",
-        "the agent has answered another question than this record's",
+        "the record still has the question with which it came back",
     ),
     (
         "answer-is-looked-at-before-it-is-noted",
@@ -348,6 +340,12 @@ _FAULTS = [
         ":markcheck",
         "TestSuspend8AHandoverInAnotherSliceWakesTheSuccessor",
         "the handover wakes the successor",
+    ),
+    (
+        "hold-explains-every-sleep",
+        "//packages/envoy/marks",
+        "TestLoss19NoMarkEndsUnderAHold",
+        "sleeps under its mark",
     ),
     (
         "list-of-another-log",

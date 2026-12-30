@@ -6,5 +6,5 @@
  		"$JS.API.STREAM.INFO." + marksStore, "$JS.API.STREAM.MSG.GET." + marksStore,
 +		"$JS.API.CONSUMER.LEADER.STEPDOWN." + marksStore + ".*",
  		keys + native.MarkKindMark + ".*.*", keys + native.MarkKindComplete + ".*",
- 	}}, Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>"}}}
+ 	}}, Subscribe: hears(endTool)}
  }

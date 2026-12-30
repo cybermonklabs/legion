@@ -165,7 +165,7 @@ func ownerGrant(owner string) testnats.Grant {
 		reader := store + "." + topology.OwnerReaderName(owner)
 		allow = append(allow, "$JS.API.CONSUMER.INFO."+reader, "$JS.API.CONSUMER.MSG.NEXT."+reader)
 	}
-	return testnats.Grant{Publish: testnats.GrantRules{Allow: allow}, Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>"}}}
+	return testnats.Grant{Publish: testnats.GrantRules{Allow: allow}, Subscribe: hears(owner)}
 }
 
 func endToolGrant() testnats.Grant {
@@ -173,7 +173,13 @@ func endToolGrant() testnats.Grant {
 	return testnats.Grant{Publish: testnats.GrantRules{Allow: []string{
 		"$JS.API.STREAM.INFO." + marksStore, "$JS.API.STREAM.MSG.GET." + marksStore,
 		keys + native.MarkKindMark + ".*.*", keys + native.MarkKindComplete + ".*",
-	}}, Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>"}}}
+	}}, Subscribe: hears(endTool)}
+}
+
+func inboxOf(login string) string { return "_INBOX_" + login }
+
+func hears(login string) testnats.GrantRules {
+	return testnats.GrantRules{Allow: []string{inboxOf(login) + ".>"}}
 }
 
 func reconnects(options *nats.Options) error {
@@ -183,7 +189,7 @@ func reconnects(options *nats.Options) error {
 
 func (w *world) connectsOnce(url, owner string) markstore.Connect {
 	return func(context.Context) (*nats.Conn, error) {
-		return testnats.ConnectSeed(w.t, url, w.seeds[owner], nats.ReconnectBufSize(-1), nats.Timeout(2*time.Second))
+		return testnats.ConnectSeed(w.t, url, w.seeds[owner], nats.CustomInboxPrefix(inboxOf(owner)), nats.ReconnectBufSize(-1), nats.Timeout(2*time.Second))
 	}
 }
 
@@ -197,7 +203,7 @@ func (w *world) opensOwner(url, name string) *markstore.Owner {
 
 func (w *world) connect(user string) *nats.Conn {
 	w.t.Helper()
-	conn, err := testnats.ConnectSeed(w.t, w.cluster.URL(), w.seeds[user], nats.ReconnectBufSize(-1),
+	conn, err := testnats.ConnectSeed(w.t, w.cluster.URL(), w.seeds[user], nats.CustomInboxPrefix(inboxOf(user)), nats.ReconnectBufSize(-1),
 		reconnects, nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond))
 	require.NoError(w.t, err)
 	w.t.Cleanup(conn.Close)

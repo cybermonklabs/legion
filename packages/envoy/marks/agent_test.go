@@ -575,6 +575,7 @@ func TestAHoldExplainsAnAgentThatNoEndOfItsOwnersCanConcern(t *testing.T) {
 		"that suspend was given up":                {marks.Agent{State: marks.AgentSuspending, MarkID: own, MarkStore: here}.Start(), false},
 		"a mark was found, and it reported before": {found, false},
 		"a start had no effect":                    {marks.Agent{State: marks.AgentSuspended, MarkID: own}.Start(), false},
+		"its mark is over, an answer can be left":  {marks.Agent{MarkID: own, MarkStore: here, MayHaveAnswers: true}.Over(own, native.MarkEndResumed), false},
 	} {
 		held := row.record.FoundHeld()
 		if row.isExplained {

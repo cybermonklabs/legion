@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/marks"
 )
 
+func init() { around = cmdtest.Run }
+
 func operatorsProgram(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-infra", Dir: "../../infra", Target: "./cmd/envoy-infra"})
@@ -30,7 +32,7 @@ func (c *rigCase) operates(args ...string) string {
 	seed := filepath.Join(c.t.TempDir(), "seed")
 	require.NoError(c.t, os.WriteFile(seed, []byte(c.seeds[endTool]), 0o600))
 	at := 2
-	args = slices.Concat([]string{"fanout"}, args[:at], []string{"--servers", c.cluster.URL(), "--seed-file", seed}, args[at:])
+	args = slices.Concat([]string{"fanout"}, args[:at], []string{"--servers", c.cluster.URL(), "--seed-file", seed, "--inbox-prefix", inboxOf(endTool)}, args[at:])
 	printed, err := exec.CommandContext(testwait.Context(c.t), operatorsProgram(c.t), args...).CombinedOutput()
 	require.NoError(c.t, err, string(printed))
 	return string(printed)

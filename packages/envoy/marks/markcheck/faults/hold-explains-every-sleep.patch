@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -612,7 +612,7 @@
+ // write it again over the mark while the agent sleeps. Such an agent can get a new mark, which keeps its role until the agent
+ // is back and has reported.
+ func (a Agent) FoundHeld() Agent {
+-	if a.State == AgentRunning && (a.ReportID != "" || cmp.Or(a.MarkID, a.OpenID, a.FoundID) == "") {
++	if a.State == AgentRunning {
+ 		return a
+ 	}
+ 	return a.FoundSuspended()

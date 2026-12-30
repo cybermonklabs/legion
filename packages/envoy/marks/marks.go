@@ -138,11 +138,19 @@ func Ends(id, store string, complete, mark []byte) bool {
 }
 
 // IsOwnerGoneIn reports whether complete, the stored value or nil, says for this store that the owner never comes back.
-// While it does, a service writes no "nothing waits", so that no agent of an owner that runs after all freezes: the
-// servers can lose its mark, and then both answers go (Ends).
+// Each mark of that owner that does not stand is over then (Ends).
 func IsOwnerGoneIn(store string, complete []byte) bool {
 	written, err := native.DecodeComplete(complete)
 	return err == nil && written.IsOwnerGone && store != "" && written.Store == store
+}
+
+// MayOwnerBeGoneIn reports whether complete says that (IsOwnerGoneIn), or can say it, since nobody can decode it. While it
+// does, a service writes no first "nothing waits", so that no agent of an owner that runs after all freezes: the servers can
+// lose its mark, and then both answers go (Ends). An answer that is there stays. A caller whose server cannot read the value
+// of the key writes none either.
+func MayOwnerBeGoneIn(store string, complete []byte) bool {
+	_, err := native.DecodeComplete(complete)
+	return complete != nil && err != nil || IsOwnerGoneIn(store, complete)
 }
 
 // AnswerID is the id of the mark that a stored answer is about, empty where it carries none. It asks for nothing else in the

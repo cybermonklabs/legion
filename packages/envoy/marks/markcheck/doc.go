@@ -18,21 +18,22 @@
 //     role mail;
 //   - the owner: that an agent runs before its mark ends.
 //
-// A patch of a file of this package breaks one of those, or the rights in world.go. It proves that the case would
-// see such a fault in the real part, and nothing about this module's code.
+// A patch of a file of this package breaks one of those, or something that the cases themselves rest on: the rights, the load
+// or a store's first number in world.go, or in case.go what an owner waits for before it is turned off. It proves that the
+// case would see such a fault in the real part, and nothing about this module's code.
 //
 // The logins of the owners and of the tool that ends marks are stand-ins too. Each has the rights that its part is to have
-// in production. The operator's command and the search for the mark at which a reader stands still run under the tool's: it
-// reads the store of marks at its leader, writes there, and reaches no answer and no reader. The server cannot hold it to
-// writing ends alone. So no case here proves the rights of a production login.
+// in production, and hears the replies to its own requests alone. The operator's command and the search for the mark at which
+// a reader stands still run under the tool's: it reads the store of marks at its leader, writes there, and reaches no answer
+// and no reader. The server cannot hold it to writing ends alone. So no case here proves the rights of a production login.
 //
 // # Targets
 //
 // operator_cases_test holds each case that calls the operator's program. That program takes longer to build than all else
 // here, and each control builds again what its patch reaches. So no other test has it, and no control of another test.
 //
-// CI refuses a new test whose limit is above 60 seconds. So cases_test and waketime_cases_test run in parts, and
-// markcheck_test and waketime_test name every target. A runner that takes no test_suite needs the parts' own
+// CI refuses a new test whose limit is above 60 seconds. So cases_test and waketime_cases_test run in parts. markcheck_test
+// names every target that CI runs, and waketime_test names those and the parts of waketime_cases_test. A runner that takes no test_suite needs the parts' own
 // names: cases_test, cases_test_shard_2 and so on. With --test_filter a part runs every case that matches and not
 // only its share, so it is for one case or a few: all of TestLoss, or both cases of waketime_cases_test, take one part
 // to its limit. A control repeats the environment of its test, which for a test in parts holds

@@ -4,7 +4,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+var around = func(run func() int) int { return run() }
+
+func TestMain(m *testing.M) { os.Exit(around(func() int { return testwait.Run(m) })) }
