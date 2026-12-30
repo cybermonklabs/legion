@@ -24,6 +24,7 @@ export interface IssueAddress {
   readonly preset: Preset;
   readonly record: string | undefined;
   readonly target: AddressTarget | undefined;
+  readonly task?: string | undefined;
   readonly version: number | undefined;
 }
 
@@ -97,6 +98,7 @@ export function issueAddress(
   const outlineItem = documentItem === undefined && item !== null && item !== undefined;
   const namesSpecBlock = route.kind === "spec" && named?.kind === "block";
   const filter = query.get("q") ?? "";
+  const task = route.kind === "plan" ? query.get("task") || undefined : undefined;
   const target: AddressTarget | undefined =
     documentItem === undefined
       ? outlineItem
@@ -119,7 +121,8 @@ export function issueAddress(
     nodeMenu: route.kind === "artifacts",
     preset,
     record: route.kind === "threads" ? route.record : undefined,
-    target,
+    target: task === undefined ? target : undefined,
+    ...(task === undefined ? {} : { task }),
     version,
   };
 }
