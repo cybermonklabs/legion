@@ -352,7 +352,7 @@ impl Store {
             }
             Err(error) => {
                 self.files.remove(&file.name);
-                self.refused.push(error);
+                self.refuse(error);
             }
         }
     }
@@ -414,59 +414,96 @@ impl Store {
         Ok(())
     }
 
-    /// Takes the records that other engines wrote since this store was opened or looked at last.
+    /// Takes the records that other engines wrote since this store was opened or looked at last, and forgets those that are gone.
     pub fn refresh(&mut self) -> Result<()> {
-        let refused = self.refused.len();
-        self.read_all(&self.dir.clone(), None)?;
-        // Those that were refused before were told then.
-        let told: BTreeSet<String> = self.refused[..refused].iter().map(ToString::to_string).collect();
-        let new = self.refused.split_off(refused).into_iter().filter(|error| !told.contains(&error.to_string()));
-        self.refused.extend(new.collect::<Vec<_>>());
-        Ok(())
+        self.read_all(&self.dir.clone(), None)
     }
 
     /// Reads each file of records of a store that this one does not have yet, and takes in those that it serves. `withdrawn` is
     /// what was withdrawn there, where it is another store. One that is refused is noted.
+    ///
+    /// Another process can remove files meanwhile, the oldest first ([`Store::collect`]). One that went before it was read can
+    /// have a later record of a unit than all that were read, and an earlier one must not hold because of that. So this ends
+    /// only when the list of the directory is what was read.
     fn read_all(&mut self, dir: &Path, withdrawn: Option<Rc<Withdrawn>>) -> Result<()> {
         let _span = Span::new(Class::Records);
-        for entry in fs::read_dir(dir.join("records")).on(dir.display())? {
-            let path = entry.on(dir.display())?.path();
-            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let records = dir.join("records");
+        let mut read = if withdrawn.is_none() { self.files.clone() } else { HashSet::new() };
+        loop {
+            let there =
+                fs::read_dir(&records).and_then(Iterator::collect::<io::Result<Vec<_>>>).on(records.display())?;
+            let there: Vec<String> =
+                there.iter().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
             // Its name is the digest of what it holds.
-            if self.files.contains(&name) {
-                continue;
-            }
-            // Another engine can collect at this moment.
-            let file = match fs::read(&path) {
-                Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                Err(why) => Err(file::Refused { why: Error::new(why.to_string()), is_damaged: true }),
-                Ok(bytes) => {
-                    profile::bytes(Class::Records, bytes.len());
-                    Unread::new(name.clone(), bytes)
-                }
-            };
-            match file {
-                Ok(file) => {
-                    if file.is_of_before() {
-                        self.of_before.insert(name.clone());
-                    }
-                    if withdrawn.is_none() {
-                        self.files.insert(name);
-                    }
-                    let one = Waiting { file, dir: dir.to_owned(), withdrawn: withdrawn.clone() };
-                    if self.serves(&one.file.maker) { self.take(one) } else { self.waiting.push(one) }
-                }
-                Err(refused) => {
-                    if refused.is_damaged {
-                        let at = fs::metadata(&path).and_then(|there| there.modified());
-                        let of = (millis(at.unwrap_or_else(|_| SystemTime::now())), path.display().to_string());
-                        self.damaged = self.damaged.take().max(Some(of));
-                    }
-                    self.refused.push(Error::new(format!("{}: {}", path.display(), refused.why)));
-                }
+            let (known, new): (Vec<_>, Vec<_>) = there.into_iter().partition(|name| read.contains(name));
+            if known.len() < read.len() {
+                let known: HashSet<String> = known.into_iter().collect();
+                read.retain(|name| !known.contains(name));
+                self.forget(&read, dir, withdrawn.is_some())?;
+                read.clear();
+            } else if new.is_empty() {
+                return Ok(());
+            } else {
+                new.iter().for_each(|name| self.read_one(dir, name, withdrawn.as_ref()));
+                // Also one that went before it was read: the next list says so.
+                read.extend(new);
             }
         }
-        Ok(())
+    }
+
+    /// Forgets the records of files that are gone, and what was read of each directory, so that all is read again: a record can
+    /// be in a file beside them that was passed over, because it was known. The directory that is read now, of another store or
+    /// not, is left to who reads it.
+    fn forget(&mut self, gone: &HashSet<String>, dir: &Path, is_other: bool) -> Result<()> {
+        self.records.values_mut().for_each(|all| all.retain(|record| !gone.contains(file_of(record))));
+        self.records.retain(|_, all| !all.is_empty());
+        self.waiting.clear();
+        self.files.clear();
+        let others = std::mem::take(&mut self.others);
+        if is_other {
+            self.read_all(&self.dir.clone(), None)?;
+        }
+        others.iter().filter(|other| *other != dir).try_for_each(|other| self.also_from(other))
+    }
+
+    fn read_one(&mut self, dir: &Path, name: &str, withdrawn: Option<&Rc<Withdrawn>>) {
+        let path = dir.join("records").join(name);
+        let file = match fs::read(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return,
+            Err(why) => Err(file::Refused { why: Error::new(why.to_string()), is_damaged: true }),
+            Ok(bytes) => {
+                profile::bytes(Class::Records, bytes.len());
+                Unread::new(name.to_owned(), bytes)
+            }
+        };
+        match file {
+            Ok(file) => {
+                if file.is_of_before() {
+                    self.of_before.insert(name.to_owned());
+                }
+                if withdrawn.is_none() {
+                    self.files.insert(name.to_owned());
+                }
+                let one = Waiting { file, dir: dir.to_owned(), withdrawn: withdrawn.cloned() };
+                if self.serves(&one.file.maker) { self.take(one) } else { self.waiting.push(one) }
+            }
+            Err(refused) => {
+                if refused.is_damaged {
+                    let at = fs::metadata(&path).and_then(|there| there.modified());
+                    let of = (millis(at.unwrap_or_else(|_| SystemTime::now())), path.display().to_string());
+                    self.damaged = self.damaged.take().max(Some(of));
+                }
+                self.refuse(Error::new(format!("{}: {}", path.display(), refused.why)));
+            }
+        }
+    }
+
+    /// Notes that a file was refused, once.
+    fn refuse(&mut self, error: Error) {
+        let text = error.to_string();
+        if self.refused.iter().all(|told| told.to_string() != text) {
+            self.refused.push(error);
+        }
     }
 
     /// Notes that the result of the record with this name was used.
@@ -478,7 +515,7 @@ impl Store {
         self.newest = self.newest.max(record.at_ms);
         let of_unit = self.records.entry(record.unit.clone()).or_default();
         if let Some(place) = of_unit.iter().position(|other| other.first() == record.first()) {
-            if (of_unit[place].at_ms, &of_unit[place].id) > (record.at_ms, &record.id) {
+            if (of_unit[place].at_ms, &of_unit[place].id) >= (record.at_ms, &record.id) {
                 return;
             }
             of_unit.remove(place);
@@ -1303,8 +1340,17 @@ impl Store {
         for part in OLDER_PARTS {
             remove(&self.dir.join(part))?;
         }
-        // Another engine can have written a file since this store was opened.
-        let records = self.sweep("records", |name, _| !live.contains(name) && self.files.contains(name))?;
+        // Another engine can have written a file since this store was opened. The oldest go first, so that one that reads the
+        // store meanwhile, or after this process was stopped, never has an earlier record of a unit without a later one that
+        // was there ([`Store::read_all`]).
+        let written: HashMap<&str, u64> =
+            self.records.values().flatten().map(|one| (file_of(one), one.at_ms)).collect();
+        let goes = self.files.iter().filter(|name| !live.contains(*name) && used_at.contains_key(*name));
+        let goes: BTreeSet<(Option<&u64>, &String)> = goes.map(|name| (written.get(name.as_str()), name)).collect();
+        for (_, name) in &goes {
+            remove(&self.dir.join("records").join(name))?;
+        }
+        let records = goes.len();
         self.records.values_mut().for_each(|all| all.retain(|record| live.contains(&of(record))));
         let objects = self.sweep("objects", |name, written| !named.contains(name) && written < day)?;
         self.sweep("scratch", |_, written| written < day)?;
