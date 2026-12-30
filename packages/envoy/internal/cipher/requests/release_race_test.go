@@ -3,7 +3,9 @@ package requests
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,8 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -185,7 +189,7 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 		first  = "FIRST_LOGIN"
 		second = "SECOND_LOGIN"
 	)
-	for _, route := range []string{"direct", "session Airlock check", "proxy cache miss"} {
+	for _, route := range []string{"direct", "session Airlock check", "proxy cache miss", "metadata reaches the hard end"} {
 		t.Run(route, func(t *testing.T) {
 			start := time.Now()
 			hardEnd := start.Add(time.Second)
@@ -225,13 +229,16 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 			m.Minters[policy.TypeGoogleLogin] = TypeMinter{
 				Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 					calls = append(calls, "mint "+req.Name)
-					if req.Name == first {
+					if req.Name == first && route != "metadata reaches the hard end" {
 						fixed.Set(hardEnd)
 					}
 					return secrets.Minted{Value: "fixture-access-token"}, nil
 				},
 				Metadata: func(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
 					calls = append(calls, "check "+req.Name)
+					if route == "metadata reaches the hard end" {
+						fixed.Set(hardEnd)
+					}
 					return secrets.Metadata{CheckMints: true}, nil
 				},
 			}
@@ -253,11 +260,114 @@ func TestLegacyPodReleaseStopsBeforeTheSecondMint(t *testing.T) {
 			if route == "session Airlock check" {
 				want = []string{"check FIRST_LOGIN", "mint FIRST_LOGIN"}
 			}
+			if route == "metadata reaches the hard end" {
+				want = []string{"check FIRST_LOGIN"}
+			}
 			if !slices.Equal(calls, want) {
 				t.Fatalf("provider calls at the hard end = %q, want %q (release error %v)", calls, want, err)
 			}
 			if !errors.Is(err, ErrGrantNotLive) || released != 0 || len(grantUsedDetails(t, m, grant)) != 0 {
 				t.Fatalf("release at the hard end returned %d values and %v, want ErrGrantNotLive without values or a grant.used row", released, err)
+			}
+		})
+	}
+}
+
+func TestLegacyPodReleaseStopsBeforeANewProviderSend(t *testing.T) {
+	t.Parallel()
+	const (
+		issuer  = "https://central.issuer.example"
+		roster  = "engineering@example.com"
+		name    = "APP_KEY"
+		listing = "GET /app/installations"
+		first   = "POST /app/installations/41/access_tokens"
+		revoke  = "DELETE /installation/token"
+	)
+	for _, row := range []struct {
+		name           string
+		endAfter       string
+		endDuringRetry bool
+		want           []string
+	}{
+		{name: "lookup reaches the hard end", endAfter: listing, want: []string{listing}},
+		{name: "retry waits through the hard end", endDuringRetry: true, want: []string{listing, first}},
+		{name: "first token is revoked at the hard end", endAfter: first, want: []string{listing, first, revoke}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			start := time.Now()
+			hardEnd := start.Add(time.Second)
+			cutoff := hardEnd.Add(-7 * 24 * time.Hour)
+			fixed := clocktest.New(start)
+			m, _, _, _ := newAppFixture(t, name)
+			m.Clock = fixed
+			m.Issuers = []oidc.NamedIssuer{{Name: "central", URL: issuer}}
+			directory := groupstest.New()
+			directory.Set(roster, fixtureOperator)
+			m.Persons.Store, m.Persons.Issuers = m.Store, m.Issuers
+			m.Persons.Persons = &podperson.Persons{
+				Issuer: "central", Rosters: map[string]string{"engineering": roster},
+				Domain: "example.com", Groups: directory, Now: fixed.Now,
+				Workers: map[string]podperson.ManagedWorker{"central": {
+					Settings: podperson.ManagedSettings{
+						Namespaces: []string{"engineering"}, LegacyOwnerLabelCutover: &cutoff,
+					},
+				}},
+			}
+			pod := personPod{person: fixtureOperator, service: podperson.LoginService, account: "system:serviceaccount:engineering:agent-session"}
+			enrollment, key := pod.enrollAs(t, m.Store, "legacy-pod", issuer)
+			if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set legacy_pod_created_at=$2 where id=$1`,
+				enrollment, cutoff.Add(-time.Hour)); err != nil {
+				t.Fatalf("seed a verified pre-cutoff creation time: %v", err)
+			}
+			retag(t, m, requestTypeSecret(name, policy.TypeGitHubApp, policy.TierAgent, ""))
+			service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
+			if err != nil {
+				t.Fatalf("start the GitHub stand-in: %v", err)
+			}
+			t.Cleanup(service.Close)
+			stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
+				Installations: map[string]int64{"acme": 41, "ada": 42}, DistinctTokens: true,
+			})
+			var releasing atomic.Bool
+			service.AnswerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
+				answered := stand.Answer(w, r, seen)
+				if releasing.Load() && seen.Method+" "+seen.Path == row.endAfter {
+					fixed.Set(hardEnd)
+				}
+				return answered
+			})
+			retry := secrets.NewRetry(metrics.New())
+			retry.Sleep = func(context.Context, time.Duration) error {
+				if releasing.Load() && row.endDuringRetry {
+					fixed.Set(hardEnd)
+				}
+				return nil
+			}
+			app := secrets.GitHubApp{Base: service.URL(), Retry: retry}
+			m.Minters = map[string]TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}}
+			_, grant := grantOf(t, m, enrollment, key, "read the App's installations", name)
+			before := len(stand.Calls())
+			if row.endDuringRetry {
+				stand.Answers(proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensFailOnce})
+			}
+			releasing.Store(true)
+			release, err := m.Values(t.Context(), grant, enrollment, ReleaseCall{})
+			calls := stand.Calls()[before:]
+			var got []string
+			for _, call := range calls {
+				got = append(got, call.Method+" "+call.Path)
+			}
+			if !slices.Equal(got, row.want) {
+				t.Fatalf("provider requests = %q, want %q (release error %v)", got, row.want, err)
+			}
+			if !errors.Is(err, ErrGrantNotLive) || len(release.Values) != 0 || len(grantUsedDetails(t, m, grant)) != 0 {
+				t.Fatalf("release returned %d values and %v, want ErrGrantNotLive without values or a grant.used row", len(release.Values), err)
+			}
+			if row.endDuringRetry && calls[1].Status != http.StatusServiceUnavailable {
+				t.Fatalf("first token request answered %d, want a retryable outage", calls[1].Status)
+			}
+			if row.endAfter == first && (calls[1].Status != http.StatusCreated || calls[2].Status != http.StatusNoContent || calls[2].Installation != 41) {
+				t.Fatalf("token POST answered %d, DELETE answered %d for installation %d, want 201 and 204 for installation 41", calls[1].Status, calls[2].Status, calls[2].Installation)
 			}
 		})
 	}

@@ -310,6 +310,7 @@ func (r *releasedName) takeSplit(way string, token secrets.Minted) error {
 // recheckStoredSources), so a retag that lands during the reads never releases what the secret
 // stores once it is a type.
 func (m *Machine) readRelease(ctx context.Context, grantID string, checked grantRelease, want releaseRead) (_ []releasedName, err error) {
+	ctx = withLegacyOwnerDeadline(ctx, want.legacyUntil)
 	read := make([]releasedName, 0, len(checked.granted))
 	defer func() {
 		if err != nil {

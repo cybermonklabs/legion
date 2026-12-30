@@ -1079,9 +1079,11 @@ func (m *Machine) create(ctx context.Context, principal SessionPrincipal, compac
 		}
 	}
 	if !enr.managedRecipient || enr.engineeringRole() {
-		if _, _, err := m.verifyReleaseRecipient(ctx, enr, AirlockPodToken(ctx)); err != nil {
+		_, legacyUntil, err := m.verifyReleaseRecipient(ctx, enr, AirlockPodToken(ctx))
+		if err != nil {
 			return Request{}, err
 		}
+		ctx = withLegacyOwnerDeadline(ctx, legacyUntil)
 	}
 	if m.Projects != nil {
 		if err := record.CheckReasonProjects(obj.Reason); err != nil {
@@ -3745,6 +3747,23 @@ func (m *Machine) legacyOwnerEnded(until time.Time) bool {
 		now = m.Persons.Persons.Now
 	}
 	return !now().Before(until)
+}
+
+type legacyOwnerDeadlineKey struct{}
+
+func withLegacyOwnerDeadline(ctx context.Context, until time.Time) context.Context {
+	if until.IsZero() {
+		return ctx
+	}
+	return context.WithValue(ctx, legacyOwnerDeadlineKey{}, until)
+}
+
+func (m *Machine) checkLegacyOwnerDeadline(ctx context.Context) error {
+	until, _ := ctx.Value(legacyOwnerDeadlineKey{}).(time.Time)
+	if m.legacyOwnerEnded(until) {
+		return ErrGrantNotLive
+	}
+	return nil
 }
 
 // rosterDecides reports whether a role namespace's roster group decides whom e acts for: e is a

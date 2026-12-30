@@ -173,6 +173,9 @@ func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked gran
 	if err != nil {
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, err)
 	}
+	if err := m.checkLegacyOwnerDeadline(ctx); err != nil {
+		return releasedName{}, true, err
+	}
 	metadata, err := reader(ctx, request)
 	if err != nil {
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, m.typeRefused(ctx, g.name, secretType, version, err))

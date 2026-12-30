@@ -1015,15 +1015,27 @@ func (m *Machine) minterOf(name, secretType string) (Minter, error) {
 // (mintedFrom.scope), and such a token is never given back. Every other release mints a value of
 // its own.
 func (m *Machine) mintWith(ctx context.Context, mint Minter, name string, request secrets.MintRequest, scope *secrets.GitHubScope, version string, airlock bool) (secrets.Minted, mintedFrom, error) {
+	if err := m.checkLegacyOwnerDeadline(ctx); err != nil {
+		return secrets.Minted{}, mintedFrom{}, err
+	}
 	from := mintedFromOf(request.Type, request.Value, scope)
 	var token secrets.Minted
 	var err error
 	outcome := ""
+	providerMint := func(minting context.Context) (secrets.Minted, error) {
+		if err := m.checkLegacyOwnerDeadline(ctx); err != nil {
+			return secrets.Minted{}, err
+		}
+		return mint(minting, request)
+	}
 	if key, keyed := scopeKeyOf(request.Type, request.Source, request.Value, scope); airlock && keyed {
 		var taken, shared bool
-		token, taken, shared, err = m.scopeTokens.serve(ctx, key, []string{name, request.Source}, m.clock().Now, func(minting context.Context) (secrets.Minted, error) {
-			return mint(minting, request)
-		})
+		for {
+			token, taken, shared, err = m.scopeTokens.serve(ctx, key, []string{name, request.Source}, m.clock().Now, providerMint)
+			if !taken || !errors.Is(err, ErrGrantNotLive) || ctx.Err() != nil || m.checkLegacyOwnerDeadline(ctx) != nil {
+				break
+			}
+		}
 		switch {
 		case taken:
 			from.scope, outcome = scopeServed, "hit"
@@ -1035,9 +1047,12 @@ func (m *Machine) mintWith(ctx context.Context, mint Minter, name string, reques
 			outcome = "miss"
 		}
 	} else {
-		token, err = mint(ctx, request)
+		token, err = providerMint(ctx)
 	}
 	if err != nil {
+		if errors.Is(err, ErrGrantNotLive) {
+			return secrets.Minted{}, mintedFrom{}, err
+		}
 		return secrets.Minted{}, mintedFrom{}, m.typeRefused(ctx, name, request.Type, version, err)
 	}
 	if outcome != "" {
