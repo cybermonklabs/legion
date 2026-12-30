@@ -631,9 +631,13 @@ func entryScope(entry session.SessionEntry) sessionScope {
 }
 
 func recordScope(record session.KnownSession) sessionScope {
+	brokerToken, marked := record.ScopeCredential()
+	if !marked {
+		brokerToken = !ciphertoken.TokenlessPrincipal(record.Principal)
+	}
 	return sessionScope{
 		projects: record.ScopeProjects(), refused: record.ScopeRefusedProjects(),
-		known: record.ScopeRecorded(), noToken: record.ScopeRecorded() && ciphertoken.TokenlessPrincipal(record.Principal),
+		known: record.ScopeRecorded(), noToken: record.ScopeRecorded() && !brokerToken,
 	}
 }
 

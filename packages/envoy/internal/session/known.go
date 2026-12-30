@@ -71,10 +71,24 @@ type KnownScope struct {
 	refused      []string
 	principal    string
 	registration string
+	credential   scopeCredential
+}
+
+type scopeCredential struct{ recorded, brokerToken bool }
+
+func (c scopeCredential) mayBe(brokerToken bool) bool {
+	return !c.recorded || c.brokerToken == brokerToken
 }
 
 func NewKnownScope(principal string, projects TokenProjects) *KnownScope {
 	return &KnownScope{projects: slices.Clone(projects.Named), refused: slices.Clone(projects.Refused), principal: principal}
+}
+
+// WithCredential records on the scope whether its projects come from a broker token, and answers
+// the scope. A record that an earlier build wrote says nothing of it.
+func (s *KnownScope) WithCredential(brokerToken bool) *KnownScope {
+	s.credential = scopeCredential{recorded: true, brokerToken: brokerToken}
+	return s
 }
 
 func (s *KnownScope) Projects() []string { return slices.Clone(s.projects) }
@@ -92,6 +106,7 @@ type knownScopeWire struct {
 	Refused      []string `json:"refused_projects,omitempty"`
 	Principal    string   `json:"principal"`
 	Registration string   `json:"registration,omitempty"`
+	BrokerToken  *bool    `json:"broker_token,omitempty"`
 	RecordedAt   int64    `json:"recorded_at"`
 }
 
@@ -104,6 +119,9 @@ func (k KnownSession) MarshalJSON() ([]byte, error) {
 	}{knownSessionFields: knownSessionFields(k)}
 	if k.Scope != nil {
 		wire.Scope = &knownScopeWire{Projects: k.Scope.projects, Refused: k.Scope.refused, Principal: k.Scope.principal, Registration: k.Scope.registration, RecordedAt: k.LastSeen}
+		if k.Scope.credential.recorded {
+			wire.Scope.BrokerToken = &k.Scope.credential.brokerToken
+		}
 	}
 	return json.Marshal(wire)
 }
@@ -120,12 +138,24 @@ func (k *KnownSession) UnmarshalJSON(data []byte) error {
 	k.Scope = nil
 	if wire.Scope != nil && wire.Scope.RecordedAt == k.LastSeen {
 		k.Scope = &KnownScope{projects: wire.Scope.Projects, refused: wire.Scope.Refused, principal: wire.Scope.Principal, registration: wire.Scope.Registration}
+		if wire.Scope.BrokerToken != nil {
+			k.Scope.WithCredential(*wire.Scope.BrokerToken)
+		}
 	}
 	return nil
 }
 
 func (k KnownSession) ScopeRecorded() bool {
 	return k.Scope != nil && k.PrincipalRecorded && k.Scope.principal == k.Principal
+}
+
+// ScopeCredential answers whether the scope's projects come from a broker token, and whether the
+// record says so.
+func (k KnownSession) ScopeCredential() (brokerToken, recorded bool) {
+	if k.Scope == nil {
+		return false, false
+	}
+	return k.Scope.credential.brokerToken, k.Scope.credential.recorded
 }
 
 func (k KnownSession) ScopeProjects() []string {
@@ -655,7 +685,8 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(buf, stored) && (admission == nil || (admission.Holds(record.tokenProjects(), record.KeyThumbprint) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision))) {
+		brokerToken, _ := record.ScopeCredential()
+		if bytes.Equal(buf, stored) && (admission == nil || (admission.Holds(record.tokenProjects(), brokerToken, record.KeyThumbprint) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision))) {
 			return nil
 		}
 	}
@@ -751,7 +782,7 @@ func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID st
 		case !found && (registration.AdmissionToken == "" || record.Scope == nil || record.Scope.registration != registration.AdmissionToken):
 			return nil, nil
 		}
-		scope := NewKnownScope(record.Principal, projects)
+		scope := NewKnownScope(record.Principal, projects).WithCredential(true)
 		scope.registration = registration.AdmissionToken
 		return scope, nil
 	}, sent)
@@ -772,7 +803,7 @@ func (s *KnownSessions) RecordStopScopeWithin(ctx context.Context, sessionID str
 		if !found || (len(entry.Projects) == 0 && !entry.CredentialRecorded()) {
 			return nil, nil
 		}
-		scope := NewKnownScope(held.Principal, entry.TokenProjects())
+		scope := NewKnownScope(held.Principal, entry.TokenProjects()).WithCredential(entry.BrokerToken)
 		scope.registration = entry.AdmissionToken
 		return scope, nil
 	}, sent)
@@ -820,7 +851,7 @@ func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what 
 		if next == nil {
 			return nil
 		}
-		if record.Scope != nil && record.Scope.principal == next.principal && record.Scope.registration == next.registration && record.tokenProjects().Same(next.tokenProjects()) {
+		if record.Scope != nil && record.Scope.principal == next.principal && record.Scope.registration == next.registration && record.Scope.credential == next.credential && record.tokenProjects().Same(next.tokenProjects()) {
 			return nil
 		}
 		record.Scope = next

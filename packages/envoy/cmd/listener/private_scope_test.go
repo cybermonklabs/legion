@@ -76,12 +76,18 @@ func rewriteWithout(t *testing.T, js natsgo.JetStreamContext, bucket, key string
 
 func registerScoped(t *testing.T, known *session.KnownSessions, principal string, projects []string, sessionIDs ...string) {
 	t.Helper()
+	registerScope(t, known, session.NewKnownScope(principal, session.TokenProjects{Named: projects}), sessionIDs...)
+}
+
+func registerScope(t *testing.T, known *session.KnownSessions, scope *session.KnownScope, sessionIDs ...string) {
+	t.Helper()
+	principal, projects := scope.Principal(), scope.Projects()
 	for _, sessionID := range sessionIDs {
 		admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal, nil, nil)
 		if err != nil {
 			t.Fatalf("admit %s: %v", sessionID, err)
 		}
-		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: sessionID, Principal: principal, Scope: session.NewKnownScope(principal, session.TokenProjects{Named: projects})}, nil); err != nil {
+		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: sessionID, Principal: principal, Scope: scope}, nil); err != nil {
 			t.Fatalf("record %s: %v", sessionID, err)
 		}
 		testwait.Eventually(t, "the copy of "+sessionID+"'s record", func() bool {

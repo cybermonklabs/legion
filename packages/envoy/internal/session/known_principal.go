@@ -92,8 +92,11 @@ func (s *KnownSessions) readAfterFailedWrite(ctx context.Context, record KnownSe
 }
 
 func (k *KnownSession) markRegistration() {
-	k.PrincipalRecorded = true
-	k.Scope = NewKnownScope(k.Principal, k.tokenProjects())
+	scope := NewKnownScope(k.Principal, k.tokenProjects())
+	if k.Scope != nil {
+		scope.credential = k.Scope.credential
+	}
+	k.PrincipalRecorded, k.Scope = true, scope
 }
 
 type Admission struct {
@@ -102,6 +105,7 @@ type Admission struct {
 	holds         bool
 	scope         TokenProjects
 	scoped        bool
+	credential    scopeCredential
 	keyPrincipal  string
 	keyThumbprint string
 	proofHash     string
@@ -130,8 +134,8 @@ func (a Admission) KeyPrincipal() string { return a.keyPrincipal }
 
 func (a Admission) HeldKey() string { return a.keyThumbprint }
 
-func (a Admission) Holds(projects TokenProjects, keyThumbprint string) bool {
-	return a.holds && a.scoped && a.scope.Same(projects) && a.keyThumbprint == keyThumbprint
+func (a Admission) Holds(projects TokenProjects, brokerToken bool, keyThumbprint string) bool {
+	return a.holds && a.scoped && a.scope.Same(projects) && a.credential.mayBe(brokerToken) && a.keyThumbprint == keyThumbprint
 }
 
 const (
@@ -243,6 +247,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		}
 		admission.holds = held.PrincipalRecorded && admission.prior != nil
 		admission.scope, admission.scoped = held.tokenProjects(), held.ScopeRecorded()
+		admission.credential.brokerToken, admission.credential.recorded = held.ScopeCredential()
 		keyedUnrecorded := !held.PrincipalRecorded && held.KeyThumbprint != ""
 		othersKey := held.PrincipalRecorded && held.KeyThumbprint != "" && holder != held.Principal
 		if keyedUnrecorded || othersKey {
@@ -339,13 +344,14 @@ const (
 
 func (s *KnownSessions) leaderRecordOf(ctx context.Context, record KnownSession) (leaderRecord, error) {
 	stored, found, err := s.Read(ctx, record.SessionID)
+	brokerToken, _ := record.ScopeCredential()
 	switch {
 	case err != nil:
 		return leaderNamesNone, err
 	case !found || !stored.PrincipalRecorded:
 		return leaderNamesNone, nil
 	case stored.Principal == record.Principal && stored.KeyThumbprint == record.KeyThumbprint &&
-		stored.ScopeRecorded() && stored.tokenProjects().Same(record.tokenProjects()):
+		stored.ScopeRecorded() && stored.Scope.credential.mayBe(brokerToken) && stored.tokenProjects().Same(record.tokenProjects()):
 		return leaderNamesRegistration, nil
 	}
 	return leaderNamesAnother, nil

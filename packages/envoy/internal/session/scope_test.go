@@ -37,7 +37,7 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 			if field.Type() == reflect.TypeFor[*KnownExpiry]() {
 				field.Set(reflect.ValueOf(&KnownExpiry{StreamID: "stream", Owed: []ExpiryCandidate{{Sequence: 3}}}))
 			} else {
-				field.Set(reflect.ValueOf(NewKnownScope(record.Principal, TokenProjects{Named: built, Refused: []string{"INFRA"}})))
+				field.Set(reflect.ValueOf(NewKnownScope(record.Principal, TokenProjects{Named: built, Refused: []string{"INFRA"}}).WithCredential(true)))
 			}
 		default:
 			t.Fatalf("KnownSession.%s is a %s, which this test sets no value of", value.Type().Field(i).Name, field.Kind())
@@ -78,14 +78,17 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 	if newKnownRow(other, kvchunk.Layout{}).session().Scope == first.session().Scope {
 		t.Errorf("control: a row of another scope shares the first scope's copy")
 	}
-	for _, pair := range []struct{ held, later TokenProjects }{
-		{TokenProjects{}, TokenProjects{Named: []string{}}},
-		{TokenProjects{Named: []string{"INFRA", "PRIV"}}, TokenProjects{Named: []string{"INFRA\x00PRIV"}}},
-		{TokenProjects{Named: []string{"PRIV"}}, TokenProjects{Named: []string{"PRIV"}, Refused: []string{"PRIV"}}},
+	of := func(projects TokenProjects) *KnownScope { return NewKnownScope("shared-key@example.com", projects) }
+	priv := TokenProjects{Named: []string{"PRIV"}}
+	for _, pair := range []struct{ held, later *KnownScope }{
+		{of(TokenProjects{}), of(TokenProjects{Named: []string{}})},
+		{of(TokenProjects{Named: []string{"INFRA", "PRIV"}}), of(TokenProjects{Named: []string{"INFRA\x00PRIV"}})},
+		{of(priv), of(TokenProjects{Named: []string{"PRIV"}, Refused: []string{"PRIV"}})},
+		{of(priv), of(priv).WithCredential(false)},
+		{of(priv).WithCredential(true), of(priv).WithCredential(false)},
 	} {
-		const principal = "shared-key@example.com"
-		held := newKnownRow(KnownSession{SessionID: "ses_held", LastSeen: 1, Scope: NewKnownScope(principal, pair.held)}, kvchunk.Layout{})
-		later := KnownSession{SessionID: "ses_later", LastSeen: 1, Scope: NewKnownScope(principal, pair.later)}
+		held := newKnownRow(KnownSession{SessionID: "ses_held", LastSeen: 1, Scope: pair.held}, kvchunk.Layout{})
+		later := KnownSession{SessionID: "ses_later", LastSeen: 1, Scope: pair.later}
 		want, err := json.Marshal(later)
 		if err != nil {
 			t.Fatalf("encode the record: %v", err)
@@ -504,24 +507,91 @@ func storedProjects(t *testing.T, known *KnownSessions, sessionID string) []stri
 	return record.ScopeProjects()
 }
 
+func TestAKnownRecordKeepsTheKindOfItsLastCredential(t *testing.T) {
+	t.Parallel()
+	const principal = "ada@example.com"
+	projects := TokenProjects{Named: []string{"PRIV"}}
+	unmarked := func() *KnownScope { return NewKnownScope(principal, projects) }
+	for _, row := range []struct {
+		name              string
+		registered        *KnownScope
+		claim, stop       *bool
+		broker, marked    bool
+		holdsWithoutToken bool
+	}{
+		{"a registration without a token", unmarked().WithCredential(false), nil, nil, false, true, true},
+		{"a registration with a token", unmarked().WithCredential(true), nil, nil, true, true, false},
+		{"a record of an earlier build", unmarked(), nil, nil, false, false, true},
+		{"a claim with a token for the same projects", unmarked().WithCredential(false), new(true), nil, true, true, false},
+		{"a claim with a token over a record of an earlier build", unmarked(), new(true), nil, true, true, false},
+		{"a stop of an entry without a token", unmarked().WithCredential(true), nil, new(false), false, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			clock := time.Now()
+			known := openKnown(t, func() time.Time { return clock })
+			const sessionID, admissionToken = "ses_kind_of_credential", "admission-a"
+			row.registered.registration = admissionToken
+			registers := func() {
+				if err := register(t, known, KnownSession{SessionID: sessionID, Principal: principal, Scope: row.registered}); err != nil {
+					t.Fatalf("record the registration: %v", err)
+				}
+			}
+			registers()
+			entry := SessionEntry{AdmissionToken: admissionToken, Projects: projects.Named, UpdatedAt: 7, CredentialAt: 7}
+			if row.claim != nil {
+				claim := ClaimRegistration{AdmissionToken: admissionToken, UpdatedAt: 7}
+				live := func(context.Context) (SessionEntry, bool, error) { return entry, true, nil }
+				if err := known.RecordClaimScopeWithin(testwait.Context(t), sessionID, projects, claim, live, nil); err != nil {
+					t.Fatalf("record the claim: %v", err)
+				}
+			}
+			if row.stop != nil {
+				entry.BrokerToken = *row.stop
+				if err := known.RecordStopScopeWithin(testwait.Context(t), sessionID, standing(entry, true), nil); err != nil {
+					t.Fatalf("record the stop: %v", err)
+				}
+			}
+			stored, found, err := known.Read(testwait.Context(t), sessionID)
+			if err != nil || !found {
+				t.Fatalf("read the record: found %t, %v", found, err)
+			}
+			if broker, marked := stored.ScopeCredential(); broker != row.broker || marked != row.marked || !slices.Equal(stored.ScopeProjects(), projects.Named) {
+				t.Errorf("the record reads broker token %t (recorded %t) for %v, want %t (%t) for %v", broker, marked, stored.ScopeProjects(), row.broker, row.marked, projects.Named)
+			}
+			admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal, nil, nil)
+			if err != nil {
+				t.Fatalf("admit the next registration: %v", err)
+			}
+			if holds := admission.Holds(projects, false, ""); holds != row.holdsWithoutToken {
+				t.Errorf("the record stands for a registration without a token: %t, want %t", holds, row.holdsWithoutToken)
+			}
+		})
+	}
+}
+
 func TestAKnownRecordStandsOnlyWhereTheLeaderHoldsTheRegistrationsProjects(t *testing.T) {
 	t.Parallel()
 	const principal = "named:INFRA:ada@example.com"
 	clock := time.Now()
 	now := func() time.Time { return clock }
 	for _, row := range []struct {
-		name   string
-		leader []string
-		stands bool
+		name        string
+		leader      []string
+		brokerToken bool
+		stands      bool
 	}{
-		{"case: a refused write while the leader holds the principal with another token's projects", []string{"INFRA"}, false},
-		{"control: a refused write while the leader holds the registration's projects", []string{"INFRA", "PRIV"}, true},
+		{"case: a refused write while the leader holds the principal with another token's projects", []string{"INFRA"}, true, false},
+		{"case: a refused write while the leader holds the registration's projects without its token", []string{"INFRA", "PRIV"}, false, false},
+		{"control: a refused write while the leader holds the registration's projects", []string{"INFRA", "PRIV"}, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			known := openKnown(t, now)
 			const sessionID = "ses_scope_refused_write"
-			if err := register(t, known, scoped(sessionID, principal, row.leader)); err != nil {
+			first := scoped(sessionID, principal, row.leader)
+			first.Scope.WithCredential(row.brokerToken)
+			if err := register(t, known, first); err != nil {
 				t.Fatalf("record the first registration: %v", err)
 			}
 			admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal, nil, nil)
@@ -530,6 +600,7 @@ func TestAKnownRecordStandsOnlyWhereTheLeaderHoldsTheRegistrationsProjects(t *te
 			}
 			useKnownKV(t, known, writesRefused{known.watch().KV().Legacy()})
 			registration := scoped(sessionID, principal, []string{"INFRA", "PRIV"})
+			registration.Scope.WithCredential(true)
 			registration.Topics = []string{"notifications.team.second"}
 			err = known.RecordRegistrationWithin(testwait.Context(t), admission, registration, nil)
 			if got := errors.Is(err, ErrRecordStands); got != row.stands {

@@ -575,7 +575,7 @@ func TestAWriteOverARecordThatCannotBeReadOwesItsSessionOneNotice(t *testing.T) 
 			if err != nil {
 				t.Fatalf("admit a registration over the damaged record: %v", err)
 			}
-			if admission.Holds(TokenProjects{}, "") {
+			if admission.Holds(TokenProjects{}, false, "") {
 				t.Error("the admission holds a record that could not be read, so an unchanged heartbeat leaves it damaged")
 			}
 			if err := row.write(t, ctx, known); err != nil {

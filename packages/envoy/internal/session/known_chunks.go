@@ -94,10 +94,11 @@ func (r knownRow) stored() kvchunk.Layout {
 type knownScopeKey struct {
 	principal, projects, refused string
 	listed                       bool
+	credential                   scopeCredential
 }
 
 func scopeKey(scope *KnownScope) knownScopeKey {
-	return knownScopeKey{principal: scope.principal, projects: quotedNames(scope.projects), refused: quotedNames(scope.refused), listed: scope.projects != nil}
+	return knownScopeKey{principal: scope.principal, projects: quotedNames(scope.projects), refused: quotedNames(scope.refused), listed: scope.projects != nil, credential: scope.credential}
 }
 
 func quotedNames(names []string) string {
@@ -122,6 +123,7 @@ func sharedScopeExtra(scope *KnownScope) *knownRowExtra {
 		principal = unique.Make(principal).Value()
 	}
 	extra := &knownRowExtra{scope: NewKnownScope(principal, scope.tokenProjects())}
+	extra.scope.credential = scope.credential
 	pointer := weak.Make(extra)
 	for {
 		held, loaded := sharedExtras.LoadOrStore(key, pointer)
