@@ -21,7 +21,10 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if !op.write.cold {
 		return nil, 0, op.rebuildRefused(roomOpenHere)
 	}
-	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true, op.capRebuild == capRebuildEdit && op.write.serverSilent)
+	if op.write.asksNoMore {
+		return nil, 0, op.rebuildRefused(roomUnanswered)
+	}
+	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true)
 	if errors.Is(err, ErrDocumentLive) {
 		return nil, 0, op.rebuildRefused(roomRebuilding)
 	}

@@ -19,6 +19,10 @@
     "review_comparison": {
       "$ref": "#/components/schemas/ReviewComparison"
     },
+    "task_text": {
+      "$ref": "#/components/schemas/SavedTaskText",
+      "description": "What Dispatch holds of the launch's task text. Every answer to a task confirmation has it: a Dispatch that omits it keeps no task texts."
+    },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
     }

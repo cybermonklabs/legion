@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -19,9 +20,9 @@ var routePostV1ArtifactsIdEdits = core.DeclareRoute(core.RouteDecl{
 		"lacks the required paragraphs or that settlement cannot read. An ask must have one or more " +
 		"paragraphs followed by at most one bullet list. An unchanged ask does not cause this refusal. An " +
 		"added or changed check block that breaks a ci_check or ci_repo rule returns 400 INVALID_CI_CHECK. If a " +
-		"concurrent browser deletion removes the edit before Dispatch renders the version, the whole batch " +
-		"returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing. If Dispatch detects the loss after " +
-		"commit when it publishes the edit, the batch returns 200 with the lost operation indexes in " +
+		"concurrent browser deletion removes the edit before Dispatch renders the version, and every Dispatch " +
+		"server answers in time, the whole batch returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing. " +
+		"If Dispatch detects the loss only after commit, the batch returns 200 with the lost operation indexes in " +
 		core.RouteDescriptionNumbers.Sprintf("lost_ops. Dispatch refuses a batch if its combined insert and replacement Markdown exceeds %d weighted elements. ",
 			pmdoc.MaxDocumentElements) +
 		fmt.Sprintf("It refuses an edit if the Markdown that GET .../text returns would exceed %d MiB ", pmdoc.MaxDocumentBytes>>20) +
@@ -34,7 +35,7 @@ var routePostV1ArtifactsIdEdits = core.DeclareRoute(core.RouteDecl{
 	WritesContent: true,
 	ID:            &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.EditArtifactResponse{}, Request: core.EditArtifactInput{}, Advice: core.WriteAdvice{},
+		Status: http.StatusOK, Response: core.EditArtifactResponse{}, Request: core.EditArtifactInput{}, Advice: displaymodel.WriteAdvice{},
 		Refusals: []core.RouteAnswer{
 			{Status: http.StatusConflict, Body: core.EditPreconditionError{}},
 			{Status: http.StatusConflict, Body: core.EditLostError{}},

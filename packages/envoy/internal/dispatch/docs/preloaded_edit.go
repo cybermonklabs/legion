@@ -36,18 +36,25 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditi
 		}
 	}()
 	if err := s.askBeforeLock(ctx, artifactID); err != nil {
-		return nil, nil, err
+		return nil, nil, s.failedBeforeLock("dispatch: the question to the other servers before a document edit's lock failed", artifactID, err)
 	}
 	defer s.hooks.parkLiveWrite(s.logger, artifactID, PauseBeforeLock)
 	if s.srv.GetDoc(artifactID) == nil {
 		loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
 		if err != nil {
-			return nil, nil, editLoadError(err)
+			return nil, nil, s.failedBeforeLock("dispatch: the load before a document edit's lock failed", artifactID, err)
 		}
 		ctx = context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded, foldFirst: loaded.Doc == nil})
 	}
 	callerOwns = true
 	return ctx, release, nil
+}
+
+func (s *Service) failedBeforeLock(message, artifactID string, err error) error {
+	if blamesDocument(err) {
+		s.log().Warn(message, "room", artifactID, "error", roomFailureClass(err), roomFailureSQLState(err))
+	}
+	return editLoadError(err)
 }
 
 func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*LoadedDocument, error) {
@@ -59,7 +66,7 @@ func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*LoadedDocum
 	stand := roomStand{through: edit.loaded.Stamp.Version, generation: edit.loaded.Generation}
 	bounds, kept, err := caughtUp(ctx, tx, write.artifactID, stand, edit.loaded.Doc, min(s.maxPendingItems, maxUpdateItems))
 	if err != nil {
-		return nil, editLoadError(err)
+		return nil, err
 	}
 	if !kept {
 		edit.loaded = LoadedDocument{}

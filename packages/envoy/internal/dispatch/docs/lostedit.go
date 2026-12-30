@@ -22,6 +22,21 @@ type lossCheck struct {
 	rejected   bool
 }
 
+type reportedLossKey struct{}
+
+// WithReportedLoss declares that the answer to an edit names the text that a page removed, also
+// where Dispatch finds that only after the commit. After a server stayed silent, such an edit asks
+// the other servers nothing more under its issue's lock. Any other write asks them again before it
+// commits, since a loss found later would reach nobody. An approved Going edit is such a write: its
+// answer is stored in the commit.
+func WithReportedLoss(ctx context.Context) context.Context {
+	return context.WithValue(ctx, reportedLossKey{}, true)
+}
+
+func reportsLoss(ctx context.Context) bool {
+	return ctx.Value(reportedLossKey{}) == true
+}
+
 func newLossCheck(client crdt.ClientID, since uint64, blocks []map[string]struct{}, inserted pmdoc.AuthoredText) *lossCheck {
 	claimed := pmdoc.AuthoredText{}
 	for _, written := range blocks {
@@ -94,12 +109,10 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 		}
 	}
 	var answers []roomAnswer
-	if !write.serverSilent {
-		var unanswered []string
-		if answers, _, unanswered, err = s.roomQueries.askMembers(ctx, s.queryFrom(ctx), room, roomQueryShare); err != nil {
+	if !write.asksNoMore {
+		if answers, _, err = s.roomQueries.ask(ctx, s.queryFrom(ctx), room, roomQueryShare); err != nil {
 			return err
 		}
-		write.serverSilent = len(unanswered) > 0
 	}
 	if len(lost) == 0 {
 		judged := merged
