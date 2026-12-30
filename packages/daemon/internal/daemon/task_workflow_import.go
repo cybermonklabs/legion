@@ -179,6 +179,10 @@ func (w *workflowRuntime) withTaskImportArchitect(ctx context.Context, issue str
 	})
 }
 
+// errReleasedImportWaits is the wait of a task import for the end of a released architect's captured process, which
+// only a release's evidence can prove.
+var errReleasedImportWaits = errors.New("the task import waits for the end of a released claim's process")
+
 // releasedTaskImportEnd answers when the captured process of a released architect, at generation, ended. The
 // release that stopped it started after that generation's launch and lists the claim. That release, or a later
 // one an operator runs after it left the issue's Sandbox, deleted the Sandbox and was ended by a boot. The stop
@@ -189,7 +193,8 @@ func (w *workflowRuntime) releasedTaskImportEnd(ctx context.Context, c supervise
 	if !c.ProjectReleaseStopped && (c.State != supervise.StateQueued || c.Locator != nil) {
 		return nil, nil
 	}
-	waiting := fmt.Errorf("task import of %s waits for the end of released claim %s generation %d", c.Issue, c.Token, generation)
+	waiting := fmt.Errorf("task import of %s waits for the end of released claim %s generation %d: %w", c.Issue, c.Token, generation,
+		errReleasedImportWaits)
 	var noProof error
 	if c.ProjectReleaseStopped {
 		noProof = waiting
