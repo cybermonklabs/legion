@@ -556,6 +556,45 @@ func TestDefaultBranchesKeepsAnAnswerThatShowedTheEventsChangeOverALaterOldAnswe
 	}
 }
 
+func TestANamedReadDoesNotReturnANewerAnswerAnEventCrossed(t *testing.T) {
+	t.Parallel()
+	github := newRepositoryGitHub(t, "main")
+	clock := time.Now()
+	branches := newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, func() time.Time { return clock })
+	publish := publishRepositoryCacheEvents(t, &workflowRuntime{defaultBranches: branches})
+	repo := ghrepo.MustParse("acme/widgets")
+
+	started, resumeNamed := github.pauseNextRead(t, http.StatusOK, "trunk", "")
+	named := make(chan string, 1)
+	go func() {
+		got, err := branches.Named(t.Context(), repo)
+		if err != nil {
+			t.Errorf("named lookup: %v", err)
+		}
+		named <- got.DefaultBranch
+	}()
+	testwait.Receive(t, "the named read to reach GitHub", started)
+	started, resumeFresh := github.pauseNextRead(t, http.StatusOK, "main", "")
+	fresh := make(chan string, 1)
+	go func() {
+		got, err := branches.Fresh(t.Context(), repo)
+		if err != nil {
+			t.Errorf("fresh lookup: %v", err)
+		}
+		fresh <- got.DefaultBranch
+	}()
+	testwait.Receive(t, "the fresh read to reach GitHub", started)
+	resumeFresh()
+	if got := testwait.Receive(t, "the fresh lookup", fresh); got != "main" {
+		t.Fatalf("fresh lookup = %q; want main", got)
+	}
+	publish(repositoryCacheMessage(t, `{"repository":"acme/widgets","repository_id":"541"}`))
+	resumeNamed()
+	if got := testwait.Receive(t, "the named lookup", named); got != "trunk" {
+		t.Fatalf("named lookup = %q; want its own trunk, not the main the event crossed", got)
+	}
+}
+
 func TestFirstDefaultBranchReadDoesNotKeepAnAnswerFromBeforeARename(t *testing.T) {
 	t.Parallel()
 	github := newRepositoryGitHub(t, "main")
