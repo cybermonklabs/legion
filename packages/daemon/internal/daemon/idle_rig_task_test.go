@@ -40,6 +40,12 @@ type idleRigTaskWork struct {
 	attempts map[string]string
 	slots    map[string]idleRigTaskSlot
 	takes    map[string]idleRigTaskTake
+	fillers  map[string]map[int64]idleRigFiller
+}
+
+type idleRigFiller struct {
+	id  int64
+	raw json.RawMessage
 }
 
 type idleRigTaskGiven struct {
@@ -127,6 +133,10 @@ func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 	path, execution := strings.CutSuffix(req.URL.Path, "/execution")
 	issue, attempt, number, ours := w.launchOf(path)
 	key := issueOfDispatchPath(req.URL.Path)
+	if filler := w.fillerAsked(key, req); filler != nil {
+		w.answer(rw, req, []json.RawMessage{filler})
+		return
+	}
 	switch {
 	case ours && execution && req.Method == http.MethodPut:
 		rw.WriteHeader(http.StatusNoContent)
@@ -160,6 +170,9 @@ func (w *idleRigTaskWork) serveEventLog(key string, rw http.ResponseWriter, req 
 		http.Error(rw, "bad request", http.StatusBadRequest)
 		return
 	}
+	w.mu.Lock()
+	filled := maps.Clone(w.fillers[key])
+	w.mu.Unlock()
 	board := w.rig.board
 	board.mu.Lock()
 	through := board.lastSeq(key)
@@ -167,29 +180,70 @@ func (w *idleRigTaskWork) serveEventLog(key string, rw http.ResponseWriter, req 
 	for _, raw := range board.events[key] {
 		held[liveEventSeq(t, key, raw)] = raw
 	}
+	ids := map[int64]int64{}
+	for seq := after + 1; seq <= through && seq <= after+int64(limit); seq++ {
+		if _, stored := held[seq]; !stored && filled[seq].raw == nil {
+			ids[seq] = board.nextEventIDLocked()
+		}
+	}
 	body, project := board.issueBody(key), board.project
 	board.mu.Unlock()
 	at := time.Now().UTC().Format(time.RFC3339Nano)
-	page := []json.RawMessage{}
-	for seq := after + 1; seq <= through && len(page) < limit; seq++ {
-		if raw, stored := held[seq]; stored {
-			page = append(page, raw)
-			continue
-		}
+	made := map[int64]idleRigFiller{}
+	for seq, id := range ids {
 		filler := issueUpdatedEvent(project, key, int(seq), priorityBody(maps.Clone(body), int(seq), at), at)
-		filler["id"] = idleRigFillerEvents + seq
+		filler["id"] = id
 		raw, err := json.Marshal(filler)
 		if err != nil {
 			t.Errorf("encode the filler event of %s at %d: %v", key, seq, err)
 			http.Error(rw, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		page = append(page, raw)
+		made[seq] = idleRigFiller{id: id, raw: raw}
+	}
+	w.mu.Lock()
+	if w.fillers == nil {
+		w.fillers = map[string]map[int64]idleRigFiller{}
+	}
+	if w.fillers[key] == nil {
+		w.fillers[key] = map[int64]idleRigFiller{}
+	}
+	for seq, filler := range made {
+		if _, kept := w.fillers[key][seq]; !kept {
+			w.fillers[key][seq] = filler
+		}
+	}
+	filled = maps.Clone(w.fillers[key])
+	w.mu.Unlock()
+	page := []json.RawMessage{}
+	for seq := after + 1; seq <= through && len(page) < limit; seq++ {
+		if raw, stored := held[seq]; stored {
+			page = append(page, raw)
+			continue
+		}
+		page = append(page, filled[seq].raw)
 	}
 	w.answer(rw, req, page)
 }
 
-const idleRigFillerEvents = 9_000_000
+func (w *idleRigTaskWork) fillerAsked(key string, req *http.Request) json.RawMessage {
+	ids := req.URL.Query()["ids"]
+	if req.Method != http.MethodGet || key == "" || req.URL.Path != "/api/v1/issues/"+key+"/events" || len(ids) != 1 {
+		return nil
+	}
+	id, err := strconv.ParseInt(ids[0], 10, 64)
+	if err != nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, filler := range w.fillers[key] {
+		if filler.id == id {
+			return filler.raw
+		}
+	}
+	return nil
+}
 
 func (w *idleRigTaskWork) releaseOf(key, path string) string {
 	tail, ok := strings.CutPrefix(path, "/api/v2/issues/"+key+"/tasks/")
