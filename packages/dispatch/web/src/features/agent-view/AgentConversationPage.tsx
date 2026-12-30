@@ -37,6 +37,7 @@ import {
   linkHoverText,
   linkText,
   liveDotBg,
+  pressClearanceCompact,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
@@ -448,7 +449,7 @@ export function AgentConversationPage({
   const top = (
     <>
       <header
-        className="flex flex-wrap items-center gap-x-3 gap-y-1 xl:any-pointer-coarse:gap-y-3"
+        className={`flex flex-wrap items-center gap-x-3 gap-y-1 xl:any-pointer-coarse:py-2 ${pressClearanceCompact}`}
         data-testid="agent-view-header"
       >
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents">

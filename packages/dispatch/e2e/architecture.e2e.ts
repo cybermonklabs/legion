@@ -376,7 +376,7 @@ test("a components write that settles after a live update took away the control 
 });
 
 // SLOW(>=2s): two sources imported before the page draws, one of them twice, then a refresh of each, one after the other
-test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch area refreshes that source, not the one on the next line, and no tap on a total lands on the chip under it", async ({
+test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch area refreshes that source, not the one on the next line, and no tap on a total or a Refresh lands on the chip under it", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -446,6 +446,20 @@ test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch ar
 
     const totals = page.getByTestId("architecture-scope");
     const chip = totals.getByRole("button", { name: "1 issue points at retired components" });
+    await expect(lower).not.toHaveAttribute("aria-disabled");
+    await lower.evaluate(
+      (link, under) => {
+        if (under === null) throw new Error("the chip is not drawn");
+        const own = link.getBoundingClientRect();
+        const other = under.getBoundingClientRect();
+        link.style.marginLeft = `${other.left + other.width / 2 - own.left - own.width / 2}px`;
+      },
+      await chip.elementHandle()
+    );
+    expect(
+      await designFindings(page, '[aria-label="Refresh acme/infra"]', "presses"),
+      "a Refresh that stands over the chip takes every press on its 44 px square"
+    ).toEqual([]);
     await totals.evaluate((line) => {
       line.style.width = "480px";
     });
