@@ -57,6 +57,9 @@ func TestAStreamedArtifactListingOutlivesTheDefaultFromItsStart(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: statements})
+	if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "RDA", "name": "Read bounds"}, "alice"); created.Code != http.StatusCreated {
+		t.Fatalf("create the project: %d %s", created.Code, created.Body.String())
+	}
 	document := testserver.CreateProjectDocument(t, handler, "RDA", "Design notes", "# Design notes\n")
 	const bound = time.Minute
 	setIssueStreamBound(served, bound)
