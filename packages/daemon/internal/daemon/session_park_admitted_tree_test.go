@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -56,10 +57,11 @@ type admittedParkWorker struct {
 }
 
 type admittedParkEvent struct {
-	ID    int64  `json:"id"`
-	Seq   int64  `json:"seq"`
-	Type  string `json:"type"`
-	Actor struct {
+	ID        int64  `json:"id"`
+	Seq       int64  `json:"seq"`
+	Type      string `json:"type"`
+	CreatedAt string `json:"created_at"`
+	Actor     struct {
 		Kind   string `json:"kind"`
 		ID     string `json:"id"`
 		Proven bool   `json:"proven"`
@@ -81,8 +83,8 @@ type admittedParkRow struct {
 func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
-	p := newAdmittedParkRig(t, "compatibility", "proven", "person", "title", "protected")
-	compatibility, proven, person, title, protected := p.trees[0], p.trees[1], p.trees[2], p.trees[3], p.trees[4]
+	p := newAdmittedParkRig(t, "compatibility", "proven", "reverse", "person", "title", "protected")
+	compatibility, proven, reverse, person, title, protected := p.trees[0], p.trees[1], p.trees[2], p.trees[3], p.trees[4], p.trees[5]
 	sessionActor := map[string]string{"kind": "session", "id": admittedParkSession}
 	p.step("session-park-compatibility-mode", func(t *testing.T) {
 		p.setting(t, false)
@@ -93,9 +95,11 @@ func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t 
 	})
 	p.step("proven-session-park", func(t *testing.T) {
 		p.setting(t, false)
-		p.park(t, proven, func(t *testing.T) (int, []byte) {
-			return p.provenWrite(t, admittedParkProven, http.MethodPatch, "/api/v1/issues/"+proven.root, map[string]any{"status": "backlog"})
-		}, "session:"+admittedParkProven, true, false)
+		p.park(t, proven, p.provenPark(proven.root), "session:"+admittedParkProven, true, false)
+	})
+	p.step("proven-session-park-notice-first", func(t *testing.T) {
+		p.setting(t, false)
+		p.parkInOrder(t, reverse, p.provenPark(reverse.root), "session:"+admittedParkProven, true, false, true)
 	})
 	p.step("person-park", func(t *testing.T) {
 		p.park(t, person, func(t *testing.T) (int, []byte) {
@@ -112,6 +116,29 @@ func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t 
 		p.refusedPark(t, protected, map[string]any{"status": "backlog", "actor": sessionActor})
 	})
 	t.Logf("wall time %s", time.Since(began))
+}
+
+func (p *admittedParkRig) provenPark(root string) func(t *testing.T) (int, []byte) {
+	return func(t *testing.T) (int, []byte) {
+		t.Helper()
+		for attempt := 1; ; attempt++ {
+			var read struct {
+				Status  string `json:"status"`
+				LastSeq int64  `json:"last_seq"`
+			}
+			dispatchCall(t, p.board.base, http.MethodGet, "/api/v1/issues/"+root, nil, &read)
+			if read.Status != "in_progress" || read.LastSeq == 0 {
+				t.Fatalf("premise: %s stands %q at sequence %d before the session's move, want in_progress at a known sequence", root, read.Status, read.LastSeq)
+			}
+			status, answer := p.provenWrite(t, admittedParkProven, http.MethodPatch, "/api/v1/issues/"+root,
+				map[string]any{"status": "backlog", "expected_sequence": read.LastSeq})
+			t.Logf("session %s, proven by the scratch broker's DPoP token and holding no controller, architect, daemon or person authority, PATCHed %s from in_progress to backlog at expected sequence %d with no actor: %d %s",
+				admittedParkProven, root, read.LastSeq, status, answerNote(answer))
+			if status != http.StatusConflict || refusalCode(answer) != "ISSUE_CHANGED" || attempt == 5 {
+				return status, answer
+			}
+		}
+	}
 }
 
 type admittedParkOptions struct {
@@ -233,6 +260,15 @@ func (p *admittedParkRig) release(t *testing.T, tree admittedParkTree) {
 		return architect.Registered > 0 && architect.Secret != "" && architect.Session != ""
 	})
 	grant := sessionGrants(t, p.api, architect.Session, architect.Secret, tree.root)
+	if status, answer := p.api.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
+		GrantID: grant(), Issue: tree.root, ArtifactID: dispatchPrimaryArtifact(t, p.board.base, tree.root), Version: 1,
+	}, false); status != http.StatusOK {
+		t.Fatalf("the design-gate registration of %s by its architect session %s = %d %s, want 200", tree.root, architect.Session, status, answerNote(answer))
+	}
+	settled(t, p.api, "open the design gate of "+tree.root, func(s api.State) bool {
+		gate := s.Issues[tree.root].DesignGate
+		return gate != nil && gate.ApprovedVersion != nil
+	})
 	markdown := ":::plan_task{#child role=\"tester\" merges=\"false\" issue=\"dispatch://" + tree.child + "\"}\nDo the open child's work under its own issue.\n:::\n"
 	var uploaded struct {
 		Artifact struct {
@@ -259,11 +295,16 @@ func (p *admittedParkRig) release(t *testing.T, tree admittedParkTree) {
 	if snapshot.Parent == nil || snapshot.Parent.Issue != tree.root || snapshot.Parent.TaskKey == "" || !snapshot.Open {
 		t.Fatalf("Dispatch's workflow of %s has parent %+v and open %t, want it bound to a task of %s's plan", tree.child, snapshot.Parent, snapshot.Open, tree.root)
 	}
-	t.Logf("released %s: %s's architect session %s registered plan %s, which binds it to task %s; an open child that is not released waits for its plan and its release (workflow/architect_start.go:181)",
+	t.Logf("released %s: %s's architect session %s registered the spec at version 1, which opens the design gate with no approval, and plan %s, which binds it to task %s; an open child that is not released waits for its plan and its release (workflow/architect_start.go:181)",
 		tree.child, tree.root, architect.Session, uploaded.Artifact.ID, snapshot.Parent.TaskKey)
 }
 
 func (p *admittedParkRig) park(t *testing.T, tree admittedParkTree, write func(*testing.T) (int, []byte), want string, proven, replay bool) {
+	t.Helper()
+	p.parkInOrder(t, tree, write, want, proven, replay, false)
+}
+
+func (p *admittedParkRig) parkInOrder(t *testing.T, tree admittedParkTree, write func(*testing.T) (int, []byte), want string, proven, replay, noticeFirst bool) {
 	t.Helper()
 	child := p.worker(t, tree.child)
 	roots := p.liveWorkers(tree.root)
@@ -271,8 +312,8 @@ func (p *admittedParkRig) park(t *testing.T, tree admittedParkTree, write func(*
 	if seen := p.stopsSeen(t, tree.child); len(seen) != 0 {
 		t.Fatalf("premise: %s holds stop receipts %v before the move", tree.child, seen)
 	}
-	t.Logf("before the move: %s's %s worker is pid %d; %s has %d live worker processes", tree.child, child.role, child.pid, tree.root, len(roots))
-	notice, held := p.holdNotice(t, tree.child)
+	t.Logf("before the move: %s's %s worker is pid %d; %s has %d live worker processes %+v", tree.child, child.role, child.pid, tree.root, len(roots), roots)
+	since := p.holdDispatch(t)
 	status, answer := write(t)
 	if status != http.StatusOK {
 		t.Fatalf("the move of %s to backlog = %d %s, want 200", tree.root, status, answerNote(answer))
@@ -281,14 +322,20 @@ func (p *admittedParkRig) park(t *testing.T, tree admittedParkTree, write func(*
 	if want == "" {
 		want, proven = event.actor(), event.Actor.Proven
 	}
-	t.Logf("Dispatch committed event %d, %s at sequence %d of %s: actor %s proven %t, changed %v, status %s, status_role %q",
-		event.ID, event.Type, event.Seq, tree.root, event.actor(), event.Actor.Proven, event.Payload.Changed, event.Payload.Status, event.Payload.StatusRole)
+	t.Logf("Dispatch committed event %d, %s at sequence %d of %s at %s: actor %s proven %t, changed %v, status %s, status_role %q",
+		event.ID, event.Type, event.Seq, tree.root, event.CreatedAt, event.actor(), event.Actor.Proven, event.Payload.Changed, event.Payload.Status, event.Payload.StatusRole)
 	if event.actor() != want || event.Actor.Proven != proven || event.Payload.Status != "backlog" || event.Payload.StatusRole != "" {
 		t.Fatalf("premise: the committed move is %s proven %t to %s with status_role %q, want %s proven %t to backlog with none",
 			event.actor(), event.Actor.Proven, event.Payload.Status, event.Payload.StatusRole, want, proven)
 	}
-	p.taken(t, tree.root, event.Seq)
-	p.releaseNotice(t, tree, notice, held)
+	source, notices, others := p.heldMove(t, tree, event.Seq, since)
+	notice := admittedParkDecode(notices[0].Data)
+	t.Logf("held every Dispatch issue event after stream message %d: %s's event %d as stream messages %v; %s's issue.stopped at its own sequence %d by %s at by_seq %d (cause %s) as stream messages %v; %d others",
+		since, tree.root, event.Seq, admittedParkSequences(source), tree.child, notice.Seq, notice.Payload.By, notice.Payload.BySeq, notice.Payload.Cause,
+		admittedParkSequences(notices), len(others))
+	if notice.Payload.By != tree.root || notice.Payload.BySeq != event.Seq {
+		t.Fatalf("Dispatch's issue.stopped notice of %s names %s at by_seq %d, want %s at %d", tree.child, notice.Payload.By, notice.Payload.BySeq, tree.root, event.Seq)
+	}
 	exited := func() bool {
 		for _, worker := range append([]admittedParkWorker{child}, roots...) {
 			if runs, _ := worker.runs(); runs {
@@ -297,16 +344,37 @@ func (p *admittedParkRig) park(t *testing.T, tree admittedParkTree, write func(*
 		}
 		return true
 	}
-	if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, exited) {
-		_, how := child.runs()
-		t.Fatalf("(a) %s's %s worker process %d still runs %s after Dispatch committed %s's move to backlog at sequence %d by %s (%s); "+
-			"receipts of %s %v; %s %+v; %s %+v\n%s",
-			tree.child, child.role, child.pid, admittedParkExit, tree.root, event.Seq, event.actor(), how, tree.child, p.stopsSeen(t, tree.child),
-			tree.root, p.row(t, tree.root), tree.child, p.row(t, tree.child), p.diagnose())
+	ended := func(held string) {
+		t.Helper()
+		if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, exited) {
+			_, how := child.runs()
+			t.Fatalf("(a) %s's %s worker process %d still runs %s after the daemon took %s's move to backlog at sequence %d by %s, %s (%s); "+
+				"receipts of %s %v; %s %+v; %s %+v\n%s",
+				tree.child, child.role, child.pid, admittedParkExit, tree.root, event.Seq, event.actor(), held, how, tree.child, p.stopsSeen(t, tree.child),
+				tree.root, p.row(t, tree.root), tree.child, p.row(t, tree.child), p.diagnose())
+		}
+		read := readIssue(t, p.pool, tree.child)
+		if read.StoppedBy != tree.root || record.InWorkflow(*read) {
+			t.Fatalf("(b) %s stands %s at %s stopped by %q (%s), want out of the workflow and stopped by %s", tree.child, read.Status, read.Phase, read.StoppedBy, held, tree.root)
+		}
 	}
-	read := readIssue(t, p.pool, tree.child)
-	if read.StoppedBy != tree.root || record.InWorkflow(*read) {
-		t.Fatalf("(b) %s stands %s at %s stopped by %q, want out of the workflow and stopped by %s", tree.child, read.Status, read.Phase, read.StoppedBy, tree.root)
+	first, second := others, notices
+	if noticeFirst {
+		first, second = notices, others
+	}
+	p.deliver(t, first)
+	if !noticeFirst {
+		p.taken(t, tree.root, event.Seq)
+		ended("with its issue.stopped notice still held")
+	}
+	mid := p.stopsSeen(t, tree.child)[tree.root]
+	_, how := child.runs()
+	t.Logf("before the second delivery: %s's receipt by %s %+v; %s %+v; %s %+v; %s's worker %d %s",
+		tree.child, tree.root, mid, tree.root, p.row(t, tree.root), tree.child, p.row(t, tree.child), tree.child, child.pid, how)
+	p.deliver(t, second)
+	p.taken(t, tree.root, event.Seq)
+	if noticeFirst {
+		ended("its issue.stopped notice delivered first")
 	}
 	childSeen, rootSeen, row := p.stopsSeen(t, tree.child), p.stopsSeen(t, tree.root), p.row(t, tree.root)
 	t.Logf("receipts: issue_stops_seen %s by %s = %+v; %s by %s = %+v; %s stop_seq %d, stop_actor %q; %s stop_actor %q",
@@ -315,6 +383,9 @@ func (p *admittedParkRig) park(t *testing.T, tree admittedParkTree, write func(*
 	if childSeen[tree.root].BySeq != event.Seq || rootSeen[tree.root].BySeq != event.Seq || row.stopSeq != event.Seq {
 		t.Fatalf("(c) the stop is recorded at %s's receipt %d, %s's receipt %d and stop_seq %d, want each at sequence %d",
 			tree.child, childSeen[tree.root].BySeq, tree.root, rootSeen[tree.root].BySeq, row.stopSeq, event.Seq)
+	}
+	if mid.BySeq != 0 && (!childSeen[tree.root].At.Equal(mid.At) || childSeen[tree.root].BySeq != mid.BySeq) {
+		t.Fatalf("(c) the second delivery moved %s's receipt from %+v to %+v: the stop applied twice", tree.child, mid, childSeen[tree.root])
 	}
 	if row.stopActor != want {
 		t.Fatalf("(d) %s's stop_actor is %q, want %q", tree.root, row.stopActor, want)
@@ -329,60 +400,167 @@ func (p *admittedParkRig) park(t *testing.T, tree admittedParkTree, write func(*
 	}
 }
 
-func (p *admittedParkRig) holdNotice(t *testing.T, child string) (notice, held string) {
-	t.Helper()
-	notice = "notifications.dispatch.issue." + p.cfg.Project + "." + child + ".issue.stopped"
-	held = "notifications.held." + p.cfg.Project + "." + child + ".issue.stopped"
-	p.transform(t, &jetstream.SubjectTransformConfig{Source: notice, Destination: held})
-	return notice, held
-}
+const admittedParkHeldPrefix = "notifications.held.dispatch.issue."
 
-func (p *admittedParkRig) releaseNotice(t *testing.T, tree admittedParkTree, notice, held string) {
+func (p *admittedParkRig) holdDispatch(t *testing.T) uint64 {
 	t.Helper()
-	ctx := t.Context()
-	stream, err := p.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	stream, err := p.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
 	if err != nil {
 		t.Fatalf("open the notification stream: %v", err)
 	}
-	var stored *jetstream.RawStreamMsg
-	idleRigEventually(t, "Dispatch's issue.stopped notice of "+tree.child+" held on "+held, func() bool {
-		msg, err := stream.GetLastMsgForSubject(ctx, held)
-		stored = msg
-		return err == nil
-	})
-	before := p.stopsSeen(t, tree.child)
-	p.transform(t, nil)
-	msg := &nats.Msg{Subject: notice, Data: stored.Data, Header: nats.Header{}}
-	for key, values := range stored.Header {
-		if !strings.EqualFold(key, "Nats-Msg-Id") {
-			msg.Header[key] = values
-		}
-	}
-	ack, err := p.js.PublishMsg(ctx, msg)
+	info, err := stream.Info(t.Context())
 	if err != nil {
-		t.Fatalf("release %s's held notice on %s: %v", tree.child, notice, err)
+		t.Fatalf("read the notification stream: %v", err)
 	}
-	dispatchHandled(t, p.js, p.cfg.Project, ack.Sequence)
-	t.Logf("held %s's issue.stopped notice (stream message %d, sequence %d of its event) until the daemon took %s's event; %s's receipts before its release %v; released as stream message %d and handled",
-		tree.child, stored.Sequence, admittedParkEnvelopeSeq(stored.Data, tree.child), tree.root, tree.child, before, ack.Sequence)
+	p.transform(t, &jetstream.SubjectTransformConfig{Source: "notifications.dispatch.issue.>", Destination: admittedParkHeldPrefix + ">"})
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := p.setTransform(ctx, nil); err != nil {
+			t.Errorf("clear the hold of Dispatch's issue events: %v", err)
+		}
+	})
+	return info.State.LastSeq
+}
+
+func (p *admittedParkRig) heldMove(t *testing.T, tree admittedParkTree, seq int64, since uint64) (source, notices, others []*jetstream.RawStreamMsg) {
+	t.Helper()
+	var held []*jetstream.RawStreamMsg
+	if !testwait.Holds(testwait.Bounded(t, admittedParkExit, testwait.Margin()), idleRigPoll, func() bool {
+		held, source, notices, others = p.heldSince(t, since), nil, nil, nil
+		for _, msg := range held {
+			switch decoded := admittedParkDecode(msg.Data); {
+			case strings.HasSuffix(msg.Subject, "."+tree.child+".issue.stopped"):
+				notices = append(notices, msg)
+			case decoded.IssueKey == tree.root && decoded.Seq == seq:
+				source = append(source, msg)
+				others = append(others, msg)
+			default:
+				others = append(others, msg)
+			}
+		}
+		return len(source) >= 2 && len(notices) >= 2
+	}) {
+		subjects := make([]string, 0, len(held))
+		for _, msg := range held {
+			subjects = append(subjects, fmt.Sprintf("%d %s", msg.Sequence, msg.Subject))
+		}
+		t.Fatalf("Dispatch's two copies of %s's event %d and of %s's issue.stopped notice are not all held after stream message %d; held: %v",
+			tree.root, seq, tree.child, since, subjects)
+	}
+	p.transform(t, nil)
+	return source, notices, others
+}
+
+func (p *admittedParkRig) heldSince(t *testing.T, since uint64) []*jetstream.RawStreamMsg {
+	t.Helper()
+	stream, err := p.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	var held []*jetstream.RawStreamMsg
+	for next := since + 1; ; {
+		msg, err := stream.GetMsg(t.Context(), next, jetstream.WithGetMsgSubject(admittedParkHeldPrefix+">"))
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			return held
+		}
+		if err != nil {
+			t.Fatalf("read the held messages from stream message %d: %v", next, err)
+		}
+		held = append(held, msg)
+		next = msg.Sequence + 1
+	}
+}
+
+func (p *admittedParkRig) deliver(t *testing.T, held []*jetstream.RawStreamMsg) {
+	t.Helper()
+	if len(held) == 0 {
+		return
+	}
+	var last uint64
+	for _, stored := range held {
+		msg := &nats.Msg{Subject: "notifications.dispatch.issue." + strings.TrimPrefix(stored.Subject, admittedParkHeldPrefix), Data: stored.Data, Header: nats.Header{}}
+		for key, values := range stored.Header {
+			if !strings.EqualFold(key, "Nats-Msg-Id") {
+				msg.Header[key] = values
+			}
+		}
+		ack, err := p.js.PublishMsg(t.Context(), msg)
+		if err != nil {
+			t.Fatalf("deliver held stream message %d on %s: %v", stored.Sequence, msg.Subject, err)
+		}
+		last = ack.Sequence
+	}
+	dispatchHandled(t, p.js, p.cfg.Project, last)
+}
+
+func admittedParkSequences(msgs []*jetstream.RawStreamMsg) []uint64 {
+	sequences := make([]uint64, 0, len(msgs))
+	for _, msg := range msgs {
+		sequences = append(sequences, msg.Sequence)
+	}
+	return sequences
+}
+
+type admittedParkEnvelope struct {
+	IssueKey string `json:"issue_key"`
+	Seq      int64  `json:"seq"`
+	Type     string `json:"type"`
+	Payload  struct {
+		By    string `json:"by"`
+		BySeq int64  `json:"by_seq"`
+		Cause string `json:"cause"`
+	} `json:"payload"`
+}
+
+func admittedParkDecode(data []byte) admittedParkEnvelope {
+	var envelope struct {
+		Payload json.RawMessage `json:"payload"`
+	}
+	var event admittedParkEnvelope
+	if json.Unmarshal(data, &envelope) != nil {
+		return event
+	}
+	_ = json.Unmarshal(admittedParkUnquoted(envelope.Payload), &event)
+	var inner struct {
+		Payload json.RawMessage `json:"payload"`
+	}
+	if json.Unmarshal(admittedParkUnquoted(envelope.Payload), &inner) == nil && len(inner.Payload) > 0 {
+		_ = json.Unmarshal(admittedParkUnquoted(inner.Payload), &event.Payload)
+	}
+	return event
+}
+
+func admittedParkUnquoted(raw json.RawMessage) []byte {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return []byte(text)
+	}
+	return raw
 }
 
 func (p *admittedParkRig) transform(t *testing.T, transform *jetstream.SubjectTransformConfig) {
 	t.Helper()
-	ctx := t.Context()
+	if err := p.setTransform(t.Context(), transform); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (p *admittedParkRig) setTransform(ctx context.Context, transform *jetstream.SubjectTransformConfig) error {
 	stream, err := p.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
 	if err != nil {
-		t.Fatalf("open the notification stream: %v", err)
+		return fmt.Errorf("open the notification stream: %w", err)
 	}
 	info, err := stream.Info(ctx)
 	if err != nil {
-		t.Fatalf("read the notification stream's configuration: %v", err)
+		return fmt.Errorf("read the notification stream's configuration: %w", err)
 	}
 	config := info.Config
 	config.SubjectTransform = transform
 	if _, err := p.js.UpdateStream(ctx, config); err != nil {
-		t.Fatalf("set the notification stream's subject transform to %+v: %v", transform, err)
+		return fmt.Errorf("set the notification stream's subject transform to %+v: %w", transform, err)
 	}
+	return nil
 }
 
 func (p *admittedParkRig) provenWrite(t *testing.T, session, method, path string, body any) (int, []byte) {
@@ -670,6 +848,18 @@ func (p *admittedParkRig) admissionReading(t *testing.T, key string) string {
 	var slotted bool
 	_ = p.pool.QueryRow(t.Context(), `select exists (select 1 from slots where issue = $1)`, key).Scan(&slotted)
 	fmt.Fprintf(&out, "%s holds an admission slot: %t\n", key, slotted)
+	state := p.api.state()
+	for _, tree := range p.trees {
+		if tree.child != key && tree.root != key {
+			continue
+		}
+		for _, member := range []string{tree.root, tree.child} {
+			issue, _ := json.Marshal(state.Issues[member])
+			fmt.Fprintf(&out, "the daemon's state of %s: %s\n", member, issue)
+		}
+	}
+	admission, _ := json.Marshal(state.Admission)
+	fmt.Fprintf(&out, "the daemon's admission: %s\n", admission)
 	status, workflow := dispatchAnswerAs(t, p.board.base, http.MethodGet, "/api/v2/issues/"+key+"/workflow", nil, asPerson)
 	if len(workflow) > 4000 {
 		workflow = workflow[:4000]
