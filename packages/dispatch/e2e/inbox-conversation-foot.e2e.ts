@@ -8,6 +8,7 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
+  dismissInbox,
   editArtifact,
   getInbox,
   markThreadRead,
@@ -21,6 +22,7 @@ import { displayChoice, openDisplayMenu, shutDisplayMenu } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { recordNumbers } from "./inbox-layout-widths";
 import {
+  DONE,
   expectUnreadFromTheFirst,
   inboxPane,
   openFootConversation,
@@ -1116,6 +1118,7 @@ interface ShareItem {
   readonly ask?: string;
   readonly card: string;
   readonly name: string;
+  readonly path?: string;
   readonly row: string;
 }
 
@@ -1136,7 +1139,14 @@ async function seedShares(): Promise<ShareItem[]> {
     spec: LONG_SPEC,
     title: SHARE_TITLE,
   });
-  for (const { key } of [issue, later]) await patchIssue(key, { priority: 1 });
+  const done = await createIssue({
+    force: true,
+    project: "INFRA",
+    spec: LONG_SPEC,
+    title: SHARE_TITLE,
+  });
+  expect(done.key, "the third issue's key").toBe("INFRA-10255");
+  for (const { key } of [issue, later, done]) await patchIssue(key, { priority: 1 });
   const request = async (artifact: string) =>
     withOpenedAsk(await requestApproval(artifact, { summary: "The mirror-first plan." }, agent))
       .ask;
@@ -1147,12 +1157,19 @@ async function seedShares(): Promise<ShareItem[]> {
   await createComment(issue.key, { ask_id: asked.id, body: ALICE_ASKS }, reader);
   await createComment(issue.key, { ask_id: asked.id, body: AGENT_ANSWERS }, agent);
   const thread = await seedCommentThread(issue.key, "How far back?", "One hour.");
+  const answered = await seedAskThread(issue.key, "Ship the mirror tonight?", "Shipping it now.");
+  const dismissed = await seedCommentThread(done.key, "Who holds the lease?", "The mirror.");
   const asks = [approval, snoozed, question, asked].map(({ id }) => sqlLiteral(id));
   await sql(`UPDATE asks SET urgency = 'blocking' WHERE id IN (${asks.join(", ")})`);
   await sql(
-    `UPDATE issues SET assignee = '' WHERE key IN (${sqlLiteral(issue.key)}, ${sqlLiteral(later.key)})`
+    `UPDATE issues SET assignee = '' WHERE key IN (${[issue, later, done].map(({ key }) => sqlLiteral(key)).join(", ")})`
   );
   await snoozeAsk(snoozed.id, "9999-12-31T00:00:00.000Z");
+  const { dismissed: gone } = await dismissInbox({
+    dismiss_through: new Date().toISOString(),
+    issue: done.key,
+  });
+  expect(gone, "the dismissal takes INFRA-10255's one thread out of the Inbox").toBe(1);
   return [
     {
       ask: approval.id,
@@ -1177,6 +1194,13 @@ async function seedShares(): Promise<ShareItem[]> {
       name: "a comment thread",
       row: replyRowId(thread),
     },
+    { card: "article", name: "an answered question's thread", row: replyRowId(answered) },
+    {
+      card: `article[data-inbox-thread-card="${dismissed}"]`,
+      name: "a dismissed thread in Done",
+      path: `${DONE}&assignee=everyone`,
+      row: replyRowId(dismissed),
+    },
   ];
 }
 
@@ -1200,8 +1224,8 @@ async function headOf(page: Page, card: Locator, width: number): Promise<number>
   return (await shareOf(headLine(card))).head;
 }
 
-// SLOW(>=2s): five Blocking items on INFRA-10253 and INFRA-10254 seeded, then each head read at five widths with the list shown and hidden, and at 1 px on each side of 37, 51, 64 and 72 rem, open and snoozed.
-test("from 1024 to 1920 px, and 1 px on each side of the head's 37, 51, 64 and 72 rem, the key and title of INFRA-10253 take at least 30 % of the pane's one-line head, with the list shown and its button drawn, and with the list hidden and Previous, Next and its button drawn, for an approval, a snoozed approval, a question, a question's thread and a comment thread, and for the first, third and fourth snoozed too", async ({
+// SLOW(>=2s): five Blocking items on INFRA-10253 and INFRA-10254, an answered question's thread, and a dismissed thread on INFRA-10255 seeded, then each head read at five widths with the list shown and hidden, and at 1 px on each side of 37, 51, 64 and 72 rem, open and snoozed.
+test("from 1024 to 1920 px, and 1 px on each side of the head's 37, 51, 64 and 72 rem, the key and title of INFRA-10253 take at least 30 % of the pane's one-line head, with the list shown and its button drawn, and with the list hidden and Previous, Next and its button drawn, for an approval, a snoozed approval, a question, a question's thread, a comment thread, an answered question's thread and a dismissed thread in Done (INFRA-10255) with Move to Inbox, and for the first, third and fourth snoozed too", async ({
   page,
 }, testInfo) => {
   const items = await seedShares();
@@ -1209,7 +1233,7 @@ test("from 1024 to 1920 px, and 1 px on each side of the head's 37, 51, 64 and 7
   for (const width of SHARE_WIDTHS) {
     await page.setViewportSize({ height: 900, width });
     for (const item of items) {
-      await page.goto(`${INBOX}&${new URLSearchParams({ item: item.row })}`);
+      await page.goto(`${item.path ?? INBOX}&${new URLSearchParams({ item: item.row })}`);
       const card = inboxPane(page).locator(item.card).first();
       for (const list of ["shown", "hidden"] as const) {
         const what = `${item.name} at ${width} px, the list ${list}`;
@@ -1227,6 +1251,12 @@ test("from 1024 to 1920 px, and 1 px on each side of the head's 37, 51, 64 and 7
             `${what}: Next`
           ).toBeVisible();
         }
+        if (item.path !== undefined) {
+          await expect(
+            head.getByRole("button", { name: /^Move to Inbox/ }),
+            `${what}: Move to Inbox`
+          ).toBeVisible();
+        }
         await twoFrames(page);
         await expectOneLine(page, card, what);
         const read = await shareOf(head);
@@ -1241,7 +1271,7 @@ test("from 1024 to 1920 px, and 1 px on each side of the head's 37, 51, 64 and 7
   const atTheEdges = async (shown: readonly ShareItem[], state: string) => {
     for (const item of shown) {
       await page.setViewportSize({ height: 900, width: 1440 });
-      await page.goto(`${INBOX}&${new URLSearchParams({ item: item.row })}`);
+      await page.goto(`${item.path ?? INBOX}&${new URLSearchParams({ item: item.row })}`);
       const card = inboxPane(page).locator(item.card).first();
       await expect(
         headLine(card).getByRole("button", { exact: true, name: "Hide the list" }),
