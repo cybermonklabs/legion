@@ -231,6 +231,30 @@ The copy's two probe projects, `PROBEA` and `PROBEB`, are public, since producti
 `replay-mix --probe` is refused while either is public, and `replay-mix` without it while the copy holds a private project or a limited member.
 No write of the replay or of the open-documents drive goes to either project, so the counts that *copy.json* records for the probe hold after an unprobed replay.
 
+**A raw snapshot.** `tenfold --from-raw-snapshot NAME --raw-snapshot-uid UID --raw-source-record FILE` starts from a VolumeSnapshot of a dump that `restore` loaded and finished and that no copy has migrated, scrubbed or multiplied, in place of the dump's flags.
+It takes `--multiple 1` alone, needs `--private-projects`, `--snapshot` and `--hold-before-window`, and runs only as a `run-job` Job, which carries the record's exact bytes; `--from-snapshot` still takes a finished copy alone.
+The record is one JSON object, and an unknown, repeated or missing key is refused:
+
+| Key | Holds |
+| --- | --- |
+| `version` | 1 |
+| `snapshot` | `name` and `uid` of the VolumeSnapshot, the ones the flags give |
+| `restore` | The restore's own record (`loadtest_restore.source`) without its stages: `kind` (`dump`), `snapshot_time`, `build_started_at`, `restored_at`, `dump_prefix`, `manifest_sha256`, `release_last_migration`, `dump_server_version`, `copy_server_version`, and `accepted_dump` only where the restore recorded one |
+| `initial_ledger` | `count` and `last_version` of the restored database's `schema_migrations` |
+| `build` | `rig`, `server` and `listener`, each with `commit`, `tree` and `image` by digest; `loadgen` with `sha256` and `fixturebuckets_sha256` of the files the Job runs; `migrate_image`, in `server`'s form or null; `migrations_tree` in `loadgen`, `server` and `migrate_image`; and `evidence`, the link to the build's receipt |
+
+Before it creates anything, `tenfold` refuses a snapshot of another UID, one that is not ready or reports an error, a namespace that still holds a copy's claim, and a binary, image or commit other than `build`'s; the trees and `evidence` are kept as the record states them, since the run cannot read them.
+Postgres stays at 0 replicas until step `load`, which holds the disk's restore record and migration ledger to the record and refuses a disk that a copy has begun to write; `finish` keeps the restore's own times and accepted age.
+`copy` keeps the migration ledger of the ranking database and starts Dispatch only where the finished copy's ledger equals it.
+A failed `load`, `finish` or `copy` keeps the disk and the lock and cannot be passed over, `restore` and `copy` by hand are refused, and no snapshot or window comes before the equal ledger.
+At the Job's deadline the run stays unless a snapshot of its copy is ready.
+`--take-over` needs the same three flags, record, private projects, binaries and images, and refuses any other before it takes the lock; no command changes the run's server, listener or migrate image.
+The finished snapshot's *run-records.json* names the raw snapshot (`raw_snapshot`).
+
+**Postgres's log.** The copy's Postgres writes its log, unrotated, to a volume of its pod limited to 1Gi, apart from the data claim.
+A pod whose log passes the limit is evicted: its claim stays, and the stage it ran in reads as unmeasured.
+Each stage's *postgres-<stage>.json* gives what the log gained (`gained_bytes`), its size (`log_bytes`) and that limit (`limit_bytes`); no ten-times run has yet shown that 1Gi is enough.
+
 **The title check.** Before the time shift scrubs actors' origins and session titles, `loadgen copy` samples up to 200 session titles, from the newest 100,000 events' actor origins and `session_titles`, and up to 200 origin directories, from those origins' `cwd`: values of 24 characters or more, not x's alone, and no Legion `Legion <role> · <KEY>` title. The values stay in its memory.
 After the shift, before any replica, it reads every text, JSON, text-array and bytea column of every table outside the system schemas once, four tables at a time, and counts the rows holding a sampled value as written or JSON-escaped, ASCII letters in any case.
 It leaves out the schema `loadtest_copy`, which holds the multiply's snapshots of rows from before the shift; the copy refuses to end, and `-check-complete` to pass, while that schema exists.

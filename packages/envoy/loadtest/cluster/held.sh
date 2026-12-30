@@ -92,6 +92,7 @@ snapshot_records_put() {
 
 snapshot_take() {
   local class=$1 name=$2 copy_id said at="" why deadline
+  raw_ready
   said=$(snapshot_read "$name") || exit 1
   if [ -z "$said" ]; then
     snapshot_end_check
@@ -176,7 +177,7 @@ snapshot_adopt() {
 }
 
 cmd_snapshot() {
-  parse "namespace run snapshot-class snapshot-ends snapshot-ends-reason name delete" "" "$@"
+  parse "namespace run private-projects snapshot-class snapshot-ends snapshot-ends-reason name delete" "" "$@"
   positional 0 "no positional arguments"
   local name=${OPT[name]:-} said
   if [ -n "${OPT[delete]:-}" ]; then
@@ -188,11 +189,11 @@ cmd_snapshot() {
     note "snapshot: deleted ${OPT[delete]}"
     return
   fi
+  private_projects_check snapshot
   OPT[snapshot-class]=${OPT[snapshot-class]:-$SNAPSHOT_CLASS_DEFAULT}
   valid pod "${OPT[snapshot-class]}" || die "snapshot: --snapshot-class '${OPT[snapshot-class]}' is no name of a VolumeSnapshotClass"
   use_run
   require_own_issuer
-  raw_ready
   name=${name:-copy-$RUN}
   valid pod "$name" || die "snapshot: --name '$name' is no name of a Kubernetes object"
   snapshot_take "${OPT[snapshot-class]}" "$name"
@@ -287,6 +288,12 @@ held_step_end() {
   note "tenfold: step $1 ended"
 }
 
+held_offers() {
+  local window="window NAME [replay-mix flags]"
+  if raw_step_must_end; then return 0; fi
+  if raw_is_run; then printf 'go-on | %s | snapshot ... | ' "$window"; else printf 'go-on | %s | restore --finish | copy ... | snapshot ... | ' "$window"; fi
+}
+
 held_wait() {
   local why=$1 repeat=${2:-} end="" since=$EPOCHSECONDS look=0 word request=()
   HELD_NEXT=""
@@ -295,8 +302,12 @@ held_wait() {
   rm -f -- "$RUN_DIR/next.json"
   : >"$RUN_DIR/held"
   note "HOLD: $why. Run $RUN's copy, its pods and the lock stay."
-  note "HOLD: the next command, given in this pod: cluster.sh next --namespace $NS -- ${repeat:+repeat | }go-on | window NAME [replay-mix flags] | restore --finish | copy ... | snapshot ... | release | down [--discard-copy]"
-  [ -z "$end" ] || note "HOLD: it ends at $(hold_at "$end"), $HOLD_END_SLACK_SECONDS s before this Job's deadline, and takes the run down then"
+  note "HOLD: the next command, given in this pod: cluster.sh next --namespace $NS -- ${repeat:+repeat | }$(held_offers)release | down [--discard-copy]"
+  if [ -n "$end" ] && raw_is_run; then
+    note "HOLD: it ends at $(hold_at "$end"), $HOLD_END_SLACK_SECONDS s before this Job's deadline; the run goes down then if a snapshot of its copy is ready to use, and stays for a take-over if none is"
+  elif [ -n "$end" ]; then
+    note "HOLD: it ends at $(hold_at "$end"), $HOLD_END_SLACK_SECONDS s before this Job's deadline, and takes the run down then"
+  fi
   note "HOLD: once a snapshot of the copy is ready, the hold ends after $HOLD_IDLE_SECONDS s without a command"
   while :; do
     if [ -f "$RUN_DIR/next.json" ]; then
@@ -320,9 +331,8 @@ held_wait() {
       die "tenfold: no command came in $HOLD_IDLE_SECONDS s, and the copy has a snapshot, so the hold ends and run $RUN goes down"
     fi
     if [ -n "$end" ] && ((EPOCHSECONDS >= end)); then
-      if raw_is_run && [ "$(state '.snapshot.ready // false')" != true ]; then
-        HELD_KEEP=1
-        die "tenfold: raw run retained at the Job deadline for takeover"
+      if raw_is_run && ! snapshot_ready; then
+        die "tenfold: this Job's deadline is $HOLD_END_SLACK_SECONDS s away and no snapshot of the copy is ready to use, so run $RUN, on a raw snapshot, stays for a take-over"
       fi
       [ -z "$(state '.snapshot.name // empty')" ] || snapshot_ready ||
         die "tenfold: this Job's deadline is $HOLD_END_SLACK_SECONDS s away and the snapshot $(state .snapshot.name) is not ready to use, so run $RUN stays for the next Job"
@@ -333,17 +343,27 @@ held_wait() {
   done
 }
 
+held_words() {
+  local word last="" words=()
+  for word; do
+    [ "$last" != --private-projects ] || word="(not printed)"
+    words+=("$word")
+    last=$word
+  done
+  printf '%s\n' "${words[*]}"
+}
+
 held_command() {
   local repeat=$1 rc=0 why
   shift
-  note "HOLD: the command is: $*"
+  note "HOLD: the command is: $(held_words "$@")"
   case $1 in
     repeat)
       if [ -n "$repeat" ]; then HELD_NEXT=repeat; else note "HOLD: no step failed, so there is none to repeat"; fi
       ;;
     go-on)
-      if raw_is_run && [[ " load finish copy " == *" $HELD_FAILED_STEP "* ]] && [ -n "$HELD_FAILED_STEP" ]; then
-        note "HOLD: raw failed $HELD_FAILED_STEP cannot be passed over"
+      if raw_step_must_end; then
+        note "HOLD: step $HELD_FAILED_STEP of a run on a raw snapshot cannot be passed over"
       else
         HELD_NEXT=go-on
       fi
@@ -413,7 +433,6 @@ held_step_run() {
       if raw_is_run; then raw_finish; else restore_finish; fi
       ;;
     copy)
-      raw_build_state_check
       snapshot=$(copy_snapshot tenfold)
       build_start=$(copy_build_start tenfold)
       copy_migrate_image
@@ -422,13 +441,9 @@ held_step_run() {
       held_priorities_vacuum
       state_set '.copy_up = true'
       ;;
-    snapshot)
-      raw_ready
-      snapshot_take "${OPT[snapshot-class]}" "copy-$RUN"
-      ;;
+    snapshot) snapshot_take "${OPT[snapshot-class]}" "copy-$RUN" ;;
     bus) held_bus_up ;;
     start)
-      raw_ready
       held_copy_up
       [ -z "$(state '.from_snapshot // .raw_snapshot.name // empty')$(held_step_at bus)" ] || check_dispatch_identity
       ;;
@@ -520,8 +535,19 @@ held_priorities_vacuum() {
     psql_maintenance dispatch 'vacuum (analyze) public.priority_members' >/dev/null || die "tenfold: vacuuming priority_members after the migrate step failed"
 }
 
+held_copy_check() {
+  local copy_id
+  postgres_up
+  put_loadgen
+  copy_id=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er .copy_id) ||
+    die "tenfold: reading the finished copy's id from $COPY_DIR/copy.json in the runner failed, so no server was started"
+  reuse_check_complete "$copy_id" tenfold
+}
+
 held_copy_up() {
   local file=$RUN_DIR/tmp/held-copy.json
+  raw_ready
+  held_copy_check
   if [ "$(state '.copy_up == true and .window_open == null')" = true ] && [ -n "$(find_pod dispatch 2>/dev/null)" ]; then return 0; fi
   state_set 'del(.copy_up)'
   stop_copy
@@ -706,6 +732,7 @@ held_take_over() {
   ensure_daemons
   held_postgres_private
   put_loadgen
+  [ "$(state '.steps.copy.ended_at != null and .steps.copy.passed_over != true')" != true ] || held_copy_check
   [ "$(state '.listeners == null')" != true ] || apply_manifest dispatch-listener.yaml
   for log in $(state 'select(.from_snapshot == null) | (.copy.migrate_jobs // {})[] | .log'); do
     kube_read exec "$RUNNER_POD" -c runner -- cat "$STAGE_LOG_DIR/$log" >"$RUN_DIR/stage-logs/$log" ||

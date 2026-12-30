@@ -22,13 +22,17 @@ raw_server_changes_refuse() {
   raw_server_flags_refuse
 }
 
+raw_step_must_end() { raw_is_run && [[ $HELD_FAILED_STEP =~ ^(load|finish|copy)$ ]]; }
+
 raw_options_check() {
   local flag
   [ -n "${OPT[from-raw-snapshot]:-}${OPT[raw-snapshot-uid]:-}${OPT[raw-source-record]:-}" ] || return 0
+  [ -n "$IN_CLUSTER" ] || die "tenfold: raw-input-requires-in-cluster-mode"
+  raw_server_flags_refuse
   [ -n "${OPT[from-raw-snapshot]:-}" ] && [ -n "${OPT[raw-snapshot-uid]:-}" ] && [ -n "${OPT[raw-source-record]:-}" ] ||
     die "tenfold: raw-input-selectors-required"
   valid pod "${OPT[from-raw-snapshot]}" && valid uid "${OPT[raw-snapshot-uid]}" || die "tenfold: raw-input-identity"
-  [ "${OPT[multiple]:-}" = 1 ] && [ -n "${OPT[private-projects]+set}" ] || die "tenfold: raw-input-requires-explicit-multiple-one-and-private-projects"
+  [ "${OPT[multiple]:-}" = 1 ] || die "tenfold: raw-input-requires-explicit-multiple-one"
   [ -n "${OPT[snapshot]:-}" ] && [ -n "${OPT[hold-before-window]:-}" ] || die "tenfold: raw-input-requires-snapshot-and-hold"
   [ "${OPT[database]:-incluster}" = incluster ] && [ -z "${OPT[no-migrate-job]:-}" ] || die "tenfold: raw-input-requires-pod-and-migration-job"
   for flag in from-snapshot seed seed-multiple seed-image reuse-copy dump-bucket dump-claim dump-prefix dump-stage-gib restore-service-account jobs recovery-point build-start baseline-documents baseline-comments baseline-asks accept-dump accept-dump-reason source-size-gib claim-multiple pg-volume; do
@@ -60,8 +64,8 @@ raw_build_equal() {
   [ "$want" = "$actual" ] || die "tenfold: raw-build-mismatch $component"
 }
 
-raw_build_check() {
-  local record=$1 loadgen=$2 fixture=$3 commit=$4 server=$5 listener=$6 migrate=$7 pod image
+raw_rig_check() {
+  local record=$1 loadgen=$2 fixture=$3 pod image
   valid commit "${LOADTEST_CLUSTER_COMMIT:-}" || die "tenfold: raw-build-mismatch rig.commit"
   raw_build_equal "$record" rig.commit "$LOADTEST_CLUSTER_COMMIT"
   pod=$(kube_read get pod "$(hostname)" -o json 2>/dev/null) || die "tenfold: raw-build-mismatch rig.image"
@@ -71,6 +75,10 @@ raw_build_check() {
   [ -f "$fixture" ] || die "tenfold: raw-build-mismatch loadgen.fixturebuckets_sha256"
   raw_build_equal "$record" loadgen.sha256 "$(sha256_of "$loadgen")"
   raw_build_equal "$record" loadgen.fixturebuckets_sha256 "$(sha256_of "$fixture")"
+}
+
+raw_images_check() {
+  local record=$1 commit=$2 server=$3 listener=$4 migrate=$5
   raw_build_equal "$record" server.commit "$commit"
   raw_build_equal "$record" server.image "$server"
   raw_build_equal "$record" listener.image "$listener"
@@ -79,11 +87,10 @@ raw_build_check() {
 
 raw_source_prepare() {
   local loadgen=$1 dir=$2 commit=$3 server=$4 listener=$5 fixture=${LOADTEST_CLUSTER_FIXTUREBUCKETS:-$INCLUSTER_FIXTUREBUCKETS}
-  [ -n "$IN_CLUSTER" ] || die "tenfold: raw-input-requires-in-cluster-mode"
-  raw_server_flags_refuse
   install -m 600 -- "${OPT[raw-source-record]}" "$dir/raw-source-record.json" || die "tenfold: raw-source-input"
+  raw_rig_check "$dir/raw-source-record.json" "$loadgen" "$fixture"
   "$loadgen" raw-source-record -mode validate -record "$dir/raw-source-record.json" -snapshot "${OPT[from-raw-snapshot]}" -uid "${OPT[raw-snapshot-uid]}" >"$dir/raw-validation.log" 2>&1 || die "tenfold: raw-source-input"
-  raw_build_check "$dir/raw-source-record.json" "$loadgen" "$fixture" "$commit" "$server" "$listener" "${OPT[migrate-image]:-}"
+  raw_images_check "$dir/raw-source-record.json" "$commit" "$server" "$listener" "${OPT[migrate-image]:-}"
   RAW_SOURCE_SHA256=$(sha256_of "$dir/raw-source-record.json") || die "tenfold: raw-source-hash"
   RAW_SOURCE_BYTES=$(base64 -w0 <"$dir/raw-source-record.json") || die "tenfold: raw-source-input"
 }
@@ -94,8 +101,9 @@ raw_state_admit() {
   raw_snapshot_read "${OPT[from-raw-snapshot]}" "${OPT[raw-snapshot-uid]}"
   [ "$RAW_SNAPSHOT_SIZE" = "$size" ] || die "tenfold: raw-snapshot-size-changed"
   state_set '.raw_snapshot = {name: $n, uid: $u, admitted_at: $t, restore_size: $z, source_record_sha256: $h}
-    | .raw_original = {source_record_b64: $b, source_record_sha256: $h, images: .images, github_fake_image: (.github_fake.image // null)} | del(.from_snapshot)' \
-    --arg n "${OPT[from-raw-snapshot]}" --arg u "${OPT[raw-snapshot-uid]}" --arg t "$(utc_now)" --arg z "$size" --arg h "$RAW_SOURCE_SHA256" --rawfile b <(printf '%s' "$RAW_SOURCE_BYTES")
+    | .raw_original = {source_record_b64: $b, source_record_sha256: $h, images: .images, github_fake_image: (.github_fake.image // null), private_projects: $p} | del(.from_snapshot)' \
+    --arg n "${OPT[from-raw-snapshot]}" --arg u "${OPT[raw-snapshot-uid]}" --arg t "$(utc_now)" --arg z "$size" --arg h "$RAW_SOURCE_SHA256" --arg p "${OPT[private-projects]}" \
+    --rawfile b <(printf '%s' "$RAW_SOURCE_BYTES")
   run_state_keep
 }
 
@@ -123,22 +131,23 @@ raw_run_images_check() {
   [ -z "$changed" ] || die "tenfold: raw-build-mismatch $changed"
 }
 
-raw_build_state_check() {
-  raw_is_run || return 0
-  local file=$RUN_DIR/tmp/raw-source-record.json listener migrate
+raw_kept_images_check() {
+  local record=$1 listener
   raw_run_images_check
-  raw_source_file "$file"
   listener=$(state .images.listener)
   [ -z "${OPT[listener-image]:-}" ] || listener=$(resolve_image "${OPT[listener-image]}") || die "tenfold: raw-build-mismatch listener.image"
-  migrate=${OPT[migrate-image]:-$(state '.migrate_image // empty')}
-  raw_build_equal "$file" server.commit "$(state .dispatch_commit)"
-  raw_build_equal "$file" server.image "$(state .images.dispatch)"
-  raw_build_equal "$file" listener.image "$listener"
-  [ "$(jq -r '.build.migrate_image.image // ""' "$file")" = "$migrate" ] || die "tenfold: raw-build-mismatch migrate_image.image"
+  raw_images_check "$record" "$(state .dispatch_commit)" "$(state .images.dispatch)" "$listener" "${OPT[migrate-image]:-$(state '.migrate_image // empty')}"
+}
+
+raw_build_state_check() {
+  raw_is_run || return 0
+  local file=$RUN_DIR/tmp/raw-source-record.json
+  raw_source_file "$file"
+  raw_kept_images_check "$file"
 }
 
 raw_take_over_check() {
-  local kept=$1 loadgen=$2 scratch file original listener migrate
+  local kept=$1 loadgen=$2 scratch file original
   original=$(jq -r '.data["state.json"] | @base64d | fromjson | .raw_snapshot.name // empty' <<<"$kept") || die "tenfold: raw-source-receipt-missing"
   if [ -z "$original" ]; then
     [ -z "${OPT[from-raw-snapshot]:-}${OPT[raw-snapshot-uid]:-}${OPT[raw-source-record]:-}" ] || die "tenfold: raw-source-takeover-mismatch"
@@ -148,20 +157,16 @@ raw_take_over_check() {
   if (
     trap 'rm -rf -- "$scratch"' EXIT
     file=$scratch/source.json
-    jq -r '.data["state.json"] | @base64d | fromjson | .raw_original.source_record_b64' <<<"$kept" | base64 -d >"$file" || die "tenfold: raw-source-receipt-missing"
     jq -r '.data["state.json"] | @base64d' <<<"$kept" >"$scratch/state.json" || die "tenfold: raw-source-receipt-missing"
     local STATE=$scratch/state.json
+    raw_source_file "$file"
     [ "${OPT[from-raw-snapshot]:-}" = "$(state .raw_snapshot.name)" ] && [ "${OPT[raw-snapshot-uid]:-}" = "$(state .raw_snapshot.uid)" ] || die "tenfold: raw-source-takeover-mismatch"
-    [ -f "${OPT[raw-source-record]:-}" ] && [ "$(sha256_of "${OPT[raw-source-record]}")" = "$(state .raw_snapshot.source_record_sha256)" ] &&
-      [ "$(sha256_of "$file")" = "$(state .raw_original.source_record_sha256)" ] || die "tenfold: raw-source-takeover-mismatch"
-    listener=$(state .images.listener)
-    [ -z "${OPT[listener-image]:-}" ] || listener=$(resolve_image "${OPT[listener-image]}") || die "tenfold: raw-build-mismatch listener.image"
-    migrate=${OPT[migrate-image]:-$(state '.migrate_image // empty')}
-    raw_build_check "$file" "$loadgen" "${LOADTEST_CLUSTER_FIXTUREBUCKETS:-$INCLUSTER_FIXTUREBUCKETS}" "${OPT[dispatch-commit]:-$(state .dispatch_commit)}" "${OPT[dispatch-image]:-$(state .images.dispatch)}" "$listener" "$migrate"
-    raw_build_equal "$file" server.commit "$(state .dispatch_commit)"
-    raw_build_equal "$file" server.image "$(state .images.dispatch)"
-    raw_build_equal "$file" listener.image "$(state .images.listener)"
-    raw_run_images_check
+    [ -f "${OPT[raw-source-record]:-}" ] && [ "$(sha256_of "${OPT[raw-source-record]}")" = "$(state .raw_snapshot.source_record_sha256)" ] || die "tenfold: raw-source-takeover-mismatch"
+    [ "${OPT[private-projects]}" = "$(state .raw_original.private_projects)" ] || die "tenfold: raw-private-projects-takeover-mismatch"
+    raw_rig_check "$file" "$loadgen" "${LOADTEST_CLUSTER_FIXTUREBUCKETS:-$INCLUSTER_FIXTUREBUCKETS}"
+    raw_build_equal "$file" server.commit "${OPT[dispatch-commit]:-$(state .dispatch_commit)}"
+    raw_build_equal "$file" server.image "${OPT[dispatch-image]:-$(state .images.dispatch)}"
+    raw_kept_images_check "$file"
   ); then return 0; else return 1; fi
 }
 

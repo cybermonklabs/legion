@@ -19,23 +19,23 @@ const rawRecordFixture = `{"version":1,"snapshot":{"name":"example-raw","uid":"1
 
 func TestRawSourceRecordStrictInput(t *testing.T) {
 	for name, input := range map[string]string{
-		"unknown":           strings.Replace(rawRecordFixture, `"version":1`, `"unknown":1,"version":1`, 1),
-		"duplicate":         strings.Replace(rawRecordFixture, `"version":1`, `"version":1,"version":1`, 1),
-		"escaped duplicate": strings.Replace(rawRecordFixture, `"version":1`, `"version":1,"\u0076ersion":1`, 1),
-		"nested duplicate":  strings.Replace(rawRecordFixture, `"count":2`, `"count":2,"count":2`, 1),
-		"trailing":          rawRecordFixture + `{}`,
-		"invalid utf8":      strings.Replace(rawRecordFixture, "example-raw", "example-\xffraw", 1),
-		"null":              `null`,
-		"fractional count":  strings.Replace(rawRecordFixture, `"count":2`, `"count":2.5`, 1),
-		"zero count":        strings.Replace(rawRecordFixture, `"count":2`, `"count":0`, 1),
-		"bad timestamp":     strings.Replace(rawRecordFixture, "2026-12-19T12:00:00Z", "2026-02-30T12:00:00Z", 1),
-		"missing timestamp": strings.Replace(rawRecordFixture, `"restored_at":"2026-12-19T12:00:00Z",`, "", 1),
-		"bad hash":          strings.Replace(rawRecordFixture, strings.Repeat("a", 64), strings.Repeat("A", 64), 1),
-		"loaded source":     strings.Replace(rawRecordFixture, `"kind":"dump"`, `"kind":"seed"`, 1),
-		"missing build":     strings.Replace(rawRecordFixture, `,`+rawBuildFixture, "", 1),
-		"null build":        strings.Replace(rawRecordFixture, rawBuildFixture, `"build":null`, 1),
-		"unknown build":     strings.Replace(rawRecordFixture, `"fixturebuckets_sha256":`, `"other":"no","fixturebuckets_sha256":`, 1),
-		"missing fallback":  strings.Replace(rawRecordFixture, `"migrate_image":null,`, "", 1),
+		"unknown":              strings.Replace(rawRecordFixture, `"version":1`, `"unknown":1,"version":1`, 1),
+		"duplicate":            strings.Replace(rawRecordFixture, `"version":1`, `"version":1,"version":1`, 1),
+		"escaped duplicate":    strings.Replace(rawRecordFixture, `"version":1`, `"version":1,"\u0076ersion":1`, 1),
+		"nested duplicate":     strings.Replace(rawRecordFixture, `"count":2`, `"count":2,"count":2`, 1),
+		"trailing":             rawRecordFixture + `{}`,
+		"invalid utf8":         strings.Replace(rawRecordFixture, "example-raw", "example-\xffraw", 1),
+		"null":                 `null`,
+		"fractional count":     strings.Replace(rawRecordFixture, `"count":2`, `"count":2.5`, 1),
+		"zero count":           strings.Replace(rawRecordFixture, `"count":2`, `"count":0`, 1),
+		"bad timestamp":        strings.Replace(rawRecordFixture, "2026-12-19T12:00:00Z", "2026-02-30T12:00:00Z", 1),
+		"missing timestamp":    strings.Replace(rawRecordFixture, `"restored_at":"2026-12-19T12:00:00Z",`, "", 1),
+		"bad hash":             strings.Replace(rawRecordFixture, strings.Repeat("a", 64), strings.Repeat("A", 64), 1),
+		"loaded source":        strings.Replace(rawRecordFixture, `"kind":"dump"`, `"kind":"seed"`, 1),
+		"missing build":        strings.Replace(rawRecordFixture, `,`+rawBuildFixture, "", 1),
+		"null build":           strings.Replace(rawRecordFixture, rawBuildFixture, `"build":null`, 1),
+		"unknown build":        strings.Replace(rawRecordFixture, `"fixturebuckets_sha256":`, `"other":"no","fixturebuckets_sha256":`, 1),
+		"missing fallback":     strings.Replace(rawRecordFixture, `"migrate_image":null,`, "", 1),
 		"unversioned evidence": strings.Replace(rawRecordFixture, "example-build@v1", "example-build", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -158,6 +158,8 @@ func TestRawSourceRecordReadsFinishedDiskAndInitialLedger(t *testing.T) {
 		{"unfinished", `create table loadtest_restore.loaded (record jsonb)`, `drop table loadtest_restore.loaded`, "raw-source-progress"},
 		{"progress", `create table public.loadtest_copy_progress (step text)`, `drop table public.loadtest_copy_progress`, "raw-source-progress"},
 		{"scrub", `create schema loadtest_copy`, `drop schema loadtest_copy`, "raw-source-progress"},
+		{"owed", `create schema loadtest_copy_owed`, `drop schema loadtest_copy_owed`, "raw-source-progress"},
+		{"rank database", `create database ` + copyRankDatabase, `drop database ` + copyRankDatabase, "raw-source-progress"},
 		{"changed ledger", `insert into public.schema_migrations (version) values (20261218112819)`, `delete from public.schema_migrations where version = 20261218112819`, "raw-initial-ledger-mismatch"},
 		{"valid wrong source", `update loadtest_restore.source set record = jsonb_set(record, '{manifest_sha256}', '"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"')`, "", "raw-source-mismatch"},
 	} {
@@ -165,13 +167,15 @@ func TestRawSourceRecordReadsFinishedDiskAndInitialLedger(t *testing.T) {
 			if _, err := conn.Exec(ctx, tc.change); err != nil {
 				t.Fatal(err)
 			}
+			if tc.undo != "" {
+				t.Cleanup(func() {
+					if _, err := conn.Exec(ctx, tc.undo); err != nil {
+						t.Error(err)
+					}
+				})
+			}
 			if err := verifyRawSource(ctx, conn, expected); err == nil || err.Error() != tc.class {
 				t.Fatalf("want %s, got %v", tc.class, err)
-			}
-			if tc.undo != "" {
-				if _, err := conn.Exec(ctx, tc.undo); err != nil {
-					t.Fatal(err)
-				}
 			}
 			if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 				return writeRestoreRecord(ctx, tx, restoreRecordSource, expected.Restore)

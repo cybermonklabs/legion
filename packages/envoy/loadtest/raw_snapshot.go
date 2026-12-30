@@ -48,7 +48,7 @@ type rawBuild struct {
 	Rig     rawBuildImage `json:"rig"`
 	Loadgen struct {
 		SHA256               string `json:"sha256"`
-		FixturebucketsSHA256  string `json:"fixturebuckets_sha256"`
+		FixturebucketsSHA256 string `json:"fixturebuckets_sha256"`
 		MigrationsTree       string `json:"migrations_tree"`
 	} `json:"loadgen"`
 	Server       rawBuildServer  `json:"server"`
@@ -279,7 +279,7 @@ func verifyRawSource(ctx context.Context, conn interface {
 }, expected rawSourceRecord) error {
 	return pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var blocked bool
-		if err := tx.QueryRow(ctx, `select to_regclass('loadtest_restore.loaded') is not null or to_regclass('public.loadtest_copy_progress') is not null or to_regnamespace('loadtest_copy') is not null or to_regnamespace('loadtest_copy_owed') is not null or exists (select from pg_database where datname = 'dispatch_rank')`).Scan(&blocked); err != nil {
+		if err := tx.QueryRow(ctx, `select to_regclass('loadtest_restore.loaded') is not null or to_regclass('public.loadtest_copy_progress') is not null or to_regnamespace('loadtest_copy') is not null or to_regnamespace('loadtest_copy_owed') is not null or exists (select from pg_database where datname = $1)`, copyRankDatabase).Scan(&blocked); err != nil {
 			return rawError("raw-source-read")
 		}
 		if blocked {
@@ -364,7 +364,7 @@ func runRawSourceRecord(args []string) error {
 	}
 	if mode == "rank-absent" {
 		var exists bool
-		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_database where datname = 'dispatch_rank')`).Scan(&exists); err != nil || exists {
+		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_database where datname = $1)`, copyRankDatabase).Scan(&exists); err != nil || exists {
 			return rawError("raw-rank-present")
 		}
 		return nil
