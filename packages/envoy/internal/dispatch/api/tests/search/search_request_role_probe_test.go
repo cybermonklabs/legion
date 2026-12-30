@@ -59,6 +59,7 @@ type probeAnswer struct {
 func TestRequestRoleProbe(t *testing.T) {
 	const small, large, private = "PSMA", "PLAR", "PRIV"
 	background := context.Background()
+	storetest.SetDefaultDecorators(asof.Decorate)
 	w := newArmsWorld(t, small, testserver.TestServerOptions{MeaningVectorExactWindows: 20})
 	w.growProject(t, large, 25)
 	w.growProject(t, private, 25)
@@ -96,7 +97,7 @@ func TestRequestRoleProbe(t *testing.T) {
 	t.Logf("PROBE rights: sequences without usage: %v", strs(`select c.relname::text from pg_class c
 		where c.relnamespace = 'public'::regnamespace and case when c.relkind = 'S' then not has_sequence_privilege('dispatch_app', c.oid, 'usage') else false end`))
 	t.Logf("PROBE rights: functions the role may not call: %v", strs(`select p.oid::regprocedure::text from pg_proc p
-		where p.pronamespace = 'public'::regnamespace and not has_function_privilege('dispatch_app', p.oid, 'execute') order by 1`))
+		where p.pronamespace = 'public'::regnamespace and p.prorettype <> 'trigger'::regtype and p.proname not like 'bm25%' and not has_function_privilege('dispatch_app', p.oid, 'execute') order by 1`))
 	t.Logf("PROBE rights: partitions made after the grant: %v", strs(`select c.relname::text || ' select=' || has_table_privilege('dispatch_app', c.oid, 'select')
 		from pg_inherits h join pg_class c on c.oid = h.inhrelid where h.inhparent = 'public.meaning_vectors'::regclass order by 1`))
 	t.Logf("PROBE rights: tables with row security: %v", strs(`select relname::text from pg_class where relnamespace = 'public'::regnamespace and relrowsecurity`))
@@ -333,6 +334,46 @@ func TestRequestRoleProbe(t *testing.T) {
 		}()
 		if err != nil {
 			t.Logf("PROBE write as the role, %s: FAILS: %v", name, err)
+		}
+	}
+
+	t.Logf("PROBE functions of ours that read issues with their caller's rights: %v", strs(`select p.proname::text from pg_proc p
+		where p.pronamespace = 'public'::regnamespace and p.proname like 'meaning_vectors%' and not p.prosecdef and p.prosrc ~ '\missues\M' order by 1`))
+	t.Logf("PROBE trigger functions of ours that run with their caller's rights: %v", strs(`select p.proname::text || case when has_function_privilege('public', p.oid, 'execute') then ' (public may execute)' else '' end from pg_proc p
+		where p.pronamespace = 'public'::regnamespace and p.proname like 'meaning_vectors%' and not p.prosecdef and p.prorettype = 'trigger'::regtype order by 1`))
+	hiddenComment := strs(`select c.id::text from comments c join issues i on i.key = c.issue_key where i.project_key = $1 order by c.created_at limit 1`, private)[0]
+	for _, writer := range []struct {
+		name string
+		pool *store.Pool
+		ctx  context.Context
+	}{
+		{"the owner", owner.Pool, background},
+		{"the role, a reader of the private project", requests.Pool, store.WithViewer(background, *full)},
+		{"the role, a reader who may not see it", requests.Pool, store.WithViewer(background, *limited)},
+	} {
+		err := func() error {
+			tx, err := writer.pool.Begin(writer.ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback(background) }()
+			var before, after int
+			if err := tx.QueryRow(writer.ctx, `select count(*) from meaning_vectors where owner_id = $1`, hiddenComment).Scan(&before); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(writer.ctx, `update embeddings e set embedding = (select o.embedding from embeddings o where o.kind = e.kind and o.id <> e.id and o.embedding is not null limit 1)
+				where e.kind = 'comment_block' and e.id like 'comment/' || $1 || '#%'`, hiddenComment)
+			if err != nil {
+				return err
+			}
+			if err := tx.QueryRow(writer.ctx, `select count(*) from meaning_vectors where owner_id = $1`, hiddenComment).Scan(&after); err != nil {
+				return err
+			}
+			t.Logf("PROBE a new vector for a private comment, written by %s: %d vectors, copies %d then %d", writer.name, tag.RowsAffected(), before, after)
+			return nil
+		}()
+		if err != nil {
+			t.Logf("PROBE a new vector for a private comment, written by %s: FAILS: %v", writer.name, err)
 		}
 	}
 }
