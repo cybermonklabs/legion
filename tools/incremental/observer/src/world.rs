@@ -15,7 +15,8 @@
 use crate::accept;
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
-use crate::filter::ARCH_X86_64;
+#[cfg(target_arch = "aarch64")]
+use crate::calls::*;
 use crate::guard::Guard;
 use crate::looks::{self, Listens};
 use crate::mem::Whose;
@@ -1913,7 +1914,7 @@ impl World {
         // A program in Go sets some sixty handlers at its start, and one call in four of its tests is such a one. It asks for nothing
         // and changes nothing that a record is about, so it does not wait for its turn beside the others. After a rename the call
         // that comes next says that it is over, whichever it is.
-        let is_handler = call.arch == ARCH_X86_64 && c_long::from(call.nr) == SYS_rt_sigaction;
+        let is_handler = call.arch == crate::regs::ARCH && c_long::from(call.nr) == SYS_rt_sigaction;
         if is_handler && self.moving.load(SeqCst) == 0 && ends_no_call(call.tid, call.args[1]) == Ok(true) {
             return;
         }
@@ -2120,7 +2121,9 @@ impl World {
     }
 
     fn read(&self, call: &Call) {
-        if call.arch != ARCH_X86_64 || call.nr as u32 & 0x4000_0000 != 0 {
+        // An x32 call has the x86_64 word and this bit in its number; aarch64 numbers have no such bit.
+        let is_x32 = cfg!(target_arch = "x86_64") && call.nr as u32 & 0x4000_0000 != 0;
+        if call.arch != crate::regs::ARCH || is_x32 {
             return self.gap(call.tid, "call", "a 32-bit call: its numbers are not read here".to_owned());
         }
         let args = &call.args;

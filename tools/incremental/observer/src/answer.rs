@@ -101,7 +101,12 @@ pub fn stat(path: &[u8], follow: bool) -> Result<stat64, i32> {
     there.st_nlink = said.stx_nlink.into();
     (there.st_uid, there.st_gid) = (said.stx_uid, said.stx_gid);
     there.st_size = said.stx_size.cast_signed();
-    (there.st_blksize, there.st_blocks) = (said.stx_blksize.into(), said.stx_blocks.cast_signed());
+    // blksize_t is i64 on x86_64 and i32 on aarch64.
+    #[cfg(target_arch = "x86_64")]
+    let blksize = said.stx_blksize.into();
+    #[cfg(target_arch = "aarch64")]
+    let blksize = said.stx_blksize.cast_signed();
+    (there.st_blksize, there.st_blocks) = (blksize, said.stx_blocks.cast_signed());
     (there.st_mtime, there.st_mtime_nsec) = (said.stx_mtime.tv_sec, said.stx_mtime.tv_nsec.into());
     (there.st_ctime, there.st_ctime_nsec) = (said.stx_ctime.tv_sec, said.stx_ctime.tv_nsec.into());
     Ok(there)

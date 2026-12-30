@@ -220,7 +220,11 @@ pub fn is_forked_without_exec(tid: i32) -> Option<bool> {
 
 /// How long a look at what is held waits for the calls of other threads.
 const DONE_WITHIN: Duration = Duration::from_millis(20);
-const OPENS: [c_long; 5] = [SYS_open, SYS_openat, SYS_openat2, SYS_creat, SYS_open_by_handle_at];
+#[cfg(target_arch = "x86_64")]
+const OPENS: &[c_long] = &[SYS_open, SYS_openat, SYS_openat2, SYS_creat, SYS_open_by_handle_at];
+/// aarch64 has no `open` and no `creat`.
+#[cfg(target_arch = "aarch64")]
+const OPENS: &[c_long] = &[SYS_openat, SYS_openat2, SYS_open_by_handle_at];
 
 /// Whether a thread can be in the middle of a call that opens a file. The recorder let that call go on, so the file can be
 /// open a moment from now though it is not yet.

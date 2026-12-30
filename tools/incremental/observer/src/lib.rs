@@ -14,6 +14,8 @@
 pub mod accept;
 pub mod answer;
 mod cache;
+#[cfg(target_arch = "aarch64")]
+mod calls;
 mod child;
 mod ends;
 mod filter;
@@ -25,6 +27,7 @@ mod net;
 mod notify;
 mod own;
 mod races;
+mod regs;
 mod span;
 mod trace;
 mod world;

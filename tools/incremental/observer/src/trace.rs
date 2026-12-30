@@ -2,6 +2,7 @@
 //! answers only the thread that traces. It is the only way under gVisor.
 
 use crate::child;
+use crate::regs::Regs;
 use crate::world::{Asks, Call, World};
 use libc::*;
 use std::collections::HashMap;
@@ -45,13 +46,8 @@ fn stopped_call(tid: i32) -> Result<Call> {
         }
         return Ok(Call { tid, nr: info.nr as i32, arch: info.arch, args: info.args });
     }
-    let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
-    if unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } != 0 {
-        return Err(Error::last_os_error());
-    }
-    let arch = if regs.cs == 0x33 { 0xc000_003e } else { 0 };
-    let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
-    Ok(Call { tid, nr: regs.orig_rax as i32, arch, args })
+    let regs = Regs::of(tid)?;
+    Ok(Call { tid, nr: regs.nr() as i32, arch: regs.arch(), args: regs.args() })
 }
 
 /// Serves the stops of this process and of all that it starts. The thread gives how the first process ended, and whether
@@ -109,9 +105,7 @@ fn serve(first: i32, world: &World) -> (i32, bool) {
 /// What the kernel gave for this call, behind which a thread is stopped. Nothing where the thread is in another one: that has
 /// begun a program and has the number of the one that was in this call.
 fn gave(tid: i32, call: &Call) -> Option<i64> {
-    let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
-    let is_read = unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } == 0;
-    (is_read && regs.orig_rax as i32 == call.nr).then_some(regs.rax.cast_signed())
+    Regs::of(tid).ok().filter(|regs| regs.nr() as i32 == call.nr).map(|regs| regs.ret())
 }
 
 /// Lets a stopped thread go on. One that has ended needs nothing, but nobody saw what the call gave that it was in. `asked` has

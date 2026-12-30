@@ -433,7 +433,7 @@ fn a_plug_in_gets_the_real_path_of_the_project_as_its_working_directory() {
     let (said, ..) = run("a", "claims", &[]);
     assert_ne!(said, "ran", "its record of the first checkout holds there");
     // Where `PWD` is a fact of every unit that the engine sees, its answer is the plug-in's.
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    if cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))) {
         let watched = ["--watch", "--give", "PWD"];
         let (said, ..) = run("a", "seen", &watched);
         assert_eq!(said, "ran");
@@ -510,7 +510,7 @@ fn check_elsewhere(units: &[&str]) -> (Option<i32>, Vec<Value>, String) {
     check_with(&["--watch"], units)
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[test]
 fn the_command_compares_two_checkouts() {
     let (status, differ, said) = check_elsewhere(&["one=read:in.txt", "two=copy:in.txt"]);

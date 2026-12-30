@@ -31,7 +31,8 @@ fn show(p: &str) {
     println!("{}", std::fs::read_to_string(p).unwrap_or_else(|e| e.to_string()));
 }
 
-/// A look by the 32-bit entry, which a 64-bit process can use too: call 5 there is `open`.
+/// A look by the 32-bit entry, which a 64-bit process can use too: call 5 there is `open`. Only x86_64 has one.
+#[cfg(target_arch = "x86_64")]
 fn int80(path: &str) {
     unsafe {
         let low =
@@ -640,18 +641,24 @@ fn raw(call: &str, one: &str, two: &str, is_try: bool) {
     unsafe {
         let r = match call {
             // Calls that only look or read.
+            #[cfg(target_arch = "x86_64")]
             "open" => syscall(SYS_open, a, O_RDONLY),
             "openat" => syscall(SYS_openat, here, a, O_RDONLY),
+            #[cfg(target_arch = "x86_64")]
             "stat" => syscall(SYS_stat, a, out),
+            #[cfg(target_arch = "x86_64")]
             "lstat" => syscall(SYS_lstat, a, out),
             "newfstatat" => syscall(SYS_newfstatat, here, a, out, 0),
+            #[cfg(target_arch = "x86_64")]
             "access" => syscall(SYS_access, a, F_OK),
             "faccessat2" => syscall(SYS_faccessat2, here, a, F_OK, 0),
+            #[cfg(target_arch = "x86_64")]
             "readlink" => syscall(SYS_readlink, a, out, 4096),
             "readlinkat" => syscall(SYS_readlinkat, here, a, out, 4096),
             "chdir" => syscall(SYS_chdir, a),
             "fchdir" => syscall(SYS_fchdir, open(a, O_RDONLY | O_DIRECTORY)),
             "inotify_add_watch" => syscall(SYS_inotify_add_watch, syscall(SYS_inotify_init1, 0), a, IN_MODIFY),
+            #[cfg(target_arch = "x86_64")]
             "getdents" => syscall(SYS_getdents, open(a, O_RDONLY | O_DIRECTORY), out, 4096),
             "execveat" => {
                 syscall(SYS_execveat, here, a, [a, std::ptr::null()].as_ptr(), [std::ptr::null::<c_char>()].as_ptr(), 0)
@@ -662,15 +669,21 @@ fn raw(call: &str, one: &str, two: &str, is_try: bool) {
             "flistxattr" => syscall(SYS_flistxattr, open(a, O_RDONLY), out, 64),
             "pidfd_open" => syscall(SYS_pidfd_open, one.parse::<i32>().unwrap(), 0),
             // Calls that make something.
+            #[cfg(target_arch = "x86_64")]
             "creat" => syscall(SYS_creat, a, 0o644),
+            #[cfg(target_arch = "x86_64")]
             "mkdir" => syscall(SYS_mkdir, a, 0o755),
             "mkdirat" => syscall(SYS_mkdirat, here, a, 0o755),
+            #[cfg(target_arch = "x86_64")]
             "mknod" => syscall(SYS_mknod, a, S_IFREG | 0o644, 0),
             "mknodat" => syscall(SYS_mknodat, here, a, S_IFREG | 0o644, 0),
+            #[cfg(target_arch = "x86_64")]
             "symlink" => syscall(SYS_symlink, b, a),
             "symlinkat" => syscall(SYS_symlinkat, b, here, a),
+            #[cfg(target_arch = "x86_64")]
             "link" => syscall(SYS_link, b, a),
             "linkat" => syscall(SYS_linkat, here, b, here, a, 0),
+            #[cfg(target_arch = "x86_64")]
             "rename" => syscall(SYS_rename, b, a),
             "renameat" => syscall(SYS_renameat, here, b, here, a),
             "renameat2" => syscall(SYS_renameat2, here, b, here, a, 0),
@@ -682,18 +695,26 @@ fn raw(call: &str, one: &str, two: &str, is_try: bool) {
                     close(f);
                 }
                 match call {
+                    #[cfg(target_arch = "x86_64")]
                     "unlink" => syscall(SYS_unlink, a),
                     "unlinkat" => syscall(SYS_unlinkat, here, a, 0),
+                    #[cfg(target_arch = "x86_64")]
                     "rmdir" => syscall(SYS_rmdir, a),
                     "truncate" => syscall(SYS_truncate, a, 1),
+                    #[cfg(target_arch = "x86_64")]
                     "chmod" => syscall(SYS_chmod, a, 0o755),
                     "fchmodat" => syscall(SYS_fchmodat, here, a, 0o755),
                     "fchmodat2" => syscall(SYS_fchmodat2, here, a, 0o755, 0),
+                    #[cfg(target_arch = "x86_64")]
                     "chown" => syscall(SYS_chown, a, getuid(), getgid()),
+                    #[cfg(target_arch = "x86_64")]
                     "lchown" => syscall(SYS_lchown, a, getuid(), getgid()),
                     "fchownat" => syscall(SYS_fchownat, here, a, getuid(), getgid(), 0),
+                    #[cfg(target_arch = "x86_64")]
                     "utime" => syscall(SYS_utime, a, old.as_ptr()),
+                    #[cfg(target_arch = "x86_64")]
                     "utimes" => syscall(SYS_utimes, a, old.as_ptr()),
+                    #[cfg(target_arch = "x86_64")]
                     "futimesat" => syscall(SYS_futimesat, here, a, old.as_ptr()),
                     "utimensat" => syscall(SYS_utimensat, here, a, old.as_ptr(), 0),
                     "setxattr" => syscall(SYS_setxattr, a, c"user.x".as_ptr(), a, 1, 0),
@@ -1244,6 +1265,7 @@ pub fn main() {
             println!("{}", bind(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE), (&raw const at).cast(), 12));
         },
         "netlink-other" => unsafe { println!("{}", socket(AF_NETLINK, SOCK_RAW, NETLINK_AUDIT)) },
+        #[cfg(target_arch = "x86_64")]
         "int80" => int80(s(1)),
         "uring-or-read" => unsafe {
             let mut parameters = [0u8; 120];
@@ -1254,7 +1276,9 @@ pub fn main() {
             show(s(1));
         },
         "timed-lock" => unsafe {
+            // aarch64 has no `alarm`: see `forms::is_here`.
             if s(1) == "alarm" {
+                #[cfg(target_arch = "x86_64")]
                 syscall(SYS_alarm, 9);
             } else {
                 let timer = [0i64, 0, 9, 0];
@@ -1621,6 +1645,7 @@ pub fn main() {
             println!(
                 "{}",
                 match s(1) {
+                    #[cfg(target_arch = "x86_64")]
                     "access" => syscall(SYS_access, at.as_ptr(), how),
                     "faccessat" => syscall(SYS_faccessat, AT_FDCWD, at.as_ptr(), how),
                     _ => syscall(SYS_faccessat2, AT_FDCWD, at.as_ptr(), how, AT_EACCESS),
