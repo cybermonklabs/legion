@@ -84,7 +84,7 @@ func TestAQuietJobStartsNoTurnAndGoesBeforeTheNextPrompt(t *testing.T) {
 		}
 		v.mu.Lock()
 		defer v.mu.Unlock()
-		if !slices.Contains(v.lines, "in: "+quiet) {
+		if !slices.Contains(v.lines, "in from legion: "+quiet) {
 			t.Errorf("the client does not see what the agent was told: %q", v.lines)
 		}
 	})
@@ -105,7 +105,7 @@ func TestAJobThatEndsWhileTheAgentIsIdleStartsATurnWithItsResult(t *testing.T) {
 		}
 		wantReasons(t, r, launcherwire.EndReasonCompleted)
 		turn := r.daemon.ends()[0].Turn
-		v.wants(`begins `+turn+` for "job:call_1"`, "in: "+result, "out: BGW7A3F", "ends "+turn+" with end_turn")
+		v.wants(`begins `+turn+` for "job:call_1"`, "in from legion: "+result, "out: BGW7A3F", "ends "+turn+" with end_turn")
 	})
 }
 
@@ -132,7 +132,7 @@ func TestAJobThatEndsInATurnGoesIntoIt(t *testing.T) {
 		pass(time.Minute)
 		wantPrompts(t, r, "Do it.")
 		wantReasons(t, r, launcherwire.EndReasonCompleted)
-		v.wants(`begins `+turn+` for "m-1"`, "in: Do it.", "in: "+result, "out: got BGW7A3F", "ends "+turn+" with end_turn")
+		v.wants(`begins `+turn+` for "m-1"`, "in: Do it.", "in from legion: "+result, "out: got BGW7A3F", "ends "+turn+" with end_turn")
 	})
 }
 

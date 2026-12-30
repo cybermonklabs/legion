@@ -797,11 +797,11 @@ func TestAPromptHasItsWindowBetweenTwoTurns(t *testing.T) {
 	r.at = at(1)
 	r.end(first, launcherwire.EndReasonInterrupted)
 	r.must(r.NewRun("run-2"))
-	want("before a later turn", "message-1", Window{Conversation: "conversation-1"})
+	want("before a later turn", "message-1", Window{Conversation: "conversation-1", Since: start.Add(-time.Millisecond)})
 	r.at = at(2)
 	own, err := r.BeginTurn(KindProgram, "")
 	r.must(err)
-	closed := Window{Conversation: "conversation-1", Until: at(2)}
+	closed := Window{Conversation: "conversation-1", Since: start.Add(-time.Millisecond), Until: at(2)}
 	want("in a turn of the program", "message-1", closed)
 	want("without a turn of its own", "message-2", Window{})
 	r.busy("message-1")
@@ -825,7 +825,7 @@ func TestAPromptHasItsWindowBetweenTwoTurns(t *testing.T) {
 	}
 	r.at = at(5)
 	r.begin("message-3")
-	want("when the end before is dropped", "message-3", Window{Conversation: "conversation-1", Since: at(5)})
+	want("when the end before is dropped", "message-3", Window{Conversation: "conversation-1", Since: at(5).Add(-time.Millisecond)})
 }
 
 func TestAMessageWaitsSinceTheTurnThatItCameIn(t *testing.T) {

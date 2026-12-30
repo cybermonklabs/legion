@@ -69,11 +69,9 @@ func (s *state) lastEnd() (End, bool) {
 }
 
 func (s *state) window(start time.Time) Window {
-	window := Window{Conversation: s.Conversation.ID}
+	window := Window{Conversation: s.Conversation.ID, Since: start.Add(-time.Millisecond)}
 	if before, known := s.lastEnd(); known {
 		window.Since = before.At
-	} else if s.Ended[window.Conversation] > 0 {
-		window.Since = start
 	}
 	return window
 }

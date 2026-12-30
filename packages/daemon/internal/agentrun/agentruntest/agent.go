@@ -26,6 +26,7 @@ const Model = "claude-scripted-1"
 // Refuse can answer a prompt with an error before the agent takes it, and nil lets it through.
 // Steering offers _session/steering, which puts a message into the turn of a prompt that runs, as
 // codex-acp 2.18.0 does.
+// The agent takes each message only when the channel that Hang gives is closed.
 //
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
@@ -34,6 +35,7 @@ type Agent struct {
 	Play      func(*Turn) Outcome
 	Refuse    func(prompt string) *acp.RequestError
 	Steering  bool
+	Hang      func() <-chan struct{}
 
 	mu       sync.Mutex
 	requests []Request
@@ -217,6 +219,9 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		l.refuse(id, &acp.RequestError{Code: -32602, Message: err.Error()})
 		return
 	}
+	if l.agent.Hang != nil {
+		<-l.agent.Hang()
+	}
 	switch method {
 	case acp.AgentMethodInitialize:
 		initialized := map[string]any{
@@ -255,6 +260,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		}
 		l.reply(id, map[string]any{"configOptions": l.options()})
 	case acp.AgentMethodSessionSetConfigOption:
+		l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": l.options()})
 		l.reply(id, map[string]any{"configOptions": []any{}})
 	case acp.AgentMethodSessionPrompt:
 		if refuse := l.agent.Refuse; refuse != nil {

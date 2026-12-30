@@ -10,6 +10,7 @@ go_library(
         "prompts.go",
         "runner.go",
         "saved.go",
+        "silence.go",
         "socket.go",
         "tell.go",
         "turns.go",
@@ -30,7 +31,7 @@ go_library(
 
 go_test(
     name = "agentrun_test",
-    size = "medium",  # keep: with the race detector the suite takes more than the minute of a small test
+    size = "medium",  # keep
     srcs = [
         "cancel_test.go",
         "clients_test.go",

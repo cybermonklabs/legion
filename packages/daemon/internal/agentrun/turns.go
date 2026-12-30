@@ -40,6 +40,7 @@ type turn struct {
 	result       *journal.Ending
 	over         bool
 	ending       *journal.Ending
+	reason       acp.StopReason
 	told         bool
 	counted      bool
 	keys         []string
@@ -66,7 +67,11 @@ func (r *runner) prompt(t *turn) {
 	var quiet []Job
 	if t.sent {
 		quiet = r.before(t.blocks)
-		r.hub.Message(t.messageID(), legionacp.ActorLegion, t.blocks)
+		writer := legionacp.ActorLegion
+		if t.message != "" && !slices.ContainsFunc(r.items, func(it *item) bool { return it.id == t.message }) {
+			writer = ""
+		}
+		r.hub.Message(t.messageID(), writer, t.blocks)
 		r.watchForPrompt(t)
 	} else {
 		t.ending = &journal.Ending{Reason: launcherwire.EndReasonStopped}
