@@ -45,6 +45,12 @@ const (
 	restores        = "BROKER_NATS_SESSION_PROFILES=restore"
 )
 
+var untoldPathMessages = []string{
+	"broker: a token request could not be told its session's mail path",
+	"broker: an introspection could not read its session's mail path",
+	"broker: an introspection could not read the list of projects that its session holds",
+}
+
 type pathStand struct {
 	server                   *testnats.Server
 	hub, databaseURL, binary string
@@ -101,12 +107,29 @@ func (s *pathStand) start(t *testing.T, settings ...[]string) {
 		stopBroker(t, broker)
 	}
 	s.brokers = nil
-	for _, own := range settings {
-		s.brokers = append(s.brokers, startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, own)}))
+	for process, own := range settings {
+		var broker *brokerProcess
+		t.Cleanup(func() {
+			if t.Failed() && broker != nil {
+				t.Logf("process %d said of the paths and lists that it could not tell:\n%s", process, broker.untoldPaths())
+			}
+		})
+		broker = startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, own)})
+		s.brokers = append(s.brokers, broker)
 	}
 	for _, broker := range s.brokers {
 		broker.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
 	}
+}
+
+func (p *brokerProcess) untoldPaths() string {
+	var said strings.Builder
+	for line := range strings.Lines(p.Log()) {
+		if record, ok := logRecord(line); ok && slices.Contains(untoldPathMessages, fmt.Sprint(record["message"])) {
+			said.WriteString(line)
+		}
+	}
+	return said.String()
 }
 
 func (s *pathStand) platformToken(t *testing.T, account string) string {
