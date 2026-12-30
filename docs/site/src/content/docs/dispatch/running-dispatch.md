@@ -1605,14 +1605,21 @@ files and configuration that its servers will use:
 
 1. Run `envoy-dispatch config check` to check the configuration without contacting the database
    or other services. It names each unknown or removed `DISPATCH_` setting, an unknown `_FILE`
-   form among them, and the configuration errors it can find, by the setting's name and never its value. It passes a retired setting, which the server's start warns of, and a merge bot in stage, land or drain mode that has no broker settings, with which the server exits at its start. As
-   the server does at startup, it reads a removed setting set to an empty value as unset.
+   form among them, and the configuration errors it can find, by the setting's name and never its value.
+   For a merge bot in stage, land or drain mode it names the GitHub App settings and the broker settings that are missing.
+   For `DISPATCH_MERGE_WINDOW_CI_GATE` beside a GitHub App key it names the missing broker settings.
+   It names the broker settings whatever `DISPATCH_ROLES` says, although a server whose roles leave out `worker` starts without them.
+   It passes a retired setting, which the server's start warns of.
+   As the server does at startup, it reads a removed setting set to an empty value as unset.
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
    again, as `config check` does, with one difference: it names each `DISPATCH_` setting it does
    not know in a `WARN` line, by its name alone, and goes on, so a deployment can set a name before
    the release that reads it. Every other problem, a removed or invalid setting among them, still
    stops it before it opens the database, and `config check` still exits nonzero on an unknown
-   setting. Then it applies pending migrations. It refuses a `text_trees` that a rollback left a plain
+   setting.
+   So a merge bot or a CI gate with no broker settings also stops the migrate Job of a split deployment (`roles` on `envoy-infra`'s `gcp:Dispatch`), which runs with the settings of the entry that has `api`.
+   Then it applies pending migrations.
+   It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,

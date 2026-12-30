@@ -129,6 +129,7 @@ func brokerWindowSettings(peer, tokenFile, contentsProfile string) map[string]st
 		"DISPATCH_GITHUB_READ_BROKER_SERVICE":           comparisonTestService,
 		"DISPATCH_AGENT_SECRETS_URL":                    peer,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":     tokenFile,
+		"DISPATCH_SERVER_URL":                           peer,
 		"DISPATCH_MERGE_WINDOW_REPOS":                   comparisonTestRepo,
 		"DISPATCH_MERGE_WINDOW_WORKER_URL":              peer,
 		"DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE": contentsProfile,

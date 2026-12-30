@@ -52,8 +52,6 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 	if service != "" && !record.ValidService(service) {
 		problems.invalid(gitHubReadServiceSetting, fmt.Errorf("%s: %w", gitHubReadServiceSetting, cipherclient.ErrInvalidPodService))
 	}
-	// Where each reader setting that is set is itself refused, removing them all is a repair, and
-	// a check that only a reader needs would then name a setting that the repair clears.
 	readerStands := profile != "" ||
 		repo != "" && !problems.has(gitHubReadRepositorySetting) ||
 		service != "" && !problems.has(gitHubReadServiceSetting)
@@ -108,7 +106,6 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 		return
 	}
 
-	// boot.AgentSecretsTokenFile is empty beside a refused or absent address, and the reader needs the file either way.
 	identity := cipherclient.ProjectedToken{Path: strings.TrimSpace(env.get(cipher.TokenFileSetting)), Setting: cipher.TokenFileSetting}
 	if problems.has(
 		gitHubReadProfileSetting, gitHubReadRepositorySetting, gitHubReadServiceSetting, mergeWindowContentsProfileSetting,

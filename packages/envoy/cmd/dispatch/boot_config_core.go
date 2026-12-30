@@ -80,6 +80,10 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	var perProcess int
 	if err == nil {
 		perProcess = poolDemand(boot.Roles, boot.PoolSizes, problems)
+	} else {
+		for _, refused := range poolSizesEverySetOfRolesRefuses(boot.PoolSizes) {
+			problems.invalid(refused.Setting, refused)
+		}
 	}
 	if boot.DatabaseURL == "" {
 		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
@@ -167,6 +171,17 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 }
 
 const largeFileStorageMaxBytes = 200
+
+func poolSizesEverySetOfRolesRefuses(sizes store.PoolSizes) []*store.PoolSizeError {
+	refusedByEachRole := sizes.Refusals(apiRole)
+	for _, role := range []dispatchroles.Set{roomsRole, workerRole} {
+		refusedByThisRole := sizes.Refusals(role)
+		refusedByEachRole = slices.DeleteFunc(refusedByEachRole, func(size *store.PoolSizeError) bool {
+			return !slices.ContainsFunc(refusedByThisRole, func(other *store.PoolSizeError) bool { return other.Setting == size.Setting })
+		})
+	}
+	return refusedByEachRole
+}
 
 func largeFileStorageRefusal(value string) error {
 	switch {

@@ -194,21 +194,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", issuers)
 	problems.invalid("DISPATCH_OIDC_ISSUER", err)
 	boot.OIDCAudience = audience
-	// A missing or invalid issuer must not mask a list entry with no subject.
 	issuersJudged := err == nil && !issuerRequired
 	readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS"))
-	if issuersJudged {
-		boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS", readers, boot.OIDCIssuers)
-	} else {
-		err = serviceSubjectShapes("DISPATCH_PROJECT_REPOSITORY_READERS", readers)
-	}
+	boot.ProjectRepositoryReaders, err = judgedServiceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS", readers, boot.OIDCIssuers, issuersJudged)
 	problems.invalid("DISPATCH_PROJECT_REPOSITORY_READERS", err)
 	consumers := strings.Fields(env.get("DISPATCH_SESSION_MOVE_CONSUMERS"))
-	if issuersJudged {
-		boot.SessionMoveConsumers, err = serviceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS", consumers, boot.OIDCIssuers)
-	} else {
-		err = serviceSubjectShapes("DISPATCH_SESSION_MOVE_CONSUMERS", consumers)
-	}
+	boot.SessionMoveConsumers, err = judgedServiceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS", consumers, boot.OIDCIssuers, issuersJudged)
 	problems.invalid("DISPATCH_SESSION_MOVE_CONSUMERS", err)
 	var accessAccounts []string
 	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
@@ -216,11 +207,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			accessAccounts = append(accessAccounts, subject)
 		}
 	}
-	if issuersJudged {
-		boot.AccessAccounts, err = serviceSubjects("DISPATCH_ACCESS_ACCOUNTS", accessAccounts, boot.OIDCIssuers)
-	} else {
-		err = serviceSubjectShapes("DISPATCH_ACCESS_ACCOUNTS", accessAccounts)
-	}
+	boot.AccessAccounts, err = judgedServiceSubjects("DISPATCH_ACCESS_ACCOUNTS", accessAccounts, boot.OIDCIssuers, issuersJudged)
 	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
 	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged)
 	problems.invalid(privacyStoresSetting, err)
