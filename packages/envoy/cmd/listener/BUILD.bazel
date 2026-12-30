@@ -1696,13 +1696,22 @@ go_tagged_test(
 )
 
 # A time limit of a few seconds, or a slow link beside one, decides these groups' cases, so each runs alone.
+_MULTIPROCESS_LONG = ["receive_lost"]
+
 _MULTIPROCESS_ALONE = [
     "connections",
     "kill_delivery",
+    "kill_unanswered",
+    "node_loss",
+    "receive_lost",
+    "receive_lost_dropping_route",
+    "receive_lost_hooks_hang",
     "roll_topic_delivery",
     "roll_topic_writes",
     "short_drop",
+    "stop_after_node_loss_retry",
     "stop_order",
+    "stop_retry",
     "stop_with_frames",
 ]
 
@@ -1743,13 +1752,13 @@ go_test_part(
     go_test_part(
         name = "listener_multiprocess_" + group + "_test",
         size = "small",
-        timeout = "short",
+        timeout = "moderate" if group in _MULTIPROCESS_LONG else "short",
         of = "listener_multiprocess_state_test",
         args = [
             "-test.run",
             anchored(cases),
         ],
-        deadline = 60,
+        deadline = 120 if group in _MULTIPROCESS_LONG else 60,
         shared = True,
         tags = ["x86_64"] + (["exclusive-if-local"] if group in _MULTIPROCESS_ALONE else ["cpu:2"]),
     )
@@ -1760,6 +1769,85 @@ go_test_part(
                 "TestTwoPodsLogTheirOwnInstance",
                 "TestTwoPodsReceiveConnectionBackInsideTheBoundKeepsTheLease",
                 "TestTwoPodsStandbyAcrossANATSRestartLogsNoResubscribeFailure",
+            ],
+        ),
+        (
+            "kill_unanswered",
+            ["TestTwoPodsSIGKILLWithAFrameUnansweredReachesTheSessionWithin15s"],
+        ),
+        (
+            "killed_attempts",
+            [
+                "TestTwoPodsDeliverWhatAKilledPodOnlyAttempted",
+                "TestTwoPodsReportALapsedHoldersLastSeenAlike",
+                "TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID",
+            ],
+        ),
+        (
+            "late_grant_dead_holder",
+            ["TestTwoPodsLeaseHeldByADeadPodOnALateGrantIsTakenWhenItExpires"],
+        ),
+        (
+            "late_grant_forwards",
+            ["TestTwoPodsLeaseHeldElsewhereOnALateGrantForwardsNothingPastItsDecision"],
+        ),
+        (
+            "late_grant_held_elsewhere",
+            ["TestTwoPodsLeaseHeldElsewhereOnALateGrantHandsDeliveryToItsHolder"],
+        ),
+        (
+            "late_grant_role_forward",
+            ["TestTwoPodsLeaseHeldElsewhereOnALateGrantStoresARepeatedRoleForwardOnce"],
+        ),
+        (
+            "late_grant_standing_by",
+            ["TestTwoPodsLeaseTakenOnALateGrantLeavesALaterPodStandingBy"],
+        ),
+        (
+            "late_grant_taken",
+            ["TestTwoPodsLeaseTakenOnALateGrantKeepsTheSubscription"],
+        ),
+        (
+            "node_loss",
+            ["TestTwoPodsNodeLossHandsOverInOrderWithin15s"],
+        ),
+        (
+            "receive_lost",
+            ["TestTwoPodsReceiveConnectionLostHandsOverWithin15s"],
+        ),
+        (
+            "receive_lost_dropping_route",
+            ["TestTwoPodsReceiveConnectionLostToADroppingRouteReleasesTheLeaseWithin15s"],
+        ),
+        (
+            "receive_lost_hooks_hang",
+            ["TestTwoPodsReceiveConnectionLostWhileItsReconnectHooksHangHandsOverWithin15s"],
+        ),
+        (
+            "receive_lost_queue",
+            ["TestTwoPodsEveryQueuedMessageReachesTheSessionAtMostTwiceAcrossAReceiveLostTakeOver"],
+        ),
+        (
+            "reconnect_in_place",
+            ["TestTwoPodsReconnectInPlaceDeliversEachMessageOnce"],
+        ),
+        (
+            "relay_settle_link_drop",
+            [
+                "TestTwoPodsARelayedFrameHeldPastTheStoppingRelaysSettleBoundIsRepeatedAtMostOnceWithItsId",
+                "TestTwoPodsARelayedFrameInFlightWhenTheTermEndsIsNotSentAgainByTheSuccessor",
+                "TestTwoPodsARelayedFrameTheLinksDroppedUnderIsRepeatedAtMostOnceWithItsId",
+            ],
+        ),
+        (
+            "relay_settle_receive_lost",
+            ["TestTwoPodsARelayedFrameAnsweredInsideTheGraceOfAReceiveLostReleaseIsTakenOnce"],
+        ),
+        (
+            "relay_settle_stop",
+            [
+                "TestTwoPodsARelayedFrameReceivedButNotDoneAtAStopIsRepeatedAtMostOnceWithItsId",
+                "TestTwoPodsASessionThatMovesInsideTheStoppingRelaysSettleTakesEveryFrameOnce",
             ],
         ),
         (
@@ -1864,6 +1952,10 @@ go_test_part(
             ],
         ),
         (
+            "stop_after_node_loss_retry",
+            ["TestTwoPodsEveryGracefulStopAfterANodeLossWithAFrameInHandAndARetryOutstandingDeliversInOrderWithin15s"],
+        ),
+        (
             "stop_delivery",
             [
                 "TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s",
@@ -1871,9 +1963,20 @@ go_test_part(
             ],
         ),
         (
+            "stop_no_standby",
+            ["TestTwoPodsGracefulStopWithNoStandbyAfterANodeLossKeepsOrder"],
+        ),
+        (
             "stop_order",
             [
                 "TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder",
+            ],
+        ),
+        (
+            "stop_retry",
+            [
+                "TestTwoPodsEveryGracefulStopWithAFrameInHandAndARetryOutstandingDeliversWithin10s",
+                "TestTwoPodsGracefulStopWithARetryOutstandingDeliversWithin10s",
             ],
         ),
         (
