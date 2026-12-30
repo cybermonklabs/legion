@@ -119,6 +119,7 @@ type overrides struct {
 	holdCatchUp             func(ctx context.Context)
 	launchMarkRefused       func(refused func(ctx context.Context, target runtime.GatewayClassTarget))
 	editSandboxOptions      func(*sandbox.Options)
+	editIntakeSpec          func(*intake.ConsumerSpec)
 }
 
 type plan struct {
