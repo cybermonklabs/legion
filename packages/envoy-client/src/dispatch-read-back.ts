@@ -1,5 +1,7 @@
-import { directEditId, rawIssueFacts, rawWriteKind } from "./raw-write-receipt";
+import { dispatchPathSegments, matchesDispatchPath } from "./dispatch-route-path";
+import { rawIssueFacts, rawWriteReceiptRoute } from "./raw-write-receipt";
 import { printable } from "./runner-log";
+import { canonicalReportUUID } from "./workflow-report-facts";
 
 export function dispatchReadBack(path: string): string {
   return `dispatch api --path "${path.replace(/["\\$`]/g, "\\$&")}"`;
@@ -14,8 +16,7 @@ export function rawWriteReadBack(
   args: Readonly<Record<string, unknown>>,
   artifact?: string
 ): string {
-  const method = args["method"];
-  const path = args["path"];
+  const { method, path } = args;
   if (typeof method !== "string" || typeof path !== "string") return "";
   let target: URL;
   try {
@@ -23,14 +24,22 @@ export function rawWriteReadBack(
   } catch {
     return "";
   }
-  const kind = rawWriteKind(method.toUpperCase(), target.pathname);
-  if (kind === "edit") {
-    const id = artifact ?? directEditId(target.pathname);
+  const verb = method.toUpperCase();
+  const segments = dispatchPathSegments(target.pathname);
+  const route =
+    verb === "POST" && segments !== undefined ? rawWriteReceiptRoute(segments) : undefined;
+  if (route?.kind === "edit") {
+    const id =
+      artifact ??
+      (route.directReference === undefined
+        ? undefined
+        : canonicalReportUUID(route.directReference));
     if (id !== undefined) {
       return `Read back with ${dispatchReadBack(`/api/v1/artifacts/${id}/text`)} before sending another edit.`;
     }
-    const text = target.pathname.replace(/\/edits$/, "/text");
-    const owner = /^\/api\/v1\/(?:issues|projects)\/[^/]+\/artifacts/.exec(text)?.[0];
+    const escaped = target.pathname.split("/");
+    const text = [...escaped.slice(0, -1), "text"].join("/");
+    const owner = route.directReference === undefined ? escaped.slice(0, -2).join("/") : undefined;
     return (
       `Read the current reference with ${dispatchReadBack(text)} before sending another edit.` +
       (owner === undefined
@@ -38,8 +47,8 @@ export function rawWriteReadBack(
         : ` To locate the original document by UUID, use ${dispatchReadBack(owner)}.`)
     );
   }
-  if (kind === "issue") {
-    const body = args["body"];
+  if (route?.kind === "issue") {
+    const { body } = args;
     const facts = typeof body === "string" ? rawIssueFacts(body) : undefined;
     if (facts?.project) {
       const where = new URLSearchParams({ project: facts.project });
@@ -52,11 +61,12 @@ export function rawWriteReadBack(
     }
   }
   if (
-    method.toUpperCase() === "POST" &&
-    /^\/api\/v1\/issues\/[^/]+\/status-change$/.test(target.pathname)
+    verb === "POST" &&
+    segments !== undefined &&
+    matchesDispatchPath(segments, ["api", "v1", "issues", null, "status-change"])
   ) {
-    const read = dispatchReadBack(target.pathname.replace(/\/status-change$/, ""));
+    const read = dispatchReadBack(target.pathname.slice(0, target.pathname.lastIndexOf("/")));
     return `Read the issue with ${read} and check affected children before another status change.`;
   }
-  return `Read the resource affected by ${printable(method.toUpperCase())} ${printable(target.pathname)} before retrying.`;
+  return `Read the resource affected by ${printable(verb)} ${printable(target.pathname)} before retrying.`;
 }

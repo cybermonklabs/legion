@@ -686,24 +686,14 @@ If Dispatch keeps no answer again, `dispatch related` and `dispatch result --dry
 An upload of text that is not blank, given inline, in `--content-file` or on stdin, is refused, and the refusal says to send
 it again.
 Blank text given any of those ways, and a Markdown `--path` file, go up unchecked.
-When an attempt may have landed, the command settles only on a 2xx Dispatch wrote, read whole (not an empty,
-untyped or non-JSON one; a bodiless 204 or 205 is one; not one without exactly its request key,
-which Dispatch names back on every answer to a write), or on a final refusal that echoes exactly its
-request key: `Idempotency-Replayed: ?1` (also a recovery replay), `422 KEY_REUSED` (every attempt of
-one command sends the same bytes, so a key held for another request was never claimed by this one),
-or a fresh answer that has a stored 4xx other than 401, 408 or 429, or is
-`503 CHECK_STATES_UNSETTLED`, and is none of `KEY_IN_FLIGHT`, `KEY_COMMITTED` or `KEY_REUSED`.
-This holds once every Dispatch replica runs `b1c42d1d7d`.
-`503 CHECK_STATES_UNSETTLED` is a `test` handoff whose wait for its issue's check states ran out, from a Dispatch whose `test` handoff waits for them.
-A Dispatch that answers it recorded nothing and keeps that refusal under the key, so the command never asks again under it, prints the refusal and exits 1,
-and a second command records the handoff under a new key.
-Apart from a running ending at a deadline, every other ending, a last answer that is Dispatch's own 5xx among them (which it sends when a write fails,
-and can send after the write committed), says the write may or may not have taken effect: read it
-back before you run the command again, since a new command is a new key.
-The two 503s of the bound of one server transaction say what they mean instead: after
-`503 TRANSACTION_TIMEOUT` the command says the attempt was stopped before its commit and wrote
-nothing, after `503 TRANSACTION_OUTCOME_UNKNOWN` it says the outcome is unknown, and after either
-it says that sending the write again is safe.
+A retry on a route that stores its idempotency key keeps the original caller, key, route and request bytes.
+The command confirms the write when a complete success has the receipt the route requires.
+A reply that carries `KEY_COMMITTED` or `ANSWER_NOT_KEPT` without a usable receipt leaves the outcome uncertain.
+Read back the affected resource before starting another write with a new key.
+`503 TRANSACTION_TIMEOUT` and `503 TRANSACTION_OUTCOME_UNKNOWN` also call for a read-back.
+Any retry inside the same command needs the original storing key and must fit that command's retry rules.
+A legacy keyed test handoff may return `503 CHECK_STATES_UNSETTLED` with the key echo and replay marker.
+The command ends its retry sequence and asks you to read back the handoff.
 A refusal Dispatch decided that settles the write, such as a 4xx with its code where no attempt may have landed yet,
 prints that refusal and none of those words: the write did not take effect.
 Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow`, the `PUT` and `DELETE` of `dispatch config` settings, the `DELETE` of
@@ -714,24 +704,16 @@ These retries wait for `Retry-After` and send at most three times within the dea
 A `GET` or a delivery-rank `POST` that gets no answer goes out once more, on a new connection: after 10 s without
 progress, while the first request goes on, or at once when its connection breaks. The first whole answer
 counts, and a read gets this one repeat however often it is sent.
-Otherwise each goes again only where Dispatch did nothing with it: once more after Dispatch calls the token it presented dead, and on an
-old build's "no route" during a rolling release.
-An ordinary 429 leaves an unkeyed `PUT` or `DELETE` uncertain.
-The outcome can also be uncertain after a transport failure, a partial response, an in-flight deadline or Dispatch's own 5xx other than `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`.
-Check what changed before retrying.
-A document `DELETE` that returns
-`503 TRANSACTION_TIMEOUT` wrote nothing. `503 TRANSACTION_OUTCOME_UNKNOWN` says that the outcome
-is unknown and that sending the delete again is safe.
+An ordinary 429, a transport failure, a partial response, an in-flight deadline or a server error can leave an unkeyed write uncertain.
+Read back what the write would have changed before retrying.
 The read-only delivery-rank POSTs return 5xx and 408 refusals without possible-write advice or GET's extra 503 retries.
 `dispatch api` sends no key. A `GET` has the same overload and silence retries as other reads.
-A raw document edit with a whole-document precondition can retry after a 429 using `Retry-After`, at most three sends within the deadline.
-The command can refresh an inactive credential once.
-An ordinary 429 on a write leaves its outcome uncertain, as can a transport failure, a partial response, an in-flight deadline or a Dispatch server error.
+A raw document edit sends once, even when it has a whole-document precondition and receives 429.
+After an inactive token response, the next invocation can obtain a fresh renewable credential.
+An ordinary 429, a lost or partial reply, an in-flight deadline or a server error can leave the write uncertain.
 Read what the write would have changed before sending it again.
-A `test` handoff it sends that a Dispatch answers `503 CHECK_STATES_UNSETTLED` recorded nothing, and the
-command prints that refusal with none of those words; the same holds for a write Dispatch answers
-`503 TRANSACTION_TIMEOUT`, which wrote nothing.
-Its `GET` never ends that way.
+Raw issue creation and document edits require a matching receipt.
+When the receipt is missing or invalid, use the read-back command in the diagnostic.
 The markdown round trip `dispatch artifact` asks before
 it uploads inline text, and the search `dispatch related` runs, are `POST`s that store nothing: they
 are keyed and asked again like a write, but a failure of either is told as a read's, with none of

@@ -4,6 +4,7 @@ import {
   dispatchSettingWriteMethods,
 } from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
+import { dispatchPathSegments, matchesDispatchPath } from "../dispatch-route-path";
 import { ReadCut } from "./as-of";
 import {
   type DispatchToolResult,
@@ -142,17 +143,19 @@ const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTI
 
 export const WRITE_ROUTES: readonly WriteRoute[] = [...SETTING_WRITE_ROUTES, ...NAMED_WRITE_ROUTES];
 
-const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({ row, segments: row.pattern.split("/") }));
+const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({
+  row,
+  pattern: row.pattern
+    .slice(1)
+    .split("/")
+    .map((part) => (part.startsWith("{") ? null : part)),
+}));
 
 export function writeRoute(method: string, path: string): WriteRoute | undefined {
-  const segments = path.split("/");
+  const segments = dispatchPathSegments(path);
+  if (segments === undefined) return undefined;
   return WRITE_ROUTE_SEGMENTS.find(
-    (route) =>
-      route.row.method === method &&
-      route.segments.length === segments.length &&
-      route.segments.every((part, at) =>
-        part.startsWith("{") ? segments[at] !== "" : part === segments[at]
-      )
+    ({ row, pattern }) => row.method === method && matchesDispatchPath(segments, pattern)
   )?.row;
 }
 

@@ -997,7 +997,7 @@ async function completeTaskReport(
       note:
         `Your report is saved, but Dispatch has not confirmed it yet. The reason: ${reason}\n` +
         "The plugin retries this saved report while Dispatch checks the pull request identity. After a restart it uses the same saved request. " +
-        "End your turn. Repeat the same call if a reminder asks for this report." +
+        "End your turn. Do not repeat this call unless a reminder asks for this report." +
         (runtime.tellAgent === undefined
           ? ""
           : " You get a message if the retries cannot confirm the report."),

@@ -16,6 +16,7 @@ import {
   DispatchReportProviderWaitError,
   DispatchServiceError,
   DispatchWriteUnsettledError,
+  RUN_REPORT_CONFLICT,
   RUN_REPORT_PULL_IDENTITY_UNAVAILABLE,
 } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
@@ -114,6 +115,7 @@ interface Sender {
   readonly sent: Promise<Sent>;
   readonly alone: Promise<Sent>;
   readonly task: string;
+  work?: string;
   agentKnows: boolean;
 }
 
@@ -121,10 +123,15 @@ const senders = new Map<string, Sender>();
 const noticesBeingSent = new Set<string>();
 
 export function taskReportWaits(session: string, work: string | undefined): boolean {
+  if (work === undefined || work.startsWith("phase:")) return false;
   for (const sender of senders.values()) {
-    if (sender.session === session && sender.agentKnows && work?.startsWith(sender.task)) {
-      return true;
+    if (sender.session !== session || !sender.agentKnows) continue;
+    if (work.startsWith("task:")) {
+      if (work.startsWith(sender.task)) return true;
+      continue;
     }
+    sender.work ??= work;
+    if (sender.work === work) return true;
   }
   return false;
 }
@@ -337,6 +344,7 @@ export class TaskReportStore {
         receipt = await dispatch.reportWorkflowRun(issue, run, submission, signal, key, {
           session,
           recovering,
+          storedRefusal: state === "refused",
           body: source.text,
           caller: writeCaller,
           ...(retrying ? { beforeSend: ownRetry } : {}),
@@ -362,6 +370,24 @@ export class TaskReportStore {
         if (!retry) {
           const inputRefusal =
             answer?.fromDispatch === true && answer.status === 400 && !recovering;
+          const conflictRefusal =
+            answer?.fromDispatch === true &&
+            answer.status === 409 &&
+            answer.code === RUN_REPORT_CONFLICT;
+          if (pending && conflictRefusal) {
+            if (!this.#ownsSend(report, key, sender)) throw reportHadAnotherSender(answer);
+            const settleRefusal = () => this.#settle(report, savedReport.caller_input ?? "");
+            if (!agentWaits && tellAgent !== undefined) {
+              const message =
+                `Dispatch refused your task report for ${issue}, run ${run}. Dispatch says: ${messageFor(answer)}\n` +
+                "If the task is still yours, correct what Dispatch names and call handoff_complete again with the same task_report.";
+              retryDelay = 1_000;
+              void this.#tellOutcome(report, () => tellAgent(message), pause, settleRefusal);
+            } else {
+              settleRefusal();
+            }
+            throw error;
+          }
           if (inputRefusal) {
             if (!this.#ownsSend(report, key, sender)) throw reportHadAnotherSender(answer);
             this.#settle(report, savedReport.caller_input ?? "");
@@ -453,7 +479,8 @@ export class TaskReportStore {
   async #tellOutcome(
     report: SavedReport,
     tell: () => void | Promise<void>,
-    pause: () => Promise<void>
+    pause: () => Promise<void>,
+    delivered?: () => void
   ): Promise<void> {
     const key = this.#key(report);
     if (noticesBeingSent.has(key)) return;
@@ -462,10 +489,12 @@ export class TaskReportStore {
       while (this.#isPending(report)) {
         try {
           await tell();
-          return;
         } catch {
           await pause();
+          continue;
         }
+        delivered?.();
+        return;
       }
     } catch {
       return;

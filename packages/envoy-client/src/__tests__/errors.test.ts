@@ -232,27 +232,29 @@ describe("reachedNothing", () => {
   });
 });
 
-async function runRawPost(origin: string, path: string, body: string) {
+async function runGatewayCommand(
+  origin: string,
+  args: readonly string[],
+  token: string,
+  body?: string
+) {
   const state = makeDirectory();
   const entry = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
-  const child = Bun.spawn(
-    [process.execPath, entry, "api", "--method", "POST", "--path", path, "--body-file", "-"],
-    {
-      cwd: state,
-      env: {
-        PATH: process.env.PATH,
-        NO_PROXY: process.env.NO_PROXY,
-        no_proxy: process.env.no_proxy,
-        HOME: state,
-        DISPATCH_STATE_DIR: state,
-        DISPATCH_URL: origin,
-        DISPATCH_TOKEN: fixtureSecret("cli"),
-      },
-      stdin: Buffer.from(body),
-      stdout: "pipe",
-      stderr: "pipe",
-    }
-  );
+  const child = Bun.spawn([process.execPath, entry, ...args], {
+    cwd: state,
+    env: {
+      PATH: process.env.PATH,
+      NO_PROXY: process.env.NO_PROXY,
+      no_proxy: process.env.no_proxy,
+      HOME: state,
+      DISPATCH_STATE_DIR: state,
+      DISPATCH_URL: origin,
+      DISPATCH_TOKEN: token,
+    },
+    stdin: body === undefined ? "ignore" : Buffer.from(body),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const [exit, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),
@@ -260,6 +262,355 @@ async function runRawPost(origin: string, path: string, body: string) {
   ]);
   return { exit, stdout, stderr };
 }
+
+function runRawPost(origin: string, path: string, body: string, token = fixtureSecret("cli")) {
+  return runGatewayCommand(
+    origin,
+    ["api", "--method", "POST", "--path", path, "--body-file", "-"],
+    token,
+    body
+  );
+}
+
+const rawEditId = "e72d9034-c74d-44c5-88ba-4008903034ac";
+const rawCreationBody = '{"project":"EXAMPLE","title":"Receipt check"}';
+
+test.each([
+  ["/api/v1/issues", "/api/v1/issues?project=EXAMPLE", 201],
+  ["/api/v1/%69ssues?query=%2f%2F%23", "/api/v1/issues?project=EXAMPLE", 201],
+  [`/api/v1/artifacts/${rawEditId}/edits`, `/api/v1/artifacts/${rawEditId}/text`, 200],
+  [
+    "/api/v1/art%69facts/e72d9034%2dc74d%2D44c5-88ba-4008903034ac/%65dits",
+    `/api/v1/artifacts/${rawEditId}/text`,
+    200,
+  ],
+  [
+    "/api/v1/issues/EXAMPLE-1/artifacts/doc/edits",
+    "/api/v1/issues/EXAMPLE-1/artifacts/doc/text",
+    200,
+  ],
+  [
+    "/api/v1/%69ssues/EXAMPLE-1/art%69facts/a%2Fb/%65dits",
+    "/api/v1/%69ssues/EXAMPLE-1/art%69facts/a%2Fb/text",
+    200,
+  ],
+  [
+    "/api/v1/issues/EXAMPLE-1/artifacts/a%7Cb/%65dits?query=a|b",
+    "/api/v1/issues/EXAMPLE-1/artifacts/a%7Cb/text",
+    200,
+  ],
+  [
+    "/api/v1/projects/EXAMPLE/artifacts/doc/edits",
+    "/api/v1/projects/EXAMPLE/artifacts/doc/text",
+    200,
+  ],
+  [
+    "/api/v1/pr%6f%6Aects/EXAMPLE/artifacts/%252F/%65dits?query=%2f%2F",
+    "/api/v1/pr%6f%6Aects/EXAMPLE/artifacts/%252F/text",
+    200,
+  ],
+] as const)(
+  "the raw route %s requires a receipt after one exact send",
+  async (path, read, status) => {
+    const sent: Array<{ path: string; nonce: string | null; key: string | null; body: string }> =
+      [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const target = new URL(request.url);
+        sent.push({
+          path: target.pathname + target.search,
+          nonce: request.headers.get("X-Dispatch-Write-Request"),
+          key: request.headers.get("Idempotency-Key"),
+          body: await request.text(),
+        });
+        return Response.json({}, { status });
+      },
+    });
+    try {
+      const body = status === 201 ? rawCreationBody : '{"ops":[]}';
+      const shown = await runRawPost(server.url.origin, path, body);
+      expect(sent).toEqual([
+        { path, nonce: expect.stringMatching(/^[a-f0-9-]{36}$/), key: null, body },
+      ]);
+      expect(shown.exit).toBe(1);
+      expect(shown.stdout).toContain("ANSWER_INVALID");
+      expect(shown.stdout).toContain(`dispatch api --path "${read}"`);
+      if (path.includes("/%69ssues/")) {
+        expect(shown.stdout).toContain(
+          'dispatch api --path "/api/v1/%69ssues/EXAMPLE-1/art%69facts"'
+        );
+      }
+    } finally {
+      server.stop(true);
+    }
+  }
+);
+
+test.each([
+  "/api/v1/%6Zssues",
+  "/api/v1/issues/EXAMPLE-1/artifacts/%E2%82/edits",
+  "/api/v1/artifacts/example/edits%",
+  "/api/v1/artifacts/%FF/edits",
+  "/api/v1/issues/EXAMPLE-1/artifacts/%C0/edits",
+  "/api/v1/artifacts%2Fabc|/edits",
+  "/api/v1/issues%2FEXAMPLE-1/artifacts/abc|/edits",
+  "/api/v1/projects%2FEXAMPLE/artifacts/abc|/edits",
+  "/api/v1/artifacts/abc|/edits",
+  "/api/v1/issues#fragment",
+  "/api/v2/%73ession-moves",
+])("the raw command refuses %s before it reaches the socket", async (path) => {
+  let requests = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      requests++;
+      return Response.json({}, { status: 201 });
+    },
+  });
+  try {
+    const shown = await runRawPost(server.url.origin, path, rawCreationBody);
+    expect(requests).toBe(0);
+    expect(shown.exit).not.toBe(0);
+    expect(shown.stdout).toMatch(/path|route/i);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("the raw command validates the whole write path before presenting credentials", async () => {
+  let presentations = 0;
+  const paths: string[] = [];
+  const credential = bearerCredential(fixtureSecret("route"));
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      paths.push(new URL(request.url).pathname);
+      return Response.json({});
+    },
+  });
+  const makeClient = (base: string) =>
+    new DispatchClient(`${server.url.origin}${base}`, {
+      ...credential,
+      headers(method, url, session, signal) {
+        presentations++;
+        return credential.headers(method, url, session, signal);
+      },
+    });
+  try {
+    const path = "/api/v1/recipients";
+    await makeClient("/edge%7C").sendRoute("POST", path, "{}");
+    expect(presentations).toBe(1);
+    expect(paths).toEqual([`/edge%7C${path}`]);
+    for (const [base, route] of [
+      ["/edge|", path],
+      ["", "/api/v1/artifacts/%FF/edits"],
+      ["", "/api/v1/issues/EXAMPLE-1/artifacts/%C0/edits"],
+    ] as const) {
+      await expect(makeClient(base).sendRoute("POST", route, "{}")).rejects.toThrow("write path");
+    }
+    expect(presentations).toBe(1);
+    expect(paths).toEqual([`/edge%7C${path}`]);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test.each([
+  "/api/v1/issues/EXAMPLE-1/artifacts/%2f/edits",
+  "/api/v1/projects/%2F/artifacts/doc/edits",
+  "/api/v1/issues/EXAMPLE-1/claim",
+])("the raw command sends %s without a receipt request", async (path) => {
+  const nonces: Array<string | null> = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      nonces.push(request.headers.get("X-Dispatch-Write-Request"));
+      return Response.json({ ordinary: true });
+    },
+  });
+  try {
+    const shown = await runRawPost(server.url.origin, path, "{}");
+    expect(nonces).toEqual([null]);
+    expect(shown.exit).toBe(0);
+    expect(JSON.parse(shown.stdout)).toEqual({ ordinary: true });
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("the raw CLI hides URL credentials in server error text", async () => {
+  const token = fixtureSecret("present");
+  const suffix = token.slice(-12);
+  const bearer = fixtureSecret("bearer");
+  const user = fixtureSecret("user");
+  const password = `${fixtureSecret("pass")}%40key`;
+  const queryValue = fixtureSecret("query");
+  let requests = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      requests++;
+      return Response.json(
+        {
+          code: "ISSUE_INPUT",
+          error:
+            `Sign in at https://${user}:${password}@login.example.invalid/sign-in?code=${queryValue}. ` +
+            `Previous token suffix ${suffix}. Authorization: Bearer ${bearer}`,
+        },
+        { status: 400 }
+      );
+    },
+  });
+  try {
+    const shown = await runRawPost(server.url.origin, "/api/v1/issues", rawCreationBody, token);
+    expect(requests).toBe(1);
+    expect(shown.exit).toBe(1);
+    const diagnostic = shown.stdout + shown.stderr;
+    expect(diagnostic).toContain("login.example.invalid/sign-in?code=");
+    expect(diagnostic).toContain("Authorization: Bearer [redacted]");
+    for (const value of [suffix, bearer, user, password, queryValue]) {
+      expect(diagnostic).not.toContain(value.slice(-10));
+    }
+  } finally {
+    server.stop(true);
+  }
+});
+
+test.each([
+  [404, "NOT_FOUND"],
+  [429, "OVERLOADED"],
+] as const)(
+  "a GET %s hides server credentials in CLI and structured failure details",
+  async (status, code) => {
+    const token = fixtureSecret("present");
+    const suffix = token.slice(-12);
+    const bearer = fixtureSecret("bearer");
+    const addressUser = fixtureSecret("user");
+    const query = fixtureSecret("signin");
+    const fragment = fixtureSecret("fragment");
+    const relative = fixtureSecret("relative");
+    const schemeRelative = fixtureSecret("schemer");
+    const noScheme = fixtureSecret("barehost");
+    const hintValue = fixtureSecret("hint");
+    const paths: string[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        paths.push(new URL(request.url).pathname);
+        return Response.json(
+          {
+            code,
+            error:
+              `Sign in at HTTPS://${addressUser}@login.example.invalid/welcome?code=${query}&code=${query}#access_token=${fragment}. ` +
+              `Alternate locations /?code=${relative}, //login.example.invalid/session?code=${schemeRelative} ` +
+              `and accounts.example.invalid/sign-in?code=${noScheme}. Previous token suffix ${suffix}. Bearer ${bearer}`,
+            hint: `Use https://hints.example.invalid/help?code=${hintValue} for instructions.`,
+          },
+          { status, headers: { "Retry-After": "86400" } }
+        );
+      },
+    });
+    try {
+      const path = "/api/v1/issues/EXAMPLE-1";
+      const cli = await runGatewayCommand(server.url.origin, ["api", "--path", path], token);
+      const client = new DispatchClient(server.url.origin, bearerCredential(token));
+      const error = await client.readRoute(path).catch((caught: unknown) => caught);
+      expect(paths).toEqual([path, path]);
+      expect(cli.exit).toBe(1);
+      expect(error).toBeInstanceOf(DispatchServiceError);
+      const observations = {
+        cli: cli.stdout + cli.stderr,
+        rendered: messageFor(error),
+        structured: JSON.stringify(error),
+      };
+      expect(error).toMatchObject({
+        status,
+        code,
+        hint: expect.stringContaining("hints.example.invalid/help"),
+      });
+      for (const [surface, diagnostic] of Object.entries(observations)) {
+        expect(diagnostic, surface).toContain("hints.example.invalid/help");
+        for (const secret of [
+          suffix,
+          bearer,
+          addressUser,
+          query,
+          fragment,
+          relative,
+          schemeRelative,
+          noScheme,
+          hintValue,
+        ]) {
+          expect(diagnostic, surface).not.toContain(secret.slice(-10));
+        }
+      }
+      for (const diagnostic of [observations.cli, observations.rendered]) {
+        expect(diagnostic).toContain("login.example.invalid/welcome?code=");
+        expect(diagnostic).toContain("accounts.example.invalid/sign-in?code=");
+        expect(diagnostic).toContain(status === 429 ? "Retry-After" : "Alternate locations");
+      }
+    } finally {
+      server.stop(true);
+    }
+  }
+);
+
+test("an opaque GET error redacts the request target and the upstream diagnostic", async () => {
+  const token = fixtureSecret("sent");
+  const targetSecret = fixtureSecret("target");
+  const user = fixtureSecret("upuser");
+  const bodySecret = fixtureSecret("upsecret");
+  const statusSecret = fixtureSecret("status");
+  const body = `Upstream login at https://${user}@login.example.invalid/help?code=${bodySecret}`;
+  const sent: string[] = [];
+  const server = Bun.listen<{ head: string }>({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      open(socket) {
+        socket.data = { head: "" };
+      },
+      data(socket, chunk) {
+        socket.data.head += chunk.toString("ascii");
+        if (!socket.data.head.includes("\r\n\r\n")) return;
+        const target = socket.data.head.split(" ", 2)[1] ?? "";
+        sent.push(
+          new URL(target, "https://dispatch.example.invalid").searchParams.get("code") ?? ""
+        );
+        socket.end(
+          `HTTP/1.1 502 See https://proxy.example.invalid/status?code=${statusSecret}\r\n` +
+            `Content-Type: text/plain\r\nContent-Length: ${Buffer.byteLength(body)}\r\n` +
+            `Connection: close\r\n\r\n${body}`
+        );
+      },
+    },
+  });
+  try {
+    const cli = await runGatewayCommand(
+      `http://127.0.0.1:${server.port}`,
+      ["api", "--path", `/api/v1/issues?code=${targetSecret}`],
+      token
+    );
+    expect(sent).toEqual([targetSecret]);
+    expect(cli.exit).toBe(1);
+    const diagnostic = cli.stdout + cli.stderr;
+    expect(diagnostic).toContain("/api/v1/issues?code=");
+    expect(diagnostic).toContain("login.example.invalid/help");
+    expect(diagnostic).toContain("proxy.example.invalid/status");
+    for (const secret of [targetSecret, user, bodySecret, statusSecret]) {
+      expect(diagnostic).not.toContain(secret.slice(-10));
+    }
+  } finally {
+    server.stop(true);
+  }
+});
 
 test.each([
   ["plain-text", "forwarded", true, false, false],

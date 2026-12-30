@@ -675,6 +675,8 @@ test("a later placeholder refusal gives the approval sign-in step after a succes
   const protectedText = scrub(`whole ${route.placeholder} fragment ${fragment}`);
   expect(protectedText).not.toContain(route.placeholder);
   expect(protectedText).not.toContain(fragment);
+  const publicText = "The placeholder is only used for the approval request.";
+  expect(scrub(publicText)).toBe(publicText);
 
   const client = await dispatchOf({ ...env, AGENT_SECRETS_URL: denied.url });
   const refusal = await refusalOf(client.reviewArtifact("artifact-1", 3, { state: "approved" }));

@@ -178,7 +178,7 @@ import {
   type WorkflowWaitRequest,
 } from "@legion/contracts/dispatch-api-v2";
 import { goTrimSpace } from "@legion/contracts/go-blank";
-import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
+import { holdSecret, holdUrlUserinfo, scrub, scrubError } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
   mayHaveReachedServer,
@@ -196,6 +196,7 @@ import {
   type RequestCredential,
 } from "./bearer";
 import { cutObserved } from "./dispatch-commands/observed-text";
+import { dispatchPathSegments, matchesDispatchPath } from "./dispatch-route-path";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
 import {
   certificateRefused,
@@ -205,13 +206,20 @@ import {
   messageFor,
   sentAgainByBun,
 } from "./errors";
-import { bodyForText, excerpt, redactServerText, redirectOrigin, SentTokens } from "./excerpt";
+import {
+  bodyForText,
+  excerpt,
+  redactSentTokens,
+  redactServerText,
+  redirectOrigin,
+  SentTokens,
+} from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import {
   checkRawWriteReceipt,
   RAW_WRITE_REQUEST_HEADER,
   type RawWriteReceiptRequest,
-  rawWriteKind,
+  rawWriteReceiptRoute,
 } from "./raw-write-receipt";
 import { rfc3339Millis } from "./rfc3339";
 import { printable } from "./runner-log";
@@ -949,6 +957,7 @@ function defaultFetchUsesProxy(): boolean {
 interface SavedReportSend {
   readonly session: string;
   readonly recovering: boolean;
+  readonly storedRefusal?: boolean;
   readonly body: string;
   readonly caller?: DispatchWriteCaller;
   readonly beforeSend?: () => void;
@@ -960,6 +969,7 @@ interface ReportResponse<T> {
   readonly caller?: DispatchWriteCaller | undefined;
   readonly beforeSend?: (() => void) | undefined;
   readonly recovering?: boolean | undefined;
+  readonly storedRefusal?: boolean | undefined;
   readonly sensitive: readonly string[];
   readonly retryWords: string;
   readonly check: (
@@ -972,7 +982,7 @@ interface ReportResponse<T> {
 
 type WriteReportSend = Pick<
   ReportResponse<unknown>,
-  "caller" | "storedKey" | "sensitive" | "beforeSend" | "recovering"
+  "caller" | "storedKey" | "sensitive" | "beforeSend" | "recovering" | "storedRefusal"
 > & {
   readonly firstSend: boolean;
 };
@@ -1307,17 +1317,28 @@ const WAIT_OUT_JITTER_MS = 250;
 
 const WAIT_OUT_SEND_RESERVE_MS = 1_000;
 
+function scrubRefusal(
+  error: DispatchServiceError,
+  tokens: readonly string[]
+): DispatchServiceError {
+  return scrubError(error, (text) => scrub(redactServerText(text, tokens)));
+}
+
 function refusalError(
   response: Response,
   refusal: DispatchRefusal,
+  tokens: readonly string[],
   message = refusal.error
 ): DispatchServiceError {
-  return new DispatchServiceError(
-    refusal.code ?? `HTTP_${response.status}`,
-    response.status,
-    message,
-    { ...refusal, textRefusal: response.headers.has(TEXT_REFUSAL_HEADER) },
-    retryAfterMs(response.headers) || null
+  return scrubRefusal(
+    new DispatchServiceError(
+      refusal.code ?? `HTTP_${response.status}`,
+      response.status,
+      message,
+      { ...refusal, textRefusal: response.headers.has(TEXT_REFUSAL_HEADER) },
+      retryAfterMs(response.headers) || null
+    ),
+    tokens
   );
 }
 
@@ -1419,6 +1440,7 @@ async function writeAnswer(
 }
 
 export const RUN_REPORT_PULL_IDENTITY_UNAVAILABLE = "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE";
+export const RUN_REPORT_CONFLICT = "RUN_REPORT_CONFLICT";
 
 export class DispatchReportProviderWaitError extends DispatchGatewayError {
   constructor(reason: string, advice: string) {
@@ -1431,6 +1453,10 @@ function reportInputRefusal(status: number, code: string | undefined): boolean {
     status === 400 &&
     (code === "RUN_REPORT_INPUT" || code === "DECISION_BLOCK_IN_BODY" || code === "CAP_EXCEEDED")
   );
+}
+
+function reportConflictRefusal(status: number, code: string | undefined): boolean {
+  return status === 409 && code === RUN_REPORT_CONFLICT;
 }
 
 function terminalMarker(answer: WriteAnswer): boolean {
@@ -3305,6 +3331,7 @@ export class DispatchClient {
       caller: write ? (request.saved?.caller ?? new DispatchWriteCaller()) : undefined,
       beforeSend: write ? request.saved?.beforeSend : undefined,
       recovering: write ? request.saved?.recovering : undefined,
+      storedRefusal: write ? request.saved?.storedRefusal : undefined,
       sensitive: [input.binding_id],
       retryWords,
       check: (answer, response, singleCopy, body) => {
@@ -3400,11 +3427,14 @@ export class DispatchClient {
         refusal === error &&
         refusal instanceof DispatchServiceError &&
         refusal.fromDispatch &&
-        reportInputRefusal(refusal.status, refusal.code)
+        (reportInputRefusal(refusal.status, refusal.code) ||
+          reportConflictRefusal(refusal.status, refusal.code))
       ) {
-        throw scrubError(
-          new DispatchServiceError(refusal.code, refusal.status, redact(refusal.message))
-        );
+        const reason = redact(refusal.message);
+        const message = reportConflictRefusal(refusal.status, refusal.code)
+          ? `${RUN_REPORT_CONFLICT}: ${reason}`
+          : reason;
+        throw scrubError(new DispatchServiceError(refusal.code, refusal.status, message));
       }
       if (
         !recovering &&
@@ -3454,15 +3484,17 @@ export class DispatchClient {
       }
       const { status } = refusal;
       const code = safeReportCode(redact(refusal.code), status);
-      const detail =
+      const reason =
         request.saved !== undefined && refusal.fromDispatch && status < 500
-          ? ` Dispatch says: ${redact(refusal.message)}`
+          ? redact(refusal.message).trimEnd()
           : "";
+      const sentence = reason === "" || /[.!?]$/.test(reason) ? reason : `${reason}.`;
+      const explanation = sentence === "" ? "" : ` ${sentence}`;
       throw new DispatchGatewayError(
         status,
         summary,
         retryWords,
-        `${code}: ${summary} The report may have reached Dispatch.${detail} ${retryWords}`,
+        `${code}:${explanation} ${summary} The report may have reached Dispatch. ${retryWords}`,
         true,
         code
       );
@@ -4052,10 +4084,26 @@ export class DispatchClient {
     read: CutlessRead = {}
   ): Promise<RouteAnswer> {
     const { writes } = UNKEYED_REQUESTS[method];
-    const target = new URL(path.slice(1), `${this.#baseUrl}/`);
+    const base = new URL(`${this.#baseUrl}/`);
+    const target = new URL(path.slice(1), base);
+    const absoluteSegments =
+      writes &&
+      path.startsWith("/") &&
+      target.origin === base.origin &&
+      target.pathname.startsWith(base.pathname)
+        ? dispatchPathSegments(target.pathname)
+        : undefined;
+    if (writes && absoluteSegments === undefined) {
+      throw new Error("The Dispatch write path could not be classified. No request was sent.");
+    }
+    const segments = absoluteSegments?.slice(base.pathname.split("/").length - 2);
     const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
-    if (method === "POST" && target.pathname.endsWith("/api/v2/session-moves")) {
+    if (
+      method === "POST" &&
+      segments !== undefined &&
+      matchesDispatchPath(segments, ["api", "v2", "session-moves"])
+    ) {
       let response: Response;
       try {
         ({ answer: response } = await this.#sendOnce(
@@ -4098,16 +4146,15 @@ export class DispatchClient {
       }
       return { status: response.status, payload: { message, status: response.status } };
     }
-    const escapedPath = this.#routePath(url);
-    const receiptKind = rawWriteKind(method, escapedPath);
+    const receiptRoute =
+      method === "POST" && segments !== undefined ? rawWriteReceiptRoute(segments) : undefined;
     const receipt: RawWriteReceiptRequest | undefined =
-      receiptKind === undefined
+      receiptRoute === undefined
         ? undefined
         : {
-            kind: receiptKind,
+            route: receiptRoute,
             nonce: crypto.randomUUID(),
             url: target,
-            path: escapedPath,
             body: body ?? "",
           };
     const { answer: response, presentations } = await this.#send(
@@ -4128,7 +4175,7 @@ export class DispatchClient {
     if (!response.ok) {
       return {
         status: response.status,
-        payload: await this.#response(method, url, response, writes),
+        payload: await this.#response(method, url, response, writes, undefined, undefined, true),
       };
     }
     const answer = await this.#routeAnswer(method, url, response, presentations, writes, receipt);
@@ -4222,7 +4269,8 @@ export class DispatchClient {
         sent = await once();
       }
       const { answer } = sent;
-      const refusal = await refusalToWaitOut(method, answer, false, this.#sent.with(this.token));
+      const tokens = this.#sent.with(this.token);
+      const refusal = await refusalToWaitOut(method, answer, false, tokens);
       if (refusal === undefined) return { answer, presentations };
       const asked = retryAfterMs(answer.headers);
       const waitMs = asked || WAIT_OUT_DEFAULT_MS;
@@ -4235,6 +4283,7 @@ export class DispatchClient {
         throw refusalError(
           answer,
           refusal,
+          tokens,
           asked > 0
             ? `${refused}, waiting out its Retry-After between them, so wait ${seconds} s (Retry-After) and try again`
             : `${refused}, waiting between them, and the last asked for no wait the client could use, so wait ${seconds} s and try again`
@@ -4245,22 +4294,17 @@ export class DispatchClient {
           ? `${refused}, and waiting the ${seconds} s it asks for (Retry-After) would pass the client's deadline, so wait ${seconds} s and try again`
           : `${refused}, and waiting ${seconds} s, as it asked for no wait the client could use, would pass the client's deadline, so wait ${seconds} s and try again`;
       if (performance.now() + wait + WAIT_OUT_SEND_RESERVE_MS >= this.#deadlineAt) {
-        throw refusalError(answer, refusal, pastDeadline);
+        throw refusalError(answer, refusal, tokens, pastDeadline);
       }
       try {
         await (this.writeRetry.pause ?? pauseFor)(wait, limit);
       } catch (error) {
         if (signal?.aborted !== true && stoppedEvent(this.#signal, false, error) === "deadline") {
-          throw refusalError(answer, refusal, pastDeadline);
+          throw refusalError(answer, refusal, tokens, pastDeadline);
         }
         throw error;
       }
     }
-  }
-
-  #routePath(url: string): string {
-    const basePath = new URL(`${this.#baseUrl}/`).pathname;
-    return new URL(url).pathname.slice(basePath.length - 1);
   }
 
   async #sendRawWrite(
@@ -4291,7 +4335,7 @@ export class DispatchClient {
         terminal
       );
     const firstReport = key !== undefined && report?.firstSend === true && !report.recovering;
-    const nativeFirstReport = firstReport && this.fetchImpl === fetch && !defaultFetchUsesProxy();
+    const directNativeFetch = this.fetchImpl === fetch && !defaultFetchUsesProxy();
     for (;;) {
       let sent: OneSend;
       try {
@@ -4349,7 +4393,7 @@ export class DispatchClient {
         status === 401 &&
         answer.code === BROKER_TOKEN_NOT_ACTIVE &&
         this.#credential.stale !== undefined &&
-        (key !== undefined || rawWriteKind(method, this.#routePath(url)) !== undefined) &&
+        (key !== undefined || headers?.[RAW_WRITE_REQUEST_HEADER] !== undefined) &&
         refreshRefusal === undefined
       ) {
         this.#credential.stale(undefined, sent.presented);
@@ -4387,13 +4431,21 @@ export class DispatchClient {
           if (performance.now() < this.#deadlineAt) continue;
         }
       }
+      const clean = firstRateLimit === undefined && attempts === 1;
+      const saved = report?.recovering !== undefined;
+      const savedConflict =
+        saved &&
+        answer.echoed &&
+        reportConflictRefusal(status, answer.code) &&
+        ((clean && (firstReport || report.storedRefusal === true)) ||
+          (directNativeFetch && answer.replayed));
       if (
-        firstRateLimit === undefined &&
-        attempts === 1 &&
-        ((firstReport && report?.recovering === false && reportInputRefusal(status, answer.code)) ||
-          ((report?.recovering !== undefined || nativeFirstReport) &&
-            status === 503 &&
-            answer.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE))
+        savedConflict ||
+        (clean &&
+          ((firstReport && saved && reportInputRefusal(status, answer.code)) ||
+            ((saved ? answer.echoed : firstReport && directNativeFetch) &&
+              status === 503 &&
+              answer.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE)))
       ) {
         throw this.#writeFailure(answer, report?.sensitive);
       }
@@ -5131,20 +5183,20 @@ export class DispatchClient {
     }
     const target = redirectOrigin(response, this.#baseUrl, tokens);
     if (target !== undefined) detail = `A redirect to ${target}. The client did not follow it.`;
-    return new DispatchServiceError(
-      safe,
-      response.status,
-      detail,
-      {
-        ...refusal,
-        fromDispatch: response.status >= 400 && refusal !== undefined,
-        textRefusal: refusal !== undefined && response.headers.has(TEXT_REFUSAL_HEADER),
-        hint:
-          refusal?.hint === undefined || neutral
-            ? undefined
-            : printable(redactServerText(refusal.hint, tokens)),
-      },
-      retryAfterMs(response.headers) || null
+    return scrubRefusal(
+      new DispatchServiceError(
+        safe,
+        response.status,
+        detail,
+        {
+          ...refusal,
+          fromDispatch: response.status >= 400 && refusal !== undefined,
+          textRefusal: refusal !== undefined && response.headers.has(TEXT_REFUSAL_HEADER),
+          hint: neutral ? undefined : refusal?.hint,
+        },
+        retryAfterMs(response.headers) || null
+      ),
+      tokens
     );
   }
 
@@ -5201,7 +5253,8 @@ export class DispatchClient {
     response: Response,
     writes: boolean,
     sensitive: readonly string[] = [],
-    parse?: (text: string) => unknown
+    parse?: (text: string) => unknown,
+    rawRoute = false
   ): Promise<T> {
     if (response.ok && isAttachment(response.headers)) {
       await response.body?.cancel();
@@ -5224,7 +5277,8 @@ export class DispatchClient {
         }),
       },
       writes,
-      sensitive
+      sensitive,
+      rawRoute
     );
   }
 
@@ -5233,7 +5287,8 @@ export class DispatchClient {
     url: string,
     answer: { readonly response: Response; readonly text: string; readonly json: ParsedJson },
     writes: boolean,
-    sensitive: readonly string[] = []
+    sensitive: readonly string[] = [],
+    rawRoute = false
   ): T {
     const { response, text, json } = answer;
     const payload: unknown = json === undefined ? text : json.value;
@@ -5248,17 +5303,22 @@ export class DispatchClient {
         throw this.#gatewayError(method, url, response, text, "a conclusive write answer", writes, {
           code: typeof code === "string" ? code : undefined,
           sensitive,
+          rawRoute,
         });
       }
       if (!(response.status >= 300 && response.status < 400) && refusal !== undefined) {
-        throw refusalError(response, refusal);
+        throw refusalError(response, refusal, [...this.#sent.with(this.token), ...sensitive]);
       }
       throw this.#gatewayError(method, url, response, text, "Dispatch's error JSON", writes, {
         sensitive,
+        rawRoute,
       });
     }
     if (json === undefined && !NULL_BODY_STATUSES.has(response.status)) {
-      throw this.#gatewayError(method, url, response, text, "JSON", writes, { sensitive });
+      throw this.#gatewayError(method, url, response, text, "JSON", writes, {
+        sensitive,
+        rawRoute,
+      });
     }
     return payload as T;
   }
@@ -5275,6 +5335,7 @@ export class DispatchClient {
       readonly also?: string;
       readonly code?: string | undefined;
       readonly sensitive?: readonly string[];
+      readonly rawRoute?: boolean;
     } = {}
   ): DispatchGatewayError {
     const tokens = [...this.#sent.with(this.token), ...(caller.sensitive ?? [])];
@@ -5284,7 +5345,11 @@ export class DispatchClient {
     const target = redirectOrigin(response, url, tokens);
     const redirected =
       target === undefined ? "" : ` (a redirect to ${target}, which this client does not follow)`;
-    const request = `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`;
+    const address = requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING);
+    const shown = caller.rawRoute
+      ? redactServerText(address, tokens)
+      : redactSentTokens(address, tokens);
+    const request = `${method} ${shown}`;
     const mayHaveReachedDispatch = writes || mayHaveReachedServer(response.status);
     return new DispatchGatewayError(
       response.status,

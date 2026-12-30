@@ -3,6 +3,7 @@ import { type NativeJsonSource, readNativeJson } from "@legion/contracts/dispatc
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
+import { matchesDispatchPath } from "./dispatch-route-path";
 import { WRITE_ROWS } from "./dispatch-write-rows";
 import {
   canonicalReportUUID,
@@ -13,8 +14,6 @@ import {
 export const RAW_WRITE_REQUEST_HEADER = "X-Dispatch-Write-Request";
 const RAW_WRITE_RECEIPT_HEADER = "X-Dispatch-Write-Receipt";
 
-const EDIT_ROUTE = /^\/api\/v1(?:\/(?:issues|projects)\/[^/]+)?\/artifacts\/[^/]+\/edits$/;
-const DIRECT_EDIT = /^\/api\/v1\/artifacts\/([^/]+)\/edits$/;
 const RECEIPT = /^v1\.([A-Za-z0-9_-]+)\.([0-9a-f]{64})$/;
 const EXTERNAL_REF = /^([^/\t\n\f\r ]+)\/([^/\t\n\f\r #]+)#([1-9][0-9]*)$/;
 const PULL_URL =
@@ -44,10 +43,22 @@ const RAW_ISSUE = /* @__PURE__ */ lazySchema("RAW_ISSUE", () =>
   })
 );
 
-export function rawWriteKind(method: string, path: string): "issue" | "edit" | undefined {
-  if (method !== "POST") return undefined;
-  if (path === "/api/v1/issues") return "issue";
-  return EDIT_ROUTE.test(path) ? "edit" : undefined;
+export type RawWriteReceiptRoute =
+  | { readonly kind: "issue" }
+  | { readonly kind: "edit"; readonly directReference: string | undefined };
+
+export function rawWriteReceiptRoute(
+  segments: readonly string[]
+): RawWriteReceiptRoute | undefined {
+  if (matchesDispatchPath(segments, ["api", "v1", "issues"])) return { kind: "issue" };
+  if (matchesDispatchPath(segments, ["api", "v1", "artifacts", null, "edits"]))
+    return { kind: "edit", directReference: segments[3] };
+  if (
+    (segments[2] === "issues" || segments[2] === "projects") &&
+    matchesDispatchPath(segments, ["api", "v1", segments[2], null, "artifacts", null, "edits"])
+  )
+    return { kind: "edit", directReference: undefined };
+  return undefined;
 }
 
 export function rawIssueFacts(
@@ -117,27 +128,12 @@ function issueMatches(resource: string, status: number, body: string, value: unk
   );
 }
 
-export function directEditId(path: string): string | undefined {
-  try {
-    const id = DIRECT_EDIT.exec(path)?.[1];
-    return id === undefined ? undefined : canonicalReportUUID(decodeURIComponent(id));
-  } catch {
-    return undefined;
-  }
-}
-
-function editMatchesId(resource: string, path: string): boolean {
+function editMatchesId(resource: string, directReference: string | undefined): boolean {
   if (canonicalReportUUID(resource) !== resource) return false;
-  const direct = DIRECT_EDIT.exec(path)?.[1];
-  if (direct === undefined) return true;
-  const exact = directEditId(path);
+  if (directReference === undefined) return true;
+  const exact = canonicalReportUUID(directReference);
   if (exact !== undefined) return resource === exact;
-  let prefix: string;
-  try {
-    prefix = decodeURIComponent(direct).toLowerCase();
-  } catch {
-    return false;
-  }
+  const prefix = directReference.toLowerCase();
   return /^[0-9a-f][0-9a-f-]{7,34}$/.exec(prefix)?.[0] === prefix && resource.startsWith(prefix);
 }
 
@@ -146,9 +142,8 @@ function sha256(data: string | Uint8Array): string {
 }
 
 export interface RawWriteReceiptRequest {
-  readonly kind: "issue" | "edit";
+  readonly route: RawWriteReceiptRoute;
   readonly nonce: string;
-  readonly path: string;
   readonly url: URL;
   readonly body: string;
 }
@@ -177,9 +172,10 @@ export function checkRawWriteReceipt(
     ].join("\0")
   );
   if (parts[2] !== wanted) return { confirmed: false };
-  if (sent.kind === "issue")
+  if (sent.route.kind === "issue")
     return { confirmed: issueMatches(resource, response.status, sent.body, value) };
-  if (response.status !== 200 || !editMatchesId(resource, sent.path)) return { confirmed: false };
+  if (response.status !== 200 || !editMatchesId(resource, sent.route.directReference))
+    return { confirmed: false };
   const edit = RAW_EDIT_SUCCESS.safeParse(value);
   if (!edit.success) return { confirmed: false, artifact: resource };
   const { changed, version, lost_ops: lostOps } = edit.data;

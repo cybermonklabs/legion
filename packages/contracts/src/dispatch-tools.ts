@@ -1187,7 +1187,7 @@ export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 export type DispatchApiMethod = (typeof DISPATCH_API_METHODS)[number];
 
 const API_PATH_RULE =
-  'path begins /api/v1 or is /api/v2/session-moves with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
+  'path begins /api/v1 or is /api/v2/session-moves with method POST. It names no scheme or host. Every character is printable ASCII other than a space, a backslash and #. Before the query, use percent escapes for ", <, >, ^, `, { or }, and also for | on writes. The path must have no . or .. segment.';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
@@ -1210,6 +1210,9 @@ function apiPathProblem(value: unknown): string | undefined {
   const route = path.split("?", 1)[0] ?? "";
   if (API_ROUTE_REWRITTEN.test(route)) {
     return `path ${named} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, { or }): percent-encode it.`;
+  }
+  if (method !== undefined && route.includes("|")) {
+    return `path ${named} holds an unescaped | in the write path. Use %7C.`;
   }
   if (route.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment))) {
     return `path ${named} holds a . or .. segment: name the route itself.`;

@@ -848,7 +848,7 @@ export class BrokerTokenClient {
       throw refused("an access_token that is no placeholder");
     }
     const lapsesAt = Date.now() + seconds * 1000;
-    holdSecret(placeholder, lapsesAt);
+    holdSecret(placeholder, lapsesAt, PLACEHOLDER_PREFIX);
     const release = body["proxy"];
     if (typeof release !== "object" || release === null) throw refused("no proxy release");
     const {
