@@ -123,7 +123,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	}
 	defer store.ReportDeadline(ctx, a.s.log(), goingCallTime, "the write of a command run's approved row")
 	var sights goingplan.Sights
-	if goingplan.IsCall(request.Tool) {
+	if goingplan.IsCall(request.Tool) && !a.s.goingKeptCall(request.Arguments) {
 		sights = a.goingRowSights(ctx, request)
 	}
 	guard, err := a.s.serializeGoingWrites(ctx, request.Run)

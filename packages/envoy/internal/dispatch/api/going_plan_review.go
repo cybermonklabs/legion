@@ -338,6 +338,9 @@ func (s *server) goingReviewSights(ctx context.Context, id string, person model.
 	if err != nil || plan == nil || plan.Number != input.Plan || plan.Version != input.Version {
 		return sights, err
 	}
+	if !slices.ContainsFunc(plan.Rows, func(row goingplan.Row) bool { return goingplan.IsCall(row.Tool) && !row.Kept() }) {
+		return sights, nil
+	}
 	reader, err := s.goingPlanBackend(ctx, s.deps.Store.Pool, person)
 	if err != nil {
 		return sights, err

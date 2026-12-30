@@ -278,6 +278,15 @@ func goingCreatedRecords(plan int, landings []goingplan.Landing) map[int]string 
 	return created
 }
 
+func (s *server) goingKeptCall(arguments json.RawMessage) bool {
+	call, err := goingapi.ParseCall(arguments)
+	if err != nil {
+		return false
+	}
+	operation, _, err := s.goingAPI.Resolve(call)
+	return err == nil && operation.Kept != ""
+}
+
 func (a *AgentListener) goingRowSights(ctx context.Context, request agentwire.CallRequest) goingplan.Sights {
 	sights := goingplan.Sights{}
 	pool := a.s.deps.Store.Pool

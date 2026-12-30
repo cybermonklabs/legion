@@ -160,7 +160,7 @@ func TestE4AgentStoresOrderedPendingPlanAndOwnerReadsIt(t *testing.T) {
 	var numbers []int32
 	var titles, states []string
 	if err := db.Pool.QueryRow(t.Context(), `select array_agg(row order by row),
-		array_agg(change->'arguments'->>'title' order by row), array_agg(state order by row)
+		array_agg(change->'arguments'->'body'->>'title' order by row), array_agg(state order by row)
 		from going_plan_rows where run_id = $1 and plan = 1`, id).Scan(&numbers, &titles, &states); err != nil ||
 		!slices.Equal(numbers, []int32{0, 1}) || !slices.Equal(titles, []string{firstNew, secondNew}) || !slices.Equal(states, []string{"waiting", "waiting"}) {
 		t.Fatalf("stored rows: numbers=%v titles=%v states=%v err=%v", numbers, titles, states, err)
