@@ -1256,7 +1256,10 @@ func TestAMintedValueIsMintedAgainBeforeItExpires(t *testing.T) {
 // release checks read. So the proxy holds such a value for ten minutes from the read that took it
 // at most. A grant still live is read again then and its calls keep their value; a grant the
 // release checks refuse is refused at the first call ten minutes after the read, the service is
-// sent nothing, and the pod no longer holds the value. A minted capability's value ends with its
+// sent nothing, and the pod no longer holds the value. A grant whose requesters group has no read in
+// the last two hours is carried from the held value until that read, and paused from it: the call is
+// refused 503 ROSTER_UNAVAILABLE in words that name the secret, the service is sent nothing, and
+// the grant is carried again once a read succeeds. A minted capability's value ends with its
 // grant, whose end every request's connection read checks, so it is held to that end and minted
 // no second time.
 //
@@ -1317,6 +1320,34 @@ func TestAStoredValueIsReadAgainWithinTenMinutes(t *testing.T) {
 		if names := cachedNames(r.proxy, testGrantID); len(names) != 0 {
 			t.Errorf("the pod still holds %v of a grant the release checks refused; want none of its values", names)
 		}
+	})
+
+	t.Run("a grant whose requesters group is unread is carried until its next read, then paused", func(t *testing.T) {
+		// The connection read checks a requesters group only for a name with a requester role
+		// (requests' TestARolelessRequestersGroupIsCheckedAtTheValuesRead), so for any other name
+		// the values read is where an unread group pauses the grant.
+		fake := fakeClock()
+		r := newRig(t, Options{Clock: fake})
+		read := fake.Now()
+		carried(t, r, "/v1/first")
+		unread := requests.RequesterGroupUnread{Name: workerName}
+		r.grants.refuseValues(unread)
+		fake.Set(read.Add(tenMinutes - time.Minute))
+		carried(t, r, "/v1/second")
+		if reads := r.grants.valueReads(testGrantID); reads != 1 {
+			t.Fatalf("AirlockValues ran %d times nine minutes after the read; want once: the held value carries the calls until the next read", reads)
+		}
+		fake.Set(read.Add(tenMinutes))
+		sent := len(r.requests())
+		answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/third", "Authorization", "Bearer "+workerPlaceholder)
+		if answer.StatusCode != http.StatusServiceUnavailable || answer.Header.Get(codeHeader) != codeRosterUnavailable || !strings.Contains(body, unread.Error()) {
+			t.Fatalf("the call ten minutes after the read of a grant whose requesters group is unread = %d, %s %q (%s); want 503 %s naming %s", answer.StatusCode, codeHeader, answer.Header.Get(codeHeader), body, codeRosterUnavailable, workerName)
+		}
+		if got := r.requests()[sent:]; len(got) != 0 {
+			t.Fatalf("the service was sent %+v; want nothing while the grant is paused", got)
+		}
+		r.grants.refuseValues(nil)
+		carried(t, r, "/v1/fourth")
 	})
 
 	t.Run("a minted capability's value is held to its grant's end", func(t *testing.T) {

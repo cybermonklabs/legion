@@ -249,3 +249,47 @@ func TestRoleReaderGrantChecksCurrentPlacementAndGroup(t *testing.T) {
 		}
 	}
 }
+
+// TestARolelessRequestersGroupIsCheckedAtTheValuesRead: a secret whose requesters name a group,
+// with no requester role, is not checked at the connection read: proxyNamesOf reads the requesters
+// of a name with a requester role alone. While the group has no read in the last two hours, the
+// connection read of its grant still answers the grant and the name, and the values read
+// (AirlockValues, through stillAllowed) pauses it: podperson.ErrRosterUnavailable naming the
+// name, never ErrGrantNotLive, with the grant still live. The proxy holds a stored value for ten
+// minutes from its read (proxy's TestAStoredValueIsReadAgainWithinTenMinutes), so the pause
+// reaches the proxy's calls at its next values read. A check of such a name at the connection read
+// would change when a grant is paused or ended, and fails this test.
+// If this test fails because it is brittle, delete it.
+func TestARolelessRequestersGroupIsCheckedAtTheValuesRead(t *testing.T) {
+	t.Parallel()
+	const listedReader = "LISTED_READER"
+	f := placementFixture(t)
+	m, ctx := f.m, t.Context()
+	secret := policytest.TypeSecret(listedReader, policy.OwnerShared, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	secret.Tags[policy.TagRequesters] = approversForm
+	retag(t, m, policytest.Proxied(secret, "gcp"))
+	pod := personPod{person: groupMember, service: podperson.LoginService, account: placementSubject}
+	enrollment, key := pod.enrollAs(t, m.Store, "fixture-pod", placementIssuer)
+	details := []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: listedReader, Actions: []string{"inject"}}}
+	compact, err := record.Sign(key, m.Audience, details, "read inventory", "", new(600), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := m.Create(ctx, fixturePrincipal(t, m, enrollment), compact, "")
+	if err != nil || request.State != "granted" || request.GrantID == nil {
+		t.Fatalf("Create(%s) = %+v, %v; want an automatic grant", listedReader, request, err)
+	}
+	grant := *request.GrantID
+	release, err := m.Values(ctx, grant, enrollment, ReleaseCall{})
+	if err != nil || release.Airlock == nil || release.Airlock.ProxyPassword == "" {
+		t.Fatalf("Values = %+v, %v; want a proxy placeholder", release, err)
+	}
+	password := release.Airlock.ProxyPassword
+	f.directory.MarkStale(approversGroup)
+	if conn, err := m.AirlockConnection(ctx, password); err != nil || conn.GrantID != grant || len(conn.Names[listedReader].Slots) == 0 {
+		t.Fatalf("AirlockConnection with an unread requesters group and no requester role = %+v, %v; want the grant and %s: the connection read does not check such a name", conn, err, listedReader)
+	}
+	if _, _, err := m.AirlockValues(ctx, grant); !errors.Is(err, podperson.ErrRosterUnavailable) || errors.Is(err, ErrGrantNotLive) || !strings.Contains(fmt.Sprint(err), listedReader) || f.grantRevoked(t, grant) {
+		t.Fatalf("AirlockValues with an unread requesters group = %v; want podperson.ErrRosterUnavailable naming %s, never ErrGrantNotLive, with the grant still live", err, listedReader)
+	}
+}
