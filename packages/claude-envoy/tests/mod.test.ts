@@ -58,13 +58,9 @@ import { createClaudeAgentStream } from "../src/agent-stream-claude"
 import { createChannelDelivery, terminalNotifier } from "../src/envoy-channel-server"
 import { type ModLink, startModLink } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
+import { commandPrintedNothing, commandStillRunning } from "../src/recorded-user-turns"
 import { SessionIdentity } from "../src/session-identity"
-import {
-  commandPrintedNothing,
-  commandStillRunning,
-  createUserTurnRouter,
-  type UserTurnRouterOptions,
-} from "../src/user-turn-router"
+import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState } from "../src/user-turn-state"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
@@ -142,6 +138,8 @@ interface HeldSleep {
   readonly wake: () => void
 }
 
+const ASK_AGAIN_MS = 250
+
 function createHeldHostClock() {
   let now = 0
   let released = false
@@ -152,7 +150,15 @@ function createHeldHostClock() {
       const { promise, resolve } = Promise.withResolvers<void>()
       const due = now + ms
       const later = held.findIndex((sleep) => sleep.due > due)
-      held.splice(later === -1 ? held.length : later, 0, { due, ms, wake: resolve })
+      const sleep: HeldSleep = { due, ms, wake: resolve }
+      held.splice(later === -1 ? held.length : later, 0, sleep)
+      if (ms <= ASK_AGAIN_MS) {
+        setTimeout(() => {
+          const at = held.indexOf(sleep)
+          if (at !== -1) held.splice(at, 1)
+          resolve()
+        }, ms)
+      }
       return promise
     },
     step: async (ms: number): Promise<void> => {
