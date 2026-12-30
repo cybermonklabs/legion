@@ -19,7 +19,7 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
-import { DismissControl } from "./DismissControl";
+import { DismissControl, RowDismissContext } from "./DismissControl";
 import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
@@ -383,7 +383,8 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const { controlsRef, head, refusalHost } = drawn;
   const { actions, mark, replied, status, urgency } = head;
-  const { assign, dismiss, more, snooze } = actions;
+  const { assign, more, snooze } = actions;
+  const dismiss = useContext(RowDismissContext) === undefined ? undefined : actions.dismiss;
   const inIssue = head.issue !== undefined;
   const wrap = head.flow === "wrap";
   const ofThread =
