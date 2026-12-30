@@ -491,7 +491,7 @@ func (a *APIServer) admission(ctx context.Context, resource, kind string, pin Re
 }
 
 func pinnedProtection(pins []ProtectionPin) bool {
-	if len(pins) != 4 {
+	if len(pins) != 3 {
 		return false
 	}
 	policies, bindings := map[string]bool{}, map[string]bool{}
