@@ -286,6 +286,10 @@ FAULTS = {
         "what the C compiler is is not found once more after Lake has loaded the project",
         [("plug.rs", "if native::was_another(project) {", 'if !crate::fault("guessed-tools") && native::was_another(project) {')],
     ),
+    "guessed-asked": (
+        "what a run found with the tools of its guess after the load counts once it has started over",
+        [("native/cc.rs", "is_none_or(|(of, at)| of == tools", 'is_none_or(|(of, at)| crate::fault("guessed-asked") || of == tools')],
+    ),
     "guessed-has": (
         "a run goes on where the source of a module came that Lake does not name",
         [("plug.rs", "(project.has(module) != *has).then(", '(project.has(module) != *has && !crate::fault("guessed-has")).then(')],
@@ -354,6 +358,7 @@ def controls(command):
 def plant(root):
     """Plants all faults in the sources of the plug-in and of the engine below this directory."""
     files = {path.name: path for path in (root / "lean/src").glob("*.rs")} | {f"engine/{path.name}": path for path in (root / "engine/src").glob("*.rs")}
+    files |= {f"native/{path.name}": path for path in (root / "lean/src/native").glob("*.rs")}
     texts = {name: path.read_text() for name, path in files.items()}
     places = [(file, old, new) for _, all_of in FAULTS.values() for file, old, new in all_of] + [("rule.rs", IN_ITEM, IN_ITEM + DEAF)]
     for file, old, new in places:

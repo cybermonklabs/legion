@@ -53,7 +53,7 @@ pub struct Lib {
 }
 
 /// What the toolchain's native compiles and links use (`programs/lakeside.lean`, `toolsOf`).
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[allow(missing_docs)]
 pub struct Tools {
     pub cc: String,

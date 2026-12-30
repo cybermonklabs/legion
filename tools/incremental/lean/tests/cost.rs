@@ -942,6 +942,45 @@ mod a_project_that_changes_while_lake_loads_it {
         compiler("library-comes", before, native, |dir| (dir.join("gone/libfoo.a"), "two".to_owned()));
     }
 
+    /// The project has the tools of the run before the last one again, and there a library came. The run begins with the tools
+    /// of the last run, and asks what they are until the load is over: its C compiler answers only then. What it finds with
+    /// them is what the others were, too, so it is not to count once the run has started over.
+    #[test]
+    fn by_other_tools_while_it_asks_what_they_are() {
+        let [ahead, behind] = ["ahead", "behind"].map(|which| {
+            let project = Project::new(&format!("other-tools-{which}"), "-- one\n", 4);
+            project.with_others();
+            let [gone, one, loaded] = ["gone", "one", "loaded"].map(|name| project.0.join(name));
+            fs::write(one.join("libfoo.a"), "one").unwrap();
+            let tools = |env: Value| project.uses(&json!({"link_flags": ["-lfoo"], "env": env}));
+            let these = || tools(json!([["LIBRARY_PATH", format!("{}:{}", gone.display(), one.display())]]));
+            these();
+            project.run();
+            fs::write(&loaded, "").unwrap();
+            tools(json!([["LIBRARY_PATH", one], ["WAITS_FOR", loaded]]));
+            project.run();
+            fs::remove_file(&loaded).unwrap();
+            these();
+            fs::create_dir(&gone).unwrap();
+            fs::write(gone.join("libfoo.a"), "two").unwrap();
+            // Nobody knows yet what this source imports, so Lean is asked for that once the project is there.
+            project.write("Use.M3", TEXT);
+            project
+        });
+        fs::remove_file(behind.kept()).unwrap();
+        let [ahead, behind] = [ahead, behind].map(|project| {
+            let loaded = project.0.join("loaded");
+            let (is_good, _, _, [ends, said]) =
+                project.try_with(&[("INCREMENTAL_PROFILE", "1"), ("LOADED", loaded.to_str().unwrap())]);
+            assert!(is_good && loaded.exists(), "{said}");
+            let started_over = |times: u8| said.contains(&format!("\"runs_that_started_over\":{times}"));
+            (project.apart(&ends), started_over(1))
+        });
+        assert!(ahead.1 && !behind.1, "only the first one begins with a guess, which is wrong");
+        assert!(behind.0.lines().any(|line| line.starts_with("ran ") && line.contains(":shared")), "{}", behind.0);
+        assert_eq!(ahead.0, behind.0);
+    }
+
     /// The files of a module that left the project go, but not those of one whose source is there, though Lake does not name it.
     #[test]
     fn by_a_source_that_lake_does_not_name() {
