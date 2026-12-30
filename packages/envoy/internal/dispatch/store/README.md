@@ -699,8 +699,51 @@ Run each down file in one transaction as [Migration guardrails](#migration-guard
 Each down file deletes its `schema_migrations` row so a later upgrade applies it again.
 The last file also clears `20261229191607`, so an upgrade reinstalls the insert-schedule function bodies.
 
-Measure the baseline, compatibility mode and state-only mode on separate isolated PostgreSQL databases with the same seeded history, owner distribution and publish outcomes.
-Keep seeding and bridge costs separate from steady settlement: record `pg_stat_user_tables.n_tup_upd`, `n_tup_hot_upd`, `n_dead_tup` for every delivery, mapping and target queue table and `events`, relation sizes and `pg_stat_wal.wal_bytes` before and after each phase.
-Run `EXPLAIN (ANALYZE, BUFFERS, WAL)` for fresh, retry, owner-window, catch-up and answers-position reads, with both `force_custom_plan` and `force_generic_plan`, at current and ten-times history.
-Verify that state-only settlement leaves the event's `xmin`, `ctid` and row value unchanged, and repeating an unchanged release or owed snapshot leaves state `xmin` unchanged.
-No measurement is claimed by these source changes.
+The physical-write harness in `outbox/delivery_write_cost_test.go` runs the actual product entry points with 1,000 and 10,000 completed history events, twenty owners and forty foreground events.
+The same file runs on the pre-State parent `502671e1a6bf9bb653693366f06c10c4dd6f9a17` with its baseline adapter and on the State tree in compatibility and state-only modes.
+The parent and the earlier baseline binding `312291510aae20e18e8c488d9d318a7d070eb9e3` have the identical full tree `23b5c67bf4c702c302e359848945533131a0f433`.
+Compare the logged workload digest across storage modes before comparing their costs.
+The history sizes describe this fixture's populations, not a production population or a shared ten-times load run.
+The history type distribution is skewed: all completed person messages belong to T-10 and T-20, while T-1's holder query sees no completed person-message history.
+All modes use that same distribution; this fixture does not claim balanced person-message history across owners.
+
+`outbox_delivery_cost_current_test` and `outbox_delivery_cost_ten_times_test` each run one history size serially with their own PostgreSQL service.
+The supplemental `outbox_delivery_mapped_cost_current_test` and `outbox_delivery_mapped_cost_ten_times_test` measure ten live mapped targets over 1,000 and 10,000 completed mappings in both State modes.
+The mapped workload has no pre-State counterpart and is reported separately from the identical ordinary workload.
+Every new root keeps the default 60-second case cap, and each new small part has a 60-second deadline.
+
+Each physical interval records every public table's inserts, updates, deletes, HOT and new-page updates, live/dead estimates, heap/index/total bytes and maintenance counters, with aggregate totals.
+It separates history import, bounded seed/activation, broker append/insert bridge, deterministic timestamp setup, catch-up writes and each settlement phase.
+It preserves table reloptions and reports the settings that affect WAL, insert-LSN distance, `pg_stat_wal`, checkpoint counts, autovacuum workers and other active or uninspectable clients.
+Before the initial physical check, a bounded wait lets other clients, including a previous fixture's asynchronous database drop, become idle.
+Each Before snapshot is read inside that bounded wait until the accepted snapshot sees no active or uninspectable client.
+The After snapshot still fails on an active or uninspectable client; the wait does not widen the 60-second case cap.
+WAL is a bounded server aggregate that includes background work; endpoint observations cannot exclude a client or maintenance operation that begins and ends between them.
+Use an isolated server for each selected part, retain that isolation evidence, and read checkpoint and maintenance changes with the result.
+The test server sets `full_page_writes=off`, so these WAL figures exclude full-page images.
+Table counters and dead/live rows are cumulative statistics and estimates, while relation sizes change in page-sized steps.
+One 40-event settlement interval is a fixed workload observation, with no warm/cold or sustained-throughput claim.
+
+The tracer labels calls at their production entry points and captures query and batch statements.
+Custom and generic plans run in separate fresh databases with matching history and replay the captured statements in order, committing their effects there.
+They never replay writes on the physical-measurement database.
+The replay uses named prepared statements, PostgreSQL-inferred parameter OIDs and `EXPLAIN (ANALYZE, BUFFERS, WAL, FORMAT JSON) EXECUTE`.
+It retains one plan per distinct SQL statement per entry-point label and executes repetitions in order.
+Plans include ordinary fresh, future and due retry/owner-window claims, next retry, oldest unsent, the combined mention-copy rule, answers position, published/unpublished recipient catch-up, append and settlement.
+The mapped fixture captures actual pair-plan/source-lock/association/target-append calls and mapped claim/completion.
+Mapped completion uses the `settlement_mapped_complete` family and records a published outcome.
+Nested function and trigger statements are charged to physical intervals but do not receive independent plans from this tracer.
+Other changed entry points require their own measurements; the frozen query inventory lists each missing measurement and its existing assertion/target.
+Core-family capture does not qualify every changed query.
+
+State-only settlement checks committed events' `xmin`, `ctid` and full row values, and all-table counters reject any update to `events` in a settlement phase.
+Compatibility mode directly compares all eight raw `events` mirror fields with state using `IS NOT DISTINCT FROM` after partial, release and completion settlement.
+Unchanged release and owed snapshots must leave all tables write-free and authoritative row versions unchanged in both State modes.
+The baseline retains its actual release behavior as measured output.
+Repeating a completed outcome writes no row in every mode.
+The State-only idle fixture asserts no claim scan and no delivery-table write during twelve seconds at rest, counts the unchanged five-second oldest-unsent reader separately, and proves its counters with a later commit/settlement.
+Expiry passes keep their thirty-second cadence; intent adoption is not wired by that fixture and remains a separate production periodic path.
+The idle fixture never advances its fake hold clock, so lease renewal activity and cost are unmeasured.
+The existing compatibility idle and fault roots stay unchanged; State-only fault extensions hook and read authoritative state while fingerprinting raw committed events.
+
+No application execution or measurement is claimed by this source packet, and it gives no overall State pass.
