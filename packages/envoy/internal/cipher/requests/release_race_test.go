@@ -686,7 +686,7 @@ func TestHeldLegacyPodProofChecksOriginalPod(t *testing.T) {
 		Domain: "example.com", Groups: groups, Now: fixed.Now,
 		Workers: map[string]podperson.ManagedWorker{"central": {
 			Settings: podperson.ManagedSettings{Namespaces: []string{"engineering"}, LegacyOwnerLabelCutover: &cutover},
-			Worker:   &podperson.APIServer{URL: worker.URL, Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: workerReader})},
+			Worker:   &podperson.APIServer{URL: worker.URL, HTTP: worker.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: workerReader})},
 		}},
 	}
 	pod := personPod{person: fixtureOperator, service: podperson.LoginService, account: account}
