@@ -69,14 +69,14 @@ func githubDeliveryGUID(delivery string) bool {
 	return len(delivery) == 36 && uuid.Validate(delivery) == nil
 }
 
-func (o githubOptions) storeCILane(ctx context.Context, failures *failedDeliveries, delivery, targetID, event, action string, payload map[string]any, raw []byte, published func(duplicate, resent bool)) *storeRefusal {
+func (o githubOptions) storeCILane(ctx context.Context, failures *failedDeliveries, delivery, targetID, event, action string, payload map[string]any, raw []byte, published func(duplicate, resent bool)) *refusal {
 	count := func(result string) {
 		o.ciCounted.Inc([2]string{"event", event}, [2]string{"action", action}, [2]string{"result", result})
 	}
-	failed := func(err error, topic string) *storeRefusal {
+	failed := func(err error, topic string) *refusal {
 		result, _, _ := failureOutcome(err)
 		count(strings.ReplaceAll(result, " ", "_"))
-		return failures.storeFailed(err, failedOn{delivery, event, topic})
+		return failures.logFailure(githubPublishAction, err, failedOn{delivery, event, topic})
 	}
 	if !githubDeliveryGUID(delivery) {
 		return failed(errCILaneNoGUID, "")

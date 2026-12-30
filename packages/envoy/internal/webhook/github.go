@@ -170,14 +170,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		store, cancelStore := context.WithDeadline(answer, workBy.Add(-githubRecordReserve))
 		defer cancelStore()
-		copied, copyRefused := options.storeCICopy(store, failures, publisher, contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload},
+		stored, refused := options.storeCICopy(store, failures, publisher, contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload},
 			body, targetType, targetID, secret, func(key string) func(topic string, duplicate, resent bool) {
 				return publishedLine(key, fmt.Sprintf(" object_id=%q change_key=%q", githubLogBodyField(objectID), githubLogBodyField(changeKey)))
 			}, line.published)
-		var laneRefused *storeRefusal
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
 		if laneStored {
-			laneRefused = options.storeCILane(store, failures, delivery, targetID, event, action, payload, body, line.published)
+			if laneRefused := options.storeCILane(store, failures, delivery, targetID, event, action, payload, body, line.published); refused == nil {
+				refused = laneRefused
+			}
 		}
 		logRecorded := func(o contracts.CIObservation, held bool) {
 			text := fmt.Sprintf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
@@ -424,15 +425,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				readinessPublished = true
 			}
 		}
-		if copyRefused != nil {
-			copyRefused.write(w)
+		if !options.tellCIFollowers(answer, w, failures, stored, event, delivery, line.published) {
 			return
 		}
-		if !options.tellCIFollowers(answer, w, failures, copied, event, delivery, line.published) {
-			return
-		}
-		if laneRefused != nil {
-			laneRefused.write(w)
+		if refused != nil {
+			refused.write(w)
 			return
 		}
 		if len(obs) > 0 {
@@ -479,7 +476,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		effect := "ignored"
 		switch {
-		case len(items) > 0 || cachePublished || laneStored || (copied.copied && copyIsThePublish(event)):
+		case len(items) > 0 || cachePublished || laneStored || (stored != nil && copyIsThePublish(event)):
 			effect = "published"
 		case recordedEvents > 0 || heldRecords > 0:
 			effect = "ci-recorded"

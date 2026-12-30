@@ -1488,9 +1488,12 @@ func TestAWorkflowRunIsStoredForDispatchWhateverItsFoldAnswers(t *testing.T) {
 	}
 }
 
-type recordingLane struct{ published []contracts.Envelope }
+type recordingLane struct {
+	published []contracts.Envelope
+	err       error
+}
 
 func (l *recordingLane) PublishCI(_ context.Context, envelope contracts.Envelope) (bus.StoredAck, error) {
 	l.published = append(l.published, envelope)
-	return bus.StoredAck{Sequence: uint64(len(l.published))}, nil
+	return bus.StoredAck{Sequence: uint64(len(l.published))}, l.err
 }

@@ -57,7 +57,6 @@ type storedCIPublisher interface {
 }
 
 type ciCopy struct {
-	copied            bool
 	store             storedCIPublisher
 	delivery, receipt contracts.Envelope
 	copyID, receiptID string
@@ -65,19 +64,19 @@ type ciCopy struct {
 
 func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveries, publisher Publisher,
 	input contracts.GithubEnvelopeInput, raw []byte, targetType, targetID, secret string,
-	published func(key string) func(topic string, duplicate, resent bool), publishedResult func(duplicate, resent bool)) (ciCopy, *storeRefusal) {
+	published func(key string) func(topic string, duplicate, resent bool), publishedResult func(duplicate, resent bool)) (*ciCopy, *refusal) {
 	if !o.carriesCopy(input.Event, targetType, targetID) {
-		return ciCopy{}, nil
+		return nil, nil
 	}
 	input.EventID, input.TraceID = id.New(), id.New()
 	item, copied := contracts.GithubCICopy(input, raw)
 	if !copied {
-		return ciCopy{}, nil
+		return nil, nil
 	}
 	delivery := item
 	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
-	failed := func(err error, topic string) (ciCopy, *storeRefusal) {
-		return ciCopy{copied: true}, failures.storeFailed(err, failedOn{input.Delivery, input.Event, topic})
+	failed := func(err error, topic string) (*ciCopy, *refusal) {
+		return nil, failures.logFailure(githubPublishAction, err, failedOn{input.Delivery, input.Event, topic})
 	}
 	store, ok := publisher.(storedCIPublisher)
 	if !ok || o.readCICopyEpoch == nil {
@@ -138,16 +137,16 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 	if _, err = store.PublishStoredEachWithin(ctx, dispatchReceipt, cievidence.ReceiptsStream, receiptID, resultOnly(publishedResult)); err != nil {
 		return failed(err, dispatchReceipt.Topic)
 	}
-	return ciCopy{copied: true, store: store, delivery: delivery, receipt: receipt, copyID: copyID, receiptID: receiptID}, nil
+	return &ciCopy{store: store, delivery: delivery, receipt: receipt, copyID: copyID, receiptID: receiptID}, nil
 }
 
 func resultOnly(publishedResult func(duplicate, resent bool)) func(string, bool, bool, int) {
 	return func(_ string, duplicate, resent bool, _ int) { publishedResult(duplicate, resent) }
 }
 
-func (o githubOptions) tellCIFollowers(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, stored ciCopy,
+func (o githubOptions) tellCIFollowers(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, stored *ciCopy,
 	event, delivery string, publishedResult func(duplicate, resent bool)) bool {
-	if !stored.copied || o.ciSessionFollowers == nil {
+	if stored == nil || o.ciSessionFollowers == nil {
 		return true
 	}
 	followed, err := o.ciSessionFollowers(ctx, stored.delivery.Topic)
@@ -172,7 +171,7 @@ func (o githubOptions) tellCIFollowers(ctx context.Context, w http.ResponseWrite
 
 // refreshAfterFailedCopy reads the copy stream's epoch after a copy publish
 // failed, since the failure can follow a replacement of the stream. The 503
-// waits for the read, so the read keeps to the request's deadline. While NATS
+// waits for the read, so the read keeps to the deadline of the stores. While NATS
 // is unreachable every publish fails and every read waits its whole timeout,
 // so at most one of these reads runs at a time; a failure during it sends none.
 func (o githubOptions) refreshAfterFailedCopy(ctx context.Context) {

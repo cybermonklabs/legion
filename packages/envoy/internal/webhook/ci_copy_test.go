@@ -116,7 +116,7 @@ func withFixtureCICopies() GitHubOption {
 }
 
 // copyEpochRead answers each read of the copy stream's identity with *epoch, the value the
-// test's cache holds: the tests that use it never replace the copy stream.
+// test's cache holds: a test that replaces the copy stream sets it to the new stream's.
 func copyEpochRead(epoch *int64) func(context.Context) (int64, error) {
 	return func(context.Context) (int64, error) { return *epoch, nil }
 }

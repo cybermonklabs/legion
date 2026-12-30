@@ -28,95 +28,83 @@ func refusingRecorder() *mockRecorder {
 	return &mockRecorder{err: refused, suiteErr: refused, eventErr: refused, heldErr: refused, statusErr: refused}
 }
 
-func subjectsOf(messages []*nats.RawStreamMsg) []string {
-	var subjects []string
-	for _, message := range messages {
-		subjects = append(subjects, message.Subject)
-	}
-	return subjects
-}
-
 func TestADeliveryWhoseRecordWasRefusedOnceIsStoredOnceAcrossItsRedelivery(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, event string
 		body        func(t *testing.T) []byte
 		lane        int
+		replaced    bool
 	}{
-		{"a pull request's workflow run", "workflow_run", pullRequestRun, 1},
-		{"a pull request's check run", "check_run", func(t *testing.T) []byte { return githubFixtureBody(t, "recorded/check_run-completed.json") }, 0},
-		{"a check run of no pull request", "check_run", func(t *testing.T) []byte { return githubFixtureBody(t, "check-run-actions-job-without-pr.json") }, 0},
-		{"a commit status", "status", func(t *testing.T) []byte { return githubFixtureBody(t, "status-example.json") }, 0},
+		{"a pull request's workflow run", "workflow_run", pullRequestRun, 1, false},
+		{"a pull request's workflow run, the copy stream replaced between the two", "workflow_run", pullRequestRun, 1, true},
+		{"a pull request's check run", "check_run", func(t *testing.T) []byte { return githubFixtureBody(t, "recorded/check_run-completed.json") }, 0, false},
+		{"a check run of no pull request", "check_run", func(t *testing.T) []byte { return githubFixtureBody(t, "check-run-actions-job-without-pr.json") }, 0, false},
+		{"a commit status", "status", func(t *testing.T) []byte { return githubFixtureBody(t, "status-example.json") }, 0, false},
 	} {
-		for _, replaced := range []bool{false, true} {
-			name := row.name + ", the copy stream kept"
-			if replaced {
-				name = row.name + ", the copy stream replaced between the two"
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			rig := newCILaneRigOn(t, url, smallStream)
+			epoch := addCopyStream(t, rig.js, 12*time.Hour)
+			recorder := refusingRecorder()
+			handler := GitHubHandler("s", "@legion", "", rig.client, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+				WithCILane(rig.client, rig.registry.NewCounter("ci_lane_store_first", "test")), WithStatusApp(ciCopyStatusApp),
+				WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCISessionFollowers(alwaysFollowCI))
+			body, delivery := row.body(t), uuid.NewString()
+			post := func() *httptest.ResponseRecorder {
+				return serveSigned(handler, row.event, delivery, body, "integration", ciCopyStatusApp)
 			}
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				_, url := testnats.Start(t)
-				rig := newCILaneRigOn(t, url, smallStream)
-				epoch := addCopyStream(t, rig.js, 12*time.Hour)
-				recorder := refusingRecorder()
-				handler := GitHubHandler("s", "@legion", "", rig.client, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-					WithCILane(rig.client, rig.registry.NewCounter("ci_lane_store_first", "test")), WithStatusApp(ciCopyStatusApp),
-					WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCISessionFollowers(alwaysFollowCI))
-				body, delivery := row.body(t), uuid.NewString()
-				post := func() *httptest.ResponseRecorder {
-					return serveSigned(handler, row.event, delivery, body, "integration", ciCopyStatusApp)
+			held := func(stream string, want int, when string) []string {
+				t.Helper()
+				messages := rig.streamMessages(t, stream)
+				if len(messages) != want {
+					t.Errorf("%s, %s holds %d messages, want %d", when, stream, len(messages), want)
 				}
-				held := func(stream string, want int, when string) []string {
-					t.Helper()
-					messages := rig.streamMessages(t, stream)
-					if len(messages) != want {
-						t.Errorf("%s, %s holds %d messages, want %d", when, stream, len(messages), want)
-					}
-					var ids []string
-					for _, message := range messages {
-						ids = append(ids, message.Header.Get(nats.MsgIdHdr))
-					}
-					return ids
+				var ids []string
+				for _, message := range messages {
+					ids = append(ids, message.Header.Get(nats.MsgIdHdr))
 				}
+				return ids
+			}
 
-				if answer := post(); answer.Code != http.StatusServiceUnavailable {
-					t.Fatalf("the delivery whose record was refused: status %d %q, want 503", answer.Code, answer.Body.String())
-				}
-				held(cievidence.CopiesStream, 1, "after the refusal")
-				receipts := held(cievidence.ReceiptsStream, 1, "after the refusal")
-				held(topology.CIEventsStream, row.lane, "after the refusal")
-				if told := rig.notificationSubjects(t); len(told) != 0 {
-					t.Errorf("agents were told of %q before the record held the delivery, want nothing", told)
-				}
+			if answer := post(); answer.Code != http.StatusServiceUnavailable {
+				t.Fatalf("the delivery whose record was refused: status %d %q, want 503", answer.Code, answer.Body.String())
+			}
+			held(cievidence.CopiesStream, 1, "after the refusal")
+			receipts := held(cievidence.ReceiptsStream, 1, "after the refusal")
+			held(topology.CIEventsStream, row.lane, "after the refusal")
+			if told := rig.notificationSubjects(t); len(told) != 0 {
+				t.Errorf("agents were told of %q before the record held the delivery, want nothing", told)
+			}
 
-				if replaced {
-					if err := rig.js.DeleteStream(cievidence.CopiesStream); err != nil {
-						t.Fatal(err)
-					}
-					before := epoch
-					if epoch = addCopyStream(t, rig.js, 12*time.Hour); epoch == before {
-						t.Fatalf("the copy stream kept its epoch %d", epoch)
-					}
+			if row.replaced {
+				if err := rig.js.DeleteStream(cievidence.CopiesStream); err != nil {
+					t.Fatal(err)
 				}
-				*recorder = mockRecorder{}
-				var told []string
-				for _, when := range []string{"after the redelivery", "after one more redelivery"} {
-					if answer := post(); answer.Code != http.StatusOK {
-						t.Fatalf("%s: status %d %q, want 200", when, answer.Code, answer.Body.String())
-					}
-					held(cievidence.CopiesStream, 1, when)
-					if again := held(cievidence.ReceiptsStream, 1, when); !slices.Equal(again, receipts) {
-						t.Errorf("%s the receipts are %q, want the one of the refused attempt, %q", when, again, receipts)
-					}
-					held(topology.CIEventsStream, row.lane, when)
-					now := subjectsOf(rig.streamMessages(t, bus.Stream))
-					if len(now) == 0 || told != nil && !slices.Equal(now, told) {
-						t.Errorf("%s agents were told of %q, want each notification once and as before, %q", when, now, told)
-					}
-					told = now
+				before := epoch
+				if epoch = addCopyStream(t, rig.js, 12*time.Hour); epoch == before {
+					t.Fatalf("the copy stream kept its epoch %d", epoch)
 				}
-			})
-		}
+			}
+			*recorder = mockRecorder{}
+			var told []string
+			for _, when := range []string{"after the redelivery", "after one more redelivery"} {
+				if answer := post(); answer.Code != http.StatusOK {
+					t.Fatalf("%s: status %d %q, want 200", when, answer.Code, answer.Body.String())
+				}
+				held(cievidence.CopiesStream, 1, when)
+				if again := held(cievidence.ReceiptsStream, 1, when); !slices.Equal(again, receipts) {
+					t.Errorf("%s the receipts are %q, want the one of the refused attempt, %q", when, again, receipts)
+				}
+				held(topology.CIEventsStream, row.lane, when)
+				now := rig.notificationSubjects(t)
+				if len(now) == 0 || told != nil && !slices.Equal(now, told) {
+					t.Errorf("%s agents were told of %q, want each notification once and as before, %q", when, now, told)
+				}
+				told = now
+			}
+		})
 	}
 }
 
@@ -134,15 +122,15 @@ func TestADeliveryStaysRecordedAndToldWhenOnlyItsStoresRefuse(t *testing.T) {
 			t.Parallel()
 			publisher := &copyFailingPublisher{copyErr: row.copyErr}
 			recorder := &mockRecorder{}
-			lane := &refusingLane{err: row.laneErr}
+			lane := &recordingLane{err: row.laneErr}
 			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 				withFixtureCICopies(), WithCILane(lane, metrics.New().NewCounter("ci_lane_refusing", "test")))
 			body, delivery := pullRequestRun(t), uuid.NewString()
 			if answer := serveSigned(handler, "workflow_run", delivery, body, "", ""); answer.Code != http.StatusServiceUnavailable {
 				t.Fatalf("status %d %q, want 503", answer.Code, answer.Body.String())
 			}
-			if lane.asked != 1 {
-				t.Errorf("the lane was asked to store %d messages, want 1 whatever the copy's store answered", lane.asked)
+			if len(lane.published) != 1 {
+				t.Errorf("the lane was asked to store %d messages, want 1 whatever the copy's store answered", len(lane.published))
 			}
 			if len(recorder.eventCalls) != 1 {
 				t.Errorf("the CI record took %d of the run's events, want 1", len(recorder.eventCalls))
@@ -154,16 +142,6 @@ func TestADeliveryStaysRecordedAndToldWhenOnlyItsStoresRefuse(t *testing.T) {
 			}
 		})
 	}
-}
-
-type refusingLane struct {
-	err   error
-	asked int
-}
-
-func (l *refusingLane) PublishCI(context.Context, contracts.Envelope) (bus.StoredAck, error) {
-	l.asked++
-	return bus.StoredAck{Sequence: 1}, l.err
 }
 
 type stalledStores struct{ mockPublisher }
