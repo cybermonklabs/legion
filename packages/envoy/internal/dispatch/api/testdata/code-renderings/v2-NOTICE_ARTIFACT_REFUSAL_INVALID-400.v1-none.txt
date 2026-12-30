@@ -1,0 +1,2 @@
+v2 problem v2 NOTICE_ARTIFACT_REFUSAL_INVALID 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#notice_artifact_refusal_invalid","title":"Bad Request","status":400,"detail":"m","code":"NOTICE_ARTIFACT_REFUSAL_INVALID","error":"m"}
+v2 v2 NOTICE_ARTIFACT_REFUSAL_INVALID 400, v1 none	400	application/json	{}	{"code":"NOTICE_ARTIFACT_REFUSAL_INVALID","error":"m"}
