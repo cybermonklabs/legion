@@ -21,7 +21,7 @@ func TestCopySearchSourceSnapshotSurvivesAStoppedCopy(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "SNAP", 2)
-	applyCopyBehaviorMigration(t, database)
+	addNewerSchema(t, database)
 	installSupportedCopyLedger(t, database, 0)
 	opts := imageMigratedCopyOptions(t, database.Pool.Config().ConnString())
 	opts.CopyID = "search-snapshot"
