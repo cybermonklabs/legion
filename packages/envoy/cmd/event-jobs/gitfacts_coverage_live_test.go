@@ -991,6 +991,16 @@ func TestMergeCoverageNamesLive(t *testing.T) {
 			t.Errorf("a name with a quorum of %s = %v; want a refusal by the constraint on_every_replica", quorum, err)
 		}
 	}
+	for n, replica := range l.store().replicas {
+		err := replica.client.Exec(ctx, "INSERT INTO "+nameRows+" SETTINGS async_insert = 0, insert_quorum = 0, insert_quorum_parallel = 0, "+
+			"additional_table_filters = {'system.replicas': '0'} FORMAT JSONEachRow\n"+name)
+		if !telemetry.IsCode(err, 469) || !strings.Contains(err.Error(), "`on_every_replica`") {
+			t.Errorf("a name without a quorum through replica %d, with a filter that hides the replicas = %v; want a refusal by the constraint on_every_replica", n+1, err)
+		}
+		if got := l.live.QueryOn(t, l.live.Servers()[n], telemetrytest.Admin, "SELECT count() FROM "+nameRows+" WHERE repository_id = 990001"); got != "0" {
+			t.Errorf("replica %d holds %s names that were refused, want none", n+1, got)
+		}
+	}
 	l.exec(1, "SYSTEM STOP FETCHES "+nameRows)
 	var unconfirmed *unconfirmedInsert
 	if err := l.impatientStore().name(ctx, coverageProject, []uint64{id}); !errors.As(err, &unconfirmed) {
@@ -1050,7 +1060,7 @@ const publicationsTable = "git_merge_publications"
 
 var replaceableTables = []string{publicationsTable, "git_merge_fact_versions", "git_merge_repository_projects"}
 
-func (l *liveCoverage) replace(ctx context.Context, replica string, behind bool) error {
+func (l *liveCoverage) replace(ctx context.Context, replica, late string) error {
 	var statements []string
 	for _, table := range replaceableTables {
 		statements = append(statements, "DROP TABLE events."+table+" SYNC")
@@ -1061,7 +1071,7 @@ func (l *liveCoverage) replace(ctx context.Context, replica string, behind bool)
 				statements = append(statements, l.onReplica(statement, replica))
 			}
 		}
-		if table != publicationsTable || !behind {
+		if table != late {
 			statements = append(statements, "SYSTEM SYNC REPLICA events."+table)
 		}
 	}
@@ -1154,7 +1164,7 @@ func TestMergeCoverageReplacementsLive(t *testing.T) {
 	t.Run("BeforeTheConfirmation", func(t *testing.T) {
 		w, stream := l.unconfirmed(t, repository("before"))
 		recovering := l.store()
-		if err := l.replace(ctx, "replica-3", false); err != nil {
+		if err := l.replace(ctx, "replica-3", ""); err != nil {
 			t.Fatal(err)
 		}
 		_, err := recovering.base(ctx, stream)
@@ -1171,7 +1181,7 @@ func TestMergeCoverageReplacementsLive(t *testing.T) {
 	t.Run("BetweenTheCheckAndTheConfirmation", func(t *testing.T) {
 		w, stream := l.unconfirmed(t, repository("between"))
 		recovering := l.relayed(t, func() {
-			if err := l.replace(ctx, "replica-4", false); err != nil {
+			if err := l.replace(ctx, "replica-4", ""); err != nil {
 				t.Error(err)
 			}
 		})
@@ -1205,7 +1215,7 @@ func TestMergeCoverageLateReplacementsLive(t *testing.T) {
 		w, stream := l.unconfirmed(t, repository("behind"))
 		recovering := l.relayed(t, func() {
 			err := l.admin[0].Exec(ctx, "SYSTEM STOP REPLICATED SENDS "+publicationRows)
-			if err := errors.Join(err, l.replace(ctx, "replica-3", true)); err != nil {
+			if err := errors.Join(err, l.replace(ctx, "replica-3", publicationsTable)); err != nil {
 				t.Error(err)
 			}
 		})
@@ -1249,7 +1259,7 @@ func TestMergeCoverageLateReplacementsLive(t *testing.T) {
 		case err := <-answered:
 			t.Fatalf("the recovery = %v before it sent its confirmation", err)
 		}
-		if err := l.replace(ctx, "replica-4", false); err != nil {
+		if err := l.replace(ctx, "replica-4", ""); err != nil {
 			t.Fatal(err)
 		}
 		w.mustRun(120)
@@ -1270,4 +1280,94 @@ func TestMergeCoverageLateReplacementsLive(t *testing.T) {
 		l.wantRows(t, w.repo, threeConfirmed)
 		l.wantServed(t, steady.repo, "1 1 ")
 	})
+}
+
+func (l *liveCoverage) readerView(t *testing.T) (view string) {
+	t.Helper()
+	const name, scope = "events.git_merge_served", "getSettingOrDefault('SQL_git_merge_project', '')"
+	view = name + "_example"
+	for _, statement := range l.statements {
+		if !strings.HasPrefix(statement, "CREATE OR REPLACE VIEW "+name) {
+			continue
+		}
+		if strings.Count(statement, scope) != 1 {
+			t.Fatalf("%s takes its project from %s not once", name, scope)
+		}
+		for server := range l.admin {
+			l.exec(server, strings.Replace(strings.Replace(statement, name, view, 1), scope, quote(coverageProject), 1))
+		}
+		return view
+	}
+	t.Fatalf("the schema has no view %s", name)
+	return ""
+}
+
+func TestMergeCoverageCopiesLive(t *testing.T) {
+	const disputed, steady, named = "example-org/copied-disputed", "example-org/copied-steady", "git_merge_repository_projects"
+	l := startReplaceableCoverage(t, disputed, steady)
+	ctx, view := t.Context(), l.readerView(t)
+	w, other := l.world(t, disputed), l.world(t, steady)
+	for _, world := range []*coverageWorld{w, other} {
+		world.land(1, 10)
+		world.mustRun(60)
+	}
+	read := func(server int, statement string) string {
+		t.Helper()
+		return l.live.QueryOn(t, l.live.Servers()[server], telemetrytest.Admin, statement)
+	}
+	answers := func(server int) string {
+		t.Helper()
+		return read(server, "SELECT arrayStringConcat(groupArray(answer), ', ') FROM (SELECT concat(repo, ' ', toString(served), ' ', fault) AS answer FROM "+view+" ORDER BY repo)")
+	}
+	reach := func(when, want string) {
+		t.Helper()
+		testwait.Until(t, "both replicas to answer a reader "+when, func() (string, bool) {
+			got := []string{answers(0), answers(1)}
+			for n, answer := range got {
+				if strings.Contains(answer, disputed+" 1 ") && !strings.Contains(want, disputed+" 1 ") {
+					t.Fatalf("%s replica %d serves %q, want %q", when, n+1, answer, want)
+				}
+			}
+			return strings.Join(got, " and "), got[0] == want && got[1] == want
+		})
+	}
+	reach("after the first run", disputed+" 1 , "+steady+" 1 ")
+	id := uint64(w.id)
+	if err := l.store().name(ctx, "OTHER", []uint64{id}); err != nil {
+		t.Fatal(err)
+	}
+	const right = disputed + " 0 withheld, " + steady + " 1 "
+	reach("after another project named the first repository", right)
+
+	l.exec(0, "SYSTEM STOP REPLICATED SENDS "+nameRows)
+	if err := l.replace(ctx, "replica-3", named); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "both replicas to be members again", func() (string, bool) {
+		got := read(1, "SELECT concat(toString(active_replicas), ' of ', toString(total_replicas)) FROM system.replicas WHERE database = 'events' AND table = "+quote(named))
+		return got, got == "2 of 2"
+	})
+	store := l.store()
+	slices.Reverse(store.replicas)
+	if err := store.insert(ctx, nameRows, "deduplicate_insert = 'disable'", "", rowsBody([]repositoryName{{id, coverageProject}})); err != nil {
+		t.Fatal(err)
+	}
+	projects := "SELECT arrayStringConcat(arraySort(groupUniqArray(toString(project))), ' ') FROM " + nameRows + " WHERE repository_id = " + strconv.FormatUint(id, 10)
+	if got := read(1, projects); got != coverageProject {
+		t.Fatalf("the new replica has the names %q of the first repository, want %s alone", got, coverageProject)
+	}
+	if got := read(1, "SELECT concat(toString(served), ' ', fault, registration) FROM events.git_merge_newest WHERE repo = "+quote(disputed)); got != "1 " {
+		t.Errorf("control: events.git_merge_newest on the new replica answers %q, want it served: the other project's name is not there", got)
+	}
+	if got, want := answers(1), disputed+" 0 withheld, "+steady+" 0 withheld"; got != want {
+		t.Errorf("while a name is missing the new replica answers a reader %q, want %q", got, want)
+	}
+	if got := answers(0); strings.Contains(got, disputed+" 1 ") {
+		t.Errorf("while a name is missing on the new replica the other one answers a reader %q, want %s withheld", got, disputed)
+	}
+	l.exec(0, "SYSTEM START REPLICATED SENDS "+nameRows)
+	reach("after the names arrived", right)
+	if got, want := read(1, projects), coverageProject+" OTHER"; got != want {
+		t.Errorf("the new replica has the names %q of the first repository, want %q", got, want)
+	}
 }

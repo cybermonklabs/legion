@@ -61,6 +61,7 @@ CONTAINER_PARTS = {
 REPLICA_PARTS = {
     "event_jobs_merge_coverage_bases_test": ["TestMergeCoverageBasesLive"],
     "event_jobs_merge_coverage_commits_test": ["TestMergeCoverageCommitsLive"],
+    "event_jobs_merge_coverage_copies_test": ["TestMergeCoverageCopiesLive"],
     "event_jobs_merge_coverage_late_replacements_test": ["TestMergeCoverageLateReplacementsLive"],
     "event_jobs_merge_coverage_moves_test": ["TestMergeCoverageMovesLive"],
     "event_jobs_merge_coverage_names_test": ["TestMergeCoverageNamesLive"],

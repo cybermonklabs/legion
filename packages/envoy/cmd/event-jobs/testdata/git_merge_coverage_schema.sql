@@ -2,10 +2,11 @@ CREATE TABLE IF NOT EXISTS events.git_merge_repository_projects (
     repository_id UInt64,
     project LowCardinality(String),
     CONSTRAINT identity CHECK repository_id > 0 AND project != '',
-    CONSTRAINT on_every_replica CHECK (repository_id > 0) NOT IN (
+    CONSTRAINT on_every_replica CHECK (repository_id > 0) IN (
         SELECT 1 FROM system.replicas
-        WHERE database = 'events' AND table = 'git_merge_repository_projects' AND total_replicas != 1
-            AND (getSetting('insert_quorum_parallel') OR toUInt64OrZero(toString(getSetting('insert_quorum'))) < greatest(total_replicas, 2)))
+        WHERE database = 'events' AND table = 'git_merge_repository_projects' AND zookeeper_exception = ''
+            AND total_replicas > 1 AND active_replicas = total_replicas
+            AND NOT getSetting('insert_quorum_parallel') AND toUInt64OrZero(toString(getSetting('insert_quorum'))) >= total_replicas)
 ) ENGINE = ReplicatedReplacingMergeTree
 PARTITION BY repository_id
 ORDER BY (repository_id, project);
@@ -367,22 +368,46 @@ SELECT answer.1 AS project, answer.2 AS repo, answer.3 AS fault, answer.4 AS ser
                complete UInt8, declarations Array(Tuple(side String, kind String, name Nullable(String), count UInt32)), reason String))))') AS changes
 FROM (
     SELECT arrayJoin((
-        SELECT groupArrayIf(
-                   (project, repo, refusal, refusal = '', if(refusal = '', run_at, NULL), arrayResize(intervals, if(refusal = '', length(intervals), 0)),
-                       arrayResize(changes, if(refusal = '', length(changes), 0))),
-                   project = getSettingOrDefault('SQL_git_merge_project', ''))
-        FROM (
-            SELECT *,
-                   multiIf(fault IN ('query_cache_enabled', 'reader_readonly_1', 'sequential_read_forced'), fault,
-                       named_elsewhere OR registration != '', 'withheld',
-                       fault) AS refusal,
-                   CAST(arrayMap(segment -> (segment.1, segment.2, segment.3, segment.4, segment.5, segment.6, segment.7, segment.8,
-                           if(segment.10 IN ('published_elsewhere', 'registration_ambiguous', 'registration_changed'), 'unknown', segment.9),
-                           if(segment.10 IN ('published_elsewhere', 'registration_ambiguous', 'registration_changed'), 'withheld', segment.10)),
-                       segments), 'Array(Tuple(registration_version UInt32, repository_id Nullable(UInt64), ref String, walk_from_exclusive String,
-                           tip_inclusive String, covered_from DateTime64(3, \'UTC\'), covered_until DateTime64(3, \'UTC\'),
-                           extended_at Nullable(DateTime64(3, \'UTC\')), state LowCardinality(String), reason LowCardinality(String)))') AS intervals
-            FROM events.git_merge_newest))) AS answer)
+        WITH
+            (SELECT 'before' AS moment, groupArray((name, uuid, metadata_modification_time)) AS copies FROM system.tables
+             WHERE database = 'events' AND name IN ('code_repositories', 'git_merge_fact_versions', 'git_merge_publications', 'git_merge_repository_projects')) AS tables_before,
+            (SELECT 'first' AS moment, groupArray((table, total_replicas)) AS copies FROM system.replicas
+             WHERE database = 'events' AND table IN ('code_repositories', 'git_merge_fact_versions', 'git_merge_publications', 'git_merge_repository_projects')
+                 AND is_readonly = 0 AND is_session_expired = 0 AND total_replicas > 1 AND lost_part_count = 0 AND queue_size = 0
+                 AND log_pointer > log_max_index AND length(tables_before.2) >= 0) AS copies_first,
+            (SELECT 'before' AS moment, groupArray((table, total_replicas)) AS copies FROM system.replicas
+             WHERE database = 'events' AND table IN ('code_repositories', 'git_merge_fact_versions', 'git_merge_publications', 'git_merge_repository_projects')
+                 AND is_readonly = 0 AND is_session_expired = 0 AND total_replicas > 1 AND lost_part_count = 0 AND queue_size = 0
+                 AND log_pointer > log_max_index AND length(copies_first.2) >= 0) AS copies_before,
+            (SELECT groupArrayIf(
+                        (project, repo, refusal, refusal = '', if(refusal = '', run_at, NULL), arrayResize(intervals, if(refusal = '', length(intervals), 0)),
+                            arrayResize(changes, if(refusal = '', length(changes), 0))),
+                        project = getSettingOrDefault('SQL_git_merge_project', ''))
+             FROM (
+                 SELECT *,
+                        multiIf(fault IN ('query_cache_enabled', 'reader_readonly_1', 'sequential_read_forced'), fault,
+                            named_elsewhere OR registration != '', 'withheld',
+                            fault) AS refusal,
+                        CAST(arrayMap(segment -> (segment.1, segment.2, segment.3, segment.4, segment.5, segment.6, segment.7, segment.8,
+                                if(segment.10 IN ('published_elsewhere', 'registration_ambiguous', 'registration_changed'), 'unknown', segment.9),
+                                if(segment.10 IN ('published_elsewhere', 'registration_ambiguous', 'registration_changed'), 'withheld', segment.10)),
+                            segments), 'Array(Tuple(registration_version UInt32, repository_id Nullable(UInt64), ref String, walk_from_exclusive String,
+                                tip_inclusive String, covered_from DateTime64(3, \'UTC\'), covered_until DateTime64(3, \'UTC\'),
+                                extended_at Nullable(DateTime64(3, \'UTC\')), state LowCardinality(String), reason LowCardinality(String)))') AS intervals
+                 FROM events.git_merge_newest)
+             WHERE length(copies_before.2) >= 0) AS answers,
+            (SELECT 'after' AS moment, groupArray((table, total_replicas)) AS copies FROM system.replicas
+             WHERE database = 'events' AND table IN ('code_repositories', 'git_merge_fact_versions', 'git_merge_publications', 'git_merge_repository_projects')
+                 AND is_readonly = 0 AND is_session_expired = 0 AND total_replicas > 1 AND lost_part_count = 0 AND queue_size = 0
+                 AND log_pointer > log_max_index AND length(answers) >= 0) AS copies_after,
+            (SELECT 'after' AS moment, groupArray((name, uuid, metadata_modification_time)) AS copies FROM system.tables
+             WHERE database = 'events' AND name IN ('code_repositories', 'git_merge_fact_versions', 'git_merge_publications', 'git_merge_repository_projects')
+                 AND length(copies_after.2) >= 0) AS tables_after,
+            length(tables_before.2) = 4 AND arraySort(tables_before.2) = arraySort(tables_after.2)
+                AND length(copies_first.2) = 4 AND length(arrayDistinct(tupleElement(copies_first.2, 2))) = 1
+                AND arraySort(copies_first.2) = arraySort(copies_before.2) AND arraySort(copies_first.2) = arraySort(copies_after.2) AS whole
+        SELECT arrayMap(row -> (row.1, row.2, if(whole OR row.3 != '', row.3, 'withheld'), row.4 AND whole, if(whole, row.5, NULL),
+                   arrayResize(row.6, if(whole, length(row.6), 0)), arrayResize(row.7, if(whole, length(row.7), 0))), answers))) AS answer)
 SETTINGS select_sequential_consistency = 0, max_rows_to_read = 0, max_bytes_to_read = 0, max_rows_to_read_leaf = 0,
     max_bytes_to_read_leaf = 0, max_rows_in_set = 0, max_bytes_in_set = 0, max_rows_in_join = 0, max_bytes_in_join = 0,
     max_rows_to_group_by = 0, max_rows_to_sort = 0, max_bytes_to_sort = 0;
