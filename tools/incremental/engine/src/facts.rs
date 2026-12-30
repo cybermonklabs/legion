@@ -93,6 +93,14 @@ impl<T: Hash + Eq> Numbers<T> {
         number
     }
 
+    /// The same without a copy of the value where it has a number already.
+    pub fn number_of(&mut self, value: &T) -> u32
+    where
+        T: Clone,
+    {
+        self.find(value).unwrap_or_else(|| self.number(value.clone()))
+    }
+
     /// The number of this value, where it has one.
     pub fn find(&self, value: &T) -> Option<u32> {
         self.by_value.get(value).copied()

@@ -27,6 +27,10 @@ name = "garden"
 path = "examples/garden.rs"
 
 [[example]]
+name = "listing"
+path = "examples/listing.rs"
+
+[[example]]
 name = "native"
 path = "examples/native.rs"
 

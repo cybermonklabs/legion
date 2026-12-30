@@ -169,15 +169,15 @@ impl Shared {
 
     fn units(&self) -> Vec<Unit> {
         let nodes = &self.graph.nodes;
-        let mut units: Vec<Unit> = Vec::with_capacity(nodes.len());
-        for (at, node) in nodes.iter().enumerate().filter(|(_, node)| node.module.is_some()) {
+        let unit = |at: usize| {
+            let node = Some(&nodes[at]).filter(|node| node.module.is_some())?;
             let needs = node.imports.iter().filter(|edge| nodes[edge.node].module.is_some());
             let mut needs: Vec<String> = needs.map(|edge| nodes[edge.node].name.clone()).collect();
             needs.extend(self.loads.get(&at).into_iter().flat_map(|loads| loads.iter()).map(|load| load.step.clone()));
             needs.sort_unstable();
             needs.dedup();
             let list = self.list_of(at);
-            units.push(Unit {
+            Some(Unit {
                 unit: node.name.clone(),
                 asker: None,
                 standpoint: None,
@@ -191,8 +191,9 @@ impl Shared {
                 writes: Vec::new(),
                 sees: Some(vec![Seen::Asked(Question::View(list.clone()))]),
                 views: BTreeMap::from([(list, self.seen(at))]),
-            });
-        }
+            })
+        };
+        let mut units: Vec<Unit> = side_by_side(nodes.len(), unit).into_iter().flatten().collect();
         // The lists of the toolchain's modules belong to no unit alone.
         if let Some(first) = units.first_mut() {
             let of_toolchain = nodes.iter().enumerate().filter(|(_, node)| node.module.is_none());

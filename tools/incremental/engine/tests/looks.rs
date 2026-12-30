@@ -11,6 +11,7 @@ use incremental::plugin::Event;
 use incremental::world::{World, files_read};
 use serde_json::json;
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Mutex, PoisonError};
@@ -27,9 +28,10 @@ static READS: Mutex<()> = Mutex::new(());
 
 const FILES: usize = 40;
 /// How often a path is followed in the run of [`a_path_is_followed_once_for_each_question_where_nothing_changed`]: one for
-/// each of the [`FILES`] questions that are compared, and two for the output of each unit, of which half of the [`UNITS`] make
-/// one more: once to order the units, and once where the unit is kept.
-const FOLLOWED: usize = FILES + 2 * (UNITS + UNITS / 2);
+/// each of the [`FILES`] questions that are compared, one for the output of each unit where it is kept, and one for the
+/// directory of all these outputs in each listing: that of the project, and that of each unit that makes others, as half of the
+/// [`UNITS`] do, each one more.
+const FOLLOWED: usize = FILES + (UNITS + UNITS / 2) + (1 + UNITS / 2);
 const UNITS: usize = 8;
 
 /// Units one behind the other, each of which reads the same files.
@@ -777,7 +779,7 @@ fn what_was_worked_out_of_whose_output_is_read_is_as_if_each_path_were_compared_
     }
     let readers: Vec<Unit> = (0..asked.len()).map(|n| unit(&format!("r{n}"))).collect();
     let want = |makers: &[(&str, &str)]| {
-        let mut want = std::collections::BTreeMap::new();
+        let mut want = BTreeMap::new();
         for (number, question) in asked.iter().enumerate() {
             let (path, below) = match question {
                 Question::File(path) | Question::Link(path) | Question::May(path, _) => (path, false),
@@ -793,7 +795,7 @@ fn what_was_worked_out_of_whose_output_is_read_is_as_if_each_path_were_compared_
             // No result here is one that the plug-in said ([`Unit::writes`]).
             let of =
                 makers.iter().filter(|(_, out)| falls(&scratch.path(out))).map(|(name, _)| ((*name).to_owned(), false));
-            let of: std::collections::BTreeMap<String, bool> = of.collect();
+            let of: BTreeMap<String, bool> = of.collect();
             if !of.is_empty() {
                 want.insert(format!("r{number}"), of);
             }
@@ -806,6 +808,131 @@ fn what_was_worked_out_of_whose_output_is_read_is_as_if_each_path_were_compared_
         assert_eq!(engine.reads(&readers, makers).unwrap(), want(&outputs[..count]), "with {count} outputs");
     }
     assert!(want(&outputs).len() > 10, "{:?}", want(&outputs));
+}
+
+/// `by path` asks about the path of an output, and the answers of `by answer` and `beside` rest on it. Before `late` ran, nobody
+/// made something there. A listing after its end says that all three read from it, though the one before had worked out for each
+/// of these questions that it falls on nothing: the record that `late` wrote between the two counts.
+#[test]
+fn a_unit_that_ended_between_two_listings_is_in_the_second() {
+    let scratch = Scratch::new();
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(..) => layer("the same", &[file("out/late")]),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let asked = match name {
+            "by path" => vec![Asked::Alone(file("out/late"))],
+            "by answer" | "beside" => vec![got(own("param", ""), "the same")],
+            _ => Vec::new(),
+        };
+        let out = format!("out/{name}");
+        scratch.write(&out, name);
+        with_path(done(name, asked), "text", &out)
+    };
+    let readers = ["by path", "by answer", "beside"];
+    let units = [readers.as_slice(), &["late"]].concat().into_iter().map(unit).collect::<Vec<_>>();
+    let mut plugin = Closures::new(units.clone(), answer, run);
+    // Twice, so that the plug-in has said on what the answer rests.
+    for _ in 0..2 {
+        drive(&mut scratch.engine(&mut plugin), &readers.map(str::to_owned), 1).unwrap();
+    }
+    let mut engine = scratch.engine(&mut plugin);
+    let listed = |engine: &mut incremental::engine::Engine| {
+        engine.reads(&units, units.iter().map(|unit| unit.unit.as_str())).unwrap()
+    };
+    assert_eq!(listed(&mut engine), BTreeMap::new(), "`late` made nothing yet");
+    let ends = drive(&mut engine, &["late".to_owned()], 1).unwrap();
+    assert!(matches!(ends["late"], End::Ran(..)), "{ends:?}");
+    let want = readers.map(|reader| (reader.to_owned(), BTreeMap::from([("late".to_owned(), false)])));
+    assert_eq!(listed(&mut engine), BTreeMap::from(want));
+}
+
+/// While an engine is open, a collection takes all records of units that nobody used for long, and another run of `m` writes its
+/// result to another path. So `m` has one record as before, and it names a path that this engine did not know: `r`, which asks
+/// about that one, reads from it.
+#[test]
+fn a_record_that_came_for_one_that_was_collected_says_what_its_unit_makes() {
+    let scratch = Scratch::new();
+    scratch.write("in", "old");
+    let run = |name: &str| {
+        let (asked, out) = match name {
+            "m" => (file("in"), format!("out/{}", scratch.read("in"))),
+            _ => (file("out/new"), "r.out".to_owned()),
+        };
+        scratch.write(&out, name);
+        with_path(done(name, vec![Asked::Alone(asked)]), "text", &out)
+    };
+    let units = [unit("m"), unit("r")];
+    let plugin = || Closures::new(units.to_vec(), |_: Option<&str>, asked: &Question| yes(asked), run);
+    let run_both = || {
+        for name in ["m", "r"] {
+            drive(&mut scratch.engine(&mut plugin()), &[name.to_owned()], 1).unwrap();
+        }
+    };
+    run_both();
+    let mut open_plugin = plugin();
+    let mut open = scratch.engine(&mut open_plugin);
+    let mut listed = || {
+        assert!(open.look_again(&["m", "r"]).unwrap());
+        open.reads(&units, ["m", "r"].into_iter()).unwrap()
+    };
+    assert_eq!(listed(), BTreeMap::new(), "`m` makes `out/old`");
+    let count = || ["m", "r"].map(|name| scratch.store().records(name).len());
+    assert_eq!(count(), [1, 1]);
+    scratch.store().collect(Duration::ZERO, 1).unwrap();
+    assert_eq!(count(), [0, 0]);
+    scratch.write("in", "new");
+    run_both();
+    assert_eq!(count(), [1, 1]);
+    let want = BTreeMap::from([("r".to_owned(), BTreeMap::from([("m".to_owned(), false)]))]);
+    assert_eq!(listed(), want, "`m` makes `out/new`");
+}
+
+/// Two units ask the same question, and its answer rests on the output of `a` for the asker of the one, and on that of `b` for
+/// the asker of the other. Each reads from the maker of what its own answer rests on, whichever of the two is listed first.
+#[test]
+fn whose_output_an_answer_rests_on_is_for_its_asker_alone() {
+    let scratch = Scratch::new();
+    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
+        (Question::Own(..), None) => by_asker(),
+        (Question::Own(..), Some(asker)) => layer("the same", &[file(&format!("out/{asker}"))]),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        let asked = if name.starts_with("of") { vec![got(own("param", ""), "the same")] } else { Vec::new() };
+        scratch.write(&format!("out/{name}"), name);
+        with_path(done(name, asked), "text", &format!("out/{name}"))
+    };
+    let readers = [asker("of a", "a"), asker("of b", "b")];
+    let mut plugin = Closures::new([unit("a"), unit("b")].into_iter().chain(readers.clone()).collect(), answer, run);
+    (0..2).for_each(|_| drop(scratch.drive(&mut plugin)));
+    let mut engine = scratch.engine(&mut plugin);
+    drive(&mut engine, &[], 1).unwrap();
+    let from = |maker: &str| BTreeMap::from([(maker.to_owned(), false)]);
+    let want = BTreeMap::from([("of a".to_owned(), from("a")), ("of b".to_owned(), from("b"))]);
+    for readers in [readers.clone(), readers.clone().into_iter().rev().collect::<Vec<_>>().try_into().unwrap()] {
+        assert_eq!(engine.reads(&readers, ["a", "b"].into_iter()).unwrap(), want);
+    }
+}
+
+/// The first listing knows of no unit that made something, only of a place where the plug-in says that one writes, and compares
+/// the question of `r` with that. The outputs of `m` come with the second listing, and count for the same question.
+#[test]
+fn the_first_outputs_count_for_a_question_that_was_compared_before_them() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(&format!("out/{name}"), name);
+        let asked = if name == "r" { vec![Asked::Alone(file("out/m"))] } else { Vec::new() };
+        with_path(done(name, asked), "text", &format!("out/{name}"))
+    };
+    let mut plugin = Closures::new(vec![unit("m"), unit("r")], |_, asked| yes(asked), run);
+    (0..2).for_each(|_| drop(scratch.drive(&mut plugin)));
+    let mut engine = scratch.engine(&mut plugin);
+    let says = Unit { writes: vec!["elsewhere".into()], ..unit("says") };
+    assert_eq!(engine.reads(&[unit("r"), says], std::iter::empty()).unwrap(), BTreeMap::new());
+    let want = BTreeMap::from([("r".to_owned(), BTreeMap::from([("m".to_owned(), false)]))]);
+    assert_eq!(engine.reads(&[unit("r")], ["m"].into_iter()).unwrap(), want);
 }
 
 /// A plug-in in the process of its host loaded the project before the run: `u` is made from what the load read of `given`,
@@ -849,7 +976,7 @@ fn a_run_ends_with_an_error_where_a_unit_made_anew_what_the_load_of_the_host_had
     };
     assert_eq!(early(&error), (Some("m".to_owned()), "given".to_owned(), Vec::new()));
     assert!(!scratch.path("u.out").exists(), "`u` started after `m` had made what it is given");
-    let ran = |ends: Result<std::collections::BTreeMap<String, End>, incremental::Error>| {
+    let ran = |ends: Result<BTreeMap<String, End>, incremental::Error>| {
         let ends = ends.unwrap_or_else(|error| panic!("{error}"));
         ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..))).map(|(unit, _)| unit).collect::<Vec<_>>()
     };

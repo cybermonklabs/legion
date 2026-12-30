@@ -9,10 +9,10 @@ use crate::apart::apart;
 use crate::facts::{Map, Mix, Set};
 use crate::foreseen::{Answered, Entry, Foreseen, Reach, START, StartPut, kind_in_list, listed_with};
 use crate::hidden::{self, Hidden, Key};
-use crate::message::{Answer, Question};
+use crate::message::{Answer, Own, Question};
 use crate::place::{Below, Places, lexical};
 use crate::profile::{self, Class, Span};
-use crate::start::{ACCEPTED, arguments, environment, host, is_open_for_writing, may, variables};
+use crate::start::{ACCEPTED, arguments, environment, host, is_open_for_writing, may, read_link, variables};
 use crate::stays::Stays;
 use crate::{Error, On, Result};
 use memchr::memmem;
@@ -254,6 +254,13 @@ pub struct Way {
     end: PathBuf,
 }
 
+impl Way {
+    /// Where the path ends, without a link and without `..`.
+    pub fn end(&self) -> &Path {
+        &self.end
+    }
+}
+
 /// The path of a question, or of an output, with all that says what is there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct At {
@@ -323,6 +330,15 @@ impl<'w> Ways<'w> {
         // A right is one of the path itself, however much is written below it.
         let has_below = !matches!(question, Question::File(_) | Question::Link(_) | Question::May(..));
         Some(At { path, has_below, way })
+    }
+
+    /// How the directory with this path leads elsewhere, which is as [`Path::components`] gives it. An output in it that is
+    /// there by its name lies where this ends ([`Ways::of_output`]).
+    pub fn of_dir(&mut self, dir: &Path) -> Option<Rc<Way>> {
+        let (paths, dirs) = self.world.followed.get();
+        self.world.followed.set((paths + 1, dirs));
+        self.left = LINKS;
+        self.dir(dir)
     }
 
     /// Where the output at this path is. An output that is a link is that link: two of them can lead to one file, which
@@ -762,6 +778,29 @@ impl Walk<'_> {
         Some(at)
     }
 
+    /// [`Walk::all`] for a tree in which a unit changed something itself. `is_above` says in which directories it made or removed an
+    /// entry, which gives a directory two equal times. What changed at `end` or later was not the unit.
+    fn all_but(&mut self, at: &Path, whose: &dyn Fn(&Path) -> Whose, is_above: &dyn Fn(&Path) -> bool, end: Moment) {
+        if matches!(whose(at), Whose::Own) {
+            return;
+        }
+        let Ok(there) = self.world.there(at, false) else { return self.see(Since::CannotTell) };
+        let is_by_own = || {
+            let is_of_an_entry = (there.ctime(), there.ctime_nsec()) == (there.mtime(), there.mtime_nsec());
+            let is_by_unit = matches!(whose(at), Whose::Made) || is_above(at) && is_of_an_entry;
+            there.is_dir() && is_by_unit && !end.is_changed(&Stamp::of(&there))
+        };
+        if self.changed(&there) && !is_by_own() {
+            return self.see(Since::Changed);
+        }
+        if there.is_dir() {
+            match names(at) {
+                Ok(entries) => entries.iter().for_each(|entry| self.all_but(&entry.path(), whose, is_above, end)),
+                Err(_) => self.see(Since::CannotTell),
+            }
+        }
+    }
+
     /// Looks at the content of what is at a place: a file, or a directory with all below it.
     fn all(&mut self, at: &Path) {
         let there = self.world.there(at, false);
@@ -1167,9 +1206,9 @@ impl World {
             if !is_fresh {
                 return kept.clone();
             }
-            return fs::read_link(path).ok();
+            return read_link(path).ok();
         }
-        let found = fs::read_link(path).ok();
+        let found = read_link(path).ok();
         if let Some(looks) = &mut *self.looks.borrow_mut() {
             looks.links.insert(bytes(path).to_vec(), found.clone());
             if let Some(by_path) = &mut looks.by_path {
@@ -1321,7 +1360,12 @@ impl World {
     /// Takes what an earlier engine saw, as the store has it.
     pub fn remember(&self, stamps: Stamps) {
         let mut seen = self.seen.borrow_mut();
-        seen.files.extend(stamps.files);
+        // A store knows many files, and to put each into another map takes longer than to read them.
+        if seen.files.is_empty() {
+            seen.files = stamps.files;
+        } else {
+            seen.files.extend(stamps.files);
+        }
         if !stamps.whose.is_empty() {
             seen.whose = stamps.whose;
         }
@@ -1968,6 +2012,17 @@ impl World {
         walk.is
     }
 
+    /// Whether what is at this very place is another one than at this moment, or something below it where `has_below` says so.
+    /// How a path leads there does not count.
+    pub(crate) fn is_new(&self, at: &Path, has_below: bool, moment: Moment) -> bool {
+        let mut walk = Walk { world: self, moment, is_known: false, links: LINKS, is: Since::Same, puts: false };
+        if has_below {
+            walk.all(at);
+            return walk.is == Since::Changed;
+        }
+        self.there(at, false).is_ok_and(|there| walk.changed(&there))
+    }
+
     /// Whether the answer to a question about a file or a directory can have come at or after this moment. That something was
     /// put into a directory, or taken out, changes no answer that only says that the directory is there.
     pub fn came_since(&self, question: &Question, moment: Moment) -> bool {
@@ -2011,6 +2066,50 @@ impl World {
                 _ => walk.see(Since::Changed),
             }
         }
+    }
+
+    /// Whether this content of a tree is still there but for what a unit changed itself, and nothing else in there changed since the
+    /// moment. Something that was in the tree and that the unit changed or removed is missing then, so the rest is not this content.
+    ///
+    /// An entry that the unit makes or removes gives its directory a new time. So nobody sees there that somebody else had an entry in
+    /// the same directory for a while, and a unit that read the names of that directory can have met it. Nor does anybody see that
+    /// another directory was in the place of this one for a while where the unit made an entry in the one above it too. What gave it a
+    /// new time after the unit had ended was somebody else.
+    pub(crate) fn is_but_for_own(&self, question: &Question, content: &str, moment: Moment, unit: &Own) -> bool {
+        let (Question::Tree(path), Some(lists)) = (question, &unit.lists) else { return false };
+        let Some(end) = unit.ended.and_then(|ended| moment.as_of(ended)) else { return false };
+        if unit.changed.is_empty() || moment.is_lost() || !self.foreseen.borrow().is_empty() {
+            return false;
+        }
+        let place = self.place(path);
+        let (Ok(tree), Ok(root)) = (place.canonicalize(), self.root().canonicalize()) else { return false };
+        let own: BTreeMap<PathBuf, bool> =
+            unit.changed.iter().map(|one| (root.join(one), Own::has_below(one))).collect();
+        // Where it may have changed all of it, nothing says what others did there.
+        if is_made_up(&tree) || tree.ancestors().any(|above| own.get(above) == Some(&true)) {
+            return false;
+        }
+        let whose = |at: &Path| match own.get(at) {
+            Some(true) => Whose::Own,
+            Some(false) => Whose::Made,
+            None => Whose::Others,
+        };
+        let above: BTreeSet<&Path> = own.keys().filter_map(|at| at.parent()).collect();
+        let is_made = |at: &Path| matches!(whose(at), Whose::Made);
+        let has_new_time = |at: &Path| above.contains(at) || is_made(at);
+        let is_unseen = |at: &&Path| !is_made(at) && at.parent().is_some_and(|at| above.contains(at));
+        if lists.iter().any(|one| has_new_time(&root.join(one))) || above.iter().any(is_unseen) {
+            return false;
+        }
+        let mut walk = Walk { world: self, moment, is_known: true, links: LINKS, is: Since::Same, puts: false };
+        if let Some(above) = Path::new(path).parent() {
+            walk.follow(self.root().to_owned(), above, true);
+        }
+        walk.all_but(&tree, &whose, &|dir| above.contains(dir), end);
+        let looked = SystemTime::now();
+        walk.is == Since::Same
+            && content_but_for(&tree, &whose, &mut |object, there| self.member(object, there, looked, false))
+                .is_ok_and(|found| found.as_deref() == Some(content))
     }
 
     /// The root.
@@ -2565,11 +2664,29 @@ fn content_where(
     path: &Path,
     digest: &mut dyn FnMut(Object, &Metadata) -> io::Result<String>,
 ) -> std::result::Result<String, Unread> {
+    // Nothing is left out, so there always is one.
+    content_but_for(path, &|_| Whose::Others, digest).map(Option::unwrap_or_default)
+}
+
+/// Whose something in a tree is ([`World::is_but_for_own`]).
+enum Whose {
+    /// A unit changed, made or removed this, and all below it counts as changed by it.
+    Own,
+    /// It only made this directory. What is in there can be of others.
+    Made,
+    Others,
+}
+
+/// [`content_where`] without what is a unit's own. `None` for a directory that it only made and in which nothing is of others.
+fn content_but_for(
+    path: &Path,
+    whose: &dyn Fn(&Path) -> Whose,
+    digest: &mut dyn FnMut(Object, &Metadata) -> io::Result<String>,
+) -> std::result::Result<Option<String>, Unread> {
     let there = fs::metadata(path).map_err(unread(path))?;
     if there.is_file() {
-        return Ok(
-            digest(Object::File(path), &there).map_err(unread(path))? + if is_executable(&there) { " x" } else { "" }
-        );
+        let content = digest(Object::File(path), &there).map_err(unread(path))?;
+        return Ok(Some(content + if is_executable(&there) { " x" } else { "" }));
     }
     if !there.is_dir() {
         return Err(unread(path)(io::Error::other(format!("{} is no file and no directory", path.display()))));
@@ -2577,15 +2694,22 @@ fn content_where(
     let mut list = Vec::new();
     for entry in names(path).map_err(unread(path))? {
         let part = entry.path();
+        if matches!(whose(&part), Whose::Own) {
+            continue;
+        }
         let content = if entry.file_type().map_err(unread(&part))?.is_symlink() {
             [LINK, fs::read_link(&part).map_err(unread(&part))?.as_os_str().as_bytes()].concat()
         } else {
-            content_where(&part, digest)?.into_bytes()
+            let Some(content) = content_but_for(&part, whose, digest)? else { continue };
+            content.into_bytes()
         };
         add(&mut list, &entry.file_name().into_vec());
         add(&mut list, &content);
     }
-    Ok(format!("tree {}", digest(Object::List(&list), &there).map_err(unread(path))?))
+    if list.is_empty() && matches!(whose(path), Whose::Made) {
+        return Ok(None);
+    }
+    digest(Object::List(&list), &there).map(|list| Some(format!("tree {list}"))).map_err(unread(path))
 }
 
 /// The first part of what is at this path that can't be read, for another reason than that it is not there, if there is one.
@@ -2694,7 +2818,7 @@ fn link(path: &Path) -> io::Result<String> {
     if !there.is_symlink() {
         return Ok(kind(there).to_owned());
     }
-    Ok(link_content(fs::read_link(path)?.as_os_str().as_bytes()))
+    Ok(link_content(read_link(path)?.as_os_str().as_bytes()))
 }
 
 fn kind(there: FileType) -> &'static str {
@@ -3157,6 +3281,24 @@ mod tests {
         }
         fs::remove_dir_all(&root).unwrap();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// What an engine learns while it runs comes to what the store knew, and goes before it where both know a file.
+    #[test]
+    fn what_is_learned_is_beside_what_the_store_knew() {
+        let world = World::new("nowhere");
+        let stamp = Stamp::of(&fs::metadata("/").unwrap());
+        let files = |all: &[(&str, u8)]| {
+            let known = |(path, may): &(&str, u8)| (path.into(), Known { stamp, content: None, may: *may });
+            all.iter().map(known).collect()
+        };
+        world.remember(Stamps { files: files(&[("old", 1), ("both", 1)]), whose: "mine".to_owned() });
+        world.learn(Stamps { files: files(&[("both", 2), ("new", 2)]), whose: String::new() });
+        let seen = world.seen();
+        let mut all: Vec<(&Path, u8)> = seen.files.iter().map(|(path, known)| (path.as_path(), known.may)).collect();
+        all.sort_unstable();
+        assert_eq!(all, [("both", 2), ("new", 2), ("old", 1)].map(|(path, may)| (Path::new(path), may)));
+        assert_eq!(seen.whose, "mine");
     }
 
     /// To follow a path, it is looked at as itself, and where that finds no link the same look serves the answer about it. It
