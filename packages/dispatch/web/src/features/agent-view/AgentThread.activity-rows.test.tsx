@@ -364,25 +364,37 @@ describe("a subagent start's line", () => {
     expect(line.textContent).toBe("Read the notes · running");
   });
 
-  test("one child's line has a result control of its own only where the result says what the child's transcript cannot", async () => {
+  test("one child's line has a result control of its own whenever its call has output, and none without", async () => {
     const user = userEvent.setup();
-    const kept = draw([agentCall("call-1")], [started("call-1", [READER])], { open: () => {} });
+    const silent = draw([agentCall("call-1")], [started("call-1", [READER], { output: "" })], {
+      open: () => {},
+    });
     expect(screen.queryByTestId("agent-tool-result-toggle")).toBeNull();
-    expect(screen.getByTestId("agent-tool-call").textContent).not.toContain("three things");
-    kept.unmount();
+    silent.unmount();
 
-    for (const [child, fields] of [
+    for (const [child, fields, open] of [
+      [READER, {}, () => {}],
+      [READER, {}, undefined],
+      [
+        { ...READER, state: "incomplete" },
+        { isError: true, output: "The child stopped: no model", status: "incomplete" },
+        () => {},
+      ],
       [
         { ...READER, state: "failed" },
         { isError: true, output: "The child stopped: no model", status: "failed" },
+        () => {},
       ],
-      [{ id: "reader", state: "completed", title: "Read the notes" }, {}],
+      [{ id: "reader", state: "completed", title: "Read the notes" }, {}, () => {}],
     ] as const) {
       const { unmount } = draw([agentCall("call-1")], [started("call-1", [child], fields)], {
-        open: () => {},
+        ...(open === undefined ? {} : { open }),
       });
       const line = screen.getByTestId("agent-subagent-line");
-      const toggle = within(line).getByTestId("agent-tool-result-toggle");
+      const toggle = within(line.parentElement as HTMLElement).getByTestId(
+        "agent-tool-result-toggle"
+      );
+      expect(line.textContent).not.toContain("result");
       expect(screen.queryByTestId("agent-tool-result")).toBeNull();
       await user.click(toggle);
       expect(toggle.getAttribute("aria-expanded")).toBe("true");
