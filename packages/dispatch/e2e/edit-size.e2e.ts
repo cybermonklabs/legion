@@ -1,6 +1,6 @@
 /** @stack real a near-limit document refuses a browser paste, retains it for the reader and saves a later smaller edit on the Spec and Verification tabs */
 import { getArtifactText } from "./api";
-import { lastSocket } from "./document-checks";
+import { lastSocket, refusalCloses } from "./document-checks";
 import { carriesClocks } from "./document-frames";
 import {
   deleteEditorText,
@@ -97,12 +97,7 @@ test("edit size: three offline edits combined in one frame are all refused and k
       .toBeGreaterThanOrEqual(3);
     await transport.release();
     await expect
-      .poll(() =>
-        transport
-          .closes()
-          .filter((close) => close.code === 4413)
-          .map((close) => close.reason)
-      )
+      .poll(() => refusalCloses(transport).map((close) => close.reason))
       .toEqual(["DOC_TOO_LARGE"]);
     await transport.releaseClientFrames();
     await expect(sizeWarning(page)).toBeVisible();

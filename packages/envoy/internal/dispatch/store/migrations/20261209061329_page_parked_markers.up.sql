@@ -21,7 +21,9 @@
 --                      rows, in its own transaction (docs.landedGuardRewrites); a refusal deletes
 --                      the rows of the clocks it refuses (docs.PgVersioned.refuseDecided); a
 --                      rebuild, a prune and a deletion of the room's stored history
---                      (docs.PgVersioned.Delete) delete them with the history they mark.
+--                      (docs.PgVersioned.Delete) delete them with the history they mark, but a
+--                      prune that keeps the start of a message keeps the rows of its later parts,
+--                      as parts that their sender holds (docs.finishPruneStatement).
 --
 --   doc_refused_clients
 --                      one row per document and Yjs client whose guarded part the check refused,
