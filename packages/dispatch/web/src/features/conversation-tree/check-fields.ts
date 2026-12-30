@@ -1,4 +1,4 @@
-import { blockAttributeLabel, CHECK_WHEN_WORDS } from "../issue-page/page-words";
+import { attributeLabel, CHECK_WHEN_TEXT } from "../issue-page/attribute-words";
 import { TREE_WORDS } from "./tree-words";
 
 const DEFAULT_WHEN = "before_merge";
@@ -30,12 +30,12 @@ export interface FieldLine {
 }
 
 export function fieldLabel(name: string): string {
-  const label = blockAttributeLabel(name);
+  const label = attributeLabel(name);
   return `${label.charAt(0).toUpperCase()}${label.slice(1)}`;
 }
 
 export function checkFields(attributes: Readonly<Record<string, string>>): readonly FieldLine[] {
-  const whenWords: Readonly<Record<string, string>> = CHECK_WHEN_WORDS;
+  const whenWords: Readonly<Record<string, string>> = CHECK_WHEN_TEXT;
   const lines: FieldLine[] = [];
   for (const name of CHECK_FIELD_ORDER) {
     const value = attributes[name]?.trim();
