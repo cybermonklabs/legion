@@ -56,6 +56,7 @@ type copyOptions struct {
 	AfterCopyFills    []string
 	Probe             copyTargetProbe
 	StopAfterSteps    int
+	SkipDumpCounts    bool
 	SearchShardRows   int
 	TextShardBlocks   int64
 	RowShardBlocks    int64
@@ -189,6 +190,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 			return nil, errors.New("the saved copy's write_display_trees mode differs from this invocation")
 		}
 		logger.Printf("resuming copy %s from its saved census", rec.CopyID)
+		if rec.DumpCounts == nil {
+			logger.Printf("copy %s began without the counts of its dump (dump-counts.sql) and goes on without them", rec.CopyID)
+		}
 	}
 	if !opts.SkipMigrate && !opts.ImageMigrated {
 		if err := database.Migrate(ctx); err != nil {
@@ -205,6 +209,10 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		}
 	}
 	if rec == nil {
+		counts, err := requireDumpCounts(ctx, database.Pool, opts, logger)
+		if err != nil {
+			return nil, err
+		}
 		end, err := copyDataEnd(ctx, database.Pool, source)
 		if err != nil {
 			return nil, err
@@ -214,6 +222,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 			return nil, fmt.Errorf("census: %w", err)
 		}
 		rec.Source = source
+		rec.DumpCounts = counts
 		rec.ImageMigrated = opts.ImageMigrated
 		rec.WriteDisplayTrees = opts.ImageMigrated && opts.WriteDisplayTrees
 		openChecks, err := countOpenChecks(ctx, database.Pool)

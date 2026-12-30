@@ -323,6 +323,7 @@ A resumed or reused copy whose scrub left no such record, or was made with other
 Any change to the scrub's code or kept words, other than to a comment, makes earlier copies refuse; `start --reuse-copy` names no private projects, so it compares the rules and the seed alone.
 A database that holds one copy's census refuses every other copy id before it applies a migration or changes a row, since a second would move the times again and lose what the first recorded of the indexes and constraints it dropped.
 Go on with the copy id that the refusal names, or restore the dump afresh and copy it under a new one; a restore that no copy has counted takes any id.
+Before its census a copy also counts what its dump must not hold and stops, with nothing changed, on a private project that `--private-projects` does not name, a login on private rows alone or a document version whose text cannot be read; `psql -X -f dump-counts.sql` gives the same counts of any restored dump.
 After migrations, before its census or any scrub or multiply step, every copy checks the live table and column catalog against its rules.
 The same check runs again on resume; an unclassified column stops the copy with its table and column name, before a progress row or copied row is written.
 When the Dispatch image's migrate step has already completed, `loadgen copy -image-migrated -after-copy-fill search_items` checks compatibility before writing and does not run its compiled migrations.
