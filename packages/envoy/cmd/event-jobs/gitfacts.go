@@ -41,6 +41,7 @@ type gitFactsJob struct {
 	home        string
 	workDir     string
 	backfillPRs map[string][]uint64
+	coverage    *mergeCoverage
 	now         func() time.Time
 }
 
@@ -173,6 +174,10 @@ func runGitFacts(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	covered, err := parseCoverageRepositories(os.Getenv("EVENT_JOBS_COVERAGE_REPOSITORIES"))
+	if err != nil {
+		return err
+	}
 	home, err := os.MkdirTemp(workDir, "git-facts-home-")
 	if err != nil {
 		return err
@@ -191,6 +196,7 @@ func runGitFacts(ctx context.Context) error {
 		home:        home,
 		workDir:     workDir,
 		backfillPRs: backfill,
+		coverage:    newMergeCoverage(store.replicas, covered),
 		now:         time.Now,
 	}
 	return job.run(ctx)
@@ -259,7 +265,10 @@ func (j *gitFactsJob) run(ctx context.Context) error {
 			return errors.Join(fmt.Errorf("git facts stopped at %s: %w", repo.name, err), gitFailures(failed))
 		}
 	}
-	return gitFailures(failed)
+	if j.coverage == nil {
+		return gitFailures(failed)
+	}
+	return errors.Join(gitFailures(failed), j.publishCoverage(ctx))
 }
 
 func gitFailures(failed []string) error {
@@ -488,16 +497,21 @@ func (j *gitFactsJob) backfillList(ctx context.Context, repo codeRepository, at 
 	return list, from, nil
 }
 
+func (j *gitFactsJob) gitFactsDir(ctx context.Context, repository string) (string, error) {
+	dir := filepath.Join(j.workDir, "git-facts", filepath.FromSlash(repository)+".git")
+	if _, err := os.Stat(filepath.Join(dir, "HEAD")); !errors.Is(err, os.ErrNotExist) {
+		return dir, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	_, err := j.gitOutput(ctx, dir, "init", "--quiet", "--bare")
+	return dir, err
+}
+
 func (j *gitFactsJob) fetch(ctx context.Context, repo codeRepository, list []pullState) (*repoRead, error) {
-	dir := filepath.Join(j.workDir, "git-facts", filepath.FromSlash(repo.name)+".git")
-	if _, err := os.Stat(filepath.Join(dir, "HEAD")); errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
-		}
-		if _, err := j.gitOutput(ctx, dir, "init", "--quiet", "--bare"); err != nil {
-			return nil, err
-		}
-	} else if err != nil {
+	dir, err := j.gitFactsDir(ctx, repo.name)
+	if err != nil {
 		return nil, err
 	}
 	refspecs := []string{"+HEAD:refs/facts/base"}

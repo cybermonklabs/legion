@@ -74,7 +74,7 @@ func replicaAddresses(ctx context.Context, host string) ([]string, error) {
 }
 
 func (s *clickhouseCodeStore) settle(ctx context.Context) error {
-	quorum, err := s.coverReplicas(ctx)
+	members, err := s.coverReplicas(ctx, "code_tips")
 	if err != nil {
 		return err
 	}
@@ -88,30 +88,32 @@ func (s *clickhouseCodeStore) settle(ctx context.Context) error {
 			return fmt.Errorf("sync the replica's events.%s: %w", table, err)
 		}
 	}
-	s.quorum = quorum
+	s.quorum = len(members)
 	return nil
 }
 
-const replicaNames = `SELECT replica_name, mapKeys(replica_is_active) AS registered FROM system.replicas
-WHERE database = 'events' AND table = 'code_tips'` + jsonRows
+func replicaNames(table string) string {
+	return `SELECT replica_name, mapKeys(replica_is_active) AS registered FROM system.replicas
+WHERE database = 'events' AND table = ` + quote(table) + jsonRows
+}
 
-func (s *clickhouseCodeStore) coverReplicas(ctx context.Context) (int, error) {
+func (s *clickhouseCodeStore) coverReplicas(ctx context.Context, table string) (map[string]string, error) {
 	var registered []string
 	at := map[string]string{}
 	for i, replica := range s.replicas {
 		rows, err := rowsOf[struct {
 			Name       string   `json:"replica_name"`
 			Registered []string `json:"registered"`
-		}](ctx, replica.client, replicaNames)
+		}](ctx, replica.client, replicaNames(table))
 		if err != nil {
-			return 0, fmt.Errorf("read which replica of events.code_tips answers at %s: %w", replica.address, err)
+			return nil, fmt.Errorf("read which replica of events.%s answers at %s: %w", table, replica.address, err)
 		}
 		if len(rows) != 1 || rows[0].Name == "" {
-			return 0, fmt.Errorf("system.replicas at %s answers %d rows of events.code_tips, want its own replica's", replica.address, len(rows))
+			return nil, fmt.Errorf("system.replicas at %s answers %d rows of events.%s, want its own replica's", replica.address, len(rows), table)
 		}
 		name := rows[0].Name
 		if other, seen := at[name]; seen {
-			return 0, fmt.Errorf("replica %s of events.code_tips answers at both %s and %s", name, other, replica.address)
+			return nil, fmt.Errorf("replica %s of events.%s answers at both %s and %s", name, table, other, replica.address)
 		}
 		at[name] = replica.address
 		if i == 0 {
@@ -127,10 +129,10 @@ func (s *clickhouseCodeStore) coverReplicas(ctx context.Context) (int, error) {
 		if unregistered := slices.DeleteFunc(slices.Clone(reached), func(name string) bool { return slices.Contains(registered, name) }); len(unregistered) > 0 {
 			gaps = append(gaps, fmt.Sprintf("Keeper registers no %v", unregistered))
 		}
-		return 0, fmt.Errorf("the store's host resolves to the replicas %v of events.code_tips, and Keeper registers %v: %s",
-			reached, registered, strings.Join(gaps, "; "))
+		return nil, fmt.Errorf("the store's host resolves to the replicas %v of events.%s, and Keeper registers %v: %s",
+			reached, table, registered, strings.Join(gaps, "; "))
 	}
-	return len(registered), nil
+	return at, nil
 }
 
 const runningStatements = `SELECT query_id FROM system.processes WHERE user = currentUser() AND query_id != queryID()` + jsonRows

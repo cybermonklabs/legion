@@ -103,6 +103,42 @@ That code does not show these limits, which the deployment sets:
 
 - An IPv6 caller's subnet key is not a per-person ceiling: a caller with a larger allocation has multiple buckets.
 
+## Merge coverage of `event-jobs git-facts`
+
+`EVENT_JOBS_COVERAGE_REPOSITORIES` names the repositories whose merge coverage the job publishes, as `owner/name` entries separated by commas or white space.
+Empty, the default, publishes none.
+`cmd/event-jobs/gitfacts_coverage.go` and the `gitfacts_coverage_*.go` files beside it hold the rules.
+The event store must meet these requirements, which that code does not show.
+Where the first is not met, nobody may report that a repository had no proof merges:
+
+- Whatever writes `events.git_merge_proofs` writes each row with a quorum of all replicas, and never writes two results for one commit with one `run_at`.
+  That writer must be shown to meet this first.
+
+- One project registers a repository, and keeps it.
+  Once a second project names the same repository ID, the coverage of both stays unknown, also after the registry is corrected.
+  While the registry's newest version gives a repository to two projects, no reader is served its coverage.
+  A reader gets the fault `withheld` in both cases; only this job and an administrator can read which one it is (`fault` and `registration` in `events.git_merge_newest`).
+
+- Each repository ID is in `events.git_merge_repository_projects` with its project, on every replica, before the project's first row about it.
+  This job stores it there, and the event store refuses the rows of any login that does not: the constraint `named` refuses a claim, a commit, a confirmation or a fact without that name, and the constraint `on_every_replica` takes a name only when the server shows two or more registered replicas, all of them active, and the insert asks for a quorum of all of them.
+  A constraint checks inserts only.
+  So before anyone restores a table, attaches, replaces or drops a partition, deletes rows, changes a constraint or replaces a replica, every reader of `events.git_merge_served` is kept away from each replica that this touches, directly and through every Service.
+  They come back only after each replica was checked again and holds every name and every row.
+  What a reader's query knows of other projects comes from that table and from the registry; it changes neither the reader's counters nor the text of a refusal.
+
+- Every merge since a repository's `start_at` needs a row in `events.git_merge_proofs`.
+
+- While a replica is down, or after the set of replicas changed during a run, the job publishes and confirms nothing.
+  The older publication stays the newest, and is still served if it was confirmed, so a reader also checks its `run_at`.
+  `events.git_merge_served` withholds every answer while its own server's copy of a table waits for rows or lacks a replica that the other tables have; `events.git_merge_newest` does not, so it is for this job alone.
+  A run that stops between its commit and its confirmation leaves the repository unknown (`publication_unconfirmed`) until the next run.
+
+- Apply the event store's `events_20261228200000_git_merge_coverage.sql` before this job runs with a repository named.
+  Its `events.git_merge_publications` must accept the phase `confirm`, and the job's login must be able to read and insert `events.git_merge_repository_projects`.
+
+- A reader gets `events.git_merge_served` through a login that is held to one project, and no other object of the coverage.
+  Any answer that is not served is unknown, whatever its fault says.
+
 ## Recovering a session whose registration key is lost
 
 A registration that presents a key the known-session record does not hold is refused `403 changing the registration principal requires its current key, its current proof, or a token of the person it names`.

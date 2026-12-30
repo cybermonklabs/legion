@@ -43,7 +43,10 @@ Each job reads its settings from the environment:
 
 git-facts also reads:
   EVENT_JOBS_GIT_BACKFILL_PRS     more pull requests for a repository's first run, as
-                                  owner/name#number entries separated by commas or blanks`
+                                  owner/name#number entries separated by commas or blanks
+  EVENT_JOBS_COVERAGE_REPOSITORIES
+                                  the repositories whose merge coverage it publishes, as
+                                  owner/name entries separated by commas or blanks (default none)`
 
 func main() {
 	args := os.Args[1:]

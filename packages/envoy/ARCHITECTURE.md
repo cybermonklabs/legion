@@ -30,6 +30,7 @@ The three share one module, which pins their dependency versions, and one image;
 - `event-jobs git-facts`, in the same binary, also runs apart from the servers.
   It keeps a clone of each listed repository and writes default-branch commits, forward merges, conflicts, review fixes and approvals.
   After a repository's first run, it reads pull request facts from the event store alone.
+  For each repository that `EVENT_JOBS_COVERAGE_REPOSITORIES` names, it reads the pull requests and the branch's updates from GitHub on every run, and publishes the times for which the store holds every merge.
 
 - `event-jobs merge-proofs-job` alone writes `events.git_merge_proofs`.
   It compares first-parent commits of each bound default branch through the tip of its last successful `git-facts` run.

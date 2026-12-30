@@ -39,7 +39,8 @@ func TestCommandRequiresExactlyOneKnownSubcommand(t *testing.T) {
 			cmd := testCommand(t, args...)
 			out, err := cmd.CombinedOutput()
 			if cmd.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), "usage: event-jobs code-survival|git-facts") ||
-				!strings.Contains(string(out), "GITHUB_TOKEN_FILE") || !strings.Contains(string(out), "EVENT_JOBS_GIT_BACKFILL_PRS") {
+				!strings.Contains(string(out), "GITHUB_TOKEN_FILE") || !strings.Contains(string(out), "EVENT_JOBS_GIT_BACKFILL_PRS") ||
+				!strings.Contains(string(out), "EVENT_JOBS_COVERAGE_REPOSITORIES") {
 				t.Fatalf("command with %v = %v, %q; want usage naming the settings and exit 2", args, err, out)
 			}
 		})
@@ -110,16 +111,22 @@ func TestEachJobRefusesEachMissingSettingBeforeStarting(t *testing.T) {
 	}
 }
 
-func TestGitFactsRefusesAMalformedBackfillListBeforeStarting(t *testing.T) {
+func TestGitFactsRefusesAMalformedListBeforeStarting(t *testing.T) {
 	for _, key := range []string{"EVENT_JOBS_CLICKHOUSE_URL", "EVENT_JOBS_CLICKHOUSE_USER", "EVENT_JOBS_CLICKHOUSE_PASSWORD", "GITHUB_TOKEN"} {
 		t.Setenv(key, "unused")
 	}
 	t.Setenv("GITHUB_TOKEN_FILE", "")
 	work := t.TempDir()
 	t.Setenv("EVENT_JOBS_WORK_DIR", work)
-	t.Setenv("EVENT_JOBS_GIT_BACKFILL_PRS", "example-org/example-repo#6417, example-org/example-repo")
-	if err := runGitFacts(context.Background()); err == nil || !strings.Contains(err.Error(), `EVENT_JOBS_GIT_BACKFILL_PRS: "example-org/example-repo" is not owner/name#number`) {
-		t.Fatalf("run = %v; want a refusal naming the setting and the entry", err)
+	for _, setting := range [][3]string{
+		{"EVENT_JOBS_GIT_BACKFILL_PRS", "example-org/example-repo#6417, example-org/example-repo", `EVENT_JOBS_GIT_BACKFILL_PRS: "example-org/example-repo" is not owner/name#number`},
+		{"EVENT_JOBS_COVERAGE_REPOSITORIES", "example-org/example-repo, example-repo", `EVENT_JOBS_COVERAGE_REPOSITORIES: repository "example-repo" is not owner/name`},
+	} {
+		t.Setenv(setting[0], setting[1])
+		if err := runGitFacts(context.Background()); err == nil || !strings.Contains(err.Error(), setting[2]) {
+			t.Fatalf("run = %v; want a refusal naming the setting and the entry", err)
+		}
+		t.Setenv(setting[0], "")
 	}
 	if left, err := os.ReadDir(work); err != nil || len(left) != 0 {
 		t.Fatalf("the refused run left %v, %v in its work directory", left, err)

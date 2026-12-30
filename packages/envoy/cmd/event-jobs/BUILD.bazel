@@ -7,6 +7,10 @@ go_library(
         "codesurvival_github.go",
         "codesurvival_store.go",
         "gitfacts.go",
+        "gitfacts_coverage.go",
+        "gitfacts_coverage_github.go",
+        "gitfacts_coverage_store.go",
+        "gitfacts_coverage_walk.go",
         "gitfacts_github.go",
         "gitfacts_proofs.go",
         "gitfacts_store.go",
@@ -38,6 +42,7 @@ go_library(
         "@com_github_google_go_containerregistry//pkg/v1/remote",
         "@com_github_google_go_containerregistry//pkg/v1/types",
         "@com_github_google_go_github_v93//github",
+        "@com_github_google_uuid//:uuid",
         "@com_github_klauspost_compress//zstd",
     ],
 )
@@ -54,7 +59,66 @@ CONTAINER_PARTS = {
     "event_jobs_git_facts_containers_test": ["TestGitFactsLive"],
 }
 
-CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
+REPLICA_PARTS = {
+    "event_jobs_merge_coverage_bases_test": ["TestMergeCoverageBasesLive"],
+    "event_jobs_merge_coverage_commits_test": ["TestMergeCoverageCommitsLive"],
+    "event_jobs_merge_coverage_copies_test": ["TestMergeCoverageCopiesLive"],
+    "event_jobs_merge_coverage_late_replacements_test": ["TestMergeCoverageLateReplacementsLive"],
+    "event_jobs_merge_coverage_moves_older_test": ["TestMergeCoverageMovesOlderLive"],
+    "event_jobs_merge_coverage_moves_tied_test": ["TestMergeCoverageMovesTiedLive"],
+    "event_jobs_merge_coverage_names_test": ["TestMergeCoverageNamesLive"],
+    "event_jobs_merge_coverage_proofs_test": ["TestMergeCoverageProofsLive"],
+    "event_jobs_merge_coverage_publications_test": ["TestMergeCoveragePublicationsLive"],
+    "event_jobs_merge_coverage_replacements_test": ["TestMergeCoverageReplacementsLive"],
+    "event_jobs_merge_coverage_results_test": ["TestMergeCoverageResultsLive"],
+    "event_jobs_merge_coverage_sources_test": ["TestMergeCoverageSourcesLive"],
+    "event_jobs_merge_coverage_states_test": ["TestMergeCoverageStatesLive"],
+}
+
+COVERAGE_TESTS = [
+    "TestCarryReview",
+    "TestCoverageAsksEveryReplicaForTheOtherProjects",
+    "TestCoverageAsksOfAnIntervalWhatTheReaderAsks",
+    "TestCoverageAttributesDirectPushes",
+    "TestCoverageCarriesOnlyWhatStillHolds",
+    "TestCoverageChecksEveryCarriedFact",
+    "TestCoverageCommitsARenameOnlyAfterTheNewestOfTheFormerName",
+    "TestCoverageCommitsOfOneNumberShareAToken",
+    "TestCoverageCommitsOnlyToTheReplicaSetItOpenedWith",
+    "TestCoverageComparesEveryKeyOfEveryRead",
+    "TestCoverageComparesEveryPassAfterASecondPage",
+    "TestCoverageConfirmsACommitOnlyWhenEveryReplicaHoldsIt",
+    "TestCoverageConfirmsTheCommitOfAStoppedAttempt",
+    "TestCoverageCopiesTheProofResult",
+    "TestCoverageDropsNoFactOfACompleteInterval",
+    "TestCoverageFollowsTheBranch",
+    "TestCoverageFollowsTheRegistry",
+    "TestCoverageInvalidatesAChangedMerge",
+    "TestCoverageIsOffWithoutItsSetting",
+    "TestCoverageJoinsTheRefLogAcrossPages",
+    "TestCoverageKeepsOtherRefsApart",
+    "TestCoverageListsEveryPullRequest",
+    "TestCoverageNamesARepositoryBeforeItsRows",
+    "TestCoverageNeverReadsARefusalAsZero",
+    "TestCoverageOpensOnlyWithEveryReplica",
+    "TestCoverageProvesTheChangeOfAPullRequest",
+    "TestCoverageReadsTheBasesReceiptsOnEveryReplica",
+    "TestCoverageReadsTheClaimsOfTheFactsOnEveryReplica",
+    "TestCoverageRemembersEveryConflict",
+    "TestCoverageStartsAtTheFirstLogEntry",
+    "TestCoverageStopsAtTheSettledBound",
+    "TestCoverageStopsBeforeAMergeWithoutAResult",
+    "TestCoverageStopsOnlyTheRepositoryOfALateCommit",
+    "TestCoverageTakesNoConfirmationForAClaim",
+    "TestCoverageTakesOnlyConfirmedRows",
+    "TestCoverageTakesTheNewestResultOfEveryName",
+    "TestCoverageTrustsNoUnverifiedLogEntry",
+    "TestCoverageWaitsForTheRowOfItsOwnRepository",
+    "TestCoverageWithholdsARepositoryThatAnotherProjectNames",
+    "TestGitFactsRunsCoverageAfterItsFacts",
+]
+
+CONTAINERS = [test for parts in (CONTAINER_PARTS, REPLICA_PARTS) for tests in parts.values() for test in tests]
 
 # keep
 LEAN_TEST_PARTS = {
@@ -159,6 +223,10 @@ go_test(
         "codesurvival_stream_test.go",
         "codesurvival_test.go",
         "codesurvival_token_test.go",
+        "coverage_carry_test.go",
+        "gitfacts_coverage_fixture_test.go",
+        "gitfacts_coverage_live_test.go",
+        "gitfacts_coverage_test.go",
         "gitfacts_fixture_test.go",
         "gitfacts_live_test.go",
         "gitfacts_proofs_test.go",
@@ -179,7 +247,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(CONTAINERS + [test for tests in LEAN_TEST_PARTS.values() for test in tests]),
+        anchored(CONTAINERS + COVERAGE_TESTS + [test for tests in LEAN_TEST_PARTS.values() for test in tests]),
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":event-jobs_lib"],
@@ -188,8 +256,10 @@ go_test(
         "//packages/envoy/internal/codesurvival",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
         "@com_github_google_go_github_v93//github",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
@@ -245,3 +315,38 @@ go_test(
     )
     for name, cases in CONTAINER_PARTS.items()
 ]
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        of = "event-jobs_test",
+        args = [
+            "-test.run",
+            anchored(cases),
+        ],
+        deadline = 60,
+        services = [
+            "clickhouse_replicas",
+            "nats_event_store",
+        ],
+        tags = [
+            "resources:memory:3000",
+        ],
+        tools = ["git"],
+    )
+    for name, cases in REPLICA_PARTS.items()
+]
+
+go_test_part(
+    name = "event_jobs_merge_coverage_test",
+    size = "small",
+    of = "event-jobs_test",
+    args = [
+        "-test.run",
+        anchored(COVERAGE_TESTS),
+    ],
+    deadline = 60,
+    tools = ["git"],
+)
