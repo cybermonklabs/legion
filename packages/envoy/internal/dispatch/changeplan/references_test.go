@@ -1,8 +1,14 @@
 package changeplan
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/agentloop"
 )
 
 func TestAValueForANamedIssueIsNoNewIssue(t *testing.T) {
@@ -58,6 +64,16 @@ func TestAValueForANamedIssueIsNoNewIssue(t *testing.T) {
 			choices: map[string]string{"project:$0": "DEMO", "parent:$0": "DEMO-2", "priority:DEMO-2": "1"},
 			want:    []string{`{"parent":"DEMO-2","project":"DEMO","title":"Write the docs"}`, `{"issue":"DEMO-2","priority":1}`},
 		},
+		"a follow-up an issue owns stays new": {
+			words: "create DEMO-2's follow-up and make DEMO-2 P1", titles: written, yes: []string{"op:create", "op:priority"},
+			choices: map[string]string{"project:$0": "DEMO", "parent:$0": "DEMO-2", "priority:DEMO-2": "1"},
+			want:    []string{`{"parent":"DEMO-2","project":"DEMO","title":"Write the docs"}`, `{"issue":"DEMO-2","priority":1}`},
+		},
+		"a value of an issue it owns is no new issue": {
+			words: "make DEMO-2’s priority P1", yes: []string{"op:create", "op:priority"},
+			choices: map[string]string{"priority:DEMO-2": "1"},
+			want:    []string{`{"issue":"DEMO-2","priority":1}`},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -92,6 +108,9 @@ func TestTheWordsForANewIssue(t *testing.T) {
 		"track the PDF timeout under DEMO-2":            true,
 		"jot down the PDF timeout under DEMO-2":         true,
 		"note the PDF timeout under DEMO-2, make it P1": true,
+		"make DEMO-2's priority P1":                     false,
+		"create DEMO-2's follow-up":                     true,
+		"file DEMO-2’s two docs tasks":                  true,
 	} {
 		if got := asksForNew(words); got != want {
 			t.Errorf("asksForNew(%q) = %v, want %v", words, got, want)
@@ -106,8 +125,11 @@ func TestAnIssueNamedByItsTitleTakesItsRole(t *testing.T) {
 		"DEMO-3": {Key: "DEMO-3", Project: "DEMO", Title: "Dark mode"},
 	}
 	listed := []Issue{
-		{Key: "DEMO-6", Project: "DEMO", Title: "Navigation light wiring"},
-		{Key: "DEMO-7", Project: "DEMO", Title: "Navigation light test"},
+		{Key: "DEMO-1", Project: "DEMO", Title: "Set up the build pipeline", Status: "done"},
+		{Key: "DEMO-6", Project: "DEMO", Title: "Navigation light wiring", Labels: []string{"hardware"}},
+		{Key: "DEMO-7", Project: "DEMO", Title: "Navigation light test", Labels: []string{"hardware"}},
+		{Key: "DEMO-8", Project: "DEMO", Title: "Login loops on Safari", Labels: []string{"bug"}},
+		{Key: "DEMO-9", Project: "DEMO", Title: "Search drops accents", Labels: []string{"bug"}},
 		issues["DEMO-2"], issues["DEMO-3"],
 	}
 	for name, tc := range map[string]struct {
@@ -174,6 +196,17 @@ func TestAnIssueNamedByItsTitleTakesItsRole(t *testing.T) {
 			choices: map[string]string{"assignee:*": "ben@example.com"},
 			want:    []string{`{"assignee":"ben@example.com","issue":"DEMO-7"}`},
 		},
+		"a closed parent": {
+			words: "put DEMO-3 under the Set up the build pipeline issue", yes: []string{"op:parent", "titled", "titled:DEMO-1"},
+			choices: map[string]string{"status": "open", "parent:DEMO-3": "DEMO-1"},
+			want:    []string{`{"issue":"DEMO-3","parent":"DEMO-1"}`},
+		},
+		"a parent without the label of the issues it takes": {
+			words:   "put all open bug issues under the Navigation light test issue",
+			yes:     []string{"op:parent", "described", "titled", "titled:DEMO-7", "label:bug", "others", "DEMO-8", "DEMO-9"},
+			choices: map[string]string{"parent:*": "DEMO-7"},
+			want:    []string{`{"issue":"DEMO-8","parent":"DEMO-7"}`, `{"issue":"DEMO-9","parent":"DEMO-7"}`},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -181,13 +214,25 @@ func TestAnIssueNamedByItsTitleTakesItsRole(t *testing.T) {
 			for _, id := range tc.yes {
 				yes[id] = true
 			}
-			source := scripted{issues: issues, listed: listed, yes: yes, choices: tc.choices, titles: tc.titles,
-				people: []Person{{Email: "ben@example.com", Name: "Ben"}}}
+			source := filtering{scripted{issues: issues, listed: listed, yes: yes, choices: tc.choices, titles: tc.titles,
+				labels: []string{"bug", "hardware"}, people: []Person{{Email: "ben@example.com", Name: "Ben"}}}}
 			if got := planned(t, source, Request{Words: tc.words, Issue: tc.page, Project: "DEMO"}); !slices.Equal(got, tc.want) {
 				t.Fatalf("plan = %s, want %s", got, tc.want)
 			}
 		})
 	}
+}
+
+type filtering struct{ scripted }
+
+func (f filtering) Issues(ctx context.Context, filter Filter) ([]Issue, int, error) {
+	found, _, err := f.scripted.Issues(ctx, filter)
+	found = slices.DeleteFunc(found, func(issue Issue) bool {
+		return filter.Open && issue.Status == "done" || len(filter.Labels) != 0 && !slices.ContainsFunc(filter.Labels, func(label string) bool {
+			return slices.Contains(issue.Labels, label)
+		})
+	})
+	return found, len(found), err
 }
 
 func TestNoTitleIsSearchedWithoutAProjectToLookIn(t *testing.T) {
@@ -203,4 +248,37 @@ func TestNoTitleIsSearchedWithoutAProjectToLookIn(t *testing.T) {
 	if got := planned(t, source, Request{Words: "take this out from under its parent", Issue: "DEMO-3"}); !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
+}
+
+func TestATitleIsSearchedAmongTheIssuesNearestItsWords(t *testing.T) {
+	t.Parallel()
+	var listed []Issue
+	for n := range 80 {
+		listed = append(listed, Issue{Key: fmt.Sprintf("DEMO-%d", 100+n), Project: "DEMO", Title: fmt.Sprintf("Unrelated chore %d", n)})
+	}
+	listed = append(listed, Issue{Key: "DEMO-7", Project: "DEMO", Title: "Navigation light test"})
+	asked := 0
+	source := titleCount{scripted: scripted{
+		issues: map[string]Issue{"DEMO-2": {Key: "DEMO-2", Project: "DEMO", Title: "Login loops"}},
+		listed: listed,
+		yes:    map[string]bool{"op:block": true, "titled": true, "titled:DEMO-7": true, "wait:DEMO-2:DEMO-7": true},
+	}, asked: &asked}
+	want := []string{`{"blocked_by":["DEMO-7"],"issue":"DEMO-2"}`}
+	if got := planned(t, source, Request{Words: "the Navigation light test issue blocks DEMO-2", Project: "DEMO"}); !slices.Equal(got, want) || asked != batchSize {
+		t.Fatalf("plan = %s after %d title questions, want %s after %d", got, asked, want, batchSize)
+	}
+}
+
+type titleCount struct {
+	scripted
+	asked *int
+}
+
+func (c titleCount) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	for id := range questions {
+		if strings.HasPrefix(id, "titled:") {
+			*c.asked++
+		}
+	}
+	return c.scripted.Decide(ctx, state, questions)
 }

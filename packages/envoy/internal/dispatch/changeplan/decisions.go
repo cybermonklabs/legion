@@ -341,18 +341,20 @@ func (p *planner) mention(asked intent) error {
 	if asked.this && p.request.Issue != "" && !slices.Contains(p.named, p.request.Issue) {
 		given++
 	}
-	if !(asked.titled && (ties || asked.create) || ties && !asked.create && given < 2) || len(p.projectOptions()) == 0 {
+	if !(asked.titled && (ties || asked.create) || ties && !asked.create && given < 2) {
 		return nil
 	}
-	filter, _, err := p.filter()
-	if err != nil {
-		return err
-	}
-	candidates, _, err := p.candidates(filter, anyone)
-	if err != nil {
-		return err
+	var candidates []Issue
+	for _, project := range slices.Sorted(maps.Keys(p.projectOptions())) {
+		found, _, err := p.candidates(Filter{Project: project}, anyone)
+		if err != nil {
+			return err
+		}
+		candidates = append(candidates, found...)
 	}
 	candidates = slices.DeleteFunc(candidates, func(issue Issue) bool { return slices.Contains(p.named, issue.Key) })
+	slices.SortStableFunc(candidates, func(a, b Issue) int { return sharedWords(p.said, b.Title) - sharedWords(p.said, a.Title) })
+	candidates = candidates[:min(len(candidates), batchSize)]
 	return p.match(candidates, "titled:", "Is issue `issues.%s` an existing issue that `request` names by its title or subject, and not by its key, in one of these roles: an issue that blocks or waits for another; the parent that issues or a new issue are to go under or become sub-issues of; the issue to split? Compare its title with the words of `request`.", func(key string) {
 		p.named = append(p.named, key)
 	})

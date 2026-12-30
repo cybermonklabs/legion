@@ -36,20 +36,44 @@ var (
 )
 
 func asksForNew(words string) bool {
-	tokens := strings.FieldsFunc(strings.ToLower(words), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' })
+	var tokens []string
+	for _, token := range strings.FieldsFunc(strings.ToLower(words), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("-'’", r)
+	}) {
+		if token = strings.Trim(token, "'’"); token != "" {
+			tokens = append(tokens, token)
+		}
+	}
+	key := func(token string) bool { return keyPattern.FindString(token) == token }
+	owner := func(token string) (string, bool) {
+		for _, mark := range []string{"'s", "’s"} {
+			if named, owns := strings.CutSuffix(token, mark); owns && key(named) {
+				return named, true
+			}
+		}
+		return token, false
+	}
 	refers := func(at int) bool {
-		return at >= 0 && at < len(tokens) && (keyPattern.FindString(tokens[at]) == tokens[at] || slices.Contains(pointing, tokens[at]))
+		if at < 0 || at >= len(tokens) {
+			return false
+		}
+		token, _ := owner(tokens[at])
+		return key(token) || slices.Contains(pointing, token)
+	}
+	noun := func(at int) bool {
+		return slices.ContainsFunc(tokens[at+1:min(len(tokens), at+4)], issueNoun.MatchString)
 	}
 	for at, token := range tokens {
+		_, owns := owner(token)
 		switch {
 		case token == "new", strings.HasPrefix(token, "split"):
 			return true
+		case owns && noun(at):
+			return true
 		case slices.Contains(creating, token) && at+1 < len(tokens) && !refers(at+1):
 			return true
-		case slices.Contains(counting, token) && !(refers(at-1) && at >= 2 && slices.Contains(recasting, tokens[at-2])):
-			if slices.ContainsFunc(tokens[at+1:min(len(tokens), at+4)], issueNoun.MatchString) {
-				return true
-			}
+		case slices.Contains(counting, token) && !(refers(at-1) && at >= 2 && slices.Contains(recasting, tokens[at-2])) && noun(at):
+			return true
 		}
 	}
 	return false
