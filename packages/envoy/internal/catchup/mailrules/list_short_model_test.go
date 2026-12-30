@@ -153,14 +153,15 @@ func TestListShortRuleModel(t *testing.T) {
 	}
 }
 
-type shortBranch struct {
-	state St
-	index int32
-}
-
 type shortParent struct {
 	from int32
 	step int16
+}
+
+type shortBranch struct {
+	state St
+	shortParent
+	index int32
 }
 
 type shortEndingKey struct {
@@ -169,36 +170,28 @@ type shortEndingKey struct {
 	result  string
 }
 
-// shortTally is what one worker counted, so that no worker writes into another's maps.
 type shortTally struct {
-	clipped            int
-	distinct           [2]int
-	endings, single    [2]int
-	classified         map[shortEndingKey]int
-	rejected           map[shortEndingKey]int
-	totals             map[string]int
-	exceptions         map[string]int
-	following          []shortBranch
-	parents            []shortParent
-	at                 int32
-	reason, lastAction string
+	clipped              int
+	distinct             [2]int
+	classified, rejected map[shortEndingKey]int
+	exceptions           map[string]int
+	following            []shortBranch
+	at                   int32
+	reason, lastAction   string
 }
 
 func newShortTally() *shortTally {
-	return &shortTally{classified: map[shortEndingKey]int{}, rejected: map[shortEndingKey]int{}, totals: map[string]int{}, exceptions: map[string]int{}}
+	return &shortTally{classified: map[shortEndingKey]int{}, rejected: map[shortEndingKey]int{}, exceptions: map[string]int{}}
 }
 
 func (w *shortTally) fails(at int32, reason, action string) {
-	if w.reason == "" || at < w.at {
+	if w.reason == "" {
 		w.at, w.reason, w.lastAction = at, reason, action
 	}
 }
 
 const shortShards = 256
 
-// shortSearch counts a state and the state with its two programs exchanged as one if mirror is set.
-// The two have the same steps and the same endings, except where bounds.forever sets the programs apart.
-// With the mirror, two of 62 million states share a key with a chance of about 1 in 7,000.
 type shortSearch struct {
 	seed       maphash.Seed
 	mirror     bool
@@ -232,7 +225,6 @@ func otherProgram(p int8) int8 {
 	return p
 }
 
-// shortSeen keeps a hash for each state, in shards so that the workers seldom wait for one another.
 type shortSeen struct {
 	shards [shortShards]struct {
 		sync.Mutex
@@ -259,14 +251,6 @@ func (s *shortSeen) first(hash uint64) bool {
 	return true
 }
 
-func (s *shortSeen) count() int {
-	n := 0
-	for i := range s.shards {
-		n += len(s.shards[i].hashes)
-	}
-	return n
-}
-
 func (w *shortTally) settles(judged *St, p int, at int32) {
 	w.distinct[p]++
 	for still := range 3 {
@@ -275,16 +259,9 @@ func (w *shortTally) settles(judged *St, p int, at int32) {
 				if off == 1 && who != 1 {
 					continue
 				}
-				w.endings[p]++
-				if who == 0 {
-					w.single[p]++
-				}
 				ending := judged.rest(still, who, off)
 				key := shortEndingKey{p + 1, who, ending.result}
 				w.classified[key]++
-				if ending.result != "" {
-					w.totals[ending.result]++
-				}
 				if ending.exception != "" {
 					w.exceptions[ending.exception]++
 				}
@@ -306,7 +283,7 @@ func (w *shortTally) settles(judged *St, p int, at int32) {
 func searchShortRule(t *testing.T, limit int, mirror string) {
 	t.Helper()
 	initial := firstState()
-	frontier := []shortBranch{{initial, 0}}
+	frontier := []shortBranch{{state: initial}}
 	parents := []shortParent{{-1, 0}}
 	run := &shortSearch{seed: maphash.MakeSeed(), mirror: mirror != "off" && !bound.forever, compare: mirror == "check" && !bound.forever, seen: newShortSeen(), done: newShortSeen()}
 	run.seen.first(run.key(&initial))
@@ -333,7 +310,7 @@ func searchShortRule(t *testing.T, limit int, mirror string) {
 		size := 0
 		for _, w := range workers {
 			size += len(w.following)
-			if w.reason != "" && (failed == nil || w.at < failed.at) {
+			if w.reason != "" {
 				failed = w
 			}
 		}
@@ -344,10 +321,10 @@ func searchShortRule(t *testing.T, limit int, mirror string) {
 		for _, w := range workers {
 			for i := range w.following {
 				w.following[i].index = int32(len(parents))
-				parents = append(parents, w.parents[i])
+				parents = append(parents, w.following[i].shortParent)
 				frontier = append(frontier, w.following[i])
 			}
-			w.following, w.parents = w.following[:0], w.parents[:0]
+			w.following = w.following[:0]
 		}
 		if len(parents) > limit {
 			t.Fatalf("search did not finish its bounds: %d states", len(parents))
@@ -358,8 +335,6 @@ func searchShortRule(t *testing.T, limit int, mirror string) {
 		sum.clipped += w.clipped
 		for p := range sum.distinct {
 			sum.distinct[p] += w.distinct[p]
-			sum.endings[p] += w.endings[p]
-			sum.single[p] += w.single[p]
 		}
 		for key, n := range w.classified {
 			sum.classified[key] += n
@@ -367,14 +342,11 @@ func searchShortRule(t *testing.T, limit int, mirror string) {
 		for key, n := range w.rejected {
 			sum.rejected[key] += n
 		}
-		for key, n := range w.totals {
-			sum.totals[key] += n
-		}
 		for key, n := range w.exceptions {
 			sum.exceptions[key] += n
 		}
 	}
-	tellShortSearch(t, sum, len(parents), run.done.count())
+	tellShortSearch(t, sum, len(parents))
 }
 
 func (w *shortTally) expands(node *shortBranch, run *shortSearch) {
@@ -397,8 +369,7 @@ func (w *shortTally) expands(node *shortBranch, run *shortSearch) {
 			w.fails(at, string(f), action.String())
 		}
 		if run.seen.first(run.key(&next)) {
-			w.parents = append(w.parents, shortParent{at, step})
-			w.following = append(w.following, shortBranch{next, 0})
+			w.following = append(w.following, shortBranch{state: next, shortParent: shortParent{at, step}})
 		}
 	}) {
 		w.clipped++
@@ -427,15 +398,24 @@ func tellShortFailure(t *testing.T, initial St, parents []shortParent, w *shortT
 	t.Fatalf("%s: %s", w.lastAction, w.reason)
 }
 
-func tellShortSearch(t *testing.T, w *shortTally, states, done int) {
+func tellShortSearch(t *testing.T, w *shortTally, states int) {
 	t.Helper()
-	t.Logf("states=%d; distinct endings=%d; log-capacity cuts=%d", states, done, w.clipped)
-	for p := range w.distinct {
-		t.Logf("program=%d distinct endings=%d settlement endings=%d one-program endings=%d", p+1, w.distinct[p], w.endings[p], w.single[p])
-	}
 	keys := make([]shortEndingKey, 0, len(w.classified))
-	for key := range w.classified {
+	var endings, single [2]int
+	totals := map[string]int{}
+	for key, count := range w.classified {
 		keys = append(keys, key)
+		endings[key.program-1] += count
+		if key.running == 0 {
+			single[key.program-1] += count
+		}
+		if key.result != "" {
+			totals[key.result] += count
+		}
+	}
+	t.Logf("states=%d; distinct endings=%d; log-capacity cuts=%d", states, w.distinct[0]+w.distinct[1], w.clipped)
+	for p := range w.distinct {
+		t.Logf("program=%d distinct endings=%d settlement endings=%d one-program endings=%d", p+1, w.distinct[p], endings[p], single[p])
 	}
 	slices.SortFunc(keys, func(a, b shortEndingKey) int {
 		if a.program != b.program {
@@ -455,17 +435,11 @@ func tellShortSearch(t *testing.T, w *shortTally, states, done int) {
 	for _, name := range []string{"same_list_at_old_number", "expired_base"} {
 		t.Logf("accepted missed-mail exception=%s: %d", name, w.exceptions[name])
 	}
-	labels := make([]string, 0, len(w.totals))
-	for label := range w.totals {
-		labels = append(labels, label)
-	}
-	slices.Sort(labels)
-	for _, label := range labels {
-		t.Logf("total classification=%q: %d", label, w.totals[label])
+	for _, label := range slices.Sorted(maps.Keys(totals)) {
+		t.Logf("total classification=%q: %d", label, totals[label])
 	}
 }
 
-// mirrorsAlike compares the steps of a state with those of its mirror image.
 func mirrorsAlike(seed maphash.Seed, s *St) bool {
 	type found struct {
 		next uint64

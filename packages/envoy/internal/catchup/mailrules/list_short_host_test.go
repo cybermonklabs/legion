@@ -70,7 +70,7 @@ func (s *St) req(p int) Req {
 	case 4:
 		r.End = 1
 	}
-	if q.Fs != 0 {
+	if q.Fs != 0 || q.C == 1 {
 		r.Ad, r.Rm = 0, 0
 	}
 	return r

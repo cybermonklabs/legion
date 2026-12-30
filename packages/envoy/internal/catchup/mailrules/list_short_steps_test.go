@@ -121,7 +121,7 @@ func (s *St) losses(yield func(modelAction, St, fault)) {
 			yield(modelAction{kind: actionLogRestore, number: l}, t, "")
 		}
 		if bound.restores != 0 {
-			t.R, t.First, t.Ns = 1, l, 1
+			t.R, t.Back, t.Ns = 1, l, 1
 			t.C = firstState().C
 			t.H, t.NH, t.Rp = [8]Copy{}, 0, Ent{}
 			yield(modelAction{kind: actionBothRestore, number: l}, t, "")

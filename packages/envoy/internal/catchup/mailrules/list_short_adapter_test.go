@@ -174,10 +174,10 @@ func (s *St) reconcile(r Req) (moved bool, d rules.ReconcileDecision, f fault) {
 		Finished: optionalEntry(s.C.E, s.C.G), Before: optionalEntry(s.C.Prev, s.C.PG), Newest: optionalEntry(s.top(), s.G),
 		AtFinished: optionalEntry(s.at(s.C.E.S), s.G), AtRow: optionalEntry(s.at(s.Row.S), s.G),
 		Row: s.row(), RowID: modelID(s.Row.I), RowKnown: true, Fanout: s.place(), WholeWanted: s.mark(),
-		LastCount: uint64(s.C.LC), Now: 1, AllSlicesPlaced: true, RecordsCurrent: s.counts(), BackupReached: s.Pl >= s.First,
+		LastCount: uint64(s.C.LC), Now: 1, AllSlicesPlaced: true, RecordsCurrent: s.counts(), BackupReached: s.Pl >= s.Back,
 		BothStoresChanged: !s.counts(), Start: r.Start != 0, Whole: r.Whole != 0, OpenLostGap: s.Gap != 0,
 	}
-	if r.N != 0 {
+	if r.N != 0 && r.End == 0 {
 		facts.Base = &rules.LogPosition{LogID: modelLogs[r.G], LogSeq: uint64(r.N)}
 		facts.BaseWrite = modelID(r.J)
 		facts.AtBase = &rules.ListBaseRead{LogID: modelLogs[s.G], Number: uint64(r.N), First: uint64(s.First), Leader: true, AllServers: true, SessionMatches: true, Entry: optionalEntry(s.at(r.N), s.G)}
@@ -483,7 +483,11 @@ func (s *St) calls(r Req, waiting int8) (did callResult, a int, lacks bool, f fa
 func (s *St) reads() {
 	s.Pl++
 	if e := s.at(s.Pl); e.I != 0 {
-		if rules.ListPredecessorLost(modelLogs[s.RG], modelID(s.Row.I), rules.LogPosition{LogID: modelLogs[0], LogSeq: 1}, ruleEntry(e, s.G)) {
+		next := ruleEntry(e, s.G)
+		if before := slices.IndexFunc(s.Log[:s.N], func(each Ent) bool { return e.B != 0 && each.I == e.B && each.S < e.S }); before >= 0 {
+			next.Before = uint64(s.Log[before].S)
+		}
+		if rules.ListPredecessorLost(rules.FanoutRowFacts{RowLogID: modelLogs[s.RG], RowID: modelID(s.Row.I), Began: rules.LogPosition{LogID: modelLogs[0]}, Next: next}) {
 			s.noteGap()
 		}
 		s.Row, s.RG = e, s.G

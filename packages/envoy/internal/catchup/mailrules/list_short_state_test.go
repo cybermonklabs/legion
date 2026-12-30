@@ -100,6 +100,7 @@ type St struct {
 	H                 [8]Copy
 	NH                int8
 	Pl, RG, First     int8
+	Back              int8
 	Fl                Send
 	Row, Rp           Ent
 	Q                 [2]Req
@@ -204,13 +205,12 @@ func (s *St) add(e Ent) Ent {
 
 func (s *St) store(e Ent) (Ent, fault) {
 	e = s.add(e)
-	if e.K < 2 && e.F != 0 && (e.J == 0 || e.J == e.I) {
-		return e, "NAMED an entry that is its own first writing carries the number of a first writing"
+	if e.K < 2 && e.F != 0 && (e.J == 0 || e.J == e.I) || e.K == 1 && e.F|e.J != 0 || e.K >= 2 && e.J != 0 && e.J == e.OJ {
+		return e, "NAMED an entry that is its own first writing carries the number or the id of a first writing"
 	}
 	return e, ""
 }
 
-// ownEnd names the own end that an entry shows: the end itself, or the one that a handover repeats.
 func (e Ent) ownEnd() int8 {
 	switch e.K {
 	case 1:

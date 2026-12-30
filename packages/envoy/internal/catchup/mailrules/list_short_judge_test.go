@@ -255,7 +255,7 @@ func (s *St) gone(number, list int8) bool {
 	return number < current.num() && (entry.I == 0 || entry.K == 1) || number <= current.num() && entry.I != 0 && entry.write() != write
 }
 
-func TestShortRuleJudgeSeparatesV3LabelsFromCurrentAcceptance(t *testing.T) {
+func TestShortRuleJudgeSeparatesLabelsFromAcceptance(t *testing.T) {
 	old := bound
 	bound = bounds{}
 	t.Cleanup(func() { bound = old })
