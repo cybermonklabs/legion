@@ -35,8 +35,6 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 		t.Fatal(err)
 	}
 	moved := r.seq + 1
-	// The issue worker reads the child's Dispatch history from its recorded sequence through the event's,
-	// so the stand-in serves that history and shows the move's revision, as Dispatch does.
 	r.board.feed(r.child, r.seq)
 	r.board.place(r.child, "in_progress", r.key, false)
 	r.board.sequence(r.child, "U", moved)
@@ -51,10 +49,6 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 	r.noParentEffects(mark)
 	r.board.startCountingReads()
 	r.publishIssue(r.child, "in_progress", r.key, false)
-	// The issue worker writes nothing to a closed child's record for a move that changes no work. Intake
-	// acknowledges an envelope it refuses without reading anything, so the Dispatch consumer's
-	// acknowledgement together with the worker's read of the child's events shows that the daemon took
-	// the event.
 	r.eventHandled("notifications.dispatch.issue." + r.child + ".issue.updated")
 	events := "/api/v1/issues/" + r.child + "/events"
 	if reads := r.board.stopCountingReads()[events]; reads == 0 {
