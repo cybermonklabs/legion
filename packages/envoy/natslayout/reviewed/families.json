@@ -75,6 +75,14 @@
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
+    "pattern": "notifications.envoy.list.>",
+    "writers": ["catchup-store"],
+    "except": [],
+    "class": "never-joins",
+    "writer_accounts": { "first-hold": ["CATCHUP_STORE"], "containment": ["CATCHUP_STORE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+  },
+  {
     "pattern": "notifications.envoy.retire.>",
     "writers": ["fanout"],
     "except": [],

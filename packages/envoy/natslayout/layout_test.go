@@ -55,12 +55,10 @@ var containmentHolders = map[string]string{
 	"KV_envoy_fanout_liveness":    "STORE",
 	"KV_envoy_session_consumers":  "STORE",
 	"KV_envoy_consumer_repairs":   "STORE",
-	"KV_envoy_session_positions":  "STORE",
+	"KV_envoy_session_records":    "STORE",
 	"KV_envoy_context_records":    "STORE",
 	"KV_envoy_session_marks":      "STORE",
-	"ENVOY_CATCHUP_REQUESTS":      "STORE",
 	"KV_envoy_transfers":          "STORE",
-	"KV_envoy_sender_budget":      "STORE",
 	"ENVOY_CONTROL":               "STORE",
 }
 
@@ -98,7 +96,6 @@ var fixtureContextRows = topology.ContextSourceRows{
 var fixtureReaders = []Reader{
 	{Stream: "KV_envoy_presence", Durable: "fanout-presence-0"},
 	{Stream: "KV_envoy_presence", Durable: "fanout-presence-1"},
-	{Stream: "KV_envoy_session_positions", Durable: "fanout-positions-0"},
 }
 
 func declared(t *testing.T, step Step, in Inputs) Layout {
@@ -667,18 +664,11 @@ func TestTopologyInputsReadsProvisionedFanoutReaders(t *testing.T) {
 			"$JS.API.CONSUMER.RESET.KV_envoy_presence.fanout-presence-1",
 			"$JS.API.CONSUMER.INFO.KV_envoy_presence.fanout-presence-1",
 			"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_presence.fanout-presence-1",
-			"$JS.API.CONSUMER.RESET.KV_envoy_session_positions.fanout-positions-0",
-			"$JS.API.CONSUMER.INFO.KV_envoy_session_positions.fanout-positions-0",
-			"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_session_positions.fanout-positions-0",
 		}, consumerCalls(declared(t, step, in)), step)
 		require.Empty(t, consumerCalls(declared(t, step, none)), step)
 	}
 }
 
-// A context-source stream row with no subject, and a consumer on the presence or position bucket
-// whose durable is no one subject token, are refused where topologyInputs converts the rows, so
-// a fault of topology's own rows never reaches a declaration. Each row's sound twin, the same
-// table with the subject or durable a fixture names, converts.
 func TestTopologyInputsRefusesAMalformedStreamOrReaderRow(t *testing.T) {
 	t.Parallel()
 	stream := func(subject string) ([]topology.Store, topology.ContextSourceRows) {
@@ -697,7 +687,6 @@ func TestTopologyInputsRefusesAMalformedStreamOrReaderRow(t *testing.T) {
 	}{
 		{"stream-no-subject", stream, "envoyctx.deliver.>", ""},
 		{"presence-durable-dotted", reader("envoy_presence"), "fanout-presence-0", "a.b"},
-		{"positions-durable-dotted", reader("envoy_session_positions"), "fanout-positions-0", "fanout.positions"},
 		{"durable-wildcard", reader("envoy_presence"), "fanout-presence-0", "fanout-*"},
 		{"durable-empty", reader("envoy_presence"), "fanout-presence-0", ""},
 	} {
@@ -1254,16 +1243,13 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 
 const fixtureCatchupRequests = "layout.catchup.requests.>"
 
-var catchupDurables = map[string]string{"envoy-catchup": "ENVOY_CATCHUP_REQUESTS", "catchup-retirements": "ENVOY_NOTIFICATIONS"}
-
 func fixtureCatchupInputs() Inputs {
-	single, streamed := topology.ResponseSingleton, topology.ResponseStream
+	single := topology.ResponseSingleton
 	calls := []CatchupStorageCall{
 		{Call: "notifications.envoy.catchup.visibility", Target: "ENVOY_NOTIFICATIONS", Response: single},
 		{Call: "notifications.envoy.deadletter.*.*", Target: "ENVOY_NOTIFICATIONS", Response: single},
-		{Call: fixtureCatchupRequests, Target: "ENVOY_CATCHUP_REQUESTS", Response: single},
 	}
-	for _, stream := range []string{"ENVOY_MAILBOXES", "ENVOY_NOTIFICATIONS", "KV_envoy_context_records", "ENVOY_CATCHUP_REQUESTS", "KV_envoy_transfers", "KV_envoy_session_positions", "KV_envoy_sender_budget"} {
+	for _, stream := range []string{"ENVOY_MAILBOXES", "ENVOY_NOTIFICATIONS", "KV_envoy_context_records", "KV_envoy_transfers", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_session_marks", "KV_envoy_private_projects"} {
 		calls = append(calls, CatchupStorageCall{Call: "$JS.API.STREAM.INFO." + stream, Target: stream, Response: single})
 		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
 			calls = append(calls,
@@ -1272,34 +1258,16 @@ func fixtureCatchupInputs() Inputs {
 			)
 		}
 	}
-	for _, durable := range []string{"envoy-catchup", "catchup-retirements"} {
-		consumer := catchupDurables[durable] + "." + durable
-		calls = append(calls,
-			CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO." + consumer, Target: durable, Response: single},
-			CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT." + consumer, Target: durable, Response: streamed},
-			CatchupStorageCall{Call: "$JS.ACK." + consumer + ".>", Target: durable, Response: single},
-		)
-	}
+	calls = append(calls, CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: topology.ResponseStream})
 	return Inputs{
 		CatchupStorageCalls: calls,
 		CatchupStreamSubjects: map[string][]string{
-			"ENVOY_CATCHUP_REQUESTS": {fixtureCatchupRequests},
-			"ENVOY_NOTIFICATIONS":    {"notifications.envoy.catchup.visibility", "notifications.envoy.deadletter.*.*"},
+			"ENVOY_MAILBOXES":     {fixtureCatchupRequests},
+			"ENVOY_NOTIFICATIONS": {"notifications.envoy.catchup.visibility", "notifications.envoy.deadletter.*.*"},
 		},
 	}
 }
 
-// At each step the catch-up storage account holds catch-up's storage alone and no JetStream, and
-// with catch-up's storage calls it imports exactly each call, same-name from the account that
-// holds the store it targets, a durable's stream for a durable, with $JS.API.INFO from JETSTREAM;
-// each call's export answers a pull with a stream of responses and every other call with one. A
-// call another account imports too, fan-out's info of the position bucket and, at the containment
-// cut, CLIENTS' info of the notification stream, and ROLE's info of that stream, shares that
-// account's export and its zero response. With no calls it imports $JS.API.INFO alone, and every
-// other account imports the same with the calls as without them. Catch-up's three stores sit in
-// JETSTREAM at the first hold and in STORE at the containment cut, where no account but
-// CATCHUP_STORE and the reader accounts imports a JetStream API call, a key or the flow control of
-// one of them: CLIENTS imports none.
 func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T) {
 	t.Parallel()
 	in := fixtureCatchupInputs()
@@ -1308,7 +1276,7 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
 			bare, l := declared(t, step, Inputs{}), declared(t, step, in)
-			for _, stream := range []string{"ENVOY_CATCHUP_REQUESTS", "KV_envoy_transfers", "KV_envoy_sender_budget"} {
+			for _, stream := range []string{"KV_envoy_session_records", "KV_envoy_transfers"} {
 				require.Equal(t, containmentHolderAt(step, stream), holderOf(l, stream), "%s holds %s", step, stream)
 			}
 			store := mustAccount(t, l, "CATCHUP_STORE")
@@ -1323,9 +1291,6 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 			want := []ServiceImport{info}
 			for _, c := range in.CatchupStorageCalls {
 				stream := c.Target
-				if s, durable := catchupDurables[c.Target]; durable {
-					stream = s
-				}
 				holder := holderOf(l, stream)
 				want = append(want, ServiceImport{Subject: c.Call, From: holder})
 				exporter := mustAccount(t, l, holder)
@@ -1339,8 +1304,7 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 			require.Equal(t, []ServiceImport{info}, mustAccount(t, bare, "CATCHUP_STORE").ServiceImports, "CATCHUP_STORE's imports with no calls")
 
 			shared := map[string][]string{
-				"$JS.API.STREAM.INFO.KV_envoy_session_positions": {"FANOUT"},
-				"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS":        {"ROLE"},
+				"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS": {"ROLE"},
 			}
 			if step == StepContainment {
 				shared["$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"] = []string{"CLIENTS", "ROLE"}
@@ -1371,7 +1335,7 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 				}
 				for _, i := range a.ServiceImports {
 					named, _ := jsNames(i.Subject)
-					for _, own := range []string{"ENVOY_CATCHUP_REQUESTS", "KV_envoy_transfers", "KV_envoy_sender_budget"} {
+					for _, own := range []string{"KV_envoy_session_records", "KV_envoy_transfers"} {
 						bucket, kv := strings.CutPrefix(own, "KV_")
 						reaches := named == own || natsgrant.SubjectsOverlap(i.Subject, "$JS.FC."+own+".>") || (kv && natsgrant.SubjectsOverlap(i.Subject, "$KV."+bucket+".>"))
 						require.False(t, reaches, "%s imports %s, which reaches %s", a.Name, i.Subject, own)
@@ -1382,18 +1346,6 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 	}
 }
 
-// A catch-up storage row is refused, naming its call and its target, when its target is none of
-// catch-up's eight stores and two durables, or its call does not name its target: a JetStream API
-// request or an acknowledgement whose stream token is not its target's stream, or, for a durable,
-// whose consumer token is not the durable, and any other call, a put or a stored publish, that no
-// capture of its target's stream holds whole, a durable's included; a call that only overlaps a
-// capture is refused too. A direct get of the control store is refused, naming it, while its two
-// leader reads are taken. A row with no call or no response type is refused. A stream subject the
-// input adds is refused, naming it, when it is given for a bucket, a durable or no stream of
-// catch-up's, is empty, reaches catch-up's census subject, or overlaps a capture of another stream,
-// a bucket's keys, an object store's subjects and another added subject among them. With no
-// captures added, a stored publish on the requests stream, on the mailbox stream, or on a
-// notification subject no stream captures is refused.
 func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T) {
 	t.Parallel()
 	single := topology.ResponseSingleton
@@ -1403,14 +1355,14 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 		streams map[string][]string
 		named   []string
 	}{
-		{"no-catchup-store", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_presence", Target: "KV_envoy_presence", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_presence", "KV_envoy_presence"}},
+		{"no-catchup-store", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_role_outcomes", Target: "KV_envoy_role_outcomes", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_role_outcomes", "KV_envoy_role_outcomes"}},
 		{"control-direct-get", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness", Target: "ENVOY_CONTROL", Response: single}, nil, []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness", "ENVOY_CONTROL"}},
 		{"control-stream-level-direct-get", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.ENVOY_CONTROL", Target: "ENVOY_CONTROL", Response: single}, nil, []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL", "ENVOY_CONTROL"}},
 		{"another-stores-info", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_presence", Target: "KV_envoy_transfers", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_presence", "KV_envoy_transfers"}},
-		{"another-streams-durable", CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_presence.envoy-catchup", Target: "envoy-catchup", Response: topology.ResponseStream}, nil, []string{"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_presence.envoy-catchup", "envoy-catchup"}},
-		{"another-durable", CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO.ENVOY_CATCHUP_REQUESTS.other", Target: "envoy-catchup", Response: single}, nil, []string{"$JS.API.CONSUMER.INFO.ENVOY_CATCHUP_REQUESTS.other", "envoy-catchup"}},
-		{"a-streams-call-for-a-durable", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", Target: "catchup-retirements", Response: single}, nil, []string{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "catchup-retirements"}},
-		{"another-streams-ack", CatchupStorageCall{Call: "$JS.ACK.ENVOY_NOTIFICATIONS.envoy-catchup.>", Target: "envoy-catchup", Response: single}, nil, []string{"$JS.ACK.ENVOY_NOTIFICATIONS.envoy-catchup.>", "envoy-catchup"}},
+		{"retired-durable", CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CATCHUP_REQUESTS.envoy-catchup", Target: "envoy-catchup", Response: topology.ResponseStream}, nil, []string{"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CATCHUP_REQUESTS.envoy-catchup", "envoy-catchup"}},
+		{"retired-requests", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.ENVOY_CATCHUP_REQUESTS", Target: "ENVOY_CATCHUP_REQUESTS", Response: single}, nil, []string{"$JS.API.STREAM.INFO.ENVOY_CATCHUP_REQUESTS", "ENVOY_CATCHUP_REQUESTS"}},
+		{"retired-budget", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_sender_budget", Target: "KV_envoy_sender_budget", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_sender_budget", "KV_envoy_sender_budget"}},
+		{"retired-positions", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_session_positions", Target: "KV_envoy_session_positions", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_session_positions", "KV_envoy_session_positions"}},
 		{"wildcard-stream-token", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.*", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"$JS.API.STREAM.INFO.*", "ENVOY_MAILBOXES"}},
 		{"wildcard-verb", CatchupStorageCall{Call: "$JS.API.STREAM.*.ENVOY_MAILBOXES", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"$JS.API.STREAM.*.ENVOY_MAILBOXES", "ENVOY_MAILBOXES"}},
 		{"account-info", CatchupStorageCall{Call: "$JS.API.INFO", Target: "ENVOY_NOTIFICATIONS", Response: single}, nil, []string{"$JS.API.INFO", "ENVOY_NOTIFICATIONS"}},
@@ -1418,23 +1370,23 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 		{"a-put-on-a-stream", CatchupStorageCall{Call: "$KV.envoy_transfers.k1", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"$KV.envoy_transfers.k1", "ENVOY_MAILBOXES"}},
 		{"census-publish", CatchupStorageCall{Call: "envoy.catchup.census", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"envoy.catchup.census", "ENVOY_MAILBOXES"}},
 		{"uncaptured-publish", CatchupStorageCall{Call: "layout.catchup.other.x", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"layout.catchup.other.x", "ENVOY_MAILBOXES"}},
-		{"publish-overlapping-its-capture", CatchupStorageCall{Call: "layout.catchup.>", Target: "ENVOY_CATCHUP_REQUESTS", Response: single}, nil, []string{"layout.catchup.>", "ENVOY_CATCHUP_REQUESTS"}},
+		{"publish-overlapping-its-capture", CatchupStorageCall{Call: "layout.catchup.>", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"layout.catchup.>", "ENVOY_MAILBOXES"}},
 		{"publish-overlapping-an-added-capture", CatchupStorageCall{Call: "notifications.envoy.>", Target: "ENVOY_NOTIFICATIONS", Response: single}, nil, []string{"notifications.envoy.>", "ENVOY_NOTIFICATIONS"}},
-		{"publish-another-stream-captures", CatchupStorageCall{Call: "notifications.agent.p1.s1", Target: "ENVOY_CATCHUP_REQUESTS", Response: single}, nil, []string{"notifications.agent.p1.s1", "ENVOY_CATCHUP_REQUESTS"}},
-		{"requests-with-no-subjects", CatchupStorageCall{}, map[string][]string{"ENVOY_CATCHUP_REQUESTS": nil}, []string{fixtureCatchupRequests, "ENVOY_CATCHUP_REQUESTS"}},
+		{"publish-another-stream-captures", CatchupStorageCall{Call: "notifications.agent.p1.s1", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"notifications.agent.p1.s1", "ENVOY_MAILBOXES"}},
+		{"requests-with-no-subjects", CatchupStorageCall{Call: fixtureCatchupRequests, Target: "ENVOY_MAILBOXES", Response: single}, map[string][]string{"ENVOY_MAILBOXES": nil}, []string{fixtureCatchupRequests, "ENVOY_MAILBOXES"}},
 		{"publish-with-no-capture-added", CatchupStorageCall{Call: "notifications.envoy.catchup.unplanned", Target: "ENVOY_NOTIFICATIONS", Response: single}, nil, []string{"notifications.envoy.catchup.unplanned", "ENVOY_NOTIFICATIONS"}},
-		{"publish-on-a-durable", CatchupStorageCall{Call: "notifications.envoy.catchup.visibility", Target: "catchup-retirements", Response: single}, nil, []string{"notifications.envoy.catchup.visibility", "catchup-retirements"}},
+		{"retired-retirements", CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.catchup-retirements", Target: "catchup-retirements", Response: single}, nil, []string{"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.catchup-retirements", "catchup-retirements"}},
 		{"no-response-type", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.ENVOY_MAILBOXES", Target: "ENVOY_MAILBOXES"}, nil, []string{"$JS.API.STREAM.INFO.ENVOY_MAILBOXES", "response"}},
 		{"no-call", CatchupStorageCall{Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"names no call", "ENVOY_MAILBOXES"}},
 		{"subjects-of-a-bucket", CatchupStorageCall{}, map[string][]string{"KV_envoy_transfers": {"$KV.envoy_transfers.>"}}, []string{"KV_envoy_transfers"}},
 		{"subjects-of-a-durable", CatchupStorageCall{}, map[string][]string{"envoy-catchup": {"layout.catchup.durable.>"}}, []string{"envoy-catchup"}},
-		{"empty-stream-subject", CatchupStorageCall{}, map[string][]string{"ENVOY_CATCHUP_REQUESTS": {fixtureCatchupRequests, ""}}, []string{"ENVOY_CATCHUP_REQUESTS", "empty subject"}},
+		{"empty-stream-subject", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {fixtureCatchupRequests, ""}}, []string{"ENVOY_MAILBOXES", "empty subject"}},
 		{"census-capture", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"envoy.catchup.census"}}, []string{"ENVOY_MAILBOXES", "envoy.catchup.census"}},
-		{"census-wildcard-capture", CatchupStorageCall{}, map[string][]string{"ENVOY_CATCHUP_REQUESTS": {fixtureCatchupRequests, "envoy.catchup.>"}}, []string{"ENVOY_CATCHUP_REQUESTS", "envoy.catchup.>", "envoy.catchup.census"}},
+		{"census-wildcard-capture", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {fixtureCatchupRequests, "envoy.catchup.>"}}, []string{"ENVOY_MAILBOXES", "envoy.catchup.>", "envoy.catchup.census"}},
 		{"capture-of-another-stream", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"notifications.agent.>"}}, []string{"ENVOY_MAILBOXES", "notifications.agent.>", "ENVOY_NOTIFICATIONS"}},
-		{"capture-of-a-bucket", CatchupStorageCall{}, map[string][]string{"ENVOY_CATCHUP_REQUESTS": {fixtureCatchupRequests, "$KV.envoy_transfers.k1"}}, []string{"ENVOY_CATCHUP_REQUESTS", "$KV.envoy_transfers.k1", "KV_envoy_transfers"}},
+		{"capture-of-a-bucket", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {fixtureCatchupRequests, "$KV.envoy_transfers.k1"}}, []string{"ENVOY_MAILBOXES", "$KV.envoy_transfers.k1", "KV_envoy_transfers"}},
 		{"capture-of-an-object-store", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"$O.envoy_intake_bodies.C.x"}}, []string{"ENVOY_MAILBOXES", "$O.envoy_intake_bodies.C.x", "OBJ_envoy_intake_bodies"}},
-		{"capture-of-another-added", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"layout.catchup.*.r1"}}, []string{"layout.catchup.*.r1", fixtureCatchupRequests}},
+		{"capture-of-another-added", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"notifications.envoy.catchup.*"}}, []string{"notifications.envoy.catchup.*", "ENVOY_NOTIFICATIONS"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1456,7 +1408,7 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 	}
 
 	for _, row := range []CatchupStorageCall{
-		{Call: "layout.catchup.requests.r1", Target: "ENVOY_CATCHUP_REQUESTS", Response: single},
+		{Call: "layout.catchup.requests.r1", Target: "ENVOY_MAILBOXES", Response: single},
 		{Call: "notifications.envoy.mailbox.session.s1", Target: "ENVOY_MAILBOXES", Response: single},
 		{Call: "notifications.envoy.catchup.unplanned", Target: "ENVOY_NOTIFICATIONS", Response: single},
 	} {
@@ -1487,7 +1439,7 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 		t.Parallel()
 		in := fixtureCatchupInputs()
 		for _, verb := range []string{"REMOVE", "EVACUATE"} {
-			in.CatchupStorageCalls = append(in.CatchupStorageCalls, CatchupStorageCall{Call: "$JS.API.CONSUMER.PEER." + verb + ".ENVOY_CATCHUP_REQUESTS.envoy-catchup", Target: "envoy-catchup", Response: single})
+			in.CatchupStorageCalls = append(in.CatchupStorageCalls, CatchupStorageCall{Call: "$JS.API.CONSUMER.PEER." + verb + ".ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: single})
 		}
 		for _, step := range declaredSteps {
 			_, err := Declared(step, in)
