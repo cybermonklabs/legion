@@ -1427,16 +1427,23 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		query, err := listenerwire.ParseSessionsQuery(r.URL.Query())
-		var refusal *listenerwire.SessionsQueryError
-		if errors.As(err, &refusal) {
-			writeJSONError(w, http.StatusBadRequest, refusal.Reason, refusal.Key)
+		query, err := listenerwire.ParseSessionsRawQuery(r.URL.RawQuery)
+		if err != nil {
+			writeSessionsQueryRefusal(w, err)
 			return
 		}
 		page, tokenRefusal := sessionsPageOf(query)
 		if tokenRefusal != nil {
 			writeJSON(w, http.StatusBadRequest, *tokenRefusal)
 			return
+		}
+		if page.paged() {
+			waited, cancelWait := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(sessionsPageCatchUp))
+			caught := page.awaitCopy(waited, w, sessions)
+			cancelWait()
+			if !caught {
+				return
+			}
 		}
 		list := sessions.List
 		readRoles := registry.RolesBySession
@@ -1459,12 +1466,15 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			writeJSONError(w, listenerwire.FaultStatus, err.Error())
 			return
 		}
+		if page.paged() && page.first {
+			page.horizon = sessions.CopyHorizon()
+		}
 		held, err := readRoles()
 		if err != nil {
 			writeBusUnavailable(w, err)
 			return
 		}
-		result := make([]listenerwire.SessionInfo, 0, len(entries))
+		result := make([]listenerwire.SessionInfo, 0, page.capacity(len(entries)))
 		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
 		ctx, cancel := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()

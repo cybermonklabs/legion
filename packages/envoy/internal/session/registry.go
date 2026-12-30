@@ -497,14 +497,28 @@ func (r *SessionRegistry) Servable() error {
 	return r.watcher.Servable()
 }
 
-// WaitCopyHorizon waits until the session copy holds the session bucket as it stood at at.
+// WaitCopyHorizon waits until the session copy follows the session bucket and holds it as it
+// stood at at or later, as kvwatch.Watcher.WaitHorizon does.
 func (r *SessionRegistry) WaitCopyHorizon(ctx context.Context, at kvwatch.Horizon) error {
-	return nil
+	if r.watcher == nil {
+		return nil
+	}
+	return r.watcher.WaitHorizon(ctx, at)
 }
 
-// CopyHorizon is the session copy's place in the session bucket.
+// CopyHorizon is the session copy's place in the session bucket: the stream it follows, and the
+// highest sequence it applied or that a write through this registry stored in it. A copy that
+// holds CopyHorizon by WaitCopyHorizon holds every session this copy held when CopyHorizon was
+// read and the bucket still holds.
 func (r *SessionRegistry) CopyHorizon() kvwatch.Horizon {
-	return kvwatch.Horizon{}
+	if r.watcher == nil {
+		return kvwatch.Horizon{}
+	}
+	horizon := r.watcher.Horizon()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	horizon.Applied = max(horizon.Applied, r.cache.MaxRevision())
+	return horizon
 }
 
 func (r *SessionRegistry) NeedsRead() bool {

@@ -56,8 +56,12 @@ const (
 // body is the same array of SessionInfo, its SessionsTotalHeader holds total (SessionsTotal), and
 // where more matching sessions follow the page, its Link header names the next page
 // (SessionsNextPage), with the same selectors and limit and a new PageToken. A page token is
-// opaque and binds the read to one snapshot: the selectors and the total of its first page, and
-// its place in the order. A client sends only a token that a Link named, under the same
+// opaque and binds the read to its selectors, the total of its first page, its place in the order
+// and its first page's commit horizon: the place in the session bucket that the answering copy
+// held. A listener answers a later page only from a copy that holds the bucket at that horizon,
+// and otherwise answers 503 with Retry-After, so every session the first page counted and the
+// bucket still holds comes on exactly one page, and a session that registers or leaves during the
+// read comes on at most one. A client sends only a token that a Link named, under the same
 // selectors, with any limit, or with none for every matching session after it.
 type SessionsQuery struct {
 	IDs                 []string
@@ -111,23 +115,48 @@ func (q SessionsQuery) Values() url.Values {
 	return values
 }
 
-// ParseSessionsRawQuery reads GET /v1/sessions's raw query as the listener does.
+// ParseSessionsRawQuery reads GET /v1/sessions's raw query as the listener does. It refuses a limit
+// or page_token whose value url.ParseQuery cannot decode, which ParseQuery would drop, and reads
+// the rest as ParseSessionsQuery does; a pair of any other key that does not decode is dropped, as
+// the listener always did.
 func ParseSessionsRawQuery(raw string) (SessionsQuery, error) {
+	for pair := range strings.SplitSeq(raw, "&") {
+		key, value, _ := strings.Cut(pair, "=")
+		name, err := url.QueryUnescape(key)
+		if err != nil || (name != SessionsLimitKey && name != SessionsPageTokenKey) {
+			continue
+		}
+		if _, err := url.QueryUnescape(value); err == nil && !strings.Contains(pair, ";") {
+			continue
+		}
+		if name == SessionsLimitKey {
+			return SessionsQuery{}, limitRefusal()
+		}
+		return SessionsQuery{}, pageTokenRefusal(SessionsPageTokenKey + " does not decode as a query value")
+	}
 	values, _ := url.ParseQuery(raw)
 	return ParseSessionsQuery(values)
 }
 
 // ParseSessionsQuery reads GET /v1/sessions's query as the listener does. A refused query is a
-// *SessionsQueryError.
+// *SessionsQueryError. A query that sends limit, page_token, machine, subagents, untitled, ids or
+// exclude_ids more than once is refused, and so are an empty limit and an empty page_token.
 func ParseSessionsQuery(values url.Values) (SessionsQuery, error) {
 	q := SessionsQuery{
 		IncludeUnresponsive: slices.Contains(strings.Split(values.Get(SessionsIncludeKey), ","), SessionsIncludeUnresponsive),
 		Dir:                 values.Get(SessionsDirKey),
 		Title:               values.Get(SessionsTitleKey),
-		Machine:             values.Get(SessionsMachineKey),
-		PageToken:           values.Get(SessionsPageTokenKey),
 	}
 	var err error
+	if q.Machine, err = sessionsValue(values, SessionsMachineKey); err != nil {
+		return SessionsQuery{}, err
+	}
+	if q.PageToken, err = sessionsValue(values, SessionsPageTokenKey); err != nil {
+		return SessionsQuery{}, err
+	}
+	if values.Has(SessionsPageTokenKey) && q.PageToken == "" {
+		return SessionsQuery{}, pageTokenRefusal(SessionsPageTokenKey + " is empty: send the token a next link named, or no page_token for the first page")
+	}
 	if values.Has(SessionsIDsKey) {
 		if q.IDs, err = sessionIDList(values, SessionsIDsKey); err != nil {
 			return SessionsQuery{}, err
@@ -151,22 +180,49 @@ func ParseSessionsQuery(values url.Values) (SessionsQuery, error) {
 		return SessionsQuery{}, err
 	}
 	q.OmitSubagents, q.OmitUntitled = !keepSubagents, !keepUntitled
-	if limit := values.Get(SessionsLimitKey); limit != "" {
+	if values.Has(SessionsLimitKey) {
+		limit, err := sessionsValue(values, SessionsLimitKey)
+		if err != nil {
+			return SessionsQuery{}, err
+		}
 		if q.Limit, err = strconv.Atoi(limit); err != nil || q.Limit < 1 || q.Limit > MaxSessionPageLimit {
-			return SessionsQuery{}, &SessionsQueryError{Key: SessionsLimitKey, Reason: fmt.Sprintf("%s takes a whole number from 1 to %d", SessionsLimitKey, MaxSessionPageLimit)}
+			return SessionsQuery{}, limitRefusal()
 		}
 	}
 	return q, nil
 }
 
-func sessionIDList(values url.Values, key string) ([]string, error) {
+func limitRefusal() *SessionsQueryError {
+	return &SessionsQueryError{Key: SessionsLimitKey, Reason: fmt.Sprintf("%s takes a whole number from 1 to %d", SessionsLimitKey, MaxSessionPageLimit)}
+}
+
+func pageTokenRefusal(reason string) *SessionsQueryError {
+	return &SessionsQueryError{Key: SessionsPageTokenKey, Code: CodePageTokenInvalid, Reason: reason}
+}
+
+func sessionsValue(values url.Values, key string) (string, error) {
 	sent := values[key]
-	if len(sent) != 1 {
-		return nil, &SessionsQueryError{Key: key, Reason: fmt.Sprintf("send the %s parameter once", key)}
+	if len(sent) > 1 {
+		refusal := &SessionsQueryError{Key: key, Reason: fmt.Sprintf("send the %s parameter once", key)}
+		if key == SessionsPageTokenKey {
+			refusal.Code = CodePageTokenInvalid
+		}
+		return "", refusal
+	}
+	if len(sent) == 0 {
+		return "", nil
+	}
+	return sent[0], nil
+}
+
+func sessionIDList(values url.Values, key string) ([]string, error) {
+	sent, err := sessionsValue(values, key)
+	if err != nil {
+		return nil, err
 	}
 	ids := []string{}
 	seen := map[string]bool{}
-	for field := range strings.SplitSeq(sent[0], ",") {
+	for field := range strings.SplitSeq(sent, ",") {
 		id := strings.TrimSpace(field)
 		if id == "" || seen[id] {
 			continue
@@ -184,7 +240,11 @@ func sessionsFlag(values url.Values, key string) (bool, error) {
 	if !values.Has(key) {
 		return true, nil
 	}
-	switch values.Get(key) {
+	sent, err := sessionsValue(values, key)
+	if err != nil {
+		return false, err
+	}
+	switch sent {
 	case "true":
 		return true, nil
 	case "false":
@@ -196,7 +256,9 @@ func sessionsFlag(values url.Values, key string) (bool, error) {
 // SessionsNextPage reads the target of the one Link with rel="next" in a GET /v1/sessions answer's
 // header. The target is a path-absolute reference, which the client resolves against the request's
 // URL and sends as it is. Without such a link, the page is the read's last and ok is false; ok is
-// also false for a header with more than one such link, since it names no one next page.
+// also false for a header with more than one such link, since it names no one next page, and for
+// a target that is not path-absolute, such as one that names another host. A comma or semicolon
+// inside a quoted parameter value separates nothing.
 func SessionsNextPage(header http.Header) (target string, ok bool) {
 	var targets []string
 	for _, value := range header.Values("Link") {
@@ -207,34 +269,50 @@ func SessionsNextPage(header http.Header) (target string, ok bool) {
 				break
 			}
 			linked, params := rest[1:end], rest[end+1:]
-			rest = ""
-			if comma := strings.IndexByte(params, ','); comma >= 0 {
-				params, rest = params[:comma], strings.TrimSpace(params[comma+1:])
-			}
+			params, rest, _ = cutUnquoted(params, ',')
+			rest = strings.TrimSpace(rest)
 			if nextRelation(params) {
 				targets = append(targets, linked)
 			}
 		}
 	}
-	if len(targets) != 1 {
+	if len(targets) != 1 || !strings.HasPrefix(targets[0], "/") || strings.HasPrefix(targets[0], "//") {
 		return "", false
 	}
 	return targets[0], true
 }
 
 func nextRelation(params string) bool {
-	for param := range strings.SplitSeq(params, ";") {
+	for {
+		param, rest, more := cutUnquoted(params, ';')
 		name, value, found := strings.Cut(strings.TrimSpace(param), "=")
-		if !found || !strings.EqualFold(strings.TrimSpace(name), "rel") {
-			continue
-		}
-		for relation := range strings.FieldsSeq(strings.Trim(strings.TrimSpace(value), `"`)) {
-			if strings.EqualFold(relation, "next") {
-				return true
+		if found && strings.EqualFold(strings.TrimSpace(name), "rel") {
+			for relation := range strings.FieldsSeq(strings.Trim(strings.TrimSpace(value), `"`)) {
+				if strings.EqualFold(relation, "next") {
+					return true
+				}
 			}
 		}
+		if !more {
+			return false
+		}
+		params = rest
 	}
-	return false
+}
+
+func cutUnquoted(s string, separator byte) (before, after string, found bool) {
+	quoted := false
+	for i := 0; i < len(s); i++ {
+		switch {
+		case quoted && s[i] == '\\':
+			i++
+		case s[i] == '"':
+			quoted = !quoted
+		case !quoted && s[i] == separator:
+			return s[:i], s[i+1:], true
+		}
+	}
+	return s, "", false
 }
 
 // SessionsTotal reads total from a GET /v1/sessions page's header: how many sessions the read's
