@@ -148,10 +148,13 @@ def _projects_of(name, tags, words):
          (native.package_name(), name))
 
 def _closures(rules):
-    """The browser spec files of each e2e_import_closure that holds any, by the closure's name."""
+    """The browser spec files of each import closure that holds any, by the closure's name.
+
+    A browser spec group's closure is an e2e_group_closure; e2e_import_closure is the web unit
+    shards' and the rig's runtime check, and holds a browser spec only if one is given to it."""
     closures = {}
     for name, attributes in rules.items():
-        if attributes["kind"] == "e2e_import_closure":
+        if attributes["kind"] in ["e2e_group_closure", "e2e_import_closure"]:
             specs = [_name(spec) for spec in attributes["specs"] if _name(spec).endswith(".e2e.ts")]
             if specs:
                 closures[name] = specs
