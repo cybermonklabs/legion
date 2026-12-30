@@ -7,9 +7,20 @@ import type {
 } from "@legion/contracts/envoy-native";
 import { underLog } from "./follows";
 import type { HostWord } from "./host";
-import { complete, isComplete, isNext, otherMailbox, reread, saveGap } from "./mailbox";
+import { complete, hasPassed, isComplete, isNext, otherMailbox, reread, saveGap } from "./mailbox";
 import { readSessionCopy } from "./read-session-copy";
-import { forget, forgetFrom, giveNext, PUT_OFF_MS, put, putNext, reached, takeWord } from "./row";
+import {
+  forget,
+  forgetFrom,
+  giveNext,
+  holdBack,
+  leave,
+  PUT_OFF_MS,
+  put,
+  putNext,
+  reached,
+  takeWord,
+} from "./row";
 import { refusalOf, remember, restore as restoreRefusals, seen } from "./session-refusals";
 import { later, type Queued, type Session, type Turn, update } from "./session-state";
 
@@ -87,17 +98,20 @@ function queue(turn: Turn, items: readonly Queued[]): void {
         )
     )
     .map((item) => ({ key: "gap" in item ? gapKey(item.gap) : item.mail.message_id, item }));
-  update(turn, {
-    row: put(
-      turn.state.row,
-      named,
-      (one, other) =>
-        !("gap" in one) &&
-        !("gap" in other) &&
-        one.store === other.store &&
-        one.mail.seq < other.mail.seq
-    ),
-  });
+  let row = put(
+    turn.state.row,
+    named,
+    (one, other) =>
+      !("gap" in one) &&
+      !("gap" in other) &&
+      one.store === other.store &&
+      one.mail.seq < other.mail.seq
+  );
+  for (const { key } of named) {
+    const since = turn.state.putAside.get(key);
+    if (since !== undefined && turn.now < since + PUT_OFF_MS) row = holdBack(row, key, since);
+  }
+  update(turn, { row });
 }
 
 export function queueGaps(
@@ -184,6 +198,7 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
   const before = turn.state.mailbox.store;
   const next = isNext(turn.state.mailbox, copy, {
     firstList: turn.state.follows.firstList,
+    now: turn.now,
     isOwn: own,
     isFree: free(turn.state),
     isKnown: known,
@@ -205,8 +220,9 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
 }
 
 export function word(turn: Turn, call: number, answer: HostWord): void {
+  const { row } = turn.state;
   const result = takeWord(
-    turn.state.row,
+    row,
     call,
     answer,
     turn.now,
@@ -231,11 +247,17 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
           : { kind: "agent_input_refused", case: answer.never }
       );
   } else if ("mail" in item && (goes === "read again" || turn.state.mailbox.reading !== "stands")) {
-    const { reading, store } = turn.state.mailbox;
-    const isOfLeftMailbox = reading === "none" && item.store !== store;
+    const { mailbox, putAside, hostPause } = turn.state;
+    const id = item.mail.message_id;
+    const isOfPresent = item.store === mailbox.store;
+    if (!isOfPresent && !hasPassed(mailbox, id)) {
+      const held = [...putAside].filter(([, since]) => turn.now < since + PUT_OFF_MS);
+      update(turn, { row: leave(row, call), putAside: new Map(held).set(id, turn.now) });
+      return;
+    }
     update(turn, {
-      mailbox: reread(turn.state.mailbox),
-      hostPause: isOfLeftMailbox ? turn.state.hostPause : turn.now + PUT_OFF_MS,
+      mailbox: reread(mailbox),
+      hostPause: isOfPresent ? turn.now + PUT_OFF_MS : hostPause,
       row: forgetFrom(turn.state.row, 0, (entry) => "mail" in entry),
     });
     later(turn, turn.now + PUT_OFF_MS);

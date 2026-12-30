@@ -84,7 +84,7 @@ test("section 2: a read whose answer is lost keeps no finished message in memory
   rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(2n) }).run();
   rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(2) } }).run();
   rig.word("m2", "handled");
-  rig.advance(20_000);
+  rig.advance(120_000);
   rig.answer("receipt", {
     mailbox_id: "m1",
     log_id: "l1",

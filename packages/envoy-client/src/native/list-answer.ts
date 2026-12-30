@@ -71,9 +71,7 @@ function isReached(
   { log_id, list_seq }: SessionList
 ): boolean {
   if (base?.log_id !== log_id) return true;
-  return (
-    named !== null && (named === list_seq || (base.list_seq < named && named < list_seq))
-  );
+  return named !== null && (named === list_seq || (base.list_seq < named && named < list_seq));
 }
 
 function counted(state: Follows): Follows {

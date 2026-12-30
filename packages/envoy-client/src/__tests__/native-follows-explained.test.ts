@@ -111,13 +111,16 @@ test("rule 13: a topic that the host's list adds back after a lower list is told
 test.each([
   ["a topic that the host has, taken off and followed again", ["T"], [], ["T"]],
   ["a topic that the host lacks, followed and taken off again", [], ["T"], []],
-])("FO21: two changes of another program under one slow save are both told: %s", (_name, before, between, after) => {
-  const first = send(change(follows(before), [follow("x", "X")]));
-  let state = takeAnswer(first.state, first.call, changed(list(12, between)), 0, () => 0);
-  const second = send(state);
-  state = takeAnswer(second.state, second.call, changed(list(13, after)), 0, () => 0);
-  const lost = [[elsewhere("T")], [], []];
-  const back = [[], [elsewhere("T")], []];
-  expect(words(state)).toEqual(before.length > 0 ? [lost, back] : [back, lost]);
-  expect(saved(state).savedList?.topics).toEqual(after);
-});
+])(
+  "FO21: two changes of another program under one slow save are both told: %s",
+  (_name, before, between, after) => {
+    const first = send(change(follows(before), [follow("x", "X")]));
+    let state = takeAnswer(first.state, first.call, changed(list(12, between)), 0, () => 0);
+    const second = send(state);
+    state = takeAnswer(second.state, second.call, changed(list(13, after)), 0, () => 0);
+    const lost = [[elsewhere("T")], [], []];
+    const back = [[], [elsewhere("T")], []];
+    expect(words(state)).toEqual(before.length > 0 ? [lost, back] : [back, lost]);
+    expect(saved(state).savedList?.topics).toEqual(after);
+  }
+);

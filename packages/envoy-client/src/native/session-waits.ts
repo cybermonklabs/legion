@@ -74,6 +74,13 @@ export function answered({ wait }: Pace, now: number): Pace {
   return wait === undefined ? {} : { wait: { ...startAgain(wait, now), tries: 0 } };
 }
 
+/** @internal After an answer that brings nothing: the call goes again as after any other, and the standstill goes on. */
+export function unmoved({ wait }: Pace, after: Pace, now: number): Pace {
+  if (wait === undefined) return after;
+  const again = after.wait ?? { missingSince: now, tries: 0, until: now };
+  return { ...after, wait: { ...again, since: wait.since } };
+}
+
 /** While nothing asks for the call: a running wait goes on, and a silence can begin only where it ends. */
 export function idle(before: Pace, now: number): Pace {
   const { wait, blockedAt } = before;

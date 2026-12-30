@@ -12,9 +12,15 @@ import {
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence } from "../native/session";
+import type { SessionEvent } from "../native/session-state";
 
 const marked = { id: "t", topic: "T", kind: "follow", wasFollowed: true } as const;
 const savedList = { at: { logId: "l1", listSeq: 10n }, topics: ["T"] };
+const beat = (rig: Rig, word: Partial<ReturnType<typeof known>>): SessionEvent => ({
+  kind: "heartbeat",
+  fence: heartbeatFence(rig.state),
+  mail: { ...known(), ...word },
+});
 
 for (const request of ["wish", "query"] as const) {
   test(`a ${request} learning another log signs in before its wish and accepts clean live mail`, () => {
@@ -185,4 +191,40 @@ test.each([
   live(5);
   expect(rig.calls("list")).toHaveLength(lists + more + 1);
   expect(rig.state.follows.base).toMatchObject({ log_id: "l2", list_seq: 4n });
+});
+
+test.each<[string, (rig: Rig) => SessionEvent]>([
+  ["a heartbeat with another log", (rig) => beat(rig, { log_id: "l2", list_seq: 9n })],
+  ["a heartbeat with another number", (rig) => beat(rig, { list_seq: 9n })],
+  ["a heartbeat without a list", (rig) => beat(rig, { list_seq: null })],
+  ["a heartbeat with replaces_wanted", (rig) => beat(rig, { replaces_wanted: true })],
+  [
+    "a live copy of another log",
+    () => ({
+      kind: "live",
+      own: true,
+      live: { mailbox_id: "m1", copy: copy(1, { log_id: "l2", list_seq: 3n }) },
+    }),
+  ],
+])("LO16: %s starts nothing while the host is asked after no_list, and a later heartbeat settles what is left", (_word, event) => {
+  const host = new SessionRecord({ changes: [], isNew: false });
+  const rig = host.start().answer("list", { status: "no_list" });
+  host.untilAsked(rig);
+  rig.event(event(rig)).advance(180_000);
+  expect(rig.calls("list")).toHaveLength(1);
+  host.whole(rig, [{ id: "t", topic: "T", kind: "follow" }]);
+  host.saveAll(rig);
+  expect(rig.calls("list")).toHaveLength(2);
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: true, whole: true, base: null, add: ["T"] },
+  });
+  rig.answer("list", { ...STORED, list: { ...list, list_seq: 4n, topics: ["T"] } });
+  host.saveAll(rig);
+  expect(rig.acts.filter(({ kind }) => kind === "whole")).toHaveLength(1);
+  expect(rig.calls("list")).toHaveLength(2);
+  rig.event(beat(rig, { list_seq: 9n })).run();
+  expect(rig.calls("list")).toHaveLength(3);
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: false, whole: false, base: { log_id: "l1", list_seq: 4n }, add: [] },
+  });
 });

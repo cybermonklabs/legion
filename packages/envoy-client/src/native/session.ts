@@ -11,7 +11,7 @@ import {
 } from "./follows";
 import { wholeList } from "./list-answer";
 import { askEndFailed, endAsk, saveNews } from "./list-save";
-import { cut, isNext, newMailbox } from "./mailbox";
+import { cut, hearReach, isNext, newMailbox } from "./mailbox";
 import { EMPTY_ROW, forget, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
 import { answer, malformed } from "./session-answers";
 import {
@@ -70,6 +70,7 @@ export function newSession(inputs: {
     attempts: [],
     lanes: { list: {}, mail: {}, receipt: {}, end: {} },
     handledAnswered: null,
+    putAside: new Map(),
     receipts: 0,
     lastHandledTold: false,
     atHost: 0n,
@@ -118,8 +119,9 @@ export function status(state: Session) {
     movedAt: state.movedAt,
     oldestOpen: hostSince(state.row),
     handledAbove: [...state.mailbox.identities.values()].filter(
-      ({ completed, highest }) =>
-        completed !== undefined && highest > (state.mailbox.answered?.seq ?? 0n)
+      ({ completed, numbers }) =>
+        completed !== undefined &&
+        (numbers.get(state.mailbox.store ?? "") ?? 0n) > (state.mailbox.answered?.seq ?? 0n)
     ).length,
     ...state.counters,
   };
@@ -155,8 +157,8 @@ export function step(
     if (turn.state.up && !turn.state.end?.sent) {
       callList(turn);
       callRead(turn);
-      callReceipt(turn);
       callRefusals(turn);
+      callReceipt(turn);
     }
     restLanes(turn);
     watch(turn);
@@ -222,16 +224,9 @@ function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" 
     unknownSince: undefined,
     follows: followsBeat(turn.state.follows, event.fence.list, mail),
   });
-  if (turn.state.mailbox.store === undefined)
-    update(turn, { mailbox: { ...turn.state.mailbox, store: mail.mailbox_id } });
-  else restore(turn, mail.mailbox_id);
-  const reach = mail.newest.get(turn.state.name) ?? 0n;
-  if (
-    turn.state.mailbox.store === mail.mailbox_id &&
-    reach > turn.state.mailbox.reach &&
-    reach > turn.state.mailbox.number.seq
-  )
-    update(turn, { mailbox: { ...turn.state.mailbox, reach } });
+  restore(turn, mail.mailbox_id);
+  const newest = mail.newest.get(turn.state.name) ?? 0n;
+  update(turn, { mailbox: hearReach(turn.state.mailbox, mail.mailbox_id, newest) });
   if (
     mail.gaps &&
     event.fence.receipts === turn.state.receipts &&
@@ -280,6 +275,7 @@ function take(turn: Turn, event: SessionEvent): void {
         { mailbox_id: event.mailbox.id, copy: { seq: event.mailbox.seq }, headers: "unreadable" },
         {
           firstList: turn.state.follows.firstList,
+          now: turn.now,
           isOwn: true,
           isFree: false,
           isKnown: false,

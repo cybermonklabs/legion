@@ -2,8 +2,10 @@ import { endSent, isListWanted, isSignInOwed, retryList, startList } from "./fol
 import {
   handled,
   isPlaceNew,
+  isReadHeard,
   isSafe,
   place,
+  readSent,
   readWanted,
   reread,
   sendPlace,
@@ -77,15 +79,11 @@ export function callRead(turn: Turn): void {
   });
   if (demand === undefined) {
     later(turn, turn.state.hostPause);
-    if (typeof turn.state.mailbox.rest === "object") later(turn, turn.state.mailbox.rest.until);
+    later(turn, turn.state.mailbox.wait?.until);
     return;
   }
-  const { version, isFirst, otherStore, ...request } = demand;
-  update(turn, {
-    attempts: turn.state.attempts.filter(
-      (attempt) => attempt.kind !== "mail" || attempt.read.version === demand.version
-    ),
-  });
+  const { moment, isFirst, otherStore, ...request } = demand;
+  update(turn, { mailbox: readSent(turn.state.mailbox, demand, turn.now) });
   const call = send(turn, { verb: "mail", request }, { kind: "mail", read: demand });
   waiting(turn, "mail", call);
   const reason =
@@ -95,7 +93,7 @@ export function callRead(turn: Turn): void {
         ? "gaps"
         : turn.state.mailbox.isReadOwed
           ? "recovery"
-          : turn.state.mailbox.rest !== "none"
+          : turn.state.mailbox.hasMore
             ? "page"
             : "reach";
   update(turn, {
@@ -111,7 +109,7 @@ export function callRead(turn: Turn): void {
 
 function receiptOf(state: Session) {
   const spot = place(state.mailbox);
-  const host = handled(state.mailbox);
+  const host = handled(state.mailbox, state.follows.base?.log_id);
   const newest =
     host === null
       ? null
@@ -124,8 +122,9 @@ function receiptOf(state: Session) {
 
 function hasReceipt(state: Session): boolean {
   return state.mailbox.reading === "none"
-    ? [...state.mailbox.identities.values()].some(({ completed }) => completed !== undefined) ||
-        state.mailbox.savedGaps.length > 0
+    ? [...state.mailbox.identities.values()].some(
+        ({ completed, numbers }) => completed !== undefined && numbers.size > 0
+      ) || state.mailbox.savedGaps.length > 0
     : receiptOf(state) !== undefined;
 }
 
@@ -151,10 +150,13 @@ export function restLanes(turn: Turn): void {
     if (wants[kind]) continue;
     const pace = idle(lanes[kind], turn.now);
     if (pace !== lanes[kind]) lane(turn, kind, pace);
-    if (kind === "mail" && pace.wait === undefined && pace.blockedAt === undefined)
-      update(turn, { attempts: turn.state.attempts.filter((attempt) => attempt.kind !== kind) });
     later(turn, pace.wait?.until);
   }
+  update(turn, {
+    attempts: turn.state.attempts.filter(
+      (attempt) => attempt.kind !== "mail" || isReadHeard(mailbox, attempt.read, turn.now)
+    ),
+  });
 }
 
 export function callReceipt(turn: Turn): void {
@@ -228,8 +230,8 @@ export function callEnds(turn: Turn): void {
   if (end === undefined || turn.now >= end.last) return;
   if (!end.sent) {
     if (turn.state.up && turn.now >= end.sendAt) {
-      callReceipt(turn);
       callRefusals(turn);
+      callReceipt(turn);
     }
     const isSigningIn =
       end.forever &&

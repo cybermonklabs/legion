@@ -234,21 +234,23 @@ test("GP4: a receipt for a later message never confirms a gap the host has not s
 });
 
 for (const isLater of [false, true]) {
-  test(`GP1: a confirmed gap in the page of a read asked for ${isLater ? "later is new" : "before is not given again"}`, () => {
+  test(`GP1: a confirmed gap in the page of a read asked for ${isLater ? "later" : "before"} is not given again, and one more receipt names it`, () => {
     const rig = idle();
     const mail = { ...known(), gaps: true };
     rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
     const first = rig.last("mail").call;
     rig.advance(rig.now + 5_000);
     const second = rig.last("mail").call;
-    const answer = (call: number) => {
-      const result = page([], 0n, { gaps: [gap()] });
+    const answer = (call: number, gaps = [gap()]) => {
+      const result = page([], 0n, { gaps });
       rig.event({ kind: "answer", call, answer: { request_id: `${call}`, result } }).run();
     };
     answer(first);
     giveGap(rig, "handled");
+    if (isLater) answer(second, []);
     ack(rig);
     const given = rig.given().length;
+    const receipts = rig.calls("receipt").length;
     if (isLater) {
       rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
       rig.advance(rig.now + 60_000);
@@ -256,7 +258,9 @@ for (const isLater of [false, true]) {
     const asked = rig.last("mail").call;
     expect(asked > second).toBe(isLater);
     answer(asked);
-    expect(rig.given().slice(given)).toHaveLength(isLater ? 1 : 0);
+    expect(rig.given()).toHaveLength(given);
+    expect(rig.calls("receipt")).toHaveLength(receipts + 1);
+    expect(currentReceipt(rig).gaps).toEqual([gap()]);
   });
 }
 

@@ -141,6 +141,23 @@ export function takeWord<T>(
   };
 }
 
+/** @internal The word of a call that no longer concerns this row: its entry goes, and it pauses nothing. */
+export function leave<T>(row: Row<T>, call: number): Row<T> {
+  return { ...row, entries: row.entries.filter((entry) => !isOfCall(entry, call)) };
+}
+
+/** @internal An entry that was put off at `since`, before it came into this row: its pause runs from then. */
+export function holdBack<T>(row: Row<T>, key: string, since: number): Row<T> {
+  return {
+    ...row,
+    entries: row.entries.map((entry) =>
+      entry.key === key && isWaiting(entry) ? { ...entry, place: PUT_OFF } : entry
+    ),
+    paused: true,
+    answeredAt: row.paused ? Math.max(row.answeredAt, since) : since,
+  };
+}
+
 export function markFailed<T>(
   row: Row<T>,
   call: number

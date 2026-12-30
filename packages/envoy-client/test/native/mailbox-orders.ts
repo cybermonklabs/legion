@@ -3,12 +3,15 @@ import {
   acknowledge,
   complete,
   cut,
+  giveUpRead,
+  hearReach,
   isComplete,
   isNext,
   type Mailbox,
   newMailbox,
   otherMailbox,
   outdateReads,
+  readSent,
   readWanted,
   reread,
   saveGap,
@@ -41,11 +44,12 @@ export class MailboxOrder {
   }
 
   get openReads(): number {
-    return this.#reads.size;
+    return this.#reads.triesOf(this.#mailbox);
   }
 
   passes(ms: number): boolean {
     this.#now += ms;
+    this.#reads.givesUp(this.#mailbox, this.#now);
     this.host.gives(this.#now);
     return true;
   }
@@ -83,9 +87,10 @@ export class MailboxOrder {
     if (copy.kind !== "gap" && next.kind === "give")
       this.host.takes({ gaps: [], copies: [copy] }, store, this.#now);
     if (copy.kind !== "gap" && next.kind === "known") this.#refusesAgain([copy], store);
-    if (next.kind === "list") {
+    if ("log_id" in copy && copy.log_id !== this.#firstList.log_id) {
       this.#signsIn();
       this.#mailbox = cut(this.#mailbox);
+      this.#reads.drops();
       this.#judge.cuts();
     }
     return this.#ends();
@@ -96,6 +101,7 @@ export class MailboxOrder {
     const demand = readWanted(this.#mailbox, gate);
     const question = this.#judge.asks(demand, gate);
     if (demand === undefined || question === undefined) return false;
+    this.#mailbox = readSent(this.#mailbox, demand, this.#now);
     this.#reads.asks({ demand, question, isForGaps: this.#isGapDue });
     return true;
   }
@@ -108,10 +114,13 @@ export class MailboxOrder {
     const read = this.#reads.answers(which);
     if (read === undefined) return false;
     const { demand, question, isForGaps, answer } = read;
-    if ("other" in answer) return this.#moves(answer.other);
+    if ("other" in answer) {
+      this.#mailbox = giveUpRead(this.#mailbox, demand);
+      return this.#moves(answer.other);
+    }
     const keep = this.host.keeps(answer.mailbox_id === this.#mailbox.store);
-    const isOpen = this.openReads > 0;
-    const next = takePage(this.#mailbox, demand, answer, keep, this.#now, () => 0.5, isOpen);
+    this.#receipts.sees(demand, answer);
+    const next = takePage(this.#mailbox, demand, answer, keep, this.#now, () => 0.5);
     this.#mailbox = next.state;
     const gaps = next.gaps.filter((gap) => !this.host.has(gapName(gap)));
     const isTaken = next.kind === "page";
@@ -186,10 +195,9 @@ export class MailboxOrder {
   receiptIsAnswered(): boolean {
     const result = this.#receipts.answers(this.#mailbox);
     if (result === undefined) return false;
-    const { sent, answer } = result;
+    const { sent, call, answer } = result;
     if ("other" in answer) return this.#moves(answer.other);
-    this.#mailbox = acknowledge(this.#mailbox, answer, sent.gaps, this.openReads > 0, sent.store);
-    this.#reads.confirms(sent.gaps);
+    this.#mailbox = acknowledge(this.#mailbox, call, answer, this.#now);
     if (sent.store === this.#mailbox.store)
       this.#receipts.told = sent.handled ?? this.#receipts.told;
     this.#judge.answers(sent, answer.seq, this.#now);
@@ -230,11 +238,10 @@ export class MailboxOrder {
 
   beats(): boolean {
     const { store, last, log, gaps } = this.service;
-    if (this.#mailbox.store === undefined) this.#mailbox = { ...this.#mailbox, store };
     this.#moves(store);
     if (this.#firstList.log_id !== log) this.#signsIn();
     if (store === this.#mailbox.store) {
-      if (last > (this.#judge.number ?? 0n)) this.#mailbox = { ...this.#mailbox, reach: last };
+      this.#mailbox = hearReach(this.#mailbox, store, last);
       this.#judge.hears(last);
     }
     const isKnown = this.host.hasGap || this.#mailbox.savedGaps.length > 0;
@@ -256,7 +263,7 @@ export class MailboxOrder {
   }
 
   #settles(): boolean {
-    this.#now += DAY_MS;
+    if (this.#reads.size === 0) this.#now += DAY_MS;
     const ends = (): boolean => this.says("handled", 0) || this.refusalIsAnswered();
     if ((!this.host.isSlow && ends()) || this.host.gives(this.#now)) return true;
     this.judges("whole");
@@ -292,7 +299,7 @@ export class MailboxOrder {
   }
 
   #ends(): boolean {
-    this.#judge.forgets(this.openReads > 0);
+    this.#judge.forgets(this.#reads.size > 0);
     return true;
   }
 }

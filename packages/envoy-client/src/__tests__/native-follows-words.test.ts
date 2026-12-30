@@ -248,9 +248,7 @@ test("rule 10: a waiting end explains a topic that is gone, also below a newer f
     remembered(hostList(["X"]), { changes: [follow("follow-x", "X")] }),
     changed(list(11))
   );
-  expect(unanswered.news[0]?.news.takenOff).toEqual([
-    { topic: "X", reason: "changed_elsewhere" },
-  ]);
+  expect(unanswered.news[0]?.news.takenOff).toEqual([{ topic: "X", reason: "changed_elsewhere" }]);
   const explained = answer(
     remembered(hostList(["X"]), { changes: [unfollow("end-x", "X"), follow("follow-x", "X")] }),
     changed(list(11))
