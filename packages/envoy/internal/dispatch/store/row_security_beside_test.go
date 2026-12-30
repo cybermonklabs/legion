@@ -81,7 +81,7 @@ func linkReadProblems(t *testing.T, tx pgx.Tx) []string {
 		want   []string
 	}{
 		{"a full member outside the private project", Viewer{Sees: public, Open: true}, []string{seenHead}},
-		{"a full member who sees every project", Viewer{Sees: append(slices.Clone(public), "HUSHED"), EveryProject: true, Open: true}, everyLinkRead()},
+		{"a full member who sees every project", Viewer{Sees: append(slices.Clone(public), "HUSHED"), Open: true}, everyLinkRead()},
 		{"a member held to the public project", Viewer{Sees: []string{"BESIDE"}}, []string{seenHead}},
 		{"a member held to the private project", Viewer{Sees: []string{"HUSHED"}}, []string{hiddenInSeenRepo, hiddenOfSeenNumber, hiddenHead}},
 	} {

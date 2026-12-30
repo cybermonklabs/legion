@@ -67,7 +67,7 @@ func relationshipSeed(t *testing.T, database *Store, names []string) {
 			if pending[table.name] == nil {
 				continue
 			}
-			if err := seedRows(ctx, conn, table, t.Logf); err != nil {
+			if err := seedContentTable(t, ctx, conn, table, func(string) map[string]string { return nil }); err != nil {
 				failures[table.name] = err
 			} else {
 				delete(pending, table.name)

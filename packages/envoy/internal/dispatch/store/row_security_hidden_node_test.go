@@ -49,10 +49,3 @@ func TestAnOutsiderReadsNoNodeOfAHiddenItem(t *testing.T) {
 		}
 	}
 }
-
-func requireRepositoryRows(t *testing.T, database *Store, reader repositoryReader, when, before, query string, want ...string) {
-	t.Helper()
-	if read := readRepositoryRows(t, database, reader, before, query); !slices.Equal(read, want) {
-		t.Errorf("%s: %s reads %q, want %q", when, reader.name, read, want)
-	}
-}

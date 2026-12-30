@@ -102,7 +102,7 @@ func ensureGraphArmNodes(t testing.TB, tx pgx.Tx, arms []GraphArmFixture, artifa
 			projectKey = &project
 		}
 		execFixture(t, tx, "ensure graph endpoint "+kind+" "+id, graphSeedSQL(t, "arm-endpoint-node"), kind, id, projectKey)
-		if err := store.CopyKeys(context.Background(), tx, "graph_nodes", map[string]any{"kind": kind, "id": id}); err != nil {
+		if err := store.CopyKeys(context.Background(), tx, "graph_nodes", map[string]string{"kind": kind, "id": id}); err != nil {
 			t.Fatalf("copy graph endpoint keys for %s/%s: %v", kind, id, err)
 		}
 	}
