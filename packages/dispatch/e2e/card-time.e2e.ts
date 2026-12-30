@@ -33,8 +33,8 @@ function blockOf(card: string): string {
 async function watch(page: Page, card: string): Promise<void> {
   await page.addInitScript(
     ({ block, selector }: { block: string; selector: string }) => {
-      const marks = document.documentElement.dataset;
       const tick = () => {
+        const marks = document.documentElement.dataset;
         const wrapper = document.querySelector(block);
         if (marks.blockTime === undefined && wrapper !== null && wrapper.getBoundingClientRect().height > 0) {
           marks.blockTime = String(performance.now());
