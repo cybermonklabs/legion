@@ -116,6 +116,14 @@ type bootConfig struct {
 	SearchFillShortHold           bool
 	SearchIndexBackground         bool
 	SearchIndexRetry              time.Duration
+	LargeTableBytes               int64
+	SmallIndexBuildBudget         time.Duration
+	ExtraMigrations               string
+	IndexBuildJobOff              bool
+	RetiredIndexes                []string
+	IndexBuildRetry               time.Duration
+	IndexBuildOverdue             time.Duration
+	IndexBuildOverdueEvery        time.Duration
 	HTTPDrain                     time.Duration
 	ShutdownProbe                 time.Duration
 	SearchFillReleaseTimeout      time.Duration
@@ -128,6 +136,8 @@ type bootConfig struct {
 	PoolBudget                    int
 	PoolIdle                      time.Duration
 	MigrateWaitOnce               bool
+
+	MergeWindowRunningHolderLimits mergewindow.RunningHolderLimits
 	// kept for one release: decisions-step
 	HoldDecisionsStep bool
 	// kept for one release: decisions-step
@@ -143,6 +153,7 @@ type bootConfig struct {
 	AgentSecretsURL           string
 	AgentSecretsTokenFile     string
 	InvocationsDeclared       bool
+	ConversationTreeOff       bool
 	IssueCreateScope          bool
 	RequireOutsideTaskSession bool
 	OutageIssueProjects       []string
