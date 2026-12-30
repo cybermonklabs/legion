@@ -796,6 +796,14 @@ function DrawnBar({
   useEffect(() => {
     if (hasPhoneNotice) setMore((open) => (open === "closed" ? "notice" : open));
   }, [hasPhoneNotice]);
+  // More is drawn only while it holds something. When it goes, it closes, and a press that waited
+  // for it to open goes with it rather than running when it comes back.
+  const drawsMore =
+    phone !== undefined &&
+    (overflowAction !== undefined || (overflowActions?.length ?? 0) > 0 || hasPhoneNotice);
+  useLayoutEffect(() => {
+    if (!drawsMore) setMore("closed");
+  }, [drawsMore]);
   const focused = useRef<Element | null>(null);
   useLayoutEffect(() => {
     const node = ref.current;
@@ -894,7 +902,7 @@ function DrawnBar({
             {selectionText}
           </span>
           {children}
-          {overflowAction === undefined && !overflowActions?.length && !hasPhoneNotice ? null : (
+          {!drawsMore ? null : (
             <PanelTrigger
               align="right"
               appearance={{ kind: "bar", look: { icon: "dots" } }}
