@@ -179,11 +179,8 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 	if err != nil {
 		return err
 	}
-	if current.Issue != "" && current.Issue != issue {
-		return anotherIssuesTaskPull(repository, task.PullRequest)
-	}
 	if observed != nil {
-		if err := delivery.RecordObservedTaskPullHead(ctx, tx, broker, *observed); err != nil {
+		if err := delivery.RecordObservedTaskPullHead(ctx, tx, nil, *observed); err != nil {
 			return err
 		}
 		if current, err = workflowstore.ReadTaskPullHead(ctx, tx, repository, task.PullRequest); err != nil {
@@ -205,6 +202,9 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 		return err
 	} else if !held {
 		return unverifiedTaskPull(task, repository, reason)
+	}
+	if current.Issue != "" && current.Issue != issue {
+		return anotherIssuesTaskPull(repository, task.PullRequest)
 	}
 	if observed != nil {
 		// PostgreSQL stores EventAt with microsecond precision.
