@@ -68,6 +68,18 @@ const tells =
     },
   });
 
+const keepsQuiet =
+  (kind: RoleNotice["kind"]): Change =>
+  ({ host }) => ({
+    host: {
+      give: (item) => host.give(item),
+      tell: (role, notice) => {
+        if (notice.kind !== kind) host.tell(role, notice);
+      },
+      tellSession: (notice) => host.tellSession(notice),
+    },
+  });
+
 const tellsFirst =
   (isTold: boolean): Change =>
   ({ host }) => ({
@@ -92,6 +104,20 @@ const namesTheHolderBefore = (): Change => {
 };
 
 export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
+  "leaves a lease that a restore has brought back as it is, also once its rights are back": {
+    breaks: swallows(
+      ({ verb }, nth) => (verb === "claim" && nth > 2) || (verb === "release" && nth > 1)
+    ),
+    order: [
+      ...HELD,
+      "rights go",
+      "claim served",
+      "a quarter of an hour",
+      "an old lease comes back",
+      "rights come",
+    ],
+    fault: "the session holds the role, and the host has heard not-allowed",
+  },
   "takes a role by force that its look found with another session": {
     breaks: hears((answer) =>
       answer.result === "lease" && answer.holder?.session !== ME.session
@@ -254,6 +280,15 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
     ],
     fault: "no look goes with the heartbeat",
   },
+  "looks for twice the 12 minutes": {
+    breaks: ({ clock }) => {
+      const from = clock.now();
+      const now = () => from + (clock.now() - from) / 2;
+      return { clock: { now, setTimer: clock.setTimer } };
+    },
+    order: [...HELD, "handled", "receipt served", "release", "release served"],
+    fault: "the looks go on after one that went out after the 12 minutes is answered",
+  },
   "sends no claim with the heartbeat after new rights": {
     breaks: swallows(({ verb }, nth) => verb === "claim" && nth > 3),
     order: [
@@ -267,6 +302,41 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
       "beat",
     ],
     fault: "no claim goes with the heartbeat after new rights",
+  },
+  "says nothing of another session that has the role": {
+    breaks: keepsQuiet("lost"),
+    order: [...HELD, "other takes"],
+    fault: "another session has the role, and the host last heard held",
+  },
+  "says nothing of another process that has the role": {
+    breaks: keepsQuiet("pending"),
+    order: ["earlier process holds", "want", "claim served"],
+    fault: "another process of the session has the role, and the host last heard nothing",
+  },
+  "gives a role up after the leases are lost": {
+    breaks: hears((answer) =>
+      answer.result === "claim_again" ? { result: "superseded" } : answer
+    ),
+    order: ["other takes", "want", "other releases", "claim served", "leases are lost", "push"],
+    fault: "nobody came between, and the session has no role",
+  },
+  "refuses to hear that its claim by force has been refused": {
+    breaks: hears((answer, { verb }) =>
+      verb === "claim" && answer.result === "refused"
+        ? { result: "unavailable", retry_after_ms: 1_000 }
+        : answer
+    ),
+    order: ["other takes", "take", "other takes", "claim served"],
+    fault: "a claim by force goes for a wish that has ended",
+  },
+  "claims by force after a refusal for its rights": {
+    breaks: hears((answer, { verb }) =>
+      verb === "claim" && answer.result === "refused"
+        ? { result: "unavailable", retry_after_ms: 1_000 }
+        : answer
+    ),
+    order: ["other takes", "rights go", "take", "claim served"],
+    fault: "a claim by force goes for a wish that has ended",
   },
   "waits with its look though the epoch has ended": {
     breaks: swallows(({ verb }, nth) => verb === "read" && nth > 1),
