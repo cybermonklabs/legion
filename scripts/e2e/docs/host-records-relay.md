@@ -212,7 +212,7 @@ The helper reads `projects` and `broker_token` directly from the listener's `env
 ## A plugin whose steps can be held
 
 A schedule that holds or refuses a step of the plugin, or reads its events, needs a plugin that is built with the patch of its host, and is refused with exit 2 on any other.
-[`controls/host-records/`](../controls/host-records) holds the patches, and [a test](../host-records-controls.test.ts) keeps them applying.
+[`controls/host-records/`](../controls/host-records) holds the patches, and [a test](control-patches.md#the-tests) keeps them applying.
 Apply one in a checkout of its own, and run the schedule there:
 
 ```sh
