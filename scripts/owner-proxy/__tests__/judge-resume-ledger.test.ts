@@ -385,13 +385,18 @@ for await (const line of console) {
     ]);
     const result = await fixture.runResume(fixture.activeConfig, undefined, launcher);
     expect(result.status, result.stderr).toBe(0);
-    const rows = await openLedger(fixture.activeLedger).readDays();
-    expect(rows.at(-1)).toMatchObject({
+    const [saved, final, ...extra] = await openLedger(fixture.activeLedger).readDays();
+    expect(extra).toHaveLength(0);
+    expect(saved).toMatchObject({ type: "verdict_before", verdict_before: verdict });
+    expect(saved.verdict_before_hash).toMatch(/^[\da-f]{64}$/);
+    expect(saved.verdict_before_at).toBe(fixture.claim.at);
+    expect(final).toMatchObject({
       type: "verdict",
       verdict: "act",
       act_text: "Keep the queue.\n\nThe owner's proxy wrote this.",
       verdict_before: verdict,
-      verdict_before_hash: hashVerdict(verdict),
+      verdict_before_hash: saved.verdict_before_hash,
+      verdict_before_at: saved.verdict_before_at,
     });
   });
 });
