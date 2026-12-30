@@ -72,9 +72,6 @@ func backgroundHows(ctx context.Context, conn *pgx.Conn, phase string, multiple 
 }
 
 func (def backgroundLoopDef) ungatedHow() string {
-	if def.drain != nil && def.drain.recordOnly {
-		return "covered, ratio not gated, recorded at step 1's end and not waited for, fed by the pre-window phase: " + def.why
-	}
 	return "covered, ratio not gated, drained and fed by the pre-window phase: " + def.why
 }
 

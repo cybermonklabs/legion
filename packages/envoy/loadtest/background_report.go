@@ -606,11 +606,8 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 				continue
 			}
 			left, waited := fmt.Sprintf("%d", d.Left), fmt.Sprintf("%.0f s", d.WaitedSeconds)
-			switch {
-			case d.FinalUnconfirmed:
+			if d.FinalUnconfirmed {
 				left = fmt.Sprintf("unconfirmed (last read %d at %.0f s)", d.Left, d.WaitedSeconds)
-			case d.RebuildsStarted != nil:
-				left, waited = fmt.Sprintf("%d, recorded at step 1's end, not waited for", d.Left), "—"
 			}
 			fmt.Fprintf(b, "| %s | %d | %s | %s | %.0f s | %s |\n", d.Loop, d.OwedAtStart, left, waited, d.BoundSeconds, strings.ReplaceAll(d.How, "|", "\\|"))
 		}
@@ -620,10 +617,6 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 			}
 			if d.Mark != nil && d.WrittenDuring != nil {
 				fmt.Fprintf(b, "\n%s drained the %d rows at or below id %d, the largest at step 1's start; %d rows were written past it during step 1.\n", d.Loop, d.OwedAtStart, *d.Mark, *d.WrittenDuring)
-			}
-			if d.RebuildsStarted != nil && d.StatementsEnded != nil {
-				fmt.Fprintf(b, "\n%s at step 1, recorded at its end and not waited for: %d graph rebuilds started during it and still running, %d tables whose last rebuild or cleanup ended during it.\n",
-					d.Loop, *d.RebuildsStarted, *d.StatementsEnded)
 			}
 			if apart := setApartText(d.OwedDeleted, d.OwedNoRow); apart != "" {
 				fmt.Fprintf(b, "\n%s at step 1's start: %s.\n", d.Loop, apart)
