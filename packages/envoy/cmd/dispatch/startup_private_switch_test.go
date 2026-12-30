@@ -148,6 +148,7 @@ func TestAStartTellsTheAccessAnswersWhatItsListWasComparedWith(t *testing.T) {
 			if click.status != http.StatusConflict || click.code() != started.answered {
 				t.Errorf("the owner makes TWO private: %d %s, want 409 %s", click.status, click.body, started.answered)
 			}
+			process.awaitLinesQueuedSoFar(t)
 			if lines := process.linesMatching(refusedStart); len(lines) != 0 {
 				t.Errorf("Dispatch refused a start it made:\n%s", rawLines(lines))
 			}
@@ -204,6 +205,7 @@ func TestAStartWithTheSwitchOnServesWhileNATSIsAway(t *testing.T) {
 	process, first := restored.start(t, relay.url)
 	first.require(t, process, http.StatusOK)
 	unchecked := logLine("dispatch: starting without having checked that Dispatch may write Envoy's list of private projects").at("WARNING")
+	process.awaitLinesQueuedSoFar(t)
 	if lines := process.linesMatching(unchecked); len(lines) != 1 {
 		t.Errorf("%d lines say that the login was not checked, want one:\n%s", len(lines), process.Output.String())
 	}
