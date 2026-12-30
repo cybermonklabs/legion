@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import type { MapEntry, RowKind } from "./assemble";
 import { rowDomId } from "./TreeRow";
-import { TREE_WORDS } from "./tree-words";
+import { stateWord, TREE_WORDS } from "./tree-words";
 
 function dotColour(kind: RowKind, person: boolean): string {
   switch (kind) {
@@ -62,7 +62,7 @@ export function TreeMap({
                 className={`size-1.5 shrink-0 rounded-full ${dotColour(entry.kind, entry.person)}`}
               />
               <span className="min-w-0 flex-1 truncate" data-tree-map-words="">
-                {entry.words}
+                {entry.words === "" ? stateWord(entry.kind, entry.state) : entry.words}
               </span>
               {entry.requirements === 0 ? null : (
                 <span

@@ -36,6 +36,7 @@ export interface MapEntry {
   readonly kind: RowKind;
   readonly person: boolean;
   readonly words: string;
+  readonly state: NodeState;
   readonly requirements: number;
   readonly waiting: boolean;
   readonly sub: boolean;
@@ -310,6 +311,7 @@ export function treeMap(
       kind: top.kind,
       person: top.person,
       requirements: all.filter((row) => row.kind === "requirement" && !isRemoved(row.state)).length,
+      state: top.state,
       sub: false,
       waiting: all.some((row) => waitsOnReader(row, maySettle, reader)),
       words: firstLineIn(tree, top.text || top.chosen.join(", ")),
@@ -333,6 +335,7 @@ export function treeMap(
         kind: row.kind,
         person: row.person,
         requirements,
+        state: row.state,
         sub: true,
         waiting: subtree(tree, row.id).some(
           (each) => (each !== row || question) && waitsOnReader(each, maySettle, reader)

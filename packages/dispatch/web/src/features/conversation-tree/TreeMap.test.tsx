@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 
-import type { MapEntry } from "./assemble";
+import { assembleTree, type MapEntry, treeMap } from "./assemble";
 import { TreeMap } from "./TreeMap";
+import { READER, treeNode } from "./tree-fixtures";
+import { stateWord } from "./tree-words";
 
 function entryAt(depth: number): MapEntry {
   return {
@@ -11,6 +13,7 @@ function entryAt(depth: number): MapEntry {
     kind: "question",
     person: true,
     requirements: 0,
+    state: "live",
     sub: depth > 0,
     waiting: false,
     words: `An ask ${depth} steps in`,
@@ -34,6 +37,29 @@ test("each entry stands sixteen pixels in for each step, with a guide for each l
       ).toEqual(Array.from({ length: steps }, (_, level) => `${10 + 16 * level}px`));
       for (const guide of guides) expect(guide.getAttribute("aria-hidden")).toBe("true");
     }
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a deleted root with no words of its own and a reply under it is named in the contents by the word its row shows", () => {
+  const gone = treeNode({
+    author: [READER],
+    deleted_at: "2026-12-21T10:30:00Z",
+    deleted_by: READER,
+    id: "c-gone",
+    kind: "comment",
+    state: "deleted",
+    text: "",
+  });
+  const reply = treeNode({ id: "c-reply", kind: "comment", text: "A reply that stands." }, gone);
+  const entries = treeMap(assembleTree([gone, reply]), false, READER.id);
+  const view = render(<TreeMap current={undefined} entries={entries} onPick={() => {}} />);
+  try {
+    const words = view.container.querySelector(
+      '[data-tree-map="comment/c-gone"] [data-tree-map-words]'
+    );
+    expect(words?.textContent).toBe(stateWord("post", "deleted"));
   } finally {
     view.unmount();
   }
