@@ -665,3 +665,14 @@ var insertRefusedAfterItsText = model.EditOp{
 	Op: "insert", After: "end",
 	Markdown: ":::check{#refused-check negative_control=\"Break the build and watch the run fail.\" ci_check=\"ci-ok\"}\nThe refused check's text.\n:::\n",
 }
+
+func documentRowCounts(t *testing.T, service *Service, id string) (versions, updates int) {
+	t.Helper()
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select (select count(*) from artifact_versions where artifact_id = $1),
+		       (select count(*) from doc_updates where artifact_id = $1)
+	`, id).Scan(&versions, &updates); err != nil {
+		t.Fatalf("count the document's versions and updates: %v", err)
+	}
+	return versions, updates
+}

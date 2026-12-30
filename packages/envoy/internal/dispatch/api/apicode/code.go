@@ -203,7 +203,11 @@ func declare(skip int, c Code) Code {
 }
 
 func both(name string, status int) Code {
-	return declare(1, Code{name: name, status: status, v1Name: name, v1Status: status})
+	return declare(1, sameInBoth(name, status))
+}
+
+func sameInBoth(name string, status int) Code {
+	return Code{name: name, status: status, v1Name: name, v1Status: status}
 }
 
 func renamed(v1Name string, status int, name string) Code {
