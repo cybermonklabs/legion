@@ -161,15 +161,14 @@ func (s *server) appendMainFailureRows(ctx context.Context, artifact model.Artif
 	if entries.Len() == 0 {
 		return nil
 	}
-	tx, err := s.Begin(ctx)
+	owner := core.OwnerForArtifact(artifact)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return s.RequireOpenOwner(ctx, tx, owner)
+	})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	owner := core.OwnerForArtifact(artifact)
-	if err := s.RequireOpenOwner(ctx, tx, owner); err != nil {
-		return err
-	}
 	if err := core.RefuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
 		return err
 	}
