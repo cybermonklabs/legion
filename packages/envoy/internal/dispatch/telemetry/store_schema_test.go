@@ -481,7 +481,7 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 // comes before legion_reader's read or refusal. A read that fails is reported, and the other reads
 // still run.
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
-	store := migratedStore(t)
+	store := migratedStore(t); if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "REVOKE ON CLUSTER events SELECT ON events.project_deploys_public FROM legion_reader"); err != nil { t.Fatalf("plant: statement failed: %v", err) }
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
 	made := slices.Concat([]string{"dispatch_events_public", "dispatch_records_public", "bus_freshness", "legion_schema_versions", "github_rate_malformed"},
 		readerWithheld, slices.Collect(maps.Keys(telemetrytest.TypedTables)))
