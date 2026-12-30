@@ -210,16 +210,10 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
     """Pack a package using the same steps as release-pack-decision.sh.
 
     Creates an isolated copy of the staged tree (matching the decision
-    script's tar pipe), stamps version and repository.url, runs the
-    production prebuild, and packs with bun pm pack.  The staged work
-    tree is not modified.
-
-    Instead of running ``bun install`` inside the copy (the most
-    expensive step), node_modules directories from the staged tree are
-    symlinked in.  The workspace symlinks inside them use relative
-    paths that resolve through the staged tree's cache, which is
-    identical to what a fresh install would produce for unchanged
-    source.
+    script's tar pipe), runs ``bun install --frozen-lockfile`` inside
+    it so workspace symlinks resolve within the copy, stamps version
+    and repository.url, runs the production prebuild, and packs with
+    bun pm pack.  The staged work tree is not modified.
     """
     version = "0.0.1"
     rel_pkg = str(pkg_dir.relative_to(work))
@@ -239,13 +233,14 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
          "_", str(work), str(isolated)],
         check=True, capture_output=True)
 
-    # Symlink node_modules from the staged tree so builds can resolve
-    # imports without a full ``bun install`` inside the copy.
-    (isolated / "node_modules").symlink_to(work / "node_modules")
-    for d in _STAGE_DIRS:
-        nested_nm = work / d / "node_modules"
-        if nested_nm.is_dir():
-            (isolated / d / "node_modules").symlink_to(nested_nm)
+    # Install from the lockfile so workspace symlinks point inside the
+    # isolated tree.  Symlinking the staged tree's node_modules back
+    # causes bun build to see workspace packages from two distinct
+    # realpaths and duplicate their code in every bundle, changing the
+    # hash (release-pack-decision.sh:112-116).
+    subprocess.run(
+        ["bun", "install", "--frozen-lockfile", "--ignore-scripts"],
+        check=True, capture_output=True, cwd=str(isolated), timeout=180)
 
     iso_pkg = isolated / rel_pkg
     manifest = iso_pkg / "package.json"
