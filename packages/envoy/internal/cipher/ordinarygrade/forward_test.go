@@ -493,11 +493,11 @@ func TestForwardRequiresCallerProofForJobsAndPinnedWorkflowForLogs(t *testing.T)
 	}
 }
 
-func TestForwardColdOriginRequiresExplicitPublicationRecovery(t *testing.T) {
+func TestForwardColdOriginChecksExplicitPublicationRecoveryWhenAvailable(t *testing.T) {
 	r := newForwardRig(t, nil)
 	r.currentRun()
 	r.record(fixtureJobs, fixtureList("jobs", fixtureJob(72, 2, "grade / publish", fixtureStep(5, "Record retained grade publication"))))
-	r.deny(fixtureOrigin)
+	r.permit(fixtureOrigin)
 	r.deny(fixtureOriginJobs)
 	r.deny(fixtureProducer)
 	binding := fixtureBinding(1)
@@ -744,6 +744,101 @@ func TestForwardRetryUnreadableJobTimesCannotAuthorizeGrade(t *testing.T) {
 			r.deny(fixtureOrigin)
 			r.deny(fixtureInventory)
 			r.deny(fixtureZIP)
+		})
+	}
+}
+
+func newTerminalPublicationRetry(t *testing.T, conclusion string) *forwardRig {
+	t.Helper()
+	r := newForwardRig(t, nil)
+	r.initialActivity()
+	hint := fixtureHint()
+	hint.Attempt = 3
+	r.hints([]ForwardRunHint{hint}, nil)
+	run := fixtureRunBody(3)
+	run["conclusion"] = conclusion
+	r.record(fixtureRun, forwardJSON(run))
+
+	copied := fixtureMergeFor(205, 1)
+	copied["run_attempt"] = 3
+	step := fixtureStep(4, "Publish grading result")
+	step["conclusion"] = conclusion
+	publish := fixtureJob(73, 3, "grade / publish", step)
+	publish["conclusion"] = conclusion
+	r.record(fixtureThirdJobs, fixtureList("jobs", copied, publish))
+	r.deny(fixtureThirdPublisher)
+	r.deny(fixtureRoot + "/actions/jobs/205/steps/9/logs")
+	return r
+}
+
+func (r *forwardRig) recordPreviousPublisherAttempt() {
+	r.t.Helper()
+	r.deny(fixtureOrigin)
+	r.deny(fixtureOriginJobs)
+	r.deny(fixtureJobs)
+	r.record(fixtureSecondAttempt, forwardJSON(fixtureRunBody(2)))
+	publish := fixtureJob(72, 2, "grade / publish", fixtureStep(5, "Record retained grade publication"))
+	r.record(fixtureJobs, fixtureList("jobs", publish))
+	r.deny(fixturePublisher)
+}
+
+func TestForwardRetryTerminalPublicationUsesOriginalLiveZIP(t *testing.T) {
+	for _, conclusion := range []string{"failure", "cancelled"} {
+		t.Run(conclusion, func(t *testing.T) {
+			r := newTerminalPublicationRetry(t, conclusion)
+			r.deny(fixtureRetryOriginLog)
+			r.deny(fixtureInventory)
+			r.deny(fixtureZIP)
+			r.recordPreviousPublisherAttempt()
+			r.bindRetryOrigin()
+			r.readRetryOriginArchive()
+			r.deny(fixtureZIP)
+		})
+	}
+}
+
+func TestForwardRetryTerminalPublicationStopsAtFailedGrade(t *testing.T) {
+	r := newTerminalPublicationRetry(t, "failure")
+	r.deny(fixtureOrigin)
+	attempt := fixtureRunBody(2)
+	attempt["conclusion"] = "failure"
+	r.record(fixtureSecondAttempt, forwardJSON(attempt))
+	step := fixtureStep(4, "Merge results")
+	step["conclusion"] = "failure"
+	job := fixtureJob(207, 2, "grade / merge", step)
+	job["conclusion"] = "failure"
+	r.record(fixtureJobs, fixtureList("jobs", job))
+
+	r.deny(fixtureOrigin)
+	r.deny(fixtureOriginJobs)
+	r.deny(fixtureRetryOriginLog)
+	r.deny(fixtureFailedGradeLog)
+	r.deny(fixtureInventory)
+	r.deny(fixtureZIP)
+}
+
+func TestForwardRetryTerminalPublicationRejectsUnverifiedFallback(t *testing.T) {
+	const otherZIP = fixtureRoot + "/actions/artifacts/82/zip"
+	for _, scenario := range []string{"wrong producer binding", "expired original"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newTerminalPublicationRetry(t, "failure")
+			r.recordPreviousPublisherAttempt()
+			r.record(fixtureOrigin, forwardJSON(fixtureRunBody(1)))
+			r.record(fixtureOriginJobs, fixtureList("jobs", fixtureMergeFor(201, 1)))
+			binding := fixtureRetryOriginBinding()
+			if scenario == "wrong producer binding" {
+				binding["check_run_id"] = 305
+				r.rejectResponse(fixtureRetryOriginLog, fixtureLog("ordinary_grade.producer", binding))
+				r.deny(fixtureInventory)
+			} else {
+				r.record(fixtureRetryOriginLog, fixtureLog("ordinary_grade.producer", binding))
+				r.record(fixtureInventory, fixtureList("artifacts",
+					map[string]any{"id": 81, "expired": true, "digest": "sha256:" + fixtureZIPDigest},
+					map[string]any{"id": 82, "expired": false, "digest": "sha256:" + fixtureZIPDigest},
+				))
+			}
+			r.deny(fixtureZIP)
+			r.deny(otherZIP)
 		})
 	}
 }
@@ -1329,6 +1424,82 @@ func TestForwardRunHintsExcludeLateSupersededHead(t *testing.T) {
 			r.closeForwardActivity(visible, fixtureHead)
 			r.hints([]ForwardRunHint{current, prior}, nil)
 			r.record(fixtureRun, forwardJSON(run))
+		})
+	}
+}
+
+func TestForwardContinuationExcludesLateHeadTwoTransitionsBeforeBoundary(t *testing.T) {
+	oldHead := strings.Repeat("3", 40)
+	predecessor := strings.Repeat("4", 40)
+	beforeOldHead := strings.Repeat("5", 40)
+	oldAt := fixtureBoundary.Add(-2 * time.Second)
+	old := fixtureActivityRow(138, beforeOldHead, oldHead, "push", oldAt)
+	prior := fixtureActivityRow(139, oldHead, predecessor, "push", fixtureBoundary.Add(-time.Second))
+	boundary := fixtureActivityRow(140, predecessor, fixtureBefore, "push", fixtureBoundary)
+	previousRows := []any{boundary, prior, old}
+	previous := newForwardRig(t, func(scope *ForwardScope) {
+		scope.Cutoff = fixtureBoundary
+		scope.BoundaryPosition = 38
+		scope.Boundary = ForwardPush{ID: "138", Before: beforeOldHead, After: oldHead, Type: "push", At: oldAt}
+	})
+	previous.record(fixtureActivity, forwardJSON(previousRows))
+	previous.closeForwardActivity(previousRows, fixtureBefore)
+	saved, err := previous.forward.Continuation(previous.envelope)
+	if err != nil || saved.Position != 40 || saved.Push.ID != "140" || saved.Tip != fixtureBefore {
+		t.Fatalf("saved boundary = %+v, %v, want position 40 at push 140", saved, err)
+	}
+
+	tip := fixtureActivityRow(141, fixtureBefore, fixtureHead, "push", fixtureBoundary.Add(time.Second))
+	resumedRows := []any{tip, boundary, prior, old}
+	for _, tc := range []struct {
+		name, revision string
+		rows           []any
+		wantUnknown    bool
+	}{
+		{name: "unrecorded head", revision: strings.Repeat("6", 40), rows: resumedRows, wantUnknown: true},
+		{name: "recorded superseded head", revision: oldHead, rows: resumedRows},
+		{name: "recorded only as the prior transition's before", revision: oldHead, rows: resumedRows[:3]},
+		{name: "disconnected older head", revision: oldHead, rows: []any{tip, boundary,
+			fixtureActivityRow(139, oldHead, beforeOldHead, "push", fixtureBoundary.Add(-time.Second)), old}, wantUnknown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newForwardRig(t, func(scope *ForwardScope) {
+				scope.Boundary, scope.BoundaryPosition = saved.Push, saved.Position
+			})
+			r.record(fixtureActivity, forwardJSON(tc.rows))
+			current := fixtureHint()
+			late := current
+			late.RunID, late.Revision, late.CreatedAt = 91, tc.revision, fixtureCreated.Add(time.Second)
+			feed := []ForwardRunHint{late, current}
+			next, err := r.forward.RecordRunHints(r.envelope, feed, nil)
+			if tc.wantUnknown {
+				if len(next) == 0 || !errors.Is(err, ErrForwardUnknown) {
+					t.Fatalf("feed with an unplaced head = %v, want evidence unknown", err)
+				}
+				r.envelope = next
+				r.deny(fixtureRun)
+			} else {
+				if err != nil {
+					t.Fatalf("feed with a recorded superseded head at position 38 = %v, want the current run", err)
+				}
+				r.envelope = next
+				hints, err := r.forward.RunHints(r.envelope)
+				if err != nil || len(hints) != 1 || hints[0] != current {
+					t.Fatalf("resumed hints = %+v, %v, want only the current run", hints, err)
+				}
+				r.record(fixtureRun, forwardJSON(fixtureRunBody(2)))
+				r.permit(fixtureJobs)
+			}
+			r.deny(fixtureRoot + "/actions/runs/91")
+			r.closeForwardActivity(tc.rows, fixtureHead)
+			if !tc.wantUnknown {
+				r.hints(feed, nil)
+				r.record(fixtureRun, forwardJSON(fixtureRunBody(2)))
+			}
+			continued, err := r.forward.Continuation(r.envelope)
+			if err != nil || continued.Position != 41 || continued.Push.ID != "141" || continued.Tip != fixtureHead {
+				t.Fatalf("resumed boundary = %+v, %v, want position 41 at push 141", continued, err)
+			}
 		})
 	}
 }

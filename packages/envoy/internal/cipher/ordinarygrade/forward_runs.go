@@ -3,6 +3,7 @@ package ordinarygrade
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -69,11 +70,21 @@ func (f *Forward) RunHintLookup(envelope []byte, start, end time.Time) (string, 
 // any returned successor even on that error. An explicit empty slice is a valid feed.
 // Client-supplied IDs, times and missing-ID claims must never enter this method.
 func (f *Forward) RecordRunHints(envelope []byte, hints []ForwardRunHint, missing *ForwardMissingRun) ([]byte, error) {
+	return f.RecordRunHintsWithHistory(envelope, hints, missing, nil)
+}
+
+// RecordRunHintsWithHistory may look up unresolved valid heads in the broker's
+// closed observations. The lookup may only identify revisions superseded before
+// this observation's boundary. A match removes a hint without authorizing any read.
+func (f *Forward) RecordRunHintsWithHistory(envelope []byte, hints []ForwardRunHint, missing *ForwardMissingRun, lookup func(map[string]bool) (map[string]bool, error)) ([]byte, error) {
 	s, err := f.open(envelope)
 	if err != nil || !s.Covered || s.FeedUnavailable || (s.FeedSet && !s.ActivityClosed) || s.FeedClosed {
 		return nil, ErrForwardDenied
 	}
-	if !f.recordRunHints(&s, hints, missing) {
+	if err := f.recordRunHints(&s, hints, missing, lookup); err != nil {
+		if !errors.Is(err, ErrForwardUnknown) {
+			return nil, err
+		}
 		s.FeedUnavailable = true
 		data, _ := f.save(envelope, s)
 		return data, ErrForwardUnknown
@@ -81,19 +92,19 @@ func (f *Forward) RecordRunHints(envelope []byte, hints []ForwardRunHint, missin
 	return f.save(envelope, s)
 }
 
-func (f *Forward) recordRunHints(s *forwardState, hints []ForwardRunHint, missing *ForwardMissingRun) bool {
+func (f *Forward) recordRunHints(s *forwardState, hints []ForwardRunHint, missing *ForwardMissingRun, lookup func(map[string]bool) (map[string]bool, error)) error {
 	if len(hints) > forwardMaxRuns || (hints == nil && missing == nil) {
-		return false
+		return ErrForwardUnknown
 	}
 	found := make(map[int64]ForwardRunHint, len(hints))
 	missingID := ""
 	if missing != nil {
 		missingID = missing.ActivityID
 		if missingID == "" || missingID != f.targetActivity(s) {
-			return false
+			return ErrForwardUnknown
 		}
 		if _, _, ok := f.activityWindow(s, missingID); !ok {
-			return false
+			return ErrForwardUnknown
 		}
 	}
 	for _, hint := range hints {
@@ -102,7 +113,7 @@ func (f *Forward) recordRunHints(s *forwardState, hints []ForwardRunHint, missin
 			a, b := prior, hint
 			a.Attempt, b.Attempt = 0, 0
 			if a != b {
-				return false
+				return ErrForwardUnknown
 			}
 			if prior.Attempt > hint.Attempt {
 				continue
@@ -110,49 +121,72 @@ func (f *Forward) recordRunHints(s *forwardState, hints []ForwardRunHint, missin
 		}
 		found[hint.RunID] = hint
 	}
+	var unresolved []ForwardRunHint
 	for id, hint := range found {
 		if !f.validRunHint(hint) {
-			return false
+			return ErrForwardUnknown
 		}
 		if f.predecessorRun(s, hint) {
 			if slices.ContainsFunc(f.scopedActivity(s), func(push ForwardPush) bool {
 				return push.After == hint.Revision && !push.At.After(hint.CreatedAt)
 			}) {
-				return false
+				return ErrForwardUnknown
 			}
 			delete(found, id)
 			continue
 		}
-		activity, superseded := f.placeRun(s, hint.Revision, hint.CreatedAt)
+		activity, superseded, ambiguous := f.placeRun(s, hint.Revision, hint.CreatedAt)
 		if superseded {
 			delete(found, id)
 			continue
 		}
-		if activity == "" || activity == missingID {
-			return false
+		if ambiguous || (missingID != "" && activity == missingID) {
+			return ErrForwardUnknown
+		}
+		if activity == "" {
+			if lookup == nil || hint.CreatedAt.Before(f.scope.Boundary.At) || hint.CreatedAt.After(f.scope.Cutoff) {
+				return ErrForwardUnknown
+			}
+			unresolved = append(unresolved, hint)
+		}
+	}
+	if len(unresolved) > 0 {
+		wanted := make(map[string]bool, len(unresolved))
+		for _, hint := range unresolved {
+			wanted[hint.Revision] = true
+		}
+		matched, err := lookup(wanted)
+		if err != nil {
+			return err
+		}
+		for _, hint := range unresolved {
+			if !matched[hint.Revision] {
+				return ErrForwardUnknown
+			}
+			delete(found, hint.RunID)
 		}
 	}
 	if s.FeedSet {
 		if s.Missing != missingID || len(s.Hints) != len(found) {
-			return false
+			return ErrForwardUnknown
 		}
 		for id, hint := range found {
 			if s.Hints[id] != hint {
-				return false
+				return ErrForwardUnknown
 			}
 		}
 		s.FeedClosed = true
-		return true
+		return nil
 	}
 	s.Hints, s.Missing, s.FeedSet = found, missingID, true
-	return true
+	return nil
 }
 
 func (f *Forward) hintActivity(s *forwardState, hint ForwardRunHint) string {
 	if !f.validRunHint(hint) {
 		return ""
 	}
-	activity, _ := f.placeRun(s, hint.Revision, hint.CreatedAt)
+	activity, _, _ := f.placeRun(s, hint.Revision, hint.CreatedAt)
 	return activity
 }
 

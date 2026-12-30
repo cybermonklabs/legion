@@ -242,7 +242,9 @@ func (s *ordinaryGradeReadService) Runs(ctx context.Context, admission, observat
 		} else if needsDiscovery {
 			missing = &ordinarygrade.ForwardMissingRun{ActivityID: target}
 		}
-		next, err := f.RecordRunHints(r.Envelope, rows, missing)
+		next, err := f.RecordRunHintsWithHistory(r.Envelope, rows, missing, func(wanted map[string]bool) (map[string]bool, error) {
+			return s.store.ReadOrdinaryGradeSupersededHeads(ctx, r, wanted)
+		})
 		if err != nil {
 			return next, err
 		}

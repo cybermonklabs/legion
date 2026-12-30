@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -30,8 +31,9 @@ type OrdinaryGradeObservation struct {
 // OrdinaryGradeObservationReservation holds one observation revision until it is settled or expires.
 type OrdinaryGradeObservationReservation struct {
 	OrdinaryGradeObservation
-	Admission ordinarygrade.InstallAdmission
-	id        string
+	Admission   ordinarygrade.InstallAdmission
+	id          string
+	resumedFrom string
 }
 
 // CreateOrdinaryGradeObservation assigns an ID to a trusted scope for an admitted install.
@@ -86,7 +88,8 @@ func (s *Store) ReserveOrdinaryGradeObservation(ctx context.Context, admissionID
 		r.OrdinaryGradeObservation, err = scanOrdinaryGradeObservation(tx.QueryRow(ctx, `update ordinary_grade_observations
 			set reservation_id = gen_random_uuid()::text
 			where admission_id = $1 and observation_id = $2 and reservation_id is null and expires_at > clock_timestamp()
-			returning scope, envelope, expires_at, reservation_id`, admissionID, observationID), &r.id)
+			returning scope, envelope, expires_at, reservation_id, coalesce(resumed_from, '')`,
+			admissionID, observationID), &r.id, &r.resumedFrom)
 		if err == nil && (r.Scope.ObservationID != observationID || !ordinaryGradeObservationMatches(r.Scope, admission)) {
 			return ordinarygrade.ErrForwardDenied
 		}
@@ -140,6 +143,57 @@ func (s *Store) ReadOrdinaryGradeObservation(ctx context.Context, admissionID, o
 	return obs, nil
 }
 
+// ReadOrdinaryGradeSupersededHeads matches requested heads against the closed
+// observations that supplied the reserved observation's boundary.
+func (s *Store) ReadOrdinaryGradeSupersededHeads(ctx context.Context, r OrdinaryGradeObservationReservation, wanted map[string]bool) (map[string]bool, error) {
+	if r.id == "" {
+		return nil, ordinarygrade.ErrForwardDenied
+	}
+	if r.resumedFrom == "" {
+		return nil, nil
+	}
+	ctx, cancel := context.WithDeadline(ctx, r.ExpiresAt)
+	defer cancel()
+	matched := make(map[string]bool, len(wanted))
+	remaining := maps.Clone(wanted)
+	current := r.Scope
+	for previousID := r.resumedFrom; previousID != "" && len(remaining) > 0; {
+		var parentID string
+		previous, err := scanOrdinaryGradeObservation(s.Pool.QueryRow(ctx, `select scope, continuation_envelope, expires_at, coalesce(resumed_from, '')
+			from ordinary_grade_observations where admission_id = $1 and observation_id = $2 and continuation_envelope is not null`,
+			r.Scope.AdmissionID, previousID), &parentID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if previous.Scope.ObservationID != previousID || !ordinaryGradeObservationMatches(previous.Scope, r.Admission) {
+			break
+		}
+		forward, err := ordinarygrade.NewForward(previous.Scope)
+		if err != nil {
+			break
+		}
+		closed, heads, err := forward.MatchClosedSupersessions(previous.Envelope, r.Scope.Boundary.At, remaining)
+		if err != nil || !ordinaryGradeContinuationMatches(current, closed) {
+			break
+		}
+		for _, head := range heads {
+			matched[head] = true
+			delete(remaining, head)
+		}
+		current, previousID = previous.Scope, parentID
+	}
+	return matched, nil
+}
+
+func ordinaryGradeContinuationMatches(scope ordinarygrade.ForwardScope, closed ordinarygrade.ForwardContinuation) bool {
+	return scope.RepositoryID == closed.RepositoryID && scope.Ref == closed.Ref &&
+		scope.Boundary == closed.Push && scope.BoundaryPosition == closed.Position &&
+		!scope.Cutoff.Before(closed.Cutoff)
+}
+
 // ResumeOrdinaryGradeObservation binds an unused current ticket to the closed evidence of its predecessor.
 func (s *Store) ResumeOrdinaryGradeObservation(ctx context.Context, admissionID, observationID, previousID string) (ordinarygrade.ForwardContinuation, error) {
 	if !validOrdinaryGradeObservationHandle(observationID) || !validOrdinaryGradeObservationHandle(previousID) ||
@@ -181,8 +235,7 @@ func (s *Store) ResumeOrdinaryGradeObservation(ctx context.Context, admissionID,
 			return ordinarygrade.ErrForwardDenied
 		}
 		if resumedFrom != nil {
-			if *resumedFrom != previousID || current.Scope.Boundary != continuation.Push ||
-				current.Scope.BoundaryPosition != continuation.Position {
+			if *resumedFrom != previousID || !ordinaryGradeContinuationMatches(current.Scope, continuation) {
 				return ordinarygrade.ErrForwardDenied
 			}
 			return nil

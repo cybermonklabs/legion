@@ -306,8 +306,7 @@ func (f *Forward) allowedStep(s *forwardState) ForwardPermit {
 }
 
 func (f *Forward) nextOriginAttempt(s *forwardState, run forwardRunEvidence) int64 {
-	if run.Attempt <= 1 || s.Producer != nil || readForwardRoster(s.Jobs, run).Publisher == nil ||
-		(run.Status == "completed" && s.Publication == nil) {
+	if run.Attempt <= 1 || s.Producer != nil || readForwardRoster(s.Jobs, run).Publisher == nil {
 		return 0
 	}
 	next := run.Attempt - 1

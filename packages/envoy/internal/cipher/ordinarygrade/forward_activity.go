@@ -235,6 +235,23 @@ func (f *Forward) scopedActivity(s *forwardState) []ForwardPush {
 	return s.Activity[:end+1]
 }
 
+func (f *Forward) earlierActivity(s *forwardState, window []ForwardPush) []ForwardPush {
+	if len(window) == 0 || f.scope.BoundaryPosition <= 2 {
+		return nil
+	}
+	end := len(window)
+	before := f.scope.Boundary.Before
+	for end < len(s.Activity) && int64(end-len(window)) < f.scope.BoundaryPosition-2 {
+		older := s.Activity[end]
+		if older.After != before {
+			break
+		}
+		before = older.Before
+		end++
+	}
+	return s.Activity[len(window):end]
+}
+
 // Continuation returns the oldest transition at the newest observed timestamp
 // once the live ref and the closing activity page agree with the scoped activity.
 // Replaying from this position preserves every transition at that timestamp.
@@ -243,7 +260,11 @@ func (f *Forward) Continuation(envelope []byte) (ForwardContinuation, error) {
 	if err != nil {
 		return ForwardContinuation{}, err
 	}
-	activity := f.scopedActivity(&s)
+	return f.closedContinuation(&s)
+}
+
+func (f *Forward) closedContinuation(s *forwardState) (ForwardContinuation, error) {
+	activity := f.scopedActivity(s)
 	if !s.ActivityClosed || len(activity) == 0 || s.LiveRefSHA == "" || s.LiveRefSHA != activity[0].After {
 		return ForwardContinuation{}, ErrForwardUnknown
 	}
@@ -265,6 +286,33 @@ func (f *Forward) Continuation(envelope []byte) (ForwardContinuation, error) {
 		Tip:          s.LiveRefSHA,
 		Cutoff:       f.scope.Cutoff,
 	}, nil
+}
+
+// MatchClosedSupersessions finds requested revisions replaced before a later observation's boundary.
+func (f *Forward) MatchClosedSupersessions(envelope []byte, before time.Time, wanted map[string]bool) (ForwardContinuation, []string, error) {
+	s, err := f.open(envelope)
+	if err != nil {
+		return ForwardContinuation{}, nil, err
+	}
+	closed, err := f.closedContinuation(&s)
+	if err != nil {
+		return ForwardContinuation{}, nil, err
+	}
+	window := f.scopedActivity(&s)
+	older := f.earlierActivity(&s, window)
+	if f.scope.BoundaryPosition == 1 {
+		window = window[:len(window)-1]
+	}
+	var matched []string
+	for _, rows := range [][]ForwardPush{window, older} {
+		for _, push := range rows {
+			if push.Before != forwardZero && push.Before != push.After && wanted[push.Before] &&
+				push.At.Before(before) && !slices.Contains(matched, push.Before) {
+				matched = append(matched, push.Before)
+			}
+		}
+	}
+	return closed, matched, nil
 }
 
 func (f *Forward) targetActivity(s *forwardState) string {
@@ -290,28 +338,37 @@ func (f *Forward) activityWindow(s *forwardState, activityID string) (ForwardPus
 	return ForwardPush{}, time.Time{}, false
 }
 
-func (f *Forward) placeRun(s *forwardState, head string, created time.Time) (activity string, superseded bool) {
+func (f *Forward) placeRun(s *forwardState, head string, created time.Time) (activity string, superseded, ambiguous bool) {
 	if created.After(f.scope.Cutoff) {
-		return "", false
+		return "", false, false
 	}
 	boundary := f.scope.Boundary
 	superseded = f.scope.BoundaryPosition > 1 && head == boundary.Before && created.After(boundary.At)
 	end := f.scope.Cutoff
-	for _, push := range f.scopedActivity(s) {
+	window := f.scopedActivity(s)
+	for _, push := range window {
 		if head == push.After {
 			switch {
 			case created.After(end):
 				superseded = true
 			case !created.Before(push.At):
 				if activity != "" {
-					return "", false
+					return "", false, true
 				}
 				activity = push.ID
 			}
 		}
 		end = push.At
 	}
-	return activity, activity == "" && superseded
+	if activity == "" && head == boundary.Before && created.Equal(boundary.At) {
+		return "", false, true
+	}
+	if activity == "" && !superseded && !created.Before(boundary.At) {
+		superseded = slices.ContainsFunc(f.earlierActivity(s, window), func(push ForwardPush) bool {
+			return push.Before == head && push.Before != push.After && push.At.Before(boundary.At)
+		})
+	}
+	return activity, activity == "" && superseded, false
 }
 
 func (f *Forward) observeRef(s *forwardState, body []byte) bool {

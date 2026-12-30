@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,25 @@ func (read ordinaryGradeClearanceFunc) ReadInstallClearance(ctx context.Context,
 	return read(ctx, key)
 }
 
+func ordinaryGradeTestInstallClaim(at time.Time) ordinarygrade.InstallClaim {
+	head, caller, workflow := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	return ordinarygrade.InstallClaim{
+		Install: ordinarygrade.AdmittedInstall{WorkflowID: 11, InstallRequest: ordinarygrade.InstallRequest{
+			Mode: ordinarygrade.InstallPodMigration, OperationID: "migration-one",
+			InstallIdentity: ordinarygrade.InstallIdentity{ExperimentID: "sample", MLflowExperimentID: 1,
+				RunUUID: "0123456789abcdef0123456789abcdef", Repository: "example/grades", RepositoryID: 42,
+				Ref: "refs/heads/sample", Start: head},
+			InstallPins: ordinarygrade.InstallPins{Release: "grade-v1", ReleaseWrapper: head, ReleaseCommit: head,
+				GradingImage: "example.invalid/grader@sha256:" + strings.Repeat("d", 64), WorkflowSHA: workflow,
+				CallerPath: ".github/workflows/example.yml", CallerBlob: caller},
+			Push: ordinarygrade.InstallPush{Before: strings.Repeat("e", 40), After: head, EventID: 100, Timestamp: at.Format(time.RFC3339)},
+		}},
+		Actor:          ordinarygrade.InstallActor{Kind: "pod", Subject: "fixture-installer"},
+		InstallationID: 123, ProtectedWorkflow: "example/protected/.github/workflows/grade.yml",
+		ProtectedWorkflowRef: "refs/tags/reviewed", EventType: "push", ClearanceGeneration: 9,
+	}
+}
+
 func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testing.T) {
 	const (
 		installs    = "/v1/linux/ordinary/installs"
@@ -43,23 +63,8 @@ func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testin
 	st := storetest.Open(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	at, cutoff := now.Add(-time.Minute), now.Add(-time.Second)
-	head, caller, workflow := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
-	before := strings.Repeat("e", 40)
-	claim := ordinarygrade.InstallClaim{
-		Install: ordinarygrade.AdmittedInstall{WorkflowID: 11, InstallRequest: ordinarygrade.InstallRequest{
-			Mode: ordinarygrade.InstallPodMigration, OperationID: "migration-one",
-			InstallIdentity: ordinarygrade.InstallIdentity{ExperimentID: "sample", MLflowExperimentID: 1,
-				RunUUID: "0123456789abcdef0123456789abcdef", Repository: "example/grades", RepositoryID: 42,
-				Ref: "refs/heads/sample", Start: head},
-			InstallPins: ordinarygrade.InstallPins{Release: "grade-v1", ReleaseWrapper: head, ReleaseCommit: head,
-				GradingImage: "example.invalid/grader@sha256:" + strings.Repeat("d", 64), WorkflowSHA: workflow,
-				CallerPath: ".github/workflows/example.yml", CallerBlob: caller},
-			Push: ordinarygrade.InstallPush{Before: before, After: head, EventID: 100, Timestamp: at.Format(time.RFC3339)},
-		}},
-		Actor:          ordinarygrade.InstallActor{Kind: "pod", Subject: "fixture-installer"},
-		InstallationID: 123, ProtectedWorkflow: "example/protected/.github/workflows/grade.yml",
-		ProtectedWorkflowRef: "refs/tags/reviewed", EventType: "push", ClearanceGeneration: 9,
-	}
+	claim := ordinaryGradeTestInstallClaim(at)
+	head, caller, before := claim.Install.Push.After, claim.Install.CallerBlob, claim.Install.Push.Before
 	admission, err := st.ClaimOrdinaryGradeInstall(ctx, claim)
 	if err != nil {
 		t.Fatal(err)
@@ -331,5 +336,146 @@ func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testin
 	get(prefix+fourth+"/github"+activityURI, 403, true)
 	if calls != 8 || tokenReads != 9 {
 		t.Fatalf("after supersession in token lookup: %d outbound legs, %d token reads", calls, tokenReads)
+	}
+}
+
+func TestOrdinaryGradeRunsFindsSupersededHeadInSavedObservations(t *testing.T) {
+	const (
+		root     = "/repos/example/grades"
+		activity = root + "/activity?ref=refs/heads/sample&per_page=100"
+		ref      = root + "/git/ref/heads/sample"
+	)
+	ctx := t.Context()
+	st := storetest.Open(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	at, cutoff := now.Add(-time.Minute), now.Add(-time.Second)
+	claim := ordinaryGradeTestInstallClaim(at)
+	admission, err := st.ClaimOrdinaryGradeInstall(ctx, claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SeedOrdinaryGradeBudget(ctx, store.OrdinaryGradeRateReading{
+		InstallationID: claim.InstallationID, ObservedAt: cutoff, ResetAt: now.Add(time.Minute), Remaining: 6000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	row := func(id int64, before, after string, at time.Time) map[string]any {
+		return map[string]any{"id": id, "ref": claim.Install.Ref, "before": before, "after": after, "activity_type": "push", "timestamp": at}
+	}
+	oldHead := claim.Install.Push.After
+	intermediate, firstTip := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	secondTip, currentTip := strings.Repeat("3", 40), strings.Repeat("4", 40)
+	firstBoundary := row(102, intermediate, firstTip, at.Add(2*time.Second))
+	secondBoundaryAt := at.Add(3 * time.Second)
+	secondBoundary := row(103, firstTip, secondTip, secondBoundaryAt)
+	currentBoundaryAt := at.Add(4 * time.Second)
+	currentBoundary := row(104, secondTip, currentTip, currentBoundaryAt)
+	rows := []map[string]any{firstBoundary, row(101, oldHead, intermediate, at.Add(time.Second)),
+		row(100, claim.Install.Push.Before, oldHead, at)}
+	tip := firstTip
+	var feed []ordinarygrade.ForwardRunHint
+	service := &ordinaryGradeReadService{
+		store: st,
+		sources: OrdinaryGradeSources{
+			InstallationID: claim.InstallationID,
+			AllowsRead:     func(_ context.Context, got ordinarygrade.InstallAdmission) bool { return got == admission },
+			ReadRuns: func(_ context.Context, _ ordinarygrade.InstallAdmission, start, end time.Time, target string, limit int) ([]ordinarygrade.ForwardRunHint, bool, error) {
+				if !start.Equal(secondBoundaryAt) || !end.Equal(cutoff) || target != "104" || limit != 33 {
+					t.Fatalf("unexpected feed scope %v..%v, target %s, limit %d", start, end, target, limit)
+				}
+				return feed, false, nil
+			},
+			InstallationToken: func(_ context.Context, _, _ int64) (string, error) { return transportToken, nil },
+		},
+		transport: ordinaryGradeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			var answer any
+			switch req.URL.RequestURI() {
+			case activity:
+				answer = rows
+			case ref:
+				answer = map[string]any{"ref": claim.Install.Ref, "object": map[string]any{"type": "commit", "sha": tip}}
+			default:
+				t.Fatalf("unexpected upstream request %s", req.URL.RequestURI())
+			}
+			body, err := json.Marshal(answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(body))), ContentLength: int64(len(body))}, nil
+		}),
+	}
+	ticket := func(previous string, position int64) string {
+		t.Helper()
+		newRow, err := service.createRow(ctx, admission, OrdinaryGradeObservationInput{
+			Cutoff: cutoff, Inventory: []byte("p1\n"), CallerBlobs: map[string]string{oldHead: claim.Install.CallerBlob},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if previous != "" {
+			closed, err := service.ResumeOrdinaryGradeObservation(ctx, admission.AdmissionID, newRow.ReadID, previous)
+			if err != nil || closed.Position != position {
+				t.Fatalf("resume = %+v, %v, want position %d", closed, err, position)
+			}
+		}
+		return newRow.ReadID
+	}
+	forward := func(ticket, target string) {
+		t.Helper()
+		if _, err := service.Forward(ctx, admission.AdmissionID, ticket, target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closeActivity := func(ticket string) {
+		t.Helper()
+		forward(ticket, ref)
+		forward(ticket, activity)
+	}
+
+	first := ticket("", 0)
+	forward(first, activity)
+	closeActivity(first)
+	if _, err := st.Pool.Exec(ctx, `update ordinary_grade_observations set expires_at = clock_timestamp() - interval '1 second'
+		where observation_id = $1`, first); err != nil {
+		t.Fatal(err)
+	}
+
+	second := ticket(first, 3)
+	rows, tip = []map[string]any{secondBoundary, firstBoundary}, secondTip
+	forward(second, activity)
+	closeActivity(second)
+
+	rows, tip = []map[string]any{currentBoundary, secondBoundary}, currentTip
+	current := ordinarygrade.ForwardRunHint{RunID: 90, Attempt: 1, RepositoryID: claim.Install.RepositoryID,
+		Ref: claim.Install.Ref, Revision: currentTip, WorkflowID: claim.Install.WorkflowID,
+		Path: claim.Install.CallerPath, CreatedAt: currentBoundaryAt.Add(time.Second)}
+	for _, test := range []struct {
+		name, head string
+		want       error
+	}{
+		{name: "unrecorded head", head: strings.Repeat("5", 40), want: ordinarygrade.ErrForwardUnknown},
+		{name: "recorded superseded head", head: oldHead},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			latest := ticket(second, 4)
+			forward(latest, activity)
+			late := current
+			late.RunID, late.Revision = 91, test.head
+			feed = []ordinarygrade.ForwardRunHint{late, current}
+			checkRuns := func() {
+				t.Helper()
+				hints, err := service.Runs(ctx, admission.AdmissionID, latest, secondBoundaryAt, cutoff)
+				if !errors.Is(err, test.want) || (test.want == nil && (len(hints) != 1 || hints[0] != current)) {
+					t.Fatalf("runs = %+v, %v, want current run only or %v", hints, err, test.want)
+				}
+			}
+			checkRuns()
+			if _, err := service.Forward(ctx, admission.AdmissionID, latest, root+"/actions/runs/91"); !errors.Is(err, ordinarygrade.ErrForwardDenied) {
+				t.Fatalf("exact read for the old run = %v, want denied", err)
+			}
+			closeActivity(latest)
+			checkRuns()
+		})
 	}
 }
