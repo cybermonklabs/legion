@@ -2,7 +2,7 @@
 
 One that it refuses puts nothing of the unit back, and the unit fails with the host's words. One that it leaves stays as it
 is, the unit is kept, and the note is a warning of the logger `incremental`, once. A host without it gets each output put
-back, as before.
+back, as before, but not over a symbolic link: only `"put"` says that a link may go.
 """
 
 import importlib.util
@@ -134,3 +134,25 @@ def test_a_host_without_it_gets_each_output_put_back(module: Any, tmp_path: path
     how, why = _settle(module, tmp_path, Plain(root))["u"]
     assert (how, why) == ("restored", {"restores": ["a", "b"]})
     assert [(root / name).read_text() for name in ("a", "b")] == ["1", "1"]
+
+
+@pytest.mark.parametrize("says", [True, False], ids=["says-put", "without-it"])
+def test_an_output_is_put_back_over_a_link_only_for_a_host_that_says_put(
+    module: Any, tmp_path: pathlib.Path, says: bool
+) -> None:
+    root = _ran_then_mine(module, tmp_path)
+    moved = tmp_path / "moved"
+    moved.write_text("mine")
+    (root / "b").unlink()
+    (root / "b").symlink_to(moved)
+    time.sleep(0.05)
+    host = Says(root, {}) if says else Plain(root)
+    foreseen = _settle(module, tmp_path, host, does_run=False)["u"]
+    assert foreseen[0] == ("restores" if says else "runs"), foreseen
+    assert (root / "b").is_symlink(), "a call that runs nothing writes nothing"
+    how, why = _settle(module, tmp_path, host)["u"]
+    assert how == ("restored" if says else "ran"), why
+    assert [(root / name).read_text() for name in ("a", "b")] == ["1", "1"]
+    if says:
+        assert not (root / "b").is_symlink()
+        assert moved.read_text() == "mine", "nothing is written through the link"

@@ -135,9 +135,11 @@ pub trait Plugin {
     /// somebody's that the plug-in keeps, or [`PutAnswer::Leave`]. The engine asks it before anything of the unit is
     /// written, in a run and in a status alike, and only where an output is not as the result has it: a unit whose outputs
     /// are all in their places asks nothing. One refusal puts nothing of the unit back: it has no result then, and it does
-    /// not run. A plug-in that keeps nothing of anybody's says [`PutAnswer::Put`] for each.
-    fn before_put(&mut self, _unit: &str, puts: &[ToPut]) -> Result<Vec<PutAnswer>> {
-        Ok(vec![PutAnswer::Put; puts.len()])
+    /// not run. [`PutAnswer::Put`] says that what stands there may go, a symbolic link too. A plug-in that keeps nothing of
+    /// anybody's has no word for these places, which is `None`: each is put back, but nothing is put over a link that stands
+    /// where the result has a file or a directory, and the unit runs.
+    fn before_put(&mut self, _unit: &str, _puts: &[ToPut]) -> Result<Option<Vec<PutAnswer>>> {
+        Ok(None)
     }
     /// Where it takes the times of the file systems of the outputs when a `ran` line comes ([`Ran::said_at`]). One that
     /// takes none leaves that to the engine, which takes them when it hears of the end.

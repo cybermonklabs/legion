@@ -2313,8 +2313,10 @@ impl<'a> Engine<'a> {
 
     /// Why a unit that [`Engine::hold`] said to restore runs, where its record has a file or a directory for an output that
     /// is not in its place, and a symbolic link stands there now: a record of an engine that kept a link as what it led to,
-    /// or somebody's link. Nobody can tell which, so nothing is put over the link. A link that the host's checkout put there
-    /// ([`World::checking_out`]) is its copy of a content, over which the output is put back.
+    /// or somebody's link. The engine can't tell which, so it puts nothing over the link of itself. A host that answers
+    /// "put" for this place says that what stands there may go, a link too ([`Plugin::before_put`]): the output is then put
+    /// back in place of the link, and never through it. A link that the host's checkout put there ([`World::checking_out`])
+    /// is its copy of a content, over which the output is put back.
     fn link_in_place(&self, name: &str, path: &Below, content: &str) -> Option<String> {
         let why =
             || format!("its output {name} is a symbolic link now, and the record has a file or a directory there");
@@ -2351,7 +2353,8 @@ impl<'a> Engine<'a> {
     ///
     /// The plug-in says of the outputs that would be put back whether they are ([`Plugin::before_put`]), once, before the
     /// system is asked whether they can be: one that it refuses puts nothing of the unit back, and one that it leaves is
-    /// not put back, with its note said once ([`Engine::is_kept_as_is`]).
+    /// not put back, with its note said once ([`Engine::is_kept_as_is`]). Where it has no word for them, a link in the place
+    /// of one runs the unit ([`Engine::link_in_place`]).
     fn placing(
         &mut self,
         unit: &str,
@@ -2380,10 +2383,9 @@ impl<'a> Engine<'a> {
         }
         let places = self.world.places();
         let mut found = Vec::with_capacity(gone.len());
+        let mut link = None;
         for (name, path, content) in gone {
-            if let Some(why) = self.link_in_place(name, path, content) {
-                return Ok(Placing::Runs(Why::Excluded(why)));
-            }
+            link = link.or_else(|| self.link_in_place(name, path, content));
             let Some(at) = places.at(path).filter(|_| places.is_below(path)) else {
                 return Ok(Placing::Runs(Why::OutputLost(name.clone())));
             };
@@ -2392,7 +2394,7 @@ impl<'a> Engine<'a> {
             }
             found.push((name, path, content, at));
         }
-        let answers = match self.plugin.as_deref_mut() {
+        let said = match self.plugin.as_deref_mut() {
             Some(plugin) if !found.is_empty() => {
                 let to_put = |(name, _, content, at): &(&String, &Below, &String, PathBuf)| ToPut {
                     name: (*name).clone(),
@@ -2401,13 +2403,18 @@ impl<'a> Engine<'a> {
                 };
                 let asked: Vec<ToPut> = found.iter().map(to_put).collect();
                 let answers = plugin.before_put(unit, &asked)?;
-                if answers.len() != asked.len() {
-                    let (said, of) = (answers.len(), asked.len());
+                if let Some(said) = answers.as_ref().map(Vec::len).filter(|said| *said != asked.len()) {
+                    let of = asked.len();
                     return Err(Error::new(format!("the plug-in said {said} answers for {of} outputs of {unit}")));
                 }
                 answers
             }
-            _ => vec![PutAnswer::Put; found.len()],
+            _ => None,
+        };
+        let answers = match (said, link) {
+            (Some(answers), _) => answers,
+            (None, Some(why)) => return Ok(Placing::Runs(Why::Excluded(why))),
+            (None, None) => vec![PutAnswer::Put; found.len()],
         };
         let refused = found.iter().zip(&answers).find_map(|((name, _, _, at), answer)| match answer {
             PutAnswer::Refuse(words) => Some(Unplaced::refused(name, at, words)),
