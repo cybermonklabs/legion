@@ -21,6 +21,8 @@ const keptLogEvery = time.Minute
 
 const KeptFullMessage = "broker: Dispatch could not be asked what kind of member a person is; serving them as the full member Dispatch last answered"
 
+const KeptKindMessage = "broker: Dispatch could not be asked what kind of member a person is; judging their sign-in at the NATS hub by the kind Dispatch last answered"
+
 const KeptStaleMessage = "broker: the member kind Dispatch last answered is older than the broker's serving bound; refusing while Dispatch cannot be asked"
 
 const KeptStaleProjectMessage = "broker: the project answer Dispatch last gave is older than the broker's serving bound; refusing while Dispatch cannot be asked"

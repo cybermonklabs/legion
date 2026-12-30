@@ -1,28 +1,41 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/accesswire"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
+	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/login/people"
 	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -108,4 +121,199 @@ func TestTheConfiguredSourceJudgesBothLoginStoresAndCountsAChangedList(t *testin
 	if err := pool.QueryRow(t.Context(), `select count(*) from `+paths.store.Schema+`.session_lists`).Scan(&stored); err != nil || stored != 0 {
 		t.Fatalf("configured lost authority stored %d lists: %v", stored, err)
 	}
+}
+
+const (
+	unnamedProject = "UNNAMED"
+	namedProject   = "NAMED"
+	privateProject = "PRIVATE"
+
+	letIn             = "in"
+	letInUntilContact = "in until ten minutes after the last contact"
+)
+
+type lastAnswerStand struct {
+	store    *store.Store
+	schema   string
+	source   dispatchSource
+	key      *ecdsa.PrivateKey
+	sessions atomic.Int64
+}
+
+type hubProcess struct {
+	*lastAnswerStand
+	paths sessionPaths
+	gate  *hold.Gate
+}
+
+func (s *lastAnswerStand) process(t *testing.T, dispatch string, account projectaccesstest.StaticAccount, now func() time.Time) *hubProcess {
+	t.Helper()
+	client := projectaccess.New(dispatch, account, &http.Client{})
+	client.UseClock(now)
+	quiet := slog.New(slog.DiscardHandler)
+	client.Keep(s.store, quiet, nil)
+	cfg := config.Config{NATS: config.NATSCallout{AccessKeys: &s.source.keys}}
+	cfg.SignIn.Domain = "example.com"
+	p := &hubProcess{lastAnswerStand: s, gate: hold.New(hold.Config{Access: client, Log: quiet}), paths: newSessionPaths(s.store.Pool, s.schema,
+		config.NATSSessionPaths{Rules: sessionpath.Rules{Offer: sessionpath.Offered, NewSessions: sessionpath.Native}}, false, nil)}
+	p.paths.withDispatch(cfg, client)
+	return p
+}
+
+func (p *hubProcess) signIn(t *testing.T, who, project string) (outcome string, took time.Duration) {
+	t.Helper()
+	const token, nonce, budget = "a-token", "a-nonce", 1500 * time.Millisecond
+	thumbprint, err := proof.Thumbprint(&p.key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := cipherclient.ConnectionProof(p.key, token, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := oauthwire.Introspection{Active: true, Session: fmt.Sprintf("ses_last_answer_%d", p.sessions.Add(1)), Person: who, ClientID: oauthwire.ExchangeClientID,
+		ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, Thumbprint: thumbprint,
+		ExpiresAt: time.Now().Add(15 * time.Minute).Unix(), ValidFor: new(int64(8)),
+		Path: oauthwire.SessionPath{Path: "native", Programs: []string{"legacy", "native"}}}
+	for range 20 {
+		var unread error
+		ctx, cancel := context.WithTimeout(t.Context(), budget)
+		began := time.Now()
+		decision, err := natscallout.Decide(ctx, natscallout.Deps{
+			Introspect: func(ctx context.Context, _ string) (oauthwire.Introspection, error) {
+				return oauth.HoldAnswer(answer, p.gate.Decide(ctx, who))
+			},
+			Paths: func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+				admission, refused, err := p.paths.atTheHub(ctx, login)
+				unread = errors.Join(unread, err)
+				return admission, refused, err
+			},
+			Lists: func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
+				id, differs, err := p.paths.holdList(ctx, session, list, lasts)
+				unread = errors.Join(unread, err)
+				return id, differs, err
+			},
+			NativeGrant: natsgrant.Session, Member: p.paths.member,
+		}, nil, natscallout.Request{Nonce: nonce, Token: token, Sig: base64.RawURLEncoding.EncodeToString([]byte(signed))})
+		took = time.Since(began)
+		cancel()
+		var refused *natscallout.Refusal
+		switch {
+		case unread != nil:
+			t.Logf("the database did not answer the sign-in of %s in time: %v", who, unread)
+			continue
+		case errors.As(err, &refused):
+			return refused.Label, took
+		case err != nil:
+			t.Fatal(err)
+		case time.Until(decision.Expires) <= time.Minute:
+			return letInUntilContact, took
+		}
+		return letIn, took
+	}
+	t.Fatalf("the database answered no sign-in of %s in time", who)
+	return "", 0
+}
+
+func TestTheHubJudgesByDispatchsLastAnswerWhileDispatchIsAway(t *testing.T) {
+	t.Parallel()
+	const (
+		listLimits, listHolds, neverAsked = "limited-by-the-list@example.com", "held-by-the-list@example.com", "never-asked@example.com"
+
+		lost, contactLost, held, tryAgain = "access_lost", "access_contact_lost", "membership_held", "path_try_again"
+	)
+	type outcomes struct{ unnamed, named, private string }
+	type standing struct{ inContact, afterIt outcomes }
+	colleague := standing{outcomes{letIn, letIn, letInUntilContact}, outcomes{letIn, letIn, contactLost}}
+	limited := standing{outcomes{lost, letInUntilContact, letInUntilContact}, outcomes{lost, contactLost, contactLost}}
+	each := func(outcome string) standing {
+		return standing{outcomes{outcome, outcome, outcome}, outcomes{outcome, outcome, outcome}}
+	}
+	rows := []struct {
+		who, kind string
+		want      standing
+	}{
+		{"full@example.com", projectaccess.MemberFull, colleague},
+		{"without-a-row@example.com", projectaccess.MemberNone, colleague},
+		{"restricted@example.com", projectaccess.MemberRestricted, limited},
+		{"without-a-row@elsewhere.example", projectaccess.MemberNone, limited},
+		{listLimits, projectaccess.MemberFull, limited},
+		{listHolds, projectaccess.MemberFull, each(held)},
+		{"of-an-unknown-kind@example.com", "guest-of-honour", each(tryAgain)},
+		{neverAsked, projectaccess.MemberNone, each(tryAgain)},
+	}
+
+	dsn := storetest.URL(t)
+	address, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("the test database's URL does not parse")
+	}
+	st, err := store.Open(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	s := &lastAnswerStand{store: st, schema: address.Query().Get("search_path"), key: proofKey(t)}
+	s.source = newDispatchSource(t, st.Pool, s.schema)
+	kinds, everybody := map[string]string{}, []string{}
+	for _, row := range rows {
+		kinds[row.who], everybody = row.kind, append(everybody, row.who)
+	}
+	s.source.applyList(t, 10, accesswire.List{Projects: []accesswire.Project{
+		{Key: unnamedProject, State: accesswire.Public},
+		{Key: namedProject, State: accesswire.Public, Named: everybody},
+		{Key: privateProject, State: accesswire.Private, Named: everybody},
+	}, Limited: []string{listLimits}, OnHold: []string{listHolds}})
+	contactIsOld := func(age time.Duration) {
+		t.Helper()
+		if _, err := st.Pool.Exec(t.Context(), `update `+s.schema+`.dispatch_access_state set contact_at = clock_timestamp() - $1::interval`, age); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	answers := projectaccesstest.NewServer(t, nil, kinds)
+	first := s.process(t, answers.URL, answers.Account, time.Now)
+	for _, row := range rows {
+		if row.who != neverAsked {
+			first.gate.Decide(t.Context(), row.who)
+		}
+	}
+	slow := projectaccesstest.NewServer(t, nil, kinds)
+	slow.SetStall(300 * time.Millisecond)
+	refusing := httptest.NewServer(http.NotFoundHandler())
+	refusing.Close()
+	outages := map[string]string{"refuses connections": refusing.URL, "never answers": projectaccesstest.NewSilent(t), "answers late": slow.URL}
+
+	judge := func(when string, now func() time.Time, skipped string, want func(standing) outcomes) {
+		t.Run(when, func(t *testing.T) {
+			for how, dispatch := range outages {
+				if how == skipped {
+					continue
+				}
+				p := s.process(t, dispatch, slow.Account, now)
+				for _, row := range rows {
+					if how == "answers late" && row.who == neverAsked {
+						continue
+					}
+					t.Run(how+"/"+row.who, func(t *testing.T) {
+						t.Parallel()
+						want := want(row.want)
+						for _, one := range []struct{ project, want string }{{unnamedProject, want.unnamed}, {namedProject, want.named}, {privateProject, want.private}} {
+							got, took := p.signIn(t, row.who, one.project)
+							if got != one.want {
+								t.Errorf("%s, last answered %q, signs in for %s: %s, want %s", row.who, row.kind, one.project, got, one.want)
+							}
+							t.Logf("the sign-in for %s took %s", one.project, took.Round(time.Millisecond))
+						}
+					})
+				}
+			}
+		})
+	}
+	contactIsOld(9 * time.Minute)
+	judge("nine minutes after the last contact", time.Now, "", func(s standing) outcomes { return s.inContact })
+	contactIsOld(10 * time.Minute)
+	judge("ten minutes after the last contact", time.Now, "", func(s standing) outcomes { return s.afterIt })
+	judge("an hour after the last answers", func() time.Time { return time.Now().Add(projectaccess.KeptAnswerTTL) }, "answers late",
+		func(standing) outcomes { return each(tryAgain).afterIt })
 }

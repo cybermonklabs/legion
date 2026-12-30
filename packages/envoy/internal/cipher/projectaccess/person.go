@@ -76,6 +76,10 @@ func (c *Client) MemberKind(ctx context.Context, person string) (string, error) 
 	return answer.kind, nil
 }
 
+func (c *Client) MemberKindOrKept(ctx context.Context, person string) (string, error) {
+	return c.MemberKind(ctx, person)
+}
+
 func knownKind(kind string) bool {
 	switch kind {
 	case MemberFull, MemberRestricted, MemberNone:
