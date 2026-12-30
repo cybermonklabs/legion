@@ -337,16 +337,21 @@ func changeEnding(err error) (state, reason string) {
 		return agentwire.StateFailed, changeFaultCode(fault.Fault)
 	case !errors.As(err, &refusal):
 		return agentwire.StateFailed, agentwire.CodeCallFailed
-	case refusal.Code == agentwire.CodeGrantEnded && refusal.Reason != "":
+	case refusal.Code == agentwire.CodeGrantEnded && refusal.Reason != "" && goingEndKnown(refusal.Reason):
 		return agentwire.StateStopped, refusal.Reason
 	case refusal.Code == agentwire.CodeCallBudget, refusal.Code == agentwire.CodeTimeBudget:
 		return agentwire.StateStopped, refusal.Code
 	case refusal.Code == agentwire.CodeCallPanicked:
 		return agentwire.StateFailed, goingAgentKilled
-	case refusal.Code == agentwire.CodeCallRefused, refusal.Code == agentwire.CodeGrantEnded:
+	case refusal.Code != "" && goingEndKnown(refusal.Code):
 		return agentwire.StateFailed, refusal.Code
 	}
 	return agentwire.StateFailed, agentwire.CodeCallFailed
+}
+
+func goingEndKnown(code string) bool {
+	_, known := goingEndReason(code)
+	return known
 }
 
 func changeFaultCode(fault agentloop.Fault) string {

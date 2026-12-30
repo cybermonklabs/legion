@@ -477,16 +477,17 @@ func goingFramesValid(frames []agentwire.Frame) bool {
 }
 
 var goingEndWords = map[string]string{
-	agentwire.CodeCallFailed:  "the agent could not finish this run",
-	agentwire.CodeCallRefused: "Dispatch refused a call this run made",
-	agentwire.CodeCallBudget:  "this run made every model call it may make",
-	agentwire.CodeTimeBudget:  "this run used all the time it may work",
-	agentwire.CodeGrantEnded:  "this run no longer holds the credential it acts with",
-	goingModelCallTime:        "the model did not answer in time",
-	goingModelRefused:         "the model refused to plan this change",
-	goingModelContentFilter:   "the model's content filter stopped this change",
-	goingModelFailed:          "the model call failed",
-	goingAgentKilled:          "the work on this run stopped",
+	agentwire.CodeCallFailed:       "the agent could not finish this run",
+	agentwire.CodeCallRefused:      "Dispatch refused a call this run made",
+	agentwire.CodeCallBudget:       "this run made every model call it may make",
+	agentwire.CodeTimeBudget:       "this run used all the time it may work",
+	agentwire.CodeGrantEnded:       "this run no longer holds the credential it acts with",
+	agentwire.CodeWriteNotApproved: "a change this run would write is no longer approved",
+	goingModelCallTime:             "the model did not answer in time",
+	goingModelRefused:              "the model refused to plan this change",
+	goingModelContentFilter:        "the model's content filter stopped this change",
+	goingModelFailed:               "the model call failed",
+	goingAgentKilled:               "the work on this run stopped",
 }
 
 func goingEndReason(code string) (string, bool) {
