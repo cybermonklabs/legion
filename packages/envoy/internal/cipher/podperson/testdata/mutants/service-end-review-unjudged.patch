@@ -1,0 +1,23 @@
+# service-end-review-unjudged: a pod's token is sent to the cluster for a caller that has ended.
+# package: ./internal/cipher/podperson/
+# must fail: TestAReviewLeavesInTimeOrNotAtAll/a_caller_that_has_ended
+--- a/packages/envoy/internal/cipher/podperson/apiserver.go
++++ b/packages/envoy/internal/cipher/podperson/apiserver.go
+@@ -16,7 +16,6 @@
+ 	"golang.org/x/oauth2"
+ 
+ 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+-	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+ 	"github.com/sjawhar/envoy/internal/redirects"
+ )
+ 
+@@ -133,9 +132,6 @@
+ 	if method != http.MethodGet {
+ 		sending, stop := sendWithin(ctx, sendLimit)
+ 		defer stop()
+-		if err := serviceends.Judge(sending); err != nil {
+-			return err
+-		}
+ 		ctx = sending
+ 	}
+ 	var reader io.Reader

@@ -1,0 +1,14 @@
+# service-end-looks-too-seldom: the readings are ten seconds apart.
+# package: ./internal/cipher/openanswer/
+# must fail: TestAnEndedCallersAnswerClosesInTime/a_result_that_is_held
+--- a/packages/envoy/internal/cipher/openanswer/openanswer.go
++++ b/packages/envoy/internal/cipher/openanswer/openanswer.go
+@@ -26,7 +26,7 @@
+ // The sum is below the ten seconds in which an ended caller loses its authority.
+ const (
+ 	// Every is the time between the starts of two readings.
+-	Every = 3 * time.Second
++	Every = 10 * time.Second
+ 	// ReadLimit is the time that one reading has. It is shorter than Every, so no reading delays the next.
+ 	ReadLimit = 2 * time.Second
+ 	// CloseLimit is the time left for the closes after a reading. A close waits for nobody: it drops what the
