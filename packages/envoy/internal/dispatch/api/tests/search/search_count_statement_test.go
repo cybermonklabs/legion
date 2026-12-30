@@ -4,7 +4,6 @@ package search_test
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"sync"
