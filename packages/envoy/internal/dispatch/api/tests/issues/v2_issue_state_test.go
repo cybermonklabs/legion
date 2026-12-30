@@ -250,22 +250,42 @@ func TestIssueStateRefusalRollsBackItsWholePlan(t *testing.T) {
 
 func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	markedAt, current := started, "other"
+	phases := make(map[string]time.Duration)
+	mark := func(next string) {
+		now := time.Now()
+		phases[current] += now.Sub(markedAt)
+		markedAt, current = now, next
+	}
+	testcleanup.Add(t, func() {
+		mark("other")
+		t.Logf("phase wall time rig=%s fixture=%s settle_and_fingerprint=%s state_requests=%s verification=%s other=%s total=%s", phases["rig"], phases["fixture"], phases["settle and fingerprint"], phases["state requests"], phases["verification"], phases["other"], markedAt.Sub(started))
+	})
 	t.Run("a legal close cascade is judged after every planned move", func(t *testing.T) {
+		defer mark("other")
+		mark("rig")
 		rig := newStatusChangeRig(t, true)
+		mark("fixture")
 		named := rig.File(t, "Close the whole tree", "in_progress", "")
 		child := rig.File(t, "Close the middle", "todo", named)
 		leaf := rig.File(t, "Close the leaf", "testing", child)
 		done := rig.File(t, "Leave the closed child alone", "done", named)
 		closedSeq := apitest.IssueLastSeq(t, rig.Database, done)
+		mark("settle and fingerprint")
 		before := rig.Quiet(t)
 		body := map[string]any{"state": "done", "reason": "The whole tree is finished.", "include_children": true, "include_parent": true, "dry_run": true}
+		mark("state requests")
 		dry := requireIssueStateAnswer(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPut, apitest.IssueStatePath(named), body, "alice"), named, "in_progress")
+		mark("verification")
 		apitest.AssertUnchanged(t, "the atomic cascade dry run", before, apitest.DatabaseFingerprint(t, rig.Database))
 		if got := testserver.ChangedKeys(dry.Changed); !slices.Equal(got, []string{leaf, child, named}) {
 			t.Fatalf("dry-run order = %v, want deepest first %v", got, []string{leaf, child, named})
 		}
 		body["dry_run"] = false
+		mark("state requests")
 		answer := requireIssueStateAnswer(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPut, apitest.IssueStatePath(named), body, "alice"), named, "done")
+		mark("verification")
 		if !slices.Equal(testserver.ChangedKeys(answer.Changed), []string{leaf, child, named}) {
 			t.Fatalf("cascade changes = %+v, want leaf, child, named", answer.Changed)
 		}
@@ -285,11 +305,15 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 	})
 
 	t.Run("unlink recalculates inheriting descendants without reason events", func(t *testing.T) {
+		defer mark("other")
+		mark("rig")
 		rig := newStatusChangeRig(t, true)
+		mark("fixture")
 		named := rig.File(t, "A priority root", "in_progress", "")
 		apitest.RequireTaken(t, "set the inherited priority", rig.Send(t, apitest.PatchOf(named, map[string]any{"priority": 1})), http.StatusOK)
 		child := rig.File(t, "An inheriting child", "todo", named)
 		leaf := rig.File(t, "An inheriting grandchild", "todo", child)
+		mark("verification")
 		for _, key := range []string{child, leaf} {
 			read := apitest.ReadResolved(t, rig.Handler, key)
 			if read.ResolvedPriority == nil || *read.ResolvedPriority != 1 {
@@ -297,9 +321,11 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 			}
 		}
 		seq := apitest.IssueLastSeq(t, rig.Database, leaf)
+		mark("state requests")
 		answer := requireIssueStateAnswer(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPut, apitest.IssueStatePath(named), map[string]any{
 			"state": "done", "unlink_children": true, "reason": "Finish the parent, not its children.",
 		}, "alice"), named, "done")
+		mark("verification")
 		if !slices.Equal(testserver.ChangedKeys(answer.Changed), []string{child, named}) {
 			t.Fatalf("unlink changes = %+v, want child then parent", answer.Changed)
 		}
@@ -320,12 +346,17 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 	})
 
 	t.Run("a same-state request that moves a relative is not a whole-request no-op", func(t *testing.T) {
+		defer mark("other")
+		mark("rig")
 		rig := newStatusChangeRig(t, true)
+		mark("fixture")
 		named := rig.File(t, "Keep the parent's state", "in_progress", "")
 		child := rig.File(t, "Move only the child", "backlog", named)
+		mark("state requests")
 		answer := requireIssueStateAnswer(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPut, apitest.IssueStatePath(named), map[string]any{
 			"state": "in_progress", "include_children": true, "reason": "Start the child too.",
 		}, "alice"), named, "in_progress")
+		mark("verification")
 		if !slices.Contains(testserver.ChangedKeys(answer.Changed), child) {
 			t.Fatalf("same-state relative plan reports no child change: %+v", answer)
 		}
@@ -334,14 +365,19 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 	})
 
 	t.Run("reopen restores withdrawn asks and closed ancestors", func(t *testing.T) {
+		defer mark("other")
+		mark("rig")
 		rig := newStatusChangeRig(t, true)
+		mark("fixture")
 		parent := rig.File(t, "Closed ancestor", "in_progress", "")
 		child := rig.File(t, "Reopened child", "todo", parent)
 		ask := apitest.CreateSessionAsk(t, rig.Handler, parent, "Restore this when the ancestor opens?")
 		apitest.RequireTaken(t, "close the tree", rig.Send(t, apitest.StatusChangeOf(parent, map[string]any{"status": "done", "include_children": true})), http.StatusOK)
+		mark("state requests")
 		answer := requireIssueStateAnswer(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPut, apitest.IssueStatePath(child), map[string]any{
 			"state": "todo", "reason": "There is more work.", "include_parent": true,
 		}, "alice"), child, "todo")
+		mark("verification")
 		rig.RequireIssue(t, parent, "in_progress", "")
 		if got := testserver.ReadBlockAsk(t, rig.Handler, ask); got.State != "open" {
 			t.Fatalf("reopened ancestor ask = %+v, want open", got)
@@ -352,16 +388,22 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 	})
 
 	t.Run("one request reopens the named issue alone, and each closed ancestor once", func(t *testing.T) {
+		defer mark("other")
+		mark("rig")
 		rig := newStatusChangeRig(t, true)
+		mark("fixture")
 		top := rig.File(t, "Closed top", "in_progress", "")
 		parent := rig.File(t, "Closed parent", "in_progress", top)
 		named := rig.File(t, "Reopened issue", "todo", parent)
 		child := rig.File(t, "Closed child", "todo", named)
 		apitest.RequireTaken(t, "close the tree", rig.Send(t, apitest.StatusChangeOf(top, map[string]any{"status": "done", "include_children": true})), http.StatusOK)
+		mark("verification")
 		before := issueLastSeqs(t, rig.Database, top, parent, named, child)
+		mark("state requests")
 		requireIssueStateAnswer(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPut, apitest.IssueStatePath(named), map[string]any{
 			"state": "todo", "reason": "There is more work.", "include_children": true, "include_parent": true,
 		}, "alice"), named, "todo")
+		mark("verification")
 		for _, row := range []struct {
 			key, status, parent string
 			moves               int64
@@ -376,23 +418,29 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 	})
 
 	t.Run("pending block opening and withdrawal keep the original author", func(t *testing.T) {
+		defer mark("other")
+		mark("rig")
 		var documents *docs.Service
 		handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
 			documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
 			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 			return documents
 		})
+		mark("fixture")
 		issue := apitest.CreateInteractionIssue(t, handler, "STAT", "A pending decision in the atomic close", "Context\n")
 		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": ":::ask{#state-pending urgency=\"high\" multiple=\"false\"}\nShip the atomic change?\n:::\n"}},
 		})
 		apitest.RequireTaken(t, "insert the pending decision", response, http.StatusOK)
+		mark("verification")
 		if id := apitest.FindBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "state-pending"); id != "" {
 			t.Fatalf("pending block already has ask %s before close", id)
 		}
+		mark("state requests")
 		requireIssueStateAnswer(t, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key), map[string]any{
 			"state": "done", "reason": "The pending decision is no longer needed.",
 		}, "alice"), issue.Key, "done")
+		mark("verification")
 		id := apitest.RequireBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "state-pending")
 		ask := testserver.ReadBlockAsk(t, handler, id)
 		if ask.Author.Kind != "session" || ask.Author.ID != apitest.SessionActor()["id"] {
@@ -413,16 +461,21 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 	})
 
 	t.Run("hidden descendants keep the existing visibility policy", func(t *testing.T) {
+		defer mark("other")
+		mark("rig")
 		rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+		mark("fixture")
 		parent := rig.Issue(t, apitest.BrokerTestProject, "Public atomic parent", nil)
 		local := rig.Issue(t, apitest.BrokerTestProject, "Public atomic child", map[string]any{"parent": parent})
 		hidden := rig.Issue(t, apitest.PrivateTestProject, "Private atomic child", map[string]any{"parent": parent})
 		apitest.RequireTaken(t, "start the visible child", rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+local,
 			map[string]any{"status": "in_progress"}), http.StatusOK)
 		rig.MakePrivate(t)
+		mark("state requests")
 		response := rig.Send(t, apitest.ScopedToken, http.MethodPut, apitest.IssueStatePath(parent), map[string]any{
 			"state": "backlog", "include_children": true, "reason": "Pause visible work.",
 		})
+		mark("verification")
 		requireIssueStateAnswer(t, response, parent, "backlog")
 		if strings.Contains(response.Body.String(), hidden) {
 			t.Fatalf("state answer exposes hidden relative %s: %s", hidden, response.Body.String())
