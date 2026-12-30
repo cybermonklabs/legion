@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -97,7 +98,7 @@ func setStatementBudget(ctx context.Context, tx pgx.Tx, left time.Duration) erro
 	return err
 }
 
-func closureBoundHit(ctx context.Context, err error) bool {
+func closureBoundHit(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errClosureBudgetSpent) ||
-		store.ReadCancellation(ctx, err) == store.TimedOut
+		store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 }

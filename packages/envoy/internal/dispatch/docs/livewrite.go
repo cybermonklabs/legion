@@ -357,19 +357,9 @@ func (s *Service) loadForWrite(ctx context.Context, artifactID string) (loaded S
 	return loaded, err
 }
 
-func clientEndedLoad(ctx context.Context, err error) error {
-	if !errors.Is(err, context.Canceled) && store.ClientLeft(ctx, err) {
-		return fmt.Errorf("%w: %w", context.Canceled, err)
-	}
-	return err
-}
-
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored historyHead, deletes int64) (*crdt.Doc, error) {
 	loaded, err := s.loadForWrite(ctx, write.artifactID)
 	if err != nil {
-		if store.ClientLeft(ctx, err) {
-			return nil, clientEndedLoad(ctx, err)
-		}
 		if !blamesDocument(err) {
 			return nil, err
 		}

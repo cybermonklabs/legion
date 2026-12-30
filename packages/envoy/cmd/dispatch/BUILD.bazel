@@ -169,6 +169,7 @@ go_library(
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
@@ -753,24 +754,11 @@ _DISPATCH_TEST_PARTS = [
     ]
 ]
 
-# keep
-go_test(
-    name = "abort_bound_test",
-    size = "small",
-    timeout = "short",
-    srcs = ["abort_bound_test.go"],
-    data = ["README.md"],  # keep
-    deps = ["//packages/envoy/internal/dispatch/store"],
-)
-
 go_test(
     name = "dispatch_test",
     size = "medium",  # keep
     timeout = "moderate",  # keep
-    srcs = glob(
-        ["*_test.go"],
-        exclude = ["abort_bound_test.go"],
-    ),  # keep
+    srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
         anchored([case for _, case, _, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
@@ -830,6 +818,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
@@ -892,6 +881,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prclose",
+        "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/push",
         "//packages/envoy/internal/dispatch/push/webpush/webpushtest",

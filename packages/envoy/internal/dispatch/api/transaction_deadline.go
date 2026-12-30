@@ -71,7 +71,8 @@ func (e *commitUnknownError) Unwrap() error { return e.err }
 
 func commitMarkingUnknown(ctx context.Context, tx committer) error {
 	err := tx.Commit(ctx)
-	if err == nil || store.CommitWasNotSent(err) {
+	var stepFailed *store.BeforeCommitError
+	if err == nil || pgconn.SafeToRetry(err) || errors.As(err, &stepFailed) {
 		return err
 	}
 	return &commitUnknownError{err: err}
@@ -96,7 +97,7 @@ func endedAtBound(ctx context.Context, err error) bool {
 func stoppedBeforeCommit(ctx context.Context, err error) bool {
 	var pgError *pgconn.PgError
 	if errors.As(err, &pgError) {
-		return pgError.Code == "55P03" || pgError.Code == "25P04" || store.ReadCancellation(ctx, err) == store.TimedOut
+		return pgError.Code == "57014" || pgError.Code == "55P03" || pgError.Code == "25P04"
 	}
 	return endedAtBound(ctx, err)
 }

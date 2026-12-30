@@ -18,8 +18,6 @@ go_library(
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
         "@com_github_google_uuid//:uuid",
-        "@com_github_jackc_pgerrcode//:pgerrcode",
-        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 
@@ -55,7 +53,5 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
-        "@com_github_jackc_pgerrcode//:pgerrcode",
-        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

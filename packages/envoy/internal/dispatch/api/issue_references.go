@@ -109,7 +109,7 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 		return refs.References{}, err
 	}
 	closure, err := s.inClosureRead(ctx, who, issueKey)
-	if err != nil && closureBoundHit(ctx, err) {
+	if err != nil && closureBoundHit(err) {
 		return refs.References{}, errorf(apicode.ReferencesTimeout,
 			"the issue's reference closure ran past its %s bound, so no reference was read; try again later", s.referencesClosureAllowance())
 	}

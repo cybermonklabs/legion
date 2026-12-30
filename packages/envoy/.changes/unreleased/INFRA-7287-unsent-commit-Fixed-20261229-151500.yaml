@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A private API document edit canceled before COMMIT no longer fails the shared room or disconnects other editors. Pending browser updates and author credit remain owed, while the canceled edit is rolled back and never published. A failed before-commit step follows the same rule. A settlement that already exposed a repair still fails and reloads the room when that repair is not stored, before it releases waiting writers. A sent COMMIT whose answer is lost still fails and reloads the room because its durable outcome is unknown.
-time: 2026-12-29T15:15:00Z
-custom:
-  Issue: INFRA-7287

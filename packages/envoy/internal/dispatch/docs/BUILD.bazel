@@ -494,7 +494,6 @@ go_test(
         "render_storm_test.go",
         "replace_marked_span_test.go",
         "replace_span_matrix_test.go",
-        "request_abort_test.go",
         "require_document_test.go",
         "resident_render_drain_test.go",
         "resident_render_overtaken_test.go",
@@ -687,7 +686,6 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/blockwire",
@@ -717,7 +715,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
@@ -782,7 +779,6 @@ go_test_part(
         anchored(["TestAnUploadPastTheDecodeCapRebuildsTheDocument"]),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_rebuild_test.tsv",
     shared = True,
 )
 
@@ -807,7 +803,6 @@ go_test_part(
         anchored(_PLACEMENT_REBUILD),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_placement_test.tsv",
     shared = True,
 )
 
@@ -845,7 +840,6 @@ go_test_part(
         anchored(_EDIT_REBUILD),
         "-test.v",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_edit_rebuild_test.tsv",
     deadline = 120,
     tags = [
         "cpu:3",

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
@@ -569,98 +568,77 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 		requireRecovered(t, service, artifactID, peer, "A paragraph repeating the first block's id.")
 	})
 
-	for _, commit := range []struct {
-		name   string
-		unsent bool
-	}{
-		{name: "a version queued behind a settlement whose own commit fails"},
-		{name: "a version queued behind a settlement whose before-commit step fails", unsent: true},
-	} {
-		t.Run(commit.name, func(t *testing.T) {
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-			if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-				t.Fatalf("load the room: %v", err)
-			}
-			first := liveTree(t, service, artifactID).Children[0].Attrs.BlockID.Value()
-			if first == "" {
-				t.Fatal("the document's first block has no id to repeat")
-			}
-			peer := typeInRoom(t, service, artifactID, 1, bob,
-				appendBlockWithCraftedID(t, "A paragraph repeating the first block's id.\n", first))
-			waitForLandedAppends(t, service, artifactID)
-			roomFailed := watchRoomFailed(t, service, artifactID)
-			cursor := residentCursor(t, service, artifactID)
-			head := storedHead(t, service.store, artifactID)
-			var failure *commitFailure
-			settleCtx := context.Background()
-			stepFailure := errors.New("the settlement's before-commit step failed")
-			if commit.unsent {
-				settleCtx = store.WithBeforeCommit(settleCtx, func(context.Context, pgx.Tx) error { return stepFailure })
-			} else {
-				failure = armCommitFailure(t, service.store, artifactID)
-			}
-			failing, releaseSettlement := holdFailedSettlement(t, service, artifactID)
-			var atCommit <-chan struct{}
-			var releaseCommit func()
-			service.beforeSettleCommit, atCommit, releaseCommit = holdFirst(t, artifactID)
+	t.Run("a version queued behind a settlement whose own commit fails", func(t *testing.T) {
+		service, artifactID := newTestService(t)
+		service.settle = time.Hour
+		seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+			t.Fatalf("load the room: %v", err)
+		}
+		first := liveTree(t, service, artifactID).Children[0].Attrs.BlockID.Value()
+		if first == "" {
+			t.Fatal("the document's first block has no id to repeat")
+		}
+		peer := typeInRoom(t, service, artifactID, 1, bob,
+			appendBlockWithCraftedID(t, "A paragraph repeating the first block's id.\n", first))
+		waitForLandedAppends(t, service, artifactID)
+		roomFailed := watchRoomFailed(t, service, artifactID)
+		cursor := residentCursor(t, service, artifactID)
+		head := storedHead(t, service.store, artifactID)
+		failure := armCommitFailure(t, service.store, artifactID)
+		failing, releaseSettlement := holdFailedSettlement(t, service, artifactID)
+		var atCommit <-chan struct{}
+		var releaseCommit func()
+		service.beforeSettleCommit, atCommit, releaseCommit = holdFirst(t, artifactID)
 
-			state := service.lockState(artifactID)
-			generation := state.roomGeneration
-			service.unlockState(artifactID, state)
-			var outcome settleOutcome
-			settled := make(chan error, 1)
-			go func() {
-				outcome = service.settleRoomWithin(settleCtx, artifactID, generation, false)
-				settled <- outcome.err
-			}()
-			testwait.Receive(t, "the settlement to reach its commit", atCommit)
-			carol := model.Actor{Kind: "user", ID: "carol"}
-			behind := typeInRoom(t, service, artifactID, 2, carol, appendBlocks(t, "Carol's keystroke after the stamp.\n"))
-			captured := make(chan error, 1)
-			go func() {
-				captured <- joinedWrite(service, func(ctx context.Context) error {
-					_, err := service.NamedVersion(ctx, artifactID, "a version behind the settlement", model.Actor{Kind: "session", ID: "versioner"})
-					return err
-				})
-			}()
-			waitForLockWait(t, context.Background(), service.store, "%owner_lock%", captured)
-			releaseCommit()
-			if failure != nil {
-				failure.failTheWaitingCommit(t)
-			}
-			testwait.Receive(t, "the failed settlement to drop the versions its commit had in flight", failing)
-			if failure != nil {
-				failure.disarm(t)
-			}
+		state := service.lockState(artifactID)
+		generation := state.roomGeneration
+		service.unlockState(artifactID, state)
+		var outcome settleOutcome
+		settled := make(chan error, 1)
+		go func() {
+			outcome = service.settleRoomWithin(context.Background(), artifactID, generation, false)
+			settled <- outcome.err
+		}()
+		testwait.Receive(t, "the settlement to reach its commit", atCommit)
+		carol := model.Actor{Kind: "user", ID: "carol"}
+		behind := typeInRoom(t, service, artifactID, 2, carol, appendBlocks(t, "Carol's keystroke after the stamp.\n"))
+		captured := make(chan error, 1)
+		go func() {
+			captured <- joinedWrite(service, func(ctx context.Context) error {
+				_, err := service.NamedVersion(ctx, artifactID, "a version behind the settlement", model.Actor{Kind: "session", ID: "versioner"})
+				return err
+			})
+		}()
+		waitForLockWait(t, context.Background(), service.store, "%owner_lock%", captured)
+		releaseCommit()
+		failure.failTheWaitingCommit(t)
+		testwait.Receive(t, "the failed settlement to drop the versions its commit had in flight", failing)
+		failure.disarm(t)
 
-			err := testwait.Receive(t, "the version queued behind the failed settlement to answer", captured)
-			if !roomFailed() {
-				t.Error("the room is not failed once its settlement's failed commit dropped its versions")
-			}
-			if !errors.Is(err, ErrServiceUnavailable) {
-				t.Errorf("the version queued behind the failed settlement answered %v, want the failed room's refusal", err)
-			}
-			if stored := storedMarkdown(t, service.store, artifactID); strings.Contains(stored, "Carol's keystroke after the stamp.") {
-				t.Errorf("the store holds the keystroke the room took after the failed settlement's stamp, which the store never got:\n%s", stored)
-			}
-			requireNoFailedVersionHeld(t, cursor, head+1)
-			releaseSettlement()
-			if err := testwait.Receive(t, "the settlement to answer", settled); err == nil || outcome.next != settleRoomFailed {
-				t.Errorf("the settlement whose own commit failed ended as %d (%v), want it ended on the room it failed", outcome.next, err)
-			} else if commit.unsent && !errors.Is(err, stepFailure) {
-				t.Errorf("the settlement answered %v, want its before-commit step's failure", err)
-			}
+		err := testwait.Receive(t, "the version queued behind the failed settlement to answer", captured)
+		if !roomFailed() {
+			t.Error("the room is not failed once its settlement's failed commit dropped its versions")
+		}
+		if !errors.Is(err, ErrServiceUnavailable) {
+			t.Errorf("the version queued behind the failed settlement answered %v, want the failed room's refusal", err)
+		}
+		if stored := storedMarkdown(t, service.store, artifactID); strings.Contains(stored, "Carol's keystroke after the stamp.") {
+			t.Errorf("the store holds the keystroke the room took after the failed settlement's stamp, which the store never got:\n%s", stored)
+		}
+		requireNoFailedVersionHeld(t, cursor, head+1)
+		releaseSettlement()
+		if err := testwait.Receive(t, "the settlement to answer", settled); err == nil || outcome.next != settleRoomFailed {
+			t.Errorf("the settlement whose own commit failed ended as %d (%v), want it ended on the room it failed", outcome.next, err)
+		}
 
-			requireRecovered(t, service, artifactID, peer, "A paragraph repeating the first block's id.")
-			resendUntilStored(t, service, artifactID, 2, carol, behind)
-			if stored := storedMarkdown(t, service.store, artifactID); strings.Count(stored, "Carol's keystroke after the stamp.") != 1 {
-				t.Errorf("the stored document holds Carol's keystroke %d times, want once:\n%s",
-					strings.Count(stored, "Carol's keystroke after the stamp."), stored)
-			}
-		})
-	}
+		requireRecovered(t, service, artifactID, peer, "A paragraph repeating the first block's id.")
+		resendUntilStored(t, service, artifactID, 2, carol, behind)
+		if stored := storedMarkdown(t, service.store, artifactID); strings.Count(stored, "Carol's keystroke after the stamp.") != 1 {
+			t.Errorf("the stored document holds Carol's keystroke %d times, want once:\n%s",
+				strings.Count(stored, "Carol's keystroke after the stamp."), stored)
+		}
+	})
 
 	t.Run("a block-id backfill queued behind a settlement whose own commit fails", func(t *testing.T) {
 		service, artifactID := newTestService(t)

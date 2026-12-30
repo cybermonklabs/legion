@@ -389,10 +389,7 @@ func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, 
 }
 
 func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc) (err error) {
-	defer func() {
-		err = clientEndedLoad(ctx, err)
-		s.logLoadFailure(room, "on_load_document", &err)
-	}()
+	defer s.logLoadFailure(room, "on_load_document", &err)
 	load, held := s.roomLoads.Load(room)
 	defer func() {
 		if err != nil && held {

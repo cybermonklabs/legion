@@ -687,11 +687,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}
 	l.versions = nil
 	if err != nil {
-		if store.CommitWasNotSent(err) {
-			l.release()
-		} else {
-			l.fail(err)
-		}
+		l.fail(err)
 		l.flushes = nil
 		return err
 	}

@@ -2,16 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // RoleStatementTimeout is the default statement_timeout that migration
@@ -43,13 +39,13 @@ func StatementTimeoutSetting(d time.Duration) string {
 // its statements in one implicit transaction, where `set local` takes effect but draws Postgres's
 // warning on every run (SET LOCAL can only be used in transaction blocks), and set_config does not.
 func StatementTimeoutConfig(d time.Duration) string {
-	return "select pg_catalog.set_config('statement_timeout', '" + strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10) + "', true)"
+	return "select set_config('statement_timeout', '" + strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10) + "', true)"
 }
 
 // ReadOnlyConfig is the set_config that makes the transaction it runs in read-only,
 // transaction-local as `set transaction read only` is. Postgres takes a move to read-only at any
 // point of a transaction, the implicit one of a pipeline included.
-const ReadOnlyConfig = `select pg_catalog.set_config('transaction_read_only', 'on', true)`
+const ReadOnlyConfig = `select set_config('transaction_read_only', 'on', true)`
 
 // QueueBoundedRead queues on b, ahead of the read the caller queues next, the statements that make
 // the transaction b is sent in read-only (ReadOnlyConfig) and bound its later statements to a
@@ -69,7 +65,7 @@ const defaultStatementTimeout = "dispatch.default_statement_timeout"
 // test that counts what a request sends on the wire (storetest.SentStore) sees it as the first
 // statement of each connection a pool opens (storetest.SentStatement.ConnectionFirst), whichever
 // request opens it, and leaves that one out of the request's count.
-const RecordDefaultStatementTimeoutQuery = `select pg_catalog.set_config('` + defaultStatementTimeout + `', pg_catalog.current_setting('statement_timeout'), false)`
+const RecordDefaultStatementTimeoutQuery = `select set_config('` + defaultStatementTimeout + `', current_setting('statement_timeout'), false)`
 
 func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) error {
 	if _, err := conn.Exec(ctx, RecordDefaultStatementTimeoutQuery).ReadAll(); err != nil {
@@ -95,22 +91,22 @@ func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) err
 //
 // Queue it by itself, with no restore after it, only on a connection that holds no transaction: in a
 // transaction the lift can last until the transaction ends.
-const LiftDefaultStatementTimeout = `select pg_catalog.set_config('statement_timeout', ` +
-	`case when coalesce(pg_catalog.current_setting('` + defaultStatementTimeout + `', true), '') OPERATOR(pg_catalog.<>) '' ` +
-	`then case when pg_catalog.current_setting('statement_timeout') OPERATOR(pg_catalog.=) pg_catalog.current_setting('` + defaultStatementTimeout + `', true) ` +
-	`then '0' else pg_catalog.current_setting('statement_timeout') end ` +
-	`else (select case when setting OPERATOR(pg_catalog.=) reset_val then '0' else setting end ` +
-	`from pg_catalog.pg_settings where name OPERATOR(pg_catalog.=) 'statement_timeout') end, true)`
+const LiftDefaultStatementTimeout = `select set_config('statement_timeout', ` +
+	`case when coalesce(current_setting('` + defaultStatementTimeout + `', true), '') <> '' ` +
+	`then case when current_setting('statement_timeout') = current_setting('` + defaultStatementTimeout + `', true) ` +
+	`then '0' else current_setting('statement_timeout') end ` +
+	`else (select case when setting = reset_val then '0' else setting end ` +
+	`from pg_catalog.pg_settings where name = 'statement_timeout') end, true)`
 
 const statementTimeoutBefore = "dispatch.statement_timeout_before"
 
 const (
 	// SaveStatementTimeout keeps the statement_timeout in force in statementTimeoutBefore,
 	// transaction-local, for RestoreStatementTimeout (QueueStatementTimeout).
-	SaveStatementTimeout = `select pg_catalog.set_config('` + statementTimeoutBefore + `', pg_catalog.current_setting('statement_timeout'), true)`
+	SaveStatementTimeout = `select set_config('` + statementTimeoutBefore + `', current_setting('statement_timeout'), true)`
 	// RestoreStatementTimeout sets the statement_timeout SaveStatementTimeout kept,
 	// transaction-local.
-	RestoreStatementTimeout = `select pg_catalog.set_config('statement_timeout', pg_catalog.current_setting('` + statementTimeoutBefore + `'), true)`
+	RestoreStatementTimeout = `select set_config('statement_timeout', current_setting('` + statementTimeoutBefore + `'), true)`
 )
 
 // QueueStatementTimeout queues on b the statements that hold the statement b queues next to a
@@ -190,66 +186,6 @@ func QueueLockWait(b *pgx.Batch, what, sql string, args ...any) {
 		QueueExec(b, what, sql, args...)
 	}
 	restore()
-}
-
-var sessionLockExecutionOnlyStatements = [...]string{
-	`select pg_advisory_lock(hashtext($1))`,
-	`select pg_advisory_lock($1)`,
-	`select pg_advisory_lock(` + graphQLSlotSQLKey + `)`,
-}
-
-func sessionLockExecutionOnly(sql string) bool {
-	for _, allowed := range sessionLockExecutionOnlyStatements {
-		if sql == allowed {
-			return true
-		}
-	}
-	return false
-}
-
-// ExecSessionLockWait runs sql with args on conn, a statement whose only work is to take a
-// session-level lock, with the session's default statement_timeout lifted for it alone. conn must
-// hold no transaction and sql must fit the closed boundary in store/README.md, "Lock-wait
-// preparation", or exactly match a legacy statement admitted by sessionLockExecutionOnly.
-// Unknown SQL and QueryRewriter arguments are refused before sending anything, without closing
-// the session. The unnamed extended-protocol batch executes the lift before parsing sql and
-// ends with one Sync, so their implicit transaction keeps the lift in force while sql runs.
-//
-// Where the batch fails, the server may still have granted the lock, as when a cancel races the
-// grant, so ExecSessionLockWait closes conn's session: pgxpool destroys the connection as its
-// caller releases it, and the session's end frees the lock.
-func ExecSessionLockWait(ctx context.Context, conn *pgxpool.Conn, sql string, args ...any) error {
-	if status := conn.Conn().PgConn().TxStatus(); status != 'I' {
-		return fmt.Errorf("a session-level lock wait needs a connection that holds no transaction, and this one's status is %q", status)
-	}
-	if !sessionLockExecutionOnly(sql) && mayDependOnRelation(sql) {
-		return errors.New("a session-level lock wait needs a recognized lock statement")
-	}
-	for _, arg := range args {
-		if _, rewrites := arg.(pgx.QueryRewriter); rewrites {
-			return errors.New("a session-level lock wait does not accept a QueryRewriter")
-		}
-	}
-	if err := sendSessionLockWait(ctx, conn.Conn(), sql, args); err != nil {
-		return closeSession(conn, err)
-	}
-	return nil
-}
-
-// TrySessionLock runs sql with args on conn, a select of pg_try_advisory_lock, and answers whether
-// it took the lock. Where sql fails it closes conn's session, as ExecSessionLockWait does.
-func TrySessionLock(ctx context.Context, conn *pgxpool.Conn, sql string, args ...any) (bool, error) {
-	var locked bool
-	if err := conn.QueryRow(ctx, sql, args...).Scan(&locked); err != nil {
-		return false, closeSession(conn, err)
-	}
-	return locked, nil
-}
-
-func closeSession(conn *pgxpool.Conn, err error) error {
-	cleanup, cancel := duty.LeaseCall()
-	defer cancel()
-	return errors.Join(err, conn.Conn().Close(cleanup))
 }
 
 // QueueStatementTimeout is QueueStatementTimeout for a write phase's batch: the statement the

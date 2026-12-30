@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The answer to a stored write in Dispatch waits at most one second in all for Envoy to name its
+  recipients. Past that, its `write_recipients` says `known: false` and still names the
+  recipients that Dispatch knows by itself. Before, it waited up to 5 seconds for each subject and
+  up to 2 seconds for each role, one after the other, while the comment was stored already.
+time: 2026-12-29T05:46:27Z
+custom:
+    Issue: INFRA-7347
