@@ -113,7 +113,7 @@ func (rig *gateRig) entryNoProjectToken(sessionID, person string) string {
 func (rig *gateRig) lostProjectToken(sessionID, project, person string) string {
 	token := "access-token-of-" + sessionID + "-for-" + person + "-that-lost-" + project
 	answer := sessionAnswer(sessionID, person, rig.caller.JKT())
-	answer.ProjectScope, answer.OmittedProjects = ciphertoken.ProjectScopeNamed, []string{project}
+	answer.ProjectScope, answer.IssuedProjects, answer.Projects = ciphertoken.ProjectScopeNamed, []string{project}, []string{}
 	rig.broker.Says(token, answer)
 	return token
 }
