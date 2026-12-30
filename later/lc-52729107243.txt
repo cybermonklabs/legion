@@ -1,0 +1,182 @@
+=== 52729107243
+mains-3copies | listener-change fail JetStreamApiError: replicas > 1 not supported in non-clustered mode
+mains-handed-on-3copies | listener-change fail JetStreamApiError: replicas > 1 not supported in non-clustered mode
+mains-handed-on | listener-change fail AssertionError [ERR_ASSERTION]: Sessions that had answered all of their mail were told too often that messages may be missing: {"returned":1,"steady":0,"quiet":3}, and allowed were {"returned":1,"steady":1,"quiet":2}
+mains-plugin | listener-change pass null
+released-3copies | listener-change fail JetStreamApiError: replicas > 1 not supported in non-clustered mode
+released-handed-on-3copies | listener-change fail JetStreamApiError: replicas > 1 not supported in non-clustered mode
+released-handed-on | listener-change fail AssertionError [ERR_ASSERTION]: Sessions that had answered all of their mail were told too often that messages may be missing: {"returned":1,"steady":0,"quiet":3}, and allowed were {"returned":1,"steady":1,"quiet":2}
+released-plugin | listener-change pass null
+--- tester-mains-3copies
+{"t":26635,"step":"built"}
+jq: error: Could not open file /legion/scratch/tmp/tester/cfinal/run-52729107243/tester-mains-3copies/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl: No such file or directory
+--- tester-mains-handed-on-3copies
+{"t":26482,"step":"built"}
+jq: error: Could not open file /legion/scratch/tmp/tester/cfinal/run-52729107243/tester-mains-handed-on-3copies/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl: No such file or directory
+--- tester-mains-handed-on
+{"t":26470,"step":"built"}
+{"t":26487,"step":"took their mail","first":1,"told":[0,0,0]}
+{"t":26637,"step":"left"}
+{"t":26638,"step":"came back","first":1,"told":[0,0,0]}
+{"t":26758,"step":"changed"}
+{"t":26777,"step":"walked","start":104,"owned":26763,"passed":26777}
+{"t":26777,"step":"after the change","first":1,"told":[0,0,0],"through":33,"owed":{"returned":{"owed":[10]},"steady":{"owed":[12]},"quiet":{"owed":[11]}}}
+{"t":26777,"step":"round 0","first":1,"told":[0,0,0],"through":33,"owed":{"returned":{"owed":[10]},"steady":{"owed":[12]},"quiet":{"owed":[11]}}}
+{"t":26792,"step":"round 1","first":3,"told":[0,0,0],"through":33,"owed":{"returned":{"owed":[10]},"steady":{"owed":[12]},"quiet":{"owed":[11]}}}
+{"t":26807,"step":"round 2","first":3,"told":[0,0,0],"through":48,"owed":{"returned":{"owed":[10]},"quiet":{"open":[11]}}}
+{"t":26823,"step":"round 3","first":3,"told":[0,0,0],"through":60,"owed":{"returned":{"owed":[10]},"quiet":{"open":[11]}}}
+{"t":26838,"step":"round 4","first":6,"told":[0,0,0],"through":74,"owed":{"returned":{"owed":[10]},"quiet":{"open":[11]}}}
+{"t":26859,"step":"the relay paused"}
+{"t":26859,"step":"round 5","first":18,"told":[1,0,0],"through":89,"owed":{"returned":{"open":[17],"lost":["after: 14"]},"quiet":{"open":[17],"lost":["after: 12"]}}}
+{"t":26874,"step":"round 6","first":23,"told":[2,0,0],"through":89,"owed":{"returned":{"open":[22],"lost":["after: 18"]},"quiet":{"open":[22],"lost":["after: 12"]}}}
+{"t":26879,"step":"before the second change","first":25,"told":[2,0,0],"through":89,"owed":{"returned":{"open":[22],"lost":["after: 18"]},"quiet":{"open":[22],"lost":["after: 12"]}}}
+{"t":26880,"step":"changed again"}
+{"t":26895,"step":"round 7","first":32,"told":[2,0,0],"through":89,"owed":{"returned":{"lost":["after: 18"]},"quiet":{"open":[31],"lost":["after: 12"]}}}
+{"t":26910,"step":"round 8","first":43,"told":[3,0,0],"through":89,"owed":{"quiet":{"open":[42],"lost":["after: 12"]}}}
+{"t":26925,"step":"round 9","first":53,"told":[3,0,0],"through":134,"owed":{"quiet":{"open":[52],"lost":["after: 12"]}}}
+{"t":26940,"step":"round 10","first":63,"told":[3,0,0],"through":148,"owed":{"quiet":{"open":[62],"lost":["after: 12"]}}}
+{"t":26955,"step":"round 11","first":73,"told":[3,0,0],"through":148,"owed":{"quiet":{"open":[72],"lost":["after: 12"]}}}
+{"t":26970,"step":"round 12","first":84,"told":[3,0,0],"through":164,"owed":{"quiet":{"open":[83],"lost":["after: 12"]}}}
+{"t":26986,"step":"round 13","first":94,"told":[3,0,0],"through":177,"owed":{"quiet":{"open":[93],"lost":["after: 12"]}}}
+{"t":27001,"step":"round 14","first":108,"told":[3,0,0],"through":191,"owed":{"quiet":{"open":[107],"lost":["after: 12"]}}}
+{"t":27016,"step":"round 15","first":118,"told":[3,0,0],"through":191,"owed":{"quiet":{"open":[117],"lost":["after: 12"]}}}
+{"t":27131,"step":"the end of the rounds","first":201,"told":[3,0,3],"through":286}
+{"t":27131,"step":"told since the last change","since":{"returned":1,"steady":0,"quiet":3}}
+10:32:43.594	session relays follow the receive-term electio		true
+10:34:08.163	listener tells a session of missing messages	66e21177	message
+10:34:19.539	listener tells a session of missing messages	66e21177	front
+10:34:34.461	session relays follow the receive-term electio		false
+10:34:39.797	session relays follow the receive-term electio		true
+10:34:56.291	listener tells a session of missing messages	66e21177	front
+10:37:20.003	listener tells a session of missing messages	1c1bb654	front
+10:37:40.007	listener tells a session of missing messages	1c1bb654	front
+10:38:02.012	listener tells a session of missing messages	1c1bb654	front
+--- tester-mains-plugin
+{"t":26610,"step":"built"}
+{"t":26629,"step":"took their mail","first":1,"told":[0,0,0]}
+{"t":26779,"step":"left"}
+{"t":26780,"step":"came back","first":1,"told":[0,0,0]}
+{"t":26899,"step":"changed"}
+{"t":26919,"step":"walked","start":104,"owned":26905,"passed":26919}
+{"t":26919,"step":"after the change","first":1,"told":[0,0,0],"through":34}
+{"t":26919,"step":"round 0","first":1,"told":[0,0,0],"through":34}
+{"t":26934,"step":"round 1","first":3,"told":[0,0,0],"through":34}
+{"t":26949,"step":"round 2","first":3,"told":[0,0,0],"through":48}
+{"t":26964,"step":"round 3","first":4,"told":[0,0,0],"through":62}
+{"t":26980,"step":"round 4","first":8,"told":[0,0,0],"through":75}
+{"t":27001,"step":"the relay paused"}
+{"t":27001,"step":"round 5","first":19,"told":[0,0,0],"through":89}
+{"t":27016,"step":"round 6","first":24,"told":[0,0,0],"through":89}
+{"t":27031,"step":"round 7","first":31,"told":[0,0,0],"through":106}
+{"t":27046,"step":"round 8","first":41,"told":[0,0,0],"through":120}
+{"t":27061,"step":"round 9","first":51,"told":[0,0,0],"through":134}
+{"t":27076,"step":"round 10","first":61,"told":[0,0,0],"through":134}
+{"t":27091,"step":"round 11","first":72,"told":[0,0,0],"through":148}
+{"t":27106,"step":"round 12","first":82,"told":[0,0,0],"through":161}
+{"t":27122,"step":"round 13","first":92,"told":[0,0,0],"through":177}
+{"t":27137,"step":"round 14","first":102,"told":[0,0,0],"through":177}
+{"t":27152,"step":"round 15","first":117,"told":[0,0,0],"through":191}
+{"t":27267,"step":"the end of the rounds","first":198,"told":[0,0,0],"through":288}
+{"t":27267,"step":"told since the last change","since":{"returned":0,"steady":0,"quiet":0}}
+{"t":27269,"step":"a new connection"}
+{"t":27269,"step":"a new connection"}
+{"t":27294,"step":"new connection 1","first":218,"told":[0,0,0],"through":303}
+{"t":27296,"step":"a new connection"}
+{"t":27296,"step":"a new connection"}
+{"t":27316,"step":"new connection 2","first":237,"told":[0,0,0],"through":319}
+{"t":27318,"step":"a new connection"}
+{"t":27318,"step":"a new connection"}
+{"t":27337,"step":"new connection 3","first":255,"told":[0,0,0],"through":337}
+{"t":27362,"step":"the end of the new connections","first":275,"told":[0,0,0],"through":368}
+{"t":27723,"step":"the notice of the loss","isToldFirst":true}
+{"t":27723,"step":"told of the loss","first":555,"told":[1,0,0],"through":635,"owed":{"returned":{"open":[554]}}}
+{"t":27748,"step":"after the loss","first":575,"told":[1,0,0],"through":649,"owed":{"returned":{"open":[574],"lost":["after: 555"]}}}
+10:35:05.429	session relays follow the receive-term electio		true
+10:48:43.391	listener tells a session of missing messages	5bf56d64	message
+--- tester-released-3copies
+{"t":26389,"step":"built"}
+jq: error: Could not open file /legion/scratch/tmp/tester/cfinal/run-52729107243/tester-released-3copies/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl: No such file or directory
+--- tester-released-handed-on-3copies
+{"t":26531,"step":"built"}
+jq: error: Could not open file /legion/scratch/tmp/tester/cfinal/run-52729107243/tester-released-handed-on-3copies/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl: No such file or directory
+--- tester-released-handed-on
+{"t":26526,"step":"built"}
+{"t":26544,"step":"took their mail","first":1,"told":[0,0,0]}
+{"t":26694,"step":"left"}
+{"t":26695,"step":"came back","first":1,"told":[0,0,0]}
+{"t":26815,"step":"changed"}
+{"t":26834,"step":"walked","start":105,"owned":26820,"passed":26834}
+{"t":26834,"step":"after the change","first":3,"told":[0,0,0],"through":34,"owed":{"returned":{"owed":[11]},"steady":{"owed":[12]},"quiet":{"owed":[13]}}}
+{"t":26834,"step":"round 0","first":3,"told":[0,0,0],"through":34,"owed":{"returned":{"owed":[11]},"steady":{"owed":[12]},"quiet":{"owed":[13]}}}
+{"t":26850,"step":"round 1","first":4,"told":[0,0,0],"through":34,"owed":{"returned":{"owed":[11]},"steady":{"owed":[12]},"quiet":{"owed":[13]}}}
+{"t":26865,"step":"round 2","first":4,"told":[0,0,0],"through":49,"owed":{"returned":{"owed":[11]},"quiet":{"open":[13]}}}
+{"t":26880,"step":"round 3","first":4,"told":[0,0,0],"through":61,"owed":{"returned":{"owed":[11]},"quiet":{"open":[13]}}}
+{"t":26895,"step":"round 4","first":7,"told":[0,0,0],"through":75,"owed":{"returned":{"owed":[11]},"quiet":{"open":[13]}}}
+{"t":26916,"step":"the relay paused"}
+{"t":26916,"step":"round 5","first":19,"told":[1,0,0],"through":90,"owed":{"returned":{"open":[18],"lost":["after: 15"]},"quiet":{"open":[18],"lost":["after: 14"]}}}
+{"t":26931,"step":"round 6","first":24,"told":[2,0,0],"through":90,"owed":{"returned":{"open":[23],"lost":["after: 19"]},"quiet":{"open":[23],"lost":["after: 14"]}}}
+{"t":26936,"step":"before the second change","first":26,"told":[2,0,0],"through":90,"owed":{"returned":{"open":[23],"lost":["after: 19"]},"quiet":{"open":[23],"lost":["after: 14"]}}}
+{"t":26937,"step":"changed again"}
+{"t":26952,"step":"round 7","first":33,"told":[2,0,0],"through":90,"owed":{"returned":{"lost":["after: 19"]},"quiet":{"open":[32],"lost":["after: 14"]}}}
+{"t":26967,"step":"round 8","first":44,"told":[3,0,0],"through":90,"owed":{"quiet":{"open":[43],"lost":["after: 14"]}}}
+{"t":26982,"step":"round 9","first":54,"told":[3,0,0],"through":137,"owed":{"quiet":{"open":[53],"lost":["after: 14"]}}}
+{"t":26997,"step":"round 10","first":64,"told":[3,0,0],"through":149,"owed":{"quiet":{"open":[63],"lost":["after: 14"]}}}
+{"t":27013,"step":"round 11","first":76,"told":[3,0,0],"through":149,"owed":{"quiet":{"open":[75],"lost":["after: 14"]}}}
+{"t":27028,"step":"round 12","first":87,"told":[3,0,0],"through":165,"owed":{"quiet":{"open":[85],"lost":["after: 14"]}}}
+{"t":27043,"step":"round 13","first":97,"told":[3,0,0],"through":180,"owed":{"quiet":{"open":[95],"lost":["after: 14"]}}}
+{"t":27058,"step":"round 14","first":111,"told":[3,0,0],"through":192,"owed":{"quiet":{"open":[109],"lost":["after: 14"]}}}
+{"t":27073,"step":"round 15","first":121,"told":[3,0,0],"through":192,"owed":{"quiet":{"open":[118],"lost":["after: 14"]}}}
+{"t":27188,"step":"the end of the rounds","first":202,"told":[3,0,3],"through":287,"owed":{"quiet":{"open":[201],"lost":["after: 166"]}}}
+{"t":27188,"step":"told since the last change","since":{"returned":1,"steady":0,"quiet":3}}
+10:33:40.706	session relays follow the receive-term electio		true
+10:35:04.516	listener tells a session of missing messages	268348b5	message
+10:35:16.735	listener tells a session of missing messages	268348b5	front
+10:35:31.659	session relays follow the receive-term electio		false
+10:35:37.005	session relays follow the receive-term electio		true
+10:35:53.491	listener tells a session of missing messages	268348b5	front
+10:38:17.098	listener tells a session of missing messages	46d44ad6	front
+10:38:37.104	listener tells a session of missing messages	46d44ad6	front
+10:38:59.109	listener tells a session of missing messages	46d44ad6	front
+--- tester-released-plugin
+{"t":26403,"step":"built"}
+{"t":26418,"step":"took their mail","first":1,"told":[0,0,0]}
+{"t":26568,"step":"left"}
+{"t":26569,"step":"came back","first":1,"told":[0,0,0]}
+{"t":26689,"step":"changed"}
+{"t":26708,"step":"walked","start":104,"owned":26694,"passed":26708}
+{"t":26708,"step":"after the change","first":1,"told":[0,0,0],"through":31}
+{"t":26708,"step":"round 0","first":1,"told":[0,0,0],"through":31}
+{"t":26724,"step":"round 1","first":1,"told":[0,0,0],"through":31}
+{"t":26739,"step":"round 2","first":3,"told":[0,0,0],"through":46}
+{"t":26754,"step":"round 3","first":3,"told":[0,0,0],"through":60}
+{"t":26769,"step":"round 4","first":5,"told":[0,0,0],"through":72}
+{"t":26790,"step":"the relay paused"}
+{"t":26790,"step":"round 5","first":17,"told":[0,0,0],"through":87}
+{"t":26805,"step":"round 6","first":23,"told":[0,0,0],"through":87}
+{"t":26820,"step":"round 7","first":28,"told":[0,0,0],"through":104}
+{"t":26835,"step":"round 8","first":38,"told":[0,0,0],"through":117}
+{"t":26850,"step":"round 9","first":49,"told":[0,0,0],"through":132}
+{"t":26866,"step":"round 10","first":59,"told":[0,0,0],"through":132}
+{"t":26881,"step":"round 11","first":69,"told":[0,0,0],"through":146}
+{"t":26896,"step":"round 12","first":79,"told":[0,0,0],"through":158}
+{"t":26911,"step":"round 13","first":90,"told":[0,0,0],"through":175}
+{"t":26926,"step":"round 14","first":100,"told":[0,0,0],"through":175}
+{"t":26941,"step":"round 15","first":114,"told":[0,0,0],"through":189}
+{"t":26956,"step":"round 16","first":124,"told":[0,0,0],"through":202}
+{"t":27071,"step":"the end of the rounds","first":207,"told":[0,0,0],"through":300}
+{"t":27071,"step":"told since the last change","since":{"returned":0,"steady":0,"quiet":0}}
+{"t":27074,"step":"a new connection"}
+{"t":27074,"step":"a new connection"}
+{"t":27103,"step":"new connection 1","first":234,"told":[0,0,0],"through":317}
+{"t":27106,"step":"a new connection"}
+{"t":27106,"step":"a new connection"}
+{"t":27129,"step":"new connection 2","first":256,"told":[0,0,0],"through":349}
+{"t":27131,"step":"a new connection"}
+{"t":27131,"step":"a new connection"}
+{"t":27163,"step":"new connection 3","first":281,"told":[0,0,0],"through":366}
+{"t":27189,"step":"the end of the new connections","first":301,"told":[0,0,0],"through":398}
+{"t":27549,"step":"the notice of the loss","isToldFirst":true}
+{"t":27549,"step":"told of the loss","first":581,"told":[1,0,0],"through":662,"owed":{"returned":{"open":[580]}}}
+{"t":27574,"step":"after the loss","first":599,"told":[1,0,0],"through":677,"owed":{"returned":{"open":[598],"lost":["after: 581"]}}}
+10:31:34.778	session relays follow the receive-term electio		true
+10:45:49.663	listener tells a session of missing messages	fa2de6f5	message

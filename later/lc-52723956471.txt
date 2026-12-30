@@ -1,0 +1,565 @@
+=== 52723956471
+mains-handed-on | listener-change fail AssertionError [ERR_ASSERTION]: Sessions that had answered all of their mail were told again and again that messages may be missing: {"returned":1,"steady":0,"quiet":2}
+mains-plugin | listener-change pass null
+released-handed-on | listener-change fail AssertionError [ERR_ASSERTION]: Sessions that had answered all of their mail were told again and again that messages may be missing: {"returned":1,"steady":0,"quiet":2}
+released-plugin | listener-change pass null
+--- tester-mains-handed-on
+{"t":24476,"step":"built"}
+{"t":24492,"step":"took their mail","first":1,"told":[0,0,0]}
+{"t":24642,"step":"left"}
+{"t":24643,"step":"came back","first":1,"told":[0,0,0]}
+{"t":24763,"step":"changed"}
+{"t":24783,"step":"walked","start":105,"owned":24769,"passed":24783}
+{"t":24783,"step":"after the change","first":1,"told":[0,0,0],"through":34,"owed":{"returned":{"owed":[11]},"steady":{"owed":[10]},"quiet":{"owed":[12]}}}
+{"t":24783,"step":"round 0","first":1,"told":[0,0,0],"through":34,"owed":{"returned":{"owed":[11]},"steady":{"owed":[10]},"quiet":{"owed":[12]}}}
+{"t":24798,"step":"round 1","first":3,"told":[0,0,0],"through":34,"owed":{"returned":{"owed":[11]},"steady":{"owed":[10]},"quiet":{"owed":[12]}}}
+{"t":24813,"step":"round 2","first":4,"told":[0,0,0],"through":47,"owed":{"returned":{"owed":[11]},"quiet":{"open":[12]}}}
+{"t":24828,"step":"round 3","first":4,"told":[0,0,0],"through":61,"owed":{"returned":{"owed":[11]},"quiet":{"open":[12]}}}
+{"t":24843,"step":"round 4","first":7,"told":[0,0,0],"through":75,"owed":{"returned":{"owed":[11]},"quiet":{"open":[12]}}}
+{"t":24864,"step":"the relay paused"}
+{"t":24864,"step":"round 5","first":19,"told":[1,0,0],"through":88,"owed":{"returned":{"open":[17],"lost":["after: 14"]},"quiet":{"open":[18],"lost":["after: 13"]}}}
+{"t":24879,"step":"round 6","first":24,"told":[2,0,0],"through":88,"owed":{"returned":{"open":[23],"lost":["after: 19"]},"quiet":{"open":[23],"lost":["after: 13"]}}}
+{"t":24885,"step":"before the second change","first":26,"told":[2,0,0],"through":88,"owed":{"returned":{"open":[23],"lost":["after: 19"]},"quiet":{"open":[23],"lost":["after: 13"]}}}
+{"t":24885,"step":"changed again"}
+{"t":24900,"step":"round 7","first":33,"told":[2,0,0],"through":88,"owed":{"returned":{"lost":["after: 19"]},"quiet":{"open":[32],"lost":["after: 13"]}}}
+{"t":24916,"step":"round 8","first":43,"told":[3,0,0],"through":88,"owed":{"quiet":{"open":[42],"lost":["after: 13"]}}}
+{"t":24931,"step":"round 9","first":54,"told":[3,0,0],"through":135,"owed":{"quiet":{"open":[53],"lost":["after: 13"]}}}
+{"t":24946,"step":"round 10","first":64,"told":[3,0,0],"through":149,"owed":{"quiet":{"open":[63],"lost":["after: 13"]}}}
+{"t":24961,"step":"round 11","first":74,"told":[3,0,0],"through":149,"owed":{"quiet":{"open":[73],"lost":["after: 13"]}}}
+{"t":24976,"step":"round 12","first":84,"told":[3,0,0],"through":163,"owed":{"quiet":{"open":[83],"lost":["after: 13"]}}}
+{"t":24991,"step":"round 13","first":95,"told":[3,0,0],"through":178,"owed":{"quiet":{"open":[94],"lost":["after: 13"]}}}
+{"t":25006,"step":"round 14","first":109,"told":[3,0,0],"through":192,"owed":{"quiet":{"open":[108],"lost":["after: 13"]}}}
+{"t":25021,"step":"round 15","first":119,"told":[3,0,0],"through":192,"owed":{"quiet":{"open":[118],"lost":["after: 13"]}}}
+{"t":25086,"step":"the end of the rounds","first":164,"told":[3,0,2],"through":258,"owed":{"quiet":{"open":[163],"lost":["after: 150"]}}}
+{"t":25086,"step":"told since the last change","since":{"returned":1,"steady":0,"quiet":2}}
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:118): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:120): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:121): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:123): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:124): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:125): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:129): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:175): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:176): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:177): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:179): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:180): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:181): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:228): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:229): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:230): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:232): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:233): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:234): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:281): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:282): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:283): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:285): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:286): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:287): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:335): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:336): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:337): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:339): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:340): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:341): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:388): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:389): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:390): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:392): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:393): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:394): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:441): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:442): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:443): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:446): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:447): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:448): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:494): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:496): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:497): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:499): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:500): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:501): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:547): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:549): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:550): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:551): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:553): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:554): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:600): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:602): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:604): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:631): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:684): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:685): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:686): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:698): null (null) cannot be matched, as it is not a string
+09:59:29.042	session relays follow the receive-term electio		true
+10:00:53.666	listener tells a session of missing messages	db157816	message
+10:01:05.026	listener tells a session of missing messages	db157816	front
+10:01:19.948	session relays follow the receive-term electio		false
+10:01:25.280	session relays follow the receive-term electio		true
+10:01:41.779	listener tells a session of missing messages	db157816	front
+10:04:05.521	listener tells a session of missing messages	13517f3e	front
+10:04:25.528	listener tells a session of missing messages	13517f3e	front
+--- tester-mains-plugin
+{"t":24659,"step":"built"}
+{"t":24678,"step":"took their mail","first":1,"told":[0,0,0]}
+{"t":24828,"step":"left"}
+{"t":24829,"step":"came back","first":1,"told":[0,0,0]}
+{"t":24948,"step":"changed"}
+{"t":24968,"step":"walked","start":106,"owned":24954,"passed":24968}
+{"t":24968,"step":"after the change","first":1,"told":[0,0,0],"through":33}
+{"t":24968,"step":"round 0","first":1,"told":[0,0,0],"through":33}
+{"t":24983,"step":"round 1","first":3,"told":[0,0,0],"through":33}
+{"t":24998,"step":"round 2","first":3,"told":[0,0,0],"through":48}
+{"t":25014,"step":"round 3","first":3,"told":[0,0,0],"through":62}
+{"t":25029,"step":"round 4","first":6,"told":[0,0,0],"through":74}
+{"t":25050,"step":"the relay paused"}
+{"t":25050,"step":"round 5","first":19,"told":[0,0,0],"through":89}
+{"t":25065,"step":"round 6","first":24,"told":[0,0,0],"through":89}
+{"t":25080,"step":"round 7","first":30,"told":[0,0,0],"through":106}
+{"t":25095,"step":"round 8","first":40,"told":[0,0,0],"through":119}
+{"t":25110,"step":"round 9","first":51,"told":[0,0,0],"through":134}
+{"t":25125,"step":"round 10","first":61,"told":[0,0,0],"through":134}
+{"t":25140,"step":"round 11","first":71,"told":[0,0,0],"through":148}
+{"t":25156,"step":"round 12","first":81,"told":[0,0,0],"through":160}
+{"t":25171,"step":"round 13","first":92,"told":[0,0,0],"through":177}
+{"t":25186,"step":"round 14","first":102,"told":[0,0,0],"through":177}
+{"t":25201,"step":"round 15","first":116,"told":[0,0,0],"through":191}
+{"t":25216,"step":"round 16","first":126,"told":[0,0,0],"through":204}
+{"t":25281,"step":"the end of the rounds","first":174,"told":[0,0,0],"through":253}
+{"t":25281,"step":"told since the last change","since":{"returned":0,"steady":0,"quiet":0}}
+{"t":25283,"step":"a new connection"}
+{"t":25283,"step":"a new connection"}
+{"t":25303,"step":"new connection 1","first":188,"told":[0,0,0],"through":272}
+{"t":25305,"step":"a new connection"}
+{"t":25305,"step":"a new connection"}
+{"t":25323,"step":"new connection 2","first":203,"told":[0,0,0],"through":288}
+{"t":25325,"step":"a new connection"}
+{"t":25326,"step":"a new connection"}
+{"t":25343,"step":"new connection 3","first":218,"told":[0,0,0],"through":302}
+{"t":25369,"step":"the end of the new connections","first":239,"told":[0,0,0],"through":337}
+{"t":25729,"step":"the notice of the loss","isToldFirst":true}
+{"t":25729,"step":"told of the loss","first":526,"told":[1,0,0],"through":608,"owed":{"returned":{"open":[525]}}}
+{"t":25754,"step":"after the loss","first":543,"told":[1,0,0],"through":620,"owed":{"returned":{"open":[542],"lost":["after: 526"]}}}
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:103): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:104): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:105): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:107): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:108): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:109): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:156): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:157): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:158): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:160): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:162): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:163): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:210): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:211): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:212): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:213): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:215): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:216): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:263): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:264): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:265): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:268): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:269): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:270): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:317): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:318): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:319): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:321): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:322): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:323): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:369): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:371): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:372): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:373): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:385): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:386): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:390): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:392): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:393): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:394): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:441): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:442): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:443): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:444): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:446): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:447): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:493): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:495): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:496): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:498): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:499): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:500): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:547): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:548): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:549): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:551): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:552): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:553): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:600): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:601): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:602): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:604): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:605): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:606): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:653): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:654): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:655): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:656): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:658): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:660): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:707): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:708): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:709): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:711): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:712): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:713): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:760): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:761): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:762): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:764): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:765): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:767): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:814): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:815): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:816): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:818): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:819): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:820): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:867): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:868): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:869): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:871): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:872): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:874): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:921): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:922): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:923): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:925): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:926): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:927): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:974): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:975): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:976): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:978): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:979): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:980): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1027): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1028): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1029): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1106): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1107): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1108): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1212): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1213): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1214): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1215): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1217): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1218): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1286): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1287): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1288): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1290): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1291): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1293): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1360): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1361): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1362): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1365): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1366): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1367): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1414): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1415): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1416): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1418): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1419): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1420): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-mains-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:2580): null (null) cannot be matched, as it is not a string
+10:02:34.460	session relays follow the receive-term electio		true
+10:15:29.389	listener tells a session of missing messages	b0798c69	message
+--- tester-released-handed-on
+{"t":24619,"step":"built"}
+{"t":24636,"step":"took their mail","first":1,"told":[0,0,0]}
+{"t":24786,"step":"left"}
+{"t":24787,"step":"came back","first":1,"told":[0,0,0]}
+{"t":24907,"step":"changed"}
+{"t":24926,"step":"walked","start":104,"owned":24912,"passed":24926}
+{"t":24926,"step":"after the change","first":3,"told":[0,0,0],"through":34,"owed":{"returned":{"owed":[10]},"steady":{"owed":[12]},"quiet":{"owed":[11]}}}
+{"t":24926,"step":"round 0","first":3,"told":[0,0,0],"through":34,"owed":{"returned":{"owed":[10]},"steady":{"owed":[12]},"quiet":{"owed":[11]}}}
+{"t":24941,"step":"round 1","first":3,"told":[0,0,0],"through":34,"owed":{"returned":{"owed":[10]},"steady":{"owed":[12]},"quiet":{"owed":[11]}}}
+{"t":24957,"step":"round 2","first":3,"told":[0,0,0],"through":46,"owed":{"returned":{"owed":[10]},"quiet":{"open":[11]}}}
+{"t":24972,"step":"round 3","first":3,"told":[0,0,0],"through":60,"owed":{"returned":{"owed":[10]},"quiet":{"open":[11]}}}
+{"t":24987,"step":"round 4","first":7,"told":[0,0,0],"through":75,"owed":{"returned":{"owed":[10]},"quiet":{"open":[11]}}}
+{"t":25008,"step":"the relay paused"}
+{"t":25008,"step":"round 5","first":18,"told":[1,0,0],"through":87,"owed":{"returned":{"open":[17],"lost":["after: 14"]},"quiet":{"open":[17],"lost":["after: 12"]}}}
+{"t":25023,"step":"round 6","first":23,"told":[2,0,0],"through":87,"owed":{"returned":{"open":[22],"lost":["after: 18"]},"quiet":{"open":[22],"lost":["after: 12"]}}}
+{"t":25028,"step":"before the second change","first":25,"told":[2,0,0],"through":87,"owed":{"returned":{"open":[22],"lost":["after: 18"]},"quiet":{"open":[22],"lost":["after: 12"]}}}
+{"t":25029,"step":"changed again"}
+{"t":25044,"step":"round 7","first":33,"told":[2,0,0],"through":87,"owed":{"returned":{"lost":["after: 18"]},"quiet":{"open":[32],"lost":["after: 12"]}}}
+{"t":25059,"step":"round 8","first":43,"told":[3,0,0],"through":87,"owed":{"quiet":{"open":[42],"lost":["after: 12"]}}}
+{"t":25074,"step":"round 9","first":53,"told":[3,0,0],"through":134,"owed":{"quiet":{"open":[52],"lost":["after: 12"]}}}
+{"t":25089,"step":"round 10","first":63,"told":[3,0,0],"through":148,"owed":{"quiet":{"open":[62],"lost":["after: 12"]}}}
+{"t":25104,"step":"round 11","first":74,"told":[3,0,0],"through":148,"owed":{"quiet":{"open":[73],"lost":["after: 12"]}}}
+{"t":25120,"step":"round 12","first":84,"told":[3,0,0],"through":165,"owed":{"quiet":{"open":[83],"lost":["after: 12"]}}}
+{"t":25135,"step":"round 13","first":94,"told":[3,0,0],"through":177,"owed":{"quiet":{"open":[93],"lost":["after: 12"]}}}
+{"t":25150,"step":"round 14","first":108,"told":[3,0,0],"through":191,"owed":{"quiet":{"open":[107],"lost":["after: 12"]}}}
+{"t":25165,"step":"round 15","first":119,"told":[3,0,0],"through":191,"owed":{"quiet":{"open":[118],"lost":["after: 12"]}}}
+{"t":25230,"step":"the end of the rounds","first":166,"told":[3,0,2],"through":257}
+{"t":25230,"step":"told since the last change","since":{"returned":1,"steady":0,"quiet":2}}
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:127): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:129): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:130): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:131): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:133): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:134): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:138): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:183): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:184): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:185): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:186): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:188): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:189): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:236): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:237): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:238): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:239): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:242): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:243): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:289): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:291): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:292): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:294): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:295): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:296): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:342): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:344): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:345): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:347): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:348): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:349): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:397): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:398): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:399): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:401): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:402): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:403): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:449): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:451): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:452): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:453): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:455): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:456): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:503): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:504): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:505): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:507): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:508): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:509): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:556): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:557): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:559): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:561): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:562): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:563): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:610): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:611): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:612): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:639): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:691): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:692): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:693): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-handed-on/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:705): null (null) cannot be matched, as it is not a string
+10:01:52.528	session relays follow the receive-term electio		true
+10:03:16.363	listener tells a session of missing messages	2a3eda7c	message
+10:03:28.552	listener tells a session of missing messages	2a3eda7c	front
+10:03:43.487	session relays follow the receive-term electio		false
+10:03:48.835	session relays follow the receive-term electio		true
+10:04:05.307	listener tells a session of missing messages	2a3eda7c	front
+10:06:28.997	listener tells a session of missing messages	2645e3b6	front
+10:06:49.001	listener tells a session of missing messages	2645e3b6	front
+--- tester-released-plugin
+{"t":24525,"step":"built"}
+{"t":24540,"step":"took their mail","first":1,"told":[0,0,0]}
+{"t":24691,"step":"left"}
+{"t":24692,"step":"came back","first":1,"told":[0,0,0]}
+{"t":24811,"step":"changed"}
+{"t":24831,"step":"walked","start":105,"owned":24817,"passed":24831}
+{"t":24831,"step":"after the change","first":1,"told":[0,0,0],"through":34}
+{"t":24831,"step":"round 0","first":1,"told":[0,0,0],"through":34}
+{"t":24846,"step":"round 1","first":3,"told":[0,0,0],"through":34}
+{"t":24861,"step":"round 2","first":4,"told":[0,0,0],"through":46}
+{"t":24876,"step":"round 3","first":4,"told":[0,0,0],"through":61}
+{"t":24892,"step":"round 4","first":7,"told":[0,0,0],"through":75}
+{"t":24913,"step":"the relay paused"}
+{"t":24913,"step":"round 5","first":18,"told":[0,0,0],"through":87}
+{"t":24928,"step":"round 6","first":24,"told":[0,0,0],"through":87}
+{"t":24943,"step":"round 7","first":29,"told":[0,0,0],"through":105}
+{"t":24958,"step":"round 8","first":39,"told":[0,0,0],"through":120}
+{"t":24973,"step":"round 9","first":49,"told":[0,0,0],"through":132}
+{"t":24988,"step":"round 10","first":60,"told":[0,0,0],"through":132}
+{"t":25003,"step":"round 11","first":70,"told":[0,0,0],"through":147}
+{"t":25018,"step":"round 12","first":80,"told":[0,0,0],"through":161}
+{"t":25034,"step":"round 13","first":90,"told":[0,0,0],"through":175}
+{"t":25049,"step":"round 14","first":101,"told":[0,0,0],"through":175}
+{"t":25064,"step":"round 15","first":115,"told":[0,0,0],"through":190}
+{"t":25079,"step":"round 16","first":125,"told":[0,0,0],"through":205}
+{"t":25144,"step":"the end of the rounds","first":170,"told":[0,0,0],"through":254}
+{"t":25144,"step":"told since the last change","since":{"returned":0,"steady":0,"quiet":0}}
+{"t":25146,"step":"a new connection"}
+{"t":25146,"step":"a new connection"}
+{"t":25167,"step":"new connection 1","first":189,"told":[0,0,0],"through":270}
+{"t":25169,"step":"a new connection"}
+{"t":25169,"step":"a new connection"}
+{"t":25186,"step":"new connection 2","first":202,"told":[0,0,0],"through":287}
+{"t":25188,"step":"a new connection"}
+{"t":25188,"step":"a new connection"}
+{"t":25206,"step":"new connection 3","first":220,"told":[0,0,0],"through":303}
+{"t":25231,"step":"the end of the new connections","first":239,"told":[0,0,0],"through":336}
+{"t":25593,"step":"the notice of the loss","isToldFirst":true}
+{"t":25593,"step":"told of the loss","first":525,"told":[1,0,0],"through":607,"owed":{"returned":{"open":[524]}}}
+{"t":25618,"step":"after the loss","first":544,"told":[1,0,0],"through":619,"owed":{"returned":{"open":[543],"lost":["after: 525"]}}}
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:101): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:102): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:103): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:104): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:106): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:107): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:154): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:155): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:156): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:158): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:159): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:161): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:208): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:209): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:210): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:211): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:213): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:215): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:262): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:263): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:264): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:266): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:267): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:268): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:315): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:316): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:317): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:319): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:321): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:322): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:369): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:370): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:371): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:372): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:384): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:385): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:390): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:391): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:392): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:393): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:440): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:441): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:442): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:444): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:445): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:446): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:493): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:494): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:495): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:497): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:498): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:499): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:546): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:547): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:548): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:550): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:551): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:552): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:599): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:600): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:601): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:603): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:604): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:605): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:651): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:653): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:654): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:656): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:657): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:658): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:704): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:706): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:708): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:710): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:711): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:712): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:759): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:761): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:762): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:764): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:765): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:766): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:812): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:814): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:815): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:816): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:818): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:819): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:866): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:867): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:868): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:870): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:871): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:872): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:920): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:921): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:922): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:924): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:925): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:926): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:972): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:974): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:975): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:977): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:978): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:979): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1026): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1027): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1028): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1105): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1106): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1107): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1213): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1215): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1216): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1218): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1219): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1220): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1285): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1286): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1287): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1288): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1290): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1291): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1359): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1360): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1361): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1363): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1365): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1366): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1414): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1415): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1416): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1418): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1419): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:1420): null (null) cannot be matched, as it is not a string
+jq: error (at /legion/scratch/tmp/tester/cfinal/run-52723956471/tester-released-plugin/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl:2582): null (null) cannot be matched, as it is not a string
+10:00:17.395	session relays follow the receive-term electio		true
+10:13:13.264	listener tells a session of missing messages	02f05e10	message

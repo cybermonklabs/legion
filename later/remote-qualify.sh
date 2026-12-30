@@ -11,7 +11,7 @@ bun scripts/e2e/lib/host-records-validate-selections.ts "$out/matrix.txt" > "$ou
 read -ra wanted <<< "$CASES"
 grep -qE "^${#wanted[@]} schedules selected " "$out/selections.log" || { cat "$out/selections.log"; echo "Expected ${#wanted[@]} selected schedules"; exit 1; }
 entries=(e2e/host-records-relay.ts)
-for extra in agent pi-agent codex-hub row-freeze pi-older-build codex-container-stage codex-container-orchestrator codex-container-cuts pi-old-pod-stage pi-old-pod-controller pi-child-save-hold; do
+for extra in agent pi-agent codex-hub row-freeze pi-older-build codex-container-stage codex-container-orchestrator codex-container-cuts pi-old-pod-stage pi-old-pod-controller pi-child-save-hold pi-thread-hold; do
   [ ! -f "scripts/e2e/lib/host-records-$extra.ts" ] || entries+=("e2e/lib/host-records-$extra.ts")
 done
 rc=0

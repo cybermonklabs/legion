@@ -1,0 +1,17 @@
+=== 52728762693
+mains-3copies | listener-change fail JetStreamApiError: replicas > 1 not supported in non-clustered mode
+mains-handed-on-3copies | listener-change fail JetStreamApiError: replicas > 1 not supported in non-clustered mode
+released-3copies | listener-change fail JetStreamApiError: replicas > 1 not supported in non-clustered mode
+released-handed-on-3copies | listener-change fail JetStreamApiError: replicas > 1 not supported in non-clustered mode
+--- tester-mains-3copies
+{"t":26459,"step":"built"}
+jq: error: Could not open file /legion/scratch/tmp/tester/cfinal/run-52728762693/tester-mains-3copies/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl: No such file or directory
+--- tester-mains-handed-on-3copies
+{"t":26342,"step":"built"}
+jq: error: Could not open file /legion/scratch/tmp/tester/cfinal/run-52728762693/tester-mains-handed-on-3copies/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl: No such file or directory
+--- tester-released-3copies
+{"t":26426,"step":"built"}
+jq: error: Could not open file /legion/scratch/tmp/tester/cfinal/run-52728762693/tester-released-3copies/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl: No such file or directory
+--- tester-released-handed-on-3copies
+{"t":26381,"step":"built"}
+jq: error: Could not open file /legion/scratch/tmp/tester/cfinal/run-52728762693/tester-released-handed-on-3copies/evidence/expiry-listener-change/pi/expiry/listener-change/listener-lines.jsonl: No such file or directory
