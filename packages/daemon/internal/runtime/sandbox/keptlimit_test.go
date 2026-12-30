@@ -2,14 +2,17 @@ package sandbox
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
@@ -262,6 +265,43 @@ func TestALimitedSandboxKeepsItsPodAndItsDisk(t *testing.T) {
 	child := g.spawn(childSpec(t))
 	if !ownsKeptVolume(g.sandbox(child.Sandbox.Name)) {
 		t.Error("a new Sandbox below the raised limit owns no kept volume")
+	}
+}
+
+func TestARefusedLimitEventLeavesTheLaunchItsLogLineAndItsCount(t *testing.T) {
+	t.Parallel()
+	var logs testlog.Buffer
+	g := newRig(t, nil, withOptions(keptLimit(0)), withJSONLog(&logs))
+	var tries atomic.Int64
+	g.kube.PrependReactor("create", "events", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		tries.Add(1)
+		return true, nil, apierrors.NewForbidden(corev1.Resource("events"), "", errors.New("the Role grants no create on events"))
+	})
+	root := g.spawn(rootSpec(t))
+	limited := g.sandbox(root.Sandbox.Name)
+	if limited == nil || ownsKeptVolume(limited) {
+		t.Fatalf("the launch at the limit of 0 made Sandbox %v, want one without a kept volume", limited)
+	}
+	if disk := podDiskSource(t, g.pod(root.Sandbox.Name).Spec); disk.Ephemeral == nil {
+		t.Errorf("the limited pod's issue disk is %+v, want the pod-owned disk", disk)
+	}
+	if tries.Load() != 1 {
+		t.Fatalf("the daemon tried to write the limit's Event %d times, want 1", tries.Load())
+	}
+	if events := limitEvents(t, g); len(events) != 0 {
+		t.Errorf("a refused create left %d Events", len(events))
+	}
+	if lines := limitLines(t, &logs); len(lines) != 1 || lines[0].str("sandbox") != limited.Name {
+		t.Errorf("the limit wrote log lines %v, want one naming %s", lines, limited.Name)
+	}
+	failed := slices.DeleteFunc(allLines(t, &logs), func(l logLine) bool {
+		return l.str("reason") != KeptVolumeLimitReason || !strings.Contains(l.str("err"), "no create on events")
+	})
+	if len(failed) != 1 || failed[0].level() != "WARN" {
+		t.Errorf("the refused Event wrote %v, want one warning that carries the refusal", failed)
+	}
+	if got := awaitKept(t, g, g.r, 0); got.Refusals != 1 {
+		t.Errorf("KeptVolumes after a refused Event = %+v, want 1 refusal", got)
 	}
 }
 
