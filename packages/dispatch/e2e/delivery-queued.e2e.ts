@@ -188,7 +188,7 @@ test("what was only sent reads as sent, never as delivered, in the broadcast str
     const page = await alice.newPage();
     await page.goto(`/issues/${issue}/activity`);
     const activity = page.getByRole("list", { name: "Issue activity" });
-    await expect(activity).toContainText(`sent a message to ${target}`);
+    await expect(activity).toContainText(`sent a comment mention to ${target}`);
     await expect(activity).not.toContainText("delivered");
 
     await page.goto("/agents");
