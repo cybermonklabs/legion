@@ -70,3 +70,7 @@ build:natslive --@rules_go//go/config:tags=natslive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+test --runs_per_test=//packages/envoy/infra/gcp:gcp_natslive_websocket_roll_test$@20
+test --runs_per_test=//packages/envoy/internal/catchup:catchup_natslive_test$@20
+test --runs_per_test=//packages/envoy/presence:presence_natslive_test$@20
