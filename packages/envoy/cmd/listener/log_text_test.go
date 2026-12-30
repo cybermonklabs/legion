@@ -270,12 +270,33 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	wakeClock := clocktest.New(at)
 	keeper := newTestReportKeeper(t, wakeClock)
 	publishWakeReport(keeper, client, cfg.logger, wakeReport{Kind: wakeKindAgent, Session: absent}, wakeKey, wakeProject{token: project})
-	awaitLines(reportKeptLine, map[string]any{"dedupe_key": wakeKey}, 1)
+	requireUnreadCopy := func(line map[string]any) {
+		t.Helper()
+		if reason, _ := line["error"].(string); !strings.HasSuffix(reason, "is no int64") {
+			t.Errorf("the line %q says %q, want the stored copy's decode failure", line["msg"], reason)
+		}
+	}
+	requireUnreadCopy(awaitLines(reportKeptLine, map[string]any{"dedupe_key": wakeKey}, 1)[0])
 	wakeClock.AwaitArmedAt(t, "the wake report's next attempt", wakeClock.Now().Add(reportRetry))
 	wakeClock.Advance(reportRetry)
 	wakeClock.AwaitArmedAt(t, "the attempt after it", wakeClock.Now().Add(2*reportRetry))
 	keeper.terminate()
-	awaitLines(wakeReportLostLine, map[string]any{"dedupe_key": wakeKey, "attempts": float64(2)}, 1)
+	requireUnreadCopy(awaitLines(wakeReportLostLine, map[string]any{"dedupe_key": wakeKey, "attempts": float64(2)}, 1)[0])
+
+	closed := relayRigClient(t, url)
+	closed.Close()
+	raise := func(client *bus.Client, item contracts.Envelope) *reportKeeper {
+		raising := cfg
+		raising.client, raising.reports = client, newTestReportKeeper(t, clocktest.New(at))
+		applyDeliveryOutcome(raising, item, deliveryOutcome{sessionID: absent, exceptionReason: "delivery_failed", fanoutRefusal: true})
+		return raising.reports
+	}
+	raise(client, large)
+	awaitLines(exceptionPublishFailedLine, map[string]any{"event_id": large.EventID, "cause": reportDroppedRefused}, 1)
+	kept := raise(closed, toUnheld)
+	awaitLines(reportKeptLine, map[string]any{"event_id": toUnheld.EventID}, 1)
+	kept.terminate()
+	awaitLines(exceptionPublishFailedLine, map[string]any{"event_id": toUnheld.EventID, "cause": reportDroppedStopped}, 1)
 
 	stream, err := client.JS().StreamInfo(bus.Stream)
 	if err != nil {
