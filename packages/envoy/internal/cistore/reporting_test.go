@@ -579,14 +579,21 @@ func TestDistinctRunLifecyclePublishesHiddenChangesAndRespectsBounds(t *testing.
 			{name: "its suite's completion is not recorded", attempt: 2, counted: 1, started: "2026-11-19T16:01:00Z", ended: true},
 			{name: "GitHub counts a run that is not recorded", attempt: 2, counted: 2, started: "2026-11-19T16:01:00Z", completed: true, ended: true},
 			{name: "the run started after that end", attempt: 2, counted: 1, started: "2026-11-19T16:07:00Z", completed: true, ended: true},
+			{name: "GitHub counts no run beside a queued one", attempt: 2, completed: true, ended: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				r, h := newMissedRig(t), missedHead(190+i)
 				recordWorkflowDelivery(t, r, h, "501", "ci", 700, tc.attempt, "2026-11-19T16:00:00Z")
-				r.record(actionsRun(h, "test", 103, "501", tc.started, ""))
+				run := actionsRun(h, "test", 103, "501", tc.started, "")
+				if tc.started == "" {
+					run.Status = "queued"
+				}
+				r.record(run)
 				r.job(h, 103, tc.attempt)
 				if tc.completed {
-					r.record(completedSuite(h, "501", tc.counted, "2026-11-19T16:06:00Z"))
+					suite := completedSuite(h, "501", tc.counted, "2026-11-19T16:06:00Z")
+					suite.SuiteNoRuns = tc.counted == 0
+					r.record(suite)
 				}
 				if tc.ended {
 					r.runEnds(h, "501", "700", tc.attempt, "2026-11-19T16:06:00Z")
