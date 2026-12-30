@@ -399,7 +399,16 @@ func (s *server) readSearchRecordItems(ctx context.Context, caller model.Actor, 
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the opened hits of the search records: %w", err)
 	}
-	reading, err := s.readSearchRecordTargets(ctx, caller, viewer, records)
+	var items []searchRecordShown
+	for _, record := range records {
+		for _, result := range record.Results {
+			items = append(items, result.searchRecordShown)
+		}
+		for _, hit := range record.OpenedHits {
+			items = append(items, hit.searchRecordShown)
+		}
+	}
+	reading, err := s.readSearchRecordTargets(ctx, s.Deps.Store.Pool, caller, viewer, items)
 	if err != nil {
 		return err
 	}
@@ -421,31 +430,19 @@ type searchRecordReading struct {
 	viewer model.Viewer
 }
 
-func (s *server) readSearchRecordTargets(ctx context.Context, caller model.Actor, viewer model.Viewer, records []searchRecordRead) (searchRecordReading, error) {
-	seen := map[refs.Target]bool{}
-	var targets []refs.Target
-	for _, record := range records {
-		for _, result := range record.Results {
-			if target := searchHitTarget(result.Kind, result.ID); !seen[target] {
-				seen[target] = true
-				targets = append(targets, target)
-			}
-		}
-		for _, hit := range record.OpenedHits {
-			if target := searchHitTarget(hit.Kind, hit.ID); !seen[target] {
-				seen[target] = true
-				targets = append(targets, target)
-			}
-		}
-	}
-	if len(targets) == 0 {
+func (s *server) readSearchRecordTargets(ctx context.Context, q store.Queryer, caller model.Actor, viewer model.Viewer, items []searchRecordShown) (searchRecordReading, error) {
+	if len(items) == 0 {
 		return searchRecordReading{}, nil
+	}
+	targets := make([]refs.Target, len(items))
+	for index, item := range items {
+		targets[index] = searchHitTarget(item.Kind, item.ID)
 	}
 	reader, err := s.GraphReader(ctx, caller)
 	if err != nil {
 		return searchRecordReading{}, err
 	}
-	nodes, err := refs.TargetNodes(ctx, s.Deps.Store.Pool, reader.Reader(), targets, s.Deps.Origins)
+	nodes, err := refs.TargetNodes(ctx, q, reader.Reader(), targets, s.Deps.Origins)
 	if err != nil {
 		return searchRecordReading{}, fmt.Errorf("resolve the items of the search records: %w", err)
 	}
@@ -459,9 +456,14 @@ func searchHitTarget(kind, id string) refs.Target {
 	return refs.Target{Kind: kind, ID: id}
 }
 
-func (reading searchRecordReading) shown(item searchRecordShown) searchRecordShown {
+func (reading searchRecordReading) readable(item searchRecordShown) (refs.TargetNode, bool) {
 	node, found := reading.nodes[searchHitTarget(item.Kind, item.ID)]
-	if !found || node.DeletedAt != nil || !(reading.viewer.All || slices.Contains(reading.viewer.Sees, node.Project)) {
+	return node, found && node.DeletedAt == nil
+}
+
+func (reading searchRecordReading) shown(item searchRecordShown) searchRecordShown {
+	node, readable := reading.readable(item)
+	if !readable || !reading.viewer.Reads(node.Project) {
 		return searchRecordShown{}
 	}
 	return searchRecordShown{
