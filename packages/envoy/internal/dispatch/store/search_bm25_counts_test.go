@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -421,8 +421,7 @@ func TestBM25CountsRefuseNullElements(t *testing.T) {
 	}
 	for _, write := range malformed {
 		_, err := db.Pool.Exec(ctx, write.update, id)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "search_items_bm25_terms_elements" {
+		if state := ReadSQLState(err); !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "search_items_bm25_terms_elements" {
 			t.Fatalf("%s: error %v; want the check search_items_bm25_terms_elements to refuse it", write.name, err)
 		}
 	}

@@ -44,9 +44,9 @@ func v1Route(s *server, declaration core.RouteDecl) core.ApiRoute {
 		row.Replay = declaration.Replay(s.Server)
 	}
 	row.RefuseKey = declaration.RefuseKey
-	if declaration.AuthorizeStoredSuccess != nil {
+	if authorize := declaration.AuthorizeStoredSuccess; authorize != nil {
 		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
-			return declaration.AuthorizeStoredSuccess(s.Server, w, r, stored)
+			return authorize(s.Server, w, r, stored)
 		}
 	}
 	row.DocumentOwner = core.DocumentOwnerOf(row.Pattern)

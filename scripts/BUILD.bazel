@@ -187,7 +187,10 @@ harness_test(
         "test_probe",
     ],
     data = [
+        "e2e/merger-role/cases.json",
         "e2e/merger-role/probe.py",
+        "e2e/merger-role/rules/bot.json",
+        "e2e/merger-role/rules/train.json",
         "e2e/merger-role/test_probe.py",
     ],
 )
