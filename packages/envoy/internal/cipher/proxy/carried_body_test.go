@@ -437,23 +437,36 @@ func refusedUnsent(t *testing.T, r *rig, got heldBodyAnswer, status int, code, w
 // with the refreshed key id and secret key, the Slack and GitHub services and the token endpoint get
 // the refreshed token, and the owner lookups of a GraphQL call that names a repository by id and
 // the Slack channel lookup of a post with the Legion Slack bot token are made with it too. A grant
-// whose own end passes while the body is held refuses each call, 407 GRANT_NOT_LIVE. A read after
-// the body of another shape than the read the call was decided on - another type, another GitHub
-// value, the private project's limit gone, the Legion Slack bot token gone - refuses the call 503
-// GRANT_UNREADABLE, so the command makes it again; so do a refreshed key or token the call already
-// carries, which the rules refuse, and a refreshed AWS key that lost the session token the call was
-// prepared to carry. A refreshed AWS key with no key id refuses the call 403 NO_VALUE_RELEASED, as a
-// new call is refused. None of those refusals sends the service anything.
+// whose own end passes while the body is held refuses each call 407 GRANT_NOT_LIVE, a call whose
+// held body would be refused among them: a Slack post its rules refuse, a post to a channel the
+// first values do not name, a GraphQL call or a status an operation row refuses, an event
+// subscription's create that names no pull request, and a token request whose form is no form. A
+// read after the body of another shape than the read the call was decided on - another type,
+// another GitHub value, a private project's limit or the Legion Slack bot token gained - refuses
+// the call 503 GRANT_UNREADABLE, so the command makes it again; so does a refreshed key or token
+// the call already carries, which the rules refuse, before any owner lookup, and a refreshed AWS
+// key that lost the session token the call was prepared to carry. A refreshed AWS key with no key
+// id refuses the call 403 NO_VALUE_RELEASED, as a new call is refused, and so does a GraphQL call
+// that names a repository by id after the read withdrew one of the App's installations, before any
+// owner lookup. None of those refusals sends the service anything. A grant made more permissive
+// while the body is held lets the call go, as it lets a new one: a channel its owner named, the
+// private project's limit gone, the Legion Slack bot token gone.
 //
-// The named reverts: proxy-held-body-not-read-again, which sends the values each call started with;
-// proxy-held-body-past-grant-end, which reads no end of the grant after the body;
-// proxy-held-body-type-unread, proxy-held-body-github-value-unread, proxy-held-body-limit-unread and
-// proxy-held-body-channels-only-unread, which each leave one field of the shape unread;
-// proxy-held-body-new-key-undecided, which signs with a refreshed key the rules refuse;
-// proxy-held-swap-keeps-refused-token, which swaps in the first token where the rules refuse the
-// refreshed one; proxy-held-sign-failure-forbidden, which answers a key that lost its session token
-// 403 AWS_SIGNATURE, as a request that cannot be signed; and proxy-held-body-slot-unread, which does
-// not read the slot after the body.
+// The named reverts: proxy-held-body-not-read-again, which sends the values each call started
+// with; proxy-held-body-past-grant-end, which reads no end of the grant after the body;
+// proxy-held-body-type-unread and proxy-held-body-github-value-unread, which each leave one field
+// of the shape unread; proxy-held-body-limit-gained-unread and
+// proxy-held-body-channels-only-gained-unread, which each leave one restriction gained unread;
+// proxy-held-body-changed-value-undecided, which decides no refreshed value;
+// proxy-held-sign-failure-forbidden, which answers a key that lost its session token 403
+// AWS_SIGNATURE, as a request that cannot be signed; proxy-held-body-slot-unread, which does not
+// read the slot after the body; proxy-held-slack-refused-before-read-again, which refuses a Slack
+// call on the checks of the values it started with; proxy-held-post-old-channels,
+// proxy-held-post-first-limit and proxy-held-post-first-channels-only, which each check a post by
+// a part of those values; proxy-held-refusal-before-read-again, which refuses a call on its held
+// body, an operation row's refusal of a GraphQL call among them, before the read after it; and
+// proxy-held-withdrawn-installation-asked, which asks the App's other installations whose a
+// repository is.
 func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 	const (
 		tenMinutes = 10 * time.Minute
@@ -535,18 +548,24 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 		t.Helper()
 		return slackCall(t, boundHost, limitedPlaceholder, limited, 0, headers...)
 	}
-	botPost := func(t *testing.T) bufferedCall {
+	// botPostLooking is a post with the Legion Slack bot token, served once the service got lookups
+	// channel lookups and the post.
+	botPostLooking := func(t *testing.T, lookups int) bufferedCall {
 		t.Helper()
 		start := requests.AirlockSecret{Slots: map[string]string{requests.SlotValue: slackValue}, ChannelsOnly: true}
-		return slackCall(t, slackAPIHost, channelsOnlyPlaceholder, start, 1)
+		return slackCall(t, slackAPIHost, channelsOnlyPlaceholder, start, lookups)
 	}
-	// gitHub is a call of body to path, carrying the placeholder of the first account's token, on a
-	// routed rig of an App installed on accounts whose stand mints a token of its own at each mint,
-	// recording event subscriptions where subscriptions says so. Its refresh mints each account's
-	// token again. It is served once the command got status, the service got seen requests, none
-	// with a token the call started with, and the last of them, the call itself, carries the
-	// refreshed token of account.
-	gitHub := func(t *testing.T, subscriptions bool, path, body string, status, seen int, account string, accounts ...string) bufferedCall {
+	botPost := func(t *testing.T) bufferedCall {
+		t.Helper()
+		return botPostLooking(t, 1)
+	}
+	// gitHubWith is a call of body to path, carrying the placeholder of the first account's token, on
+	// a routed rig of an App installed on accounts, whose profile allows the rows of allow (all
+	// calls where allow is nil), whose stand mints a token of its own at each mint, recording event
+	// subscriptions where subscriptions says so. Its refresh mints each account's token again. It is
+	// served once the command got status, the service got seen requests, none with a token the call
+	// started with, and the last of them, the call itself, carries the refreshed token of account.
+	gitHubWith := func(t *testing.T, subscriptions bool, allow []proxyrules.Allow, path, body string, status, seen int, account string, accounts ...string) bufferedCall {
 		t.Helper()
 		fake := fakeClock()
 		grants := newFakeGrants()
@@ -556,7 +575,9 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 		}
 		stand := routedStand()
 		stand.DistinctTokens = true
-		rr := newRoutedRigWith(t, grants, o, stand, appGrant(routedApp, accounts...))
+		app := appGrant(routedApp, accounts...)
+		app.allow = allow
+		rr := newRoutedRigWith(t, grants, o, stand, app)
 		values, _, err := grants.AirlockValues(t.Context(), testGrantID)
 		if err != nil {
 			t.Fatal(err)
@@ -591,6 +612,18 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 				}
 			},
 		}
+	}
+	// gitHub is gitHubWith on an App whose profile allows every call.
+	gitHub := func(t *testing.T, subscriptions bool, path, body string, status, seen int, account string, accounts ...string) bufferedCall {
+		t.Helper()
+		return gitHubWith(t, subscriptions, nil, path, body, status, seen, account, accounts...)
+	}
+	// gitHubByID is a GraphQL call that names beta's pull request by node id, carrying acme's
+	// placeholder, on an App installed on acme and beta: the binding asks acme's installation and
+	// then beta's whose repository it is, and the call takes beta's token.
+	gitHubByID := func(t *testing.T) bufferedCall {
+		t.Helper()
+		return gitHub(t, false, githubGraphQLPath, enqueueByID("PR_kwDOcT-zys4AAAAB"), http.StatusOK, 3, "beta", "acme", "beta")
 	}
 	graphQLByAccount := func(t *testing.T) bufferedCall {
 		t.Helper()
@@ -664,9 +697,7 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 		{"a private project's Slack post", func(t *testing.T) bufferedCall { return limitedPost(t) }},
 		{"a post with the Legion Slack bot token", botPost},
 		{"a GitHub GraphQL call that names its account", graphQLByAccount},
-		{"a GitHub GraphQL call that names its repository by id", func(t *testing.T) bufferedCall {
-			return gitHub(t, false, githubGraphQLPath, enqueueByID("PR_kwDOcT-zys4AAAAB"), http.StatusOK, 3, "beta", "acme", "beta")
-		}},
+		{"a GitHub GraphQL call that names its repository by id", gitHubByID},
 		{"the create of a GitHub event subscription", func(t *testing.T) bufferedCall {
 			return gitHub(t, true, "/event-subscriptions", subscribe("https://github.com/acme/a/pull/2"), http.StatusCreated, 1, "acme", "acme")
 		}},
@@ -687,6 +718,87 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 			got := c.send(t, c.refreshed, 5*time.Minute)
 			refusedUnsent(t, c.r, got, http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error())
 		})
+	}
+
+	// startsWith has c's grant list channels alone as the call starts, in place of the channel its
+	// post goes to.
+	startsWith := func(c bufferedCall, channels ...string) {
+		before := limited
+		before.Channels = channels
+		c.r.grants.setValues(c.grantID, map[string]requests.AirlockSecret{slackName: before})
+	}
+	// Each call below would be refused on what its held body holds, and is refused 407, as every
+	// call is, once its grant ends while that body is held.
+	for _, row := range []struct {
+		name string
+		open func(t *testing.T) bufferedCall
+	}{
+		{"a private project's post whose held body its rules refuse", func(t *testing.T) bufferedCall {
+			c := limitedPost(t)
+			c.body = `{"channel":"` + channelA + `","text":"the release notes are out","blocks":"[]"}`
+			return c
+		}},
+		{"a private project's post to a channel its first values do not name", func(t *testing.T) bufferedCall {
+			c := limitedPost(t)
+			startsWith(c, channelB)
+			return c
+		}},
+		{"a post with the Legion Slack bot token whose held body names a direct message", func(t *testing.T) bufferedCall {
+			c := botPost(t)
+			c.body = postTo("D0DIRECT1")
+			return c
+		}},
+		{"a GitHub GraphQL call whose held body an operation row refuses", func(t *testing.T) bufferedCall {
+			return gitHubWith(t, false, []proxyrules.Allow{{Method: http.MethodPost, PathPrefix: githubGraphQLPath, Operation: proxyrules.OperationQuery}},
+				githubGraphQLPath, enqueueByID("PR_kwDOcT-zys4AAAAB"), http.StatusOK, 3, "beta", "acme", "beta")
+		}},
+		{"a status whose held body the operation row refuses", func(t *testing.T) bufferedCall {
+			c := statusPost(t)
+			c.body = `{"state":"success","context":"legion/full-suite","note":"an extra field"}`
+			return c
+		}},
+		{"the create of a GitHub event subscription whose held body names no pull request", func(t *testing.T) bufferedCall {
+			return gitHub(t, true, "/event-subscriptions", subscribe("https://github.com/acme/a/issues/2"), http.StatusCreated, 1, "acme", "acme")
+		}},
+		{"an Azure token request whose held form is no form", func(t *testing.T) bufferedCall {
+			c := azureTokenRequest(t)
+			c.body = "client_assertion=%zz"
+			return c
+		}},
+	} {
+		t.Run(row.name+" is refused when its grant ends while its body is held", func(t *testing.T) {
+			c := row.open(t)
+			c.endsIn(5 * time.Minute)
+			got := c.send(t, c.refreshed, 5*time.Minute)
+			refusedUnsent(t, c.r, got, http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error())
+		})
+	}
+
+	// The grant of each call below is made more permissive while the call's body is held, and the
+	// call goes as a new call would, with the refreshed values alone.
+	for _, row := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"a private project's post whose grant is no longer limited", func(t *testing.T) {
+			c := limitedPost(t)
+			refreshed := c.refreshed[slackName]
+			refreshed.Limited, refreshed.Channels = false, nil
+			c.served(t, c.send(t, map[string]requests.AirlockSecret{slackName: refreshed}, tenMinutes), c.r.requests())
+		}},
+		{"a private project's post to a channel its owner named while the body was held", func(t *testing.T) {
+			c := limitedPost(t)
+			startsWith(c, channelB)
+			c.served(t, c.send(t, c.refreshed, tenMinutes), c.r.requests())
+		}},
+		{"a post whose grant no longer serves the Legion Slack bot token", func(t *testing.T) {
+			c := botPostLooking(t, 0)
+			refreshed := c.refreshed[slackName]
+			refreshed.ChannelsOnly = false
+			c.served(t, c.send(t, map[string]requests.AirlockSecret{slackName: refreshed}, tenMinutes), c.r.requests())
+		}},
+	} {
+		t.Run(row.name, row.run)
 	}
 
 	// changed fails t unless c, whose grant releases refreshed after its body, is refused 503 for
@@ -711,16 +823,16 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 			refreshed.GitHubValue = "token"
 			changed(t, c, map[string]requests.AirlockSecret{routedApp: refreshed})
 		}},
-		{"a private project's post whose grant is no longer limited", func(t *testing.T) {
-			c := limitedPost(t)
-			refreshed := c.refreshed[slackName]
-			refreshed.Limited = false
-			changed(t, c, map[string]requests.AirlockSecret{slackName: refreshed})
-		}},
-		{"a post whose grant no longer serves the Legion Slack bot token", func(t *testing.T) {
+		{"a post with the Legion Slack bot token whose grant became limited", func(t *testing.T) {
 			c := botPost(t)
 			refreshed := c.refreshed[slackName]
-			refreshed.ChannelsOnly = false
+			refreshed.Limited, refreshed.Channels = true, []string{channelA}
+			changed(t, c, map[string]requests.AirlockSecret{slackName: refreshed})
+		}},
+		{"a private project's post whose grant came to serve the Legion Slack bot token", func(t *testing.T) {
+			c := limitedPost(t)
+			refreshed := c.refreshed[slackName]
+			refreshed.ChannelsOnly = true
 			changed(t, c, map[string]requests.AirlockSecret{slackName: refreshed})
 		}},
 		{"an AWS call that already carries the refreshed key id", func(t *testing.T) {
@@ -731,6 +843,16 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 			c := limitedPost(t, "X-Note", slackRefreshedValue)
 			changed(t, c, c.refreshed)
 		}},
+		{"a GitHub GraphQL call that names its account and already carries the refreshed token", func(t *testing.T) {
+			c := graphQLByAccount(t)
+			c.request.Header.Set("X-Note", c.refreshed[routedApp].Slots[requests.GitHubSlot("acme")])
+			changed(t, c, c.refreshed)
+		}},
+		{"a GitHub GraphQL call that names its repository by id and already carries a refreshed token", func(t *testing.T) {
+			c := gitHubByID(t)
+			c.request.Header.Set("X-Note", c.refreshed[routedApp].Slots[requests.GitHubSlot("beta")])
+			changed(t, c, c.refreshed)
+		}},
 		{"an AWS call carrying a session token whose refreshed key has none", func(t *testing.T) {
 			c := signedCall(t, true)
 			changed(t, c, c.refreshed)
@@ -739,6 +861,12 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 			c := signedCall(t, false)
 			got := c.send(t, map[string]requests.AirlockSecret{awsName: {Slots: map[string]string{requests.SlotAWSSecretAccessKey: awsRefreshedSecret}}}, tenMinutes)
 			refusedUnsent(t, c.r, got, http.StatusForbidden, codeNoValue, noSlotValue(pair{name: awsName, slot: requests.SlotAWSAccessKeyID}))
+		}},
+		{"a GitHub GraphQL call that names its repository by id after its grant withdrew an installation", func(t *testing.T) {
+			c := gitHubByID(t)
+			delete(c.refreshed[routedApp].Slots, requests.GitHubSlot("beta"))
+			got := c.send(t, c.refreshed, tenMinutes)
+			refusedUnsent(t, c.r, got, http.StatusForbidden, codeNoValue, noSlotValue(pair{name: routedApp, slot: requests.GitHubSlot("beta")}))
 		}},
 	} {
 		t.Run(row.name, row.run)
