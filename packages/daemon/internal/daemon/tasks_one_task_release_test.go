@@ -5,14 +5,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -93,10 +100,7 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 			r := newLeftIssueRig(t, tc.left)
 			r.meet(claim.RoleArchitect)
 			r.resumedInItsSession(claim.RoleArchitect)
-			r.meet(tc.left.role())
-			r.resumedInItsSession(tc.left.role())
-			r.nextStep("the first resumed step of " + r.key)
-			r.wentOnFromItsStep()
+			r.wentOnFromItsTask()
 		})
 	}
 }
@@ -126,24 +130,229 @@ func (r *leftIssueRig) branchesGiven() []string {
 	return given
 }
 
-func (r *leftIssueRig) wentOnFromItsStep() {
+func (r *leftIssueRig) seedContinuation() {
+	t := r.t
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const stepCommits = 20261208143936
+	before := releaseBeforeSchema(t).Version
+	applyMigrationsByHand(t, r.st, slices.DeleteFunc(all, func(m migrations.Migration) bool {
+		return m.Version <= before || m.Version > stepCommits
+	}))
+
+	ctx := t.Context()
+	pool := r.st.Pool()
+	role := r.left.role()
+	token := string(r.token(role))
+	if _, err := pool.Exec(ctx, `insert into claim_launches (claim, generation, role_profile)
+		values ($1, 1, $2)`, token, runtime.RebuiltRoleProfile); err != nil {
+		t.Fatalf("record the predecessor's role profile for %s: %v", role, err)
+	}
+	if r.left.place == 1 {
+		return
+	}
+
+	r.keepPriorImplementation()
+	var started time.Time
+	if err := pool.QueryRow(ctx, `select entry_raised_at from phases where issue = $1 and step_task = $2 and step_place = $3`,
+		r.key, r.left.task, r.left.place).Scan(&started); err != nil {
+		t.Fatalf("read the predecessor's %s entry: %v", role, err)
+	}
+	place := record.StepPlace{Task: r.left.task, Kind: record.PlaceStep, Place: r.left.place}
+	run := record.StepRecord{
+		ID: workflow.StepID(r.key, 1, place, 1), Task: place.Task, Step: place.Place, Kind: place.Kind,
+		Role: string(role), Type: string(stepTypes[string(role)]), Agent: token, Generation: 1,
+		StartedAt: &started, StartCommit: &r.implementationHead,
+		StepPullRequest: &record.StepPullRequest{Repo: liveRepo, Number: r.number},
+	}
+	if _, err := pool.Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, role,
+		entry, branch, pr_repo, pr_number, started_at, start_commit, run, record)
+		values ($1, 1, $2, 'step', $3, 1, $4, $5, 1, $6, $7, $8, $9, $10, 'open', $11)`,
+		r.key, place.Task, place.Place, token, role, claim.IssueBranch(r.key), liveRepo, r.number, started, r.implementationHead, run); err != nil {
+		t.Fatalf("record the predecessor's open %s run at %s: %v", role, r.implementationHead, err)
+	}
+	if _, err := pool.Exec(ctx, `update claims set given_entry = 1, served_entry = 1 where token = $1`, token); err != nil {
+		t.Fatalf("record which entry the predecessor's %s served: %v", role, err)
+	}
+}
+
+func (r *leftIssueRig) keepPriorImplementation() {
+	t := r.t
+	t.Helper()
+
+	task := r.left.task
+	branch := claim.IssueBranch(r.key)
+	head := r.repo.Head(t, branch)
+	r.implementationHead = head
+	role := claim.RoleImplementer
+	place := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: 1}
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	started, ended := at.Add(-3*time.Hour), at.Add(-2*time.Hour)
+	run := record.StepRecord{
+		ID: workflow.StepID(r.key, 1, place, 1), Task: task, Step: place.Place, Kind: place.Kind,
+		Role: string(role), Type: string(stepplan.TypeImplementation), Agent: string(r.token(role)),
+		Generation: 1, StartedAt: &started,
+		StepPullRequest: &record.StepPullRequest{Repo: liveRepo, Number: r.number},
+	}
+	ctx := t.Context()
+	pool := r.st.Pool()
+	if _, err := pool.Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, role,
+		entry, branch, pr_repo, pr_number, started_at, end_commit, run, record)
+		values ($1, 1, $2, 'step', 1, 1, $3, $4, 1, $5, $6, $7, $8, $9, 'ended', $10)`,
+		r.key, task, run.Agent, run.Role, branch, liveRepo, r.number, started, head, run); err != nil {
+		t.Fatalf("record the predecessor's ended implementation: %v", err)
+	}
+	run.EndedAt, run.Result, run.EndCommit = &ended, new("passed"), &head
+	session := "ses_implementer_" + strings.ToLower(r.key)
+	hand, err := typedPlanDispatchClient(t, r.cfg).WriteHandoff(ctx, dispatch.HandoffWrite{
+		Issue: r.key, Phase: "implement", Session: session, Key: run.ID,
+		Body: fmt.Sprintf(`{"schemaVersion":1,"phase":"implement","issue":%q,"summary":"Completed before the release"}`, r.key),
+	})
+	if err != nil {
+		t.Fatalf("publish the predecessor's implementation report: %v", err)
+	}
+	r.implementationHandoff = hand.ID
+	run.Session, run.Report = &session, &hand.ID
+	if _, err := pool.Exec(ctx, `update phases set handoff_record = $2, handoff_version = $3
+		where issue = $1 and role = 'implementer'`, r.key, hand.ID, hand.Version); err != nil {
+		t.Fatalf("record the implementation handoff on the predecessor's phase: %v", err)
+	}
+	row, err := record.NewOutboxRow(r.key, run, ended)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into outbox (issue, kind, payload, attempts, next_at, last_error)
+		values ($1, $2, $3, 0, $4, '')`, row.Issue, row.Kind, row.Payload, row.NextAt); err != nil {
+		t.Fatalf("queue the predecessor's implementation result: %v", err)
+	}
+}
+
+func (r *leftIssueRig) wentOnFromItsTask() {
 	r.t.Helper()
-	left := r.left
-	if len(r.walked) == 0 {
-		r.t.Fatalf("the walk took no step of %s", r.key)
+	role := r.left.role()
+	if !r.left.held {
+		r.meet(role)
+		r.resumedInItsSession(role)
 	}
-	var taken []string
-	for _, step := range r.walked {
-		taken = append(taken, fmt.Sprintf("%s step %d by %s", step.phase, step.place, step.token))
+
+	start := int64(0)
+	if r.left.place > 1 {
+		start = 1
 	}
-	if first := r.walked[0]; first.task != left.task || first.phase != string(left.stands()) || first.place != left.place || first.token != r.token(left.role()) {
-		r.t.Fatalf("%s, left at its step %d (%s) by the release before, went on from %s step %d of task %s by %s: want from its step %d. The steps taken: %v",
-			r.key, left.place, left.stands(), first.phase, first.place, first.task, first.token, left.place, taken)
+	want := workflow.StepID(r.key, 1, record.StepPlace{Task: r.left.task, Kind: record.PlaceStep, Place: r.left.place}, start)
+	client := typedPlanDispatchClient(r.t, r.cfg)
+	ctx := r.t.Context()
+	testwait.Eventually(r.t, "the boot's first task roster pass to finish", func() bool {
+		var done bool
+		if err := r.st.Pool().QueryRow(ctx, `select exists (
+			select 1 from daemon_boot b join processed_events e
+			on e.source = 'daemon' and e.event_id = 'boot-pass:' || b.project || ':' || b.id
+			where b.project = $1)`, r.cfg.Project).Scan(&done); err != nil {
+			r.t.Fatalf("read the first roster pass: %v", err)
+		}
+		return done
+	})
+	view, err := client.WorkflowSnapshot(ctx, r.key)
+	if err != nil || view.Plan == nil {
+		r.t.Fatalf("read the imported plan of %s: %+v, %v", r.key, view.Plan, err)
 	}
-	for _, step := range r.walked {
-		if step.place != 0 && step.place < left.place {
-			r.t.Fatalf("%s, left at its step %d by the release before, started again at its step %d (%s): want it to go on from its step %d. The steps taken: %v",
-				r.key, left.place, step.place, step.phase, left.place, taken)
+	if len(view.Plan.Tasks) != len(r.left.steps) {
+		r.t.Fatalf("the imported plan has %d tasks, want %d: %+v", len(view.Plan.Tasks), len(r.left.steps), view.Plan.Tasks)
+	}
+	task := view.Plan.Tasks[r.left.place-1]
+	attempt, found := taskAttemptOf(view, want)
+	if !found || !attempt.Current || attempt.Task != task.ID || attempt.Definition.Role != string(role) {
+		r.t.Fatalf("Dispatch did not keep %s as the current attempt for %s at predecessor step %d: %+v", want, task.ID, r.left.place, view.Attempts)
+	}
+	if r.left.held {
+		r.keptTheFailedTester(attempt)
+	} else {
+		r.keptTheActiveLaunch(client, attempt, role)
+	}
+	if r.left.place > 1 {
+		r.keptTheImplementationResult(view, attempt)
+	}
+}
+
+func (r *leftIssueRig) keptTheActiveLaunch(client *dispatch.HTTPClient, attempt dispatch.WorkflowAttempt, role claim.Role) {
+	r.t.Helper()
+	ctx := r.t.Context()
+	session := r.sessions[role]
+	if len(attempt.Launches) != 1 {
+		r.t.Fatalf("attempt %s has %d launches, want the original launch alone", attempt.ID, len(attempt.Launches))
+	}
+	launch := attempt.Launches[0]
+	if launch.Number != 1 || launch.Agent != string(r.token(role)) || launch.Session != session ||
+		launch.Retired || launch.EndedAt != nil {
+		r.t.Fatalf("attempt %s did not retain %s's live launch in session %s: %+v", attempt.ID, role, session, launch)
+	}
+	key := claim.TaskLaunch{Issue: r.key, Task: attempt.TaskKey, Attempt: attempt.ID, Launch: launch.Number}
+	saved, err := r.st.ReadTaskLaunch(ctx, key, attempt.TeamRun)
+	if err != nil {
+		r.t.Fatalf("read the exact saved launch of %s: %v", role, err)
+	}
+	if eligible, err := client.TaskLaunchEligible(ctx, key, session, saved.TaskLaunchProof); err != nil || !eligible {
+		r.t.Fatalf("the original launch of %s in session %s cannot continue: eligible %t, %v", role, session, eligible, err)
+	}
+	if r.left.place > 1 && (launch.Placement == nil || launch.Placement.Revision != r.implementationHead ||
+		launch.Placement.Repository != liveRepo || launch.Placement.PullRequest != r.number) {
+		r.t.Fatalf("the reviewer lost its original placement at %s in %s#%d: %+v",
+			r.implementationHead, liveRepo, r.number, launch.Placement)
+	}
+}
+
+func (r *leftIssueRig) keptTheImplementationResult(view dispatch.WorkflowSnapshot, continued dispatch.WorkflowAttempt) {
+	r.t.Helper()
+	want := workflow.StepID(r.key, 1, record.StepPlace{Task: r.left.task, Kind: record.PlaceStep, Place: 1}, 1)
+	implementation, found := taskAttemptOf(view, want)
+	pull := implementation.Report
+	if !found || pull == nil || pull.Commit != r.implementationHead || pull.HandoffID != r.implementationHandoff ||
+		implementation.Decision != "pass" || pull.PullRequest == nil ||
+		pull.PullRequest.Repository != liveRepo || pull.PullRequest.Number != r.number {
+		r.t.Fatalf("the predecessor's completed implementation %s at %s did not survive the import: %+v",
+			want, r.implementationHead, view.Attempts)
+	}
+	if !slices.Contains(continued.Inputs, dispatch.WorkflowInput{Attempt: want, Attests: true}) {
+		r.t.Fatalf("the continued %s lost its input %s: %+v", r.left.role(), want, continued.Inputs)
+	}
+	for _, attempt := range view.Attempts {
+		if attempt.ID != want && attempt.Task == view.Plan.Tasks[0].ID {
+			r.t.Fatalf("the upgrade started a second implementation attempt: %+v", attempt)
 		}
 	}
+	for _, call := range r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == r.key && call.Spec.Role == claim.RoleImplementer {
+			r.t.Fatalf("the upgrade launched an implementer again although %s was already at %s", r.key, r.left.role())
+		}
+	}
+}
+
+func (r *leftIssueRig) keptTheFailedTester(attempt dispatch.WorkflowAttempt) {
+	r.t.Helper()
+	if issue := readIssue(r.t, r.st.Pool(), r.key); issue == nil || issue.Phase != phase.Testing || issue.Generation != 1 {
+		r.t.Fatalf("the obsolete hold did not clear at the original testing position: %+v", issue)
+	}
+	token := r.token(claim.RoleTester)
+	tester, found, err := r.st.ReadClaim(r.t.Context(), token)
+	if err != nil || !found || tester.State != supervise.StateFailed || tester.Session != r.sessions[claim.RoleTester] ||
+		tester.Budgets.LaunchFailures != 3 || len(attempt.Launches) != 0 {
+		r.t.Fatalf("the upgrade did not keep the tester's exhausted claim and unlaunched attempt: claim %+v, found %t, error %v, launches %+v",
+			tester, found, err, attempt.Launches)
+	}
+	for _, call := range r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == r.key && call.Spec.Role == claim.RoleTester {
+			r.t.Fatalf("the upgrade launched a tester before its architect acted on failure: %+v", call.Spec.Claim)
+		}
+	}
+	testwait.Eventually(r.t, "the exhausted tester's failure to reach its architect", func() bool {
+		for _, line := range loggedLines(r.t, r.logs.String(), `"msg":"outbox notice published"`) {
+			if line["kind"] == "worker-died" && line["issue"] == r.key && line["architect"] == string(r.token(claim.RoleArchitect)) {
+				return true
+			}
+		}
+		return false
+	})
 }

@@ -53,18 +53,20 @@ func (l leftIssue) stands() phase.Phase { return stepPhases[l.steps[l.place-1]] 
 
 type leftIssueRig struct {
 	*tasksRig
-	left     leftIssue
-	sessions map[claim.Role]string
+	left                  leftIssue
+	sessions              map[claim.Role]string
+	implementationHead    string
+	implementationHandoff string
 }
 
 func newLeftIssueRig(t *testing.T, left leftIssue) *leftIssueRig {
 	t.Helper()
-	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
+	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left, (*leftIssueRig).seedContinuation)
 	r.boot()
 	return r
 }
 
-func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, left leftIssue) *leftIssueRig {
+func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, left leftIssue, beforeUpgrade ...func(*leftIssueRig)) *leftIssueRig {
 	t.Helper()
 	st, dsn := storeOfTheReleaseBefore(t)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
@@ -92,6 +94,9 @@ func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 	r.on(created.Key)
 	r.specs[created.Key] = spec
 	r.seedLeft(created, spec)
+	for _, seed := range beforeUpgrade {
+		seed(r)
+	}
 	if _, err := st.Migrate(context.Background()); err != nil {
 		t.Fatalf("migrate the store the release before left to this release's schema: %v", err)
 	}
