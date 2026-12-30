@@ -222,6 +222,8 @@ Before loading, `loadgen restore` refuses manifest/part mismatches, snapshots ov
 `loadgen restore` and `loadgen copy` each take an older snapshot only by name (`-accept-dump <snapshot time> -accept-dump-reason <text>`), and *copy.json*'s source records its age and the reason.
 `loadgen dump -dsn-file <file> -out <dir>` writes a dump of the same form from a database `dispatch-seed` seeded, so a small copy can prove each step first; its copy's source is of kind `seed`.
 `cluster.sh copy` multiplies each project (`--multiple`, else least reaching 10× per kind), scrubs private text, renames private keys and ranks source/copy; replicas keep workflow plans/runs.
+After migrations, before its census or any scrub or multiply step, every copy checks the live table and column catalog against its rules.
+The same check runs again on resume; an unclassified column stops the copy with its table and column name, before a progress row or copied row is written.
 Private Markdown keeps typed joins, sparse history and delta bases; checkpoints are atomic.
 *copy.json* records renamed keys, dump/restore/ready times and the multiple's rule; *copy-steps.json* the restore's stages and each multiply step's end, which REPORT.md's fill section times, not gated.
 Keep families in `loadtest_copy_progress` across phases; no sibling is invented.

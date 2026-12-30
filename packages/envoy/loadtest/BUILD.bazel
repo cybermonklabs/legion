@@ -186,6 +186,7 @@ go_library(
         "copy_probe.go",
         "copy_references.go",
         "copy_rename.go",
+        "copy_rule_inventory.go",
         "copy_rules.go",
         "copy_scrub.go",
         "copy_scrub_rules.go",
@@ -974,6 +975,7 @@ go_test(
         "copy_texts_test.go",
         "testmain_test.go",
     ],
+    data = ["testdata/fillcompat/0840161/database.sql.gz"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
     deps = [

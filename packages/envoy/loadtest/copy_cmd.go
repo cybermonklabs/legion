@@ -15,8 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/loadtest/signin"
@@ -148,7 +146,20 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 	if rec != nil {
 		logger.Printf("resuming copy %s from its saved census", rec.CopyID)
-	} else {
+	}
+	if !opts.SkipMigrate {
+		if err := database.Migrate(ctx); err != nil {
+			return nil, fmt.Errorf("migrate target database to head: %w", err)
+		}
+	}
+	failures, err := copyCatalogRuleFailures(ctx, database.Pool, false)
+	if err != nil {
+		return nil, err
+	}
+	if len(failures) > 0 {
+		return nil, fmt.Errorf("copy schema refused before writing:\n%s", strings.Join(failures, "\n"))
+	}
+	if rec == nil {
 		rec, err = runCopyCensus(ctx, database.Pool, source.SnapshotTime, opts.WriteTargetsFrom, opts.WriteTargetsTo, targetInfo)
 		if err != nil {
 			return nil, fmt.Errorf("census: %w", err)
@@ -185,20 +196,8 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 	logCopyMultiple(logger, rec)
 
-	if !opts.SkipMigrate {
-		if err := database.Migrate(ctx); err != nil {
-			return nil, fmt.Errorf("migrate target database to head: %w", err)
-		}
-	}
 	if err := setServerRoleLimit(ctx, database.Pool); err != nil {
 		return nil, err
-	}
-	unruled, err := copyTablesWithNoRule(ctx, database.Pool)
-	if err != nil {
-		return nil, err
-	}
-	if len(unruled) > 0 {
-		return nil, fmt.Errorf("no copy rule names %s: the copy keeps, multiplies or empties a table only as its rule says (copyRules), so it copies nothing until each has one", strings.Join(unruled, ", "))
 	}
 
 	scrubbed, err := progress.done(ctx, copyStepScrub, "", 0)
@@ -287,32 +286,6 @@ func setServerRoleLimit(ctx context.Context, pool *store.Pool) error {
 }
 
 var copyOwnTables = []string{"loadtest_copy_progress", "loadtest_doc_update_commits", "loadtest_event_commits", "loadtest_mix_edit_sources", "loadtest_replay_anchors", "loadtest_replay_ids"}
-
-func copyTablesWithNoRule(ctx context.Context, pool *store.Pool) ([]string, error) {
-	rows, err := pool.Query(ctx, `
-		select c.relname::text, coalesce(root.relname::text, '')
-		from pg_class c
-		join pg_namespace n on n.oid = c.relnamespace
-		left join pg_class root on c.relispartition and root.oid = pg_partition_root(c.oid)
-		where n.nspname = 'public' and c.relkind in ('r', 'p') and c.relname <> all($1::text[])
-		order by 1`, copyOwnTables)
-	if err != nil {
-		return nil, fmt.Errorf("list the tables of public: %w", err)
-	}
-	var unruled []string
-	var table, root string
-	if _, err := pgx.ForEachRow(rows, []any{&table, &root}, func() error {
-		_, own := copyRules[table]
-		_, inherited := copyRules[root]
-		if !own && !inherited {
-			unruled = append(unruled, table)
-		}
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("list the tables of public: %w", err)
-	}
-	return unruled, nil
-}
 
 func runCopyProbeProjects(ctx context.Context, database *store.Store, opts copyOptions, logger *log.Logger) (*copyRecord, error) {
 	rec, err := loadOrNewCopyRecord(opts.OutDir)
@@ -589,8 +562,9 @@ restore's start) the restore recorded; a target no restore loaded is a seed, or 
 the pod for -target cloudsql, whose snapshot -recovery-point gives (required there) and whose build
 start, its creation, -build-start gives (required for -target cloudsql; a seed's is its snapshot).
 The copy refuses a build that starts more than 24 hours after its source's snapshot, unless
--accept-dump names that snapshot, as the restore of such a dump needed too; a table no copy rule
-names; and a copy whose chosen multiple leaves a kind below its floor.
+-accept-dump names that snapshot, as the restore of such a dump needed too; a table without a copy
+rule or a column its rule does not classify; and a copy whose chosen multiple leaves a kind below
+its floor. The live catalog is checked after migrations and before the census on every run.
 
 Use -dsn-file for the database credential. The in-cluster guard reads the Postgres Service's run
 label and the lock's run id through the pod's ServiceAccount (KUBERNETES_SERVICE_HOST and
