@@ -154,8 +154,8 @@ func ghPrivateNodes(gh, dir string, environ []string, relays *ghRelays) func(con
 func (c *ghCallRecord) guardReads(repo ghrepo.Repository, childEnv []string) {
 	c.mu.Lock()
 	c.kind = ghKindGuardRead
-	c.mu.Unlock()
 	c.command = "api"
+	c.mu.Unlock()
 	c.guardRepository(repo, childEnv)
 }
 
