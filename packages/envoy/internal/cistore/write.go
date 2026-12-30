@@ -99,13 +99,14 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			return fmt.Errorf("%w: %w: head %s's record already overflowed", contracts.ErrCIRecordBound, bus.ErrTooLarge, key)
 		}
 		checks = len(st.Checks)
+		applied := appliedRecord{state: st, hash: beforeHash, generation: generation}
 		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation)
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
 			if b.strictBounds {
 				return err
 			}
-			if bounded, err = s.atBounds(key, stored, rev != 0, b); err != nil {
+			if bounded, err = s.atBounds(key, stored, rev != 0, b, &applied); err != nil {
 				return err
 			}
 			if bounded.buf == nil {
@@ -213,20 +214,42 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 	}
 }
 
-func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch) (boundWrite, error) {
+// appliedRecord is the stored record with the batch already applied to it, as the write built it
+// before it sealed it and found it past its bound, beside the hash and the generation the stored
+// record carried before the batch. atBounds trims that state rather than decoding the stored record
+// and applying the batch to it a second time: the two give the same state, so the second decode of
+// a record at its 384 KiB bound, and the apply after it, are work the write has already done. It is
+// taken before the write's own sealRecord, which clears SettledHash, moves Generation and sets
+// Schema in place, so atBounds seals it exactly as it sealed a fresh decode.
+type appliedRecord struct {
+	state      State
+	hash       string
+	generation uint64
+}
+
+func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch, applied *appliedRecord) (boundWrite, error) {
 	var bounded boundWrite
 	fit := func(statuses, drop bool) ([]byte, error) {
 		bounded.trimmedSuites, bounded.trimmedRuns = 0, 0
-		st, err := stored()
-		if err != nil {
-			return nil, err
-		}
-		hash, generation := st.Hash(), st.Generation
-		if drop {
-			st.Statuses = nil
-		}
-		if !b.apply(&st, statuses, existing) {
-			return nil, nil
+		var st State
+		var hash string
+		var generation uint64
+		if applied != nil && statuses && !drop {
+			st, hash, generation = applied.state, applied.hash, applied.generation
+			applied = nil
+		} else {
+			var err error
+			st, err = stored()
+			if err != nil {
+				return nil, err
+			}
+			hash, generation = st.Hash(), st.Generation
+			if drop {
+				st.Statuses = nil
+			}
+			if !b.apply(&st, statuses, existing) {
+				return nil, nil
+			}
 		}
 		bounded.trimmedSuites, bounded.trimmedRuns = trimSuperseded(&st, s.verdictApp)
 		return sealRecord(key, &st, existing, hash, generation)
