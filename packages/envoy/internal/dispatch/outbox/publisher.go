@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	batchSize = 100
+	batchSize = 101
 	// dispatchTopicPrefix is the prefix of every owner's topic family: an issue's, a document's
 	// and a project's events are published under it. It is Dispatch's lane, which only Dispatch's
 	// own NATS user may publish on directly. A session on a host user it shares with the host's
