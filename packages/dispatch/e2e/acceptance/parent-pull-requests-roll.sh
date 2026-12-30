@@ -123,6 +123,7 @@ db boot "read the run's database before the servers start" \
   "select count(*) from information_schema.tables where table_schema = 'public'"
 [[ "$answer" == 0 ]] || fail boot "the run's database is empty" "it holds $answer tables"
 start_fakes
+start_fake_broker
 baseline_signin_key="$(openssl rand -hex 32)"
 fake setup "seed the fake GitHub with $fork and its parent $parent" '.'
 DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=10s \

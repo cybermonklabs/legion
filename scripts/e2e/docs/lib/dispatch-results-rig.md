@@ -19,7 +19,8 @@ import {
 } from "./lib/dispatch-results-rig";
 ```
 
-Importing the module starts nothing. `verification-results.ts` called without arguments prints its usage and exits 2.
+Importing the module starts nothing.
+`verification-results.ts` called without arguments prints its usage and exits 2.
 
 - `Json`
 
@@ -41,7 +42,8 @@ Importing the module starts nothing. `verification-results.ts` called without ar
 
   publishes the issue's full role-holder set as `legion-daemon:<PROJECT>`.
   The helper trades the harness's fixture identity (`AGENT_SECRETS_MACHINE_TOKEN_FILE`) at the local broker (`AGENT_SECRETS_URL`) and signs a fresh proof for `PUT /api/v1/issues/{key}/role-holders` at `base`.
-  `base` is the direct server URL, not a capture proxy. The helper reports success only after Dispatch accepts the write and does not retry it with a shared token.
+  `base` is the direct server URL, not a capture proxy.
+  The helper reports success only after Dispatch accepts the write and does not retry it with a shared token.
 
 - `publishPullRequestEnvelope(nats, repo, payload, idPrefix, eventID?)`
 

@@ -183,19 +183,16 @@ func (l *stepRecordsLive) writerRefused() {
 	}
 	l.note("PUT /api/v1/issues/%s/steps/%s with the agent's bearer as ses_step_agent: %d %s; the read holds no record %s", l.key, id, status, strings.TrimSpace(string(answer)), id)
 
-	daemonToken, err := os.ReadFile(l.cfg.DispatchTokenFile)
-	if err != nil {
-		t.Fatalf("read the daemon's Dispatch token file: %v", err)
-	}
 	daemon := "legion-daemon:" + l.cfg.Project
-	status, answer = l.putStep(strings.TrimSpace(string(daemonToken)), id, write(daemon))
+	proved := &http.Client{Transport: signedScratchDaemonTransport(t, l.cfg.Project, nil), Timeout: 10 * time.Second}
+	status, answer = dispatchAnswerWithClient(t, proved, l.dispatch.base, http.MethodPut, "/api/v1/issues/"+l.key+"/steps/"+id, write(daemon), func(*http.Request) {})
 	if status != http.StatusOK {
-		t.Fatalf("control: the same PUT with the daemon's own credential as %s = %d %s, want 200", daemon, status, answer)
+		t.Fatalf("control: the same PUT with the daemon's signed credential as %s = %d %s, want 200", daemon, status, answer)
 	}
 	if read, err := l.readSteps(); err != nil || !l.holdsID(read, id) {
 		t.Fatalf("control: after the daemon's write the steps of %s read %v (%v), want record %s", l.key, read, err, id)
 	}
-	l.note("control: the same body with the daemon's own credential as %s: %d; the read holds record %s", daemon, status, id)
+	l.note("control: the same body with the daemon's signed credential as %s: %d; the read holds record %s", daemon, status, id)
 }
 
 func (l *stepRecordsLive) steps() (string, int) {

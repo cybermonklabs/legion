@@ -3,13 +3,15 @@ package api
 import (
 	"fmt"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/issues/{key}/role-holders",
-	Caller:  callerRule{Kind: callerRoleHolderDaemon},
-	Sight:   sightPath,
+	Caller:  core.CallerRule{Kind: core.CallerRoleHolderDaemonForAPI},
+	Sight:   core.SightPathForAPI,
 	Description: fmt.Sprintf("Publish the session that holds each role of the issue. An authorized Legion daemon must use a broker token with legion-status that proves its session. "+
 		"A daemon from another project must use a token that also names its own project. An unauthorized actor is 403 ROLE_HOLDER_FORBIDDEN. "+
 		"A credential that does not prove the authorized daemon session is 403 ROLE_HOLDER_NOT_PROVEN, even on replay and regardless of proven_sessions. "+
@@ -55,11 +57,13 @@ var _ = declareRoute(routeDecl{
 		"keep causing these refusals until it leaves the set.",
 		maxRoleHolderSessionBytes,
 	),
-	Handler:     (*server).putIssueRoleHolders,
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).putIssueRoleHolders(arg0, arg1)
+	},
 	GoingExempt: goingWriteLegionRecord,
-	Successor:   successorIs(http.MethodPut, "/issues/{key}/role-holder-set"),
-	WriteClass:  scopeProject,
-	Shape: routeShape{
+	Successor:   core.SuccessorIs(http.MethodPut, "/issues/{key}/role-holder-set"),
+	WriteClass:  core.ScopeProjectForAPI,
+	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: issueRoleHolders{}, Request: issueRoleHoldersInput{},
 	},
 })

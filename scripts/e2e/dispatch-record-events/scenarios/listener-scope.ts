@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { iso } from "../driver/clock";
-import { type Json, must, req, signIn } from "../driver/http";
+import { asDaemon, type Json, must, req, signIn } from "../driver/http";
 import { options } from "../driver/options";
 import { logAfter, logHead } from "../driver/reads";
 import { recordTypes } from "../driver/records";
@@ -33,24 +33,22 @@ export async function scopeWrite(): Promise<void> {
         )
       ).key
     );
-    const actor = { id: `legion-daemon:${key}`, kind: "session" };
     const cursor = await logHead();
-    const plan = await req(
+    const plan = await asDaemon(
       "PUT",
       `/api/v1/issues/${issue}/plans/${crypto.randomUUID()}`,
-      { bearer: options.agentToken },
       {
-        actor,
         generation: 1,
         source: "default",
         tasks: [{ id: "default", needs: [], steps: ["implementer"] }],
-      }
+      },
+      key
     );
-    const step = await req(
+    const step = await asDaemon(
       "PUT",
       `/api/v1/issues/${issue}/steps/${crypto.randomUUID()}`,
-      { bearer: options.agentToken },
-      { ...identity(1, "implementer", "implementation"), actor, agent: "a", started_at: iso() }
+      { ...identity(1, "implementer", "implementation"), agent: "a", started_at: iso() },
+      key
     );
     const rows = (await logAfter(cursor))
       .filter((event) => recordTypes.includes(event.type))

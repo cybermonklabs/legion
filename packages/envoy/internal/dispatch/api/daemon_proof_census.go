@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -81,12 +82,12 @@ func (g *GateReader) DaemonProofCensus(ctx context.Context, repos []string, inve
 	for _, repo := range repos {
 		report.Repositories = append(report.Repositories, DaemonProofRepository{Repo: repo, Status: censusIncomplete, Reason: "snapshot_unread"})
 	}
-	if g.s.deps.Store == nil {
+	if g.s.Deps.Store == nil {
 		report.Status, report.Reason = censusIncomplete, "database_unavailable"
 		return report
 	}
 	var candidates []daemonProofCandidate
-	err := pgx.BeginTxFunc(ctx, g.s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, g.s.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `select transaction_timestamp()`).Scan(&report.Snapshot); err != nil {
 			return err
 		}
@@ -193,7 +194,7 @@ func (r *DaemonProofCensusReport) readCandidates(ctx context.Context, tx pgx.Tx,
 					return err
 				}
 				c.gate = workflowstore.SelectDaemonProofCensus(evidence.plan, evidence.runs,
-					head.GateIssue, legionDaemonSessionOf(head.GateIssue), repo, head.Number, head.Branch)
+					head.GateIssue, core.LegionDaemonSessionOf(head.GateIssue), repo, head.Number, head.Branch)
 			}
 			historical := c.gate.HistoricalNames
 			if head.PullRequestIssue != head.GateIssue {

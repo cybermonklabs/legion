@@ -92,7 +92,8 @@ It also answers a seeded pull request's commits from its `messages` list, an emp
 The run keeps `verification-results.sh`'s isolation.
 It drops inherited Dispatch, Envoy, NATS, fixture and `AGENT_SECRETS_*` settings, along with `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`.
 One [local secrets broker](./lib/dispatch-broker.md) serves the baseline seed stack and every test cell, whether Dispatch listens on a kept or an explicit port.
-Each stack gets its own NATS, fake Envoy, fake GitHub and proxy. Its Dispatch gets only the settings the script passes, including the broker settings, a test agent token and a throwaway App key.
+Each stack gets its own NATS, fake Envoy, fake GitHub and proxy.
+Its Dispatch gets only the settings the script passes, including the broker settings, a test agent token and a throwaway App key.
 Among those settings the delivery reconcile's interval is 720 hours (`DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL`), in place of five minutes, so its first pass, drawn uniformly within one interval of each server's start, almost never lands in a cell: the stacks run one after another for about 950 s in a run, so the chance is about 950 s in 720 hours, 0.04%.
 That pass reads GitHub on its own timer with the client the results read uses, and the client carries a caller's kind in the request's context alone, never on the wire, so the fake GitHub cannot tell its requests from the read's.
 A pass inside a read counted its fetches as the read's and failed the once-per-key gate in one cell of two runs in a row (`c5d-head`, then `c4-latest-head-delay-full`).
@@ -236,7 +237,9 @@ Cell 8 is no case of its own: a run that reports every cell and exits 0 reached 
   both head reads exit 0 under 60 s, and each answer and each printed text equals the oracle's; any difference fails the cell.
   The fake cannot tell which read made a request, so the cell records the fetches and the requests of the two reads together, the baseline's beside the head's, claims no count for either read alone, and gates nothing on them
 
-- 7, credentials (`c7-base`, `c7-head`) — the person mints a personal token of scope `person`, a read-only one and one it revokes at once. Each credential then tries to read the issue's results through the proxy. The read-only token goes first, with `pull_request_heads`, `branch_commits` and `events` counted before and after its read.
+- 7, credentials (`c7-base`, `c7-head`) — the person mints a personal token of scope `person`, a read-only one and one it revokes at once.
+  Each credential then tries to read the issue's results through the proxy.
+  The read-only token goes first, with `pull_request_heads`, `branch_commits` and `events` counted before and after its read.
 
   the head answers each row as the base does (`credentialProblems`): the sign-in cookie 200, no credential 401, a Basic header and an empty bearer 401, the shared agent token 200, the personal token 200, the read-only token 200 with the three counts unchanged and 403 `READ_ONLY_TOKEN` on a write route, a revoked token, an unknown bearer and a JWT-shaped bearer 401, and a `DPoP` presentation for a token the fixture broker does not know 401 `BROKER_TOKEN_NOT_ACTIVE`.
 

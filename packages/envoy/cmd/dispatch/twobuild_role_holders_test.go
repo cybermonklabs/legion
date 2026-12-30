@@ -30,7 +30,7 @@ func publishRoleHolders(t *testing.T, p *dispatchProcess, broker *ciphertokentes
 	caller := ciphertokentest.NewCaller(t)
 	token := "two-build-role-holders-" + caller.JKT()
 	broker.Says(token, ciphertoken.Introspection{
-		Active: true, ClientID: ciphertoken.ExchangeClientID, ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		Active: true, ClientID: ciphertoken.ExchangeClientID, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
 		Person: dispatchTestLogin, Session: daemon, Scope: "legion-status",
 		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}, Thumbprint: caller.JKT(),
 	})

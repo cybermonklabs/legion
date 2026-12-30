@@ -57,7 +57,8 @@ No setting and no test hook touches the settler: it runs on the schedule a deplo
 
 The driver, `check-states-publish.ts`, uses the shared agent token for session writes and `GET /auth/_dev/signin` for the person `alice`.
 Before running the selected cases, it gives the session the tester role of `ACME-1` through a broker-proven role-holder write to the server's own origin.
-If that write fails, setup stops. The broker's fixture identity file and log stay in the private work directory.
+If that write fails, setup stops.
+The broker's fixture identity file and log stay in the private work directory.
 
 The driver records every result with `dispatch result` and writes every handoff with `dispatch handoff-write`, using a scratch home for each command.
 It runs those commands and the `psql` sessions through `check-states-publish-processes.ts`.

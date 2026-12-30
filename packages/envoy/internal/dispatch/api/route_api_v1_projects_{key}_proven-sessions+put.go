@@ -3,14 +3,15 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/projects/{key}/proven-sessions",
-	Caller:  callerRule{Kind: callerSettingsOrController},
-	Sight:   sightProjectSettings,
+	Caller:  core.CallerRule{Kind: core.CallerSettingsOrControllerForAPI},
+	Sight:   core.SightProjectSettingsForAPI,
 	Description: "Turn on the project's proven-sessions setting. A new project has the setting off. " +
 		"Daemon role-holder publications always need session proof. With the setting on, setting a child to todo " +
 		"as architect where the child-status rule applies, filing a child with no priority under a P0 parent " +
@@ -27,11 +28,13 @@ var _ = declareRoute(routeDecl{
 		"Use dispatch config set proven-sessions true --project <KEY> for PUT or dispatch config unset " +
 		"proven-sessions --project <KEY> for DELETE. " +
 		"The answer is the project as GET /api/v1/projects lists it.",
-	Handler:     (*server).putProjectProvenSessions,
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).putProjectProvenSessions(arg0, arg1)
+	},
 	GoingExempt: goingWriteProvenSessions,
-	Successor:   successorIs(http.MethodPatch, "/projects/{key}"),
-	WriteClass:  scopeProject,
-	Shape: routeShape{
-		Status: http.StatusOK, Response: model.Project{}, Request: actorInput{}, OptionalRequest: true,
+	Successor:   core.SuccessorIs(http.MethodPatch, "/projects/{key}"),
+	WriteClass:  core.ScopeProjectForAPI,
+	Shape: core.RouteShape{
+		Status: http.StatusOK, Response: model.Project{}, Request: core.ActorInput{}, OptionalRequest: true,
 	},
 })
