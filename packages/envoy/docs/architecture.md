@@ -2482,7 +2482,7 @@ a forward's claim, so the notice still says so.
 The listener stores each notice twice in this release: on `notifications.envoy.kept.expired.<role>`
 of the notification stream, which the Dispatch release before the kept-notices stream reads, and
 on `envoy.kept.notices.expired.<role>` of `ENVOY_KEPT_NOTICES`, under one message id. That stream
-holds the listeners' kept notices alone: expiry notices and given-up notices
+holds the kept notices to Dispatch alone: expiry notices and given-up notices
 (`envoy.kept.notices.given-up.<role>`, `bus.KeptLaneGivenUp`), for 72 hours, with limits retention,
 DiscardNew, three copies, a byte limit and a message limit sized so that ten times the measured
 expiry notices and the listeners' given-up cap fill half of each (`topology/kept_notices.go`). The
@@ -2492,7 +2492,8 @@ with `bus.ErrKeptNoticesUnavailable` and is stored nowhere else: the listener ke
 ends the lane's walk with its cursor before the stretch, counts a given-up notice on
 `envoy_role_kept_notices_unavailable_total`, logs a WARN line for the first such refusal since the
 last given-up notice it stored, and writes the notice again on a later walk. Only listener grants
-publish on the stream, and only Dispatch's grant holds its durable's
+and the role service's storage identity, which stores expiry notices alone
+(`cmd/role-service/README.md`), publish on the stream, and only Dispatch's grant holds its durable's
 calls (`natsgrant/kept_notices.go`). Dispatch's outbox takes the notices from its durable every 30
 seconds and after every scan (`takeKeptNotices`), at most 20 at a time and never by subject, so a
 rare notice walks no block of `ENVOY_NOTIFICATIONS`: the stream is its own store, and every message

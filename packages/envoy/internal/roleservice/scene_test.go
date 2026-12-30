@@ -22,7 +22,6 @@ const sessionA, sessionB, sessionS = "ses_a", "ses_b", "ses_suspended"
 var start = time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 
 var (
-	heldRole = native.HeldRole{Role: "reviewer", Project: "ACME"}
 	sender   = agent("ses_sender")
 	dispatch = rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch-1", SeesAll: true}
 	daemon   = rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "acme", Projects: []string{"ACME"}}
@@ -52,6 +51,7 @@ type holder struct {
 type scene struct {
 	*testing.T
 	what   string
+	role   string
 	world  *storetest.World
 	engine *roleservice.Engine
 	faults *storetest.Faults
@@ -64,7 +64,7 @@ type scene struct {
 }
 
 func newScene(t *testing.T, what string) *scene {
-	s := &scene{T: t, what: what, world: storetest.NewWorld(start), sent: map[string]sent{}, receipts: map[string]bool{}}
+	s := &scene{T: t, what: what, role: "reviewer", world: storetest.NewWorld(start), sent: map[string]sent{}, receipts: map[string]bool{}}
 	s.engine = s.world.Engine()
 	return s
 }
@@ -104,7 +104,7 @@ func (s *scene) claim(by rolelease.Caller, mode, previous string) native.RoleCla
 	}
 	by.Context = strings.Repeat("c", 64)
 	answer := s.engine.Claim(s.Context(), by, native.RoleClaimRequest{
-		Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: mode, PreviousSessionID: previous,
+		Role: s.role, Project: "ACME", ClientInstanceID: "p", Mode: mode, PreviousSessionID: previous,
 	})
 	if answer.Result == native.RoleClaimResultHeld && !s.dead() {
 		if n := len(s.holders); n > 0 && s.holders[n-1].by.Session != by.Session && answer.HolderEpoch <= s.holders[n-1].epoch {
@@ -116,8 +116,7 @@ func (s *scene) claim(by rolelease.Caller, mode, previous string) native.RoleCla
 }
 
 func (s *scene) epochOf(by rolelease.Caller) native.HeldRole {
-	held := heldRole
-	held.HolderEpoch = 1
+	held := native.HeldRole{Role: s.role, Project: "ACME", HolderEpoch: 1}
 	for _, h := range s.holders {
 		if h.by.Session == by.Session {
 			held.HolderEpoch = h.epoch
@@ -135,7 +134,7 @@ func (s *scene) release(by rolelease.Caller, mode string) native.RoleEndAnswer {
 }
 
 func (s *scene) suspend(by rolelease.Caller) {
-	suspend(s.T, s.world, by, "reviewer", s.epochOf(by).HolderEpoch)
+	suspend(s.T, s.world, by, s.role, s.epochOf(by).HolderEpoch)
 	s.mark(by)
 }
 
@@ -147,7 +146,7 @@ func (s *scene) mark(by rolelease.Caller) {
 
 func (s *scene) send(by rolelease.Caller, id string, change func(*roleservice.SendRequest)) roleservice.SendAnswer {
 	ask := roleservice.SendRequest{
-		Role: "reviewer", Project: "ACME", ID: id, Origin: "envoy.roles.v1.send." + string(by.Kind) + ".x", Mode: rolelease.ModeOrdinary,
+		Role: s.role, Project: "ACME", ID: id, Origin: "envoy.roles.v1.send." + string(by.Kind) + ".x", Mode: rolelease.ModeOrdinary,
 		Envelope: envelopeOf(s.T, func(item *contracts.Envelope) {
 			item.DedupeKey, item.EventID, item.PayloadSummary = id, "event-of-"+id, "the text of "+id
 			if by.Kind == rolelease.CallerDispatch {

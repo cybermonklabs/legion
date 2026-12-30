@@ -40,7 +40,7 @@ func Configs() map[string]nats.StreamConfig {
 		bus.Stream: {
 			Subjects: []string{
 				"notifications.agent.>", "notifications.legion.>", "notifications.envoy.notice.>",
-				bus.KeptExpiredSubjectPrefix + ">", bus.KeptDaemonPrefix + ">", bus.PrivateLegionWakeSubjects(),
+				bus.KeptTopicPrefix + ">", bus.PrivateLegionWakeSubjects(),
 			},
 			MaxAge: 72 * time.Hour, Duplicates: 72 * time.Hour,
 		},
@@ -90,12 +90,27 @@ func Make(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, config nats.
 	testnats.AwaitStreamCopies(t, jetStream(t, conn), config.Name, config.Replicas)
 }
 
-// Provision makes every store that rolestore.Open wants, and the stream of the notices. The groups have no
+// Provision makes every store that rolestore.Open wants, and the streams of the notices. The groups have no
 // record, the private projects no list and the presences no writer yet: Serve, Private and WriterBack write them.
 func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
 	t.Helper()
 	for _, config := range Configs() {
 		Make(t, cluster, conn, config)
+	}
+	MakeKeptNotices(t, cluster, conn)
+}
+
+// MakeKeptNotices makes the stream of the notices to Dispatch, with the durable that Dispatch reads them by.
+func MakeKeptNotices(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
+	t.Helper()
+	stores := topology.Declared()
+	row := stores[slices.IndexFunc(stores, func(s topology.Store) bool { return s.Name() == topology.KeptNoticesStream })]
+	config, durable := row.Config(), topology.KeptNoticesDurableConfig()
+	// A server refuses a stream whose limit is more than its disk has free.
+	config.MaxBytes = 64 << 20
+	Make(t, cluster, conn, config)
+	if _, err := jetStream(t, conn).AddConsumer(config.Name, &durable); err != nil {
+		t.Fatalf("make %s: %v", durable.Durable, err)
 	}
 }
 

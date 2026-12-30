@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -39,7 +40,12 @@ func issueEvent(t *testing.T, project, title string, blockedBy ...string) string
 
 func (r *rig) dispatches(id, payload string) {
 	r.t.Helper()
-	if got := r.send(r.dispatch, reviewer, id, payload); got.Outcome != rolelease.SendDelivered && got.Outcome != rolelease.SendStored {
+	r.dispatchesTo(reviewer, id, payload)
+}
+
+func (r *rig) dispatchesTo(role rolelease.Role, id, payload string) {
+	r.t.Helper()
+	if got := r.send(r.dispatch, role, id, payload); got.Outcome != rolelease.SendDelivered && got.Outcome != rolelease.SendStored {
 		r.t.Fatalf("Dispatch sends %s and hears %+v", id, got)
 	}
 }
@@ -194,19 +200,22 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 func nobodySeesWhatNobodyCanPlace(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	r.dispatches("event-1", strings.Replace(issueEvent(t, "ACME", "secret"), `"project":"ACME"`, `"project":"PRIV"`, 1))
+	architect := rolelease.Role{Project: "ACME", Name: "legion-acme-acme-12-architect"}
+	r.dispatchesTo(architect, "event-1", strings.Replace(issueEvent(t, "ACME", "secret"), `"project":"ACME"`, `"project":"PRIV"`, 1))
 	r.pass()
-	if n := r.wakes(reviewer); n != 0 {
+	if n := r.wakes(architect); n != 0 {
 		t.Errorf("a role without a holder is woken %d times for it", n)
 	}
 
-	a := r.agent("ses_a", "ACME", "PRIV").holds()
+	a := r.agent("ses_a", "ACME", "PRIV")
+	a.role = architect
+	a.holds()
 	pushed := r.pushesTo(a)
 	r.pass()
 	if n := a.takes(pushed); n != 0 {
 		t.Errorf("%d pushes tell the holder of it", n)
 	}
-	r.dispatches("event-2", issueEvent(t, "ACME", "public"))
+	r.dispatchesTo(architect, "event-2", issueEvent(t, "ACME", "public"))
 	copies := a.reads()
 	if got := holdsWord(copies, "public"); !slices.Equal(got, []bool{true}) {
 		t.Fatalf("a holder that sees both projects reads %v, want the event after it alone", got)
@@ -218,10 +227,65 @@ func nobodySeesWhatNobodyCanPlace(t *testing.T) {
 	if n := r.inMailbox(); n != 0 {
 		t.Errorf("after 72 hours the mailbox holds %d copies", n)
 	}
-	notices := r.stored(bus.KeptExpiredSubject(reviewer.Key()))
-	if len(notices) != 1 || !strings.Contains(string(notices[0].Data), `"event_id":"event-1"`) {
-		t.Errorf("Dispatch is told %d times, or of another event", len(notices))
+	if told := r.dispatchTakes(); !slices.Equal(told, []string{"event-1 to " + architect.Name + ": expired"}) {
+		t.Errorf("Dispatch is told %q", told)
 	}
+
+	rolestoretest.Delete(t, r.admin, topology.KeptNoticesStream)
+	r.dispatchesTo(architect, "event-3", issueEvent(t, "ACME", "public"))
+	r.clock.Pass(72*time.Hour + time.Minute)
+	for i, p := range r.replicas {
+		before := string(p.series.Text(wholePass))
+		if err := p.engine.Pass(testwait.Context(t)); err == nil || string(p.series.Text(wholePass)) != before {
+			t.Errorf("a pass of replica %d that cannot tell Dispatch counts as whole (%v)", i, err)
+		}
+	}
+	if n := r.inMailbox(); n != 1 {
+		t.Errorf("a message ended before Dispatch was told: %d copies are left", n)
+	}
+	rolestoretest.MakeKeptNotices(t, r.cluster, r.admin)
+	r.pass()
+	if told := r.dispatchTakes(); !slices.Equal(told, []string{"event-3 to " + architect.Name + ": expired"}) || r.inMailbox() != 0 {
+		t.Errorf("once its stream is back, Dispatch is told %q, and %d copies are left", told, r.inMailbox())
+	}
+}
+
+const wholePass = "envoy_role_service_pass_completed_timestamp_seconds"
+
+// dispatchTakes takes every notice of the stream by Dispatch's own client and durable.
+func (r *rig) dispatchTakes() (told []string) {
+	r.t.Helper()
+	js, err := r.admin.JetStream()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	info, err := js.StreamInfo(topology.KeptNoticesStream)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	client, err := bus.Connect(r.cluster.URLs())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer client.Close()
+	testwait.Eventually(r.t, "Dispatch takes every notice", func() bool {
+		taken, _ := client.TakeKeptNotices(testwait.Context(r.t), 20)
+		for _, m := range taken {
+			var notice struct {
+				bus.KeptCopyExpiry
+				FinalReason string `json:"final_reason"`
+			}
+			if err := json.Unmarshal(m.Data, &notice); err != nil {
+				r.t.Fatalf("Dispatch takes %s: %v", m.Data, err)
+			}
+			if !roles.Valid(notice.Role) || m.Subject != bus.KeptNoticeExpiredSubject(notice.Role) {
+				r.t.Errorf("Dispatch passes over a notice of role %q on %s", notice.Role, m.Subject)
+			}
+			told = append(told, notice.EventID+" to "+notice.Role+": "+notice.FinalReason)
+		}
+		return len(told) >= int(info.State.Msgs)
+	})
+	return told
 }
 
 // While nobody can say whether a project is public, a message that needs the answer waits, and the later

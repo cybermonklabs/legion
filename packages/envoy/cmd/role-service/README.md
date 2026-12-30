@@ -130,6 +130,11 @@ While one of them has no leader, the roles whose mail lies there hear `unavailab
 A minute pass does its work for the others and is not whole.
 After a loss or a restore of one stream, set `restored_at` in the record of both groups: every holder then hears of a gap, also one whose mail lies in another stream.
 
+When a message of Dispatch ends unread, the service tells Dispatch in the stream `ENVOY_KEPT_NOTICES`, which `envoy-infra topology apply` makes.
+The service starts without that stream.
+While it is missing or takes no notice, the message stays in its mailbox, a refusal of it hears `unavailable`, and a minute pass that should end it is not whole.
+The next pass after the stream is back tells Dispatch once.
+
 ## Which side serves a role
 
 The roles are in two groups, the small one, whose record lists its roles, and the rest.

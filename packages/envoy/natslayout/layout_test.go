@@ -1140,12 +1140,12 @@ var writerFamilyRows = []struct {
 	{"notifications.envoy.mailbox.role.2.*.*.*", "ENVOY_ROLE_MAILBOXES_2", []string{"ROLE"}},
 	{"notifications.envoy.mailbox.role.3.*.*.*", "ENVOY_ROLE_MAILBOXES_3", []string{"ROLE"}},
 	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
-	{"notifications.envoy.kept.expired.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
+	{"envoy.kept.notices.>", "ENVOY_KEPT_NOTICES", []string{"CLIENTS", "ROLE"}},
 }
 
-// Each protected family whose writer sits in FANOUT or ROLE crosses at each step from the account
-// that holds its stream into its writers' accounts alone, the expiry notices into CLIENTS and ROLE
-// both: the holder exports it once, as a same-name service whose one response carries the stored
+// Each family whose writer sits in FANOUT or ROLE crosses at each step from the account
+// that holds its stream into its writers' accounts alone, the notices to Dispatch into CLIENTS and
+// ROLE both: the holder exports it once, as a same-name service whose one response carries the stored
 // publish's acknowledgement, to exactly those accounts; each of them imports it from the holder
 // under its own name; and no other import or export of any account carries a subject of it. Every
 // fixture input leaves the crossings as the bare declaration has them.
@@ -1199,8 +1199,8 @@ func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 }
 
 // At each step ROLE imports exactly what the storage identity's grant sends: each request and key
-// write from the account that holds the store it names, the notices and wakes from the notification
-// stream's, and role mail by the three tokens of a copy, so neither the barrier nor another subject
+// write from the account that holds the store it names, each notice and wake from the account that
+// holds its stream, and role mail by the three tokens of a copy, so neither the barrier nor another subject
 // crosses. One entry of the grant reaches no store: the connection's request about its own login,
 // which the server answers in every account. No other account but the
 // readers and, at the first hold, CLIENTS imports a request of the role service's own stores.
@@ -1217,7 +1217,7 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		"$KV.envoy_role_succession.>":                    "KV_envoy_role_succession",
 		"$KV.envoy_role_groups.group.*":                  "KV_envoy_role_groups",
 		"$KV.envoy_role_outcomes.>":                      "KV_envoy_role_outcomes",
-		"notifications.envoy.kept.expired.>":             "ENVOY_NOTIFICATIONS",
+		"envoy.kept.notices.>":                           "ENVOY_KEPT_NOTICES",
 		"notifications.envoy.kept.daemon.>":              "ENVOY_NOTIFICATIONS",
 		"notifications.envoy.notice.*.*":                 "ENVOY_NOTIFICATIONS",
 		"notifications.legion.wake":                      "ENVOY_NOTIFICATIONS",

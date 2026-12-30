@@ -37,7 +37,7 @@ A deny that Dispatch's grant gains goes there and not in `natsgrant.Dispatch`, w
 `Host` also takes `kept.fence.>` and `notice.>`, which the other five publish.
 No other grant takes any of them: the edge listener, session, daemon, operator, proof-frontier, topology and reader grants keep their own lists.
 Every subject of the kept lane that a listener or Dispatch writes, `kept.role.>`, `kept.cursor.>`, `kept.for.>`, `kept.expired.>` and the sweep's record `kept.sweep`, stays allowed.
-The role service's storage identity, `natsgrant.RoleStorage`, writes `kept.expired.>` too.
+The role service's storage identity, `natsgrant.RoleStorage`, writes none of these.
 It is the one writer of `kept.daemon.>`, writes role mail, `mailbox.role.>`, but for the barrier of each of its four streams, and is one of the writers of `notice.>` and of both project wake lanes.
 Its four buckets are families too: `$KV.envoy_role_leases.>`, of which the held operator writes three keys, `$KV.envoy_role_succession.>`, `$KV.envoy_role_groups.>` and `$KV.envoy_role_outcomes.>`.
 No grant built on the listener grant allows a subject of them, so none takes their deny.
@@ -850,7 +850,9 @@ for it, with the CONNECT user `role-storage` and `_INBOX_envoy.role-storage.serv
 the inbox prefix, so its account can also hold an entry for another CONNECT user. The grant
 (`natsgrant.RoleStorage`) lets it write the role service's own buckets and the role mailboxes,
 read the records of other programs that the role service asks for, the suspend marks among them, and
-store its notices and wakes. It names each stream, holds one consumer, the watch on the leases, and nothing of
+store its notices and wakes.
+A notice to Dispatch goes on `envoy.kept.notices.expired.<role>`, the one call of `ENVOY_KEPT_NOTICES` that it holds.
+It names each stream, holds one consumer, the watch on the leases, and nothing of
 `envoy_fanout`, which holds the projects of each session. Of `envoy_role_groups` it writes the two groups'
 records alone, to put back a spoiled value. Its login lasts at most 10 minutes
 (`natsgrant.MailLoginLife`). Under an account layout its user sits in `ROLE`.

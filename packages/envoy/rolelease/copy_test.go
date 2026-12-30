@@ -77,7 +77,7 @@ func TestWhatACopyKeeps(t *testing.T) {
 		{"a session's message", message(fromSession), []string{"ACME"}, "notifications.envoy.notice.ACME.s9"},
 		{"one that names other projects", message(fromSession, "ZED", "CORE", "ZED", "_", "ACME"), []string{"ACME", "CORE", "ZED"}, "notifications.envoy.notice.ACME.s9"},
 		{"one to a role outside every project", outside, []string{}, "notifications.envoy.notice._.s9"},
-		{"Dispatch's", message(fromDispatch), []string{"ACME"}, "notifications.envoy.kept.expired.legion-acme-acme-12-architect"},
+		{"Dispatch's", message(fromDispatch), []string{"ACME"}, "envoy.kept.notices.expired.legion-acme-acme-12-architect"},
 		{"a daemon's", message(fromDaemon), []string{"ACME"}, "notifications.legion.ACME.reports"},
 		{"an operator's", message(fromOperator), []string{"ACME"}, ""},
 		{"an operator's for a session", message(operatorFor), []string{"ACME"}, "notifications.envoy.notice.ACME.s7"},
@@ -175,7 +175,7 @@ func TestWhatASenderIsToldOfAnEnd(t *testing.T) {
 	}{
 		{"a session, of an expired message", fromSession, rolelease.EndExpired, rolelease.CallerSession, "notifications.envoy.notice.ACME.s9"},
 		{"a session, of a refused one", fromSession, rolelease.EndRefused, rolelease.CallerSession, "notifications.envoy.notice.ACME.s9"},
-		{"Dispatch", fromDispatch, rolelease.EndExpired, rolelease.CallerDispatch, "notifications.envoy.kept.expired.legion-acme-acme-12-architect"},
+		{"Dispatch", fromDispatch, rolelease.EndExpired, rolelease.CallerDispatch, "envoy.kept.notices.expired.legion-acme-acme-12-architect"},
 		{"a daemon", fromDaemon, rolelease.EndRefused, rolelease.CallerDaemon, "notifications.legion.ACME.reports"},
 		{"the session that an operator named", rolelease.Sender{Kind: rolelease.CallerOperator, Principal: "sam", Session: "s7"}, rolelease.EndExpired, rolelease.CallerSession, "notifications.envoy.notice.ACME.s7"},
 	} {

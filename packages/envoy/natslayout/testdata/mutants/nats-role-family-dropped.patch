@@ -1,4 +1,4 @@
-# nats-role-family-dropped: the kept lane's expiry notices cross into CLIENTS alone and not into ROLE, so the role service's storage identity's notice gets no stream answer.
+# nats-role-family-dropped: the role service's kept lane of daemons crosses into no account, so the exception that its storage identity stores for a daemon gets no stream answer.
 # package: ./natslayout/
 # must fail: TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone
 # package: ./infra/core/
@@ -8,8 +8,8 @@
 @@ -609,7 +609,6 @@
  	}
  	return append(families,
- 		writerFamily{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
--		writerFamily{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
+-		writerFamily{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
+ 		writerFamily{RoleAccount, topology.KeptNoticesStream, topology.KeptNoticesSubjects},
  	)
  }
  

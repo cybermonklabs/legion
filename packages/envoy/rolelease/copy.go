@@ -62,7 +62,7 @@ type CopyRecord struct {
 
 const (
 	sessionNotices  = "notifications.envoy.notice."
-	dispatchNotices = "notifications.envoy.kept.expired."
+	dispatchNotices = "envoy.kept.notices.expired."
 )
 
 // NewCopy is the record of m. It refuses a message without an id, since two of them would be one, and

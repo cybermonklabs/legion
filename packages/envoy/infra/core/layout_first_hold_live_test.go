@@ -312,7 +312,8 @@ type familyWriter struct {
 // grant on its reviewed operations, the intake receiver under its production grant and the held
 // operator in a hold in each of its accounts, publishes its subject of the family and is stored,
 // where it has one: catch-up's storage identity the witness among them, through the fixture
-// input's crossing.
+// input's crossing. The role service's storage identity also stores a notice to Dispatch in the
+// kept-notices stream, whose subjects are no family of the table.
 func TestEachFamilysNamedWriterPublishesAndOthersAreRefused(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
@@ -327,7 +328,7 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	t.Helper()
 	in := catchupInputs(t, nil)
 	l := declaredStep(t, step, in)
-	sides, added := storeSides(t, l, bus.Stream, native.MailboxStream)
+	sides, added := storeSides(t, l, bus.Stream, native.MailboxStream, topology.KeptNoticesStream)
 	admins := map[string]*rigStatic{}
 	for _, side := range sides {
 		admins[side.account] = side
@@ -467,6 +468,13 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 			}
 		})
 	}
+	t.Run(topology.KeptNoticesSubjects, func(t *testing.T) {
+		notices := createIn(t, conns[holderOf(t, l, topology.KeptNoticesStream)].Conn, topology.KeptNoticesStream, topology.KeptNoticesSubjects)
+		storage := writers[reviewed.IdentityRoleStorage].clients[natslayout.RoleAccount]
+		for _, role := range []string{"r1", "p1.r1"} {
+			requireStored(t, storage.Conn, notices, bus.KeptNoticeExpiredSubject(role))
+		}
+	})
 }
 
 type aimedTarget struct{ name, subject string }

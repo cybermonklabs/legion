@@ -186,18 +186,23 @@ func answerIsKept(t *testing.T, r *rig) {
 }
 
 func noticeWithoutItsStream(t *testing.T, r *rig, notices roleservice.Notices) {
-	store := func() error { return notices.Store(t.Context(), storetest.NoticeSubject, "notice.role.1", nil) }
-	rolestoretest.Delete(t, r.conn, bus.Stream)
-	if err := store(); err == nil {
-		t.Error("a notice that no stream takes is stored")
+	for stream, subject := range map[string]string{
+		bus.Stream: storetest.NoticeSubject, topology.KeptNoticesStream: bus.KeptNoticeExpiredSubject("ACME.reviewer"),
+	} {
+		store := func() error { return notices.Store(t.Context(), subject, "notice.role.1", nil) }
+		rolestoretest.Delete(t, r.conn, stream)
+		if err := store(); err == nil {
+			t.Errorf("a notice on %s that no stream takes is stored", subject)
+		}
+		other := nats.StreamConfig{Name: "OTHER", Subjects: []string{subject}}
+		rolestoretest.Make(t, r.cluster, r.conn, other)
+		if err := store(); err == nil {
+			t.Errorf("a notice on %s that another stream takes is stored", subject)
+		}
+		rolestoretest.Delete(t, r.conn, other.Name)
 	}
-	other := nats.StreamConfig{Name: "OTHER", Subjects: []string{storetest.NoticeSubject}}
-	rolestoretest.Make(t, r.cluster, r.conn, other)
-	if err := store(); err == nil {
-		t.Error("a notice that another stream takes is stored")
-	}
-	rolestoretest.Delete(t, r.conn, other.Name)
 	rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[bus.Stream])
+	rolestoretest.MakeKeptNotices(t, r.cluster, r.conn)
 }
 
 func openRefuses(t *testing.T, r *rig, client *nats.Conn) {

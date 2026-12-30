@@ -124,10 +124,10 @@
   },
   {
     "pattern": "notifications.envoy.kept.expired.>",
-    "writers": ["listener", "webhook-listener", "dispatch-listener", "role-storage"],
+    "writers": ["listener", "webhook-listener", "dispatch-listener"],
     "except": [],
     "class": "may-join",
-    "writer_accounts": { "first-hold": ["CLIENTS", "ROLE"], "containment": ["CLIENTS", "ROLE"] },
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {

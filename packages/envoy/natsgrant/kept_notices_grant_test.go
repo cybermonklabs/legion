@@ -40,14 +40,15 @@ func keptNoticeEntries(grant natsgrant.Permissions) []string {
 }
 
 // Every grant natsgrant.Grants builds is held to the calls of ENVOY_KEPT_NOTICES: the sets built on
-// the listener grant publish a notice and make no other call of the stream, Dispatch alone pulls and
+// the listener grant publish a notice and make no other call of the stream, the role service's
+// storage identity publishes an expiry notice alone, Dispatch alone pulls and
 // acknowledges its durable and creates it on the subject that names no filter token, and the
 // topology Job's grant makes the stream and the durable. The controls break the table on purpose:
 // an edge grant given the publish and a Dispatch grant without the pull each fail the walk by name.
-func TestOnlyTheListenerSetsPublishAKeptNoticeAndOnlyDispatchPullsOne(t *testing.T) {
+func TestOnlyTheListenerSetsAndTheRoleServicePublishAKeptNoticeAndOnlyDispatchPullsOne(t *testing.T) {
 	const durable = topology.KeptNoticesStream + "." + topology.KeptNoticesDurable
 	listeners := []string{"Listener", "ListenerHost", "Host", "WebhookListener", "WebhookListenerHost", "Dispatch"}
-	expiry := keptNoticeCall{"an expiry notice", topology.KeptNoticesSubjectPrefix + "expired.example-role", listeners}
+	expiry := keptNoticeCall{"an expiry notice", topology.KeptNoticesSubjectPrefix + "expired.example-role", append(slices.Clone(listeners), "RoleStorage")}
 	pull := keptNoticeCall{"the durable's pull", "$JS.API.CONSUMER.MSG.NEXT." + durable, []string{"Dispatch"}}
 	calls := []keptNoticeCall{
 		expiry,
@@ -84,6 +85,8 @@ func TestOnlyTheListenerSetsPublishAKeptNoticeAndOnlyDispatchPullsOne(t *testing
 					"$JS.API.CONSUMER.MSG.NEXT." + durable, "$JS.ACK." + durable + ".>"}
 			case slices.Contains(listeners, fn):
 				want = []string{topology.KeptNoticesSubjects}
+			case fn == "RoleStorage":
+				want = []string{topology.KeptNoticesSubjectPrefix + "expired.*", topology.KeptNoticesSubjectPrefix + "expired.*.*"}
 			case fn == "Topology":
 				want = []string{"$JS.API.STREAM.INFO." + topology.KeptNoticesStream, "$JS.API.STREAM.CREATE." + topology.KeptNoticesStream,
 					"$JS.API.STREAM.UPDATE." + topology.KeptNoticesStream, "$JS.API.CONSUMER.INFO." + durable,

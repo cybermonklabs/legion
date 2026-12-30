@@ -390,7 +390,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 	b.service(holder(topology.KeptNoticesStream), ClientsAccount, topology.KeptNoticesSubjects, Response{})
 	b.service(holder(bus.Stream), ClientsAccount, bus.KeptSweepSubject, Response{})
 
-	// FANOUT and ROLE: each protected family their identity writes, a stored publish from the
+	// FANOUT and ROLE: each family their identity writes, a stored publish from the
 	// account that holds the family's stream, so its acknowledgement answers it.
 	for _, f := range writerFamilies() {
 		b.service(holder(f.stream), f.account, f.subject, Response{})
@@ -595,15 +595,15 @@ func clientsFamilies() []string {
 	return families
 }
 
-// writerFamily is a protected family whose writer sits in FANOUT or ROLE: the writer's account,
+// writerFamily is a family whose writer sits in FANOUT or ROLE: the writer's account,
 // the stream that captures the family, and its subject.
 type writerFamily struct{ account, stream, subject string }
 
-// writerFamilies are the protected families that fan-out and the role service's storage identity
+// writerFamilies are the families that fan-out and the role service's storage identity
 // write, each crossing into its writer's account: fan-out's session mailboxes and their fences, its
 // own lane, its authority records and its retirement records; the role service's copies of role
 // mail in each of their streams, by their three tokens, so that no barrier crosses; its kept lane of
-// daemons; and the kept lane's expiry notices, which CLIENTS' listeners write too.
+// daemons; and the kept notices to Dispatch, which CLIENTS' listeners write too.
 func writerFamilies() []writerFamily {
 	families := []writerFamily{
 		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
@@ -617,7 +617,7 @@ func writerFamilies() []writerFamily {
 	}
 	return append(families,
 		writerFamily{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
-		writerFamily{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
+		writerFamily{RoleAccount, topology.KeptNoticesStream, topology.KeptNoticesSubjects},
 	)
 }
 

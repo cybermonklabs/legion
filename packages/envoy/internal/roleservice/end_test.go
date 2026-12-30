@@ -30,6 +30,9 @@ func notices(s *scene) []storetest.Notice {
 	return all
 }
 
+// Dispatch can send only to a role whose name has no project before it.
+const architect = "legion-acme-acme-12-architect"
+
 func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 	operator := rolelease.Caller{Kind: rolelease.CallerOperator, Principal: "person-2", SeesAll: true}
 	forSession := func(ask *roleservice.SendRequest) {
@@ -40,18 +43,19 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 	at := start.UnixMilli()
 	for _, row := range []struct {
 		by      rolelease.Caller
+		role    string
 		change  func(*roleservice.SendRequest)
 		subject string
 		body    func(t *testing.T, raw []byte, event, id string, expired bool)
 	}{
-		{sender, nil, "notifications.envoy.notice.ACME.ses_sender", letter},
-		{operator, forSession, "notifications.envoy.notice.ACME.ses_sender", letter},
-		{dispatch, nil, "notifications.envoy.kept.expired.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
+		{sender, "reviewer", nil, "notifications.envoy.notice.ACME.ses_sender", letter},
+		{operator, "reviewer", forSession, "notifications.envoy.notice.ACME.ses_sender", letter},
+		{dispatch, architect, nil, bus.KeptNoticeExpiredSubject(architect), func(t *testing.T, raw []byte, event, _ string, expired bool) {
 			type notice struct {
 				bus.KeptCopyExpiry
 				FinalReason string `json:"final_reason"`
 			}
-			want := notice{bus.KeptCopyExpiry{EventID: event, SourceEventID: "source-1", Role: "ACME.reviewer", Attempt: 1, DedupeKey: "publish.m-1", Sequence: 1, KeptAt: at, DroppedAt: at}, "recipient_refused"}
+			want := notice{bus.KeptCopyExpiry{EventID: event, SourceEventID: "source-1", Role: architect, Attempt: 1, DedupeKey: "publish.m-1", Sequence: 1, KeptAt: at, DroppedAt: at}, "recipient_refused"}
 			if expired {
 				want.DroppedAt, want.FinalReason = at+72*time.Hour.Milliseconds(), "expired"
 			}
@@ -62,7 +66,7 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 				t.Errorf("Dispatch is told %s (%v), want %+v", raw, err, want)
 			}
 		}},
-		{daemon, nil, "notifications.envoy.kept.daemon.ACME.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
+		{daemon, "reviewer", nil, "notifications.envoy.kept.daemon.ACME.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
 			want := listenerwire.RoleLaneException{
 				OriginalTopic: "notifications.role.ACME.reviewer", EventID: event, Reason: "recipient_refused", PayloadSummary: "the text of m-1",
 				Payload: "{\"kind\": \"<x>\"}", DedupeKey: "publish.m-1", Source: "agent", SourceSession: "legion-daemon:ACME",
@@ -79,6 +83,7 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 		for _, expired := range []bool{true, false} {
 			t.Run(string(row.by.Kind)+map[bool]string{true: ", expired", false: ", refused"}[expired], func(t *testing.T) {
 				s := plainScene(t)
+				s.role = row.role
 				a := agent(sessionA)
 				s.holds(a)
 				change := row.change
