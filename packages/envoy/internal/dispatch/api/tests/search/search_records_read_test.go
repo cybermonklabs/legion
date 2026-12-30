@@ -627,17 +627,14 @@ func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *te
 	}
 	api.ServerDetachedForTest(served).Wait()
 	for index, search := range searches {
-		if record := oneSearchRecord(t, database, "id = $1::uuid", all[index]); (record.Shape == core.SearchShapeIssueKey) != search.direct {
+		record := oneSearchRecord(t, database, "id = $1::uuid", all[index])
+		if (record.Shape == core.SearchShapeIssueKey) != search.direct {
 			t.Fatalf("%s's search of issues for %s has the shape %s, want the direct key read: %t", search.login, search.words, record.Shape, search.direct)
-		} else if record.Filters.ProjectCount != search.count {
+		}
+		if record.Filters.ProjectCount != search.count {
 			t.Errorf("the record of the search %q counts %d projects, want %d", words[all[index]], record.Filters.ProjectCount, search.count)
 		}
-		var listedByCount bool
-		if err := database.Pool.QueryRow(ctx, `select coalesce((filters->>'project_count')::int, 0) <= jsonb_array_length(coalesce(filters->'projects', '[]'::jsonb))
-			from search_records where id = $1::uuid`, all[index]).Scan(&listedByCount); err != nil {
-			t.Fatalf("judge the record of the search %q by its count alone: %v", words[all[index]], err)
-		}
-		if listedByCount && search.hidden != "" && search.project != search.hidden {
+		if record.Filters.ProjectCount <= len(record.Filters.Projects) && search.hidden != "" && search.project != search.hidden {
 			t.Errorf("a server that knows only the count lists the record of the search %q to erin, who may not see %s", words[all[index]], search.hidden)
 		}
 	}
