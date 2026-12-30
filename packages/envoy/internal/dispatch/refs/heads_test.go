@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -21,7 +22,7 @@ func TestTheHeadsAReaderDrawsCutNoReferenceInHalf(t *testing.T) {
 	t.Run("a document mention's block excerpt", func(t *testing.T) {
 		block := "CORE-1 " + strings.Repeat("y", 464)
 		markdown := block + " CORE-1234 follows."
-		excerpts := MentionExcerpts(markdown, []model.ArtifactBlock{{ID: "p1", From: 0, To: len(markdown)}},
+		excerpts := MentionExcerpts(markdown, []pmdoc.BlockOffset{{ID: "p1", From: 0, To: len(markdown)}},
 			[]text.Located{{Ref: core, Offset: 0}}, text.Origins{})
 		if got := excerpts[Target{Kind: "issue", ID: "CORE-1"}]; got != (model.GraphExcerpt{BlockID: "p1", Text: block}) {
 			t.Fatalf("the excerpt = %#v, want the block's %d runes before the key", got, len(block))
