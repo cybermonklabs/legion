@@ -28,11 +28,12 @@ export function DocumentLine({
   version,
   versions,
 }: DocumentLineFacts): ReactNode {
-  const picks = versions.length > 1;
+  const reading = versions.length === 0;
+  const picks = reading ? version > 1 : versions.length > 1;
   const named = picks ? name : `${name} v${version}`;
   return (
     <p
-      className={`flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-1 text-xs md:min-h-7 ${textMutedOnSurface}`}
+      className={`flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-1 text-xs md:min-h-7 touch-floor:min-h-11 ${textMutedOnSurface}`}
       data-approval-document-line=""
     >
       {route === undefined ? (
@@ -43,7 +44,13 @@ export function DocumentLine({
         </Link>
       )}
       {picks ? (
-        <VersionControl className="" onPick={onPickVersion} shown={version} versions={versions} />
+        <VersionControl
+          className=""
+          held={reading}
+          onPick={onPickVersion}
+          shown={version}
+          versions={versions}
+        />
       ) : null}
       {createdAt === undefined ? null : (
         <span>

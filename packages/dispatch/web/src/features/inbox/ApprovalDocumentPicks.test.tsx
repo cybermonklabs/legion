@@ -173,3 +173,32 @@ test("a document with one version draws its picker", () => {
     view.unmount();
   }
 });
+
+test("a picker held until its versions are read shows the version alone and cannot be opened", () => {
+  const picked: number[] = [];
+  const view = render(
+    <VersionControl held onPick={(number) => picked.push(number)} shown={4} versions={[]} />
+  );
+  try {
+    const picker = screen.getByRole("combobox", { name: "Version 4" });
+    expect(picker).toBeDisabled();
+    expect(picker).toHaveAttribute("data-approval-version", "held");
+    expect(
+      within(picker)
+        .getAllByRole("option")
+        .map((option) => option.textContent)
+    ).toEqual(["Version 4"]);
+    view.rerender(
+      <VersionControl
+        onPick={(number) => picked.push(number)}
+        shown={4}
+        versions={[version(4), version(3)]}
+      />
+    );
+    expect(screen.getByRole("combobox", { name: "Version 4" })).toBe(picker);
+    expect(picker).toBeEnabled();
+    expect(picked).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});

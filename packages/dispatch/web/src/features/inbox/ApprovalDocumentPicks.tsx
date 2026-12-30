@@ -38,29 +38,33 @@ export function DocumentTabs({
 
 export function VersionControl({
   className = "mb-2",
+  held = false,
   onPick,
   shown,
   versions,
 }: {
   className?: string;
+  held?: boolean;
   onPick: (version: number) => void;
   shown: number;
   versions: readonly Version[];
 }): ReactNode {
-  if (versions.length === 0) return null;
+  if (versions.length === 0 && !held) return null;
+  const numbers = held ? [shown] : versions.map((version) => version.number);
   return (
     <span className={`ds-press inline-flex max-w-56 min-w-0 ${className}`}>
       {/* biome-ignore lint/plugin/native-control: a native select, which its tests read as an HTMLSelectElement; the design Select opens a popup list, which changes how a version is chosen */}
       <select
         aria-label={`Version ${shown}`}
         className={`ds-control h-7 w-full min-w-0 truncate rounded-md border px-2 text-sm max-md:h-9 touch-floor:h-11 ${borderDefault}`}
-        data-approval-version=""
+        data-approval-version={held ? "held" : ""}
+        disabled={held}
         onChange={(event) => onPick(Number(event.target.value))}
         value={shown}
       >
-        {versions.map((version) => (
-          <option key={version.number} value={version.number}>
-            {`Version ${version.number}`}
+        {numbers.map((number) => (
+          <option key={number} value={number}>
+            {`Version ${number}`}
           </option>
         ))}
       </select>
