@@ -467,7 +467,7 @@ func HoldRequestKeyUntilBound(ctx context.Context, tx pgx.Tx) error {
 	if !keyed {
 		return nil
 	}
-	tag, err := tx.Exec(ctx, `
+	tag, err := store.ExecLockWaitTag(ctx, tx, `
 		select 1 from request_keys
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null and recovery is null
 		for no key update

@@ -38,7 +38,7 @@ func TestALossIsToldOnceWhereAnotherListenerTakesTheSessionOver(t *testing.T) {
 func TestAFrameThatIsHeldBackUntilItExpiresIsALoss(t *testing.T) {
 	t.Parallel()
 	clock := &edgeClock{}
-	access := newPrivateRigWith(t, privateRigOptions{now: clock.now, clock: newAheadClock()})
+	access := newPrivateRigWith(t, privateRigOptions{now: clock.now, url: expiryURL(t), clock: newAheadClock()})
 	access.relays.setOwned(false)
 	rig := expiryRigOn(t, access.relayRig)
 	token := access.namedToken(privIntruder, "INFRA")

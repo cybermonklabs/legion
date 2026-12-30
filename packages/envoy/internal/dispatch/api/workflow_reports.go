@@ -774,7 +774,9 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	if err != nil {
 		return err
 	}
+	stop := core.AuthTimeOf(ctx).Span()
 	teamProject, teamIssue, err := core.TaskRunAuthority(ctx, pool, target.Issue, target.Run)
+	stop()
 	if err == nil {
 		err = core.TaskSourceScope(ctx, pool, writer, target.Issue)
 	}
@@ -791,7 +793,9 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	if input.Launch == 0 || input.Launch > math.MaxInt64 {
 		return core.Errorf(apicode.RunReportInput, "launch must be a positive integer")
 	}
+	stop = core.AuthTimeOf(ctx).Span()
 	launch, err := readReportSubmissionLaunch(ctx, pool, target, int64(input.Launch))
+	stop()
 	if err != nil {
 		return err
 	}
@@ -805,6 +809,7 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 }
 
 func readReportProject(ctx context.Context, q store.Queryer, issue string) (string, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	var project string
 	err := q.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1295,14 +1300,19 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 		return
 	}
 	var project string
-	if err := pool.QueryRow(ctx, `select project_key from issues where key = $1`, target.Issue).Scan(&project); err != nil {
+	stop := core.AuthTimeOf(ctx).Span()
+	err = pool.QueryRow(ctx, `select project_key from issues where key = $1`, target.Issue).Scan(&project)
+	stop()
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = core.Errorf(apicode.IssueNotFound, "issue not found")
 		}
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	stop = core.AuthTimeOf(ctx).Span()
 	teamProject, teamIssue, err := core.TaskRunAuthority(ctx, pool, target.Issue, target.Run)
+	stop()
 	if err == nil {
 		err = core.TaskSourceScope(ctx, pool, writer, target.Issue)
 	}
