@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  Role-service hand-overs are admitted only by the guarded NATS connection lifetime
+  that received them. A reconnect fences the old callback queue, and guarded
+  recovery replaces its subscription so queued untrusted requests cannot borrow
+  the listener's later credentials. Ordinary listener routes remain available.
+  Shutdown prevents new hand-over work through a replacement being installed
+  while allowing already admitted work to finish, and joins that installation.
+  Stop retires the bus's saved subscription registration and joins its binding,
+  so recovery cannot restore new hand-over intake after its subscription drains.
+  Subscription availability clears when the receiving connection ends and comes
+  back once NATS confirms the new subscription. An earlier reconnect hook that
+  still runs delays that, and one that fails does not. An unanswered confirmation
+  no longer hides a later subscription refusal or unguarded-server diagnosis.
+time: 2026-12-29T00:00:00Z
+custom:
+    Issue: INFRA-9913
