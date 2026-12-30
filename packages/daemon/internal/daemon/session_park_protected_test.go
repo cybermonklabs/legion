@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -496,9 +497,19 @@ func (p *protectedParkRig) withholdPark(t *testing.T, key string, seq int64, sin
 	for _, msg := range park {
 		subjects = append(subjects, fmt.Sprintf("%d %s", msg.Sequence, msg.Subject))
 	}
+	for _, stored := range rest {
+		msg := &nats.Msg{Subject: protectedParkNotices + strings.TrimPrefix(stored.Subject, admittedParkHeldPrefix), Data: stored.Data, Header: nats.Header{}}
+		for name, values := range stored.Header {
+			if !strings.EqualFold(name, "Nats-Msg-Id") {
+				msg.Header[name] = values
+			}
+		}
+		if _, err := p.js.PublishMsg(t.Context(), msg); err != nil {
+			t.Fatalf("deliver held stream message %d on %s: %v", stored.Sequence, msg.Subject, err)
+		}
+	}
 	t.Logf("route: held Dispatch's issue events after stream message %d while the park committed, withheld the %d copies of %s's event at sequence %d (%s), and delivered the other %d in stream order: no delivered event applies the park",
 		since, len(park), key, seq, strings.Join(subjects, ", "), len(rest))
-	p.deliver(t, rest)
 }
 
 const protectedParkReadLine = "workflow: took a stop from Dispatch's current facts, which no delivered event applied"
