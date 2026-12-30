@@ -1,6 +1,6 @@
 import { useFittedTitle } from "@legion/design/compositions";
 import { KindGlyph } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 
 import type { Ask, AskUrgency, InboxThreadType, MyReplyRow } from "../../api/types";
@@ -24,6 +24,7 @@ import { DismissControl } from "./DismissControl";
 import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isIndefinite } from "./snooze";
 import { useControlName } from "./useControlName";
@@ -414,6 +415,7 @@ export function HeadIssuePlace({ drawn }: { drawn: DrawnHead }): ReactNode {
 
 export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const tooltips = useTooltips();
+  const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const { controlsRef, head, refusalHost } = drawn;
   const { actions, mark, replied, status, urgency } = head;
   const { assign, dismiss, more, snooze } = actions;
@@ -428,7 +430,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
     <span
       className={
         wrap
-          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 pointer-coarse:gap-y-2 ${below}`
+          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 pointer-coarse:gap-y-2 ${inReadingView ? "min-h-9" : ""} ${below}`
           : `flex min-w-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 ${below}`
       }
       data-ask-head-controls=""
