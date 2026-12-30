@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -19,15 +20,62 @@ const moveDeliveryText = "the move test's delivery, which arrived during the rel
 
 const moveRoleMessageBody = "CI settled at head while the move test's release held this message for its role."
 
-func (m *projectMove) awaitHeldStart(t *testing.T, rd *moveRelease) {
+func (m *projectMove) awaitHeldTaskWork(t *testing.T, rd *moveRelease) {
 	t.Helper()
-	key := idleRigKey(m.silent.key, string(m.silent.role))
-	moveEventually(t, "the outbox holding the start the claim behind its entry is owed", func() bool {
-		starts, _ := rd.starts.seen()
-		rows := m.rig.outboxRowsOf(m.silent.key, record.OutboxKindSupervise)
-		return len(starts[key]) > 0 && len(rows) == 1 && rows[0].attempts == 0 &&
-			strings.Contains(rows[0].lastError, api.ProjectReleaseHeldSentence)
+	r := m.rig
+	token := r.token(m.silent)
+	moveEventually(t, "the task worker behind its raised entry answered no task under the release", func() bool {
+		return r.logged("api: answered a claim's ask for its task", map[string]string{"claim": string(token), "rule": "D6"}) > 0
 	})
+	moveEventually(t, "the release's daemon reading the work Dispatch gave the task worker", func() bool {
+		return r.tasks.foldsOf(m.silent.key, rd.arrived) > 0
+	})
+	read := r.tasks.foldsOf(m.silent.key, rd.arrived)
+	through := m.publishTaskChange(m.silent)
+	moveEventually(t, "the daemon's Dispatch consumer acknowledging the task change it read while the release held the work", func() bool {
+		return r.dispatchAcknowledged(through)
+	})
+	if after := r.tasks.foldsOf(m.silent.key, rd.arrived); after <= read {
+		t.Fatalf("the daemon acknowledged the task change of %s, stream message %d, after %d reads of the attempt %s, as many as before it, want a read that the acknowledgement follows",
+			m.silent.key, through, after, rd.arrived)
+	}
+}
+
+func (m *projectMove) publishTaskChange(issue idleRigIssue) uint64 {
+	r := m.rig
+	r.t.Helper()
+	stored, eventID := r.board.storeNextOf(issue.key, func(seq int64) map[string]any {
+		return idleRigTaskChanged(r.cfg.Project, issue.key, issue.role, seq)
+	})
+	return r.publish("notifications.dispatch.issue."+issue.key+"."+report.TaskChangedEvent, "dispatch", eventID, string(stored))
+}
+
+func (r *idleWakeRig) dispatchAcknowledged(seq uint64) bool {
+	ctx := context.Background()
+	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		return false
+	}
+	consumer, err := stream.Consumer(ctx, "legion-go-"+r.cfg.Project+"-dispatch")
+	return err == nil && consumer.CachedInfo().AckFloor.Stream >= seq
+}
+
+func (m *projectMove) checkHeldTaskWork(t *testing.T, rd *moveRelease) {
+	t.Helper()
+	r := m.rig
+	key := idleRigKey(m.silent.key, string(m.silent.role))
+	starts, err := rd.starts.seen()
+	if err != nil {
+		t.Fatalf("read the outbox's start rows: %v", err)
+	}
+	launches, err := rd.starts.launched()
+	if err != nil {
+		t.Fatalf("read the task launches: %v", err)
+	}
+	if rows := r.superviseRows(m.silent.key); len(starts[key]) != 0 || len(rows) != 0 || len(launches[key]) != 0 {
+		t.Fatalf("the release wrote the starts %+v and the task launches %+v, and holds the rows %+v, for %s, whose task Dispatch gave the attempt %s while the release was open, as the daemon stopped: want none, since the launch waits for the boot",
+			starts[key], launches[key], rows, key, rd.arrived)
+	}
 }
 
 func (m *projectMove) awaitHeldMessage(t *testing.T) {
