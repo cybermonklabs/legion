@@ -419,11 +419,11 @@ type issueKeyRow struct {
 
 func (row issueKeyRow) Name() string { return row.route + " " + row.field }
 
-func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map[string]string) (map[string]bool, map[string]bool) {
+func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map[string]issueKeyEntry) (map[string]bool, map[string]bool) {
 	t.Helper()
 	wanted, read := map[string]bool{}, map[string]bool{}
 	seen := map[string]map[string]bool{}
-	var unclassified []string
+	var unclassified, unread, walkable []string
 	writes := 0
 	for _, route := range api.ServerRoutesForTest(served) {
 		name := route.Method + " " + route.Pattern
@@ -431,17 +431,23 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 			continue
 		}
 		writes++
-		classify := func(typeName, path, field string) {
+		classify := func(typeName, path, field, opaque string) {
 			if seen[typeName] == nil {
 				seen[typeName] = map[string]bool{}
 			}
 			seen[typeName][path] = true
-			switch census[typeName][path] {
-			case "issue":
+			entry, recorded := census[typeName][path]
+			line := fmt.Sprintf("%s: %s %s", name, typeName, path)
+			switch {
+			case !recorded:
+				unclassified = append(unclassified, line)
+			case opaque != "" && entry.read == "":
+				unread = append(unread, line+" ("+opaque+")")
+			case opaque == "" && entry.read != "":
+				walkable = append(walkable, line)
+			}
+			if entry.class == "issue" {
 				wanted[name+" "+field] = true
-			case "none":
-			default:
-				unclassified = append(unclassified, fmt.Sprintf("%s: %s %s", name, typeName, path))
 			}
 		}
 		literal := ""
@@ -450,11 +456,12 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 				literal = segment
 				continue
 			}
-			classify(issueKeyPathType, literal+"/"+segment, segment)
+			classify(issueKeyPathType, literal+"/"+segment, segment, "")
 		}
 		for _, typ := range requestTypesOf(route) {
-			for _, path := range requestJSONPaths(typ, read) {
-				classify(typ.String(), path, path)
+			paths := requestJSONPaths(typ, read)
+			for _, path := range slices.Sorted(maps.Keys(paths)) {
+				classify(typ.String(), path, path, paths[path])
 			}
 		}
 	}
@@ -473,9 +480,18 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 			}
 		}
 	}
-	slices.Sort(unclassified)
-	for _, line := range slices.Compact(unclassified) {
-		t.Errorf("%s: %s records this field neither as taking an issue key nor as taking none", line, issueKeyCensusFile)
+	for _, found := range []struct {
+		lines []string
+		fault string
+	}{
+		{unclassified, "records this field neither as taking an issue key nor as taking none"},
+		{unread, "does not say how the server reads this field's contents, which the census cannot walk"},
+		{walkable, "says how the server reads this field, which the census walks"},
+	} {
+		slices.Sort(found.lines)
+		for _, line := range slices.Compact(found.lines) {
+			t.Errorf("%s: %s %s", line, issueKeyCensusFile, found.fault)
+		}
 	}
 	return wanted, read
 }
@@ -498,8 +514,8 @@ var (
 	textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
 
-func requestJSONPaths(typ reflect.Type, read map[string]bool) []string {
-	var paths []string
+func requestJSONPaths(typ reflect.Type, read map[string]bool) map[string]string {
+	paths := map[string]string{}
 	var walk func(typ reflect.Type, prefix string, inside []reflect.Type)
 	walk = func(typ reflect.Type, prefix string, inside []reflect.Type) {
 		for typ.Kind() == reflect.Pointer {
@@ -508,13 +524,22 @@ func requestJSONPaths(typ reflect.Type, read map[string]bool) []string {
 		read[typ.PkgPath()] = true
 		decodesJSON := reflect.PointerTo(typ).Implements(jsonUnmarshaler)
 		decodesText := !decodesJSON && reflect.PointerTo(typ).Implements(textUnmarshaler)
+		opaque := ""
 		switch {
-		case decodesText || decodesJSON && typ.Kind() != reflect.Struct || slices.Contains(inside, typ):
+		case decodesText || slices.Contains(inside, typ):
+		case typ.Kind() == reflect.Interface:
+			opaque = typ.String()
+		case decodesJSON && typ.Kind() != reflect.Struct:
+			if takesStructuredJSON(typ) {
+				opaque = typ.String()
+			}
 		case typ.Kind() == reflect.Slice && typ.Elem().Kind() == reflect.Uint8:
+			opaque = typ.String()
 		case typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array:
 			walk(typ.Elem(), prefix+"[]", inside)
 			return
 		case typ.Kind() == reflect.Map:
+			walk(typ.Key(), prefix+"{key}", inside)
 			walk(typ.Elem(), prefix+"{}", inside)
 			return
 		case typ.Kind() == reflect.Struct:
@@ -542,15 +567,29 @@ func requestJSONPaths(typ reflect.Type, read map[string]bool) []string {
 			if !decodesJSON || len(paths) > walked {
 				return
 			}
+			if takesStructuredJSON(typ) {
+				opaque = typ.String()
+			}
 		}
-		paths = append(paths, cmp.Or(prefix, "."))
+		path := cmp.Or(prefix, ".")
+		paths[path] = cmp.Or(paths[path], opaque)
 	}
 	walk(typ, "", nil)
-	slices.Sort(paths)
-	return slices.Compact(paths)
+	return paths
 }
 
-func readIssueKeyCensus(t *testing.T) map[string]map[string]string {
+func takesStructuredJSON(typ reflect.Type) bool {
+	for _, probe := range []string{`{}`, `[]`, `{"census":"probe"}`, `["census"]`} {
+		if json.Unmarshal([]byte(probe), reflect.New(typ).Interface()) == nil {
+			return true
+		}
+	}
+	return false
+}
+
+type issueKeyEntry struct{ class, read string }
+
+func readIssueKeyCensus(t *testing.T) map[string]map[string]issueKeyEntry {
 	t.Helper()
 	file, err := os.Open(issueKeyCensusFile)
 	if err != nil {
@@ -561,7 +600,7 @@ func readIssueKeyCensus(t *testing.T) map[string]map[string]string {
 			t.Errorf("close the census: %v", err)
 		}
 	}()
-	census := map[string]map[string]string{}
+	census := map[string]map[string]issueKeyEntry{}
 	lines := bufio.NewScanner(file)
 	for number := 1; lines.Scan(); number++ {
 		line := strings.TrimSpace(lines.Text())
@@ -569,16 +608,16 @@ func readIssueKeyCensus(t *testing.T) map[string]map[string]string {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) != 3 || fields[2] != "issue" && fields[2] != "none" {
-			t.Fatalf("%s:%d: %q is not <request type> <JSON path> issue|none", issueKeyCensusFile, number, line)
+		if len(fields) < 3 || fields[2] != "issue" && fields[2] != "none" {
+			t.Fatalf("%s:%d: %q is not <request type> <JSON path> issue|none [how the server reads it]", issueKeyCensusFile, number, line)
 		}
 		if census[fields[0]] == nil {
-			census[fields[0]] = map[string]string{}
+			census[fields[0]] = map[string]issueKeyEntry{}
 		}
 		if _, twice := census[fields[0]][fields[1]]; twice {
 			t.Fatalf("%s:%d: %s %s is recorded twice", issueKeyCensusFile, number, fields[0], fields[1])
 		}
-		census[fields[0]][fields[1]] = fields[2]
+		census[fields[0]][fields[1]] = issueKeyEntry{class: fields[2], read: strings.Join(fields[3:], " ")}
 	}
 	if err := lines.Err(); err != nil {
 		t.Fatalf("read the census: %v", err)
@@ -614,6 +653,9 @@ func checkIssueKeyCensusInputs(t *testing.T, read map[string]bool) {
 		}
 	}
 	t.Logf("the issue key census read request types of %d packages outside %s", len(walked), apiDirectory)
+	if len(walked) == 0 {
+		t.Errorf("the issue key census read request types of no package outside %s, so it checked no input", apiDirectory)
+	}
 	for _, directory := range slices.Sorted(maps.Keys(walked)) {
 		if !listed[directory] {
 			t.Errorf("%s does not list %s, whose types a write route's request holds", issueKeyCensusInputsFile, directory)
