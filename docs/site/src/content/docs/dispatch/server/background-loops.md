@@ -162,6 +162,12 @@ After a sync that failed, the head can be newer than the commit that was importe
 The last listing is in the memory of the process, so the first listing after a start costs a request.
 Sources on different branches of one repository share it, so where their `.dispatch` folders differ, imports that take turns pay for each listing.
 
+An import reads only the notes whose content it does not have from its last import.
+It asks for them with GraphQL queries of at most 100 notes and 1 MiB each, so an import costs one query in most cases, and not one REST request for each note.
+It takes a text only if the text has the Git blob id that the listing names, and it reads each other note by REST.
+After a query fails, the import sends no other query and reads the notes that are left by REST.
+Such a failure is a warning in the log, and the import does not count as failed if REST brings the notes.
+
 The intake hands back a push that it could not pass to the importer, because the source could otherwise stay unread for that long, or, where its notes were refused, until its next push.
 
 The attribution of merged pull requests to deploys takes the repositories in turn, so that one repository cannot fill a pass.

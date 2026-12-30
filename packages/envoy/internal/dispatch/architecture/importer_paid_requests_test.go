@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -34,7 +35,7 @@ func newCountedFixture(t *testing.T, fake *fakeSource, tokenLife time.Duration) 
 	return countedImporter(t, database, github, tokenLife), database, github
 }
 
-func countedImporter(t *testing.T, database *store.Store, github *githubtest.ETags, tokenLife time.Duration) *Importer {
+func countedImporter(t *testing.T, database *store.Store, github *githubtest.ETags, tokenLife time.Duration, options ...githubapp.Option) *Importer {
 	t.Helper()
 	var minted atomic.Int32
 	mux := http.NewServeMux()
@@ -47,7 +48,7 @@ func countedImporter(t *testing.T, database *store.Store, github *githubtest.ETa
 		}
 	})
 	mux.Handle("/", github)
-	importer := NewImporter(database, newGitHubClient(t, mux), events.NewBroker())
+	importer := NewImporter(database, newGitHubClient(t, mux, options...), events.NewBroker())
 	importer.PushIntakeHold = delivery.PushIntakeHold()
 	t.Cleanup(importer.Close)
 	return importer
@@ -172,6 +173,7 @@ func TestAPushThatChangesANoteReadsThatNote(t *testing.T) {
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, database, github := newCountedFixture(t, fake, lastingToken)
 	firstImport(t, importer, github)
+	fake.takeNoteQueries()
 
 	files := validFiles()
 	files["server.md"] = changedNote
@@ -184,10 +186,13 @@ func TestAPushThatChangesANoteReadsThatNote(t *testing.T) {
 	want := []string{
 		repo + "/git/trees/" + commitTwo + ":" + dispatchDir,
 		repo + "/git/trees/" + commitTwo + ":" + SourceDir,
-		repo + "/git/blobs/" + noteBlobSHA(changedNote),
+		"/graphql",
 	}
 	if paid := paidPaths(github.Take()); !slices.Equal(paid, want) {
 		t.Fatalf("the push of a changed note paid for %q; want %q", paid, want)
+	}
+	if asked := noteIDs(fake.takeNoteQueries()...); !slices.Equal(asked, []string{githubtest.BlobID(changedNote)}) {
+		t.Fatalf("the push of a changed note asked for the notes %q; want that note alone", asked)
 	}
 }
 

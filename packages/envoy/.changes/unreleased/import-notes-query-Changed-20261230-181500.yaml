@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  An architecture import reads its changed notes with GraphQL queries of at most 100 notes and 1 MiB
+  each, where it sent one REST request for each note. It takes a text only if the text has the Git
+  blob id that the listing names, and reads each other note by REST. After a query fails, the import
+  logs a warning and reads the notes that are left by REST.
+time: 2026-12-30T18:15:00Z
+custom:
+  Issue: import-notes-query

@@ -2082,19 +2082,8 @@ func (c *Client) DirFiles(ctx context.Context, token, owner, repo string, listin
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
-	var listed int64
-	for _, file := range listing.Files {
-		listed += file.Size
-	}
-	if len(listing.Files) > 0 {
-		if err := notes.CheckSet(ShownBody(path.Dir(listing.Files[0].Path)), len(listing.Files), listed); err != nil {
-			return nil, err
-		}
-	}
-	for _, file := range listing.Files {
-		if err := notes.CheckSize(ShownBody(file.Path), file.Size); err != nil {
-			return nil, err
-		}
+	if err := checkListing(listing); err != nil {
+		return nil, err
 	}
 	repoBase := c.base + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
 	files := make(map[string][]byte, len(listing.Files))
@@ -2106,6 +2095,24 @@ func (c *Client) DirFiles(ctx context.Context, token, owner, repo string, listin
 		files[file.Name] = content
 	}
 	return files, nil
+}
+
+func checkListing(listing Dir) error {
+	var listed int64
+	for _, file := range listing.Files {
+		listed += file.Size
+	}
+	if len(listing.Files) > 0 {
+		if err := notes.CheckSet(ShownBody(path.Dir(listing.Files[0].Path)), len(listing.Files), listed); err != nil {
+			return err
+		}
+	}
+	for _, file := range listing.Files {
+		if err := notes.CheckSize(ShownBody(file.Path), file.Size); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([]byte, error) {

@@ -8,8 +8,10 @@
 // A source whose last sync failed may have read a newer head than the one it imported, so its next
 // sync asks for the head with the client's last answer instead. The importer lists the notes'
 // directory, takes each note whose Git blob id is that of the note of the same name in the source's
-// stored snapshot from there, and reads only the others. It checks the note set as a whole
-// (notes.Parse), and an invalid note set
+// stored snapshot from there, and reads only the others: many notes with one GraphQL query, and by
+// REST each note whose text the query does not prove by its Git blob id
+// (githubapp.Client.NoteFiles). It checks the note set as a whole (notes.Parse), and an invalid
+// note set
 // gives one error that names each problem. It refuses an invalid note set whole, and the previous
 // model of the source stays in place. It stores a valid note set as a snapshot of its commit,
 // which no later import changes, and in the component tables. A failure of GitHub or of the notes is

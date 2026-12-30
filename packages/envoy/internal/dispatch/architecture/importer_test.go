@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -90,12 +89,14 @@ type fakeSource struct {
 	treeShaFollowsCommit bool
 	holdArchBlobs        bool
 	holdInstallations    bool
+	answerNotes          func(w http.ResponseWriter, asked githubtest.BlobQuery, texts map[string]any) (answered bool)
 
 	mu                sync.Mutex
 	installationReads int
 	headReads         int
 	treeReads         int
 	blobReads         int
+	noteQueries       []githubtest.BlobQuery
 	repositoryReads   int
 	blobs             releasableHold
 	installations     releasableHold
@@ -152,7 +153,10 @@ type fakeRepo struct {
 }
 
 func (f *fakeSource) repo(r *http.Request) (fakeRepo, bool) {
-	name := r.PathValue("owner") + "/" + r.PathValue("repo")
+	return f.repoNamed(r.PathValue("owner") + "/" + r.PathValue("repo"))
+}
+
+func (f *fakeSource) repoNamed(name string) (fakeRepo, bool) {
 	if strings.EqualFold(name, archRepo) {
 		return fakeRepo{
 			commit: f.commit, files: f.files, ciChecks: f.ciChecks, branchMissing: f.branchMissing,
@@ -183,10 +187,6 @@ func archTreeSHA(commit string, files map[string]string, followsCommit bool) str
 	return "tree-" + hex.EncodeToString(digest.Sum(nil))[:12]
 }
 
-func noteBlobSHA(content string) string {
-	return fmt.Sprintf("%x", sha1.Sum(fmt.Appendf(nil, "blob %d\x00%s", len(content), content)))
-}
-
 func ciChecksBlobSHA(content string) string {
 	sum := sha256.Sum256([]byte(content))
 	return "blob-cichecks-" + hex.EncodeToString(sum[:])[:12]
@@ -213,6 +213,14 @@ func (f *fakeSource) reads() (trees, blobs int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.treeReads, f.blobReads
+}
+
+func (f *fakeSource) takeNoteQueries() []githubtest.BlobQuery {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	taken := f.noteQueries
+	f.noteQueries = nil
+	return taken
 }
 
 func (f *fakeSource) lookups() (installations, heads int) {
@@ -335,7 +343,7 @@ func (f *fakeSource) handler() http.Handler {
 		entries := []map[string]any{}
 		for _, name := range names {
 			entries = append(entries, map[string]any{
-				"path": name, "mode": "100644", "type": "blob", "sha": noteBlobSHA(repo.files[name]), "size": len(repo.files[name]),
+				"path": name, "mode": "100644", "type": "blob", "sha": githubtest.BlobID(repo.files[name]), "size": len(repo.files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
@@ -377,14 +385,7 @@ func (f *fakeSource) handler() http.Handler {
 			writeStatus(w, repo.blobStatus)
 			return
 		}
-		var content string
-		found := false
-		for _, note := range repo.files {
-			if noteBlobSHA(note) == blobSHA {
-				content, found = note, true
-				break
-			}
-		}
+		content, found := githubtest.FindBlob(repo.files, blobSHA)
 		if !found {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -394,6 +395,26 @@ func (f *fakeSource) handler() http.Handler {
 		}); err != nil {
 			f.t.Errorf("encode blob: %v", err)
 		}
+	})
+	mux.HandleFunc("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+		asked := githubtest.ReadBlobQuery(f.t, r)
+		f.mu.Lock()
+		f.blobReads += len(asked.IDs)
+		f.noteQueries = append(f.noteQueries, asked)
+		f.mu.Unlock()
+		repo, _ := f.repoNamed(asked.Owner + "/" + asked.Name)
+		if repo.holdBlobs {
+			f.blobs.wait(f.t, r)
+		}
+		if repo.blobStatus != 0 {
+			writeStatus(w, repo.blobStatus)
+			return
+		}
+		texts := asked.Texts(func(id string) (string, bool) { return githubtest.FindBlob(repo.files, id) })
+		if f.answerNotes != nil && f.answerNotes(w, asked, texts) {
+			return
+		}
+		githubtest.WriteTexts(f.t, w, texts)
 	})
 	return mux
 }
@@ -417,14 +438,14 @@ var fixtureKeyPEM = sync.OnceValues(func() (string, error) {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
 })
 
-func newGitHubClient(t *testing.T, handler http.Handler) *githubapp.Client {
+func newGitHubClient(t *testing.T, handler http.Handler, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
 	pemText, err := fixtureKeyPEM()
 	if err != nil {
 		t.Fatalf("generate fixture key: %v", err)
 	}
 	base := githubtest.Server(t, githubtest.Spec{Handle: handler.ServeHTTP})
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}, base)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}, base, options...)
 	if err != nil {
 		t.Fatalf("new github client: %v", err)
 	}
@@ -1080,7 +1101,7 @@ func TestSyncAbortsWhenTheSourceMovedMidFetch(t *testing.T) {
 	var moved atomic.Bool
 	var database *store.Store
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /repos/{owner}/{repo}/git/blobs/{sha}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
 		if moved.CompareAndSwap(false, true) {
 			if _, err := database.Pool.Exec(ctx,
 				`update architecture_sources set repo = 'legion/other' where project_key = 'CORE'`); err != nil {
@@ -2315,6 +2336,18 @@ func (b *movingBranch) holdBlobs(commit string) {
 	b.holdBlobsOf = commit
 }
 
+func (b *movingBranch) note(id string) (content string, found, hold bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for commit, files := range b.commits {
+		if note, ok := githubtest.FindBlob(files, id); ok {
+			content, found = note, true
+			hold = hold || commit == b.holdBlobsOf
+		}
+	}
+	return content, found, hold
+}
+
 func (b *movingBranch) failTrees(status int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -2403,7 +2436,7 @@ func (b *movingBranch) handler() http.Handler {
 		entries := []map[string]any{}
 		for _, name := range names {
 			entries = append(entries, map[string]any{
-				"path": name, "mode": "100644", "type": "blob", "sha": commit + "." + name, "size": len(files[name]),
+				"path": name, "mode": "100644", "type": "blob", "sha": githubtest.BlobID(files[name]), "size": len(files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
@@ -2414,20 +2447,13 @@ func (b *movingBranch) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/blobs/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		sha := r.PathValue("sha")
+		content, ok, hold := b.note(sha)
 		b.mu.Lock()
-		var content string
-		var ok, hold bool
-		if strings.HasPrefix(sha, "blob-cichecks-") {
-			for commit, text := range b.ciChecks {
-				if ciChecksBlobSHA(text) == sha {
-					content, ok = text, true
-					hold = hold || commit == b.holdBlobsOf
-				}
+		for commit, text := range b.ciChecks {
+			if ciChecksBlobSHA(text) == sha {
+				content, ok = text, true
+				hold = hold || commit == b.holdBlobsOf
 			}
-		} else {
-			commit, name, _ := strings.Cut(sha, ".")
-			content, ok = b.commits[commit][name]
-			hold = commit == b.holdBlobsOf
 		}
 		b.mu.Unlock()
 		if hold {
@@ -2442,6 +2468,18 @@ func (b *movingBranch) handler() http.Handler {
 		}); err != nil {
 			b.t.Errorf("encode blob: %v", err)
 		}
+	})
+	mux.HandleFunc("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+		asked, held := githubtest.ReadBlobQuery(b.t, r), false
+		texts := asked.Texts(func(id string) (string, bool) {
+			content, found, hold := b.note(id)
+			held = held || hold
+			return content, found
+		})
+		if held {
+			b.wait(r)
+		}
+		githubtest.WriteTexts(b.t, w, texts)
 	})
 	return mux
 }

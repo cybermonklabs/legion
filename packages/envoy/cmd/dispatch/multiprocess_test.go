@@ -7072,7 +7072,7 @@ func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[s
 		entries := []map[string]any{}
 		for _, name := range slices.Sorted(maps.Keys(files)) {
 			entries = append(entries, map[string]any{
-				"path": name, "mode": "100644", "type": "blob", "sha": commit + "." + name, "size": len(files[name]),
+				"path": name, "mode": "100644", "type": "blob", "sha": githubtest.BlobID(files[name]), "size": len(files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{"sha": "tree-" + commit, "truncated": false, "tree": entries}); err != nil {
@@ -7080,18 +7080,9 @@ func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[s
 		}
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/blobs/{sha}", func(w http.ResponseWriter, r *http.Request) {
-		commit, name, _ := strings.Cut(r.PathValue("sha"), ".")
-		fake.mu.Lock()
-		content, ok := fake.commits[commit][name]
-		hold := commit == fake.holdBlobsOf
-		fake.mu.Unlock()
+		content, ok, hold := fake.note(r.PathValue("sha"))
 		if hold {
-			fake.heldOnce.Do(func() { close(fake.held) })
-			select {
-			case <-fake.release:
-			case <-r.Context().Done():
-			case <-giveUp.Done():
-			}
+			fake.holdRead(r, giveUp)
 		}
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
@@ -7103,6 +7094,18 @@ func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[s
 			t.Errorf("encode blob: %v", err)
 		}
 	})
+	mux.HandleFunc("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+		asked, held := githubtest.ReadBlobQuery(t, r), false
+		texts := asked.Texts(func(id string) (string, bool) {
+			content, found, hold := fake.note(id)
+			held = held || hold
+			return content, found
+		})
+		if held {
+			fake.holdRead(r, giveUp)
+		}
+		githubtest.WriteTexts(t, w, texts)
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, "[]")
@@ -7110,6 +7113,27 @@ func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[s
 	fake.server = githubtest.Serve(t, githubtest.Spec{Handle: mux.ServeHTTP})
 	t.Cleanup(fake.releaseHeld)
 	return fake
+}
+
+func (f *architectureGitHub) note(id string) (content string, found, hold bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for commit, files := range f.commits {
+		if note, ok := githubtest.FindBlob(files, id); ok {
+			content, found = note, true
+			hold = hold || commit == f.holdBlobsOf
+		}
+	}
+	return content, found, hold
+}
+
+func (f *architectureGitHub) holdRead(r *http.Request, giveUp context.Context) {
+	f.heldOnce.Do(func() { close(f.held) })
+	select {
+	case <-f.release:
+	case <-r.Context().Done():
+	case <-giveUp.Done():
+	}
 }
 
 func (f *architectureGitHub) holdBlobs(commit string) {

@@ -3,11 +3,8 @@ package architecture
 import (
 	"cmp"
 	"context"
-	"crypto/sha1"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"sync"
 	"time"
@@ -253,7 +250,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		if err != nil {
 			return model.ArchitectureSource{}, err
 		}
-		files, importErr = i.github.DirFiles(ctx, token, owner, name, unread)
+		files, importErr = i.github.NoteFiles(ctx, token, owner, name, unread)
 		if importErr != nil {
 			if errors.Is(importErr, notes.ErrFileTooLarge) {
 				importErr = &contentFailure{kind: failedFileSize, tree: archTreeSHA, err: importErr}
@@ -286,20 +283,13 @@ func (i *Importer) storedNotes(ctx context.Context, source loadedSource, listing
 	}
 	held, unread = map[string][]byte{}, githubapp.Dir{SHA: listing.SHA}
 	for _, file := range listing.Files {
-		if note, ok := stored[file.Name]; ok && blobID(note) == file.SHA {
+		if note, ok := stored[file.Name]; ok && notes.BlobID(note) == file.SHA {
 			held[file.Name] = []byte(note)
 		} else {
 			unread.Files = append(unread.Files, file)
 		}
 	}
 	return held, unread, nil
-}
-
-func blobID(content string) string {
-	object := sha1.New()
-	_, _ = fmt.Fprintf(object, "blob %d\x00", len(content))
-	_, _ = io.WriteString(object, content)
-	return hex.EncodeToString(object.Sum(nil))
 }
 
 // refusesNotes reports whether a projection failed for what the notes say: a component id that

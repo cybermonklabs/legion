@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const (
@@ -189,7 +190,7 @@ func (f *FakeGitHubApp) Handler(t *testing.T) http.Handler {
 		entries := []map[string]any{}
 		for _, name := range names {
 			entries = append(entries, map[string]any{
-				"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(repo.Files[name]),
+				"path": name, "mode": "100644", "type": "blob", "sha": githubtest.BlobID(repo.Files[name]), "size": len(repo.Files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
@@ -217,7 +218,7 @@ func (f *FakeGitHubApp) Handler(t *testing.T) http.Handler {
 			}
 			return
 		}
-		content, ok := repo.Files[strings.TrimPrefix(blobSHA, "blob-")]
+		content, ok := githubtest.FindBlob(repo.Files, blobSHA)
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -227,6 +228,15 @@ func (f *FakeGitHubApp) Handler(t *testing.T) http.Handler {
 		}); err != nil {
 			t.Errorf("encode blob: %v", err)
 		}
+	})
+	mux.HandleFunc("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+		asked := githubtest.ReadBlobQuery(t, r)
+		repo := f.Repos[asked.Owner+"/"+asked.Name]
+		if repo == nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		githubtest.WriteTexts(t, w, asked.Texts(func(id string) (string, bool) { return githubtest.FindBlob(repo.Files, id) }))
 	})
 	return mux
 }

@@ -1,8 +1,11 @@
 package notes
 
 import (
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"strings"
 )
@@ -64,6 +67,14 @@ func FileKind(mode fs.FileMode) Kind {
 
 func IsNote(name string, kind Kind) bool {
 	return kind == KindFile && !strings.Contains(name, "/") && strings.HasSuffix(name, ".md")
+}
+
+// BlobID is the id of the Git blob that holds content, in a repository of SHA-1 objects.
+func BlobID(content string) string {
+	object := sha1.New()
+	_, _ = fmt.Fprintf(object, "blob %d\x00", len(content))
+	_, _ = io.WriteString(object, content)
+	return hex.EncodeToString(object.Sum(nil))
 }
 
 const MaxFileSize = 1 << 20

@@ -171,8 +171,8 @@
 //   - Rate limit GitHub returned: <METHOD> <URL>: rate-limited by GitHub (status <n>), next request in <wait>: <body>
 //
 // With an empty body, status and rate-limit errors end with the status or wait and no colon. This
-// applies to client notes, installation lookup and token errors, Ref, Dir, DirFiles, Deliveries,
-// Redeliver, StatusError and RateLimitError.
+// applies to client notes, installation lookup and token errors, Ref, Dir, DirFiles, NoteFiles,
+// Deliveries, Redeliver, StatusError and RateLimitError.
 //
 // StatusText omits all 2xx response bodies. A 2xx rate-limit error can show GitHub’s limit
 // wording, but never the response body. A success body can contain the data requested, such as an
@@ -208,9 +208,9 @@
 // or a listing beyond its page bound. A rate limit that stops the pass counts separately, even at
 // its start. A read cut short by the pass deadline does not count.
 //
-// Architecture import reports a failure during token resolution, Ref, Dir or DirFiles. Examples
+// Architecture import reports a failure during token resolution, Ref, Dir or NoteFiles. Examples
 // are a missing installation, missing Contents permission or a missing branch. A note rejected for
-// size does not count.
+// size does not count, and neither does a failed GraphQL query for notes that REST then brings.
 //
 // Delivery reports a deploy repository permission failure or a failed read of merged, partial or
 // head pull requests, the close step, workflow runs or stored attribution inputs. It reports a head
