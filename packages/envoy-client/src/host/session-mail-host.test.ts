@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { agentInputSubject } from "@legion/contracts/envoy-native";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { bearerCredential } from "../bearer";
+import { executeDispatchTool } from "../dispatch-execute";
 import { DispatchServiceError } from "../dispatch-http";
 import type {
   RoleNotice,
@@ -1935,7 +1937,8 @@ describe("a person's message", () => {
         })
       );
       world.accept = async () => ({ kind: "card" });
-      const route = new ReplyRoute(target);
+      const successors = ["old-b", SESSION].filter((session) => session !== target);
+      const route = new ReplyRoute(target, successors);
       route.outages = 1;
       world.replyRoute = route;
       await route.during(() => answered(world, target, from));
@@ -1952,7 +1955,7 @@ describe("a person's message", () => {
 
   test("a side question to a session that this one replaced has its answer in this one's own name", async () => {
     const world = new World(native({ replaces: [{ session: "old-b", path: "native" }] }));
-    const route = new ReplyRoute("old-b");
+    const route = new ReplyRoute("old-b", [SESSION]);
     world.replyRoute = route;
     await route.during(() => answered(world, "old-b", "old-b", ["why?", "btw"]));
     expect(route.requests.map(({ path, body }) => ({ path, body }))).toEqual([
@@ -1968,13 +1971,80 @@ describe("a person's message", () => {
   test("a refusal of that answer is final, and the agent gets its text", async () => {
     const world = new World();
     world.accept = async () => ({ kind: "card" });
-    const route = new ReplyRoute("not-in-the-chain");
+    const route = new ReplyRoute("not-in-the-chain", []);
     world.replyRoute = route;
     await route.during(() => answered(world, "not-in-the-chain", "not-in-the-chain"));
     await world.start();
     await world.pass(MINUTE);
     expect(route.requests).toHaveLength(1);
     expect(world.read).toEqual(["!deploy", expect.stringContaining(COMMAND_NOT_RUN)]);
+  });
+
+  describe.each([
+    ["names", [SESSION]],
+    ["does not name", []],
+  ] as const)("where the listener %s this session as a successor", (_, successors) => {
+    const isNamed = successors.length > 0;
+    const begin = () => {
+      const world = new World(native({ replaces: [{ session: "old-b", path: "native" }] }));
+      const route = new ReplyRoute("old-b", successors);
+      world.accept = async () => ({ kind: "card" });
+      world.replyRoute = route;
+      return { world, route };
+    };
+    const answeredOnce = async (
+      { world, route }: ReturnType<typeof begin>,
+      words: string,
+      mode: "btw" | "steer"
+    ) => {
+      await route.during(async () => {
+        await answered(world, "old-b", "old-b", [words, mode]);
+        await world.start();
+        await world.pass(MINUTE);
+      });
+      expect(route.requests).toHaveLength(1);
+    };
+
+    test("the agent's own answer to a message of the replaced one is stored only then", async () => {
+      const { world, route } = begin();
+      await route.during(async () => {
+        const process = await world.start({ endedHere: ["old-b"] });
+        await process.handle(personsMessage("m-1", "look", { from: "old-b" }, { to: "old-b" }));
+        const answer = executeDispatchTool({
+          tool: "dispatch_message",
+          args: { in_reply_to: POST, body: "Looked." },
+          cwd: "/workspace",
+          host: "omp",
+          sessionId: SESSION,
+          config: { url: "http://dispatch.test", credential: bearerCredential("reply-token") },
+          env: {},
+        }).then(
+          ({ details }) => details.posted,
+          ({ code }: DispatchServiceError) => code
+        );
+        expect(await answer).toBe(isNamed ? true : "REPLY_FORBIDDEN");
+      });
+      expect(world.read).toEqual(["look"]);
+      expect(route.accepted).toEqual(isNamed ? [{ body: "Looked." }] : []);
+    });
+
+    test("a command to the replaced one has its answer there, or the agent has the text once", async () => {
+      const { world, route } = begin();
+      await answeredOnce({ world, route }, "!deploy", "steer");
+      expect(route.accepted).toEqual(isNamed ? [{ body: COMMAND_NOT_RUN }] : []);
+      expect(world.read).toEqual([
+        "!deploy",
+        ...(isNamed ? [] : [expect.stringContaining(COMMAND_NOT_RUN)]),
+      ]);
+    });
+
+    test("why a side question to the replaced one got no answer is there, or the agent has it once", async () => {
+      const { world, route } = begin();
+      world.noAnswer = "the model gave no answer";
+      await answeredOnce({ world, route }, "why?", "btw");
+      expect(route.accepted).toEqual(isNamed ? [{ error: world.noAnswer }] : []);
+      expect(world.read).toEqual(isNamed ? [] : [expect.stringContaining(world.noAnswer)]);
+    });
   });
 
   test("an answer waits for a refused sign-in, is told after ten minutes, and is stored", async () => {

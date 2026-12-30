@@ -204,15 +204,14 @@ export class ReplyRoute {
     readonly key: string | null;
     readonly body: unknown;
   }[] = [];
+  readonly accepted: Pick<DeliveryReplyArgs, "body" | "error">[] = [];
   outages = 0;
-  readonly #replacedBy = new Map([
-    ["old-a", "old-b"],
-    ["old-b", SESSION],
-  ]);
   readonly #target: string;
+  readonly #successors: readonly string[];
 
-  constructor(target: string) {
+  constructor(target: string, successors: readonly string[]) {
     this.#target = target;
+    this.#successors = successors;
   }
 
   async during(run: () => Promise<void>): Promise<void> {
@@ -233,26 +232,22 @@ export class ReplyRoute {
   }
 
   async #answer(request: Request): Promise<Response> {
-    const { pathname, search, searchParams } = new URL(request.url);
-    const body = (await request.json()) as {
-      readonly actor?: { readonly id?: string };
-      readonly command_outcome?: string;
+    const { pathname, search } = new URL(request.url);
+    const reply = (await request.json()) as DeliveryReplyArgs & {
+      readonly actor: { readonly id: string };
     };
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
-    this.requests.push({ path: `${pathname}${search}`, key, body });
+    this.requests.push({ path: `${pathname}${search}`, key, body: reply });
     if (this.outages > 0) {
       this.outages -= 1;
       return Response.json({ code: "ENVOY_UNAVAILABLE", error: "no answer" }, { status: 503 });
     }
-    let last = this.#replacedBy.get(this.#target);
-    for (let next = last; next !== undefined; next = this.#replacedBy.get(next)) last = next;
-    const mayReply =
-      body.actor?.id === last &&
-      searchParams.get("follow_up") === "true" &&
-      body.command_outcome === undefined;
-    return mayReply
-      ? Response.json({})
-      : Response.json({ code: "REPLY_FORBIDDEN", error: "not its message" }, { status: 403 });
+    const { actor, body, error, command_outcome: outcome } = reply;
+    const isSuccessor = this.#successors.includes(actor.id);
+    if (actor.id !== this.#target && !(isSuccessor && outcome === undefined))
+      return Response.json({ code: "REPLY_FORBIDDEN", error: "not its message" }, { status: 403 });
+    this.accepted.push({ body, error });
+    return Response.json({ id: "reply-1", body, in_reply_to: POST });
   }
 }
 
@@ -282,6 +277,7 @@ export class World {
   takesBack: "as it is" | "not-known" = "as it is";
   mailTimes: MailTimes = {};
   readonly slow = new Map<string, Promise<void>>();
+  noAnswer: string | undefined;
   holdWrite: (batch: readonly HostRecord[]) => Promise<void> | undefined = () => undefined;
   writes = 0;
   kill: { readonly at: number; readonly when: "before" | "after" } | undefined;
@@ -578,7 +574,10 @@ export class Process {
           world.asked.push(delivery.body);
           const answer = async () => {
             await world.slow.get(delivery.body);
-            const result = { body: `answer to ${delivery.body}` };
+            const result =
+              world.noAnswer === undefined
+                ? { body: `answer to ${delivery.body}` }
+                : { error: world.noAnswer };
             return { kind: "answered-side-question" as const, result };
           };
           return { admitted: Promise.resolve(), effect: answer(), takeBack: async () => "seen" };
