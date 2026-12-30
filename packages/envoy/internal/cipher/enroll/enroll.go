@@ -70,6 +70,7 @@ type Credential struct {
 	Subject  *string
 	PodUID   string
 	Issuer   *string
+	Recipient *podperson.Recipient
 }
 
 type LiveCredential struct {
@@ -107,6 +108,7 @@ type Enrollment struct {
 	owner        *string
 	issuer       *string
 	personPod    personPodNaming
+	recipient    *podperson.Recipient
 }
 
 type personPodNaming int
@@ -219,6 +221,7 @@ type TokenLogin struct {
 	Thumbprint                     string
 	JWK                            json.RawMessage
 	Expires                        time.Time
+	Recipient                     *podperson.Recipient
 }
 
 func (s *Service) IssueTokenLogin(ctx context.Context, login TokenLogin) (uuid.UUID, error) {
@@ -239,6 +242,21 @@ func (s *Service) IssueTokenLoginTx(ctx context.Context, tx pgx.Tx, login TokenL
 	if login.Operator != "" {
 		operator = new(record.CanonicalLogin(login.Operator))
 	}
+	if managed := login.Recipient; managed != nil {
+		if err := store.LockPersonAs(ctx, tx, managed.Owner, store.IssuerSubject{Issuer: managed.OwnerIssuer, Subject: managed.OwnerSubject}); err != nil {
+			if errors.Is(err, store.ErrSubjectReplaced) {
+				return uuid.Nil, podperson.ErrManagedPodUnverified
+			}
+			return uuid.Nil, err
+		}
+		subject, err := s.Store.LiveVerifiedSubject(oauthstore.WithTx(ctx, tx), managed.Owner, managed.OwnerIssuer)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if subject == "" || subject != managed.OwnerSubject {
+			return uuid.Nil, podperson.ErrManagedPodUnverified
+		}
+	}
 	if err := keyBindsReadToken(ctx, tx, login.Thumbprint); err != nil {
 		return uuid.Nil, err
 	}
@@ -254,14 +272,18 @@ func (s *Service) IssueTokenLoginTx(ctx context.Context, tx pgx.Tx, login TokenL
 		}
 	}
 	var id uuid.UUID
-	if err := tx.QueryRow(ctx, `insert into launcher_credentials (id, operator, service, host, key_thumbprint, public_jwk, record_id, subject, pod_uid, issuer, expires_at)
-		values ($1, $2, $3, $4, $5, $6, null, $7, nullif($8::text,''), nullif($9::text,''), $10)
+	if err := tx.QueryRow(ctx, `insert into launcher_credentials (id, operator, service, host, key_thumbprint, public_jwk, record_id, subject, pod_uid, issuer, expires_at, managed_recipient)
+		values ($1, $2, $3, $4, $5, $6, null, $7, nullif($8::text,''), nullif($9::text,''), $10, $11)
 		on conflict `+conflict+`
 		do update set operator=excluded.operator, service=excluded.service, host=excluded.host,
 			key_thumbprint=excluded.key_thumbprint, public_jwk=excluded.public_jwk,
-			pod_uid=excluded.pod_uid, issuer=excluded.issuer, expires_at=excluded.expires_at
+			pod_uid=excluded.pod_uid, issuer=excluded.issuer, expires_at=excluded.expires_at, managed_recipient=excluded.managed_recipient
+		where launcher_credentials.managed_recipient is null or launcher_credentials.managed_recipient=excluded.managed_recipient
 		returning id`,
-		uuid.New(), operator, login.Service, login.Host, login.Thumbprint, []byte(login.JWK), login.Subject, login.PodUID, login.Issuer, login.Expires).Scan(&id); err != nil {
+		uuid.New(), operator, login.Service, login.Host, login.Thumbprint, []byte(login.JWK), login.Subject, login.PodUID, login.Issuer, login.Expires, login.Recipient).Scan(&id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, podperson.ErrManagedPodUnverified
+		}
 		return uuid.Nil, err
 	}
 	if _, err := tx.Exec(ctx, `insert into audit (kind, actor, detail) values ('launcher_credential.token_login',$1,
@@ -365,8 +387,9 @@ func (s *Service) IssuerURL(name string) (url string, ok bool) {
 
 func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (Credential, error) {
 	var cred Credential
-	err := s.Store.Pool.QueryRow(ctx, `select id, operator, service, host, subject, coalesce(pod_uid,''), issuer from launcher_credentials where id=$1 and key_thumbprint=$2`, id, thumbprint).
-		Scan(&cred.ID, &cred.Operator, &cred.Service, &cred.Host, &cred.Subject, &cred.PodUID, &cred.Issuer)
+	err := s.Store.Pool.QueryRow(ctx, `select id, operator, service, host, subject, coalesce(pod_uid,''), issuer, managed_recipient
+		from launcher_credentials where id=$1 and key_thumbprint=$2`, id, thumbprint).
+		Scan(&cred.ID, &cred.Operator, &cred.Service, &cred.Host, &cred.Subject, &cred.PodUID, &cred.Issuer, &cred.Recipient)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Credential{}, ErrNoCredential
 	}
@@ -424,7 +447,13 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 			return Enrollment{}, fmt.Errorf("enroll: the pod's token is of the issuer %q, which the broker's BROKER_K8S_OIDC_ISSUER issuers do not hold, so its enrollment cannot record its issuer", claims.Issuer)
 		}
 		in.Subject, in.issuer = &claims.Subject, &issuer
-		if s.podPersonLogin(cred) {
+		if cred.Recipient != nil || (s.podPersonLogin(cred) && s.Persons.Managed(claims.Issuer, claims.Subject)) {
+			if err := s.checkManagedRecipient(ctx, in.PodToken, claims, cred.Issuer, cred.Subject, cred.Operator, cred.PodUID, cred.Recipient); err != nil {
+				return Enrollment{}, err
+			}
+			in.recipient = cred.Recipient
+			in.SessionID, in.personPod = &cred.Recipient.Session, personPodForSession
+		} else if s.podPersonLogin(cred) {
 			sandbox, err := s.podOwnerNow(ctx, in.PodToken, claims, *cred.Operator, *snapshot)
 			if err != nil {
 				return Enrollment{}, err
@@ -526,7 +555,8 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 		return Enrollment{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	err = tx.QueryRow(ctx, `select 1 from launcher_credentials where id=$1 and revoked_at is null for share`, cred.ID).Scan(nil)
+	err = tx.QueryRow(ctx, `select 1 from launcher_credentials where id=$1 and revoked_at is null
+		and managed_recipient is not distinct from $2::jsonb for share`, cred.ID, cred.Recipient).Scan(nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Enrollment{}, false, ErrUnauthenticated
 	}
@@ -537,9 +567,9 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 	if err != nil {
 		return Enrollment{}, false, err
 	}
-	_, err = tx.Exec(ctx, `insert into enrollments (id, kind, runtime_id, slot, operator, thumbprint, session_id, carry_principal, subject, launcher_credential_id, lease_expires_at, claim, owner, projects, issuer)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,coalesce($14::text[], '{}'),$15)`,
-		in.ID, in.Kind, in.RuntimeID, in.Slot, in.Operator, in.Thumbprint, in.SessionID, in.carry, in.Subject, cred.ID, in.LeaseExpires, nullable(in.Claim), in.owner, in.Projects, in.issuer)
+	_, err = tx.Exec(ctx, `insert into enrollments (id, kind, runtime_id, slot, operator, thumbprint, session_id, carry_principal, subject, launcher_credential_id, lease_expires_at, claim, owner, projects, issuer, managed_recipient)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,coalesce($14::text[], '{}'),$15,$16)`,
+		in.ID, in.Kind, in.RuntimeID, in.Slot, in.Operator, in.Thumbprint, in.SessionID, in.carry, in.Subject, cred.ID, in.LeaseExpires, nullable(in.Claim), in.owner, in.Projects, in.issuer, in.recipient)
 	if store.IsUniqueViolation(err) {
 		if err := tx.Rollback(ctx); err != nil {
 			return Enrollment{}, false, err
@@ -785,9 +815,9 @@ func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrol
 	defer tx.Rollback(ctx)
 	var existing Enrollment
 	var live bool
-	err = tx.QueryRow(ctx, `select id, thumbprint, lease_expires_at, enrollment_lease_live(lease_expires_at) from enrollments
+	err = tx.QueryRow(ctx, `select id, thumbprint, lease_expires_at, enrollment_lease_live(lease_expires_at), managed_recipient from enrollments
 		where launcher_credential_id=$1 and runtime_id=$2 and slot=$3 and revoked_at is null for update`, cred.ID, in.RuntimeID, in.Slot).
-		Scan(&existing.ID, &existing.Thumbprint, &existing.LeaseExpires, &live)
+		Scan(&existing.ID, &existing.Thumbprint, &existing.LeaseExpires, &live, &existing.recipient)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Enrollment{}, true, nil
 	}
@@ -799,6 +829,9 @@ func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrol
 			return Enrollment{}, false, err
 		}
 		return Enrollment{}, true, tx.Commit(ctx)
+	}
+	if !sameRecipient(existing.recipient, in.recipient) {
+		return Enrollment{}, false, podperson.ErrManagedPodUnverified
 	}
 	if existing.Thumbprint != in.Thumbprint {
 		return Enrollment{}, false, ErrAlreadyEnrolled
@@ -1065,7 +1098,7 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		if claims, err = s.verifyPodToken(ctx, podToken); err != nil {
 			return Renewal{}, err
 		}
-		if s.Persons.Rostered(claims.Issuer, claims.Subject) {
+		if s.Persons.Rostered(claims.Issuer, claims.Subject) && !s.Persons.Managed(claims.Issuer, claims.Subject) {
 			podOwner, podErr = s.Persons.PersonOfPod(ctx, podToken, claims)
 			podChecked = true
 		}
@@ -1077,15 +1110,16 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 	defer tx.Rollback(ctx)
 
 	var kind string
-	var subject, operator *string
+	var subject, operator, issuer *string
+	var recipient *podperson.Recipient
 	var cred Credential
 	var credLive bool
 	renewal := Renewal{}
 	err = tx.QueryRow(ctx, `select e.kind, e.runtime_id, e.slot, e.subject, e.operator,
-			c.operator, c.service, c.subject, c.revoked_at is null and c.expires_at > now()
+			c.operator, c.service, c.subject, c.revoked_at is null and c.expires_at > now(), e.issuer, e.managed_recipient
 		from enrollments e join launcher_credentials c on c.id = e.launcher_credential_id
 		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) for update of e`, id).
-		Scan(&kind, &renewal.RuntimeID, &renewal.Slot, &subject, &operator, &cred.Operator, &cred.Service, &cred.Subject, &credLive)
+		Scan(&kind, &renewal.RuntimeID, &renewal.Slot, &subject, &operator, &cred.Operator, &cred.Service, &cred.Subject, &credLive, &issuer, &recipient)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Renewal{}, ErrNotLive
 	}
@@ -1114,7 +1148,11 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		}
 		renewal.WithoutPodToken = true
 	}
-	if kind == "pod" && s.podPersonLogin(cred) {
+	if s.needsManagedRecipient(kind, cred.Service, issuer, subject, recipient) {
+		if err := s.checkManagedRecipient(oauthstore.WithTx(ctx, tx), podToken, claims, issuer, subject, operator, renewal.RuntimeID, recipient); err != nil {
+			return Renewal{}, err
+		}
+	} else if kind == "pod" && s.podPersonLogin(cred) {
 		switch {
 		case !podChecked:
 			return Renewal{}, fmt.Errorf("%w: the enrollment is a person's pod's, and its account %s is no person's pod's now", ErrOperatorMismatch, claims.Subject)
@@ -1134,6 +1172,68 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		return Renewal{}, err
 	}
 	return renewal, nil
+}
+
+func sameRecipient(first, second *podperson.Recipient) bool {
+	if first == nil || second == nil {
+		return first == second
+	}
+	return *first == *second
+}
+
+func (s *Service) needsManagedRecipient(kind string, service, issuer, subject *string, held *podperson.Recipient) bool {
+	return held != nil || (kind == "pod" && loginOperator(service) == podperson.LoginService &&
+		s.Persons.Managed(s.issuerName(issuer), loginOperator(subject)))
+}
+
+// VerifyRecipient rechecks the worker and launch on a credential delivery under a proved enrollment.
+func (s *Service) VerifyRecipient(ctx context.Context, enrollmentID, token string) (bool, error) {
+	var kind, runtimeID string
+	var service, issuer, subject, operator *string
+	var held *podperson.Recipient
+	err := s.Store.Pool.QueryRow(ctx, `select e.kind, e.runtime_id, c.service, e.issuer, e.subject, e.operator, e.managed_recipient
+		from enrollments e join launcher_credentials c on c.id=e.launcher_credential_id
+		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)`, enrollmentID).
+		Scan(&kind, &runtimeID, &service, &issuer, &subject, &operator, &held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrNotLive
+	}
+	if err != nil || !s.needsManagedRecipient(kind, service, issuer, subject, held) {
+		return false, err
+	}
+	if held == nil {
+		return true, podperson.ErrManagedPodUnverified
+	}
+	if token == "" {
+		return true, podperson.ErrManagedPodProofRequired
+	}
+	claims, err := s.verifyPodToken(ctx, token)
+	if errors.Is(err, oidc.ErrIssuerUnavailable) {
+		return true, err
+	}
+	if err != nil {
+		return true, podperson.ErrManagedPodUnverified
+	}
+	err = s.checkManagedRecipient(ctx, token, claims, issuer, subject, operator, runtimeID, held)
+	if errors.Is(err, podperson.ErrPodGone) {
+		return true, podperson.ErrManagedPodUnverified
+	}
+	return true, err
+}
+
+func (s *Service) checkManagedRecipient(ctx context.Context, token string, claims identity.PodClaims, issuer, subject, operator *string, uid string, held *podperson.Recipient) error {
+	if token == "" || held == nil || claims.Issuer != s.issuerName(issuer) || claims.Subject != loginOperator(subject) ||
+		claims.PodUID != uid || held.PodUID != uid || held.Owner != loginOperator(operator) {
+		return podperson.ErrManagedPodUnverified
+	}
+	current, err := s.Persons.ManagedRecipient(ctx, token, claims)
+	if err != nil {
+		return err
+	}
+	if !sameRecipient(current, held) {
+		return podperson.ErrManagedPodUnverified
+	}
+	return nil
 }
 
 func podTokenRatcheted(ctx context.Context, tx pgx.Tx, podUID string) (bool, error) {

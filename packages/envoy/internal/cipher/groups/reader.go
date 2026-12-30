@@ -54,7 +54,7 @@ type Reader struct {
 }
 
 type group struct {
-	members map[string]struct{}
+	members map[string]string
 	readAt  time.Time
 	reading bool
 }
@@ -153,6 +153,50 @@ func (r *Reader) Membership(group, login string) (listed, fresh bool) {
 	return listed, r.fresh(g)
 }
 
+// MemberIdentity returns the immutable Directory ID for a member of a fresh roster.
+func (r *Reader) MemberIdentity(group, login string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g, ok := r.wanted[group]
+	if !ok {
+		return "", false
+	}
+	return g.members[record.CanonicalLogin(login)], r.fresh(g)
+}
+
+// VerifyMemberIdentity asks the Directory whether the selected provider account currently names this group member.
+func (r *Reader) VerifyMemberIdentity(ctx context.Context, group, login, subject, workspaceID string) (bool, error) {
+	bearer, err := r.Source.Token()
+	if err != nil {
+		return false, err
+	}
+	endpoint := cmp.Or(r.BaseURL, googleDirectoryURL) + "/admin/directory/v1/groups/" + url.PathEscape(group) + "/members/" + url.PathEscape(subject)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return false, err
+	}
+	bearer.SetAuthHeader(request)
+	payload, err := call(cmp.Or(r.HTTP, http.DefaultClient), request, "the Directory roster member")
+	var refusal *googleRefusal
+	switch {
+	case errors.As(err, &refusal) && refusal.code == http.StatusNotFound:
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	var member struct {
+		ID     string `json:"id"`
+		Email  string `json:"email"`
+		Type   string `json:"type"`
+		Status string `json:"status"`
+	}
+	if json.Unmarshal(payload, &member) != nil {
+		return false, errDirectoryAnswer
+	}
+	return member.ID == subject && member.ID == workspaceID && record.CanonicalLogin(member.Email) == login &&
+		member.Type == "USER" && member.Status == "ACTIVE", nil
+}
+
 func (r *Reader) GroupsOf(login string) []string { return r.groupsListing(login, true) }
 
 func (r *Reader) GroupsListing(login string) []string { return r.groupsListing(login, false) }
@@ -212,14 +256,14 @@ func (r *Reader) read(ctx context.Context, name string) {
 	log.Info(ReadMessage, "group", name, "members", kept, "result", "ok")
 }
 
-func (r *Reader) list(ctx context.Context, name string) (map[string]struct{}, error) {
+func (r *Reader) list(ctx context.Context, name string) (map[string]string, error) {
 	token, err := r.Source.Token()
 	if err != nil {
 		return nil, err
 	}
 	client := cmp.Or(r.HTTP, http.DefaultClient)
 	endpoint := cmp.Or(r.BaseURL, googleDirectoryURL) + "/admin/directory/v1/groups/" + url.PathEscape(name) + "/members"
-	members := map[string]struct{}{}
+	members := map[string]string{}
 	query := url.Values{"includeDerivedMembership": {"true"}, "maxResults": {pageSize}}
 	for {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+query.Encode(), nil)
@@ -233,6 +277,7 @@ func (r *Reader) list(ctx context.Context, name string) (map[string]struct{}, er
 		}
 		var page struct {
 			Members []struct {
+				ID    string `json:"id"`
 				Email string `json:"email"`
 				Type  string `json:"type"`
 			} `json:"members"`
@@ -243,7 +288,12 @@ func (r *Reader) list(ctx context.Context, name string) (map[string]struct{}, er
 		}
 		for _, m := range page.Members {
 			if m.Type == "USER" && m.Email != "" {
-				members[record.CanonicalLogin(m.Email)] = struct{}{}
+				login := record.CanonicalLogin(m.Email)
+				if previous, listed := members[login]; !listed || previous == m.ID {
+					members[login] = m.ID
+				} else {
+					members[login] = ""
+				}
 			}
 		}
 		if page.NextPageToken == "" {

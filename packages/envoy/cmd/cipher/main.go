@@ -1171,6 +1171,16 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	var files airlockFiles
 	if values.Airlock != nil {
 		released.proxyUser = airlockCommandUser()
+		if values.Airlock.RequirePodProof {
+			var stop func()
+			released.localProxy, stop, err = managedAirlockRelay(ctx, released, values.Airlock)
+			if err != nil {
+				fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
+				return 1
+			}
+			defer stop()
+			released.tlsProxy = ""
+		}
 		if files, err = prepareProxyTrustForCommand(environ, released, values.Airlock, *grantID, values.ExpiresAt, stderr); err != nil {
 			fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
 			var refused *releaseRefusal
@@ -1187,6 +1197,23 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	}
 
 	fmt.Fprintf(stderr, "agent-secrets: %s from %s\n", strings.Join(names, ", "), src())
+	if released.localProxy != "" {
+		child := exec.CommandContext(ctx, path, command[1:]...)
+		child.Args, child.Env = command, childEnv
+		child.Stdin, child.Stdout, child.Stderr = os.Stdin, stdout, stderr
+		if err := runChild(child); err != nil {
+			var exited *exec.ExitError
+			if errors.As(err, &exited) {
+				if status, ok := exited.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+					return 128 + int(status.Signal())
+				}
+				return exited.ExitCode()
+			}
+			fmt.Fprintf(stderr, "agent-secrets: exec %s: %v\n", command[0], err)
+			return 1
+		}
+		return 0
+	}
 	if err := syscall.Exec(path, command, childEnv); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: exec %s: %v\n", command[0], err)
 		return 1

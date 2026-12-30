@@ -58,7 +58,7 @@ func nearExpiry(expires, now time.Time) bool {
 // proxyOnlyHeaders are the headers that belong to this connection and not to the service: removed
 // from the forwarded request and from the leftover scan alike. A header taken off one list alone
 // would go upstream (or be scanned) while the other did not see it.
-var proxyOnlyHeaders = [...]string{"Proxy-Authorization", "Proxy-Connection"}
+var proxyOnlyHeaders = [...]string{"Proxy-Authorization", "Proxy-Connection", requests.AirlockPodTokenHeader}
 
 // boundResult records the upstream status and GitHub rate headers before conditional
 // revalidation can replace the response. The body reader finishes the cache result.
@@ -193,6 +193,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// slow exchange could otherwise leave them this bound already ended, and a false ERROR line.
 	// The call carried to the service runs on the call's own context, and its watch reads under a
 	// bound of its own from the context of its grant's entry (readCarried).
+	r.Header.Del(requests.AirlockPodTokenHeader)
+	r = r.WithContext(requests.WithAirlockPodToken(r.Context(), info.podToken))
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
 	connection, removed, err := s.readConnection(reads, info.password)

@@ -879,6 +879,20 @@ go_test_part(
 )
 
 # keep
+go_test_part(
+    name = "cipher_managed_person_pod_test",
+    size = "small",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        "^Test(ManagedAndOrdinaryCommandsUseAirlockTLS|ManagedAirlockRelayReadsCurrentPodProof)$",
+    ],
+    data = _CIPHER_TEST_DATA,
+    deadline = 60,
+    env = _CIPHER_TEST_ENV,
+)
+
+# keep
 exports_files(
     ["testdata/settings-file-keys.json"],
     visibility = ["//packages/cipher-client:__pkg__"],

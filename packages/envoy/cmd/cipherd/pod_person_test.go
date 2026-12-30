@@ -1,18 +1,34 @@
 package main
 
 import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/podperson/podpersontest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -31,19 +47,33 @@ const (
 )
 
 func startPodPersonDirectory(t *testing.T) string {
+	return servePodPersonDirectory(t, func() string { return "12345" })
+}
+
+func servePodPersonDirectory(t *testing.T, ownerID func() string) string {
 	t.Helper()
 	directory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+requesterMintedToken {
 			http.Error(w, `{"error":{"code":401,"errors":[{"reason":"authError"}]}}`, http.StatusUnauthorized)
 			return
 		}
+		id := ownerID()
 		members := []map[string]string{}
 		switch r.URL.Path {
 		case "/admin/directory/v1/groups/" + podPersonEngineering + "/members":
 			members = append(members, map[string]string{"email": podPersonTeam, "type": "GROUP"})
 			if r.URL.Query().Get("includeDerivedMembership") == "true" {
-				members = append(members, map[string]string{"email": personPodPerson, "type": "USER"})
+				members = append(members,
+					map[string]string{"email": personPodPerson, "type": "USER", "id": id},
+					map[string]string{"email": "bob@example.com", "type": "USER", "id": "67890"},
+				)
 			}
+		case "/admin/directory/v1/groups/" + podPersonEngineering + "/members/" + id:
+			_ = json.NewEncoder(w).Encode(map[string]string{"email": personPodPerson, "type": "USER", "id": id, "status": "ACTIVE"})
+			return
+		case "/admin/directory/v1/groups/" + podPersonEngineering + "/members/67890":
+			_ = json.NewEncoder(w).Encode(map[string]string{"email": "bob@example.com", "type": "USER", "id": "67890", "status": "ACTIVE"})
+			return
 		case "/admin/directory/v1/groups/" + podPersonResearch + "/members":
 		default:
 			http.Error(w, `{"error":{"code":404,"errors":[{"reason":"notFound"}]}}`, http.StatusNotFound)
@@ -95,6 +125,705 @@ func TestManagedPersonPodNeedsWorkerProtection(t *testing.T) {
 	if code == 0 || strings.TrimSpace(stdout) != "" || !strings.Contains(stderr, "MANAGED_POD_UNVERIFIED") {
 		t.Fatalf("enroll without worker protection exited %d, stdout %q, stderr %q; want MANAGED_POD_UNVERIFIED and no enrollment", code, stdout, stderr)
 	}
+}
+
+const (
+	managedFixturePod         = "test-ada-16f8b7b420a040e1a72941cda63bfd44"
+	managedFixtureWorkloadAPI = "kueue.example.com/v1"
+	managedFixtureIssuer      = "https://accounts.example.com"
+	managedFixtureLauncher    = "bob@example.com"
+)
+
+type managedFixture struct {
+	podUID           string
+	parentUID        string
+	owner            string
+	workspace        string
+	class            string
+	action           string
+	managerUID       string
+	workloadUID      string
+	workloadOwnerUID string
+	queue            string
+	selectedWorker   string
+}
+
+func (f managedFixture) launchMetadata() map[string]any {
+	return map[string]any{
+		"labels": map[string]string{podperson.OwnerLabel: f.owner, "example.com/session": "16f8b7b4-20a0-40e1-a729-41cda63bfd44"},
+		"annotations": map[string]string{
+			"example.com/owner": f.owner + "@example.com", "example.com/class": f.class, "example.com/launcher": managedFixtureLauncher,
+		},
+	}
+}
+
+func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], tokens map[string]string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+requesterMintedToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		snapshot := current.Load()
+		metadata := snapshot.launchMetadata()
+		metadata["name"], metadata["namespace"] = managedFixturePod, "engineering"
+		parent := podperson.OwnerReference{APIVersion: podperson.SandboxAPIVersion, Kind: "Sandbox", Name: managedFixturePod, UID: snapshot.parentUID, Controller: true}
+		encode := func(body any) { _ = json.NewEncoder(w).Encode(body) }
+		switch r.URL.Path {
+		case "/apis/authentication.k8s.io/v1/tokenreviews":
+			var request struct {
+				Spec struct {
+					Token     string   `json:"token"`
+					Audiences []string `json:"audiences"`
+				} `json:"spec"`
+			}
+			if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&request) != nil || !slices.Equal(request.Spec.Audiences, []string{personPodAudience}) {
+				t.Error("worker received a TokenReview without the configured audience")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			uid, ok := tokens[request.Spec.Token]
+			encode(map[string]any{"kind": "TokenReview", "status": map[string]any{
+				"authenticated": ok, "audiences": []string{personPodAudience}, "user": map[string]any{
+					"username": podPersonAccount, "extra": map[string][]string{
+						"authentication.kubernetes.io/pod-name": {managedFixturePod}, "authentication.kubernetes.io/pod-uid": {uid},
+					},
+				},
+			}})
+		case "/api/v1/namespaces/engineering/pods/" + managedFixturePod:
+			metadata["uid"] = snapshot.podUID
+			metadata["ownerReferences"] = []podperson.OwnerReference{parent}
+			encode(map[string]any{"kind": "Pod", "metadata": metadata, "status": map[string]string{"phase": "Pending"}})
+		case "/apis/" + podperson.SandboxAPIVersion + "/namespaces/engineering/sandboxes/" + managedFixturePod:
+			metadata["uid"] = snapshot.parentUID
+			metadata["labels"].(map[string]string)["example.com/origin"] = "manager"
+			annotations := metadata["annotations"].(map[string]string)
+			annotations["example.com/manager-uid"] = "manager-sandbox-uid"
+			annotations["example.com/workload"] = managedFixturePod
+			encode(map[string]any{
+				"apiVersion": podperson.SandboxAPIVersion, "kind": "Sandbox", "metadata": metadata,
+				"spec": map[string]any{"podTemplate": map[string]any{"metadata": snapshot.launchMetadata()}},
+			})
+		default:
+			const admission = "/apis/admissionregistration.k8s.io/v1/"
+			group, name, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, admission), "/")
+			if r.Method != http.MethodGet || name == "" ||
+				!slices.Contains([]string{"launch", "session", "streams", "launch-binding", "session-binding", "streams-binding"}, name) {
+				t.Errorf("the broker called an unexpected worker path %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			meta := map[string]any{"name": name, "uid": name + "-uid", "generation": 2}
+			switch group {
+			case "validatingadmissionpolicies":
+				encode(map[string]any{"apiVersion": strings.TrimSuffix(strings.TrimPrefix(admission, "/apis/"), "/"),
+					"kind": "ValidatingAdmissionPolicy", "metadata": meta, "spec": map[string]any{"failurePolicy": "Fail"}})
+			case "validatingadmissionpolicybindings":
+				encode(map[string]any{"apiVersion": strings.TrimSuffix(strings.TrimPrefix(admission, "/apis/"), "/"),
+					"kind": "ValidatingAdmissionPolicyBinding", "metadata": meta, "spec": map[string]any{
+						"policyName": strings.TrimSuffix(name, "-binding"), "validationActions": []string{snapshot.action},
+					}})
+			default:
+				t.Errorf("the broker called an unexpected worker API group %s", group)
+				w.WriteHeader(http.StatusBadRequest)
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func managedFixtureManager(t *testing.T, current *atomic.Pointer[managedFixture]) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+requesterMintedToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		snapshot := current.Load()
+		metadata := snapshot.launchMetadata()
+		metadata["name"], metadata["namespace"] = managedFixturePod, "engineering"
+		switch r.URL.Path {
+		case "/apis/" + podperson.SandboxAPIVersion + "/namespaces/engineering/sandboxes/" + managedFixturePod:
+			metadata["uid"] = snapshot.managerUID
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": podperson.SandboxAPIVersion, "kind": "Sandbox", "metadata": metadata,
+				"spec": map[string]any{
+					"managedBy": "example.com/placement", "podTemplate": map[string]any{"metadata": snapshot.launchMetadata()},
+				},
+			})
+		case "/apis/" + managedFixtureWorkloadAPI + "/namespaces/engineering/workloads/" + managedFixturePod:
+			metadata["uid"] = snapshot.workloadUID
+			metadata["ownerReferences"] = []podperson.OwnerReference{{
+				APIVersion: podperson.SandboxAPIVersion, Kind: "Sandbox", Name: managedFixturePod,
+				UID: snapshot.workloadOwnerUID, Controller: true,
+			}}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": managedFixtureWorkloadAPI, "kind": "Workload", "metadata": metadata,
+				"spec": map[string]string{"queueName": snapshot.queue}, "status": map[string]string{"clusterName": snapshot.selectedWorker},
+			})
+		default:
+			t.Errorf("the broker called an unexpected manager path %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+type managedPersonPodBroker struct {
+	podBroker
+	process                    *brokerProcess
+	secrets                    *requesterStore
+	databaseURL                string
+	state                      *atomic.Pointer[managedFixture]
+	live                       managedFixture
+	oldToken, replacementToken string
+}
+
+func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ...string) managedPersonPodBroker {
+	t.Helper()
+	issuer := oidctest.New(t)
+	clusterKey := issuer.PublishKey(t, "worker-key")
+	ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
+	claims := func(uid string) string {
+		subject := issuer.Claims(podPersonAccount, personPodAudience)
+		subject["kubernetes.io"] = map[string]any{"pod": map[string]any{"name": managedFixturePod, "uid": uid}}
+		return issuer.Mint(t, clusterKey, subject)
+	}
+	oldToken, replacementToken := claims("old-pod-uid"), claims("replacement-pod-uid")
+	live := managedFixture{
+		podUID: "old-pod-uid", parentUID: "sandbox-uid", owner: "ada", workspace: "12345", class: "personal", action: "Deny",
+		managerUID: "manager-sandbox-uid", workloadUID: "workload-uid", workloadOwnerUID: "manager-sandbox-uid",
+		queue: "fixture-queue", selectedWorker: "fixture-worker",
+	}
+	state := new(atomic.Pointer[managedFixture])
+	state.Store(&live)
+	worker := managedFixtureAPI(t, state, map[string]string{oldToken: live.podUID, replacementToken: "replacement-pod-uid"})
+	google := startFakeGoogle(t)
+	secrets := &requesterStore{path: filepath.Join(t.TempDir(), "memory-secrets.json"), rows: rows}
+	secrets.write(t)
+	settings, err := json.Marshal(map[string]podperson.ManagedSettings{podPersonCluster: {
+		API: worker.URL, Audience: personPodAudience, Namespaces: []string{"engineering"},
+		NamePrefix: "test-", ClassAnnotation: "example.com/class", ClassValue: "personal", OwnerAnnotation: "example.com/owner",
+		LauncherAnnotation: "example.com/launcher", OwnerIssuer: managedFixtureIssuer, SessionLabel: "example.com/session",
+		ManagerAPI: managedFixtureManager(t, state), ManagerNamespaces: []string{"engineering"},
+		WorkloadVersion: managedFixtureWorkloadAPI, ManagerManagedBy: "example.com/placement",
+		PlacementAnnotation: "example.com/manager-uid", PlacementQueue: live.queue, PlacementWorker: live.selectedWorker,
+		PlacementOriginLabel: "example.com/origin", PlacementOrigin: "manager", PlacementWorkloadAnnotation: "example.com/workload",
+		Protection: []podperson.ProtectionPin{
+			{Policy: podperson.ResourcePin{Name: "launch", UID: "launch-uid", Generation: 2}, Binding: podperson.ResourcePin{Name: "launch-binding", UID: "launch-binding-uid", Generation: 2}},
+			{Policy: podperson.ResourcePin{Name: "session", UID: "session-uid", Generation: 2}, Binding: podperson.ResourcePin{Name: "session-binding", UID: "session-binding-uid", Generation: 2}},
+			{Policy: podperson.ResourcePin{Name: "streams", UID: "streams-uid", Generation: 2}, Binding: podperson.ResourcePin{Name: "streams-binding", UID: "streams-binding-uid", Generation: 2}},
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, giveUp := brokerGivingUp(t)
+	databaseURL := storetest.URL(t)
+	env := append([]string{
+		giveUp,
+		"BROKER_DATABASE_URL=" + databaseURL,
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + secrets.path,
+		"BROKER_K8S_OIDC_ISSUER=" + podPersonCluster + "=" + issuer.URL(),
+		"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
+		"BROKER_PERSON_ROSTER_GROUPS=engineering=" + podPersonEngineering,
+		"BROKER_PERSON_POD_ISSUER=" + podPersonCluster,
+		"BROKER_PERSON_POD_API=" + worker.URL,
+		"BROKER_PERSON_POD_ACCOUNT=" + podPersonClusterReader,
+		"BROKER_PERSON_DOMAIN=example.com",
+		"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader,
+		"BROKER_DIRECTORY_URL=" + servePodPersonDirectory(t, func() string { return state.Load().workspace }),
+		"BROKER_SIGNIN_ISSUER=" + issuer.URL(),
+		"BROKER_SIGNIN_CLIENT_ID=" + ciphertest.SignInClientID,
+		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + signInClientSecretFile(t),
+		"BROKER_SIGNIN_DOMAIN=" + ciphertest.SignInDomain,
+		"BROKER_MANAGED_PERSON_PODS=" + string(settings),
+	}, google.env()...)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, extraEnv...)})
+	broker.AwaitRecord(t, "group members read", map[string]any{"group": podPersonEngineering, "result": "ok"})
+	recordManagedFixtureOwnerSignIn(t, databaseURL, live.workspace)
+	return managedPersonPodBroker{
+		podBroker: podBroker{t: t, base: "http://" + broker.Addr, issuer: issuer, key: clusterKey, audience: personPodAudience},
+		process: broker, secrets: secrets, databaseURL: databaseURL, state: state, live: live,
+		oldToken: oldToken, replacementToken: replacementToken,
+	}
+}
+
+func recordManagedFixtureOwnerSignIn(t *testing.T, databaseURL, subject string) {
+	t.Helper()
+	db := connectToBroker(t, databaseURL)
+	key := proofKey(t)
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	_, err = store.RecordPersonSignIn(t.Context(), tx, store.SignInTrade{
+		Person: personPodPerson, Thumbprint: thumbprint, MachineAccount: "machine@example.com",
+		Account: store.IssuerSubject{Issuer: managedFixtureIssuer, Subject: subject},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (b managedPersonPodBroker) managedLogin(token string) (launcher, int, []byte) {
+	t := b.t
+	t.Helper()
+	key := proofKey(t)
+	loginRequest, err := record.Sign(key, b.base, []record.AuthorizationDetail{
+		{Type: record.KindLauncherCredential, Identifier: "fixture-workload", Service: "person"},
+	}, "", "", nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, response := b.post("/v1/launcher-credentials/token", nil, map[string]string{"token": token, "request": loginRequest})
+	var login struct{ CredentialID string `json:"credential_id"` }
+	b.decode(response, &login)
+	return launcher{key: key, credentialID: login.CredentialID}, status, response
+}
+
+func (b managedPersonPodBroker) enrol(token, uid string) pod {
+	t := b.t
+	t.Helper()
+	by, status, response := b.managedLogin(token)
+	if status != http.StatusOK || by.credentialID == "" {
+		t.Fatalf("managed login got %d %s; want 200 with a credential ID", status, response)
+	}
+	sessionKey := proofKey(t)
+	thumbprint, err := proof.Thumbprint(&sessionKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	presented, err := proof.SignLauncher(by.key, by.credentialID, http.MethodPost, b.base+"/v1/enrollments", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, response = b.post("/v1/enrollments", map[string]string{"Proof": presented},
+		map[string]string{"kind": "pod", "runtime_id": uid, "thumbprint": thumbprint, "pod_token": token})
+	var enrolled struct{ EnrollmentID string `json:"enrollment_id"` }
+	if status != http.StatusCreated {
+		t.Fatalf("enroll got %d %s; want 201", status, response)
+	}
+	b.decode(response, &enrolled)
+	return pod{runtimeID: uid, key: sessionKey, enrollmentID: enrolled.EnrollmentID}
+}
+
+func (b managedPersonPodBroker) release(key *ecdsa.PrivateKey, enrollment, id, token string) (int, []byte) {
+	t := b.t
+	t.Helper()
+	path := "/v1/grants/" + id + "/values"
+	presented, err := proof.Sign(key, enrollment, http.MethodPost, b.base+path, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.post(path, map[string]string{"Proof": presented, oauthwire.ManagedPodProofHeader: token}, nil)
+}
+
+func TestManagedPersonPodRechecksCredentialDeliveryAndRenewal(t *testing.T) {
+	t.Parallel()
+	b := startManagedPersonPodBroker(t, []memory.Secret{
+		requesterRow(personPodSecret, personPodPerson, policy.TierAgent, personPodSecretValue, nil),
+		requesterRow(podPersonHumanSecret, personPodPerson, policy.TierHuman, "approved-fixture-value", nil),
+	})
+	live, state := b.live, b.state
+	oldToken, replacementToken := b.oldToken, b.replacementToken
+	enrol, release := b.enrol, b.release
+	displayPeer := live
+	displayPeer.owner = "bob"
+	state.Store(&displayPeer)
+	if refused, status, body := b.managedLogin(oldToken); status != http.StatusForbidden ||
+		!strings.Contains(string(body), "MANAGED_POD_UNVERIFIED") || refused.credentialID != "" {
+		t.Fatalf("the reserved owner's launch with another active member as display owner got %d %s; want refusal with no credential", status, body)
+	}
+	db := connectToBroker(t, b.databaseURL)
+	var issued bool
+	if err := db.QueryRow(t.Context(), `select exists(select 1 from launcher_credentials where pod_uid=$1)`, live.podUID).Scan(&issued); err != nil || issued {
+		t.Fatalf("the mismatched display owner left a launcher credential: issued=%t, read error %v", issued, err)
+	}
+	state.Store(&live)
+	pod := enrol(oldToken, live.podUID)
+	var recipient podperson.Recipient
+	if err := db.QueryRow(t.Context(), `select managed_recipient from enrollments where id=$1`, pod.enrollmentID).Scan(&recipient); err != nil {
+		t.Fatalf("read the enrollment's verified recipient: %v", err)
+	}
+	if recipient.Owner != personPodPerson || recipient.OwnerIssuer != managedFixtureIssuer ||
+		recipient.OwnerSubject != "12345" || recipient.WorkspaceID != "12345" || recipient.PodUID != live.podUID ||
+		recipient.Parent.UID != live.parentUID || recipient.Launcher != managedFixtureLauncher {
+		t.Fatal("the enrollment did not retain the verified owner, launch, Pod and parent")
+	}
+	immediate := b.ask(pod, personPodSecret)
+	if immediate.State != "granted" || immediate.GrantID == nil {
+		t.Fatal("the verified selected owner did not get an immediate grant")
+	}
+	status, response := release(pod.key, pod.enrollmentID, *immediate.GrantID, oldToken)
+	if status != http.StatusOK || !strings.Contains(string(response), personPodSecretValue) {
+		t.Fatalf("release to the verified pending Pod got %d %s; want its value", status, response)
+	}
+	status, response = release(pod.key, pod.enrollmentID, *immediate.GrantID, "")
+	if status != http.StatusForbidden || !strings.Contains(string(response), "MANAGED_POD_PROOF_REQUIRED") {
+		t.Fatalf("grant release with enrollment proof alone got %d %s; want MANAGED_POD_PROOF_REQUIRED", status, response)
+	}
+	status, response = release(pod.key, pod.enrollmentID, *immediate.GrantID, replacementToken)
+	if status != http.StatusForbidden || !strings.Contains(string(response), "MANAGED_POD_UNVERIFIED") {
+		t.Fatalf("another Pod token with enrollment proof got %d %s; want MANAGED_POD_UNVERIFIED", status, response)
+	}
+	renewPath := "/v1/enrollments/" + pod.enrollmentID + "/renew"
+	if status, response := b.signed(pod, renewPath, map[string]string{"pod_token": oldToken}); status != http.StatusOK {
+		t.Fatalf("verified Pod renewal got %d %s; want 200", status, response)
+	}
+	request, err := record.Sign(pod.key, b.base, []record.AuthorizationDetail{
+		{Type: record.KindAgentSecret, Identifier: podPersonHumanSecret, Actions: []string{"inject"}},
+	}, "run a fixture command after approval", "", nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, response = b.signed(pod, "/v1/requests", map[string]any{"request": request, "session_id": nil})
+	var pending struct {
+		RequestID string `json:"request_id"`
+		RecordID  string `json:"record_id"`
+		State     string `json:"state"`
+	}
+	b.decode(response, &pending)
+	if status != http.StatusOK || pending.State != "pending" || pending.RequestID == "" || pending.RecordID == "" {
+		t.Fatalf("request for human approval got %d %s; want a pending request", status, response)
+	}
+	ciphertest.Decide(t, b.base, b.issuer, personPodPerson, pending.RecordID, true)
+	calls := ciphertest.NewClient(t, b.base, b.process.Addr)
+	status, response = calls.Session(t, pod.key, pod.enrollmentID, http.MethodGet, "/v1/requests/"+pending.RequestID, nil)
+	var approved requestReply
+	b.decode(response, &approved)
+	if status != http.StatusOK || approved.State != "granted" || approved.GrantID == nil {
+		t.Fatalf("approved request got %d %s; want a granted request", status, response)
+	}
+	for _, changed := range []struct {
+		name string
+		change func(*managedFixture)
+	}{
+		{"parent replacement", func(next *managedFixture) { next.parentUID = "new-parent-uid" }},
+		{"workspace account replacement", func(next *managedFixture) { next.workspace = "different-workspace-id" }},
+		{"ordinary class", func(next *managedFixture) { next.class = "ordinary" }},
+		{"binding reduced to warn", func(next *managedFixture) { next.action = "Warn" }},
+		{"manager Sandbox replacement", func(next *managedFixture) { next.managerUID = "new-manager-uid" }},
+		{"Workload replacement", func(next *managedFixture) { next.workloadUID = "new-workload-uid" }},
+		{"different Workload owner", func(next *managedFixture) { next.workloadOwnerUID = "other-owner-uid" }},
+		{"different placement queue", func(next *managedFixture) { next.queue = "other-queue" }},
+		{"placement moved to another worker", func(next *managedFixture) { next.selectedWorker = "other-worker" }},
+		{"pod replacement", func(next *managedFixture) { next.podUID = "replacement-pod-uid" }},
+	} {
+		next := live
+		changed.change(&next)
+		state.Store(&next)
+		status, response := release(pod.key, pod.enrollmentID, *immediate.GrantID, oldToken)
+		if status != http.StatusForbidden || strings.Contains(string(response), personPodSecretValue) {
+			t.Fatalf("%s: release got %d %s; want 403 and no value", changed.name, status, response)
+		}
+		if status, response := b.signed(pod, renewPath, map[string]string{"pod_token": oldToken}); status != http.StatusForbidden {
+			t.Fatalf("%s: renewal got %d %s; want 403", changed.name, status, response)
+		}
+	}
+	status, response = release(pod.key, pod.enrollmentID, *approved.GrantID, oldToken)
+	if status != http.StatusForbidden || strings.Contains(string(response), "approved-fixture-value") {
+		t.Fatalf("replaced recipient redeeming the approved request got %d %s; want 403 and no value", status, response)
+	}
+	replacement := enrol(replacementToken, "replacement-pod-uid")
+	grant := b.ask(replacement, personPodSecret)
+	if grant.GrantID == nil {
+		t.Fatal("the current Pod did not get a grant after proving its own identity")
+	}
+	if status, response := release(replacement.key, replacement.enrollmentID, *grant.GrantID, replacementToken); status != http.StatusOK {
+		t.Fatalf("verified replacement release got %d %s; want 200", status, response)
+	}
+}
+
+func TestManagedPersonPodOwnerRequiresCurrentVerifiedSignIn(t *testing.T) {
+	t.Parallel()
+	b := startManagedPersonPodBroker(t, nil)
+	owner := b.enrol(b.oldToken, b.live.podUID)
+	renewPath := "/v1/enrollments/" + owner.enrollmentID + "/renew"
+	renew := func(want int) {
+		t.Helper()
+		status, body := b.signed(owner, renewPath, map[string]string{"pod_token": b.oldToken})
+		if status != want || want == http.StatusForbidden && !strings.Contains(string(body), "MANAGED_POD_UNVERIFIED") {
+			t.Fatalf("renewal answered %d %s; want %d", status, body, want)
+		}
+	}
+	renew(http.StatusOK)
+
+	changed := b.live
+	changed.workspace = "24680"
+	b.state.Store(&changed)
+	renew(http.StatusForbidden)
+	newPod := changed
+	newPod.podUID = "replacement-pod-uid"
+	b.state.Store(&newPod)
+	if refused, status, body := b.managedLogin(b.replacementToken); status != http.StatusForbidden ||
+		!strings.Contains(string(body), "MANAGED_POD_UNVERIFIED") || refused.credentialID != "" {
+		t.Fatalf("issue for the same email and a new Directory subject got %d %s; want refusal without a credential", status, body)
+	}
+
+	b.state.Store(&b.live)
+	renew(http.StatusOK)
+	recordManagedFixtureOwnerSignIn(t, b.databaseURL, changed.workspace)
+	renew(http.StatusForbidden)
+}
+
+type managedAirlockGrant struct {
+	id, password, placeholder string
+}
+
+func (b managedPersonPodBroker) airlockGrant(recipient pod, name, podProof string) managedAirlockGrant {
+	b.t.Helper()
+	granted := b.ask(recipient, name)
+	if granted.State != "granted" || granted.GrantID == nil {
+		b.t.Fatalf("request for %s did not grant an Airlock value", name)
+	}
+	status, body := b.release(recipient.key, recipient.enrollmentID, *granted.GrantID, podProof)
+	if status != http.StatusOK {
+		b.t.Fatalf("grant release for %s got %d %s; want 200", name, status, body)
+	}
+	var release struct {
+		Airlock *struct {
+			ProxyPassword   string `json:"proxy_password"`
+			RequirePodProof bool   `json:"require_pod_proof"`
+			Names           map[string]struct {
+				Slots map[string]string `json:"slots"`
+			} `json:"names"`
+		} `json:"airlock"`
+	}
+	b.decode(body, &release)
+	if release.Airlock == nil || release.Airlock.ProxyPassword == "" ||
+		release.Airlock.Names[name].Slots[requests.SlotValue] == "" || release.Airlock.RequirePodProof != (podProof != "") {
+		b.t.Fatalf("grant release for %s did not issue the expected Airlock credential", name)
+	}
+	return managedAirlockGrant{*granted.GrantID, release.Airlock.ProxyPassword, release.Airlock.Names[name].Slots[requests.SlotValue]}
+}
+
+func managedProxyTransport(addr string, roots *x509.CertPool, grant managedAirlockGrant, podProof string) *http.Transport {
+	endpoint := &url.URL{Scheme: "https", Host: addr, User: url.UserPassword("agent", grant.password)}
+	return &http.Transport{
+		Proxy:           http.ProxyURL(endpoint),
+		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		GetProxyConnectHeader: func(context.Context, *url.URL, string) (http.Header, error) {
+			header := make(http.Header)
+			if podProof != "" {
+				header.Set(oauthwire.ManagedPodProofHeader, podProof)
+			}
+			return header, nil
+		},
+	}
+}
+
+func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
+	t.Parallel()
+	const host = "managed.airlock.test"
+	const source = "AIRLOCK_APP"
+	const readProfile = "AIRLOCK_APP_READ"
+	const repositoryProfile = "AIRLOCK_APP_PROOFS"
+	const unverified = "MANAGED_POD_UNVERIFIED"
+	github, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(github.Close)
+	provider := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
+		Installations: map[string]int64{"acme-org": 7}, DistinctTokens: true,
+	})
+	github.AnswerWith(provider.Answer)
+	isMint := func(seen proxyrulestest.Request) bool {
+		return seen.Method == http.MethodPost && strings.HasSuffix(seen.Path, "/access_tokens")
+	}
+	mints := func() int {
+		count := 0
+		for _, seen := range github.Requests() {
+			if isMint(seen) {
+				count++
+			}
+		}
+		return count
+	}
+	upstream, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{host}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(upstream.Close)
+	upstreamCA := filepath.Join(t.TempDir(), "upstream-ca.pem")
+	writeWhole(t, upstreamCA, string(upstream.Authority().CertificatePEM()))
+	certFile, keyFile := airlockCAFiles(t)
+	listenerCert, listenerKey, roots := writeAirlockKeyPair(t)
+	authority, err := os.ReadFile(certFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !roots.AppendCertsFromPEM(authority) {
+		t.Fatal("could not read the fixture Airlock's authority")
+	}
+	app := policytest.TypeValue(policy.TypeGitHubApp)
+	b := startManagedPersonPodBroker(t, []memory.Secret{
+		requesterRow(source, policy.OwnerShared, policy.TierAgent, app, map[string]string{
+			policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: "acme-org", policy.TagProxy: rereadKind,
+		}),
+	},
+		"BROKER_SERVICE_LOGINS="+rereadService+"="+rereadLoginAccount,
+		"BROKER_SERVICES="+rereadService+"="+rereadPodAccount,
+		"BROKER_AIRLOCK_PROXY_URL=http://127.0.0.1:13381",
+		"BROKER_AIRLOCK_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_AIRLOCK_CA_CERT_FILE="+certFile,
+		"BROKER_AIRLOCK_CA_KEY_FILE="+keyFile,
+		"BROKER_AIRLOCK_TLS_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_AIRLOCK_TLS_CERT_FILE="+listenerCert,
+		"BROKER_AIRLOCK_TLS_KEY_FILE="+listenerKey,
+		"BROKER_AIRLOCK_TEST_GITHUB_API_BASE="+github.URL(),
+		"BROKER_AIRLOCK_TEST_RESOLVE="+host+"="+upstream.Addr(),
+		"BROKER_AIRLOCK_TEST_DIAL_ALLOW="+host+":443",
+		"BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE="+upstreamCA,
+		"BROKER_PROFILES_FILE="+profilesFile(t, policytest.KindsFileOf(rereadKinds(t, []string{host}, `[{"method":"GET","pathPrefix":"/v1/"}]`),
+			`{"name":"AIRLOCK_APP_READ","source":"AIRLOCK_APP","github":{"accounts":["acme-org"],"permissions":{"contents":"read","metadata":"read"},"value":"token"}}`,
+			`{"name":"AIRLOCK_APP_PROOFS","source":"AIRLOCK_APP","github":{"accounts":["acme-org"],"repositories":["acme-org/proofs"],"permissions":{"contents":"read","metadata":"read"},"value":"token"}}`)),
+	)
+	line := b.process.AwaitRecord(t, "airlock TLS proxy listening", nil)
+	addr, _ := line["addr"].(string)
+	if addr == "" {
+		t.Fatal("the broker did not bind its TLS proxy")
+	}
+	reread := &airlockRereadRig{t: t, broker: b.process, databaseURL: b.databaseURL, db: connectToBroker(t, b.databaseURL)}
+	replacement := b.live
+	replacement.podUID = "replacement-pod-uid"
+	var replaceOnMint atomic.Bool
+	github.AnswerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
+		if isMint(seen) && replaceOnMint.Swap(false) {
+			b.state.Store(&replacement)
+		}
+		return provider.Answer(w, r, seen)
+	})
+	proxyClient := func(grant managedAirlockGrant, podProof string) proxied {
+		transport := managedProxyTransport(addr, roots, grant, podProof)
+		t.Cleanup(transport.CloseIdleConnections)
+		return proxied{grantID: grant.id, placeholder: grant.placeholder, client: &http.Client{Transport: transport, Timeout: 30 * time.Second}}
+	}
+	refusedCONNECT := func(grant managedAirlockGrant, podProof, wantCode string) {
+		t.Helper()
+		transport := managedProxyTransport(addr, roots, grant, podProof)
+		defer transport.CloseIdleConnections()
+		var status int
+		var code, forwarded string
+		transport.OnProxyConnectResponse = func(_ context.Context, _ *url.URL, _ *http.Request, response *http.Response) error {
+			status, code, forwarded = response.StatusCode, response.Header.Get("Cipher-Proxy-Code"), response.Header.Get("Cipher-Proxy-Forwarded")
+			return nil
+		}
+		client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
+		response, err := client.Get("https://" + host + "/v1/refused-connect")
+		if response != nil {
+			response.Body.Close()
+		}
+		if err == nil || status != http.StatusForbidden || code != wantCode || forwarded != "false" {
+			t.Fatalf("CONNECT answered %d %s, forwarded %q, client error %v; want proxy 403 %s", status, code, forwarded, err, wantCode)
+		}
+	}
+	requireOrigin := func(client proxied, path string, reused bool) {
+		t.Helper()
+		seenBefore := len(upstream.Requests())
+		response, body, joined := cacheCall(t, client, host, path)
+		if response.StatusCode != http.StatusOK || response.Header.Get("Cipher-Proxy-Forwarded") != "true" || reused != joined {
+			t.Fatalf("GET %s answered %d (%s), reused=%t; want a forwarded 200, reused=%t", path, response.StatusCode, body, joined, reused)
+		}
+		seen := upstream.Requests()[seenBefore:]
+		if len(seen) != 1 || seen[0].Path != path || !strings.HasPrefix(authorizationOf(seen), "Bearer ") ||
+			strings.Contains(authorizationOf(seen), client.placeholder) || len(seen[0].Header.Values(oauthwire.ManagedPodProofHeader)) != 0 {
+			t.Fatalf("GET %s did not reach the origin with only the minted credential", path)
+		}
+	}
+	requireRefused := func(client proxied, path string, reused bool) {
+		t.Helper()
+		seenBefore := len(upstream.Requests())
+		response, body, joined := cacheCall(t, client, host, path)
+		if response.StatusCode != http.StatusForbidden || response.Header.Get("Cipher-Proxy-Code") != unverified ||
+			response.Header.Get("Cipher-Proxy-Forwarded") != "false" || len(upstream.Requests()) != seenBefore || reused != joined {
+			t.Fatalf("GET %s answered %d (%s), reused=%t; want proxy 403 %s and zero origin calls, reused=%t", path, response.StatusCode, body, joined, unverified, reused)
+		}
+	}
+
+	ordinary := b.enroll(b.logIn(rereadService, rereadLoginAccount), "ordinary-pod", rereadPodAccount, "")
+	ordinaryGrant := b.airlockGrant(ordinary, readProfile, "")
+	requireOrigin(proxyClient(ordinaryGrant, ""), "/v1/ordinary", false)
+
+	managed := b.enrol(b.oldToken, b.live.podUID)
+	grant := b.airlockGrant(managed, readProfile, b.oldToken)
+	beforeMints, beforeOrigin := mints(), len(upstream.Requests())
+	refusedCONNECT(grant, "", "MANAGED_POD_PROOF_REQUIRED")
+	refusedCONNECT(grant, b.replacementToken, unverified)
+	if mints() != beforeMints || len(upstream.Requests()) != beforeOrigin {
+		t.Fatal("a refused CONNECT minted or reached the origin")
+	}
+	hot := proxyClient(grant, b.oldToken)
+	requireOrigin(hot, "/v1/managed-first", false)
+	requireOrigin(hot, "/v1/managed-cached", true)
+	if got := mints() - beforeMints; got != 1 {
+		t.Fatalf("first and cached calls minted %d provider tokens; want one", got)
+	}
+	reread.requireReads(hot, 1, "after the first and cached calls")
+	b.state.Store(&replacement)
+	requireRefused(hot, "/v1/cached-after-replacement", true)
+	if mints() != beforeMints+1 {
+		t.Fatal("refusing the cached value minted another provider token")
+	}
+	reread.requireReads(hot, 1, "after refusing the cached value")
+	b.state.Store(&b.live)
+
+	race := b.ask(managed, repositoryProfile)
+	if race.State != "granted" || race.GrantID == nil {
+		t.Fatal("request for the repository profile did not grant")
+	}
+	replaceOnMint.Store(true)
+	beforeMints = mints()
+	status, body := b.release(managed.key, managed.enrollmentID, *race.GrantID, b.oldToken)
+	var refusal struct {
+		Code    string          `json:"code"`
+		Airlock json.RawMessage `json:"airlock"`
+		Values  json.RawMessage `json:"values"`
+	}
+	b.decode(body, &refusal)
+	if status != http.StatusForbidden || refusal.Code != unverified || refusal.Airlock != nil || refusal.Values != nil || mints() != beforeMints+1 {
+		t.Fatalf("release during a provider mint answered %d %s; want one mint and 403 without a credential", status, refusal.Code)
+	}
+	var used int
+	if err := reread.db.QueryRow(t.Context(), `select count(*) from audit where kind='grant.used' and grant_id=$1`, *race.GrantID).Scan(&used); err != nil || used != 0 {
+		t.Fatalf("release refused after mint wrote %d grant.used rows, read error %v; want none", used, err)
+	}
+	b.state.Store(&b.live)
+
+	b.secrets.rows[0].Value = app + " "
+	b.secrets.write(t)
+	reread.reread(source)
+	replaceOnMint.Store(true)
+	beforeMints = mints()
+	requireRefused(proxyClient(grant, b.oldToken), "/v1/remint-during-replacement", false)
+	if mints() != beforeMints+1 {
+		t.Fatal("the stale cache generation did not reach a provider remint")
+	}
+	reread.requireReads(hot, 1, "after refusing the freshly minted value")
+	beforeOrigin = len(upstream.Requests())
+	refusedCONNECT(grant, b.oldToken, unverified)
+	refusedCONNECT(grant, b.replacementToken, unverified)
+	if mints() != beforeMints+1 || len(upstream.Requests()) != beforeOrigin {
+		t.Fatal("a placeholder from before replacement minted again or reached the origin")
+	}
+
+	current := b.enrol(b.replacementToken, replacement.podUID)
+	fresh := b.airlockGrant(current, readProfile, b.replacementToken)
+	requireOrigin(proxyClient(fresh, b.replacementToken), "/v1/new-recipient", false)
 }
 
 func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {

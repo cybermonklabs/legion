@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // writeGitHubAppRefusal answers a github_app field the broker does not answer
@@ -741,7 +742,15 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	if r.ContentLength != 0 && !readJSON(w, r, &body, "INVALID_RELEASE") {
 		return
 	}
+	proofs := r.Header.Values(oauthwire.ManagedPodProofHeader)
+	if len(proofs) > 1 {
+		writeError(w, http.StatusBadRequest, "INVALID_RELEASE", "send one projected pod proof")
+		return
+	}
 	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason}
+	if len(proofs) == 1 {
+		call.PodToken = proofs[0]
+	}
 	var release requests.Release
 	var err error
 	var narrowing *requests.GitHubAppNarrowing
@@ -754,6 +763,13 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 		release, err = s.deps.Machine.ValuesNarrowed(r.Context(), id, enrollmentID, call, asked)
 	} else {
 		release, err = s.deps.Machine.Values(r.Context(), id, enrollmentID, call)
+	}
+	if answered, _ := writePodPersonRefusal(w, err); answered {
+		return
+	}
+	if errors.Is(err, oidc.ErrIssuerUnavailable) {
+		refuseIssuerUnavailable(w, "verify the credential recipient", err)
+		return
 	}
 	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) || writePolicyStale(w, "read grant values", err) {
 		return
@@ -854,5 +870,6 @@ func airlockReleaseOf(release *requests.AirlockRelease) *oauthwire.AirlockReleas
 	for name, held := range release.Names {
 		names[name] = oauthwire.AirlockName(held)
 	}
-	return &oauthwire.AirlockRelease{ProxyURL: release.ProxyURL, CACertificate: release.CACertificate, ProxyPassword: release.ProxyPassword, Names: names}
+	return &oauthwire.AirlockRelease{ProxyURL: release.ProxyURL, CACertificate: release.CACertificate,
+		ProxyPassword: release.ProxyPassword, Names: names, RequirePodProof: release.RequirePodProof}
 }

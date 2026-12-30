@@ -4,6 +4,7 @@ go_library(
     name = "podperson",
     srcs = [
         "apiserver.go",
+        "managed.go",
         "podperson.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/podperson",

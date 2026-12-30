@@ -379,10 +379,10 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	var live bool
 	enr := &r.enr
 	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, `+grantAndEnrollmentLive("g", "e")+`,
-		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects
+		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects, e.managed_recipient is not null
 		from grants g join enrollments e on e.id=g.enrollment_id join requests r on r.id=g.request_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where g.id=$1`, grantID).
-		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects)
+		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects, &enr.managedRecipient)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return releaseReads{}, ErrGrantNotLive
 	}
@@ -598,6 +598,10 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 	if err != nil {
 		return Release{}, err
 	}
+	managed, err := m.verifyReleaseRecipient(ctx, checked.enr, call.PodToken)
+	if err != nil {
+		return Release{}, err
+	}
 	asked := ""
 	if narrowing != nil {
 		if asked, err = m.narrowedRelease(ctx, checked, *narrowing); err != nil {
@@ -637,6 +641,13 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 	release := Release{Values: values, Expires: checked.expires, GitHubLeftOut: leftOut, Locations: grantLocations(checked.granted)}
 	if len(splits) > 0 {
 		if release.Airlock, err = m.airlockRelease(ctx, grantID, checked.expires, splits, checked.set.ProxyRules()); err != nil {
+			m.giveBack(ctx, read)
+			return Release{}, err
+		}
+		release.Airlock.RequirePodProof = managed
+	}
+	if managed {
+		if _, err := m.verifyReleaseRecipient(ctx, checked.enr, call.PodToken); err != nil {
 			m.giveBack(ctx, read)
 			return Release{}, err
 		}

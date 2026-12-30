@@ -171,6 +171,7 @@ const ReleasedMessage = "broker: released a grant"
 type ReleaseCall struct {
 	Command []string
 	Reason  string
+	PodToken string
 }
 
 // grantUse is one release as its grant.used row and its ReleasedMessage line record it, beside

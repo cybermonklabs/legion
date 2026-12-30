@@ -953,6 +953,7 @@ type Config struct {
 	// get of pods in the roster namespaces alone. The broker mints its access token at IAM's
 	// generateAccessToken, as it mints the directory reader's.
 	PersonPodAccount string
+	ManagedPersonPods map[string]podperson.ManagedSettings
 	// BROKER_PERSON_DOMAIN: the one domain whose people the broker writes containers for
 	// (BROKER_PERSON_CONTAINERS) and whose people a person's pod acts for
 	// (BROKER_PERSON_ROSTER_GROUPS), a lowercase domain name such as example.com. A person signed
@@ -2143,6 +2144,42 @@ func parsePersonContainers(containers, domain string, pods bool) ([]policy.Conta
 		return nil, "", fmt.Errorf("BROKER_PERSON_DOMAIN must be one lowercase domain name, such as example.com, got %q", domain)
 	}
 	return kinds, domain, nil
+}
+
+func parseManagedPersonPods(cfg *Config, raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	const setting = "BROKER_MANAGED_PERSON_PODS"
+	if err := json.Unmarshal([]byte(raw), &cfg.ManagedPersonPods); err != nil || len(cfg.ManagedPersonPods) == 0 {
+		return fmt.Errorf("%s needs a JSON object keyed by worker issuer", setting)
+	}
+	workloadVersion := regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*/v[0-9]+((alpha|beta)[0-9]+)?$`)
+	for issuer, worker := range cfg.ManagedPersonPods {
+		if holders, err := cfg.Identity.PodEntryIssuers(setting, issuer, issuer); issuer == "" || err != nil || len(holders) != 1 {
+			return fmt.Errorf("%s needs one configured named issuer for each worker", setting)
+		}
+		if len(worker.Namespaces) == 0 || slices.ContainsFunc(worker.Namespaces, func(ns string) bool { return cfg.PersonRosters[ns] == "" }) {
+			return fmt.Errorf("%s needs a configured roster for each managed namespace", setting)
+		}
+		for _, endpoint := range []string{worker.API, worker.ManagerAPI} {
+			if endpoint == "" {
+				continue
+			}
+			parsed, err := url.Parse(endpoint)
+			if err != nil || !signInIssuerOK(endpoint) || parsed.User != nil || strings.TrimRight(parsed.Path, "/") != "" ||
+				parsed.RawQuery != "" || parsed.Fragment != "" || parsed.ForceQuery {
+				return fmt.Errorf("%s needs API origins using HTTPS or loopback HTTP", setting)
+			}
+		}
+		if worker.Audience != "" && !slices.Contains(cfg.Identity.PodAudiences(), worker.Audience) {
+			return fmt.Errorf("%s needs a configured broker audience for each worker", setting)
+		}
+		if worker.ManagerAPI != "" && (len(worker.ManagerNamespaces) == 0 || !workloadVersion.MatchString(worker.WorkloadVersion)) {
+			return fmt.Errorf("%s needs manager namespaces and the Workload API version beside a manager API origin", setting)
+		}
+	}
+	return nil
 }
 
 func parsePersonPods(cfg *Config, getenv func(string) string) error {
@@ -3409,6 +3446,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if err := parsePersonPods(&cfg, getenv); err != nil {
+		return Config{}, err
+	}
+	if err := parseManagedPersonPods(&cfg, getenv("BROKER_MANAGED_PERSON_PODS")); err != nil {
 		return Config{}, err
 	}
 	if err := personPodAccountRefusal(&cfg); err != nil {

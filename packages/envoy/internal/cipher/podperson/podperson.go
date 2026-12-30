@@ -56,8 +56,12 @@ type Review struct {
 }
 
 type Pod struct {
+	Name, Namespace   string
+	Deleting          bool
+	Phase             string
 	UID               string
 	Labels            map[string]string
+	Annotations       map[string]string
 	CreationTimestamp string
 	OwnerReferences   []OwnerReference
 }
@@ -80,7 +84,12 @@ type Sandbox struct {
 	Namespace   string
 	UID         string
 	Deleting    bool
+	Labels      map[string]string
+	ManagedBy   string
 	Annotations map[string]string
+
+	TemplateLabels      map[string]string
+	TemplateAnnotations map[string]string
 }
 
 type Cluster interface {
@@ -101,6 +110,9 @@ type Persons struct {
 	// SandboxAttestedAfter names only namespaces of Issuer where admission protects Pod
 	// controller references. Pods created at or before the cutover cannot attest a Sandbox.
 	SandboxAttestedAfter map[string]time.Time
+	Workers              map[string]ManagedWorker
+	LiveVerifiedSubject  func(ctx context.Context, person, issuer string) (string, error)
+	SubjectReplaced      func(ctx context.Context, person, issuer, subject string) (bool, error)
 }
 
 func Namespace(subject string) string {
@@ -128,7 +140,7 @@ func (p *Persons) NotRostered(issuer, subject string) string {
 		return RosterSetting + " names no namespace, so no pod acts for a person"
 	case p.Named[subject] != "":
 		return p.Named[subject]
-	case issuer == "" || issuer != p.Issuer:
+	case issuer == "" || (issuer != p.Issuer && !p.Managed(issuer, subject)):
 		return fmt.Sprintf("its token is of the issuer %q, and a person's pods run on the cluster %q (BROKER_PERSON_POD_ISSUER)", issuer, p.Issuer)
 	case namespace == "":
 		return fmt.Sprintf("%s is no Kubernetes ServiceAccount", subject)
@@ -186,7 +198,7 @@ func SessionName(podUID string) string {
 }
 
 func (p *Persons) PersonOfPod(ctx context.Context, token string, pod identity.PodClaims) (string, error) {
-	return p.personOfPod(ctx, token, pod, nil, nil, false)
+	return p.personOfPod(ctx, token, pod, nil, nil, false, nil)
 }
 
 // PersonOfPodForExchange returns the same person decision, with the pod's Sandbox and the session
@@ -194,7 +206,7 @@ func (p *Persons) PersonOfPod(ctx context.Context, token string, pod identity.Po
 // controller reference authoritative and the cluster proves both.
 func (p *Persons) PersonOfPodForExchange(ctx context.Context, token string, pod identity.PodClaims) (string, identity.SandboxAssignment, error) {
 	var sandbox identity.SandboxAssignment
-	person, err := p.personOfPod(ctx, token, pod, nil, &sandbox, false)
+	person, err := p.personOfPod(ctx, token, pod, nil, &sandbox, false, nil)
 	return person, sandbox, err
 }
 
@@ -204,18 +216,27 @@ func (p *Persons) PersonOfPodForExchange(ctx context.Context, token string, pod 
 // name it is given.
 func (p *Persons) PersonOfPodWithSnapshot(ctx context.Context, token string, pod identity.PodClaims, snapshot RosterSnapshot) (string, identity.SandboxAssignment, error) {
 	var sandbox identity.SandboxAssignment
-	person, err := p.personOfPod(ctx, token, pod, &snapshot, &sandbox, true)
+	person, err := p.personOfPod(ctx, token, pod, &snapshot, &sandbox, true, nil)
 	return person, sandbox, err
 }
 
-func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot, sandbox *identity.SandboxAssignment, sandboxAnswered bool) (string, error) {
+func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot, sandbox *identity.SandboxAssignment, sandboxAnswered bool, recipient **Recipient) (string, error) {
 	if reason := p.NotRostered(pod.Issuer, pod.Subject); reason != "" {
 		return "", fmt.Errorf("%w: %s: %s", ErrNotRostered, pod.Subject, reason)
 	}
 	if pod.PodUID == "" {
 		return "", fmt.Errorf("%w: %s", ErrNotBoundToPod, pod.Subject)
 	}
-	review, err := p.Cluster.ReviewToken(ctx, token, p.Audiences)
+	cluster, audiences := p.Cluster, p.Audiences
+	managed := p.Managed(pod.Issuer, pod.Subject)
+	worker := p.Workers[pod.Issuer]
+	if managed {
+		if !worker.complete() {
+			return "", ErrManagedPodUnverified
+		}
+		cluster, audiences = worker.Worker, []string{worker.Settings.Audience}
+	}
+	review, err := cluster.ReviewToken(ctx, token, audiences)
 	if err != nil {
 		return "", unavailable(err)
 	}
@@ -224,11 +245,11 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 		return "", fmt.Errorf("%w: the cluster does not accept %s's token of the pod %s any more; the pod is gone or the token was revoked", ErrPodGone, pod.Subject, pod.PodUID)
 	case review.Username != pod.Subject:
 		return "", fmt.Errorf("%w: the cluster reads the token of %s as %s's", ErrPodGone, pod.Subject, review.Username)
-	case review.PodUID != pod.PodUID || review.PodName == "":
+	case review.PodUID != pod.PodUID || review.PodName == "" || (managed && !resourceName(review.PodName)):
 		return "", fmt.Errorf("%w: the cluster binds the token of the pod %s to the pod %q (%s)", ErrPodGone, pod.PodUID, review.PodName, review.PodUID)
 	}
 	namespace := Namespace(pod.Subject)
-	held, err := p.Cluster.Pod(ctx, namespace, review.PodName)
+	held, err := cluster.Pod(ctx, namespace, review.PodName)
 	switch {
 	case errors.Is(err, ErrPodNotFound):
 		return "", fmt.Errorf("%w: the cluster holds no pod %s/%s", ErrPodGone, namespace, review.PodName)
@@ -237,7 +258,12 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 	case held.UID != pod.PodUID:
 		return "", fmt.Errorf("%w: the pod %s/%s is now another pod, %s, not the token's %s", ErrPodGone, namespace, review.PodName, held.UID, pod.PodUID)
 	}
-	person, err := p.owner(held, namespace, review.PodName)
+	var person string
+	if managed {
+		person, err = p.managedOwner(worker.Settings, held, review.PodName)
+	} else {
+		person, err = p.owner(held, namespace, review.PodName)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -253,6 +279,19 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 	}
 	if err := snapshot.Err(); err != nil {
 		return "", fmt.Errorf("%w (the owner of the pod %s/%s)", err, namespace, review.PodName)
+	}
+	if managed {
+		current, err := p.verifyManaged(ctx, worker, pod, review.PodName, held, person)
+		if err != nil {
+			return "", err
+		}
+		if recipient != nil {
+			*recipient = current
+		}
+		if sandbox != nil {
+			*sandbox = identity.SandboxAssignment{UID: current.Parent.UID, Session: current.Session}
+		}
+		return person, nil
 	}
 	if sandbox != nil {
 		assigned, err := p.assignment(ctx, held, namespace, p.SandboxAttestedAfter[namespace])
@@ -302,6 +341,10 @@ func (p Pod) controllerSandboxAfter(cutoff time.Time) *OwnerReference {
 	if err != nil || !created.After(cutoff) {
 		return nil
 	}
+	return p.controllerSandbox()
+}
+
+func (p Pod) controllerSandbox() *OwnerReference {
 	var owner *OwnerReference
 	for i := range p.OwnerReferences {
 		ref := &p.OwnerReferences[i]

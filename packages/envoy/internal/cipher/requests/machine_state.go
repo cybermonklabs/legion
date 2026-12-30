@@ -710,6 +710,7 @@ type enrollmentRow struct {
 	// only while that entry names this issuer (credentialProjects). Host is that credential's host.
 	Operator, Service, Subject, Issuer, Host *string
 	RuntimeID, Slot                          string
+	managedRecipient                         bool
 	// SessionID is the Envoy session this enrollment recorded, empty for one that names none.
 	// It is read with the rest of the row, rather than looked up when a decision is logged, so
 	// the grant-log line a committed transaction writes names the session it decided for
@@ -3673,6 +3674,25 @@ func personPodGrant(enr enrollmentRow) bool {
 type rosterReading struct {
 	taken    bool
 	snapshot podperson.RosterSnapshot
+}
+
+func (m *Machine) verifyReleaseRecipient(ctx context.Context, e enrollmentRow, token string) (bool, error) {
+	issuer, _ := oidc.IssuerName(m.Issuers, e.Issuer)
+	required := e.managedRecipient || (m.Persons != nil && m.rosterDecides(e) && m.Persons.Persons.Managed(issuer, deref(e.Subject)))
+	if !required {
+		return false, nil
+	}
+	if m.Persons == nil || m.Persons.Store == nil {
+		return true, podperson.ErrManagedPodUnverified
+	}
+	managed, err := m.Persons.VerifyRecipient(ctx, e.ID, token)
+	if errors.Is(err, enroll.ErrNotLive) {
+		return true, ErrGrantNotLive
+	}
+	if err == nil && !managed {
+		err = podperson.ErrManagedPodUnverified
+	}
+	return true, err
 }
 
 // rosterDecides reports whether a role namespace's roster group decides whom e acts for: e is a

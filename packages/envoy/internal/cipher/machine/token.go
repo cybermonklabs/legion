@@ -30,9 +30,10 @@ var (
 
 type ServiceAccount struct {
 	identity.AccountClaims
-	Service string
-	Host    string
-	Person  string
+	Service   string
+	Host      string
+	Person    string
+	Recipient *podperson.Recipient
 }
 
 type TokenCredential struct {
@@ -97,7 +98,7 @@ func (s *Service) verifyKubernetes(ctx context.Context, token string, claims ide
 	namespace, name, _ := strings.Cut(strings.TrimPrefix(claims.Subject, oauthwire.AccountSubjectPrefix), ":")
 	login, listed := s.Enroll.ServiceLogins[claims.Subject]
 	if !listed {
-		person, err := s.Enroll.Persons.PersonOfPod(ctx, token, identity.PodClaims{Subject: claims.Subject, PodUID: claims.PodUID, Issuer: claims.Issuer})
+		person, recipient, err := s.Enroll.Persons.PersonOfPodForLogin(ctx, token, identity.PodClaims{Subject: claims.Subject, PodUID: claims.PodUID, Issuer: claims.Issuer})
 		switch {
 		case errors.Is(err, podperson.ErrNotRostered), errors.Is(err, podperson.ErrNotBoundToPod):
 			return ServiceAccount{}, fmt.Errorf("%w: %s is not in BROKER_SERVICE_LOGINS: %w", ErrAccountNotListed, claims.Subject, err)
@@ -108,7 +109,7 @@ func (s *Service) verifyKubernetes(ctx context.Context, token string, claims ide
 		}
 		return ServiceAccount{
 			AccountClaims: claims, Service: podperson.LoginService, Host: namespace + "/" + name,
-			Person: person,
+			Person: person, Recipient: recipient,
 		}, nil
 	}
 	if !oidc.NamesIssuer(login.Issuers, claims.Issuer) {
@@ -148,6 +149,7 @@ func (s *Service) TokenLogin(ctx context.Context, account ServiceAccount, compac
 		Subject: account.Subject, Service: account.Service, Host: account.Host, PodUID: account.PodUID,
 		Issuer: issuer, TokenExpires: account.Expiry,
 		Thumbprint: obj.Thumbprint, JWK: jwk, Expires: expires,
+		Recipient: account.Recipient,
 	}
 	if account.PodUID != "" {
 		login.Operator = account.Person

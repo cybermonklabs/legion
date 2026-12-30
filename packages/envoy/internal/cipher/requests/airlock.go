@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -257,6 +258,7 @@ type AirlockRelease struct {
 	CACertificate string
 	ProxyPassword string
 	Names         map[string]AirlockName
+	RequirePodProof bool
 }
 
 // AirlockName is one name the airlock holds back: what the command's environment variable of that
@@ -708,6 +710,25 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 	return ended
 }
 
+type airlockPodTokenKey struct{}
+
+// AirlockPodTokenHeader carries projected Pod proof only on the proxy's TLS ingress.
+const AirlockPodTokenHeader = oauthwire.ManagedPodProofHeader
+
+// WithAirlockPodToken carries the ingress proof through the active proxy request.
+func WithAirlockPodToken(ctx context.Context, token string) context.Context {
+	if token == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, airlockPodTokenKey{}, token)
+}
+
+// AirlockPodToken returns the proof from the authenticated proxy transport.
+func AirlockPodToken(ctx context.Context) string {
+	token, _ := ctx.Value(airlockPodTokenKey{}).(string)
+	return token
+}
+
 // AirlockConnection answers what the placeholder a proxy connection authenticated with proves. It
 // refuses with ErrGrantNotLive when no row holds that placeholder, and with an EndedGrantError
 // when a row holds it but its grant is revoked or expired, or its enrollment is revoked or its
@@ -780,7 +801,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	err := m.Store.Pool.QueryRow(ctx, `select p.grant_id, g.enrollment_id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''),
 		`+grantAndEnrollmentLive("g", "e")+`,
-		e.kind, e.operator, e.subject, e.issuer, e.projects, c.service,
+		e.kind, e.operator, e.subject, e.issuer, e.projects, c.service, e.managed_recipient is not null,
 		g.revoked_at, coalesce(g.revoked_by, ''), e.revoked_at, e.lease_expires_at, enrollment_lease_live(e.lease_expires_at), now()
 		from airlock_placeholders p
 		join grants g on g.id = p.grant_id
@@ -789,7 +810,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where p.placeholder_sha256 = $1`, placeholder.Hash(presented)).
 		Scan(&conn.GrantID, &conn.EnrollmentID, &conn.RequestID, &conn.Expires, &reason, &decidedBy,
-			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service,
+			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service, &enr.managedRecipient,
 			&ends.revokedAt, &ends.revokedBy, &ends.enrollmentRevokedAt, &ends.leaseExpires, &ends.leaseLive, &ends.now)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AirlockConnection{}, ErrGrantNotLive
@@ -801,6 +822,9 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		return AirlockConnection{}, &EndedGrantError{GrantID: conn.GrantID, Reason: endedGrantOf(conn, ends)}
 	}
 	enr.ID = conn.EnrollmentID
+	if _, err := m.verifyReleaseRecipient(ctx, enr, AirlockPodToken(ctx)); err != nil {
+		return AirlockConnection{}, err
+	}
 	enr.roster = m.rosterRead(enr)
 	restricted, err := m.restrictedOperator(ctx, enr)
 	if err != nil {
@@ -1196,6 +1220,10 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 	if err != nil {
 		return nil, "", err
 	}
+	managed, err := m.verifyReleaseRecipient(ctx, checked.enr, AirlockPodToken(ctx))
+	if err != nil {
+		return nil, "", err
+	}
 	read, err := m.readRelease(ctx, grantID, checked, releaseRead{airlockOnly: true, handed: handed})
 	if err != nil {
 		return nil, "", err
@@ -1227,6 +1255,12 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 			}
 		}
 		values[released.name] = value
+	}
+	if managed {
+		if _, err := m.verifyReleaseRecipient(ctx, checked.enr, AirlockPodToken(ctx)); err != nil {
+			m.giveBack(ctx, read)
+			return nil, "", err
+		}
 	}
 	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}); err != nil {
 		m.giveBack(ctx, read)

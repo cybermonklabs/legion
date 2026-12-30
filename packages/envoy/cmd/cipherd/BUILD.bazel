@@ -512,6 +512,7 @@ go_test(
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/placeholder",
+        "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/podperson/podpersontest",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
@@ -917,7 +918,7 @@ go_test_part(
     of = "cipherd_test",
     args = [
         "-test.run",
-        "^TestManagedPersonPod",
+        "^TestManagedPersonPod(NeedsWorkerProtection|RechecksCredentialDeliveryAndRenewal|OwnerRequiresCurrentVerifiedSignIn|AirlockRechecksCachedAndRemintedValues)$",
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,

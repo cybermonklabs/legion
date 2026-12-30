@@ -294,6 +294,10 @@ func main() {
 	}
 	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
 	persons := newPersons(cfg, "", &secrets.OwnGoogleCredential{}, groupReader)
+	if persons != nil {
+		persons.LiveVerifiedSubject = st.LiveVerifiedSubject
+		persons.SubjectReplaced = st.PersonSubjectReplaced
+	}
 	retry := secrets.NewRetry(registry)
 	kms := newKMS()
 	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
@@ -1605,14 +1609,23 @@ func newPersons(cfg config.Config, iamURL string, own oauth2.TokenSource, reader
 	if len(cfg.PersonRosters) == 0 {
 		return nil
 	}
+	source := groups.NewTokenSource(groups.TokenOptions{Account: cfg.PersonPodAccount, Scopes: podperson.Scopes, IAMCredentialsURL: iamURL, Default: own})
+	cluster := func(origin string) *podperson.APIServer {
+		if origin == "" {
+			return nil
+		}
+		return &podperson.APIServer{URL: strings.TrimRight(origin, "/"), HTTP: &http.Client{Timeout: personPodCallTimeout}, Source: source}
+	}
+	workers := make(map[string]podperson.ManagedWorker, len(cfg.ManagedPersonPods))
+	for issuer, worker := range cfg.ManagedPersonPods {
+		workers[issuer] = podperson.ManagedWorker{Settings: worker, Worker: cluster(worker.API), Manager: cluster(worker.ManagerAPI)}
+	}
 	return &podperson.Persons{
 		Issuer: cfg.PersonPodIssuer, Rosters: cfg.PersonRosters, Domain: cfg.PersonDomain, Audiences: cfg.Identity.PodAudiences(), Groups: reader,
 		Named:                settingsNamed(cfg),
 		SandboxAttestedAfter: cfg.PersonPodAttestedAfter,
-		Cluster: &podperson.APIServer{
-			URL: cfg.PersonPodAPI, HTTP: &http.Client{Timeout: personPodCallTimeout},
-			Source: groups.NewTokenSource(groups.TokenOptions{Account: cfg.PersonPodAccount, Scopes: podperson.Scopes, IAMCredentialsURL: iamURL, Default: own}),
-		},
+		Cluster:              cluster(cfg.PersonPodAPI),
+		Workers:              workers,
 	}
 }
 
