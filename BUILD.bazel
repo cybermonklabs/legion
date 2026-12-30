@@ -310,6 +310,30 @@ tool_harness_test(
 )
 
 # keep
+# The selection step of ci.yaml, run with this tree's selector on a fixture repository whose
+# MODULE.bazel edits change what a toolchain reads; the fixture's nested Bazel reads no network.
+tool_harness_test(
+    name = "ci_selection_e2e_test",
+    size = "small",
+    src = ".github/scripts/ci-selection-e2e.test.sh",
+    data = [
+        ".github/scripts/ci-selection-e2e.MODULE.bazel.lock",
+        ".github/scripts/ci-selection-inputs.py",
+        ".github/workflows/ci.yaml",
+        "//bazel/sh:test-lib.sh",
+        "@ci_selection_fixture_cache//:repository_cache",
+    ],
+    env = {"LEGION_CI_SELECTION_CACHE": "$(rlocationpath @ci_selection_fixture_cache//:repository-cache.txt)"},
+    tags = ["block-network"],
+    tools = [
+        "bazel",
+        "bazel_diff",
+        "git",
+        "pyyaml",
+    ],
+)
+
+# keep
 tool_harness_test(
     name = "ci_trusted_helpers_test",
     size = "small",

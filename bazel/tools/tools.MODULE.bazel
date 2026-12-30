@@ -63,6 +63,22 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "bazel_diff_linux_amd64",
+    build_file_content = 'exports_files(["bazel-diff"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "bazel-diff",
+    row = "bazel-diff",
+)
+
+ci_tools_archive(
+    name = "bazel_diff_linux_arm64",
+    build_file_content = 'exports_files(["bazel-diff"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "bazel-diff",
+    row = "bazel-diff-aarch64",
+)
+
+ci_tools_archive(
     name = "bazelisk_linux_amd64",
     build_file_content = 'exports_files(["bazelisk"])',
     ci_tools = "//:.github/ci-tools.yaml",

@@ -577,6 +577,14 @@ registry_head_bazel = use_repo_rule("//tools/moves/registry:head_bazel.bzl", "re
 
 registry_head_bazel(name = "registry_head_bazel")
 
+ci_selection_fixture_cache = use_repo_rule("//bazel:ci_selection_fixture.bzl", "ci_selection_fixture_cache")
+
+ci_selection_fixture_cache(
+    name = "ci_selection_fixture_cache",
+    lock = "//:.github/scripts/ci-selection-e2e.MODULE.bazel.lock",
+    modules = [],
+)
+
 default_registry = use_repo_rule("//tools/moves/cmd/legion-carry:default_registry.bzl", "default_registry")
 
 default_registry(

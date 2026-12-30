@@ -263,6 +263,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "bazel_diff",
+    repository = "bazel_diff",
+    target = "bazel-diff",
+)
+
+linux_tool(
     name = "bazelisk",
     repository = "bazelisk",
     target = "bazelisk",
