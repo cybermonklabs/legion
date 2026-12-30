@@ -58,7 +58,6 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - Outside a fact and a pass of admission, a transaction that writes a person's kept decisions or the approval kept for a root takes the exclusive project barrier and then the lock of admission before its first row (`store.TransactKept`).
   A fact and a project-wide pass hold the first of the two locks, and the second too where they ask for admission; a pass of admission holds the second alone.
   Each can lock these rows and the claims of several trees in an order of its own, so a write outside both locks could wait for the pass while the pass waits for it.
-  These locks keep such a write apart from both.
   One write needs neither lock: `parkDecision` keeps a single decision and locks no claim and no approval, so it never holds what a pass waits for while it waits for the pass.
   A task write of the supervisor takes them only where its task or the stored one names some of these rows, or its claim holds some (`store.TransactTask`).
   Such a task write can join a transaction only where that transaction took them itself, as those do that write owed worker events and the launch that a pause owes.
@@ -66,8 +65,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - A fact that asks for admission takes the lock of admission in the first handler of `admit.Handlers`, before a handler writes a row that a pass of admission writes too, such as Dispatch's copy of an issue.
   `asksAdmission` names these facts, and a project-wide pass takes the same lock before its first row.
-  Every other fact, such as the confirmation of a task, takes the project barrier alone, except the stored notice of a message that nobody read (`intake.KeptNotice`).
-  Its handler takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
+  Every other fact, such as the confirmation of a task, takes the project barrier alone, with two exceptions.
+  The handler of the stored notice of a message that nobody read (`intake.KeptNotice`) takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
+  The approving completion of a reviewer takes it once it has written the issue's row (`oweSlot` in `internal/workflow/engine_transition.go`), before the admission gives back the slot that the approval settled (`restoreSettledSlots` in `internal/admit/admit.go`).
 
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.
@@ -492,7 +492,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A kept approval can outlast the run of the tree that was told it.
   A settlement of an earlier run forgets it only while its own row claims it.
   An admission decides on the approval of each step that has a gate, and marks that it did (`admit.KeepStaleApproval`).
-  Without a gate it decides nothing, so what the earlier run owed goes on, also once nobody read it.
+  For a step without a gate it decides nothing, so what the earlier run owed goes on, also once nobody read it.
+  In a deployment with no gated step it decides on every step, and drops the approval.
   At the stored notice of a catch-up, its row and each copy of it lose what they claim, and none of them is sent after the mark: such a send would tell a decision that stays owed.
   A late report of the listener about it queues no copy either.
   An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.

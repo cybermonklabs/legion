@@ -118,7 +118,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		if !payload.PacedAt.IsZero() {
 			r.wakeRan(row, payload)
 		}
-		if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
+		if payload.NamesKept() {
 			return r.toldKept(ctx, tree.root.Key, key)
 		}
 		return nil
@@ -177,7 +177,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 func (r *outbox) noticeUnread(ctx context.Context, row record.OutboxRow, payload record.Notice, tree treeSnapshot, architect claim.Token, outcome string) error {
 	r.log.Info("outbox notice finished with no session told: the decisions it names stay owed",
 		"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "outcome", outcome)
-	if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
+	if payload.NamesKept() {
 		_, key := payload.Published(row.ID)
 		return r.writeSettlement(ctx, tree.root.Key, row.ID, func(ctx context.Context, tx pgx.Tx) error {
 			first, err := r.records.MarkProcessed(ctx, tx, record.KeptUnreadSource, key)
@@ -355,7 +355,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 				return err
 			}
 		}
-		if notice.CatchUp != nil && notice.CatchUp.Kept != nil && reported.claims != 0 {
+		if notice.NamesKept() && reported.claims != 0 {
 			return r.records.MoveKeptClaims(ctx, tx, reported.claims, id)
 		}
 		return nil
@@ -366,7 +366,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		}
 		return queue(ctx, tx)
 	}
-	if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
+	if notice.NamesKept() {
 		err = store.TransactKept(ctx, r.pool, "copy a catch-up with what it claims", requeue)
 	} else {
 		err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, requeue)
@@ -396,7 +396,7 @@ func (r *outbox) endNotice(ctx context.Context, reported reportedNotice, outcome
 		return fmt.Errorf("end the notice for %s: the key %q of the attempt that ended names no outbox row (%s)", reported.issue, reported.key, outcome)
 	}
 	key, notice := record.OutboxKey(source), reported.notice
-	if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
+	if notice.NamesKept() {
 		return r.spentKept(ctx, reported.issue, reported.claims, key)
 	}
 	return nil

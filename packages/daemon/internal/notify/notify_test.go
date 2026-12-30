@@ -216,22 +216,23 @@ func TestAPublishTheListenerRefusesIsMarkedByItsStatusAlone(t *testing.T) {
 		body    string
 		cut     bool
 		refused bool
+		keeps   int
 	}{
-		{"404 session_stopped", http.StatusNotFound, `{"error":"the session of the role's holder stopped","reason":"session_stopped"}`, false, true},
-		{"409 session_stopped", http.StatusConflict, `{"error":"the session is stopped","reason":"session_stopped"}`, false, true},
-		{"409 lost", http.StatusConflict, `{"error":"the record of this send ended","reason":"lost"}`, false, true},
-		{"403 of another reason", http.StatusForbidden, `{"error":"this caller may not send to the role","reason":"caller"}`, false, true},
-		{"404 whose body is no JSON", http.StatusNotFound, `<html><body>404 Not Found</body></html>`, false, true},
-		{"403 whose body is no JSON", http.StatusForbidden, `Forbidden`, false, true},
-		{"403 with no error", http.StatusForbidden, `{"message":"forbidden"}`, false, true},
-		{"control: 404 whose body is cut off", http.StatusNotFound, `{"error":"no holder`, true, false},
-		{"404 whose complete body exceeds the diagnostic limit", http.StatusNotFound, strings.Repeat("Z", 5000), false, true},
-		{"control: 404 cut off after the diagnostic limit", http.StatusNotFound, strings.Repeat("Z", 5000), true, false},
-		{"control: 401", http.StatusUnauthorized, `{"error":"unauthorized"}`, false, false},
-		{"control: 421", http.StatusMisdirectedRequest, `{"error":"request Host is not a host this listener serves"}`, false, false},
-		{"control: 500", http.StatusInternalServerError, `{"error":"nats: no response from stream"}`, false, false},
-		{"control: 503", http.StatusServiceUnavailable, `{"error":"envoy: the message bus did not answer"}`, false, false},
-		{"control: 503 whose body is cut off", http.StatusServiceUnavailable, `{"error":"envoy: the message`, true, false},
+		{"404 session_stopped", http.StatusNotFound, `{"error":"the session of the role's holder stopped","reason":"session_stopped"}`, false, true, 0},
+		{"409 session_stopped", http.StatusConflict, `{"error":"the session is stopped","reason":"session_stopped"}`, false, true, 0},
+		{"409 lost", http.StatusConflict, `{"error":"the record of this send ended","reason":"lost"}`, false, true, 0},
+		{"403 of another reason", http.StatusForbidden, `{"error":"this caller may not send to the role","reason":"caller"}`, false, true, 0},
+		{"404 whose body is no JSON", http.StatusNotFound, `<html><body>404 Not Found</body></html>`, false, true, 0},
+		{"403 whose body is no JSON", http.StatusForbidden, `Forbidden`, false, true, 0},
+		{"403 with no error", http.StatusForbidden, `{"message":"forbidden"}`, false, true, 0},
+		{"control: 404 whose body is cut off", http.StatusNotFound, `{"error":"no holder`, true, false, 0},
+		{"404 whose complete body exceeds the diagnostic limit", http.StatusNotFound, strings.Repeat("Z", 5000), false, true, 4096},
+		{"control: 404 cut off after the diagnostic limit", http.StatusNotFound, strings.Repeat("Z", 5000), true, false, 0},
+		{"control: 401", http.StatusUnauthorized, `{"error":"unauthorized"}`, false, false, 0},
+		{"control: 421", http.StatusMisdirectedRequest, `{"error":"request Host is not a host this listener serves"}`, false, false, 0},
+		{"control: 500", http.StatusInternalServerError, `{"error":"nats: no response from stream"}`, false, false, 0},
+		{"control: 503", http.StatusServiceUnavailable, `{"error":"envoy: the message bus did not answer"}`, false, false, 0},
+		{"control: 503 whose body is cut off", http.StatusServiceUnavailable, `{"error":"envoy: the message`, true, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -256,14 +257,8 @@ func TestAPublishTheListenerRefusesIsMarkedByItsStatusAlone(t *testing.T) {
 			if tc.cut && !errors.Is(err, io.ErrUnexpectedEOF) {
 				t.Fatalf("publish error for cut body = %v; want the unexpected end of the body it read", err)
 			}
-			if len(tc.body) == 5000 {
-				want := 4096
-				if tc.cut {
-					want = 0
-				}
-				if kept := strings.Count(err.Error(), "Z"); kept != want {
-					t.Fatalf("the publish error keeps %d bytes of the refusal's 5000, want %d", kept, want)
-				}
+			if keeps := strings.Count(err.Error(), "Z"); keeps != tc.keeps {
+				t.Fatalf("the publish error keeps %d bytes of a long refusal, want %d", keeps, tc.keeps)
 			}
 		})
 	}

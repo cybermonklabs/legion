@@ -21,7 +21,7 @@ import (
 )
 
 // A told catch-up of the same root keeps its row, so no later one takes what it claims: the told case
-// with a start seeds the start's hold, and shows the handlers alone. The test below moves the issue.
+// with a start seeds the start's hold, and shows the handlers alone.
 func TestAnUnreadCatchUpLeavesWhatAnotherRowOrAStartHolds(t *testing.T) {
 	t.Parallel()
 	later := func(c *publishedCatchUp) (int64, record.DeliveryHold) { return c.next().row.ID, record.DeliveryHold{} }
