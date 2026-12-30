@@ -2307,7 +2307,7 @@ esac
                                      f"npm stub called with wrong args: {logged}")
 
     def test_untagged_cipher_package_plans_from_its_tracked_layout(self):
-        """An untagged cipher package with npm E404 and previous=0.0.0 plans its first version."""
+        """An untagged plugin with npm E404 and no prior release skips the automatic plan."""
         workspace = self.work / "cipher-plan"
         workspace.mkdir()
         origin = workspace / "origin.git"
@@ -2336,19 +2336,16 @@ esac
         result = subprocess.run(
             ["bash", str(SCRIPTS / "release-plan.sh"),
              "pi-cipher-v", "plugins/pi-cipher", str(notes),
-             "--npm", "@sjawhar/pi-cipher",
-             "--content-decision", "changed"],
+             "--npm", "@sjawhar/pi-cipher"],
             capture_output=True, text=True, cwd=str(repo),
             env=git_env | {"GITHUB_REPOSITORY": "example/project",
                            "PATH": f"{bin_dir}:{os.environ['PATH']}"})
         self.assertEqual(result.returncode, 0, result.stderr)
         output = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-        self.assertEqual(output.get("skip"), "false",
-                          f"first release must plan, got: {result.stdout}")
-        self.assertEqual(output.get("version"), "0.0.1",
-                          f"expected patch bump from 0.0.0, got: {result.stdout}")
-        self.assertEqual(output.get("previous"), "0.0.0")
-        self.assertEqual(output.get("resolved_version"), "0.0.1")
+        self.assertEqual(output.get("skip"), "true",
+                          f"automatic plan must skip for unregistered package, got: {result.stdout}")
+        self.assertEqual(output.get("resolved_version"), "0.0.0",
+                          f"expected previous as resolved_version on skip, got: {result.stdout}")
 
     def test_noisy_prebuild_does_not_alter_decision(self):
         """Prebuild stdout must not appear in the captured decision."""
