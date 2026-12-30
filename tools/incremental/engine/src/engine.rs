@@ -10,7 +10,7 @@ use crate::message::{
     Part, Question, Ran, Unit, Unplaced, Use, Verdict, Why,
 };
 use crate::place::{Below, Search};
-use crate::plugin::{Event, Plugin, Program, WithoutRun};
+use crate::plugin::{Event, Plugin, Program, StartsLater, WithoutRun};
 use crate::profile;
 use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom};
@@ -805,13 +805,22 @@ impl<'a> Engine<'a> {
     }
 
     /// Ends the run, and says once of each unit that ran in it and stays, though its record is not used, what the next run does
-    /// with it. What is decided after this is decided as in a run of its own.
-    pub(crate) fn end_run(&mut self) {
+    /// with it: to the plug-in, where it takes that ([`Plugin::starts_next_run`]), or as a line. What is decided after this is
+    /// decided as in a run of its own.
+    pub(crate) fn end_run(&mut self) -> Result<()> {
         self.wrote_first = None;
-        for (unit, Later { why, starts }) in &self.later {
+        let starts = self.later.iter().filter(|(_, later)| later.starts);
+        let starts: Vec<StartsLater> =
+            starts.map(|(unit, Later { why, .. })| StartsLater { unit: unit.clone(), why: why.clone() }).collect();
+        let is_told = match self.plugin.as_deref_mut() {
+            Some(plugin) if !starts.is_empty() => plugin.starts_next_run(&starts)?,
+            _ => false,
+        };
+        for (unit, Later { why, starts }) in self.later.iter().filter(|(_, later)| !(later.starts && is_told)) {
             let is_last = self.started_twice.contains(unit);
             crate::aside::tell(&format!("{unit}: {}", crate::say::later(why, is_last, *starts)));
         }
+        Ok(())
     }
 
     /// Begins a pass of a run ([`Engine::look_back`]).

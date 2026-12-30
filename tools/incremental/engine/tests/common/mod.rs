@@ -10,7 +10,7 @@ use incremental::message::{
     Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, Question, Ran, Two,
     Unit, Use, Why,
 };
-use incremental::plugin::{Event, Plugin, WithoutRun};
+use incremental::plugin::{Event, Plugin, StartsLater, WithoutRun};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde_json::{Value, json};
@@ -103,6 +103,9 @@ type ClaimWith<'a> = Box<dyn FnMut(&str, Use) -> Claim + 'a>;
 /// came before.
 pub type PutBack = (String, String, Vec<(PathBuf, Entry)>, Option<String>, usize);
 
+/// What a plug-in does with the units that the next run starts.
+pub type HearsLater<'a> = Box<dyn FnMut(&[StartsLater]) -> Result<bool> + 'a>;
+
 /// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
 pub struct Closures<'a> {
     pub version: &'a str,
@@ -143,6 +146,8 @@ pub struct Closures<'a> {
     pub claim: Option<ClaimWith<'a>>,
     /// Each unit that the engine claimed or let go, in turn.
     pub claims: RefCell<Vec<String>>,
+    /// What it does with the units that the next run starts ([`Plugin::starts_next_run`]). Without it, the engine says a line.
+    pub hears_later: Option<HearsLater<'a>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
     pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
     /// What [`Plugin::foresees`] said, in turn.
@@ -187,6 +192,7 @@ impl<'a> Closures<'a> {
             loaded: None,
             claim: None,
             claims: RefCell::default(),
+            hears_later: None,
             without_run: RefCell::default(),
             foreseen: Vec::new(),
             clock: None,
@@ -358,6 +364,10 @@ impl Plugin for Closures<'_> {
         let started = self.started.borrow().len();
         self.without_run.borrow_mut().extend(units.into_iter().map(|unit| (started, unit)));
         Ok(())
+    }
+
+    fn starts_next_run(&mut self, units: &[StartsLater]) -> Result<bool> {
+        self.hears_later.as_mut().map_or(Ok(false), |hears| hears(units))
     }
 
     fn foresees(&mut self, unit: &str, output: &str, entries: &[(PathBuf, Entry)], file: Option<&Path>) -> Result<()> {
