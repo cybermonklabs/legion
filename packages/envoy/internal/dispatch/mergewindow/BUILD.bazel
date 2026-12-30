@@ -90,6 +90,7 @@ go_test(
         "lock_waits_test.go",
         "main_test.go",
         "mint_backoff_replicas_test.go",
+        "named_test.go",
         "pass_retry_test.go",
         "publication_adoption_test.go",
         "publication_lost_failure_test.go",

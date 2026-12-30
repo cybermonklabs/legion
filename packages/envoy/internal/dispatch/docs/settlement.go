@@ -56,6 +56,7 @@ type settlement struct {
 	updates         [][]byte
 	stamp           []byte
 	full            bool
+	gone            bool
 	renamed         []stampedAsk
 	carried         map[string]model.Actor
 	authorsRecorded bool
@@ -114,7 +115,7 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 	return true
 }
 
-func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) settleOutcome {
+func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) (ended settleOutcome) {
 	parent = store.WithRun(parent, "")
 	settle := &settlement{settledRoom: settledRoom{service: s, room: room, generation: generation, started: time.Now(), parent: parent}}
 	s.settleSeams.beforeStart(room)
@@ -136,6 +137,9 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		state.mu.Lock()
 		state.settling--
 		s.unlockState(room, state)
+		if settle.gone && ended.next == settleEnded && ended.err == nil {
+			s.roomReread.roomRemoved(parent, room)
+		}
 	}()
 	settle.state = state
 	if step, outcome := settle.take(mayLoad); step != settleOn {
@@ -165,6 +169,7 @@ func (st *settlement) stoppedShort(err error) settleOutcome {
 	case st.parent.Err() != nil:
 		next = settleOutOfBudget
 	case st.documentRemoved(st.parent):
+		st.gone = true
 		return settleOutcome{}
 	case st.service.shuttingDown(st.room) && errors.Is(err, ErrServiceUnavailable):
 		next = settleRefusedInShutdown
@@ -195,6 +200,7 @@ func (st *settlement) run() (settleStep, settleOutcome) {
 		return settleDone, st.stoppedShort(err)
 	}
 	st.owner, st.issueClosed = owner, !open
+	st.gone = owner.Removed || owner.Retired
 	if owner.Removed {
 		return settleDone, settleOutcome{}
 	}
@@ -247,7 +253,7 @@ func (st *settlement) take(mayLoad bool) (settleStep, settleOutcome) {
 	}
 	if s.srv.GetDoc(room) == nil {
 		state.mu.Lock()
-		state.settleWarming = true
+		state.settleWarming++
 		s.unlockState(room, state)
 		warmCtx := withOwnerVerified(st.parent)
 		if shuttingDown {
@@ -255,7 +261,7 @@ func (st *settlement) take(mayLoad bool) (settleStep, settleOutcome) {
 		}
 		err := s.srv.Apply(warmCtx, room, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {})
 		state.mu.Lock()
-		state.settleWarming = false
+		state.settleWarming--
 		s.unlockState(room, state)
 		if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 			return settleDone, st.stoppedShort(fmt.Errorf("warm document for settlement: %w", err))
