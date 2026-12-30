@@ -760,6 +760,9 @@ func restartRows() []restartRow {
 			r.lists(&listed)
 			r.vanishes(t)
 			r.registrationFails(t)
+			if first := r.restart(t); first.pull == nil || !first.start.CreatedAt.Equal(listed.Created) {
+				t.Fatalf("the relay's first start = %+v, want a pull on the consumer that the gain listed, created at %s", first, listed.Created)
+			}
 			r.findsNone(t)
 			if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, listed.Config.FilterSubjects, 0); err != nil || !start.Created {
 				t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)

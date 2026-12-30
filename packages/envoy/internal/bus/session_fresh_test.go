@@ -1087,7 +1087,7 @@ func TestAFreshKeepReportsTheCurrentItKeptAndTheStreamsLastSequence(t *testing.T
 	waitForAckFloor(t, consumers, session, written)
 	before := consumerInfo(t, consumers, session)
 	kept := SessionConsumerStart{Name: created.Name, StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, FirstSeq: written, LastSeq: written,
-		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: before.Created}
+		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: before.Created, readFloor: written}
 
 	start, err := consumers.RestartAtFloor(ctx, session, filters)
 	if err != nil || differ(withoutPosition(start), kept) {

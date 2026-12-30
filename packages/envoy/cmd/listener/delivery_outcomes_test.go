@@ -360,7 +360,7 @@ func (r *outcomeRig) pauseOn(t *testing.T, standIn *sessionStandIn, sessionID st
 	item, _ := storeAs(t, r.relayRig, sessionID, "silent-")
 	frames := standIn.receive(t, 1)
 	requireFrames(t, frames, item)
-	awaitSessionConsumerStored(t, r.harness.client.Conn, sessionID)
+	awaitSessionConsumerStored(t, testnats.Connect(t, r.url), sessionID)
 	expireReceiptWait(t, r.fake)
 	deadline := r.fake.Now().Add(relayPauseFirst)
 	r.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)

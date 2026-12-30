@@ -486,10 +486,10 @@ func TestTheReadOfTheStreamAfterACreateLeavesTheRelayItsStart(t *testing.T) {
 					}
 				}
 				if row.madeAgain {
-					consumers := r.deps.consumers.consumers
+					consumers, direct := r.deps.consumers.consumers, relayRigClient(t, r.url, bus.WithConsumerNames(mode))
 					consumers.SetCreateFault(func(string) error {
 						consumers.SetCreateFault(nil)
-						recreateStream(t, r.harness.client, false)
+						recreateStream(t, direct, false)
 						for range from {
 							storeAs(t, r.relayRig, landedCreateSession, "again-")
 						}
