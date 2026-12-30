@@ -442,9 +442,10 @@ type FanoutPlace struct {
 	LogSeq uint64
 	// That message's server stored time, in nanoseconds since 1970.
 	LogAt int64
-	// Where the slice began under this bucket: its first place there, which the writer sets once and
-	// never changes. A reader that finds it absent or malformed reads the place without it, as not
-	// known, and a write without it is refused (calls v81).
+	// Where the slice began under this bucket. The writer sets it at the slice's first place there,
+	// and changes it only where an owner could not read it, and then to number 0. A reader that finds
+	// it absent or malformed reads the place without it, as not known, and a write without it is
+	// refused (calls v81).
 	Began *FanoutBegan
 	// The mailbox identity of mailbox_seq.
 	MailboxID string

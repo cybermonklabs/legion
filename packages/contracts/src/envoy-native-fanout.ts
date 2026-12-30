@@ -326,7 +326,7 @@ export const FANOUT_WIRE_FORMS = {
       go: "Began",
       kind: "FanoutBegan",
       readOptional: "calls v81",
-      doc: "Where the slice began under this bucket: its first place there, which the writer sets once and never changes. A reader that finds it absent or malformed reads the place without it, as not known, and a write without it is refused (calls v81).",
+      doc: "Where the slice began under this bucket. The writer sets it at the slice's first place there, and changes it only where an owner could not read it, and then to number 0. A reader that finds it absent or malformed reads the place without it, as not known, and a write without it is refused (calls v81).",
     },
     {
       name: "mailbox_id",
