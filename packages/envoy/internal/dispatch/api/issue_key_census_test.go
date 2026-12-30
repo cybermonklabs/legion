@@ -726,6 +726,7 @@ func issueKeyBodyRows() []issueKeyRow {
 		})),
 		writing(answered("POST /api/v2/going-runs", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 			"going_runs", "going_run_grants", "graph_nodes", "graph_tuples", "backlink_pending"),
+		answered("POST /api/v2/going-lines", "context.issue", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 		writing(answered("POST /api/v2/going-requests", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending", "text_trees"),
 	)

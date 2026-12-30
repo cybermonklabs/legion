@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
+import type { GoingCapability, SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
@@ -26,12 +26,7 @@ import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { snippetTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
-import {
-  COMPOSING,
-  KEY_CODE_229,
-  pressAsInputMethod,
-  pressInputMethodKey,
-} from "../../__tests__/input-method-keys";
+import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
@@ -597,6 +592,12 @@ test("a hit in a long-named document previews that document", async () => {
     new ApiError(401, { code: "NO_IDENTITY", error: "no identity" })
   );
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+    answer: { configured: false, model: "" },
+    can_answer: false,
+    can_change: false,
+    model_configured: false,
+  });
   const testWindow = window as unknown as HappyDOMWindow;
   const pageBefore = window.location.href;
   testWindow.happyDOM.setURL("https://dispatch.test/issues/LEGION-2");
@@ -611,6 +612,7 @@ test("a hit in a long-named document previews that document", async () => {
     search.mockRestore();
     whoAmI.mockRestore();
     listProjects.mockRestore();
+    capability.mockRestore();
     view.unmount();
     view.queryClient.clear();
     testWindow.happyDOM.setURL(pageBefore);
@@ -796,7 +798,7 @@ test("Tab inside an IME composition moves no chip, where a plain Tab would", asy
   }
 });
 
-test("keys that end an IME composition in Safari, at keyCode 229, move no highlight, open no row and take no author, and the Author box's Enter marked composing takes none either", async () => {
+test("keys that end an IME composition in Safari, at keyCode 229, move no highlight and open no row", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const view = renderPalette();
@@ -815,26 +817,6 @@ test("keys that end an IME composition in Safari, at keyCode 229, move no highli
     expect(screen.getByTestId("current-route").textContent).toBe("/");
     await user.keyboard("{ArrowDown}");
     expect(box).toHaveAttribute("aria-activedescendant", second.id);
-
-    await openFilters(user);
-    const author = screen.getByRole("searchbox", { name: "Author" });
-    await user.click(author);
-    await user.paste("alice");
-    pressInputMethodKey(author, "Enter", COMPOSING);
-    expect(
-      screen.queryAllByRole("button", { name: "Remove Author alice filter" }),
-      "an Enter marked composing took the author"
-    ).toEqual([]);
-    pressInputMethodKey(author, "Enter", KEY_CODE_229);
-    expect(
-      screen.queryAllByRole("button", { name: "Remove Author alice filter" }),
-      "an Enter at keyCode 229 took the author"
-    ).toEqual([]);
-
-    await user.keyboard("{Enter}");
-    expect(
-      await screen.findAllByRole("button", { name: "Remove Author alice filter" })
-    ).toHaveLength(2);
   } finally {
     search.mockRestore();
     view.unmount();
@@ -2186,150 +2168,46 @@ test("after Shift+Tab out of the Project list, Escape closes the panel, and the 
   }
 });
 
-test("an author typed in the panel is taken on Enter, narrows the search, and comes off again", async () => {
+test("the author is one of the people, or a typed text, and comes off again", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([
+    { login: "alice@example.com" },
+    { login: "bob@example.com" },
+  ]);
   const view = renderPalette();
 
   try {
     await searchFor(user, "astrolabe");
-    await openFilters(user);
-    const author = screen.getByRole("searchbox", { name: "Author" });
-    await user.click(author);
-    await user.paste("ali");
-    expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
+    for (const [typed, row, author] of [
+      ["ali", "alice@example.com", "alice@example.com"],
+      ["Session-01A", "Use Session-01A", "Session-01A"],
+    ] as const) {
+      await openFilters(user);
+      expect(screen.queryByRole("searchbox", { name: "Author" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Author" }));
+      await screen.findByRole("option", { name: "alice@example.com" });
+      await user.click(screen.getByRole("combobox", { name: "Search people" }));
+      await user.paste(typed);
+      expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
+      await user.click(screen.getByRole("option", { name: row }));
+      await waitFor(() =>
+        expect(search).toHaveBeenLastCalledWith(
+          "astrolabe",
+          { author, keywords_only: true },
+          aborts
+        )
+      );
 
-    await user.paste("ce");
-    await user.keyboard("{Enter}");
-    await waitFor(() =>
-      expect(search).toHaveBeenLastCalledWith(
-        "astrolabe",
-        { author: "alice", keywords_only: true },
-        aborts
-      )
-    );
-
-    const chip = within(bar()).getByRole("button", { name: "Remove Author alice filter" });
-    expect(chip.textContent).toContain("Author alice");
-
-    await user.click(chip);
-    await waitFor(() =>
-      expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts)
-    );
+      const chip = within(bar()).getByRole("button", { name: `Remove Author ${author} filter` });
+      expect(chip.textContent).toContain(`Author ${author}`);
+      await user.click(chip);
+      await waitFor(() =>
+        expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts)
+      );
+    }
   } finally {
-    search.mockRestore();
-    view.unmount();
-    view.queryClient.clear();
-  }
-});
-
-test("an author left in the box is taken when the panel shuts", async () => {
-  const user = userOnFakeClock();
-  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
-  const view = renderPalette();
-
-  try {
-    const input = await searchFor(user, "astrolabe");
-    await openFilters(user);
-    await user.click(screen.getByRole("searchbox", { name: "Author" }));
-    await user.paste("alice");
-
-    await user.click(input);
-    await waitFor(() =>
-      expect(search).toHaveBeenLastCalledWith(
-        "astrolabe",
-        { author: "alice", keywords_only: true },
-        aborts
-      )
-    );
-    expect(
-      within(bar()).getByRole("button", { name: "Remove Author alice filter" })
-    ).not.toBeNull();
-  } finally {
-    search.mockRestore();
-    view.unmount();
-    view.queryClient.clear();
-  }
-});
-
-test("Escape in the Author box drops the typed author, and Enter takes one", async () => {
-  const user = userOnFakeClock();
-  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
-  const view = renderPalette();
-
-  try {
-    await searchFor(user, "astrolabe");
-    await openFilters(user);
-    await user.click(screen.getByRole("searchbox", { name: "Author" }));
-    await user.paste("ali");
-
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Remove Author ali filter" }),
-      "Escape took the author"
-    ).toBeNull();
-    expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
-
-    await openFilters(user);
-    const author = screen.getByRole("searchbox", { name: "Author" });
-    expect(author).toHaveValue("");
-
-    await user.click(author);
-    await user.paste("alice");
-    await user.keyboard("{Enter}");
-    await waitFor(() =>
-      expect(search).toHaveBeenLastCalledWith(
-        "astrolabe",
-        { author: "alice", keywords_only: true },
-        aborts
-      )
-    );
-    expect(
-      within(bar()).getByRole("button", { name: "Remove Author alice filter" })
-    ).not.toBeNull();
-  } finally {
-    search.mockRestore();
-    view.unmount();
-    view.queryClient.clear();
-  }
-});
-
-test("an input method's Escape in the Author box keeps the typed author and the panel, and a plain Escape drops both", async () => {
-  const user = userOnFakeClock();
-  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
-  const view = renderPalette();
-
-  try {
-    await searchFor(user, "astrolabe");
-    await openFilters(user);
-    const author = screen.getByRole("searchbox", { name: "Author" });
-    await user.click(author);
-    await user.paste("ali");
-
-    pressAsInputMethod(author, "Escape", {
-      beforePlain: () => {
-        expect(author, "an input method's Escape dropped the typed author").toHaveValue("ali");
-        expect(
-          screen.queryByRole("dialog", { name: "Filter" }),
-          "an input method's Escape shut the panel"
-        ).not.toBeNull();
-      },
-    });
-    expect(
-      screen.queryByRole("dialog", { name: "Filter" }),
-      "a plain Escape left the panel open"
-    ).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Remove Author ali filter" }),
-      "a plain Escape took the author"
-    ).toBeNull();
-    await openFilters(user);
-    expect(
-      screen.getByRole("searchbox", { name: "Author" }),
-      "a plain Escape left the typed author in the box"
-    ).toHaveValue("");
-  } finally {
+    listUsers.mockRestore();
     search.mockRestore();
     view.unmount();
     view.queryClient.clear();
@@ -2644,14 +2522,12 @@ test("a hit's snippet hides only the comments the server names as the task form'
   }
 });
 
-const ANSWER_CARD_KEY = "dispatch.search.answer-card:alice";
-
-async function askAfterAPause(answerCard: boolean) {
+async function askAfterAPause() {
   const user = userOnFakeClock();
-  if (answerCard) window.localStorage.setItem(ANSWER_CARD_KEY, "on");
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
+    can_answer: false,
     can_change: false,
     model_configured: false,
   });
@@ -2666,7 +2542,6 @@ async function askAfterAPause(answerCard: boolean) {
       note: screen.queryByTestId("going-cannot-answer"),
     };
   } finally {
-    window.localStorage.removeItem(ANSWER_CARD_KEY);
     search.mockRestore();
     capability.mockRestore();
     view.unmount();
@@ -2674,15 +2549,8 @@ async function askAfterAPause(answerCard: boolean) {
   }
 }
 
-test("with the answer card preview off, a paused question draws no card and reads the capability only for changes", async () => {
-  const off = await askAfterAPause(false);
-  expect(off.capabilityReads).toBe(1);
-  expect(off.card).toBeNull();
-  expect(off.note).toBeNull();
-});
-
-test("with the answer card preview on, the same question reads the capability and says no model answers", async () => {
-  const on = await askAfterAPause(true);
+test("a paused question reads the capability and says no model answers", async () => {
+  const on = await askAfterAPause();
   expect(on.capabilityReads).toBe(1);
   expect(on.note?.textContent).toBe("Answers are off on this Dispatch: it has no answering model.");
 });
@@ -2691,14 +2559,14 @@ async function askAServerThatSays(
   capabilityAnswer: Record<string, unknown>
 ): Promise<{ card: HTMLElement | null; note: HTMLElement | null; slot: HTMLElement | null }> {
   const user = userOnFakeClock();
-  window.localStorage.setItem(ANSWER_CARD_KEY, "on");
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
-  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+  const said: Record<string, unknown> = {
     answer: { configured: true, model: "stand-in" },
     can_change: true,
     model_configured: true,
     ...capabilityAnswer,
-  });
+  };
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue(said as GoingCapability);
   const asked = spyOn(api, "createGoingRequest").mockImplementation(
     () => new Promise(() => undefined)
   );
@@ -2713,7 +2581,6 @@ async function askAServerThatSays(
       slot: screen.queryByTestId("going-answer-slot"),
     };
   } finally {
-    window.localStorage.removeItem(ANSWER_CARD_KEY);
     search.mockRestore();
     capability.mockRestore();
     asked.mockRestore();
@@ -2753,17 +2620,16 @@ test("the bar with no run keeps a Close for a reader with no keyboard", async ()
   }
 });
 
-async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): Promise<T> {
-  if (answerCard) window.localStorage.setItem(ANSWER_CARD_KEY, "on");
+async function underTheCapability<T>(run: () => Promise<T>): Promise<T> {
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
+    can_answer: false,
     can_change: false,
     model_configured: false,
   });
   try {
     return await run();
   } finally {
-    window.localStorage.removeItem(ANSWER_CARD_KEY);
     capability.mockRestore();
   }
 }
@@ -2775,8 +2641,8 @@ interface EnterAfterMeaning {
   readonly selected: string | null;
 }
 
-function enterAfterAnEmptyKeywordAnswer(answerCard: boolean): Promise<EnterAfterMeaning> {
-  return underThePreview(answerCard, async () => {
+function enterAfterAnEmptyKeywordAnswer(): Promise<EnterAfterMeaning> {
+  return underTheCapability(async () => {
     const user = userOnFakeClock();
     const found = issueHit("LEGION-3");
     const search = spyOn(api, "search").mockImplementation(bothTiers([], [found]));
@@ -2804,17 +2670,8 @@ function enterAfterAnEmptyKeywordAnswer(answerCard: boolean): Promise<EnterAfter
   });
 }
 
-test("with the answer card preview off, a hit that only the meaning search finds after an empty keyword answer is not highlighted, as on main", async () => {
-  expect(await enterAfterAnEmptyKeywordAnswer(false)).toEqual({
-    activeDescendant: null,
-    drawnHighlight: false,
-    route: "/",
-    selected: "false",
-  });
-});
-
-test("with the answer card preview on, a hit that only the meaning search finds after an empty keyword answer takes the highlight and Enter opens it", async () => {
-  expect(await enterAfterAnEmptyKeywordAnswer(true)).toEqual({
+test("a hit that only the meaning search finds after an empty keyword answer takes the highlight and Enter opens it", async () => {
+  expect(await enterAfterAnEmptyKeywordAnswer()).toEqual({
     activeDescendant: optionId(issueHit("LEGION-3")),
     drawnHighlight: true,
     route: "/issues/LEGION-3",
@@ -2822,8 +2679,8 @@ test("with the answer card preview on, a hit that only the meaning search finds 
   });
 });
 
-function cutHitText(answerCard: boolean): Promise<string> {
-  return underThePreview(answerCard, async () => {
+function cutHitText(): Promise<string> {
+  return underTheCapability(async () => {
     const user = userOnFakeClock();
     const cut: SearchResult = {
       ...issueHit("LEGION-3"),
@@ -2846,20 +2703,14 @@ function cutHitText(answerCard: boolean): Promise<string> {
   });
 }
 
-test("with the answer card preview off, a cut snippet draws no ellipsis, as on main", async () => {
-  expect(await cutHitText(false)).not.toContain("…");
-});
-
-test("with the answer card preview on, a cut snippet draws an ellipsis at each cut end", async () => {
-  const text = await cutHitText(true);
+test("a cut snippet draws an ellipsis at each cut end", async () => {
+  const text = await cutHitText();
   expect(text).toContain("…Research");
   expect(text).toContain("history.…");
 });
 
-function linkLooks(
-  answerCard: boolean
-): Promise<{ answer: string | null; snippet: string | null }> {
-  return underThePreview(answerCard, async () => {
+function linkLooks(): Promise<{ answer: string | null; snippet: string | null }> {
+  return underTheCapability(async () => {
     await warmMarkdownRenderer();
     const user = userOnFakeClock();
     const linked: SearchResult = {
@@ -2923,12 +2774,8 @@ function linkLooks(
   });
 }
 
-test("with the answer card preview off, links in a hit's snippet and in its ask's answer keep main's link look", async () => {
-  expect(await linkLooks(false)).toEqual({ answer: null, snippet: null });
-});
-
-test("with the answer card preview on, links in a hit's snippet and in its ask's answer read as text", async () => {
-  expect(await linkLooks(true)).toEqual({ answer: "text", snippet: "text" });
+test("links in a hit's snippet and in its ask's answer read as text", async () => {
+  expect(await linkLooks()).toEqual({ answer: "text", snippet: "text" });
 });
 
 test("the box says what it takes, and Shift+Enter writes a new line where Enter would open a row", async () => {
@@ -3130,6 +2977,29 @@ test("a run's context carries the issues ticked on the page and the agent sessio
   expect(onAList.session).toBe("");
   const session = "01a2c13c-25fe-72f3-997c-fe1d775a159c";
   expect(probedContext([`/agents/${session}/live`]).session).toBe(session);
+});
+
+test("a run's context carries the text the person selected, as the reference of its block", () => {
+  const holder = document.createElement("div");
+  const paragraph = document.createElement("p");
+  paragraph.setAttribute(BLOCK_ID_ATTRIBUTE, "r1");
+  paragraph.textContent = "The sextant sights the horizon.";
+  holder.append(paragraph);
+  document.body.append(holder);
+  const range = document.createRange();
+  const words = paragraph.firstChild ?? paragraph;
+  range.setStart(words, 0);
+  range.setEnd(words, (words.textContent ?? "").length);
+  window.getSelection()?.removeAllRanges();
+  window.getSelection()?.addRange(range);
+  try {
+    expect(probedContext(["/issues/LEGION-2/spec"]).block).toBe("dispatch://LEGION-2/spec#b-r1");
+    window.getSelection()?.removeAllRanges();
+    expect(probedContext(["/issues/LEGION-2/spec"]).block).toBe("");
+  } finally {
+    window.getSelection()?.removeAllRanges();
+    holder.remove();
+  }
 });
 
 test("issues selected on a list are not named in the words the bar acts on", () => {

@@ -28,6 +28,20 @@ async function seed(): Promise<Fixture> {
   return { documentSlug: document.artifact.slug, firstKey: first.key, secondKey: second.key };
 }
 
+async function boxWords(page: Page): Promise<string> {
+  const answer = await page.request.get("/api/v1/going/capability");
+  const said = (await answer.json()) as {
+    readonly answer?: { readonly configured?: boolean };
+    readonly can_answer?: boolean;
+    readonly can_change?: boolean;
+  };
+  const asks = said.can_answer === true && said.answer?.configured === true;
+  const changes = said.can_change === true;
+  if (asks && changes) return "Search, ask, or say what to change";
+  if (changes) return "Search, or say what to change";
+  return asks ? "Search, or ask" : "Search";
+}
+
 function bar(page: Page): Locator {
   return page.getByRole("dialog", { name: "Search" });
 }
@@ -119,7 +133,7 @@ test("slash and g p open the same bar as Ctrl+K (Cmd+K on a Mac) @phone", async 
         page.getByRole("combobox", { name: "Search" }),
         `${opened} opens one box for everything, not a list of its own`
       )
-      .toHaveAttribute("placeholder", "Search, ask, or say what to change");
+      .toHaveAttribute("placeholder", await boxWords(page));
   }
 
   try {

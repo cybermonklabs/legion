@@ -109,8 +109,9 @@ const (
 	ReasonGitHub              = "This field is a GitHub read now. A past-time answer makes no GitHub read."
 	ReasonResultQualification = "This field depends on the program's current deploy or the issue's current workflow steps, plan and role holders. " +
 		"A past-time answer reads none of that current state."
-	ReasonThreadMarks  = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
-	ReasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
+	ReasonThreadMarks    = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
+	ReasonPriorityRank   = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
+	ReasonCommandBarRuns = "going_runs and going_plans keep only the present state of each command-bar run, so no record gives a plan that waited at the cut."
 )
 
 // IssueListingFields are the fields of an issue in the listing, each issue at prefix.

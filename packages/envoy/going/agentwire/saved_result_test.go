@@ -39,3 +39,29 @@ func TestNarrowerReadNamesOnlyKnownArguments(t *testing.T) {
 		t.Fatalf("narrower read = %q", got)
 	}
 }
+
+func TestASavedResultBodyReadsBackAsTheAnswerItSaved(t *testing.T) {
+	for _, row := range []struct {
+		name, answer string
+		status       int
+		cut          bool
+	}{
+		{"a list", "{\"items\":[{\"key\":\"DEMO-1\"}],\"total\":1}", 200, false},
+		{"a file of lines", "line one\nline two\n", 200, false},
+		{"a refusal", `{"code":"NOT_FOUND"}`, 404, false},
+		{"an answer the server cut", `{"items":[{"key":`, 200, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			arguments := json.RawMessage(`{"path":"/api/v2/issues?project=DEMO","limit":250,"offset":0}`)
+			body, err := SavedResultBody("dispatch_get", arguments, 7, 1, row.status, []byte(row.answer), row.cut)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := ReadWholeResult(body, nil)
+			if err != nil || got.Tool != "dispatch_get" || string(got.Arguments) != string(arguments) || got.Call != 1 || got.Status != row.status ||
+				got.Cut != row.cut || string(got.Body) != row.answer {
+				t.Fatalf("read back %+v (%q), %v", got, got.Body, err)
+			}
+		})
+	}
+}

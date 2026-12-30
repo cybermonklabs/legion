@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar states a number of issues or asks only when the server counted it. A list read that reached its page limit no longer counts as the whole: the answer gives the server's count of the same filters, read with one row, or says how many rows it read and gives no number for them all. The same rule holds for the number of sub-issues, for \"no issue is blocked by\" and for \"no open issue has a claim\". A read that answers 401, 403, 429 or a server error is now said in the answer, and the answer may no longer say that Dispatch holds nothing because of it."
+time: 2026-12-29T07:35:00Z
+custom:
+  Issue: INFRA-1588

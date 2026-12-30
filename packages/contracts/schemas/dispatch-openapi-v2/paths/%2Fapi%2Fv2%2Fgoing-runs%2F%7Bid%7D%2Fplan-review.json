@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Approve or reject the displayed version of your run's plan with your current sign-in. Approval runs only rows sent with tick: true and skips rows that need an omitted change. If a value changed, the same run waits for review again without its previous lease.",
+    "description": "Approve or reject the displayed version of your run's plan with your current sign-in. Approval needs you to still see everything the plan was made from; rejection does not. Approval runs only rows sent with tick: true and skips rows that need an omitted change. If a value changed, the same run waits for review again without its previous lease.",
     "operationId": "putApiV2GoingRunsByIdPlanReview",
     "parameters": [
       {
@@ -100,6 +100,7 @@
       "GOING_PLAN_CHANGED": 409,
       "GOING_PLAN_NOT_FOUND": 404,
       "GOING_PLAN_REVIEW_INPUT": 400,
+      "GOING_PLAN_SOURCE_LOST": 403,
       "GOING_REQUEST_NOT_FOUND": 404,
       "GOING_RUN_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,

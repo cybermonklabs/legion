@@ -14,6 +14,7 @@ type serverGoingState struct {
 	goingAPI           goingapi.Catalogue
 	goingRunEvents     *GoingRunEventSignal
 	agentReads         http.Handler
+	agentReadRoutes    *http.ServeMux
 	goingWrites        *http.ServeMux
 	goingReaders       goingRunReaders
 	shortCardSlotsOnce sync.Once
@@ -55,7 +56,7 @@ func registerGoingAPI(s *server, v2Routes []apiRoute) {
 
 func registerGoingAgentReads(s *server) *http.ServeMux {
 	agentReads := http.NewServeMux()
-	s.agentReads = agentReads
+	s.agentReads, s.agentReadRoutes = agentReads, agentReads
 	return agentReads
 }
 

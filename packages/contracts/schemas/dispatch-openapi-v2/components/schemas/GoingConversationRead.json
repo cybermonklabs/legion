@@ -1,0 +1,126 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "context": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoingRunContext"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "kept_until": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "latest": {
+      "type": "string"
+    },
+    "latest_context": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoingRunContext"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "latest_title": {
+      "type": "string"
+    },
+    "level": {
+      "enum": [
+        "fast",
+        "standard",
+        "deep"
+      ],
+      "type": "string"
+    },
+    "mode": {
+      "enum": [
+        "ask",
+        "auto_review"
+      ],
+      "type": "string"
+    },
+    "offers": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "plan": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GoingPlanCount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "state": {
+      "enum": [
+        "working",
+        "waiting",
+        "done",
+        "failed",
+        "stopped"
+      ],
+      "type": "string"
+    },
+    "stop_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "title": {
+      "type": "string"
+    },
+    "turn_count": {
+      "type": "integer"
+    },
+    "turns": {
+      "items": {
+        "$ref": "#/components/schemas/GoingConversationTurn"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "title",
+    "at",
+    "kept_until",
+    "context",
+    "state",
+    "level",
+    "mode",
+    "latest",
+    "latest_title",
+    "latest_context",
+    "turn_count",
+    "stop_reason",
+    "offers",
+    "plan",
+    "turns"
+  ],
+  "type": "object"
+}

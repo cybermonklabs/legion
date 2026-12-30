@@ -1,0 +1,5 @@
+kind: Added
+body: "A command-bar plan that waits for its person is in that person's Inbox until they answer it: `GET /api/v2/me/inbox` lists it as an entry of kind `plan` (the request's words as its title, the number of changes, how many wait, the issues they name and the page it was asked on), `type=plan` keeps only those entries, and `counts.plans_waiting` counts them in `needs_you`. The Inbox page shows each waiting plan with its words and its count of changes; the person opens the plan there, approves or rejects it, and the approval resumes the same run once, also hours later. The plan leaves the Inbox when it is approved, rejected or stopped, or when its conversation is no longer kept."
+time: 2026-12-29T00:38:17Z
+custom:
+  Issue: INFRA-1588

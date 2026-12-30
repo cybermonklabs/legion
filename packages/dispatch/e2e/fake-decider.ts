@@ -26,12 +26,26 @@ const nothingDecided: FakeDecisions = { picks: {}, yes: [] };
 
 let decisions = nothingDecided;
 
+function plannedWrite(): string | undefined {
+  if (decisions.picks.writes !== undefined) return undefined;
+  const operations = decisions.yes.filter((id) => id.startsWith("op:"));
+  if (decisions.yes.includes("beyond") || operations.some((id) => id !== "op:create")) {
+    return "other";
+  }
+  return operations.includes("op:create") ? "new_issues" : undefined;
+}
+
 function decide(id: string, question: WireQuestion): Record<string, unknown> {
+  const planned = plannedWrite();
   if (question.type === "noul") {
-    return { confidence: 1, noul: decisions.yes.includes(id) ? 1 : 0, type: "noul" };
+    const yes = decisions.yes.includes(id) || (id === "instructs" && planned !== undefined);
+    return { confidence: 1, noul: yes ? 1 : 0, type: "noul" };
   }
   const options = Object.keys(question.criteria ?? {}).sort();
-  const picked = decisions.picks[id] ?? decisions.picks[`${id.split(":")[0]}:*`];
+  const picked =
+    decisions.picks[id] ??
+    decisions.picks[`${id.split(":")[0]}:*`] ??
+    (id === "writes" ? planned : undefined);
   const choice =
     picked !== undefined && options.includes(picked)
       ? picked
