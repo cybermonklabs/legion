@@ -412,7 +412,7 @@ func (r *dependencyResultsReader) planningInputs(ctx context.Context, workflow *
 			r.planning[workflow.Issue] = resolvedTaskDependencies{}
 			return nil, false, nil
 		}
-		inputs = append(inputs, delivery...)
+		_ = delivery
 	}
 	r.planning[workflow.Issue] = resolvedTaskDependencies{inputs: inputs, ready: true}
 	return slices.Clone(inputs), true, nil
