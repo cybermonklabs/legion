@@ -1404,6 +1404,12 @@ case $verb in
     printf '%s\n' "$objects" >>"$FAKE_DIR/applies-ok.log"
     ;;
   delete)
+    if [[ " $* " == *" delete jobs -l "* ]] && [ -f "$FAKE_DIR/hnsw-m1-pids" ]; then
+      while read -r pid; do
+        cmdline=$(tr '\0\n' '  ' 2>/dev/null <"/proc/$pid/cmdline") || continue
+        [ -z "$cmdline" ] || printf 'pid %s: %s\n' "$pid" "$cmdline" >>"$FAKE_DIR/hnsw-m1-left"
+      done <"$FAKE_DIR/hnsw-m1-pids"
+    fi
     if [[ " $* " == *" delete pod ci-backfill "* ]]; then
       if [ -f "$FAKE_DIR/pods.role.ci-backfill.json" ]; then
         rm -f "$FAKE_DIR/pods.role.ci-backfill.json"
@@ -1777,7 +1783,9 @@ case $verb in
       # build at multiple 1 can outlast the multiply, so a count at ten times before the join comes
       # first. A count writes its -out file in the runner: embeddings' graph, the largest, and two
       # meaning graphs, meaning_vectors_p1_hnsw the larger, each at the multiple's times its bytes.
+      # hnsw-m1-pids holds the processes of the count at multiple 1, for the delete of the run's Jobs.
       *"/work/loadgen hnsw-count "*)
+        [[ $c != *" -multiple 1 "* ]] || printf '%s\n' "$$" "$PPID" >"$FAKE_DIR/hnsw-m1-pids"
         printf '%s\n' "$c" >>"$FAKE_DIR/hnsw-runs"
         if [[ $c == *" -multiple 1 "* ]]; then
           for _ in $(seq 300); do
@@ -2567,8 +2575,15 @@ case $verb in
           exit 0
         fi
         # FAKE_COPY_FULL_FAIL_ONCE: cluster.sh copy's multiply (job copy-multiply) records a
-        # non-zero exit once, so copy --resume re-runs it; later reads of its .rc pass.
+        # non-zero exit once, so copy --resume re-runs it; later reads of its .rc pass. With the
+        # value beside-count that exit waits, at most 30 s, until prepare's count at multiple 1 runs.
         if [ -n "${FAKE_COPY_FULL_FAIL_ONCE:-}" ] && [ "$c" = "cat /work/logs/copy-multiply.rc" ] && [ ! -f "$FAKE_DIR/copy-full-failed" ]; then
+          if [ "$FAKE_COPY_FULL_FAIL_ONCE" = beside-count ]; then
+            for _ in $(seq 300); do
+              [ ! -s "$FAKE_DIR/hnsw-runs" ] || break
+              read -r -t 0.1 <>"$FAKE_DIR/sample-hold" || :
+            done
+          fi
           : >"$FAKE_DIR/copy-full-failed"
           echo 1
         else
@@ -4209,7 +4224,7 @@ reset_fake() {
     "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/request-roles" "$fake/runner-running" \
     "$fake/run-objects.json" "$fake/events.json" "$fake/upkeep-runs" \
     "$fake"/sq.*.yaml "$fake/scratch-sql.yaml" "$fake/scratch-sql-calls" "$fake/scratch-sql-events" "$fake/failover-logins" "$fake/psql-runs" "$fake/pod-calls" \
-    "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" "$fake/kept-periods.json" \
+    "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/hnsw-m1-pids" "$fake/hnsw-m1-left" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" "$fake/kept-periods.json" \
     "$fake/neighbour-runs" "$fake/graph-runs" "$fake/graph-stall-logs" "$fake/fill-read" "$fake/fill-resumed" "$fake/fill-paused-after-multiply" "$fake/search-build-reads" "$fake/named.yaml" "$fake"/*-lock.json "$fake/mark-ready-runs" \
     "$fake/before-probed" "$fake/before-running" "$fake/before-lock" "$fake"/catalog.*.yaml "$fake/catalog-events" \
     "$fake"/recall.* "$fake/recall-events" "$fake/recall-ready-polls" "$fake/recall-indexes" "$fake"/secret.*.json "$fake/steps-current" "$fake/copy-marker" \
@@ -11389,12 +11404,14 @@ pass "a failed 1x reading deletes the clone once, stops prepare before the 10x c
 part_prepare_copy_stops() {
 
 prepare_stop_setup "$tmp/root-prepare-copy-failed"
-FAKE_COPY_FULL_FAIL_ONCE=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+FAKE_COPY_FULL_FAIL_ONCE=beside-count run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
 ((RC == 1)) || fail "prepare whose multiply failed exited $RC, not 1: $(cat "$tmp/out")"
 [ "$(grep -cx "delete $m1inst" <(scratch_verbs))" = 1 ] || fail "the failed multiply did not delete the 1x clone once: $(scratch_verbs)"
 ! grep -qF -- '-out /work/copy/hnsw-m10.json' "$fake/kubectl.log" || fail "prepare counted at ten times after a failed multiply"
 [ ! -f "$fake/lock.json" ] || fail "prepare whose multiply failed did not run down"
-pass "a failed multiply deletes the 1x clone once, counts nothing at ten times and runs down"
+[ -s "$fake/hnsw-m1-pids" ] || fail "the 1x clone's count did not run when the multiply failed, so this case shows nothing about its end"
+[ ! -s "$fake/hnsw-m1-left" ] || fail "prepare began its teardown with the 1x clone's count still running: $(cat "$fake/hnsw-m1-left")"
+pass "a failed multiply stops the 1x clone's count before the teardown, deletes the clone once, counts nothing at ten times and runs down"
 }
 
 part_prepare_visibility_stops() {
