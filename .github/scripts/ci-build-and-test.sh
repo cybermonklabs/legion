@@ -85,6 +85,10 @@ ci_bazel_run() {
     fi
     # Only timeout's own messages go through ci_bazel_said, so no text that Bazel prints can pass for one. They
     # are read in the C locale, and Bazel keeps the job's.
+    # ci-disk-floor.py says why it stopped Bazel only after it signalled Bazel. It holds the pipe of those messages open
+    # and writes nothing to it, so the wait for said_pid lasts until the watcher has ended too, and the step cannot end
+    # while the reason is still to be written. The watcher ends when Bazel does. After a stop it gives Bazel's processes
+    # GRACE seconds to end, and then gives up a reason that the log does not take within REPORT_WAIT seconds.
     # When a job is cancelled, the runner signals only the step's shell, and a shell runs a trap only after its
     # foreground command ends. So timeout runs in the background, and the trap passes the cancel to timeout
     # (ci_bazel_cancel), which passes it to Bazel's client, which cancels the server's command. Without that, the
@@ -101,7 +105,7 @@ ci_bazel_run() {
       {
         # shellcheck disable=SC2016 # the inner bash expands $1, $2 and $$, so $$ is the shell that becomes Bazel
         LC_ALL=C timeout --verbose --kill-after="${grace}s" "${remaining}s" \
-          bash -c 'python3 -I "$1" "$$" "$2" >&3 2>&3 < /dev/null 3>&- & shift 2; exec env -u LC_ALL "$@" 2>&3 3>&-' bash \
+          bash -c 'python3 -I "$1" "$$" "$2" >&3 3>&2 2>&1 < /dev/null & shift 2; exec env -u LC_ALL "$@" 2>&3 3>&-' bash \
           "$script_dir/ci-disk-floor.py" "$command" \
           "${bazel_locale[@]}" "$ci_bazel_binary" "${argv[@]}" 3>&2 2>&"$said" >&4 4>&- {said}>&- &
         pid=$!

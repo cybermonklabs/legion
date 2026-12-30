@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Once requests run as the database role `dispatch_app`, a request that lists or opens issues takes each issue's rank
+  revision from functions that answer only for the projects its reader sees. Today it still reads the table that stores
+  the revisions. The triggers that count and stage changes of the delivery rank, the read
+  `GET /api/v2/projects/{key}/rank-order`, the history of the CI reconcile passes, the record of a repository's default
+  branch, the merged pull request that a selected plan binds and the publication of a changed order work with the
+  server's own rights. So a project's order stays right when somebody who does not see the project moves it.
+  `GET /api/v2/projects/{key}/rank-order` answers 404 to a caller who lost the project while the request ran. No other
+  answer changes.
+time: 2026-12-29T06:35:00Z
+custom:
+  Issue: delivery-rank-owners
