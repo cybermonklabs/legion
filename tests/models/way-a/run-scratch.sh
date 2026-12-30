@@ -145,16 +145,24 @@ basefaults() { local f mod mode names
     while IFS=$'\t' read -r f mod mode names; do x=$(copy_of "$f" "$mode" two) || { echo "BAD $f" >&2; continue; }; printf '%s\t%s\t%s\t%s\n' "$x" "$mod" "$f.$mode" "$names"; done | P=8 work_off > "$work/base.got"
   awk -F'\t' 'NR == FNR {split($0, g, " "); got[g[1], g[2], g[3]] = g[4]; next} {n = split($4, ms, ","); for (i = 1; i <= n; i++) {o = got["none." ms[i], $3, $2]; v = got[$1 "." ms[i], $3, $2]; w = o == "red" && v == "green"; print (w ? "CAUGHT" : "NOT"), $1, $2, $3, ms[i], "form=" o, "copy=" v; all[$1] = 1; if (w) c[$1] = 1}}
     END {for (f in all) {t++; if (f in c) k++; else print "UNCAUGHT", f}; print "faults=" t, "caught=" k; exit k < t}' "$work/base.got" $d/base-rows.tsv; }
-sim_one() { local f main init mode sess inv x t=$SECONDS out e bad; IFS=$'\t' read -r f main init mode sess inv <<< "$1"
-  x=$(copy_of "$f" "$mode" "$sess") || { echo "BAD $f $main"; return; }
+sim_one() { local f main init mode sess inv x t=$SECONDS out e bad; IFS=$'\t' read -r f main init mode sess inv less <<< "$1"
+  # A directory for each row: rows with one fault and one mode would write the same file at once.
+  x=$(work="$work/simcopy/$f.$main.$init.$mode"; mkdir -p "$work"; copy_of "$f" "$mode" "$sess") || { echo "BAD $f $main $init $mode"; return; }
   case $inv in core) inv=$corenames;; paths) inv="AtLeastOnceP DirectMailPrivate";; marks) inv="MarkedNotFrozenWithMail MarkedWokenForMail NothingMeansHandled";; stranded) inv=NoStranded;; variant) inv="VP1 VP2 VP3";; esac
+  # A rule that the form breaks itself hides each later one, so a row can leave it out.
+  [ -z "$less" ] || { inv=" $inv "; [[ $inv == *" $less "* ]] || { echo "BAD $f $main has no $less"; return; }; inv=${inv/ $less / }; }
   out="$work/sim.$f.$main.$init.$mode"
   timeout -k 10 "$LIMIT" "$q" run "$x" --main "$main" --init "$init" --invariants $inv --max-samples "${BASESAMPLES:-20000}" --max-steps 60 --seed 0x51a7 --verbosity 2 > "$out" 2>&1; e=$?
   bad=$(tac "$out" | awk '/^\[State/{exit} 1' | grep -oE '\w+' | sort -u | grep -xF "$(tr ' ' '\n' <<< "$inv" | grep .)" | tr '\n' ' ')
   [ $e = 0 ] && bad=""
-  echo "SIM $f $main $init $mode $sess exit=$e broken=[$bad] seconds=$((SECONDS-t))"; [ $e -gt 1 ] && tail -3 "$out" | cut -c1-200; return 0; }
+  echo "SIM${less:+LESS} $f $main $init $mode $sess ${less:+without=$less }exit=$e broken=[$bad] seconds=$((SECONDS-t))"; [ $e -gt 1 ] && tail -3 "$out" | cut -c1-200; return 0; }
 export -f sim_one
 basesims() { export corenames="$(echo $core)"; xargs -d '\n' -P 7 -I{} bash -c 'sim_one "$1"' _ {} < $d/base-sims.tsv | sort; }
+# The two searches of the form that a run had no copy for, and those that end at a rule which the form breaks, without it.
+simform() { export corenames="$(echo $core)"
+  { grep -P '^none\twayASim\tinit(TwoOwners|LogRestore)\tsingle-own\t' $d/base-sims.tsv
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' none wayATinyLossTlc init single-own one core GapEntryFirst list-before-place wayATinyLossTlc init single-own one core GapEntryFirst \
+      none wayATinyTlc init batch one core NoRepeat none wayAMarksSim initLongStop single-own two marks MarkedNotFrozenWithMail; } | xargs -d '\n' -P 6 -I{} bash -c 'sim_one "$1"' _ {} | sort | tee "$work/simform.out"; [ "$(grep -c '^SIM' "$work/simform.out")" = 6 ]; }
 
 
 # The files of the shared part's author start from the mode "single-own"; the copies change the mode from "batch".
@@ -291,6 +299,7 @@ for want in "$@"; do
     faults) step faults table "$m" $d/faults-new.tsv || rc=1 ;;
     basefaults) step basefaults basefaults || rc=1 ;;
     basesims) step basesims basesims || rc=1 ;;
+    simform) step simform simform || rc=1 ;;
     oldfaults) step oldfaults table "$m" $d/faults-old.tsv || rc=1 ;;
     peel:*) step peel peels ${want#peel:} || rc=1 ;;
     near) step near near || rc=1 ;;
