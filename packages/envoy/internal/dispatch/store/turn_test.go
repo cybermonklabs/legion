@@ -675,6 +675,18 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 			}
 			return nil
 		}},
+		{"a commit that is not sent, since its caller has left", true, func(ctx context.Context) error {
+			tx, err := process.pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			left, leave := context.WithCancel(ctx)
+			leave()
+			if err := tx.Commit(left); !CommitWasNotSent(err) {
+				return fmt.Errorf("the commit answered %v, want an error that says it was not sent", err)
+			}
+			return nil
+		}},
 		{"a commit", false, func(ctx context.Context) error {
 			tx, err := process.pool.Begin(ctx)
 			return errors.Join(err, tx.Commit(ctx))
