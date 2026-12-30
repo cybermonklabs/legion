@@ -8,7 +8,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 
 | Program | Built from | Shipped in |
 | --- | --- | --- |
-| `envoy-listener` | `cmd/listener` | the Envoy image, and the `legion-envoy-<arch>` archives of each `legion-envoy-v` release |
+| `envoy-listener` | [`cmd/listener`](cmd/listener/README.md#run-model-an-active-pod-and-standbys) | the Envoy image, and the `legion-envoy-<arch>` archives of each `legion-envoy-v` release |
 | `envoy-probe` | `cmd/envoy-probe` | the Envoy image |
 | `envoy-dispatch` | `cmd/dispatch` | the Envoy image |
 | `envoy-broker` | `cmd/cipherd` | the Envoy image |
@@ -41,8 +41,8 @@ The tests that run the query files of `docs/queries`, those of `internal/lineque
 Set `DUCKDB` to that program's absolute path, or `go test ./...` fails there: such a test never skips.
 Take the program from the row's `primary` tarball and check its sha256 against the row's `digest`; under Bazel, `//bazel/tools:duckdb` declares the same file and the test's env sets `DUCKDB`.
 
-`internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
-run that includes it passes `-timeout 20m`.
+The API tests live in `internal/dispatch/api/tests/<subject>`, with one test program per subject.
+Use the package and timeout described in `docs/testing/gos-package-deadline.md` at the repository root when running an API test directly.
 
 Run the module's tests with `-tags testhooks`:
 a run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.
