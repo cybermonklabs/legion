@@ -81,14 +81,17 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
     const image = await picture(key, "ridge.png");
     const artifactsBefore = await readArtifacts(key);
 
-    for (const flags of [
-      ["--ref", ref],
-      ["--clear-ref"],
-      ["--question", REWORDED, "--ref", ref, "--delete-count", "0"],
-      ["--image", image],
-      ["--clear-images"],
-    ]) {
-      const attempt = await runAs(SESSION, "edit-ask", ["--ask", row.id, ...flags]);
+    // Each refused edit writes nothing, so they run together: each CLI run takes 0.2-0.5 s.
+    const attempts = await Promise.all(
+      [
+        ["--ref", ref],
+        ["--clear-ref"],
+        ["--question", REWORDED, "--ref", ref, "--delete-count", "0"],
+        ["--image", image],
+        ["--clear-images"],
+      ].map((flags) => runAs(SESSION, "edit-ask", ["--ask", row.id, ...flags]))
+    );
+    for (const attempt of attempts) {
       const output = attempt.stdout + attempt.stderr;
       expect(attempt.code, output).not.toBe(0);
       expect(output).toContain("ASK_BLOCK_TEXT");
@@ -177,8 +180,11 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
     const after = await expectAsk(key, id, `${REWORDED}${attachments}`, refs);
     expect(after.mentions).toEqual(before.mentions);
 
+    // The author's own picture line stays as written. The footer follows the wording, and only the
+    // picture the wording does not show is added after it.
     const withCitation = `${REWORDED} See ${southRef}@v1.`;
-    await editQuestionFile(key, id, `${withCitation}\n\n![north.png](${northRef}@v1)`);
-    await expectAsk(key, id, `${withCitation}${attachments}`, refs);
+    const authored = `${withCitation}\n\n![north.png](${northRef}@v1)`;
+    await editQuestionFile(key, id, authored);
+    await expectAsk(key, id, `${authored}\n\nRef: ${ref}\n\n![south.png](${southRef}@v1)`, refs);
   }, 5_000);
 });

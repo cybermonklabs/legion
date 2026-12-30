@@ -26,7 +26,12 @@ export function useAskRefStack(directories: ReturnType<typeof useDispatchCliDire
 
   beforeAll(async () => {
     useRowGuard(600_000);
-    stack = await startDispatchStack({ work: directories.stack });
+    // A document's ask block opens once the document settles. The server's 2 s default took 2 s of
+    // each block-backed case's 5 s; the Dispatch e2e harness settles in 250 ms.
+    stack = await startDispatchStack({
+      work: directories.stack,
+      env: { DISPATCH_TEST_SETTLE_DELAY: "250ms" },
+    });
     await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: "Route questions" });
   });
 
