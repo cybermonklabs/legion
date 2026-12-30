@@ -1,21 +1,28 @@
 import type { ComponentPropsWithRef } from "react";
-import { CONTROL_TARGET } from "./control-size";
+import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 
-export type ToolbarGlyphValue = IconName | { readonly text: string; readonly count?: number };
+export type ToolbarGlyphCount = number | "unknown";
+
+export type ToolbarGlyphValue =
+  | IconName
+  | { readonly text: string }
+  | { readonly words: string; readonly count: ToolbarGlyphCount };
 
 export function ToolbarGlyph({ glyph }: { readonly glyph: ToolbarGlyphValue | undefined }) {
   if (glyph === undefined) return null;
   if (typeof glyph === "string") return <Icon name={glyph} />;
-  const { count, text } = glyph;
-  return count === undefined ? (
-    <span aria-hidden="true" className="text-sm">
-      {text}
-    </span>
-  ) : (
+  if (!("words" in glyph)) {
+    return (
+      <span aria-hidden="true" className="text-sm">
+        {glyph.text}
+      </span>
+    );
+  }
+  return (
     <span aria-hidden="true" className="text-xs tabular-nums">
-      {text} {count}
+      {glyph.count === "unknown" ? glyph.words : `${glyph.words} ${glyph.count}`}
     </span>
   );
 }
@@ -33,18 +40,20 @@ const TONE: Readonly<Record<ToolbarButtonTone, string>> = {
 };
 
 const WORDS: Readonly<Record<ToolbarButtonSize, string>> = {
-  comfortable: "min-h-11 px-3 py-2",
-  compact: "min-h-11 px-2 py-1 md:min-h-8",
-  toolbar: "min-h-11 px-2 py-1 xl:h-8.5 xl:min-h-0",
+  comfortable: `${CONTROL_FACE} px-3`,
+  compact: `${CONTROL_FACE} px-2`,
+  toolbar: `${CONTROL_FACE} px-2`,
 };
 
 const GLYPH_ONLY: Readonly<Record<ToolbarButtonSize, string>> = {
-  comfortable: "min-h-11 min-w-11 p-2",
-  compact: "min-h-11 min-w-11 p-1 md:min-h-8 md:min-w-8",
-  toolbar: "min-h-11 min-w-11 p-1 xl:h-8.5 xl:min-h-0 xl:min-w-8.5",
+  comfortable: `${CONTROL_FACE} min-w-9 px-2 md:min-w-7`,
+  compact: `${CONTROL_FACE} min-w-9 px-1 md:min-w-7`,
+  toolbar: `${CONTROL_FACE} min-w-9 px-1 md:min-w-7`,
 };
 
-const CORNERS = { left: "rounded-l-lg", none: "rounded-lg", right: "rounded-r-lg" } as const;
+const CORNERS = { left: "rounded-l-md", none: "rounded-md", right: "rounded-r-md" } as const;
+
+const APP_HEIGHT_FLOOR_OFF = "min-h-0!";
 
 export type ToolbarButtonProps = Omit<
   ComponentPropsWithRef<"button">,
@@ -68,6 +77,7 @@ export function ToolbarButton({
   size = "comfortable",
   tone = "quiet",
   "aria-label": ariaLabel,
+  onKeyDown,
   title,
   ...props
 }: ToolbarButtonProps) {
@@ -78,8 +88,12 @@ export function ToolbarButton({
     <button
       {...props}
       aria-label={name}
-      className={`${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 text-sm whitespace-nowrap aria-disabled:cursor-not-allowed ${CORNERS[joined ?? "none"]} ${TONE[tone]} ${alone ? GLYPH_ONLY[size] : WORDS[size]} ${alone && joined !== undefined ? "any-pointer-coarse:min-w-11" : ""}`}
+      className={`${CONTROL_TARGET} ${APP_HEIGHT_FLOOR_OFF} inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 text-sm whitespace-nowrap aria-disabled:cursor-not-allowed ${CORNERS[joined ?? "none"]} ${TONE[tone]} ${alone ? GLYPH_ONLY[size] : WORDS[size]} ${alone && joined !== undefined ? "any-pointer-coarse:min-w-11" : ""}`}
       data-design-focus=""
+      onKeyDown={(event) => {
+        if (event.repeat && event.key === "Enter") event.preventDefault();
+        onKeyDown?.(event);
+      }}
       title={title ?? name}
       type="button"
     >

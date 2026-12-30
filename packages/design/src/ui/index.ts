@@ -167,6 +167,7 @@ export {
   type ToolbarButtonSize,
   type ToolbarButtonTone,
   ToolbarGlyph,
+  type ToolbarGlyphCount,
   type ToolbarGlyphValue,
 } from "./ToolbarButton";
 export { Tooltip, type TooltipProps } from "./Tooltip";
