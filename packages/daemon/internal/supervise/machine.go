@@ -4312,6 +4312,9 @@ func (m *Machine) stored() Claim {
 	}
 	m.claim.AnsweredModel = m.endedAnswer()
 	c := StoredClaim(m.claim)
+	if c.State == StateLaunching && m.spawnWaitsForAdmission() {
+		c.State = m.relaunch.beforeAdmission
+	}
 	c.WorkAdvance = m.workAdvance
 	if leaving := m.leaving; leaving != nil {
 		forgetStored(&c, leaving.abandoned)

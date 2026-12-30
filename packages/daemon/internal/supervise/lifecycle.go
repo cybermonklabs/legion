@@ -187,13 +187,13 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, req
 		}
 		return err
 	})
-	m.relaunch.admission = true
+	m.relaunch.beforeAdmission = found
 }
 
 var errSpawnAdmissionWaiting = wait.Errorf("the claim's launch is waiting for admission")
 
 func (m *Machine) spawnWaitsForAdmission() bool {
-	return m.relaunch != nil && m.relaunch.admission
+	return m.relaunch != nil && m.relaunch.beforeAdmission != ""
 }
 
 // SpawnAdmissionWait tells a durable start caller whether an apparent launch is still awaiting admission.
@@ -276,11 +276,11 @@ func (m *Machine) watchAgain() {
 }
 
 type waitingRelaunch struct {
-	retry     func(context.Context) error
-	kind      WakeKind
-	admission bool
-	until     time.Time
-	report    ReportWait
+	retry           func(context.Context) error
+	kind            WakeKind
+	beforeAdmission ClaimState
+	until           time.Time
+	report          ReportWait
 }
 
 func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func(context.Context) error) {
