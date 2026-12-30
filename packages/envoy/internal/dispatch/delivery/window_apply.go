@@ -355,7 +355,7 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 		return nil
 	}
 	queueAt := windowQueueMoveAt(ctx, in.github, in.windowLog(), source)
-	return applyWindowSource(ctx, in.pool, in.windowCI, in.attributor.approvalCheck, in.windowLog(), source, queueAt)
+	return applyWindowSource(withWindowReadAt(ctx, in.readTime()), in.pool, in.windowCI, in.attributor.approvalCheck, in.windowLog(), source, queueAt)
 }
 
 func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.Logger, source windowSource) *time.Time {
@@ -654,6 +654,6 @@ func (in *Intake) windowUndecodable(ctx context.Context, subject string, envelop
 	}
 	age, _, ageErr := in.pastParkAge(ctx, envelope)
 	in.tuning.log.Error("dispatch delivery: record the merge window's gap for an envelope that did not decode; handing it back",
-		"subject", subject, "repo", repo, "age", age, "park_age", in.tuning.envelopeParkAge, "error", err, "age_error", ageErr)
+		"subject", subject, "repo", repo, "age", age, "error", err, "age_error", ageErr)
 	return deliverHandBack
 }

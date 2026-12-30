@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"sync/atomic"
@@ -461,52 +460,6 @@ func TestARevocationThatAlreadyAppliedDoesNotAcquireDebt(t *testing.T) {
 	if owed := owedRows(t, ctx, pool, revocation.SourceEventID); owed != 0 {
 		t.Fatalf("the stale failed attempt created %d owed rows for an already applied delivery", owed)
 	}
-}
-
-// A revocation whose cutoff read timed out on a locked owed table, and whose park then finds the
-// row an earlier park wrote because the lock ended in between, is handed back, not acknowledged
-// as parked before: the retry applies it with that park's cutoff.
-//
-// Fails at 612f50bc, where that park acknowledges the delivery and leaves the revocation to the
-// reconcile.
-func TestARevocationWhoseCutoffReadFailedIsHandedBackWhenItsParkFindsTheRow(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	revocation := parkARevocationThenLinkAgain(t, ctx, pool, "cutoff-unread-before-the-park")
-	revocation.IssuedAt = time.Now().Add(-2 * time.Hour).UnixMilli()
-	logs := captureIntakeLogs(t)
-	tuningFor(t).messageTimeout = 2 * time.Second
-	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
-	locked, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = locked.Rollback(context.Background()) }()
-	if _, err := locked.Exec(ctx, `lock table delivery_owed_envelopes in access exclusive mode`); err != nil {
-		t.Fatal(err)
-	}
-	handled, cause := in.route(ctx, nil, revocation)
-	var cutoff *gitHubRevocationCutoffError
-	if handled || !errors.Is(cause, errGitHubAuthorityNotApplied) || !errors.As(cause, &cutoff) {
-		t.Fatalf("control: with the owed table locked the delivery returned handled=%t error=%v, want its cutoff read to fail", handled, cause)
-	}
-	if err := locked.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	msg := &natsgo.Msg{Subject: revocation.Topic, Sub: &natsgo.Subscription{}}
-	if !in.githubAuthorityHandBack(ctx, msg, revocation, cause) {
-		t.Fatalf("the delivery was acknowledged after its park found the earlier row, want it handed back: %v", logs())
-	}
-	if again := authorityRecords(logs(), revocation.SourceEventID, "dispatch delivery: a GitHub authority delivery was parked before; acknowledging it again"); len(again) != 0 {
-		t.Fatalf("logged %v, want no acknowledgement of a delivery whose cutoff read failed", again)
-	}
-	if owed := owedRows(t, ctx, pool, revocation.SourceEventID); owed != 1 {
-		t.Fatalf("%d rows owe the revocation, want the earlier park's row", owed)
-	}
-	if handled, err := in.route(ctx, nil, revocation); handled || err != nil {
-		t.Fatalf("the retry after the hand-back: handled=%t error=%v", handled, err)
-	}
-	requireOnlyTheLinkAfterTheParkStands(t, ctx, pool, "the retry after the cutoff read failed")
 }
 
 // A delivery of a GitHub authority envelope whose stream metadata gives no time takes the

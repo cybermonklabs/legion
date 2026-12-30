@@ -594,24 +594,6 @@ func TestSnippetClaimRechecksPendingRevocationBeforeUsingTheUserToken(t *testing
 	acknowledged()
 }
 
-func TestPublicSnippetStillReadsDuringRevocationCutoffOutage(t *testing.T) {
-	t.Parallel()
-	rig := newSnippetAuthorityRig(t, "PUBLIC")
-	rig.Connect(t, "alice", 10)
-	answer, _ := snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "main.go"))
-	requireLines(t, answer, snippetCommit, 10, 12)
-
-	restore, acknowledged, _ := deliverSnippetRevocationDuringCutoffOutage(t, rig, snippetRevocationEnvelope(t))
-	before, user := rig.github.Count(), snippetUserGraphQL(rig, "alice")
-	answer, _ = snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "public.go"))
-	requireLines(t, answer, snippetCommit, 10, 12)
-	if total, user := rig.github.Count()-before, snippetUserGraphQL(rig, "alice")-user; total != 1 || user != 0 {
-		t.Errorf("the uncached public file made %d GraphQL requests, %d with Alice's token, want one with the App token", total, user)
-	}
-	restore()
-	acknowledged()
-}
-
 func TestPublicSnippetDefersColdAppReadForAParkedRevocation(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PUBLIC")

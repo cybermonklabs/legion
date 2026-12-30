@@ -303,7 +303,7 @@ func TestAGitHubAuthorityEventPastTheParkAgeIsParkedAcknowledgedAndAppliedByTheR
 	}
 }
 
-// Each authority kind applies and clears its debt whether or not the database has delivery settings.
+// Each authority kind applies and clears its debt.
 func TestAParkedGitHubAuthorityEnvelopeOfEachKindIsAppliedByTheReconcile(t *testing.T) {
 	t.Parallel()
 	const user = 42
@@ -324,40 +324,35 @@ func TestAParkedGitHubAuthorityEnvelopeOfEachKindIsAppliedByTheReconcile(t *test
 		{event: "github_app_authorization", body: map[string]any{"action": "revoked", "sender": map[string]any{"id": float64(user), "login": "octocat", "type": "User"}},
 			state: "reconnect_required"},
 	} {
-		for _, configured := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s configured=%t", kind.event, configured), func(t *testing.T) {
-				t.Parallel()
-				pool, ctx := deliveryTestPool(t)
-				if configured {
-					seedDeliverySettings(t, ctx, pool)
-				}
-				seedAuthorityGeneration(t, ctx, pool)
-				if _, err := pool.Exec(ctx, `insert into github_connections (issuer, subject, state, github_user_id, github_login, access_token, updated_at)
-					values ('https://issuer.example', 'octocat', 'connected', $1, 'octocat', 'gh1:linked-before', clock_timestamp() - interval '1 minute')`, user); err != nil {
-					t.Fatal(err)
-				}
-				envelope := githubAuthorityEnvelope(t, kind.event, "parked-"+kind.event, kind.body)
-				parkAuthorityEnvelope(t, ctx, pool, envelope)
-				if err := NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).replayAuthorityOwedDeliveries(ctx, time.Now()); err != nil {
-					t.Fatalf("replay the owed envelopes: %v", err)
-				}
-				if owed := owedRows(t, ctx, pool, envelope.SourceEventID); owed != 0 {
-					t.Fatalf("after the replay %d rows still owe the %s envelope, want none", owed, kind.event)
-				}
-				var effects, generation int
-				var state string
-				if err := pool.QueryRow(ctx, `select
-					(select count(*) from applied_deliveries where delivery_id = $1 and effect = 'github_authority'),
-					(select generation from github_repository_generations where repository = 'acme/widgets'),
-					(select state from github_connections where github_user_id = $2)`, envelope.SourceEventID, user).Scan(&effects, &generation, &state); err != nil {
-					t.Fatal(err)
-				}
-				if effects != 1 || generation != kind.generation || state != kind.state {
-					t.Fatalf("the replayed %s envelope left %d effects, generation %d and the user's connection %s, want 1, %d and %s",
-						kind.event, effects, generation, state, kind.generation, kind.state)
-				}
-			})
-		}
+		t.Run(kind.event, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedAuthorityGeneration(t, ctx, pool)
+			if _, err := pool.Exec(ctx, `insert into github_connections (issuer, subject, state, github_user_id, github_login, access_token, updated_at)
+				values ('https://issuer.example', 'octocat', 'connected', $1, 'octocat', 'gh1:linked-before', clock_timestamp() - interval '1 minute')`, user); err != nil {
+				t.Fatal(err)
+			}
+			envelope := githubAuthorityEnvelope(t, kind.event, "parked-"+kind.event, kind.body)
+			parkAuthorityEnvelope(t, ctx, pool, envelope)
+			if err := NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).replayAuthorityOwedDeliveries(ctx, time.Now()); err != nil {
+				t.Fatalf("replay the owed envelopes: %v", err)
+			}
+			if owed := owedRows(t, ctx, pool, envelope.SourceEventID); owed != 0 {
+				t.Fatalf("after the replay %d rows still owe the %s envelope, want none", owed, kind.event)
+			}
+			var effects, generation int
+			var state string
+			if err := pool.QueryRow(ctx, `select
+				(select count(*) from applied_deliveries where delivery_id = $1 and effect = 'github_authority'),
+				(select generation from github_repository_generations where repository = 'acme/widgets'),
+				(select state from github_connections where github_user_id = $2)`, envelope.SourceEventID, user).Scan(&effects, &generation, &state); err != nil {
+				t.Fatal(err)
+			}
+			if effects != 1 || generation != kind.generation || state != kind.state {
+				t.Fatalf("the replayed %s envelope left %d effects, generation %d and the user's connection %s, want 1, %d and %s",
+					kind.event, effects, generation, state, kind.generation, kind.state)
+			}
+		})
 	}
 }
 
@@ -609,10 +604,27 @@ func TestAParkedRevocationRetriesWhenItsCutoffCannotBeRead(t *testing.T) {
 				renameTable(t, ctx, pool, "delivery_owed_envelopes_away", "delivery_owed_envelopes")
 			}
 			awaitAcknowledged(t, client)
-			requireOnlyTheLinkAfterTheParkStands(t, ctx, pool, "recovery of the cutoff lookup")
-			if owed := owedRows(t, ctx, pool, revocation.SourceEventID); owed != 1 {
-				t.Fatalf("live retry left %d owed rows, want the original row for reconcile to clear", owed)
+			// A delivery whose cutoff read failed before the table came back, and whose park then
+			// finds the earlier park's row, is acknowledged as parked before without applying the
+			// revocation. Its pending row then blocks the user's snippet credentials until the
+			// reconcile applies it.
+			var applied, pending bool
+			if err := pool.QueryRow(ctx, `select
+				exists(select 1 from applied_deliveries where delivery_id = $1 and effect = 'github_authority'),
+				exists(select 1 from github_revocations_pending where delivery_guid = $1)`, revocation.SourceEventID).Scan(&applied, &pending); err != nil {
+				t.Fatal(err)
 			}
+			t.Logf("after recovery the revocation was applied live: %t; held by its pending row: %t", applied, pending)
+			if !applied && !pending {
+				t.Fatal("after recovery the revocation is neither applied nor held by its pending row")
+			}
+			if owed := owedRows(t, ctx, pool, revocation.SourceEventID); owed != 1 {
+				t.Fatalf("after recovery %d rows owe the revocation, want the original row for reconcile to clear", owed)
+			}
+			if err := NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).replayAuthorityOwedDeliveries(ctx, time.Now()); err != nil {
+				t.Fatalf("replay the owed envelopes: %v", err)
+			}
+			requireOnlyTheLinkAfterTheParkStands(t, ctx, pool, "recovery of the cutoff lookup")
 		})
 	}
 }

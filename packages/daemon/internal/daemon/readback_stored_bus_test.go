@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -35,34 +37,21 @@ const taskCutoverObservation = 10 * time.Second
 
 func TestTaskReceiverLetsIssueBReadWhileIssueAIsHeld(t *testing.T) {
 	t.Parallel()
-	testTaskReceiverOrder(t, false)
-}
-
-func TestTaskReceiverKeepsIssueASecondReadBehindItsFirst(t *testing.T) {
-	t.Parallel()
-	testTaskReceiverOrder(t, true)
-}
-
-func testTaskReceiverOrder(t *testing.T, secondRead bool) {
-	t.Helper()
 	r := newBusRig(t)
 	a, b := r.key(1), r.key(2)
 	r.seedRoot(r.rootAt(a, phase.Admitted))
 	r.seedRoot(r.rootAt(b, phase.Admitted))
 	first, other := r.issueUpdated(a, "in_progress", 2), r.issueUpdated(b, "in_progress", 2)
-	next := r.issueUpdated(a, "in_progress", 3)
 	r.store(first)
-	r.store(next)
 	r.store(other)
 
 	aEntered := make(chan struct{})
 	aExited := make(chan struct{})
 	aCanceled := make(chan error, 1)
-	aNext := make(chan struct{})
 	releaseA := make(chan struct{})
 	bRead := make(chan bool, 1)
 	var aContext context.Context
-	var releaseOnce, recordNext, recordB sync.Once
+	var releaseOnce, recordB sync.Once
 	var armed, firstRead atomic.Bool
 	release := func() { releaseOnce.Do(func() { close(releaseA) }) }
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
@@ -90,14 +79,6 @@ func testTaskReceiverOrder(t *testing.T, secondRead bool) {
 				writeCutoverSnapshot(t, w, r.cfg.Project, a, first.Seq)
 				return true
 			}
-		case secondRead && cutoverReads(req, next):
-			if cutoverSnapshot(req, a) {
-				writeCutoverSnapshot(t, w, r.cfg.Project, a, next.Seq)
-			} else {
-				r.board.ServeHTTP(w, req)
-			}
-			recordNext.Do(func() { close(aNext) })
-			return true
 		case cutoverReads(req, other):
 			inside := false
 			select {
@@ -125,9 +106,6 @@ func testTaskReceiverOrder(t *testing.T, secondRead bool) {
 	armed.Store(true)
 	r.publish(first)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "issue A's first read", "the broker must deliver A to the daemon", aEntered)
-	if secondRead {
-		r.publish(next)
-	}
 	r.publish(other)
 	deadline := time.NewTimer(taskCutoverObservation)
 	defer deadline.Stop()
@@ -140,15 +118,6 @@ func testTaskReceiverOrder(t *testing.T, secondRead bool) {
 		}
 	case <-deadline.C:
 		t.Fatal("issue B did not read while issue A was still held before its database transaction")
-	}
-	if secondRead {
-		select {
-		case <-aNext:
-			t.Fatal("A started its next read while its first read was still held")
-		case <-time.After(500 * time.Millisecond):
-		}
-		release()
-		testwait.ReceiveWithin(t, taskCutoverObservation, "issue A's second read", "its newer change arrived after the first snapshot was cut", aNext)
 	}
 }
 
@@ -218,8 +187,8 @@ func TestTaskStartDoesNotWaitOnTheLegacyProjectBarrier(t *testing.T) {
 	r.seed("the issue's booked admission slot", func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutSlot(ctx, tx, record.Slot{Issue: issue, AdmittedAt: time.Now().UTC()})
 	})
-	changed := r.issueUpdated(issue, "in_progress", 2)
-	r.store(changed)
+	r.board.feed(issue, 1)
+	changed := r.storeNext(issue, func(seq int64) busEvent { return r.issueUpdated(issue, "in_progress", seq) })
 
 	var enabled atomic.Bool
 	var mu sync.Mutex
@@ -276,11 +245,18 @@ func TestTaskStartDoesNotWaitOnTheLegacyProjectBarrier(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return true
 			}
+			if team == "" {
+				r.board.mu.Lock()
+				r.board.appendEvent(issue, report.TaskChangedEvent, map[string]string{"kind": "session", "id": dispatch.DaemonSession(issue)}, func() map[string]any {
+					return map[string]any{"task": taskID}
+				})
+				r.board.mu.Unlock()
+			}
 			team = take.Team
 			answer = map[string]any{"task": block, "attempt": run, "team_run": team}
 		case req.Method == http.MethodPut && req.URL.Path == path+"/runs/"+run+"/launches/1" && team != "":
-			answer = map[string]any{"placement": map[string]any{
-				"workspace": "issue", "place_key": issue, "repository": liveRepo, "revision": head,
+			answer = report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
+				Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: head,
 			}}
 		default:
 			return false

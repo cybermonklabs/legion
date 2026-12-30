@@ -82,6 +82,12 @@ type Intake struct {
 	heldDurable
 }
 
+func (in *Intake) readTime() time.Time {
+	if in.clock == nil {
+		return time.Now()
+	}
+	return in.clock.Now()
+}
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github)}
 	in.ciResults.clock = tuning.clock
@@ -732,9 +738,9 @@ func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack 
 // the reconcile applies it through the same transaction (replayOwedAuthority), so a revocation still
 // takes effect once Postgres takes it, and has the envelope acknowledged, so the durable's ack
 // floor does not wait on it. An envelope it could not park is handed back again: acknowledging it
-// would lose the authority change it carries. A repeat park acknowledges the envelope without
-// another error log or count. If this attempt could not read the parked revocation's cutoff,
-// the intake hands it back so the next attempt can apply it.
+// would lose the authority change it carries. An envelope whose row a delivery before wrote (its
+// acknowledgement did not reach the server) is acknowledged again, and neither logged at ERROR nor
+// counted a second time.
 //
 // The age is the stream's, the same on every delivery of the envelope from any consumer, so a
 // take-over that creates the consumer again, which counts its deliveries from 1, does not hold the
@@ -747,8 +753,10 @@ func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack 
 // That delivery can start later than envelopeParkAge: it waits behind the other handlers
 // of its key (keyedRunner) before its budget starts, and the broker brings it headWriteRedeliverAfter
 // after the hand-back before it. An acknowledgement or a hand-back that does not reach the server
-// adds the consumer's AckWait before redelivery. If Postgres refuses the park write, the intake
-// hands the envelope back. The floor waits until a park commits or the event applies. The age is the intake's
+// adds the consumer's AckWait before the next delivery, which finds the row and acknowledges the
+// envelope again. A park write that fails, because Postgres or delivery_owed_envelopes refuses it,
+// hands the envelope back as any delivery before the park age does, so the floor waits for as long
+// as the refusal lasts, since nothing parks an envelope outside Postgres. The age is the intake's
 // clock less the NATS server's (or the listener's, for IssuedAt), so a skew between the two moves
 // the park by as much. A delivery whose age is unknown (pastParkAge) never parks, so it holds the
 // floor for good, logged at ERROR on each delivery.
@@ -798,12 +806,6 @@ func (in *Intake) githubAuthorityHandBack(ctx context.Context, msg *natsgo.Msg, 
 		return false
 	}
 	if !saved {
-		if cutoff != nil {
-			in.tuning.log.Warn("dispatch delivery: handing back a revocation whose parked cutoff could not be read",
-				"subject", msg.Subject, "delivery_guid", envelope.SourceEventID, "delivery", delivered,
-				"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", cause)
-			return true
-		}
 		in.tuning.log.Info("dispatch delivery: a GitHub authority delivery was parked before; acknowledging it again",
 			"subject", msg.Subject, "kind", fields.Kind, "delivery_guid", envelope.SourceEventID, "deliveries", delivered, "error", cause)
 		return false
