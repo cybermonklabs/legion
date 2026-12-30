@@ -14,6 +14,7 @@ go_test(
         "architecture_source_older_clients_test.go",
         "architecture_source_test.go",
         "attestations_test.go",
+        "capability_schema_install_test.go",
         "check_admission_locks_test.go",
         "check_constraints_test.go",
         "check_states_applicability_test.go",

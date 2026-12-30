@@ -19,6 +19,9 @@ func (e *AgentRefusal) Error() string {
 	return e.Code + ": " + e.Message
 }
 
+// RefusalLogFields names the refusal's code for a log line that holds no refusal's words.
+func (e *AgentRefusal) RefusalLogFields() []any { return []any{"refusal_code", e.Code} }
+
 type agentEnvelope struct {
 	Error *AgentRefusal   `json:"error,omitempty"`
 	Body  json.RawMessage `json:"body,omitempty"`

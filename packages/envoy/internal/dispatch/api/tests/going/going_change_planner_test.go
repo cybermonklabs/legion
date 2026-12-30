@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -120,6 +121,52 @@ func startChangePlanner(t *testing.T, served *api.ServerForTest, first *scripted
 		testwait.ReceiveInCleanup(t, "the change planner to stop", stopped)
 	})
 	return &current
+}
+
+type failingTitles struct{ err error }
+
+func (f failingTitles) Write(context.Context, string, string) (string, int, error) {
+	if f.err == nil {
+		panic(apitest.PlantedCanary())
+	}
+	return "", 0, f.err
+}
+
+func TestAPlannersFaultReachesItsLogWithoutItsText(t *testing.T) {
+	t.Parallel()
+	canary := apitest.PlantedCanary()
+	for _, tc := range []struct {
+		name, reason, line string
+		fault              error
+	}{
+		{"a failed write of the words", "CALL_FAILED", "reason=CALL_FAILED error_types=", errors.New(canary)},
+		{"a model's fault", "MODEL_REFUSED: refusal", `model_fault=refusal`, changeplan.ModelFault{Fault: agentloop.FaultRefusal, Detail: canary}},
+		{"a panic", "AGENT_KILLED: planning the change panicked", "refusal_code=CALL_PANICKED", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			var logs logtest.Buffer
+			startChangePlanner(t, w.Server, &scriptedDecisions{yes: []string{"op:create"},
+				picks: map[string]string{"project:$0": apitest.CommandWitnessProject}}, "", func(planner *core.AgentListener) {
+				planner.S.Deps.ChangeWriter = failingTitles{tc.fault}
+				planner.S.Deps.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			})
+			path := w.Ask(t, api.GoingRunInputForTest{Words: "file a beacon test for " + apitest.CommandWitnessProject, Line: "do"})
+			if run := w.Reaches(t, path, "failed"); run.StopReason == nil || *run.StopReason != tc.reason {
+				t.Fatalf("the run stops with %v, want %s", run.StopReason, tc.reason)
+			}
+			logged := logs.String()
+			if strings.Contains(logged, canary) {
+				t.Fatalf("the planner's log holds the fault's text:\n%s", logged)
+			}
+			for _, want := range []string{`msg="dispatch: a command-bar change did not finish"`, tc.line} {
+				if !strings.Contains(logged, want) {
+					t.Fatalf("the planner's log holds no %s:\n%s", want, logged)
+				}
+			}
+		})
+	}
 }
 
 func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {

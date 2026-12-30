@@ -66,7 +66,7 @@ func (a *AgentListener) planChanges(ctx context.Context) {
 		claim, refusal := a.claimChange(ctx, instance)
 		if refusal != nil {
 			if ctx.Err() == nil {
-				s.Log().Warn("dispatch: claim a command-bar run", "error", refusal)
+				s.Log().Warn("dispatch: claim a command-bar run", apirefusal.LogFields(refusal)...)
 			}
 			_ = pauseFor(ctx, changeClaimPause)
 			continue
@@ -83,7 +83,7 @@ func (a *AgentListener) planChanges(ctx context.Context) {
 	defer done()
 	freed, _, err := goingrun.ReleaseInstance(a.storeContext(releasing), s.Deps.Store.Pool, instance, false)
 	if err != nil {
-		s.Log().Warn("dispatch: give back the command-bar runs", "error", err)
+		s.Log().Warn("dispatch: give back the command-bar runs", apirefusal.LogFields(err)...)
 	}
 	if freed != 0 {
 		s.GoingRunEvents.Wake()
@@ -92,7 +92,7 @@ func (a *AgentListener) planChanges(ctx context.Context) {
 
 func (s *Server) surviveChange(doing, run string, then func()) {
 	if recovered := recover(); recovered != nil {
-		s.Log().Error("dispatch: "+doing+" panicked", "run", run, "panic", recovered, "stack", string(debug.Stack()))
+		s.Log().Error("dispatch: "+doing+" panicked", "run", run, "stack", string(debug.Stack()))
 		then()
 	}
 }
@@ -108,6 +108,20 @@ var (
 	errChangeWaits   = errors.New("the plan waits for its person again")
 	errRowsUnwritten = errors.New("the approved changes are not all written")
 )
+
+type rowUnwritten struct {
+	change  int
+	refusal *apirefusal.AgentRefusal
+}
+
+func (e rowUnwritten) Error() string {
+	return fmt.Sprintf("%v: change %d: %v", errRowsUnwritten, e.change, e.refusal)
+}
+
+func (e rowUnwritten) Unwrap() []error { return []error{errRowsUnwritten, e.refusal} }
+
+// RefusalLogFields names the approved change that waits.
+func (e rowUnwritten) RefusalLogFields() []any { return []any{"change", e.change} }
 
 type changeWork struct {
 	a      *AgentListener
@@ -132,11 +146,11 @@ func (a *AgentListener) workChange(process context.Context, instance string, run
 		return
 	}
 	if errors.Is(err, errRowsUnwritten) {
-		a.S.Log().Warn("dispatch: approved command-bar changes wait to be written", "run", run.ID, "error", err)
+		a.S.Log().Warn("dispatch: approved command-bar changes wait to be written", append([]any{"run", run.ID}, apirefusal.LogFields(err)...)...)
 		releasing, done := context.WithTimeout(a.storeContext(context.WithoutCancel(ctx)), changeEndTime)
 		defer done()
 		if err := goingrun.ReleaseUnfinished(releasing, a.S.Deps.Store.Pool, run.ID, run.LeaseToken); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			a.S.Log().Error("dispatch: give back a command-bar run", "run", run.ID, "error", err)
+			a.S.Log().Error("dispatch: give back a command-bar run", append([]any{"run", run.ID}, apirefusal.LogFields(err)...)...)
 		}
 		return
 	}
@@ -144,7 +158,8 @@ func (a *AgentListener) workChange(process context.Context, instance string, run
 		Used: agentwire.Budget{WorkingMS: time.Since(started).Milliseconds(), Tokens: w.tokens}}
 	if err != nil {
 		end.State, end.Reason = changeEnding(err)
-		a.S.Log().Warn("dispatch: a command-bar change did not finish", "run", run.ID, "state", end.State, "error", err)
+		a.S.Log().Warn("dispatch: a command-bar change did not finish",
+			append([]any{"run", run.ID, "state", end.State, "reason", end.Reason}, apirefusal.LogFields(err)...)...)
 	}
 	ending, done := context.WithTimeout(context.WithoutCancel(ctx), changeEndTime)
 	defer done()
@@ -193,7 +208,7 @@ func (w *changeWork) retried(ctx context.Context, request agentwire.CallRequest)
 func (w *changeWork) do(ctx context.Context) (state string, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			w.a.S.Log().Error("dispatch: planning a change panicked", "run", w.run.ID, "panic", recovered, "stack", string(debug.Stack()))
+			w.a.S.Log().Error("dispatch: planning a change panicked", "run", w.run.ID, "stack", string(debug.Stack()))
 			err = GoingAgentRefusal(apicode.AgentCallPanicked, "planning the change panicked")
 		}
 	}()
@@ -234,7 +249,7 @@ func (w *changeWork) carryOut(ctx context.Context) (string, error) {
 		case refusal.Code == apicode.AgentRowWaits.FrameName():
 			return "", errChangeWaits
 		case passingRefusal(refusal):
-			return "", fmt.Errorf("%w: change %d: %w", errRowsUnwritten, row.Row+1, refusal)
+			return "", rowUnwritten{change: row.Row + 1, refusal: refusal}
 		default:
 			return "", refusal
 		}

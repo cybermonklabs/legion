@@ -130,7 +130,7 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 		reads.Go(func() (err error) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					w.a.S.Log().Error("dispatch: a read of a project's issues panicked", "run", w.run.ID, "panic", recovered, "stack", string(debug.Stack()))
+					w.a.S.Log().Error("dispatch: a read of a project's issues panicked", "run", w.run.ID, "stack", string(debug.Stack()))
 					err = GoingAgentRefusal(apicode.AgentCallPanicked, "a read of the project's issues panicked")
 				}
 			}()
