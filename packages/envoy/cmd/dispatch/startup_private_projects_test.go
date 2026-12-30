@@ -33,9 +33,11 @@ const (
 	privateStartOwner  = "olga@example.com"
 	privateStartAdmin  = "ada@example.com"
 	privateStartMember = "mia@example.com"
+)
 
-	comparedLine    = `msg="dispatch: compared the list of private projects with the database before serving"`
-	notComparedLine = `level=WARN msg="dispatch: serving without having compared the list of private projects with the database"`
+var (
+	comparedLine    = logLine("dispatch: compared the list of private projects with the database before serving")
+	notComparedLine = logLine("dispatch: serving without having compared the list of private projects with the database").at("WARNING")
 )
 
 type restoredStart struct {
@@ -125,28 +127,26 @@ func (p *dispatchProcess) requireReadsAsMissing(t *testing.T, key string) {
 	}
 }
 
-func (p *dispatchProcess) waited(t *testing.T, line string) time.Duration {
+func (p *dispatchProcess) waited(t *testing.T, want lineWant) time.Duration {
 	t.Helper()
-	p.awaitLog(t, line)
-	p.awaitLog(t, p.listeningLine())
-	if at, listening := p.loggedAt(t, line), p.loggedAt(t, p.listeningLine()); listening.Before(at) {
-		t.Errorf("Dispatch listened at %s, before the comparison ended at %s", listening, at)
+	p.awaitLoggedLine(t, want)
+	p.awaitLoggedLine(t, p.listeningWant())
+	if ended, listening := p.logIndex(want), p.logIndex(p.listeningWant()); listening < ended {
+		t.Errorf("Dispatch logged that it listens at line %d, before the comparison's end at line %d:\n%s", listening, ended, p.Output.String())
 	}
-	lines := p.logLines(line)
+	lines := p.linesMatching(want)
 	if len(lines) != 1 {
-		t.Fatalf("the process logged %d lines holding %q, want one:\n%s", len(lines), line, p.Output.String())
+		t.Fatalf("the process logged %d lines of %s, want one:\n%s", len(lines), want, p.Output.String())
 	}
-	for _, attribute := range logAttribute.FindAllStringSubmatch(lines[0], -1) {
-		if attribute[1] == "waited_ms" {
-			waited, err := strconv.ParseInt(attribute[2], 10, 64)
-			if err != nil {
-				t.Fatalf("read %q: %v", lines[0], err)
-			}
-			return time.Duration(waited) * time.Millisecond
-		}
+	value, found := lines[0].Field("waited_ms")
+	if !found {
+		t.Fatalf("no waited_ms on %q", lines[0].Raw)
 	}
-	t.Fatalf("no waited_ms on %q", lines[0])
-	return 0
+	waited, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		t.Fatalf("read %q: %v", lines[0].Raw, err)
+	}
+	return time.Duration(waited) * time.Millisecond
 }
 
 func (s restoredStart) awaitRegistered(t *testing.T) {
@@ -300,13 +300,13 @@ func TestAStartStoppedDuringTheComparisonServesNothing(t *testing.T) {
 				t.Fatalf("stop Dispatch: %v", err)
 			}
 			<-process.Exited
-			for _, line := range []string{comparedLine, notComparedLine} {
-				if lines := process.logLines(line); len(lines) != 0 {
-					t.Fatalf("control: the stop came after the wait:\n%s", strings.Join(lines, "\n"))
+			for _, want := range []lineWant{comparedLine, notComparedLine} {
+				if lines := process.linesMatching(want); len(lines) != 0 {
+					t.Fatalf("control: the stop came after the wait:\n%s", rawLines(lines))
 				}
 			}
-			if lines := process.logLines(row.serving); len(lines) != 0 {
-				t.Errorf("Dispatch served without the comparison and without its line:\n%s", strings.Join(lines, "\n"))
+			if lines := process.linesMatching(logLine(row.serving)); len(lines) != 0 {
+				t.Errorf("Dispatch served without the comparison and without its line:\n%s", rawLines(lines))
 			}
 			select {
 			case answer := <-first.answered:
