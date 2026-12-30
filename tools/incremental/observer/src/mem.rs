@@ -120,6 +120,21 @@ pub fn fd_path(tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
     link(&format!("/proc/{tid}/fd/{fd}"))
 }
 
+/// The real path of the program that this thread runs, or nothing where the kernel does not say it.
+pub fn exe(tid: i32) -> Vec<u8> {
+    link(&format!("/proc/{tid}/exe")).unwrap_or_default()
+}
+
+/// Whether this process was forked and has not started a program since (`PF_FORKNOEXEC` of the kernel), or nothing where
+/// the kernel does not say it.
+pub fn is_forked_without_exec(tid: i32) -> Option<bool> {
+    const PF_FORKNOEXEC: u64 = 0x40;
+    let text = std::fs::read_to_string(format!("/proc/{tid}/stat")).ok()?;
+    // The name of its program comes second, and can hold anything. The flags are the ninth field.
+    let flags: u64 = text[text.rfind(')')? + 1..].split_ascii_whitespace().nth(6)?.parse().ok()?;
+    Some(flags & PF_FORKNOEXEC != 0)
+}
+
 /// How long a look at what is held waits for the calls of other threads.
 const DONE_WITHIN: Duration = Duration::from_millis(20);
 const OPENS: [c_long; 5] = [SYS_open, SYS_openat, SYS_openat2, SYS_creat, SYS_open_by_handle_at];
@@ -542,21 +557,6 @@ pub fn started_below(by: i32, at: u64, orphans: &Orphans) -> Option<Vec<(i32, u6
     Some(new.filter(|(pid, _)| is_left(*pid)).collect())
 }
 
-/// The orphans of some work, which this process was given (`PR_SET_CHILD_SUBREAPER`), with all below them. They have a
-/// filter that it has not, and no recorder waits for them. With two recorders in one program nobody can tell of which
-/// work they are. `None` where the recorder could not look.
-pub fn orphans() -> Option<Vec<i32>> {
-    let mut about: siginfo_t = unsafe { std::mem::zeroed() };
-    if unsafe { waitid(P_ALL, 0, &raw mut about, WEXITED | WNOHANG | WNOWAIT) } != 0 {
-        return Some(Vec::new()); // this process has no child at all
-    }
-    let me = std::process::id().cast_signed();
-    let all = tree()?;
-    let is_orphan = |pid: i32| up(&all, pid, |at, parent, _| (parent == me).then(|| !is_owned(at)));
-    let own = filters(me);
-    Some(all.keys().copied().filter(|pid| is_orphan(*pid) && filters(*pid) > own).collect())
-}
-
 /// How many filters a process has, also one that has ended and that nobody has buried. None where the kernel does not say it.
 fn filters(pid: i32) -> Option<i32> {
     status(pid, "Seccomp_filters")
@@ -567,11 +567,6 @@ fn filters(pid: i32) -> Option<i32> {
 fn is_beside(pid: i32) -> bool {
     let own = filters(std::process::id().cast_signed());
     filters(pid).zip(own).is_some_and(|(it, own)| it <= own)
-}
-
-/// Whether a process of some work whose first process has ended still runs.
-pub fn is_work_left() -> bool {
-    orphans().is_none_or(|all| all.into_iter().any(|pid| !has_ended(pid)))
 }
 
 /// A set of signals that the kernel says of a thread, with the lowest bit for signal 1.
@@ -850,6 +845,12 @@ pub fn bury() {
         let is_any = unsafe { waitid(P_ALL, 0, &raw mut about, WEXITED | WNOHANG | WNOWAIT) } == 0;
         if !is_any || unsafe { about.si_pid() } == 0 {
             return;
+        }
+        // Mostly the one that the kernel names is of the work: then it is buried without a look at all of /proc, whose cost
+        // grows with the processes of the machine.
+        let named = unsafe { about.si_pid() };
+        if is_ours(named) && unsafe { waitpid(named, std::ptr::null_mut(), WNOHANG) } > 0 {
+            continue;
         }
         let ended = tree().unwrap_or_default().into_iter().filter(|(pid, (parent, _))| *parent == me && is_ours(*pid));
         let buried = ended.filter(|(pid, _)| unsafe { waitpid(*pid, std::ptr::null_mut(), WNOHANG) } > 0).count();

@@ -162,6 +162,8 @@ pub struct Settings {
     pub blind: Vec<i64>,
     /// Another planted fault: the tables of sockets are read from this directory and not from `/proc/<number>/net`.
     pub sockets: Option<PathBuf>,
+    /// Whether a piped process writes its standard error into its output too, for a client that keeps the two as one log.
+    pub errors_into_output: bool,
 }
 
 impl Default for Settings {
@@ -178,6 +180,7 @@ impl Default for Settings {
             known: Arc::default(),
             blind: Vec::new(),
             sockets: None,
+            errors_into_output: false,
         }
     }
 }
@@ -208,6 +211,10 @@ pub struct Seen {
     pub gaps: Vec<String>,
     /// The gaps that the client accepted and that this record has. They are named and not compared.
     pub accepted: std::collections::BTreeSet<String>,
+    /// The programs, each by the real path of its file, that learned where the root is: they asked for the current directory
+    /// below it, or named a path below it whole. Each is why the record has [`Ask::Place`] of the root; a client that knows
+    /// what one of them does with the place can judge whether the results hold elsewhere.
+    pub knows_root: std::collections::BTreeSet<String>,
 }
 
 impl Seen {
@@ -273,7 +280,7 @@ pub fn start(
     };
     let filter = (way == Way::Trace).then(|| filter::build(filter::RET_TRACE, &settings.blind));
     let keeper = watching.as_ref().map(|watching| &watching.keeper);
-    let mut process = child::start(command, dir, env, keeper, filter, piped)?;
+    let mut process = child::start(command, dir, env, keeper, filter, piped, settings.errors_into_output)?;
     world.begins(process.pid);
     let tracing = if way == Way::Trace { Some(trace::watch(process.pid, world.clone())?) } else { None };
     world.inherited(piped);
@@ -386,6 +393,9 @@ impl Watched {
             (None, Some(thread)) => thread.join().unwrap_or((125, false)),
             (None, None) => (child::wait(self.process.pid), false),
         };
+        // Each of these waited for the first process. What it started went to this process then, and `kill` finds that
+        // among the processes of the work.
+        self.process.waited();
         if lives_on {
             self.world.blind("a process of the work was still running at its end".to_owned());
         }

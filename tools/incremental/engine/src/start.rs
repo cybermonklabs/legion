@@ -19,8 +19,11 @@ pub const MARK: &str = "/incremental-mark";
 #[derive(Clone, Debug, Default)]
 pub struct Watch {
     /// The variables that the plug-in is given, beside `PATH`. Nobody sees which of them a unit reads, so each counts for
-    /// every unit, and the plug-in gets no other.
+    /// every unit, and the plug-in gets no other. Where `environment` says the values, these are its names.
     pub given: Vec<String>,
+    /// The environment of work that the client starts itself, which is not this process's: each variable with its value, as
+    /// the work gets it. Where it is `None`, the work gets the variables of this process that `given` names.
+    pub environment: Option<Vec<(String, OsString)>>,
     /// What the client accepts not to know or not to compare ([`accepts`]).
     pub accepted: Vec<String>,
     /// The digests that are known already, so that no file is read for one. They spare the recorder a read, and change no
@@ -33,6 +36,9 @@ pub struct Watch {
     /// The program marks no unit, such as a load program: it is told no path to mark, and a look at that path is a look at
     /// a path where nothing is, as any other. So nothing that it used goes to a unit, out of [`Started::whole`].
     pub unmarked: bool,
+    /// What the work writes to its standard error comes out of its output pipe too ([`Started::pipes`]), for a client that
+    /// keeps the two as one log. Else it goes where this process writes its errors.
+    pub errors_into_output: bool,
 }
 
 /// What the engine hands a program that it starts under the recorder, beside the requests on its input, as it is sent. None
@@ -96,6 +102,10 @@ pub struct Seen {
     pub moved: bool,
     /// The digests of the files that it had to read since the last unit.
     pub stamps: Stamps,
+    /// The programs, each by the real path of its file, that learned where the root is: each is why the record asks
+    /// [`Question::Place`] of the root. A client that knows what one of them does with that can judge whether the result
+    /// holds in another checkout.
+    pub knows_root: std::collections::BTreeSet<String>,
 }
 
 /// A way to start a program.
@@ -326,13 +336,17 @@ mod watched {
 
     /// What a program that is started under the recorder in this way gets.
     fn handover(watch: &Watch, command: &[OsString], root: &Path) -> Result<Handover> {
-        let Watch { given, accepted, unmarked, .. } = watch;
-        let mut variables = vec!["PATH".to_owned()];
-        variables.extend(given.iter().filter(|name| *name != "PATH").cloned());
+        let Watch { given, environment: of_work, accepted, unmarked, .. } = watch;
         let root = root.canonicalize().on(root.display())?;
         let named = |(name, value): (OsString, OsString)| Some((name.into_string().ok()?, value));
-        let mut environment: Vec<(String, OsString)> =
-            super::environment(Some(given), &root).into_iter().filter_map(named).collect();
+        let mut environment: Vec<(String, OsString)> = match of_work {
+            Some(of_work) => of_work.clone(),
+            None => super::environment(Some(given), &root).into_iter().filter_map(named).collect(),
+        };
+        // Nobody sees which variable a unit read, so each that the work has counts for it, and one that it has and that is
+        // not named here is a gap of the record.
+        let mut variables = vec!["PATH".to_owned()];
+        variables.extend(given.iter().filter(|name| *name != "PATH").cloned());
         let mark = (!unmarked).then(|| OsString::from(MARK));
         if let Some(mark) = &mark {
             environment.push((observer::MARK.to_owned(), mark.clone()));
@@ -354,8 +368,16 @@ mod watched {
         fn start(&mut self, command: &[OsString], root: &Path) -> Result<Box<dyn Started>> {
             let program = command.first().ok_or_else(|| Error::new("there is no program to start"))?.display();
             let handed = handover(&self.0, command, root)?;
-            let Watch { given, accepted, stamps, results, .. } = &self.0;
-            let environment = environment(Some(given), &handed.root);
+            let Watch { given, environment: of_work, accepted, stamps, results, errors_into_output, .. } = &self.0;
+            let environment = match of_work {
+                Some(of_work) => {
+                    let mut all: Vec<(OsString, OsString)> =
+                        of_work.iter().map(|(name, value)| (OsString::from(name), value.clone())).collect();
+                    all.sort_unstable();
+                    all
+                }
+                None => environment(Some(given), &handed.root),
+            };
             let mut born = vec![(Question::Variables(()), super::variables(&environment))];
             let word = format!("{PLUG_IN}: its arguments");
             born.push(if accepts(accepted, &word) {
@@ -371,6 +393,7 @@ mod watched {
                 accepted: handed.accepted.clone(),
                 mark: handed.mark.clone().map(PathBuf::from),
                 known: Arc::new(stamps.files.values().filter_map(known).collect()),
+                errors_into_output: *errors_into_output,
                 ..Settings::default()
             };
             let process =
@@ -432,7 +455,7 @@ mod watched {
                 (one.path, Known::content(stamp, one.content))
             });
             let stamps = Stamps { files: stamps.collect(), ..Stamps::default() };
-            Some(Seen { own, lists, names: seen.names, missing, moved, stamps })
+            Some(Seen { own, lists, names: seen.names, missing, moved, stamps, knows_root: seen.knows_root })
         }
 
         fn whole(&mut self, parts: &[PathBuf]) -> Option<Seen> {
@@ -445,7 +468,8 @@ mod watched {
             let accepted = |what| (Question::Accepted(what), Answer::Found(ACCEPTED.to_owned()));
             own.extend(seen.accepted.into_iter().map(accepted));
             let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used))).collect();
-            Some(Seen { own, lists, names: seen.names, missing, moved, stamps: Stamps::default() })
+            let (names, knows_root) = (seen.names, seen.knows_root);
+            Some(Seen { own, lists, names, missing, moved, stamps: Stamps::default(), knows_root })
         }
 
         fn beside(&mut self) -> Vec<(Question, Answer)> {

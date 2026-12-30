@@ -10,9 +10,11 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read as _, Write};
+use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
+use std::thread::JoinHandle;
 
 /// The version of the toolchain's list of modules that this reads.
 const GRAPH: u32 = 2;
@@ -256,6 +258,7 @@ pub struct Project {
     pub(crate) digests: Digests,
     names: HashMap<String, usize>,
     side: Mutex<Option<Side>>,
+    ending: Mutex<Option<Ending>>,
 }
 
 /// The program `lakeside`, until [`Project::wait_for_lakeside`].
@@ -263,6 +266,13 @@ struct Side {
     child: Child,
     to: Option<ChildStdin>,
     from: BufReader<ChildStdout>,
+}
+
+/// `lakeside` after [`Project::end_lakeside`]: the thread that waits for its end, and a handle of the process itself
+/// (`pidfd_open`), where the kernel gives one. Unlike its number, the handle never names another process.
+struct Ending {
+    thread: JoinHandle<()>,
+    handle: Option<OwnedFd>,
 }
 
 impl Side {
@@ -414,19 +424,42 @@ impl Project {
             digests: Digests::default(),
             names,
             side: Mutex::new(Some(side)),
+            ending: Mutex::default(),
         })
     }
 
-    /// Tells `lakeside` to end, which it does beside what comes next. Nothing can be asked of it after that.
+    /// Tells `lakeside` to end, which it does beside what comes next. Nothing can be asked of it after that. A thread of its
+    /// own reads what it still writes and waits for it as soon as it ends. Else this program would have a child that ended
+    /// and that nobody waited for, and the recorder, which buries the orphans of the work (`incremental_observer::mem::bury`),
+    /// would meet that child after each native step and look through each process of the machine to pass it.
     pub fn end_lakeside(&self) {
-        if let Some(side) = &mut *self.side.lock().unwrap_or_else(PoisonError::into_inner) {
-            side.to = None;
-        }
+        let Some(mut side) = self.side.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+        side.to = None;
+        let pid = libc::pid_t::try_from(side.child.id()).unwrap_or(0);
+        // SAFETY: a system call with numbers alone.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+        // SAFETY: a descriptor that the call above just gave, and that nothing else owns.
+        let handle = i32::try_from(fd).ok().filter(|fd| *fd >= 0).map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+        let thread = std::thread::spawn(move || {
+            let _ = std::io::copy(&mut side.from, &mut std::io::sink());
+            let _ = side.child.wait();
+        });
+        *self.ending.lock().unwrap_or_else(PoisonError::into_inner) = Some(Ending { thread, handle });
     }
 
-    /// Ends `lakeside` and waits for it, so that what it cost counts as this program's.
+    /// Ends `lakeside` and waits for it, so that what it cost counts as this program's. One that still runs is ended, as
+    /// [`Side`] ends one that is dropped.
     pub fn wait_for_lakeside(&self) {
         drop(self.side.lock().unwrap_or_else(PoisonError::into_inner).take());
+        let Some(Ending { thread, handle }) = self.ending.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+            return;
+        };
+        if let Some(handle) = handle.filter(|_| !thread.is_finished()) {
+            let none = std::ptr::null::<libc::siginfo_t>();
+            // SAFETY: the handle is open; after the wait the kernel refuses the signal instead of giving it to another process.
+            unsafe { libc::syscall(libc::SYS_pidfd_send_signal, handle.as_raw_fd(), libc::SIGKILL, none, 0) };
+        }
+        let _ = thread.join();
     }
 
     /// The place of the module with this name in [`Project::modules`].
@@ -529,5 +562,31 @@ mod tests {
         for lines in ["A\t0\nB\t0", "A\t0", "A\n", "A\t2\n", "A\tx\n", "\n\n", "A\t0\n"] {
             assert_eq!(Module::of_lines(lines, vec![whole("x")], &libs), None, "{lines:?}");
         }
+    }
+
+    /// Once it was told to end, `lakeside` is waited for as soon as it ends, not only at the end of the run: else the recorder
+    /// meets a child that ended and that nobody waited for after each native step. A stand-in ends when its input ends.
+    #[test]
+    fn lakeside_is_waited_for_as_soon_as_it_ends() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "cat > /dev/null; echo said"]).stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let pid = child.id();
+        let (to, from) = (child.stdin.take(), BufReader::new(child.stdout.take().unwrap()));
+        let project = Project { side: Mutex::new(Some(Side { child, to, from })), ..Project::of(Vec::new()) };
+        project.end_lakeside();
+        // Of a child that ended and that nobody waited for, the kernel says that it is there; of one that was waited for,
+        // that this process has no such child (`ECHILD`). Of one that runs it says nothing.
+        let is_waited_for = || {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let how = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            unsafe { libc::waitid(libc::P_PID, pid, &raw mut info, how) != 0 }
+        };
+        let by = std::time::Instant::now() + Duration::from_secs(20);
+        while !is_waited_for() && std::time::Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(is_waited_for(), "lakeside ended, and nobody waited for it");
+        project.wait_for_lakeside();
     }
 }

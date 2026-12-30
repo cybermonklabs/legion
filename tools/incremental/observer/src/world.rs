@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const EMPTY: u64 = AT_EMPTY_PATH as u64;
@@ -172,6 +172,8 @@ pub struct World {
     pub guard: OnceLock<Guard>,
     /// Whether some process of the work took rights from itself that the client has.
     gave_away: AtomicBool,
+    /// The first process of the work, once it is there ([`World::begins`]).
+    starter: AtomicI32,
     /// The calls that give a file another stamp and may not have been made yet.
     moves: Mutex<Vec<Move>>,
     /// How many they are. Mostly there is none, and then no call and no look waits for the list.
@@ -233,6 +235,7 @@ impl World {
             first: AtomicU64::new(0),
             guard: OnceLock::new(),
             gave_away: AtomicBool::new(false),
+            starter: AtomicI32::new(0),
             moves: Mutex::default(),
             moving: AtomicUsize::new(0),
             moved: AtomicUsize::new(0),
@@ -241,6 +244,7 @@ impl World {
 
     /// The first process of the work is there.
     pub fn begins(&self, first: i32) {
+        self.starter.store(first, SeqCst);
         self.state().spans.begins(first);
     }
 
@@ -318,18 +322,25 @@ impl World {
         }
     }
 
-    /// The work named this path by a whole path. Where it leads below the root, the work can know where the root is: a
-    /// result of it holds in that checkout alone ([`Ask::Place`]). The client decides what follows from that: a tool that
-    /// makes whole paths of its own tells it nothing.
+    /// The work named this path by a whole path, or asked for the directory that it is in. Where it leads below the root,
+    /// the work can know where the root is: a result of it holds in that checkout alone ([`Ask::Place`]). The client decides
+    /// what follows from that, and is told which program it was ([`Item::Whole`]): a tool that makes whole paths of its own
+    /// tells it nothing. What the first process does before its program starts is the recorder's start, not the work's:
+    /// the path of the program that the client gave, and the directories of `PATH` where it is looked for. The client's
+    /// identity of the work holds those. Where the kernel does not say whether the program started, it counts.
     fn whole(&self, tid: i32, path: &[u8]) {
         if !below(path, self.settings.root.as_os_str().as_encoded_bytes()) {
             return;
         }
+        if tid == self.starter.load(SeqCst) && mem::is_forked_without_exec(tid) == Some(true) {
+            return;
+        }
+        let program = String::from_utf8_lossy(&mem::exe(tid)).into_owned();
         // By nobody: a use that only listed programs made can be left out of the record ([`crate::Watched::used_by`]), and
         // a whole path says where the work is whichever program named it.
         let mut state = self.state();
         let target = state.spans.target(tid);
-        state.spans.note(target, Item::Whole, UNKNOWN);
+        state.spans.note(target, Item::Whole(program), UNKNOWN);
     }
 }
 
@@ -2166,8 +2177,10 @@ impl World {
                     facts.push((Ask::Variable(name.clone()), self.given.get(name).cloned().unwrap_or(Got::Unknown)));
                     continue;
                 }
-                Item::Whole => {
-                    facts.push((Ask::Place(String::new()), Got::Unknown));
+                Item::Whole(_) => {
+                    if !facts.iter().any(|(ask, _)| matches!(ask, Ask::Place(name) if name.is_empty())) {
+                        facts.push((Ask::Place(String::new()), Got::Unknown));
+                    }
                     continue;
                 }
                 Item::Path(place, kind) => (*place, *kind),
@@ -2440,6 +2453,7 @@ impl World {
         }
         drop(state);
         for (whose, name, items) in new {
+            seen.knows_root.extend(programs(&items));
             let (facts, moved) = self.facts(&items, whose, if target == SHARED { results } else { &[] });
             // What moved in a shared list counts for every unit that has the list, and not only for this one.
             let spans = &mut self.state().spans;
@@ -2447,6 +2461,7 @@ impl World {
             seen.shared.push((name, facts));
         }
         let own = if target == SHARED { Vec::new() } else { self.state().spans.targets[target].items.clone() };
+        seen.knows_root.extend(programs(&own));
         let (facts, moved) = self.facts(&own, target, results);
         seen.asked = facts;
         seen.asked.extend(self.others(target, results));
@@ -2487,6 +2502,14 @@ impl World {
         }
         seen
     }
+}
+
+/// The programs that learned where the root is, in these uses ([`Item::Whole`]).
+fn programs(items: &[Item]) -> impl Iterator<Item = String> + '_ {
+    items.iter().filter_map(|item| match item {
+        Item::Whole(program) => Some(program.clone()),
+        _ => None,
+    })
 }
 
 /// Whether a path outside `/proc` leads through a link there, or to what the kernel says about the process that looks. What it

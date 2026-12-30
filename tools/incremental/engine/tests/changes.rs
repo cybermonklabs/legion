@@ -11,12 +11,12 @@ use incremental::engine::Engine;
 use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Handed, Kept, Part, Question, Unit, Verdict, Why,
 };
-use incremental::plugin::{Event, Plugin, Program};
+use incremental::plugin::{Event, Plugin, Program, ReadInRun};
 use incremental::store::{LOOKED_AT, Maker, Record, Store, Withdrawal};
 use incremental::world::{Known, Moment, Since, Stamp, Stamps, World, digest};
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
@@ -24,6 +24,7 @@ use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex};
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -2341,6 +2342,104 @@ impl Plugin for Watched<'_> {
     fn restart(&mut self) -> Result<()> {
         self.inner.restart()
     }
+}
+
+/// A plug-in whose units' recorders read one file, which it says as it starts them ([`Event::Stamps`]). It takes the digests
+/// that recorders read in the run where it asks.
+struct Reads<'a> {
+    inner: Closures<'a>,
+    asks: bool,
+    read: Stamps,
+    /// Each list that the engine handed it, also to be read while an engine holds the plug-in.
+    handed: Arc<Mutex<Vec<ReadInRun>>>,
+    events: VecDeque<Event>,
+}
+
+impl Plugin for Reads<'_> {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+    fn version(&self) -> &str {
+        self.inner.version()
+    }
+    fn takes(&self) -> usize {
+        1
+    }
+    fn ended(&self) -> u64 {
+        self.inner.ended()
+    }
+    fn answer(&mut self, asker: Option<&str>, asked: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
+        self.inner.answer(asker, asked, values)
+    }
+    fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
+        self.events.push_back(Event::Stamps(self.read.clone()));
+        self.inner.start(id, units)
+    }
+    fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {
+        match self.events.pop_front() {
+            Some(event) => Ok(Some(event)),
+            None => self.inner.event(until),
+        }
+    }
+    fn restart(&mut self) -> Result<()> {
+        self.inner.restart()
+    }
+    fn asks_read_in_run(&self) -> bool {
+        self.asks
+    }
+    fn read_in_run(&mut self, read: ReadInRun) {
+        self.handed.lock().unwrap().push(read);
+    }
+}
+
+/// The digests that recorders read in a run go to a plug-in that asks for them, and only those of this run: none comes from
+/// the store. For one that does not ask, the engine keeps no such list and makes no such call.
+#[test]
+fn the_digests_of_a_run_go_only_to_a_plug_in_that_asks() {
+    let stamp = Stamp { file: (1, 2), size: 1, mode: 0o100_644, changed: (3, 4), modified: (5, 6) };
+    for asks in [false, true] {
+        let scratch = Scratch::new();
+        let read = HashMap::from([(scratch.path("elsewhere"), Known { stamp, content: Some(digest(b"1")), may: 0 })]);
+        let inner = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
+        let read = Stamps { files: read, whose: String::new() };
+        let mut plugin = Reads { inner, asks, read, handed: Arc::default(), events: VecDeque::new() };
+        let mut run = || {
+            let engine =
+                Engine::new(World::new(scratch.path("")), scratch.store(), Some(&mut plugin), Maker::default());
+            drive(&mut engine.unwrap(), &[], 1).unwrap().remove("u").unwrap()
+        };
+        assert_eq!(run(), End::Ran(Why::NoRecord, None));
+        // The second run runs nothing, so no recorder reads anything in it: the store has the digest, and the list of
+        // this run is empty.
+        assert_eq!(run(), KEPT);
+        let counts: Vec<usize> =
+            plugin.handed.lock().unwrap().iter().map(|read| read.lock().unwrap().files.len()).collect();
+        println!("asks: {asks}; the digests in each list that the plug-in was handed: {counts:?}");
+        assert_eq!(counts, if asks { vec![1, 0] } else { Vec::new() }, "asks: {asks}");
+        assert!(scratch.store().stamps().unwrap().files.contains_key(&scratch.path("elsewhere")));
+    }
+}
+
+/// One engine that runs twice hands the plug-in one list, and empties it as its next run begins: a digest that a recorder
+/// read in the first run is not in the list of the second, in which nothing runs.
+#[test]
+fn the_list_of_digests_is_empty_again_as_the_next_run_of_the_same_engine_begins() {
+    let stamp = Stamp { file: (1, 2), size: 1, mode: 0o100_644, changed: (3, 4), modified: (5, 6) };
+    let scratch = Scratch::new();
+    let read = HashMap::from([(scratch.path("elsewhere"), Known { stamp, content: Some(digest(b"1")), may: 0 })]);
+    let inner = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
+    let read = Stamps { files: read, whose: String::new() };
+    let handed: Arc<Mutex<Vec<ReadInRun>>> = Arc::default();
+    let mut plugin = Reads { inner, asks: true, read, handed: handed.clone(), events: VecDeque::new() };
+    let world = World::new(scratch.path(""));
+    let mut engine = Engine::new(world, scratch.store(), Some(&mut plugin), Maker::default()).unwrap();
+    let count = || handed.lock().unwrap().iter().map(|read| read.lock().unwrap().files.len()).collect::<Vec<_>>();
+    assert_eq!(drive(&mut engine, &[], 1).unwrap()["u"], End::Ran(Why::NoRecord, None));
+    let first = count();
+    assert_eq!(drive(&mut engine, &[], 1).unwrap()["u"], KEPT);
+    let second = count();
+    println!("the digests in the one list after the first run: {first:?}, after the second: {second:?}");
+    assert_eq!((first, second), (vec![1], vec![0]), "one list, emptied as the second run begins");
 }
 
 #[test]
