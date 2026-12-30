@@ -5223,6 +5223,14 @@ async function renderPlannerLiveView(listedAgents: Agent[] = agents) {
   return page;
 }
 
+async function pickLiveViewMode(user: UserEvent, label: string): Promise<void> {
+  const mode = screen.getByRole("combobox", { name: "Delivery mode" });
+  await user.click(mode);
+  const modes = await screen.findByRole("listbox", { name: "Delivery modes" });
+  await user.click(within(modes).getByRole("option", { name: label }));
+  await waitFor(() => expect(mode.textContent).toBe(label));
+}
+
 async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
   await type(user, within(screen.getByTestId("agent-composer")).getByRole("textbox"), body);
   await user.click(
@@ -5343,10 +5351,10 @@ test("the session's Agents row shows a live-view send as its own turn and can st
 test("the Agents row's Retry of a live-view send re-sends it as it was", async () => {
   const both: Agent = { ...agents[0], capabilities: ["aside", "steer"] };
   const page = await renderPlannerLiveView([both, agents[1]]);
-  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
-  await userEvent.setup().selectOptions(mode, "aside");
-  await waitFor(() => expect(mode.value).toBe("aside"));
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Delivery mode" }).textContent).toBe("Send")
+  );
+  await pickLiveViewMode(userEvent.setup(), "Aside");
   jest.useFakeTimers();
   const user = userOnFakeClock();
 
@@ -5419,9 +5427,7 @@ test("the Agents row's composer warns about its own message, not a live-view sen
   const page = await renderPlannerLiveView();
   const plainNotice = /does not advertise Send/;
   try {
-    const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
-    await user.selectOptions(mode, "btw");
-    await waitFor(() => expect(mode.value).toBe("btw"));
+    await pickLiveViewMode(user, "BTW");
     page.createAgentMessage.mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     );
