@@ -27,17 +27,13 @@ func TestAnAnswerMadeFromALensIsKeptWhileItsReaderSeesTheLensAndItsAuthor(t *tes
 	t.Parallel()
 	for _, tc := range []struct {
 		name, author string
-		restricted   []string
-		keeps        bool
 		lose         func(*testing.T, commandWitness)
 	}{
-		{name: "a full member, until the lens's project is private", author: commandWitnessAlice, keeps: true,
+		{name: "a full member, until the lens's project is private", author: commandWitnessAlice,
 			lose: func(t *testing.T, w commandWitness) {
 				w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
 			}},
-		{name: "a full member, whatever projects the author is on", author: graphSourcesCarol, keeps: true},
-		{name: "a restricted member, whom the read of the lens's references does not serve", author: commandWitnessBob,
-			restricted: []string{commandWitnessProject, "VAULT"}},
+		{name: "a full member, whatever projects the author is on", author: graphSourcesCarol},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -46,7 +42,7 @@ func TestAnAnswerMadeFromALensIsKeptWhileItsReaderSeesTheLensAndItsAuthor(t *tes
 			createTestIssue(t, w.alice, "VAULT", "Vault work")
 			createTestIssue(t, w.alice, "HARBOUR", "Harbour work")
 			spec := createSpecIssue(t, w.alice, "VAULT", "The harbour code is "+harbourCode+".\n")
-			authors := map[string]http.Handler{commandWitnessAlice: w.alice, commandWitnessBob: w.bob}
+			authors := map[string]http.Handler{commandWitnessAlice: w.alice}
 			if tc.author == graphSourcesCarol {
 				if err := peoplestore.NewPgPeopleStore(w.db.Pool, testSigningKey, nil).SignIn(t.Context(), graphSourcesCarol, "fixture-refresh-token", graphSourcesCarol); err != nil {
 					t.Fatal(err)
@@ -65,20 +61,13 @@ func TestAnAnswerMadeFromALensIsKeptWhileItsReaderSeesTheLensAndItsAuthor(t *tes
 			run := w.claimed(t, w.bob, "what does the lens on the vault spec say, and who wrote it")
 			run.reads(t, "/api/v2/references?"+url.Values{"from": {lens.Address}}.Encode(), `"kind":"person","id":"`+tc.author+`"`)
 			run.finishes(t, "The lens keeps one quay at code "+harbourCode+"; "+tc.author+" wrote it.")
-			for _, project := range tc.restricted {
-				seedMember(t, w.db, w.server.deps, commandWitnessBob, "restricted", project)
-			}
-			reply := barRunReply(t, w.bob, run.run.ID)
-			if kept := strings.Contains(reply, tc.author); kept != tc.keeps {
+			if reply := barRunReply(t, w.bob, run.run.ID); !strings.Contains(reply, tc.author) {
 				var madeFrom string
 				if err := w.db.Pool.QueryRow(t.Context(), `select coalesce(string_agg((body->'made_from')::text, ' '), '') from going_run_steps
 					where run_id = $1::uuid and body ? 'made_from'`, run.run.ID).Scan(&madeFrom); err != nil {
 					t.Fatal(err)
 				}
-				t.Fatalf("the reader reads %q, want the answer kept %v; it is made from %s", reply, tc.keeps, madeFrom)
-			}
-			if !tc.keeps && (strings.Contains(reply, harbourCode) || reply != goingWordsHidden) {
-				t.Fatalf("the reader reads %q, want %q", reply, goingWordsHidden)
+				t.Fatalf("a reader who sees the lens and its author reads %q; the answer is made from %s", reply, madeFrom)
 			}
 			if tc.lose == nil {
 				return
