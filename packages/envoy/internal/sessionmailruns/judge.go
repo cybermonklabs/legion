@@ -1,0 +1,459 @@
+package sessionmailruns
+
+import (
+	"cmp"
+	"iter"
+	"maps"
+	"slices"
+	time "github.com/sjawhar/envoy/internal/runclock"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	atOnce       = time.Second
+	offFor       = 5 * time.Second
+	givenUpAfter = 5 * time.Second
+	beatGivenUp  = 10 * time.Second
+	longestWait  = 24 * time.Hour
+	mostOpen     = 16
+	silentAfter  = 2 * time.Minute
+	beatEvery    = 90 * time.Second
+	clockGrain   = time.Millisecond
+	beatAgain    = 40 * time.Second
+	beatEarliest = time.Minute
+	regularSlack = 2 * time.Second
+)
+
+var ownPauses = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+
+func aQuarterMore(d time.Duration) time.Duration { return min(d+d/4, longestWait) }
+
+type judge struct {
+	owedSince   map[string]time.Time
+	owedUntil   map[string]time.Time
+	told        map[string]bool
+	triesBefore int
+	lateBefore  int
+	openLosses  map[string]time.Time
+	known
+}
+
+type known struct {
+	pace      map[string]*pacing
+	firstPage bool
+	conn      int
+	mailKnown
+	listKnown
+	toldKnown
+	endKnown
+}
+
+type pacing struct {
+	open                *call
+	tries, before       int
+	from, until         time.Time
+	heldFrom, heldUntil time.Time
+	named, free         bool
+	repairs             bool
+	unfit               bool
+	mayGoAnew           bool
+	since               time.Time
+	sent                time.Time
+	least               int
+	beats               bool
+	last                string
+	goes                int
+	// late is 1 while an answer is taken in that came after its try was given up: a library may count that try or not.
+	late int
+}
+
+type debt struct {
+	key, statement, text string
+	from                 time.Time
+	within               time.Duration
+}
+
+func (w *world) newJudge() {
+	w.owedSince, w.owedUntil, w.told = map[string]time.Time{}, map[string]time.Time{}, map[string]bool{}
+	w.known = newKnown()
+}
+
+func newKnown() known {
+	return known{pace: map[string]*pacing{}, mailKnown: newMailKnown(), listKnown: newListKnown(), toldKnown: newToldKnown(), endKnown: endKnown{starts: map[string]bool{}, madeOn: map[string]int{}}}
+}
+
+func (w *world) failOnce(statement, text string) {
+	if !w.told[statement+text] {
+		w.told[statement+text] = true
+		w.fail(statement, "%s", text)
+	}
+}
+
+func (w *world) paceOf(key string) *pacing {
+	p, ok := w.pace[key]
+	if !ok {
+		p = &pacing{}
+		w.pace[key] = p
+	}
+	return p
+}
+
+func (c call) key() string {
+	if c.refuse != nil {
+		return c.verb + " " + native.FormatSequence(c.refuse.Seq)
+	}
+	return c.verb
+}
+
+func (p *pacing) waits() bool { return p.open != nil && time.Since(p.open.at) < givenUpAfter }
+
+func (p *pacing) fails(now time.Time) {
+	pause := ownPauses[min(max(p.tries, p.goes-1)+p.late, len(ownPauses)-1)]
+	p.late = 0
+	least := min(ownPauses[min(p.tries-p.before, len(ownPauses)-1)], ownPauses[min(p.least, len(ownPauses)-1)])
+	p.open, p.named, p.free, p.repairs = nil, false, false, false
+	p.tries++
+	p.least++
+	p.from, p.until = now.Add(least), now.Add(aQuarterMore(pause))
+	switch {
+	case p.beats:
+		p.from = now
+	case !p.sent.IsZero():
+		p.from = p.sent.Add(least)
+	}
+	p.keepsHold()
+}
+
+func (p *pacing) mustWait(now time.Time, wait time.Duration) {
+	wait = min(max(wait, time.Second), longestWait)
+	p.open, p.named, p.free, p.repairs, p.least, p.goes = nil, true, false, false, 0, 0
+	p.from, p.until = now.Add(wait), now.Add(aQuarterMore(wait))
+}
+
+func (p *pacing) holds(now time.Time, wait time.Duration) {
+	wait = min(max(wait, time.Second), longestWait)
+	p.heldFrom, p.heldUntil = now.Add(wait), now.Add(aQuarterMore(wait))
+	p.keepsHold()
+}
+
+func (p *pacing) keepsHold() {
+	if p.heldFrom.After(p.from) {
+		p.from, p.until, p.named = p.heldFrom, latest(p.until, p.heldUntil), true
+	}
+}
+
+func (p *pacing) answered() {
+	*p = pacing{}
+}
+
+func (c call) isEnd() bool {
+	return c.heartbeat != nil && c.heartbeat.End != "" || c.list != nil && c.list.End != ""
+}
+
+func (w *world) judgeCall(c call) {
+	defer w.check()
+	w.takesEarlierNumber(c)
+	now, p := time.Now(), w.paceOf(w.keyOf(c))
+	if c.conn != w.conn {
+		w.fail("first answer", "%s goes out on connection %d, and %d is the present one", c, c.conn, w.conn)
+		return
+	}
+	if c.rights != w.rights && !w.tellsRights {
+		w.fail("rights", "%s states the rights %q, and the session has %q", c, c.rights, w.rights)
+	}
+	isEnd := c.isEnd()
+	if !isEnd && w.ending && (w.endSent || w.goodbye) {
+		w.fail("end for good", "%s goes out after the end of the session", c)
+	}
+	if !isEnd && w.stopping && w.goodbye {
+		w.fail("stop", "%s goes out after the end of the presence", c)
+	}
+	if c.verb == native.SessionCallVerbMail && w.afterRecovery && p.open != nil && p.open.at.Before(w.signedAt) {
+		w.givenUpRead, w.triesOfRead, p.open = p.open.requestID, nil, nil
+	}
+	switch {
+	case isEnd:
+	case p.waits() && c.verb != callHeartbeat:
+		w.fail("one at a time", "%s goes out while %s has no answer", c, p.open)
+	case now.Before(p.from.Add(-clockGrain)) && !p.free && (p.named || !w.stepsForward(c)):
+		w.fail("waits", "%s goes out %s before its time", c, p.from.Sub(now))
+	case p.unfit && !p.mayGoAnew && time.Now().Before(w.regular.Add(-regularSlack)) && !w.replacesOpenList(c):
+		w.fail("waits", "%s goes out again before the next heartbeat, and the service called it malformed", c)
+	}
+	w.judgesOther(c)
+	if c.receipt != nil && p.repairs && w.stepsForward(c) {
+		p.least = 0
+	}
+	p.sent, p.beats, p.last, p.goes = now, c.verb == callHeartbeat, c.requestID, p.goes+1
+	switch c.verb {
+	case callHeartbeat:
+		w.judgeHeartbeat(c)
+	case native.SessionCallVerbList:
+		w.judgeList(c)
+	case native.SessionCallVerbMail:
+		w.judgeRead(c)
+	case native.SessionCallVerbReceipt:
+		w.judgeReceipt(c)
+	case native.SessionCallVerbRefuse:
+		w.judgeRefusal(c)
+	}
+	p.open, p.free = &c, false
+	if p.since.IsZero() {
+		p.since = now
+	}
+	within := givenUpAfter
+	if c.verb == callHeartbeat {
+		within = beatGivenUp
+	}
+	w.locked(within, func() {
+		if p.open == &c {
+			p.fails(time.Now())
+		}
+		w.check()
+	})
+}
+
+func (w *world) judgeAnswer(c call, a answer, first bool) {
+	defer w.check()
+	p, now := w.paceOf(w.keyOf(c)), time.Now()
+	if w.rights != w.connRights {
+		return
+	}
+	if w.givenUpRead == c.requestID {
+		return
+	}
+	latest := p.open != nil && p.open.requestID == c.requestID || w.data.Form.HearsLate && p.open == nil && p.last == c.requestID && !p.beats
+	if first {
+		w.startHeard(c, a)
+		w.hearsHowItWent(c, a)
+	}
+	if w.ending && (w.endSent || w.goodbye) && !c.isEnd() {
+		return
+	}
+	older := !latest && a.page != nil && w.triesOfRead[c.requestID] && w.data.Form.Tries != NewestTryAlone
+	if !first || !latest && !older && !w.tryOfThisList(c) {
+		if first && a.page != nil && w.data.Form.Tries == FirstPageEndsTheRead {
+			w.dropsPage(c, a.page)
+		}
+		return
+	}
+	if latest && p.open == nil {
+		p.tries, p.least, p.late = max(p.tries-1, 0), max(p.least-1, 0), 1
+	}
+	if a.refusal != nil && (a.refusal.Code == native.SessionCallRefusalUnavailable || a.refusal.Code == native.SessionCallRefusalBadRequest) {
+		if t, ok := w.tries[c.requestID]; ok {
+			t.void = true
+			w.tries[c.requestID] = t
+		}
+	}
+	switch {
+	case a.unreadable():
+		if latest {
+			p.fails(now)
+		}
+		return
+	case a.refusal != nil && a.refusal.Code == native.SessionCallRefusalUnavailable:
+		if wait := time.Duration(a.refusal.RetryAfterMs) * time.Millisecond; latest {
+			p.mustWait(now, wait)
+		} else {
+			p.holds(now, wait)
+		}
+		return
+	case a.heartbeat != nil && a.heartbeat.Refusal != nil && a.heartbeat.Refusal.Code != native.HeartbeatRefusalUnavailable:
+		p.open, p.unfit = nil, c.isEnd()
+		if !p.unfit {
+			from := c.at
+			if last := w.regular.Add(-beatEvery); !w.regular.IsZero() && last.Before(from) {
+				from = last
+			}
+			p.tries, p.from, p.until = 0, from.Add(beatEarliest), c.at.Add(beatEvery)
+		}
+		w.unfit[callHeartbeat] = true
+		return
+	case a.heartbeat != nil && a.heartbeat.Refusal != nil:
+		p.mustWait(now, time.Duration(a.heartbeat.Refusal.RetryAfterMs)*time.Millisecond)
+		return
+	case a.refusal != nil && a.refusal.Code == native.SessionCallRefusalBadRequest:
+		w.hearsUnfit(c, latest)
+		return
+	case a.refusal != nil && c.verb == native.SessionCallVerbMail && a.refusal.Code == native.SessionCallRefusalNoList:
+		lists := w.paceOf(native.SessionCallVerbList)
+		if lists.open != nil {
+			w.listMayWait = now.Add(aQuarterMore(ownPauses[0]))
+		}
+		isDue := lists.free && w.untilStored
+		if w.mailNoList, w.untilStored, w.noListAt = true, true, now; !w.noList && lists.open == nil && !isDue {
+			from, until, waits := lists.from, lists.until, lists.open == nil && !lists.from.IsZero()
+			lists.tries, lists.late, lists.least, lists.sent = p.tries, p.late, 0, time.Time{}
+			lists.fails(now)
+			lists.tries, lists.least, lists.goes = 0, 0, 0
+			if waits {
+				lists.from, lists.named = from, true
+				if until.After(lists.until) {
+					lists.until = until
+				}
+			}
+		}
+		p.fails(now)
+		w.hearsOtherList()
+		return
+	}
+	before := *p
+	w.triesBefore, w.lateBefore = p.tries, p.late
+	p.answered()
+	if c.list != nil && before.unfit && w.regular.After(w.listMayWait) {
+		w.listMayWait = w.regular
+	}
+	w.hearsFit(c)
+	switch {
+	case a.refusal != nil && a.refusal.Code == native.SessionCallRefusalOtherMailbox:
+		w.hearsOther(c)
+		w.hearsMailbox(a.refusal.MailboxID, c.at)
+	case a.heartbeat != nil:
+		w.hearsHeartbeat(c, a.heartbeat)
+	case a.list != nil || a.refusal != nil:
+		if t, carried := w.tries[c.requestID]; carried && w.otherLog != "" {
+			w.overtaken = &overtaken{call: c, answer: a, carried: t}
+			*p = pacing{tries: before.tries, before: before.tries}
+			switch {
+			case latest:
+			case before.open != nil:
+				p.until = before.open.at.Add(givenUpAfter)
+			default:
+				p.until = before.until
+			}
+			return
+		}
+		w.hearsList(c, a)
+	case a.page != nil:
+		if w.data.Form.Tries == FirstPageEndsTheRead {
+			w.triesOfRead = nil
+		}
+		w.hearsPage(c, a.page)
+	case a.places != nil:
+		if !w.hearsPlace(c, a.places) {
+			*p = before
+			p.fails(now)
+			p.repairs, p.since = true, time.Time{}
+		}
+	case a.refused != nil:
+		w.hearsRefused(c)
+	}
+}
+
+func (w *world) judgeUp() {
+	w.known.conn, w.upAt, w.regular = w.conn, time.Now(), time.Time{}
+	for named, r := range w.others {
+		if named.verb != native.SessionCallVerbMail {
+			r.from = time.Time{}
+		}
+	}
+	w.firstPage = false
+	if w.owesRights {
+		w.stoodUnder = nil
+	}
+	for key, p := range w.pace {
+		p.open = nil
+		if key == native.SessionCallVerbList {
+			if w.listMayWait = (time.Time{}); w.changedRow > 1 {
+				w.listMayWait = w.changedUntil
+			}
+		}
+		if !p.named || key == callHeartbeat {
+			p.free = true
+		}
+		if key != native.SessionCallVerbList || w.changedRow < 2 {
+			p.least = 0
+		}
+	}
+	w.newReading()
+	w.check()
+}
+
+func (w *world) judgeDown() {
+	clear(w.starts)
+	for _, p := range w.pace {
+		p.open = nil
+	}
+	w.firstPage = false
+	if len(w.tries) > 0 && !w.ending {
+		last := w.tries[w.newestTry]
+		w.cutList, w.cutAt = &last, time.Now()
+	}
+	waits := w.overtaken
+	w.givesUpOpenList()
+	if waits != nil && w.saveOut {
+		w.givenUp = waits
+	}
+	w.newReading()
+	w.check()
+}
+
+func (w *world) judgeRights() {
+	w.judgeDown()
+	w.cutList = nil
+	w.newRights()
+	w.check()
+}
+
+func (w *world) judgeHalt() {
+	w.known = newKnown()
+	clear(w.owedSince)
+	clear(w.owedUntil)
+}
+
+func (w *world) judgeStart(env Env) {
+	w.known = newKnown()
+	w.startsWith(env.Saved)
+}
+
+// inOrder goes through a map by its keys, so that one run has one verdict.
+func inOrder[V any](m map[string]V) iter.Seq2[string, V] {
+	return func(yield func(string, V) bool) {
+		for _, key := range slices.Sorted(maps.Keys(m)) {
+			if v, ok := m[key]; ok && !yield(key, v) {
+				return
+			}
+		}
+	}
+}
+
+func (w *world) check() {
+	if w.out == nil || w.over {
+		clear(w.owedSince)
+		clear(w.owedUntil)
+		return
+	}
+	w.watchWishes()
+	w.mayForget()
+	w.takesNoPage()
+	w.readiesMark()
+	now, owed := time.Now(), map[string]bool{}
+	debts := slices.Concat(w.owesMail(), w.owesList(), w.owesWords(), w.owesEnd())
+	slices.SortStableFunc(debts, func(a, b debt) int { return cmp.Compare(a.key, b.key) })
+	for _, d := range debts {
+		owed[d.key] = true
+		since, ok := w.owedSince[d.key]
+		if !ok || since.After(now) {
+			since = now
+		}
+		since = latest(since, d.from)
+		w.owedSince[d.key] = since
+		until := since.Add(d.within)
+		if now.After(until) {
+			w.failOnce(d.statement, d.text)
+			continue
+		}
+		if !w.owedUntil[d.key].Equal(until) {
+			w.owedUntil[d.key] = until
+			w.locked(time.Until(until)+time.Millisecond, w.check)
+		}
+	}
+	for key := range maps.Clone(w.owedSince) {
+		if !owed[key] {
+			delete(w.owedSince, key)
+			delete(w.owedUntil, key)
+		}
+	}
+}
