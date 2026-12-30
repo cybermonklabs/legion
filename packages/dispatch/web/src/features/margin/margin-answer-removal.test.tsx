@@ -109,6 +109,7 @@ async function onAnswerOut(
     });
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
     if (holdIssueReadBeforeAnswer) {
+      await user.click(within(view.container).getByRole("tab", { name: "Comments" }));
       await waitFor(() => expect(issueReads).toBe(1));
     }
     await user.click(within(card).getByRole("button", { name: "Answer" }));
@@ -188,42 +189,55 @@ test("an unanchored margin ask leaves Needs you while its answer is still out", 
 });
 
 test("an answered margin ask stays out of Needs you while its issue's asks are read again", async () => {
-  await onAnswerOut(async ({ land, issueReadOut, needsYou }) => {
-    await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });
-    await land();
-    await waitFor(() => expect(issueReadOut()).toBe(true));
-    for (const _ of [0, 1, 2, 3]) await nextFrame();
-    expect(needsYou()).toBeNull();
-  });
+  await onAnswerOut(
+    async ({ land, issueReadOut, needsYou }) => {
+      await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });
+      await land();
+      await waitFor(() => expect(issueReadOut()).toBe(true));
+      for (const _ of [0, 1, 2, 3]) await nextFrame();
+      expect(needsYou()).toBeNull();
+    },
+    { holdIssueReadBeforeAnswer: true }
+  );
 });
 
 test("an answered margin ask stays out of Needs you when only the older read of every ask still holds it open", async () => {
-  await onAnswerOut(async ({
-    editOldIssueAsks,
-    issueReadOut,
-    land,
-    landDocumentAsks,
-    landOldIssueAsks,
-    needsYou,
-  }) => {
-    await waitFor(() => expect(needsYou()).toBeNull());
-    await waitFor(() => expect(issueReadOut()).toBe(true));
-    await land();
-    await nextFrame();
-    await landDocumentAsks();
-    for (const _ of [0, 1, 2, 3]) await nextFrame();
-    expect(needsYou()).toBeNull();
-    await landOldIssueAsks();
-    for (const _ of [0, 1, 2, 3]) await nextFrame();
-    expect(needsYou()).toBeNull();
-    await editOldIssueAsks();
-    expect(needsYou()).toBeNull();
-  });
+  await onAnswerOut(
+    async ({
+      editOldIssueAsks,
+      issueReadOut,
+      land,
+      landDocumentAsks,
+      landOldIssueAsks,
+      needsYou,
+    }) => {
+      await waitFor(() => expect(needsYou()).toBeNull());
+      await waitFor(() => expect(issueReadOut()).toBe(true));
+      await land();
+      await nextFrame();
+      await landDocumentAsks();
+      for (const _ of [0, 1, 2, 3]) await nextFrame();
+      expect(needsYou()).toBeNull();
+      await landOldIssueAsks();
+      for (const _ of [0, 1, 2, 3]) await nextFrame();
+      expect(needsYou()).toBeNull();
+      await editOldIssueAsks();
+      expect(needsYou()).toBeNull();
+    },
+    { holdIssueReadBeforeAnswer: true }
+  );
 });
 
 test("an old issue list cannot restore an answered card after refreshes fail and the answer mutation expires", async () => {
   await onAnswerOut(
-    async ({ expireAnswer, failAskRefreshes, land, landDocumentAsks, landOldIssueAsks, needsYou }) => {
+    async ({
+      expireAnswer,
+      failAskRefreshes,
+      land,
+      landDocumentAsks,
+      landOldIssueAsks,
+      needsYou,
+    }) => {
       await land();
       await landDocumentAsks();
       await landOldIssueAsks();

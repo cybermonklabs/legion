@@ -1167,6 +1167,7 @@ test("a pending margin card keeps its place when a later-started document read m
   try {
     const card = await marginAskCard(unanchoredAsk.id, "needs-you");
     await user.click(within(card).getByRole("radio", { name: "Ship" }));
+    await user.click(within(view.container).getByRole("tab", { name: "Comments" }));
     const started = await fullStarted.promise;
     await waitFor(() => expect(Date.now()).toBeGreaterThan(started));
     await user.click(within(card).getByRole("button", { name: /^Answer$/ }));
@@ -1272,6 +1273,7 @@ test("the margin keeps an external answer when overlapping cached lists disagree
     await specStarted.promise;
     const pendingCard = await marginAskCard(pending.id, "needs-you");
     await user.click(within(pendingCard).getByRole("radio", { name: "Ship" }));
+    await user.click(within(view.container).getByRole("tab", { name: "Comments" }));
     await wholeStarted.promise;
 
     await act(async () => spec.resolve(freshRows));
