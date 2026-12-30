@@ -1,10 +1,10 @@
 # nats-session-path-login-joins-before-the-tables-are-ready: a new copy joins the hub's queue before it knows whether its release changes the tables, and refuses the sessions that the hub sends it.
 # package: ./cmd/cipherd/
-# must fail: TestAChangeOfTheTablesKeepsNoSessionOut/1-silent-before-the-change-is-sent
+# must fail: TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase/1-silent-before-the-change-is-sent
 --- a/packages/envoy/cmd/cipherd/login_database.go
 +++ b/packages/envoy/cmd/cipherd/login_database.go
-@@ -82,6 +82,7 @@
- 	if !l.own {
+@@ -75,6 +75,7 @@
+ 	if !l.Apart() {
  		return l.prepareOverSilence(ctx)
  	}
 +	l.join()
