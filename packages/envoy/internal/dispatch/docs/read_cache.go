@@ -46,11 +46,11 @@ func scanDocumentStamp(row pgx.Row) (DocumentStamp, error) {
 	return stamp, err
 }
 
-func (s *Service) stampedText(ctx context.Context, artifactID string) (read DocumentStamp, markdown string, blocks []model.ArtifactBlock, hasState bool, err error) {
+func (s *Service) stampedText(ctx context.Context, artifactID string) (read DocumentStamp, markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
 	if read, err = readDocumentStamp(ctx, s.store.Pool, artifactID); err != nil {
 		return read, "", nil, false, err
 	}
-	markdown, blocks, hasState, err = s.textWithBlocksAndState(ctx, artifactID)
+	markdown, blocks, hasState, err = s.indexedRead(ctx, artifactID)
 	return read, markdown, blocks, hasState, err
 }
 
