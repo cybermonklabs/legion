@@ -818,7 +818,8 @@ func (r *configurationRig) deploy(settings map[string]string, profiles policy.Pr
 
 // machine is the request machine d's process runs over current, as cmd/cipherd wires it: the
 // source rule of its store's two source prefixes, its service bindings and enrollers, its sign-in
-// switch, its GitHub-field settings, its azure-login secret and its project-access client.
+// switch, its GitHub-field settings, its azure-login secret, its minting sources and its
+// project-access client.
 func (r *configurationRig) machine(current *policy.Current, d deployment) *requests.Machine {
 	sourcePrefix, secondSourcePrefix := d.inputs.Secrets.SourcePrefixes()
 	return &requests.Machine{
@@ -828,8 +829,8 @@ func (r *configurationRig) machine(current *policy.Current, d deployment) *reque
 		ServicesByAccount: d.inputs.ServicesByAccount, ServiceEnrollers: d.inputs.ServiceEnrollers,
 		SignInOff: d.inputs.Configuration.SignInOff, GitHubAppFieldOff: d.inputs.Configuration.GitHubAppFieldOff,
 		GitHubAppFieldRequesters: d.inputs.Configuration.GitHubAppFieldRequesters, GitHubAppFieldSecrets: d.inputs.Configuration.GitHubAppFieldSecrets,
-		AzureLoginSecret: d.inputs.Configuration.AzureLoginSecret,
-		Projects:         d.projects,
+		AzureLoginSecret: d.inputs.Configuration.AzureLoginSecret, GoogleMintSources: d.inputs.Configuration.GoogleMintSources,
+		Projects: d.projects,
 	}
 }
 
@@ -909,6 +910,28 @@ func (r *configurationRig) asks(m *requests.Machine, names ...string) string {
 		outcomes = append(outcomes, name+"="+r.created(m, enrollment, key, name))
 	}
 	return strings.Join(outcomes, " ")
+}
+
+// hourAsk is name=outcome for name asked for by a session of ada's of its own for one hour, the
+// longest grant a google-service-account secret allows: its state, or unknown where the policy
+// serves no such name.
+func (r *configurationRig) hourAsk(m *requests.Machine, name string) string {
+	r.t.Helper()
+	enrollment, key := ciphertest.InsertSession(r.t, r.st.Pool, "ada@example.com")
+	hour := int(time.Hour / time.Second)
+	signed, err := record.Sign(key, m.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}}}, "use the activated configuration", "", &hour, time.Now())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	request, err := m.Create(r.t.Context(), ciphertest.Principal(r.t, m, enrollment), signed, "")
+	if errors.Is(err, policy.ErrUnknownSecret) {
+		return name + "=unknown"
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.recorded(m, request)
+	return name + "=" + request.State
 }
 
 // podAsks is WORKER_KEY=outcome asked for by a pod workerAccount runs, which a launcher logged in
@@ -1124,6 +1147,17 @@ var configurationRows = []struct {
 		return configurationCase{change: map[string]string{"BROKER_AZURE_LOGIN_SECRET": "AZURE_KEY"},
 			outcome: func(c *policy.Current, d deployment) string { return r.azureReleased(r.machine(c, d)) },
 			old:     "past the gate", new: "refused: a person's approval"}
+	}},
+	{"service_account_mint_sources", func(r *configurationRig) configurationCase {
+		const protected, target = "robot-1@example-project.iam.gserviceaccount.com", "robot-2@example-project.iam.gserviceaccount.com"
+		tagged := policytest.TypeSecret("GCP_TAGGED", "ada@example.com", policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+protected+`"}`)
+		tagged.Tags[policy.TagOneLiveToken] = "true"
+		r.secrets.Put(tagged)
+		r.secrets.Put(policytest.TypeSecret("GCP_READER", "ada@example.com", policy.TierAgent, policy.TypeGoogleServiceAccount, `{"service_account":"`+target+`"}`))
+		return configurationCase{base: map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": "GCP_TAGGED=" + protected + " GCP_READER=" + target},
+			change:  map[string]string{"BROKER_SERVICE_ACCOUNT_MINT_SOURCES": "GCP_READER=" + protected},
+			outcome: func(c *policy.Current, d deployment) string { return r.hourAsk(r.machine(c, d), "GCP_READER") },
+			old:     "GCP_READER=granted", new: "GCP_READER=unknown"}
 	}},
 }
 
