@@ -384,7 +384,7 @@ function ChangeComposer({
         labelClassName={`block text-xs ${tones.muted}`}
         onChange={(change) => onBody(change.body)}
         onKeyDown={(event) => submitOnModifiedEnter(event)}
-        rows={3}
+        start="noteThreeByTouch"
         writing={dispatchWritingBox("decisions-change", "comment")}
       />
       {error === null ? null : (

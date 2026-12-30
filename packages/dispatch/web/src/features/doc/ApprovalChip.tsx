@@ -302,7 +302,7 @@ function RequestChangesDialog({
               })
             }
             project={project}
-            rows={2}
+            start="noteTwoByTouch"
             writing={dispatchWritingBox("approval-reason", "approval-reason")}
           />
           {late === undefined || onStop === undefined ? null : (

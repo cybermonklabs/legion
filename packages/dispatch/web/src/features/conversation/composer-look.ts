@@ -3,6 +3,7 @@ import type { MutationKey } from "@tanstack/react-query";
 import {
   calloutInfoBg,
   calloutInfoBorder,
+  overPageBoxLimit,
   pageComposer,
   pageFailedText,
 } from "../../theme/classes";
@@ -146,7 +147,7 @@ export function composerFormClass(compact: boolean, docked: boolean, pickerOpen:
   if (compact) return "space-y-2";
   if (docked) {
     // biome-ignore lint/plugin/literal-style: on a phone this box stays under the shade of the comments sheet, and over the closed sheet while its own list is open, all below the popup layer
-    return `${pickerOpen ? "z-20" : "z-[8]"} fixed inset-x-0 bottom-16 space-y-2 border-t [--growing-limit:20dvh] px-4 py-2 sm:sticky sm:top-0 sm:z-20 sm:-mx-2 sm:border-b sm:px-2 ${borderDefault} ${surfaceBg}`;
+    return `${pickerOpen ? "z-20" : "z-[8]"} fixed inset-x-0 bottom-16 space-y-2 border-t ${overPageBoxLimit} px-4 py-2 max-sm:[--picker-limit:min(13rem,35dvh)] sm:sticky sm:top-0 sm:z-20 sm:-mx-2 sm:border-b sm:px-2 ${borderDefault} ${surfaceBg}`;
   }
   return `space-y-3 rounded-xl border p-3 ${calloutInfoBorder} ${calloutInfoBg}`;
 }

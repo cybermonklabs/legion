@@ -11,7 +11,13 @@ import { armHeldClick, heldOrDisabled, useHeldThroughAnswer } from "../../compon
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { backdrop40, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import {
+  backdrop40,
+  overPageBoxLimit,
+  pageFailedText,
+  pageHairBorder,
+  pagePaperBg,
+} from "../../theme/classes";
 import {
   card,
   dangerText,
@@ -169,7 +175,7 @@ function DeclineDialog({
         <div
           aria-label={ASK_DECLINE_WORDS.decline}
           aria-modal="true"
-          className={`pointer-events-auto flex max-h-full w-full max-w-sm flex-col gap-3 rounded-lg border p-4 shadow-xl ${tones.dialog}`}
+          className={`pointer-events-auto relative flex max-h-full w-full max-w-sm flex-col gap-3 rounded-lg border p-4 shadow-xl short:-top-16 short:max-h-[calc(100%+4rem)] ${tones.dialog}`}
           ref={dialog.containerRef}
           role="dialog"
           {...marks?.authorText}
@@ -183,7 +189,7 @@ function DeclineDialog({
             </p>
             <MentionField
               body={note}
-              className="[--growing-limit:20dvh]"
+              className={overPageBoxLimit}
               describedBy={[countId]}
               fieldRef={(handle) => {
                 textareaRef.current = handle?.textarea() ?? null;

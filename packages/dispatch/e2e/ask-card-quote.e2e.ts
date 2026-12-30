@@ -187,6 +187,25 @@ async function expectQuoted(box: Locator, value: string): Promise<void> {
     .toBe(true);
 }
 
+const TYPED_ON = "one\ntwo\nthree\nfour\nfive\nsix";
+
+async function expectToFitWhatIsTyped(box: Locator, quoted: string): Promise<void> {
+  const height = () => box.evaluate((field) => field.getBoundingClientRect().height);
+  const start = await box.evaluate((field) => {
+    const empty = field.cloneNode() as HTMLTextAreaElement;
+    empty.value = "";
+    field.after(empty);
+    const { height: own } = empty.getBoundingClientRect();
+    empty.remove();
+    return own;
+  });
+  await box.page().keyboard.insertText(TYPED_ON);
+  await expect(box).toHaveValue(quoted + TYPED_ON);
+  expect(await height()).toBe(18 + 20 * (quoted + TYPED_ON).split("\n").length);
+  await box.fill("x");
+  expect(await height()).toBe(start);
+}
+
 async function releaseFocus(page: Page): Promise<void> {
   await page.evaluate(() => {
     const active = document.activeElement;
@@ -1051,11 +1070,10 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
   const composer = row.locator("[data-agent-composer]");
-  await expectQuoted(
-    composer.locator("textarea"),
-    "> Both hold: the mirror keeps **one lease per shard**.\n\n"
-  );
+  const leases = "> Both hold: the mirror keeps **one lease per shard**.\n\n";
+  await expectQuoted(composer.locator("textarea"), leases);
   await expect(composer).toContainText("Replying to");
+  await expectToFitWhatIsTyped(composer.locator("textarea"), leases);
 
   await page.goto("/");
   await selectRow(page, replyRowId(conversation));
@@ -1065,7 +1083,9 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   await selectAcross(answer, "It moved", answer, "runner.");
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
-  await expectQuoted(thread.locator("textarea"), "> It moved to the `north` runner.\n\n");
+  const runner = "> It moved to the `north` runner.\n\n";
+  await expectQuoted(thread.locator("textarea"), runner);
+  await expectToFitWhatIsTyped(thread.locator("textarea"), runner);
 });
 
 // SLOW(>=2s): an agent thread opened in the Inbox's column, and a quote into its composer.

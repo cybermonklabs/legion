@@ -46,10 +46,14 @@ const ON_PAGE = {
   mentions: `${pageHairBorder} ${pageInkText}`,
 } as const;
 
-const STARTS_BY_TOUCH = {
-  1: "touch-floor:[--growing-start:2.75rem]",
-  2: "touch-floor:[--growing-start:calc(2lh+1rem+2px)]",
-  3: "touch-floor:[--growing-start:calc(3lh+1rem+2px)]",
+const NOTE = "[--growing-start:6rem] touch-floor:[--growing-start:initial]";
+const STARTS = {
+  line: "",
+  twoLines: "[--growing-start-lines:2]",
+  note: NOTE,
+  noteTwoByTouch: `${NOTE} [--growing-start-lines:2]`,
+  noteThreeByTouch: `${NOTE} [--growing-start-lines:3]`,
+  broadcast: `${NOTE} [--growing-start-lines:3] narrow-or-short:[--growing-start-lines:1] narrow-or-short:[--growing-start:4rem] narrow-or-short:touch-floor:[--growing-start:4rem]`,
 } as const;
 
 export interface SharedDraft {
@@ -84,7 +88,6 @@ export function MentionField({
   doors,
   fieldRef,
   held = false,
-  inline = false,
   issueKey,
   label,
   labelClassName,
@@ -103,8 +106,8 @@ export function MentionField({
   placeholder,
   project,
   readOnly = false,
-  rows = 1,
   sharedDraft,
+  start = "note",
   targets,
   writing,
 }: {
@@ -115,7 +118,6 @@ export function MentionField({
   readonly doors?: readonly RefPickerDoor[];
   readonly fieldRef?: Ref<MentionFieldHandle | null>;
   readonly held?: boolean;
-  readonly inline?: boolean;
   readonly issueKey?: string;
   readonly label: string;
   readonly labelClassName?: string;
@@ -134,8 +136,8 @@ export function MentionField({
   readonly placeholder?: string;
   readonly project?: string;
   readonly readOnly?: boolean;
-  readonly rows?: keyof typeof STARTS_BY_TOUCH;
   readonly sharedDraft?: SharedDraft;
+  readonly start?: keyof typeof STARTS;
   readonly targets?: {
     readonly label: string;
     readonly nameOf: (target: string) => string;
@@ -267,7 +269,15 @@ export function MentionField({
     return () => observer.disconnect();
   }, [open]);
 
-  const layoutAbove = `${size} ${parties.join(" ")}`;
+  const list = (
+    <RefPickerList
+      id={listboxId}
+      layoutAbove={`${size} ${parties.join(" ")}`}
+      onTake={takePick}
+      picker={picker}
+      words={words}
+    />
+  );
 
   return (
     <>
@@ -278,13 +288,10 @@ export function MentionField({
         }
       >
         {labelHidden ? null : <label htmlFor={fieldId}>{label}</label>}
-        <div
-          className={`${look ?? `mt-1 ${inline ? "" : `[--growing-start:6rem] ${STARTS_BY_TOUCH[rows]}`}`} ${className ?? ""}`}
-        >
+        <div className={`${look ?? `mt-1 ${STARTS[start]}`} ${className ?? ""}`}>
           <PaletteScope name={tooltips ? null : "page"}>
             <GrowingTextarea
-              id={fieldId}
-              label={label}
+              {...(labelHidden ? { label } : { id: fieldId })}
               aria-activedescendant={picker.activeId}
               aria-controls={open ? listboxId : undefined}
               aria-describedby={describedBy?.join(" ") || undefined}
@@ -339,23 +346,9 @@ export function MentionField({
         </ul>
       )}
       {look === undefined ? (
-        <RefPickerList
-          id={listboxId}
-          layoutAbove={layoutAbove}
-          onTake={takePick}
-          picker={picker}
-          words={words}
-        />
+        list
       ) : open ? (
-        <div className="order-last min-w-0 basis-full">
-          <RefPickerList
-            id={listboxId}
-            layoutAbove={layoutAbove}
-            onTake={takePick}
-            picker={picker}
-            words={words}
-          />
-        </div>
+        <div className="order-last min-w-0 basis-full">{list}</div>
       ) : null}
     </>
   );

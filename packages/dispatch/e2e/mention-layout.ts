@@ -3,7 +3,6 @@ import { highlightedRow } from "./ref-picker";
 
 interface LayoutReads {
   optionLayouts: number;
-  heightWrites: number;
 }
 
 interface MentionLayoutProbe {
@@ -27,7 +26,7 @@ export async function measureMentionLayout(field: Locator) {
     if (window.__dispatchMentionLayout !== undefined)
       throw new Error("Layout probe already exists");
     const clientRects = Element.prototype.getClientRects;
-    const counts: LayoutReads = { heightWrites: 0, optionLayouts: 0 };
+    const counts: LayoutReads = { optionLayouts: 0 };
     Element.prototype.getClientRects = function () {
       if (
         this.parentElement?.id === listId &&
@@ -38,33 +37,12 @@ export async function measureMentionLayout(field: Locator) {
       }
       return clientRects.call(this);
     };
-    const heightOf = (style: string | null) =>
-      style?.match(/(?:^|;)\s*height:\s*([^;]+)/u)?.[1]?.trim() ?? "";
-    const recordWrites = (records: MutationRecord[]) => {
-      for (let index = 0; index < records.length; index++) {
-        const before = heightOf(records[index]?.oldValue ?? null);
-        const after = heightOf(
-          index + 1 < records.length
-            ? (records[index + 1]?.oldValue ?? null)
-            : element.getAttribute("style")
-        );
-        if (before !== after) counts.heightWrites++;
-      }
-    };
-    const writes = new MutationObserver(recordWrites);
-    writes.observe(element, { attributeFilter: ["style"], attributeOldValue: true });
     window.__dispatchMentionLayout = {
-      read: () => {
-        recordWrites(writes.takeRecords());
-        return { ...counts };
-      },
+      read: () => ({ ...counts }),
       reset: () => {
-        recordWrites(writes.takeRecords());
-        counts.heightWrites = 0;
         counts.optionLayouts = 0;
       },
       restore: () => {
-        writes.disconnect();
         Element.prototype.getClientRects = clientRects;
         delete window.__dispatchMentionLayout;
       },

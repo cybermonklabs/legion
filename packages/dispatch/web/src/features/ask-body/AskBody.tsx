@@ -28,6 +28,7 @@ import { usePressCapture } from "../../lib/usePressCapture";
 import {
   askQuestionProse,
   inlineWarningText,
+  lineBoxLimit,
   pageKindBullet,
   pageKindTag,
   pageStateText,
@@ -104,8 +105,7 @@ const ON_PAGE = {
 
 type AnswerRefusalName = "answer" | "anyway" | "askBack";
 
-const OUTLINE_FIELD =
-  "min-w-0 text-page-ink [--growing-limit:150px] forced-colors:outline-1 forced-colors:outline-solid";
+const OUTLINE_FIELD = `min-w-0 text-page-ink ${lineBoxLimit} forced-colors:outline-1 forced-colors:outline-solid`;
 
 export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
   return (

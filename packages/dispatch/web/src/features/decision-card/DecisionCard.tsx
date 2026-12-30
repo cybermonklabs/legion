@@ -564,7 +564,7 @@ function ChangeForm({
         labelClassName={`block text-sm ${tones.ink}`}
         onChange={(next) => onBody(next.body)}
         onKeyDown={(event) => submitOnModifiedEnter(event)}
-        rows={3}
+        start="noteThreeByTouch"
         writing={dispatchWritingBox("decisions-change", "comment")}
       />
       {change.error === null ? null : (

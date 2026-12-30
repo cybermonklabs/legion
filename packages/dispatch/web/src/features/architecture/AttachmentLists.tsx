@@ -302,15 +302,14 @@ function UnassignedRow({
           {}
           <MentionField
             body={reason}
-            className="[--growing-start:calc(2lh+1rem+2px)]"
             held={write.pending}
-            inline
             issueKey={issue.key}
             label={`Why ${issue.key} is not architectural`}
             labelClassName={`grid flex-1 gap-1 text-xs font-medium ${textSecondaryOnSurface}`}
             onChange={(change) => setReason(change.body)}
             onKeyDown={(event) => submitOnModifiedEnter(event)}
             project={project}
+            start="twoLines"
             writing={dispatchWritingBox("architecture-reason", "architecture-reason")}
           />
           <Button

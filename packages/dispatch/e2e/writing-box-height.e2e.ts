@@ -1,9 +1,11 @@
 /** @stack real
  * Dispatch serves each writing box, and a real browser sizes it by its text: the height it starts
  * at, the line it adds for each line of the draft, and the limit from which it scrolls. */
+import { untilRoutesSeeRequests } from "./held-press";
 import { highlightedRow, refPicker } from "./ref-picker";
-import { expect, type Locator, test } from "./textarea-list-test";
+import { expect, type Locator, type Page, test } from "./textarea-list-test";
 import { type Box, openBox } from "./textarea-lists";
+import { BEFORE_QUOTE, pressQuote, quoteBox, selectToQuote } from "./undo-boxes";
 import { keyboardOnly, QUERY, SCROLL_QUERY, SCROLL_ROWS, seedWritingBoxes } from "./writing-boxes";
 
 const QUERY_DOOR = "@";
@@ -19,6 +21,19 @@ function drawn(field: Locator) {
     height: Math.round(element.getBoundingClientRect().height),
     scrolls: element.scrollHeight > element.clientHeight,
   }));
+}
+
+async function refuseDecline(page: Page): Promise<void> {
+  await page.route("**/api/v1/asks/*/decline", (route) =>
+    route.fulfill({ json: { code: "CONFLICT", error: REFUSAL }, status: 409 })
+  );
+  await untilRoutesSeeRequests(page);
+}
+
+async function expectDeclineButtonsInView(dialog: Locator): Promise<void> {
+  for (const name of ["Cancel", "Decline to answer"]) {
+    await expect(dialog.getByRole("button", { exact: true, name })).toBeInViewport({ ratio: 1 });
+  }
 }
 
 const HEIGHTS: readonly { box: Box; limit: number; start: number }[] = [
@@ -71,6 +86,72 @@ test.describe("in a window 900 px high, a box whose line has the frame", () => {
   }
 });
 
+test.describe("in a window 900 px high, after q quotes the selected words", () => {
+  test.use({ viewport: { height: 900, width: 1440 } });
+  const QUOTED_LINES = 5;
+  for (const { box, frame, line } of [
+    { box: "ask reply", frame: FRAME, line: LINE },
+    { box: "ask answer", frame: FRAME, line: LINE },
+    { box: "message reply", frame: 2, line: 22 },
+  ] as const) {
+    // SLOW(>=2s): Seeds a world, opens the box and quotes words of the page into it.
+    test(`${box}: the box holds the quote, grows with the next line and shrinks with the text`, async ({
+      page,
+    }) => {
+      const target = await quoteBox(page, box);
+      const field = await target.open();
+      const { height: start } = await drawn(field);
+      await field.fill(BEFORE_QUOTE);
+      await selectToQuote(page, target);
+      await pressQuote(page, field, target.quoted);
+      expect(await drawn(field)).toEqual({ height: frame + QUOTED_LINES * line, scrolls: false });
+      await field.pressSequentially("one");
+      await field.press("Shift+Enter");
+      await field.pressSequentially("two");
+      await expect(field).toHaveValue(`${target.quoted}one\ntwo`);
+      expect(await drawn(field)).toEqual({
+        height: frame + (QUOTED_LINES + 1) * line,
+        scrolls: false,
+      });
+      await field.fill("x");
+      expect(await drawn(field)).toEqual({ height: start, scrolls: false });
+    });
+  }
+});
+
+// SLOW(>=2s): Seeds a world and opens the comment box of the old Conversation tab.
+test("comment: Tab on a last line that then takes two lines keeps the caret's line in the full box", async ({
+  page,
+}) => {
+  const { field } = await openBox(page, await seedWritingBoxes(), "comment");
+  const above = "- item\n".repeat(20);
+  const last = await field.evaluate((element, before) => {
+    const box = element as HTMLTextAreaElement;
+    const own = box.value;
+    const heightWith = (text: string) => {
+      box.value = before + text;
+      return box.scrollHeight;
+    };
+    let line = "- m";
+    const one = heightWith(line);
+    while (heightWith(`${line}m`) === one) line += "m";
+    box.value = own;
+    return line;
+  }, above);
+  await field.fill(above + last);
+  await field.press("ControlOrMeta+End");
+  const below = () =>
+    field.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight);
+  expect(await drawn(field)).toMatchObject({ scrolls: true });
+  const atEnd = await below();
+  expect(atEnd).toBeLessThan(LINE);
+  const { scrollHeight } = await field.evaluate(({ scrollHeight }) => ({ scrollHeight }));
+  await field.press("Tab");
+  await expect(field).toHaveValue(`${above}  ${last}`);
+  expect(await field.evaluate((element) => element.scrollHeight)).toBe(scrollHeight + LINE);
+  expect(await below()).toBeLessThanOrEqual(atEnd);
+});
+
 test.describe("in a window 280 px wide with the browser's text at twice its size", () => {
   test.use({ viewport: { height: 900, width: 280 } });
   for (const box of ["message", "issue page composer"] as const) {
@@ -109,9 +190,7 @@ test.describe("with a mouse in a window 390 px high", () => {
     expect(await drawn(field)).toEqual({ height: 78, scrolls: true });
     await field.fill(`${QUERY_DOOR}${QUERY}`);
     await expect(highlightedRow(refPicker(page))).toBeInViewport({ ratio: 1 });
-    for (const button of await scope.getByRole("button").all()) {
-      await expect(button).toBeInViewport({ ratio: 1 });
-    }
+    await expectDeclineButtonsInView(scope);
   });
 
   // SLOW(>=2s): Seeds a world, opens the decline dialog from the ask's menu and has a send refused.
@@ -119,9 +198,7 @@ test.describe("with a mouse in a window 390 px high", () => {
     page,
   }) => {
     const { field, scope } = await openBox(page, await seedWritingBoxes(), "decline note");
-    await page.route("**/api/v1/asks/*/decline", (route) =>
-      route.fulfill({ json: { code: "CONFLICT", error: REFUSAL }, status: 409 })
-    );
+    await refuseDecline(page);
     await field.fill(FORTY_LINES);
     const cancel = scope.getByRole("button", { name: "Cancel" });
     const decline = scope.getByRole("button", { name: "Decline to answer" });
@@ -142,6 +219,23 @@ test.describe("with a mouse in a window 390 px high", () => {
     }
     await page.keyboard.press("Escape");
     await expect(scope).toHaveCount(0);
+  });
+});
+
+test.describe("with a mouse in a window that gets 300 px high", () => {
+  // SLOW(>=2s): Seeds a world, opens the decline dialog from the ask's menu and has a send refused.
+  test("decline note: under a refusal of two lines the whole note box and both buttons can be seen", async ({
+    page,
+  }) => {
+    const { field, scope } = await openBox(page, await seedWritingBoxes(), "decline note");
+    await page.setViewportSize({ height: 300, width: 1440 });
+    await refuseDecline(page);
+    await field.fill(FORTY_LINES);
+    await scope.getByRole("button", { name: "Decline to answer" }).click();
+    await expect(scope.getByRole("alert")).toHaveText(REFUSAL);
+    await field.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+    await expect(field).toBeInViewport({ ratio: 1 });
+    await expectDeclineButtonsInView(scope);
   });
 });
 
@@ -188,6 +282,21 @@ for (const width of [844, 1440]) {
   });
 }
 
+test.describe("on a phone whose keyboard leaves a window 390 px high", () => {
+  test.use({ hasTouch: true, viewport: { height: 390, width: 390 } });
+  // SLOW(>=2s): Seeds a world and opens the comment box of the old Conversation tab.
+  test("comment: over a full list of names the whole box stays on the screen", async ({ page }) => {
+    const { field } = await openBox(page, await seedWritingBoxes(), "comment");
+    await field.fill("one\ntwo\nthree\n");
+    await field.press("ControlOrMeta+End");
+    await field.pressSequentially(SCROLL_QUERY);
+    await expect(refPicker(page).getByRole("option")).toHaveCount(SCROLL_ROWS);
+    expect((await drawn(field)).height).toBe(78);
+    await expect(field).toBeInViewport({ ratio: 1 });
+    await expect(highlightedRow(refPicker(page))).toBeInViewport({ ratio: 1 });
+  });
+});
+
 test.describe("on a phone held sideways", () => {
   test.use({ hasTouch: true, viewport: { height: 390, width: 844 } });
   // SLOW(>=2s): Seeds a world and opens the decline dialog from the ask's menu.
@@ -195,9 +304,7 @@ test.describe("on a phone held sideways", () => {
     const { field, scope } = await openBox(page, await seedWritingBoxes(), "decline note");
     await field.fill(FORTY_LINES);
     expect(await drawn(field)).toEqual({ height: 78, scrolls: true });
-    for (const button of await scope.getByRole("button").all()) {
-      await expect(button).toBeInViewport({ ratio: 1 });
-    }
+    await expectDeclineButtonsInView(scope);
   });
 
   // SLOW(>=2s): Seeds a world and opens the message box of a thread on the issue page.

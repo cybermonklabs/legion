@@ -197,7 +197,7 @@ export function CreateIssueDialog({
             onChange={(change) => setSpec(change.body)}
             onKeyDown={(event) => submitOnModifiedEnter(event)}
             project={selectedProject}
-            rows={3}
+            start="noteThreeByTouch"
             writing={dispatchWritingBox("create-issue-spec", "issue-spec")}
           />
           <RelatedItems project={selectedProject} title={title} />

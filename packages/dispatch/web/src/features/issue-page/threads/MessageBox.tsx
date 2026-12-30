@@ -15,8 +15,8 @@ import {
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
-import { pageComposer, pageFailedText, pageSend } from "../../../theme/classes";
-import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import { pageComposer, pageFailedText, pageLineField, pageSend } from "../../../theme/classes";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
@@ -140,9 +140,7 @@ export function MessageBox({
     >
       {}
       <div className="flex min-w-0 items-end gap-2">
-        <div
-          className={`min-w-0 flex-1 pb-px text-sm leading-prose [--growing-limit:150px] ${pageInkText}`}
-        >
+        <div className={`min-w-0 touch-floor:min-w-[44px] ${pageLineField}`}>
           <GrowingTextarea
             focusShownBy="container"
             label={label}

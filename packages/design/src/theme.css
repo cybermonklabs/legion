@@ -395,6 +395,10 @@ button[role="checkbox"][data-checkbox-alone] {
   min-height: revert-layer;
 }
 
+textarea[data-design-focus] {
+  min-height: revert-layer;
+}
+
 @font-face {
   font-family: "Dispatch Inter";
   font-style: normal;

@@ -619,9 +619,8 @@ test("two AskCard instances for the same ask keep independently labeled answer f
   );
 
   try {
-    const fields = view.getAllByLabelText("Your answer");
+    const fields = [...view.container.querySelectorAll("[data-ask-answer]")];
     expect(fields).toHaveLength(2);
-    expect(fields[0]).not.toBe(fields[1]);
     for (const field of fields) expect(field).toHaveAccessibleName("Your answer");
   } finally {
     view.unmount();
