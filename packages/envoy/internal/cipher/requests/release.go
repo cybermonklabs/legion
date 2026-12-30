@@ -402,6 +402,8 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 type googleTokenReservation struct {
 	account string
 	id      string
+	// committed is that PostgreSQL acknowledged the reservation's COMMIT, so its row is there.
+	committed bool
 }
 
 const readGoogleTokenHold = `select expires_at, released from google_account_live_tokens
@@ -436,6 +438,13 @@ func googleTokenHold(row pgx.Row) error {
 // (Machine.GoogleMintSources) names an account reads that account's record the same way, since
 // its mint calls IAM with a token of that account: a live token or a reserved mint of the source
 // account refuses the release, tagged or not.
+//
+// The reservation's transaction holds the account's lock, which refuses every other reservation of
+// the account, so PostgreSQL itself ends that transaction within the reservation's minute, whatever
+// becomes of this process or its connection. The minute runs from the start of the insert, and the
+// insert, the wait for the COMMIT and the COMMIT each last at most 15 seconds. Both settings are
+// local to the transaction, and both exist on a server older than PostgreSQL 17, which has no
+// transaction_timeout.
 func (m *Machine) reserveGoogleToken(ctx context.Context, name string, served policy.Secret, grantID string) (googleTokenReservation, error) {
 	account := served.GoogleAccount
 	if account == "" {
@@ -452,6 +461,9 @@ func (m *Machine) reserveGoogleToken(ctx context.Context, name string, served po
 	reservation := googleTokenReservation{account: account, id: uuid.NewString()}
 	inserted := false
 	err := pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '15s', true), set_config('idle_in_transaction_session_timeout', '15s', true)`); err != nil {
+			return fmt.Errorf("bound the Google service account reservation: %w", err)
+		}
 		var locked bool
 		if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(`+googleTokenLockKey+`)`, account).Scan(&locked); err != nil {
 			return fmt.Errorf("lock Google service account mint: %w", err)
@@ -489,6 +501,7 @@ func (m *Machine) reserveGoogleToken(ctx context.Context, name string, served po
 		}
 		return googleTokenReservation{}, err
 	}
+	reservation.committed = true
 	return reservation, nil
 }
 
@@ -541,20 +554,24 @@ func checkGoogleAccountBundle(ctx context.Context, db googleAccountTokenReader, 
 }
 
 // dropGoogleTokenReservation deletes reservation's row, whether or not its release has confirmed
-// it. It takes the account's lock first, so a COMMIT of the reservation that the server has yet to
-// apply ends before the delete reads: without the wait the delete would find no row and the COMMIT
-// would leave one. It runs after ctx is cancelled too, under its own bound, and a row it cannot
-// delete lapses at its expiry.
+// it. Without PostgreSQL's answer to the reservation's COMMIT it takes the account's lock first, so
+// a COMMIT that the server has yet to apply ends before the delete reads: without the wait the
+// delete would find no row and the COMMIT would leave one. A committed reservation's row is there
+// to delete, so its delete waits for no other holder of that lock. It runs after ctx is cancelled
+// too, under its own bound, and a row it cannot delete lapses at its expiry.
 func (m *Machine) dropGoogleTokenReservation(ctx context.Context, reservation googleTokenReservation) {
 	if reservation.id == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	// READ COMMITTED, whatever the pool's default, so the delete reads what the lock's holder left.
+	// READ COMMITTED, whatever the pool's default, so the delete reads what the transaction it
+	// waited for left.
 	err := pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(`+googleTokenLockKey+`)`, reservation.account); err != nil {
-			return err
+		if !reservation.committed {
+			if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(`+googleTokenLockKey+`)`, reservation.account); err != nil {
+				return err
+			}
 		}
 		_, err := tx.Exec(ctx, `delete from google_account_live_tokens where account = $1 and reservation_id = $2`,
 			reservation.account, reservation.id)

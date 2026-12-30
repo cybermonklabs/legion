@@ -1029,34 +1029,66 @@ func TestOneLiveTokenTagChangedAndChangedBackEndsEarlierGrants(t *testing.T) {
 	}
 }
 
-// commitLoss is one lost reply to the COMMIT of a transaction that inserted a live token record.
+// commitLoss is one lost reply to the COMMIT of a transaction that sent statement.
 type commitLoss struct {
+	statement string
 	// inFlight keeps the COMMIT from PostgreSQL until send is closed, the broker being told
 	// meanwhile that its connection failed. Without it PostgreSQL has applied the COMMIT when the
 	// broker is told.
 	inFlight bool
-	armed    atomic.Bool
-	sent     chan struct{} // closed when the broker sends the COMMIT
-	send     chan struct{}
-	answered chan struct{} // closed when PostgreSQL has answered the COMMIT
-	reply    []byte        // PostgreSQL's answer, read once answered is closed
+	// shortIdle has PostgreSQL end a reservation's transaction that says nothing after 3 seconds,
+	// still longer than the broker's cleanup waits, in place of 15.
+	shortIdle bool
+	armed     atomic.Bool
+	sent      chan struct{} // closed when the broker sends the COMMIT
+	send      chan struct{}
+	answered  chan struct{} // closed when PostgreSQL has answered the COMMIT
+	reply     []byte        // PostgreSQL's answer, read once answered is closed
+}
+
+// brokerLosing is a broker of f whose connections to PostgreSQL lose loss's reply once loss is armed.
+func (f *singleTokenFixture) brokerLosing(t *testing.T, loss *commitLoss) *Machine {
+	t.Helper()
+	loss.sent, loss.send, loss.answered = make(chan struct{}), make(chan struct{}), make(chan struct{})
+	cut := f.broker(t)
+	st, err := store.Open(t.Context(), f.url, func(config *pgxpool.Config) {
+		config.ConnConfig.TLSConfig, config.ConnConfig.Fallbacks = nil, nil
+		dial := config.ConnConfig.DialFunc
+		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return &commitLosingConn{Conn: conn, loss: loss}, nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	cut.Store = st
+	return cut
 }
 
 // commitLosingConn is one of the broker's connections to PostgreSQL, which loses loss's reply.
 type commitLosingConn struct {
 	net.Conn
-	loss      *commitLoss
-	inserting bool
-	lost      atomic.Bool
-	read      sync.Once
+	loss   *commitLoss
+	stated bool
+	lost   atomic.Bool
+	read   sync.Once
 }
 
 func (c *commitLosingConn) Write(b []byte) (int, error) {
 	if c.lost.Load() {
 		return len(b), nil // nothing more of a lost connection reaches the server
 	}
-	c.inserting = c.inserting || bytes.Contains(b, []byte("insert into google_account_live_tokens"))
-	if !c.inserting || !bytes.Contains(b, []byte("commit\x00")) || !c.loss.armed.CompareAndSwap(true, false) {
+	if c.loss.shortIdle {
+		const idle = "'idle_in_transaction_session_timeout', "
+		b = bytes.ReplaceAll(b, []byte(idle+"'15s'"), []byte(idle+"' 3s'"))
+	}
+	c.stated = c.stated || bytes.Contains(b, []byte(c.loss.statement))
+	if !c.stated || !bytes.Contains(b, []byte("commit\x00")) || !c.loss.armed.CompareAndSwap(true, false) {
 		return c.Conn.Write(b)
 	}
 	c.lost.Store(true)
@@ -1122,24 +1154,9 @@ func TestOneLiveTokenClearsAReservationWhoseCommitReplyIsLost(t *testing.T) {
 	}{{"committed", false}, {"still on its way", true}} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newSingleTokenFixture(t, true, false, nil)
-			m, cut := f.broker(t), f.broker(t)
-			loss := &commitLoss{inFlight: c.inFlight, sent: make(chan struct{}), send: make(chan struct{}), answered: make(chan struct{})}
-			st, err := store.Open(t.Context(), f.url, func(config *pgxpool.Config) {
-				config.ConnConfig.TLSConfig, config.ConnConfig.Fallbacks = nil, nil
-				dial := config.ConnConfig.DialFunc
-				config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-					conn, err := dial(ctx, network, address)
-					if err != nil {
-						return nil, err
-					}
-					return &commitLosingConn{Conn: conn, loss: loss}, nil
-				}
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(st.Close)
-			cut.Store = st
+			m := f.broker(t)
+			loss := &commitLoss{statement: "insert into google_account_live_tokens", inFlight: c.inFlight}
+			cut := f.brokerLosing(t, loss)
 			enrollment, key := newEnrollment(t, m.Store, "session", "first", new(fixtureOperator), nil)
 			grant := approvedSingleTokenGrant(t, m, "GCP_FIRST", enrollment, fixtureOperator, key)
 			loss.armed.Store(true)
@@ -1183,5 +1200,99 @@ func TestOneLiveTokenClearsAReservationWhoseCommitReplyIsLost(t *testing.T) {
 				t.Fatalf("the next release = %v, %v; want minted-1", release.Values, err)
 			}
 		})
+	}
+}
+
+// TestOneLiveTokenClearsATokenWhoseCommitReplyIsLostUnderAHeldLock: PostgreSQL applies the COMMIT
+// that records a release's token, its reply is lost, and another connection holds the account's
+// lock throughout. The release hands no token out and leaves no record of the account, since the
+// COMMIT of its reservation was answered, so its cleanup does not wait for the lock. The next
+// release mints rather than being refused until the expiry of a token nobody was handed.
+func TestOneLiveTokenClearsATokenWhoseCommitReplyIsLostUnderAHeldLock(t *testing.T) {
+	t.Parallel()
+	var holder *pgxpool.Conn
+	f := newSingleTokenFixture(t, true, false, func(call int32) {
+		if call != 1 {
+			return
+		}
+		if _, err := holder.Exec(context.Background(), `select pg_advisory_lock(hashtextextended('broker-google-token:' || $1, 0))`, singleTokenAccount); err != nil {
+			t.Error(err)
+		}
+	})
+	m := f.broker(t)
+	loss := &commitLoss{statement: "update google_account_live_tokens set released = true"}
+	cut := f.brokerLosing(t, loss)
+	enrollment, key := newEnrollment(t, m.Store, "session", "first", new(fixtureOperator), nil)
+	grant := approvedSingleTokenGrant(t, m, "GCP_FIRST", enrollment, fixtureOperator, key)
+	var err error
+	if holder, err = m.Store.Pool.Acquire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	unlock := sync.OnceFunc(func() {
+		holder.Exec(context.Background(), `select pg_advisory_unlock_all()`)
+		holder.Release()
+	})
+	t.Cleanup(unlock)
+	loss.armed.Store(true)
+	release, err := cut.Values(t.Context(), grant, enrollment, ReleaseCall{})
+	if err == nil || len(release.Values) != 0 || f.calls.Load() != 1 {
+		t.Fatalf("Values with the reply to its last COMMIT lost = %v, %v with %d IAM calls; want an error and no token handed out", release.Values, err, f.calls.Load())
+	}
+	testwait.Receive(t, "PostgreSQL's answer to the COMMIT", loss.answered)
+	if !bytes.Contains(loss.reply, []byte("COMMIT\x00")) {
+		t.Fatalf("PostgreSQL answered the COMMIT %q; want it applied, or this proves nothing", loss.reply)
+	}
+	var held int
+	if err := m.Store.Pool.QueryRow(t.Context(), `select count(*) from google_account_live_tokens where account = $1`, singleTokenAccount).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if held != 0 {
+		t.Errorf("the release that handed no token out left %d records of the account; want its record cleared while the lock is held", held)
+	}
+	unlock()
+	if release, err := m.Values(t.Context(), grant, enrollment, ReleaseCall{}); err != nil || release.Values["GCP_FIRST"] != "minted-2" {
+		t.Fatalf("the next release = %v, %v; want minted-2", release.Values, err)
+	}
+}
+
+// TestOneLiveTokenFreesTheAccountOfAReservationWhoseCommitNeverArrives: the COMMIT of a release's
+// reservation does not reach PostgreSQL, so the reservation's transaction still holds the account's
+// lock when the broker's cleanup has given up on it. PostgreSQL ends that transaction by itself,
+// and the next release then mints. The limits are that transaction's alone: no connection that has
+// made a reservation keeps them.
+func TestOneLiveTokenFreesTheAccountOfAReservationWhoseCommitNeverArrives(t *testing.T) {
+	t.Parallel()
+	f := newSingleTokenFixture(t, true, false, nil)
+	m := f.broker(t)
+	loss := &commitLoss{statement: "insert into google_account_live_tokens", inFlight: true, shortIdle: true}
+	cut := f.brokerLosing(t, loss)
+	t.Cleanup(func() { close(loss.send) })
+	enrollment, key := newEnrollment(t, m.Store, "session", "first", new(fixtureOperator), nil)
+	grant := approvedSingleTokenGrant(t, m, "GCP_FIRST", enrollment, fixtureOperator, key)
+	loss.armed.Store(true)
+	release, err := cut.Values(t.Context(), grant, enrollment, ReleaseCall{})
+	if err == nil || len(release.Values) != 0 || f.calls.Load() != 0 {
+		t.Fatalf("Values with its COMMIT held back = %v, %v with %d IAM calls; want an error and nothing minted", release.Values, err, f.calls.Load())
+	}
+	testwait.Receive(t, "the broker to send the COMMIT", loss.sent)
+	err = testwait.Until(t, "PostgreSQL to end the reservation whose COMMIT never arrives", func() (error, bool) {
+		release, err = m.Values(t.Context(), grant, enrollment, ReleaseCall{})
+		return err, !errors.Is(err, ErrAccountTokenPending)
+	})
+	if err != nil || release.Values["GCP_FIRST"] != "minted-1" {
+		t.Fatalf("the next release = %v, %v; want minted-1", release.Values, err)
+	}
+	idle := m.Store.Pool.AcquireAllIdle(t.Context())
+	if len(idle) == 0 {
+		t.Fatal("the broker that released has no idle connection to read the limits of")
+	}
+	for _, conn := range idle {
+		var kept []string
+		err := conn.QueryRow(t.Context(), `select array_agg(name) from pg_settings
+			where name in ('statement_timeout', 'idle_in_transaction_session_timeout') and setting <> reset_val`).Scan(&kept)
+		conn.Release()
+		if err != nil || len(kept) != 0 {
+			t.Errorf("a connection that made a reservation keeps the limits %v (%v); want each at its default", kept, err)
+		}
 	}
 }
