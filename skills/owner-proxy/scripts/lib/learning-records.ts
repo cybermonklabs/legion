@@ -159,6 +159,8 @@ export function dispatchLesson(
     actor: `person:${owner.toLowerCase()}`,
     item: ref,
     project: event.item.project,
+    ...(trigger === "correction" &&
+      answer.repository !== undefined && { repository: answer.repository }),
     revision: event.item.revision,
     event_id: event.id,
     source: "dispatch",

@@ -86,6 +86,10 @@ console.log(JSON.stringify(output));
         selected: ["Keep"],
         text: sourceText,
         at: answered,
+        ...(variant === "corrected_repair" && {
+          repository: "example/bound-repository",
+          replacement: { id: "the-replacement" },
+        }),
       };
       const tokenAct = {
         session: "delegated-writer",
@@ -293,6 +297,7 @@ console.log(JSON.stringify(output));
           item,
           trigger: correcting ? "correction" : "direct",
           answer: sourceText,
+          ...(variant === "corrected_repair" && { repository: "example/bound-repository" }),
         });
         if (confirmed) {
           expect(afterWake.find((entry) => entry.id === teaching[0].entry_id)).toMatchObject({
