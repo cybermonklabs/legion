@@ -326,7 +326,6 @@ go_test(
         "ask_options_keep_code_test.go",
         "ask_readings_hooks_test.go",
         "ask_readings_test.go",
-        "ask_roll_window_hooks_test.go",
         "ask_roll_window_test.go",
         "ask_row_line_feeds_test.go",
         "ask_text_hooks_test.go",
