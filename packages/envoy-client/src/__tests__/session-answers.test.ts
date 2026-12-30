@@ -1648,8 +1648,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
           [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
         },
       });
-    const failureResponse = () =>
-      json({ code: "INTERNAL", error: "database is down" }, 500);
+    const failureResponse = () => json({ code: "INTERNAL", error: "database is down" }, 500);
     let respond: () => Response = () => listed(recent);
     const { fetchImpl } = fakeDispatchFetch({ handler: () => respond() });
     const options = { session, dispatch, env: envAt(root), fetchImpl, now: () => NOW };
@@ -1701,8 +1700,7 @@ describe("readSessionAnswers under a token that carries a cut", () => {
     let mode: "list" | "omission" | "failure" = "list";
     const { fetchImpl } = fakeDispatchFetch({
       handler: () => {
-        if (mode === "failure")
-          return json({ code: "INTERNAL", error: "database is down" }, 500);
+        if (mode === "failure") return json({ code: "INTERNAL", error: "database is down" }, 500);
         if (mode === "omission")
           return Response.json(missing, {
             headers: {
