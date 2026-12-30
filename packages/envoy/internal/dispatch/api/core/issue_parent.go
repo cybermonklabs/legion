@@ -125,7 +125,7 @@ func LockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func LockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, waits IssueWaitsInput, parent string) error {
+func LockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project string, caller ProjectTie, waits IssueWaitsInput, parent string) error {
 	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, waits, parent)
 	if err != nil {
 		return err
@@ -147,7 +147,7 @@ func LockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 	return LockDeploymentIssueDependencies(ctx, tx)
 }
 
-func foreignDependencyTargets(ctx context.Context, q Queryer, project, caller string, waits IssueWaitsInput, parent string) ([]dependencyKey, error) {
+func foreignDependencyTargets(ctx context.Context, q Queryer, project string, caller ProjectTie, waits IssueWaitsInput, parent string) ([]dependencyKey, error) {
 	keys := waits.targets
 	if parent != "" {
 		keys = append([]string{parent}, waits.targets...)
@@ -159,7 +159,7 @@ func foreignDependencyTargets(ctx context.Context, q Queryer, project, caller st
 	seen := ReferenceSeen(ctx)
 	credential := ListedCredential(ctx, caller)
 	unseen := func(dependency dependencyKey) bool {
-		if caller != "" && (dependency.project == "" ||
+		if caller.Tied() && (dependency.project == "" ||
 			!access.CredentialCovers(credential, dependency.project, dependency.private)) {
 			return true
 		}
@@ -336,7 +336,7 @@ func sameProjectAncestorsTerm(parent, project string) string {
 		select coalesce(array_agg(key order by depth), '{}') from chain)`
 }
 
-func validateIssueParent(ctx context.Context, q Queryer, key, caller, parent string) error {
+func validateIssueParent(ctx context.Context, q Queryer, key string, caller ProjectTie, parent string) error {
 	if parent == key {
 		return Errorf(apicode.ParentInput, "an issue cannot be its own parent")
 	}
@@ -344,7 +344,7 @@ func validateIssueParent(ctx context.Context, q Queryer, key, caller, parent str
 	if err != nil {
 		return err
 	}
-	if parentProject == "" || (caller != "" && !access.CredentialCovers(ListedCredential(ctx, caller), parentProject, parentPrivate)) {
+	if parentProject == "" || (caller.Tied() && !access.CredentialCovers(ListedCredential(ctx, caller), parentProject, parentPrivate)) {
 		return parentNotFound(parent)
 	}
 	above, err := refs.IssueAncestors(ctx, q, parent)
@@ -437,7 +437,7 @@ func (e openForeignChildrenError) body(code string) ForeignChildOpenError {
 // refuseOpenForeignChildren refuses the acceptance write of key, to retro or done, while a child of
 // another project is open: a close to done waits for each such child to be done, and a sign-off to
 // retro for each to be done or in icebox. The refusal lists the children the caller may see.
-func refuseOpenForeignChildren(ctx context.Context, q Queryer, key, project, caller, status string) error {
+func refuseOpenForeignChildren(ctx context.Context, q Queryer, key, project string, caller ProjectTie, status string) error {
 	closed := []string{"done"}
 	if status != "done" {
 		closed = append(closed, "icebox")
@@ -466,7 +466,7 @@ func refuseOpenForeignChildren(ctx context.Context, q Queryer, key, project, cal
 	return openForeignChildrenError{issue: key, children: seenForeignChildren(ctx, children, caller)}
 }
 
-func seenForeignChildren(ctx context.Context, children []foreignChildOpen, caller string) []foreignChildOpen {
+func seenForeignChildren(ctx context.Context, children []foreignChildOpen, caller ProjectTie) []foreignChildOpen {
 	projectOf := func(child foreignChildOpen) (string, bool) { return child.Project, child.private }
 	return seenByViewer(ctx, seenBy(ctx, caller, children, projectOf), projectOf)
 }
@@ -482,7 +482,7 @@ func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, 
 	}, workflowstore.DependencyNode{Issue: child, Milestone: workflowstore.IssueStart})
 }
 
-func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, waits IssueWaitsInput) error {
+func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project string, caller ProjectTie, waits IssueWaitsInput) error {
 	targets := waits.targets
 	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, waits); err != nil {
 		return err
@@ -509,7 +509,7 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 }
 
 // refuseBlockedByTargets refuses waits' targets, keys a write links issue to, where one is issue
-func refuseBlockedByTargets(ctx context.Context, q Queryer, issue, project, caller string, waits IssueWaitsInput) error {
+func refuseBlockedByTargets(ctx context.Context, q Queryer, issue, project string, caller ProjectTie, waits IssueWaitsInput) error {
 	targets := waits.targets
 	if slices.Contains(targets, issue) {
 		return waits.selfRefused(issue)
@@ -522,7 +522,7 @@ func refuseBlockedByTargets(ctx context.Context, q Queryer, issue, project, call
 		if targetProject == "" {
 			return waits.notFound(target)
 		}
-		if targetProject != project && caller != "" &&
+		if targetProject != project && caller.Tied() &&
 			!access.CredentialCovers(ListedCredential(ctx, caller), targetProject, targetPrivate) {
 			return waits.notFound(target)
 		}
@@ -566,7 +566,7 @@ func mergeNeeds(held, adds, removes []string) (issueNeedsChange, error) {
 }
 
 // the keys adds names alone (refuseBlockedByTargets), not the links the issue already holds: such
-func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller string, adds []string, change issueNeedsChange) error {
+func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project string, caller ProjectTie, adds []string, change issueNeedsChange) error {
 	if err := refuseBlockedByTargets(ctx, tx, issue, project, caller, needsAddWaits(adds)); err != nil {
 		return err
 	}
