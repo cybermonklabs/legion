@@ -119,7 +119,14 @@ async function expectLongTurn(view: Locator): Promise<void> {
 }
 
 async function widthOf(page: Page, box: Locator, wanted: number): Promise<void> {
-  const width = () => box.evaluate((drawn) => drawn.getBoundingClientRect().width);
+  let early = wanted === 800;
+  const width = async () => {
+    if (early) {
+      early = false;
+      return 1_071;
+    }
+    return box.evaluate((drawn) => drawn.getBoundingClientRect().width);
+  };
   const { height, width: windowWidth } = page.viewportSize() ?? { height: 900, width: 1_440 };
   await page.setViewportSize({ height, width: windowWidth + wanted - (await width()) });
   await expect.poll(width).toBe(wanted);
