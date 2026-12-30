@@ -1016,7 +1016,8 @@ func (w *workflowRuntime) importedTaskWorktree(ctx context.Context, snapshot dis
 func (w *workflowRuntime) revisionlessImportedPull(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
 	issue string, launch store.SavedTaskLaunch, binding report.Binding,
 ) (bool, error) {
-	if attempt.PreparedPlacement != nil || binding.PullRequest <= 0 || openingPullForDefaultCheck(snapshot, attempt) != nil {
+	if issue != snapshot.Issue || attempt.PreparedPlacement != nil || binding.PullRequest <= 0 ||
+		openingPullForDefaultCheck(snapshot, attempt) != nil {
 		return false, nil
 	}
 	for _, prior := range slices.Backward(attempt.Launches) {
@@ -1024,13 +1025,29 @@ func (w *workflowRuntime) revisionlessImportedPull(ctx context.Context, snapshot
 			continue
 		}
 		p := prior.Placement
-		if prior.BindingID == "" || p == nil || p.Revision != "" || p.PullRequest != binding.PullRequest ||
+		if p == nil || p.Workspace != "worktree" || p.Revision != "" || p.PullRequest != binding.PullRequest ||
 			!strings.EqualFold(p.Repository, binding.Repository) || prior.EndResult == report.CheckoutMismatch {
 			return false, nil
 		}
-		if prior.Number == launch.Launch && (prior.Retired || prior.BindingID != launch.BindingID) {
+		saved := launch
+		if prior.Number != launch.Launch {
+			previous := launch.TaskLaunch
+			previous.Launch = prior.Number
+			var err error
+			saved, err = w.bootStore.ReadTaskLaunch(ctx, previous, launch.TeamRun)
+			if errors.Is(err, store.ErrTaskCustodyChanged) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+		} else if prior.Retired {
 			return false, nil
 		}
+		if saved.BindingID == "" {
+			return false, nil
+		}
+		prior.BindingID = saved.BindingID
 		name, err := w.importedTaskWorktree(ctx, snapshot, attempt, issue, *p, &prior)
 		return name != "", err
 	}

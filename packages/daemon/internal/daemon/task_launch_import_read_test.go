@@ -241,7 +241,7 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 			run.Record.ID = custodyTestAttempt
 			source := legacyTaskWorkflow{LegacyTaskSource: store.LegacyTaskSource{Runs: []store.LegacyTaskRun{run}}}
 			placement := source.placement(custodyTestIssue, legacyTaskDefinition{}, run)
-			prior := dispatch.WorkflowLaunch{Number: 1, Agent: string(worker), BindingID: binding.BindingID, Placement: placement}
+			prior := dispatch.WorkflowLaunch{Number: 1, Agent: string(worker), Placement: placement}
 			if row.sealed {
 				sealedID := binding.BindingID
 				if !row.matchBinding {
@@ -276,10 +276,14 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 				}
 				replacement := binding
 				replacement.Launch, replacement.BindingID = 2, bootStoreQueuedDelivery
-				prior.Number, prior.BindingID = replacement.Launch, replacement.BindingID
+				pullBinding := report.Binding{Repository: repo, PullRequest: pull}
+				allowed, err := w.revisionlessImportedPull(ctx, snapshot, attempt, custodyTestIssue, replacement, pullBinding)
+				if err != nil || !allowed {
+					t.Fatalf("the previous stored binding did not establish the retained pull for the replacement: %v", err)
+				}
+				prior.Number = replacement.Launch
 				attempt.Launches = append(attempt.Launches, prior)
-				allowed, err := w.revisionlessImportedPull(ctx, snapshot, attempt, custodyTestIssue, replacement,
-					report.Binding{Repository: repo, PullRequest: pull})
+				allowed, err = w.revisionlessImportedPull(ctx, snapshot, attempt, custodyTestIssue, replacement, pullBinding)
 				if err != nil || !allowed {
 					t.Fatalf("the replacement kept the same imported pull and worktree but its new binding could not register: %v", err)
 				}
