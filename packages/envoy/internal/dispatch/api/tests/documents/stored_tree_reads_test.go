@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -274,19 +274,17 @@ func TestTheAnswersReadOnAPIV2SnapshotRefusesAWrite(t *testing.T) {
 	t.Parallel()
 	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
-	tx, err := api.ServerBeginMyAnswersReadForTest(testserver.DirectServer(deps), ctx)
-	if err != nil {
-		t.Fatalf("begin the answers read's transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, `update answer_agreements set login = login where false`)
+	err := api.ServerMyAnswersSnapshotForTest(testserver.DirectServer(deps), ctx, func(tx store.Tx) error {
+		_, err := tx.Exec(ctx, `update answer_agreements set login = login where false`)
+		return err
+	})
 	if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
 		t.Errorf("a write in the answers read's transaction answered %v, want SQLSTATE %s, read_only_sql_transaction", err, pgerrcode.ReadOnlySQLTransaction)
 	}
 }
 
 // Compare the mounted route's opening statement with the method whose write refusal is tested above.
-func TestTheAnswersReadOnAPIV2OpensItsSnapshotWithBeginMyAnswersRead(t *testing.T) {
+func TestTheAnswersReadOnAPIV2UsesTheAskReadSnapshot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	counter := &testserver.RoundTrips{}
@@ -297,23 +295,19 @@ func TestTheAnswersReadOnAPIV2OpensItsSnapshotWithBeginMyAnswersRead(t *testing.
 	countedTreesRead(t, handler, "/api/v2/me/answers")
 	read := counter.Take()
 	ctx := context.WithValue(context.Background(), apitest.CountedRead{}, true)
-	tx, err := api.ServerBeginMyAnswersReadForTest(served, ctx)
-	if err != nil {
-		t.Fatalf("begin the answers read's transaction: %v", err)
-	}
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatalf("roll back the answers read's transaction: %v", err)
+	if err := api.ServerMyAnswersSnapshotForTest(served, ctx, func(store.Tx) error { return nil }); err != nil {
+		t.Fatalf("run the ask read's snapshot: %v", err)
 	}
 	method := counter.Take()
 	if len(method) == 0 || !strings.HasPrefix(method[0], "begin") {
-		t.Fatalf("UNKNOWN: the trace saw %q from beginMyAnswersRead, not its begin", method)
+		t.Fatalf("the trace saw %q from the ask read's snapshot, want its begin", method)
 	}
 	begin := slices.IndexFunc(read, func(statement string) bool { return strings.HasPrefix(statement, "begin") })
 	if begin < 0 {
 		t.Fatalf("the read of /api/v2's answers sent no begin:\n%s", strings.Join(apitest.RoundTripLines(read), "\n"))
 	}
 	if read[begin] != method[0] {
-		t.Errorf("the read of /api/v2's answers opened its snapshot with %q, want the statement beginMyAnswersRead sends, %q", read[begin], method[0])
+		t.Errorf("the read of /api/v2's answers opened its snapshot with %q, want the ask read's %q", read[begin], method[0])
 	}
 }
 
@@ -329,9 +323,9 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 		t.Fatalf("open the read-only transaction: %v", err)
 	}
 	reader := api.ServerReadDisplayTreesForTest(served, held, true)
-	read := core.ShapedCommentForTest{Comment: model.Comment{Body: body}}
-	core.ShapedCommentShapeForTest(&read, reader)
-	core.DisplayTreeReaderResolveForTest(reader)
+	read := displaymodel.ShapedComment{Comment: model.Comment{Body: body}}
+	texttrees.ShapeComment(&read, reader)
+	reader.Resolve()
 	if read.BodyTree == nil {
 		t.Errorf("the shaping inside the read-only transaction answered no tree of %q", body)
 	}

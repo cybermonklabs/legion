@@ -3,7 +3,10 @@
 package api
 
 import (
+	"context"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // What the tests of documents alone borrow of this package's private parts. Each goes when the code it
@@ -11,17 +14,11 @@ import (
 
 const AgentArtifactsListMaxForTest = agentArtifactsListMax
 
-var ApprovalAskOptionsForTest = approvalAskOptions
-
-var ApprovalQuestionForTest = approvalQuestion
-
 const ApprovedCheckIndexSQLForTest = approvedCheckIndexSQL
 
 type ArtifactBlockChangeForTest = artifactBlockChange
 
 type AskRepairHookAnswerForTest = askRepairHookAnswer
-
-type AskRewriteInputForTest = askRewriteInput
 
 const BodyDrainLimitForTest = bodyDrainLimit
 
@@ -41,9 +38,7 @@ var GoingItemTextQueryForTest = goingItemTextQuery
 
 func IndexedCheckApprovalCandidateForTest(v *indexedCheck) int { return v.approvalCandidate }
 
-const IssueAskRepairCandidatesForTest = issueAskRepairCandidates
-
-var JudgeSuggestionPageForTest = judgeSuggestionPage
+var IssueAskRepairCandidatesForTest = issueAskRepairCandidates
 
 var JudgeSuggestionPageInTransactionForTest = judgeSuggestionPageInTransaction
 
@@ -51,17 +46,17 @@ var MarkRequestKeyCommittedForTest = markRequestKeyCommitted
 
 const MaxApprovalVersionForTest = maxApprovalVersion
 
-var ParseAnswerPreconditionForTest = parseAnswerPrecondition
-
 var ReadArtifactMultipartHeaderForTest = readArtifactMultipartHeader
 
 var ReadCutVersionForTest = readCutVersion
 
-const ReadSuggestionPageForTest = readSuggestionPage
+var RefuseLongSummaryForTest = refuseLongSummary
 
 var RepeatedUploadActorForTest = repeatedUploadActor
 
-var ServerBeginMyAnswersReadForTest = (*server).beginMyAnswersRead
+func ServerMyAnswersSnapshotForTest(v *server, ctx context.Context, read func(store.Tx) error) error {
+	return v.askRoutes().Asks.Reads.Snapshot(ctx, read)
+}
 
 func ServerBeforeTreeStoreForTest(v *server) *func() { return &v.BeforeTreeStore }
 
@@ -71,15 +66,13 @@ var ServerDocumentSocketStillResolvesForTest = (*server).documentSocketStillReso
 
 var ServerFindArtifactByNameOrSlugForTest = (*server).FindArtifactByNameOrSlug
 
+var ServerLimitedTokenMessagesForTest = (*server).LimitedTokenMessages
+
 var ServerLoadAnchorArtifactForTest = (*server).LoadAnchorArtifact
 
 var ServerLoadArtifactAtSlugForTest = (*server).LoadArtifactAtSlug
 
-var ServerLoadAskAnchorArtifactForTest = (*server).LoadAskAnchorArtifact
-
 var ServerMultipartArtifactUploadForTest = (*server).MultipartArtifactUpload
-
-var ServerParseIssueAssigneeForTest = (*server).ParseIssueAssignee
 
 var ServerReadHeldRequestKeyForTest = (*server).readHeldRequestKey
 

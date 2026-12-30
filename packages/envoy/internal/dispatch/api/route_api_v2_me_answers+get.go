@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -18,11 +20,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and the person it waits on. An item is listed and counted only while the caller's credential sees the " +
 			"ask's project. The answers and their marks are read in one snapshot. Needs the person " +
 			"scope. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
-		Handler:  (&server{Server: s}).listMyAnswersV2,
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			(&server{Server: s}).askRoutes().ListMyAnswersV2(w, r, core.V2Query[askroutes.MyAnswersV2Query](r))
+		},
 		Resource: "answers", Kind: core.KindCollectionForAPI,
-		Query:    myAnswersV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[myAnswerItemV2]{}},
-		List:     core.ListBoundsForAPI{Default: core.MyAnswersDefaultLimit, Max: core.MyAnswersMaxLimit},
+		Query:    askroutes.MyAnswersV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[askroutes.MyAnswerItemV2]{}},
+		List:     core.ListBoundsForAPI{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
 		Refusals: core.ListRefusals(),
 	}
 })

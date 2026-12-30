@@ -28,7 +28,7 @@ func preparedArtifactUpload(r *http.Request) *ArtifactUploadPreparation {
 type ArtifactUploadMedia struct {
 	RequestType string            `json:"-" dispatch:"private"`
 	Parameters  map[string]string `json:"-" dispatch:"private"`
-	Refusal     *ApiError         `json:"-" dispatch:"private"`
+	Refusal     *apicode.Refused  `json:"-" dispatch:"private"`
 }
 
 func ArtifactUploadMediaType(r *http.Request) ArtifactUploadMedia {
