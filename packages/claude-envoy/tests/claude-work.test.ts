@@ -254,6 +254,7 @@ const COUNT = {
   state: "completed",
   title: "Count the notes",
   toolCount: 2,
+  toolCallId: "toolu_msg_003_0",
 } as const
 const MISSING = {
   agent: "no-such-agent",
@@ -262,6 +263,7 @@ const MISSING = {
   startedAt: at("21:24:14.263"),
   state: "failed",
   title: "Use a missing agent",
+  toolCallId: "toolu_msg_010_0",
 } as const
 
 const QUEUED = tasks.findIndex(
@@ -279,6 +281,7 @@ const CHECK = {
   id: "toolu_msg_007_1",
   startedAt: at("21:24:14.169"),
   title: "Check the summary",
+  toolCallId: "toolu_msg_007_1",
 } as const
 const LONG = {
   agent: "general-purpose",
@@ -286,6 +289,7 @@ const LONG = {
   startedAt: at("21:24:14.289"),
   state: "incomplete",
   title: "Long check",
+  toolCallId: "toolu_msg_011_1",
 } as const
 
 test("each Agent call is a subagent that its result, a notification or TaskStop ends", () => {
@@ -369,6 +373,7 @@ test("a host that starts after a subagent started shows it incomplete until its 
     startedAt: at("21:24:14.169"),
     state: "incomplete",
     title: "Check the summary",
+    toolCallId: "toolu_msg_007_1",
   })
   expect(view.last().subagents[0]).toEqual(COUNT)
   view.feed(tasks.slice(QUEUED))
@@ -393,6 +398,7 @@ test("a foreground subagent with no result when the host starts is incomplete", 
       startedAt: at("21:24:13.864"),
       state: "incomplete",
       title: "Count the notes",
+      toolCallId: "toolu_msg_003_0",
     },
   ])
 })
@@ -515,6 +521,7 @@ test("rows of a subagent's own transcript and malformed rows change nothing and 
     id: "toolu_bad_agent",
     state: "incomplete",
     title: "toolu_bad_agent",
+    toolCallId: "toolu_bad_agent",
   })
   expect(plans(noisy.shown)).toEqual(plans(clean.shown))
   expect(noisy.last()).toEqual(clean.last())
@@ -559,6 +566,7 @@ test("an interrupted foreground subagent is incomplete, and the interruption sta
     startedAt: at("22:06:51.208"),
     state: "incomplete",
     title: "Hang forever",
+    toolCallId: "toolu_msg_001_0",
   } as const
   expect(view.last().subagents).toEqual([hung])
   view.feed([prompt("Go on.", "22:07:00.000")])
@@ -574,6 +582,7 @@ test("a subagent that SendMessage resumes runs again, and the notification of it
     id: "toolu_msg_001_0",
     startedAt: at("22:08:00.978"),
     title: "Check twice",
+    toolCallId: "toolu_msg_001_0",
   }
   view.feed(resumed.slice(0, first + 1))
   expect(view.last().subagents).toEqual([
@@ -594,6 +603,7 @@ test("a notice Claude Code delivers after SendMessage resumed its subagent does 
     agent: "general-purpose",
     id: "toolu_msg_thinking_1_0",
     title: "Kid",
+    toolCallId: "toolu_msg_thinking_1_0",
   }
   const absorbed = resumeRace.findIndex(
     (row) => fields(row["attachment"])?.["commandMode"] === "task-notification",
@@ -710,6 +720,7 @@ test("two subagents whose notices Claude Code queues together both show complete
     startedAt: at29("03:57:23.972"),
     state: "completed",
     title: "Ann",
+    toolCallId: "toolu_msg_twoidle_1_0",
     toolCount: 0,
   } as const
   const bob = {
@@ -718,6 +729,7 @@ test("two subagents whose notices Claude Code queues together both show complete
     id: "toolu_msg_twoidle_1_1",
     startedAt: at29("03:57:24.032"),
     title: "Bob",
+    toolCallId: "toolu_msg_twoidle_1_1",
   } as const
   const delivered = twoIdle.flatMap((row, index) =>
     says(row, "<task-notification>") ? [index] : [],
@@ -829,6 +841,7 @@ test("a failed notification ends its subagent as failed", () => {
       startedAt: at("22:08:00.978"),
       state: "failed",
       title: "Check twice",
+      toolCallId: "toolu_msg_001_0",
       toolCount: 1,
     },
   ])
@@ -841,7 +854,12 @@ test("a subagent that SendMessage resumes in a later turn comes back with its ti
   view.feed([...resumed.slice(0, first + 1), prompt("Check again later.", "22:08:03.470")])
   expect(view.last().subagents).toEqual([])
   view.feed(sent.slice(first + 1))
-  const row = { agent: "general-purpose", id: "toolu_msg_001_0", title: "Check twice" }
+  const row = {
+    agent: "general-purpose",
+    id: "toolu_msg_001_0",
+    title: "Check twice",
+    toolCallId: "toolu_msg_001_0",
+  }
   expect(view.last().subagents).toEqual([
     { ...row, startedAt: at("22:08:03.511"), state: "running" },
   ])
