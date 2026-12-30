@@ -225,7 +225,7 @@ Before loading, `loadgen restore` refuses manifest/part mismatches, snapshots ov
 After migrations, before its census or any scrub or multiply step, every copy checks the live table and column catalog against its rules.
 The same check runs again on resume; an unclassified column stops the copy with its table and column name, before a progress row or copied row is written.
 Private Markdown keeps typed joins, sparse history and delta bases; checkpoints are atomic.
-*copy.json* records renamed keys, dump/restore/ready times and the multiple's rule; *copy-steps.json* the restore's stages and each multiply step's end, which REPORT.md's fill section times, not gated.
+*copy.json* records renamed keys, dump/restore/ready times, the multiple's rule and `rooms_kept`, the replica documents whose text the parser refuses, by refusal: each keeps the room of its source; *copy-steps.json* the restore's stages and each multiply step's end, which REPORT.md's fill section times, not gated.
 Keep families in `loadtest_copy_progress` across phases; no sibling is invented.
 External (Cloud SQL) copies use `--recovery-point`/`--build-start`, or `--reuse-copy` to reuse a finished copy (`start`, `tenfold`); a copy in the pod outlives its run only as a snapshot (`--snapshot`, then `--from-snapshot`).
 Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
@@ -238,12 +238,13 @@ The copy's two probe projects, `PROBEA` and `PROBEB`, are public, since producti
 `replay-mix --probe` is refused while either is public, and `replay-mix` without it while the copy holds a private project or a limited member.
 No write of the replay or of the open-documents drive goes to either project, so the counts that *copy.json* records for the probe hold after an unprobed replay.
 
-**The title check.** Before the time shift scrubs actors' origins and session titles, `loadgen copy` samples up to 200 session titles, from the newest 100,000 events' actor origins and `session_titles`, and up to 200 origin directories, from those origins' `cwd`: values of 24 characters or more, not x's alone, and no Legion `Legion <role> · <KEY>` title. The values stay in its memory.
+**The title check.** Before the time shift scrubs actors' origins and session titles, `loadgen copy` samples up to 200 session titles, from the newest 100,000 events' actor origins and `session_titles`, and up to 200 origin directories, from those origins' `cwd`: values of 24 characters or more, not x's alone, and no Legion `Legion <role> · <KEY>` title.
+The table `loadtest_copy.title_sample` holds the values from before the shift until the check is recorded, so a copy that stops in between counts the same sample when it goes on.
 After the shift, before any replica, it reads every text, JSON, text-array and bytea column of every table outside the system schemas once, four tables at a time, and counts the rows holding a sampled value as written or JSON-escaped, ASCII letters in any case.
 It leaves out the schema `loadtest_copy`, which holds the multiply's snapshots of rows from before the shift; the copy refuses to end, and `-check-complete` to pass, while that schema exists.
 The log gives the sample sizes, each table's time, the total and the result; step `title-check` of `loadtest_copy_progress` and *copy.json*'s `title_check` record the sizes, the columns holding a value with their counts and the accepted ones, never a value.
 A column holding one stops the copy before its replicas, naming each `table.column` (`schema.table.column` outside `public`) with its count; after reading them, resume with `-title-check-accept LIST` (`cluster.sh copy` or `tenfold --title-check-accept`), naming each column that holds a person's own public text, and the resume reads the recorded count.
-A copy whose sample is empty stops, and no flag passes it, as does one resumed after its shift with no check recorded; a seed copy whose sample is empty records the check as skipped.
+A copy whose sample is empty stops, and no flag passes it, as does one resumed after `events` or `session_titles` shifted with neither the check recorded nor its sample stored; a seed copy whose sample is empty records the check as skipped.
 
 **Where each run goes.** Runs are Jobs in `dispatch-scratch` under `dispatch-scratch-runner` (`cluster.sh --help`, including EndpointSlices) with no Google identity; only the restore Job reads the dump bucket.
 The deployment's controller, never a developer's or issue's pod, submits `cluster.sh run-job` manifests.

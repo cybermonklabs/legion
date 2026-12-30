@@ -187,7 +187,8 @@ held_ended
 pvcs=$tmp/take-over-pvcs.json quota=$tmp/take-over-quota.json
 jq -n '{items: ([{metadata: {name: "data-postgres-0"}, spec: {resources: {requests: {storage: "100Gi"}}}}] +
   [range(3) | {metadata: {name: "nats-js-nats-\(.)"}, spec: {resources: {requests: {storage: "20Gi"}}}}])}' >"$pvcs"
-jq '.data["state.json"] |= (@base64d | fromjson | del(.listeners) | .hub_claim_gi = 20 | .window_open = "abandoned" | tojson | @base64)' \
+jq '.data["state.json"] |= (@base64d | fromjson | del(.listeners) | .hub_claim_gi = 20 | .window_open = "abandoned"
+    | .migrate_jobs = {"migrate-dispatch-rank": {job: "migrate-dispatch-rank", end: "Complete", seconds: 3600, log: "migrate-dispatch-rank.log"}} | tojson | @base64)' \
   "$fake/run-state.json" >"$fake/run-state.json.new" && mv -- "$fake/run-state.json.new" "$fake/run-state.json"
 nats_image=registry.example.com/hub/nats@sha256:$(printf 'd%.0s' {1..64})
 listener_image=registry.example.com/listener@sha256:$(printf 'e%.0s' {1..64})
@@ -198,8 +199,10 @@ before=$(cat "$fake/lock.json")
 FAKE_HOLDER_PHASE=Running run_cluster tenfold "${HELD_FLAGS[@]}" --take-over "$first"
 { ((RC != 0)) && grep -qF 'its holder, pod test-worker-0, still runs' "$tmp/out" && [ "$(cat "$fake/lock.json")" = "$before" ]; } ||
   fail "tenfold took a run whose holder still runs: exit $RC: $(tail -n 3 "$tmp/out")"
-run_cluster tenfold "${HELD_FLAGS[@]}" --take-over "${first%?}0"
-{ ((RC != 0)) && grep -qF "names $first, so run ${first%?}0 holds no copy there" "$tmp/out" && [ "$(cat "$fake/lock.json")" = "$before" ]; } ||
+other=${first%?}0
+[ "$other" != "$first" ] || other=${first%?}1
+run_cluster tenfold "${HELD_FLAGS[@]}" --take-over "$other"
+{ ((RC != 0)) && grep -qF "names $first, so run $other holds no copy there" "$tmp/out" && [ "$(cat "$fake/lock.json")" = "$before" ]; } ||
   fail "tenfold took a run the lock does not name: exit $RC: $(tail -n 3 "$tmp/out")"
 run_cluster tenfold "${HELD_FLAGS[@]/$commit_ok/$commit_other}" --take-over "$first"
 { ((RC != 0)) && grep -qF "the copy runs Dispatch at $commit_ok, not --dispatch-commit $commit_other" "$tmp/out" && [ "$(cat "$fake/lock.json")" = "$before" ]; } ||
@@ -217,6 +220,10 @@ held_until
 { grep -qF 'HOLD: step bus failed with status 1' "$tmp/held-out" && grep -qF 'do not fit quota storage' "$tmp/held-out" &&
   ! grep -q ' delete statefulset/nats ' "$fake/kubectl.log"; } ||
   fail "take-over did not hold before removing a hub whose replacement exceeds quota: $(tail -n 8 "$tmp/held-out")"
+{ jq -e '.copy.migrate_jobs["migrate-dispatch-rank"] == {job: "migrate-dispatch-rank", end: "Complete", seconds: 3600, log: "copy-migrate-dispatch-rank.log", log_lost: true}' \
+  "$run_dir/state.json" >/dev/null && [ ! -e "$run_dir/stage-logs/copy-migrate-dispatch-rank.log" ] &&
+  grep -qF 'migrate-dispatch-rank.log went with the pod that held this run before' "$tmp/held-out"; } ||
+  fail "the copy of a take-over does not keep the first holder's migrate Job without its log: $(jq -c .copy.migrate_jobs "$run_dir/state.json")"
 run_cluster next --namespace "$ns" -- release
 held_ended
 ((RC == 0)) || fail "release after quota refusal exited $RC: $(tail -n 5 "$tmp/held-out")"

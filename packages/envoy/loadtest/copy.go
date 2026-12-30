@@ -64,6 +64,12 @@ type copyRecord struct {
 	ReadyAt          *time.Time            `json:"ready_at,omitempty"`
 	OneSourceSeed    *copyOneSourceSeed    `json:"one_source_seed,omitempty"`
 	TitleCheck       *copyTitleCheckResult `json:"title_check,omitempty"`
+	RoomsKept        *copyRoomsKept        `json:"rooms_kept,omitempty"`
+}
+
+type copyRoomsKept struct {
+	Documents int64            `json:"documents"`
+	Refusals  map[string]int64 `json:"refusals,omitempty"`
 }
 
 type copyOneSourceSeed struct {

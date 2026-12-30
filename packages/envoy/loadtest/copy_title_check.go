@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,7 @@ const (
 	copyTitleConnections = 4
 	copyTitleLegion      = `^Legion \S+ · \S+$`
 	copyScratchSchema    = "loadtest_copy"
+	copyTitleSampleTable = copyScratchSchema + ".title_sample"
 	copyTitleSeedSkip    = "seed copy: the sample is empty, as dispatch-seed writes only Legion titles and no cwd"
 )
 
@@ -91,24 +93,43 @@ func startCopyTitleCheck(ctx context.Context, pool *store.Pool, progress copyPro
 		c.result = recorded
 		return c, nil
 	}
+	stored, err := storedCopyTitleSample(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	if stored != nil {
+		logger.Printf("title check: going on with the sample of %d session titles and %d origin directories that an earlier try stored in %s before the shift", len(stored.titles), len(stored.directories), copyTitleSampleTable)
+		c.sample = *stored
+		return c, nil
+	}
+	refused := func(why string) error {
+		return fmt.Errorf("title check: the check could not run on this copy (source %s): %s; no -title-check-accept passes it: copy the dump again from its start", cmp.Or(rec.Source.Kind, "naming no kind"), why)
+	}
+	for _, table := range []string{"events", "session_titles"} {
+		shifted, err := progress.done(ctx, copyStepShift, table, 0)
+		if err != nil {
+			return nil, err
+		}
+		if shifted {
+			return nil, refused(fmt.Sprintf("the shift has scrubbed %s, and %s holds no sample from before it", table, copyTitleSampleTable))
+		}
+	}
 	started := time.Now()
 	sample, err := sampleCopyTitles(ctx, pool)
 	if err != nil {
 		return nil, err
 	}
-	logger.Printf("title check: sampled %d session titles and %d origin directories in %.3f s, of %d characters or more and not x's alone, from the origins of the newest %d events' actors and session_titles, leaving out Legion's role titles; the values stay in this process's memory",
-		len(sample.titles), len(sample.directories), time.Since(started).Seconds(), copyTitleMinLength, copyTitleEventScan)
+	logger.Printf("title check: sampled %d session titles and %d origin directories in %.3f s, of %d characters or more and not x's alone, from the origins of the newest %d events' actors and session_titles, leaving out Legion's role titles; %s holds the values until the check is recorded",
+		len(sample.titles), len(sample.directories), time.Since(started).Seconds(), copyTitleMinLength, copyTitleEventScan, copyTitleSampleTable)
 	if len(sample.titles)+len(sample.directories) > 0 {
+		if err := storeCopyTitleSample(ctx, pool, sample); err != nil {
+			return nil, err
+		}
 		c.sample = sample
 		return c, nil
 	}
 	if rec.Source.Kind != copySourceSeed {
-		kind := rec.Source.Kind
-		if kind == "" {
-			kind = "naming no kind"
-		}
-		return nil, fmt.Errorf("title check: the check could not run on this copy (source %s): its database holds no session title or origin directory of %d characters or more that is not x's alone, so no sample is left to count, as when the shift already scrubbed every one before the check was recorded; no -title-check-accept passes it: copy the dump again from its start",
-			kind, copyTitleMinLength)
+		return nil, refused(fmt.Sprintf("its database holds no session title or origin directory of %d characters or more that is not x's alone, so there is no sample to count", copyTitleMinLength))
 	}
 	result := &copyTitleCheckResult{Skipped: copyTitleSeedSkip}
 	if err := c.record(ctx, pool, result); err != nil {
@@ -131,7 +152,7 @@ func (c *copyTitleCheck) run(ctx context.Context, pool *store.Pool, accept []str
 		c.result = &copyTitleCheckResult{Titles: len(c.sample.titles), Directories: len(c.sample.directories), Tables: count.Tables,
 			Columns: count.Columns, Seconds: count.Seconds, Held: count.Held, Accepted: []copyTitleHeld{}}
 		c.sample = copyTitleSample{}
-		if err := c.record(ctx, pool, c.result); err != nil {
+		if err := c.recordCount(ctx, pool); err != nil {
 			return err
 		}
 	}
@@ -202,12 +223,53 @@ func (c *copyTitleCheck) read(ctx context.Context) (*copyTitleCheckResult, error
 	return &result, nil
 }
 
-func (c *copyTitleCheck) record(ctx context.Context, pool *store.Pool, result *copyTitleCheckResult) error {
+func (c *copyTitleCheck) record(ctx context.Context, q copyExecer, result *copyTitleCheckResult) error {
 	raw, err := json.Marshal(result)
 	if err != nil {
 		return err
 	}
-	return c.progress.markRaw(ctx, pool, copyStepTitleCheck, "", 0, raw)
+	return c.progress.markRaw(ctx, q, copyStepTitleCheck, "", 0, raw)
+}
+
+func (c *copyTitleCheck) recordCount(ctx context.Context, pool *store.Pool) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := c.record(ctx, tx, c.result); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "drop table "+copyTitleSampleTable); err != nil {
+			return fmt.Errorf("title check: drop the stored sample: %w", err)
+		}
+		return nil
+	})
+}
+
+func storeCopyTitleSample(ctx context.Context, pool *store.Pool, sample copyTitleSample) error {
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "create table "+copyTitleSampleTable+" (kind text not null, value text not null)"); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "insert into loadtest_copy.title_sample select 'title', unnest($1::text[]) union all select 'directory', unnest($2::text[])", sample.titles, sample.directories)
+		return err
+	}); err != nil {
+		return fmt.Errorf("title check: store the sample in %s: %w", copyTitleSampleTable, err)
+	}
+	return nil
+}
+
+func storedCopyTitleSample(ctx context.Context, pool *store.Pool) (*copyTitleSample, error) {
+	var held bool
+	if err := pool.QueryRow(ctx, "select to_regclass($1) is not null", copyTitleSampleTable).Scan(&held); err != nil {
+		return nil, fmt.Errorf("title check: look for %s: %w", copyTitleSampleTable, err)
+	}
+	if !held {
+		return nil, nil
+	}
+	var sample copyTitleSample
+	if err := pool.QueryRow(ctx, `select coalesce(array_agg(value) filter (where kind = 'title'), '{}'), coalesce(array_agg(value) filter (where kind = 'directory'), '{}') from `+copyTitleSampleTable).
+		Scan(&sample.titles, &sample.directories); err != nil {
+		return nil, fmt.Errorf("title check: read the sample in %s: %w", copyTitleSampleTable, err)
+	}
+	return &sample, nil
 }
 
 const (

@@ -692,7 +692,8 @@ held_take_over() {
   kube patch job runner --type merge -p "{\"spec\":{\"activeDeadlineSeconds\":$runner_seconds}}" >/dev/null ||
     die "tenfold: --take-over $run: the runner Job would end with the first Job's deadline, and kubectl could not move it to this Job's"
   # shellcheck disable=SC2016 # $p, $n, $s and $i are jq's variables
-  state_set '.holder_pod = $p | .pid_ns = $n | .runner_deadline_seconds = $s | if $i == "" then . else .github_fake.image = $i end' \
+  state_set '.holder_pod = $p | .pid_ns = $n | .runner_deadline_seconds = $s | if $i == "" then . else .github_fake.image = $i end
+      | .migrate_jobs[]?.log_lost = true' \
     --arg p "$HOLDER_POD" --arg n "$(pid_ns)" --argjson s "$runner_seconds" --arg i "${OPT[github-fake-image]:-}"
   register_command
   install -m 755 -- "$loadgen_src" "$LOADGEN" || die "tenfold: --take-over $run: copying this image's loadgen $loadgen_src failed"
@@ -708,7 +709,7 @@ held_take_over() {
   put_loadgen
   [ "$(state '.steps.copy.ended_at != null and .steps.copy.passed_over != true')" != true ] || held_copy_check
   [ "$(state '.listeners == null')" != true ] || apply_manifest dispatch-listener.yaml
-  for log in $(state 'select(.from_snapshot == null) | (.copy.migrate_jobs // {})[] | .log'); do
+  for log in $(state 'select(.from_snapshot == null) | (.copy.migrate_jobs // {})[] | select(.log_lost | not) | .log'); do
     kube_read exec "$RUNNER_POD" -c runner -- cat "$STAGE_LOG_DIR/$log" >"$RUN_DIR/stage-logs/$log" ||
       die "tenfold: --take-over $run: reading the copy's migrate Job log $log from the runner failed"
   done

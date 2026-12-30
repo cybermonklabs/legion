@@ -6642,11 +6642,11 @@ scale_at=$(grep -n 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" 
   fail "start --reuse-copy's order is not guard, completeness check, scale (lines $guard_at, $check_at, $scale_at)"
 listener_up_before_dispatch 0 ||
   fail "start --reuse-copy on a database outside the pod, whose up started no listener, did not scale the listener to 1 and read ENVOY_NOTIFICATIONS before it scaled Dispatch up (kubectl.log: $(listener_lines 0))"
-grep -q '^reuse-seed-finish sh -c' "$fake/runner-starts" || fail "start --reuse-copy started no runner job reuse-seed-finish: $(grep -oE '^[a-z-]+ sh -c' "$fake/runner-starts")"
+grep -q '^reuse-seed-finish setsid sh -c' "$fake/runner-starts" || fail "start --reuse-copy started no runner job reuse-seed-finish: $(cut -d' ' -f1-4 "$fake/runner-starts")"
 grep -qE '/work/loadgen seed-finish -pg-file .* -skip-tree-fill' "$fake/runner-starts" ||
   fail "start --reuse-copy's reuse-seed-finish is not loadgen seed-finish -pg-file -skip-tree-fill: $(grep -- /work/loadgen "$fake/runner-starts")"
 healthz_at=$(grep -n 'http://127.0.0.1:8766/healthz' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
-finish_at=$(grep -n 'sh reuse-seed-finish sh -c' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
+finish_at=$(grep -n 'sh reuse-seed-finish setsid sh -c' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
 waited_at=$(grep -n 'cat /work/logs/reuse-seed-finish.rc' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 # shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
 [ -n "$healthz_at" ] && [ -n "$finish_at" ] && [ -n "$waited_at" ] && ((scale_at < healthz_at && healthz_at < finish_at && finish_at < waited_at)) ||
@@ -6872,7 +6872,7 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
   --github-fake-graphql-costs "$costs"
 ((RC == 0)) || fail "tenfold --github-fake exited $RC: $(cat "$tmp/out")"
 # shellcheck disable=SC2016 # "$f" is the runner's own shell variable, matched as written.
-{ grep -q '^pr-heads sh -c' "$fake/runner-starts" &&
+{ grep -q '^pr-heads setsid sh -c' "$fake/runner-starts" &&
   grep -qF '/work/loadgen pr-heads -pg-file "$f" -copy /work/copy/copy.json -out /work/copy/seeded-heads.json -seed-repos cybermonklabs/legion,theorem-labs/agent-infra' "$fake/runner-starts" &&
   ! grep -F '/work/loadgen pr-heads ' "$fake/runner-starts" | grep -qF -- '-delivery-settings'; } ||
   fail "tenfold --merges-per-day ran no loadgen pr-heads on the copy naming the merge window repositories, or gave it -delivery-settings: $(grep -- /work/loadgen "$fake/runner-starts")"

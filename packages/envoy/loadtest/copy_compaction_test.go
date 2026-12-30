@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -73,4 +76,53 @@ func TestTheCopyOwesACompactionOfEachDocumentWithUpdatesToFold(t *testing.T) {
 			t.Errorf("doc_compaction_owed names document %s, which holds at most one doc_updates row after the copy", id)
 		}
 	}
+}
+
+// TestAReplicaDocumentTheParserRefusesKeepsItsSourcesRoom copies, at multiple 3, two specs whose
+// newest text names the other's issue, so each replica's text differs from its source's. One opens
+// with an HTML comment, which the server's parser refuses today and kept when it was written.
+func TestAReplicaDocumentTheParserRefusesKeepsItsSourcesRoom(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "RFU", 2)
+	for key, markdown := range map[string]string{"RFU-1": "<!-- kept -->\n\nAfter RFU-2.\n", "RFU-2": "# Spec\n\nAfter RFU-1.\n"} {
+		tag, err := database.Pool.Exec(ctx, `update artifact_versions v set markdown = $2, size = octet_length($2) from artifacts a
+			where a.id = v.artifact_id and a.issue_key = $1 and a.is_primary`, key, markdown)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("write %s's text: %d versions, %v; want its one version", key, tag.RowsAffected(), err)
+		}
+	}
+	room := func(key string) string {
+		t.Helper()
+		updates := copyTestStrings(t, ctx, database.Pool, `select encode(u.update, 'escape')
+			from doc_updates u join artifacts a on a.id = u.artifact_id where a.is_primary and a.issue_key = '`+key+`' order by u.version`)
+		if len(updates) == 0 {
+			t.Fatalf("%s's spec holds no room", key)
+		}
+		return strings.Join(updates, "\n")
+	}
+	refused := room("RFU-1")
+	copied := func(run string) {
+		t.Helper()
+		rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+			CopyID: "refused-rooms", Multiple: 3, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", run, err)
+		}
+		if want := (&copyRoomsKept{Documents: 2, Refusals: map[string]int64{pmdoc.ErrBlockHTML.Error(): 2}}); !reflect.DeepEqual(rec.RoomsKept, want) {
+			t.Errorf("%s records the rooms kept as %+v, want %+v", run, rec.RoomsKept, want)
+		}
+	}
+	copied("the copy")
+	for r := 1; r < 3; r++ {
+		if key := replicaKey(t, "RFU-1", 2, r); room(key) != refused {
+			t.Errorf("the refused text's replica %s holds another room than its source", key)
+		}
+		if got, want := room(replicaKey(t, "RFU-2", 2, r)), "After "+replicaKey(t, "RFU-1", 2, r); !strings.Contains(got, want) {
+			t.Errorf("replica %d of RFU-2 holds a room without %q: %q", r, want, got)
+		}
+	}
+	copied("the finished copy, run again")
 }

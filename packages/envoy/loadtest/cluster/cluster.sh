@@ -130,7 +130,8 @@
 #       task-run-starts-fill (from the line of the pass logged before it, or the Job's start, to
 #       the pass's own line; skipped where its log holds no line of it). copy and start
 #       --reuse-copy keep their Jobs as the copy's stage times (copy.migrate_jobs, the logs in
-#       stage-logs/copy-migrate-<deployment>.log). replay-mix puts each Job's times and pass in its
+#       stage-logs/copy-migrate-<deployment>.log; a Job that an earlier holder of the run ran has
+#       log_lost, since its log went with that pod). replay-mix puts each Job's times and pass in its
 #       step, and neither its log nor its error, which may quote the source's data before the scrub.
 #       For an image without it, no migrate command runs and Dispatch starts as before, migrating at
 #       boot and waited for on /healthz. replay-mix probes the image of each --fleet build and of the
@@ -4073,7 +4074,10 @@ migrate_job_record() {
 copy_migrate_stage() {
   local log
   mkdir -p -- "$RUN_DIR/stage-logs" || die "copy: making $RUN_DIR/stage-logs failed"
-  for log in $(state '(.migrate_jobs // {})[] | .log'); do
+  for log in $(state '(.migrate_jobs // {})[] | select(.log_lost) | .log'); do
+    note "copy: $log went with the pod that held this run before, so the copy's stage times keep that migrate Job without its log"
+  done
+  for log in $(state '(.migrate_jobs // {})[] | select(.log_lost | not) | .log'); do
     cp -- "$RUN_DIR/logs/$log" "$RUN_DIR/stage-logs/copy-$log" ||
       die "copy: keeping the migrate Job's log $log beside the copy's stage times failed"
     runner_exec mkdir -p "$STAGE_LOG_DIR" || die "copy: mkdir $STAGE_LOG_DIR in the runner failed"
@@ -8366,7 +8370,7 @@ replay_collect() {
   [ ! -f "$dir/rollout.json" ] || runner_put "$dir/rollout.json" "/work/steps/$name/rollout.json"
   replay_stand_ins "$dir" >"$dir/stand-ins.json" || die "replay-mix $name: could not write stand-ins.json from $STATE"
   runner_put "$dir/stand-ins.json" "/work/steps/$name/stand-ins.json"
-  state '{jobs: [(.copy.migrate_jobs // {})[] | del(.error)]}' >"$dir/migrate-jobs.json" || die "replay-mix $name: could not write migrate-jobs.json from $STATE"
+  state '{jobs: [(.copy.migrate_jobs // {})[] | del(.error, .log_lost)]}' >"$dir/migrate-jobs.json" || die "replay-mix $name: could not write migrate-jobs.json from $STATE"
   runner_put "$dir/migrate-jobs.json" "/work/steps/$name/migrate-jobs.json"
   hub_store_json >"$dir/$HUB_STORE_FILE" || die "replay-mix $name: could not write $HUB_STORE_FILE from $RUN_DIR/$HUB_STORE_READINGS"
   runner_put "$dir/$HUB_STORE_FILE" "/work/steps/$name/$HUB_STORE_FILE"

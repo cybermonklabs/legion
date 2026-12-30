@@ -316,6 +316,107 @@ func TestTheTitleCheckCannotRunOnACopyWhoseShiftScrubbedItsSample(t *testing.T) 
 	}
 }
 
+func stopTitleCheckCopyAt(t *testing.T, database *store.Store, opts copyOptions, step, table string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, stmt := range []string{
+		copyProgressDDL,
+		`create function title_check_stop() returns trigger language plpgsql as $$ begin raise exception 'stopped by the test'; end $$`,
+		fmt.Sprintf(`create trigger title_check_stop before insert on public.loadtest_copy_progress for each row
+			when (new.step = '%s' and new.table_name = '%s') execute function title_check_stop()`, step, table),
+	} {
+		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, logged, err := copyWithLog(t, database, opts)
+	if err == nil || !strings.Contains(err.Error(), "stopped by the test") {
+		t.Fatalf("the copy stopped at step %s %s ended with %v\n%s", step, table, err, logged)
+	}
+	requireNoPlantedValue(t, "the stopped copy's log", logged)
+	if _, err := database.Pool.Exec(ctx, `drop trigger title_check_stop on public.loadtest_copy_progress; drop function title_check_stop()`); err != nil {
+		t.Fatal(err)
+	}
+	progress := copyProgress{pool: database.Pool, copyID: titleCheckCopyID}
+	for source, want := range map[string]bool{"events": true, "session_titles": table != "session_titles"} {
+		if shifted, err := progress.done(ctx, copyStepShift, source, 0); err != nil || shifted != want {
+			t.Fatalf("the copy stopped at step %s %s has shifted %s: %t (%v), want %t", step, table, source, shifted, err, want)
+		}
+	}
+}
+
+// TestTheTitleCheckGoesOnWithTheSampleFromBeforeTheShift stops a copy whose comment quotes a sampled
+// title, once after both sources of the sample have shifted and once between the two. Resumed, each
+// counts the sample of the copy that never stopped: the same sizes and the same held columns. Its
+// stored sample goes with the check's record, and with those columns accepted the copy finishes. With
+// one source shifted and the stored sample gone, the resumed copy refuses.
+//
+//nolint:paralleltest // The broker verifier uses http.DefaultTransport, and the test reads the copy's log on os.Stderr.
+func TestTheTitleCheckGoesOnWithTheSampleFromBeforeTheShift(t *testing.T) {
+	ctx := context.Background()
+	source := func(t *testing.T) (*store.Store, copyOptions) {
+		t.Helper()
+		database := storetest.Open(t)
+		writeTitleCheckSource(t, database, copySourceDump)
+		t.Run("quote a title", func(t *testing.T) {
+			copyTestPost(t, newCopyTestServer(t, database), "/api/v1/issues/TCHK-1/comments", `{"body":"The session `+titleCheckTitles[0]+` wrote this."}`)
+		})
+		opts := titleCheckOptions(t, 2, false)
+		opts.WriteWorkers = 1
+		return database, opts
+	}
+	counted := func(t *testing.T, database *store.Store, opts copyOptions) (copyTitleCheckResult, string) {
+		t.Helper()
+		_, logged, err := copyWithLog(t, database, opts)
+		if err == nil || !strings.Contains(err.Error(), "comments.body 1 row") {
+			t.Fatalf("the copy ended with %v, want a stop naming comments.body 1 row\n%s", err, logged)
+		}
+		requireNoPlantedValue(t, "the copy's log", logged)
+		var held *string
+		if err := database.Pool.QueryRow(ctx, `select to_regclass($1)::text`, copyTitleSampleTable).Scan(&held); err != nil || held != nil {
+			t.Errorf("the stored sample is still there once the check is recorded (%v)", err)
+		}
+		return readTitleCheck(t, database), logged
+	}
+	database, opts := source(t)
+	want, _ := counted(t, database, opts)
+	if want.Titles != 3 || want.Directories != 3 {
+		t.Fatalf("the copy that never stopped recorded %+v, want 3 titles and 3 directories", want)
+	}
+	for _, stop := range []struct{ name, step, table string }{
+		{"after both sources shifted", copyStepTitleCheck, ""},
+		{"between the two sources", copyStepShift, "session_titles"},
+	} {
+		t.Run(stop.name, func(t *testing.T) {
+			database, opts := source(t)
+			stopTitleCheckCopyAt(t, database, opts, stop.step, stop.table)
+			got, logged := counted(t, database, opts)
+			if got.Titles != want.Titles || got.Directories != want.Directories || !slices.Equal(got.Held, want.Held) {
+				t.Errorf("the resumed copy recorded %+v, want the sizes and columns of the copy that never stopped, %+v", got, want)
+			}
+			if !strings.Contains(logged, "going on with the sample of 3 session titles and 3 origin directories") {
+				t.Errorf("the resumed copy's log does not say that it goes on with the stored sample:\n%s", logged)
+			}
+			for _, held := range got.Held {
+				opts.TitleCheckAccept = append(opts.TitleCheckAccept, held.Column)
+			}
+			if _, logged, err := copyWithLog(t, database, opts); err != nil {
+				t.Errorf("the copy resumed with its held columns accepted: %v\n%s", err, logged)
+			}
+		})
+	}
+	t.Run("without the stored sample", func(t *testing.T) {
+		database, opts := source(t)
+		stopTitleCheckCopyAt(t, database, opts, copyStepShift, "session_titles")
+		if _, err := database.Pool.Exec(ctx, "drop table "+copyTitleSampleTable); err != nil {
+			t.Fatal(err)
+		}
+		if _, logged, err := copyWithLog(t, database, opts); err == nil || !strings.Contains(err.Error(), "the shift has scrubbed events, and loadtest_copy.title_sample holds no sample from before it") {
+			t.Errorf("the copy resumed without its stored sample ended with %v, want a refusal\n%s", err, logged)
+		}
+	})
+}
+
 // TestTheTitleCheckSkipsOnlyASeedCopyWhoseSampleIsEmpty runs the check on a copy by the source
 // kind its record names and by what its sample holds. A copy whose restore record names no kind,
 // holding the titled session, samples its 3 titles and 3 directories and counts. A seed copy (no
