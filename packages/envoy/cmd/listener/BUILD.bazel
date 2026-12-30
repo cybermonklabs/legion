@@ -943,6 +943,7 @@ go_test(
         "edge_record_renewal_test.go",
         "edge_replica_claim_test.go",
         "edge_repositories_test.go",
+        "edge_repository_outage_hooks_test.go",
         "edge_repository_outage_test.go",
         "edge_republished_confirm_test.go",
         "edge_rig_test.go",
