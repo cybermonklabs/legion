@@ -197,9 +197,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		return nil, err
 	}
 	defer func() { err = release(err) }()
-	if err := progress.endMeaningVectorMoves(ctx, database, opts); err != nil {
-		return nil, err
-	}
 	if opts.ImageMigrated {
 		if err := checkImageMigratedCopyRun(ctx, progress, opts); err != nil {
 			return nil, err
