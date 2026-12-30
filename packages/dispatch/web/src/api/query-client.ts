@@ -78,34 +78,6 @@ export function readOut(client: QueryClient, queryKey: QueryKey): Promise<unknow
   return query === undefined ? undefined : fetchOut(query);
 }
 
-export interface FailedRead {
-  readonly error: unknown;
-  readonly nextPage: boolean;
-}
-
-const failedReads = new WeakMap<Query, FailedRead>();
-
-function readsNextPage(query: Query): boolean {
-  return query.state.fetchMeta?.fetchMore !== undefined;
-}
-
-function noteRead(event: QueryCacheNotifyEvent): void {
-  if (event.type !== "updated" || !answersAFetch(event)) return;
-  const { action, query } = event;
-  const nextPage = readsNextPage(query);
-  if (nextPage && failedReads.get(query)?.nextPage === false) return;
-  if (action.type === "error") failedReads.set(query, { error: action.error, nextPage });
-  else failedReads.delete(query);
-}
-
-export function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
-  const query = client.getQueryCache().find({ exact: true, queryKey });
-  if (query === undefined) return undefined;
-  const noted = failedReads.get(query);
-  if (noted !== undefined || query.state.status !== "error") return noted;
-  return { error: query.state.error, nextPage: readsNextPage(query) };
-}
-
 function answersAFetch(event: QueryCacheNotifyEvent): boolean {
   if (event.type === "removed") return true;
   if (event.type !== "updated") return false;
@@ -383,6 +355,34 @@ export class DispatchQueryClient extends QueryClient {
     });
     return promise;
   }
+}
+
+export interface FailedRead {
+  readonly error: unknown;
+  readonly nextPage: boolean;
+}
+
+const failedReads = new WeakMap<Query, FailedRead>();
+
+function readsNextPage(query: Query): boolean {
+  return query.state.fetchMeta?.fetchMore !== undefined;
+}
+
+function noteRead(event: QueryCacheNotifyEvent): void {
+  if (event.type !== "updated" || !answersAFetch(event)) return;
+  const { action, query } = event;
+  const nextPage = readsNextPage(query);
+  if (nextPage && failedReads.get(query)?.nextPage === false) return;
+  if (action.type === "error") failedReads.set(query, { error: action.error, nextPage });
+  else failedReads.delete(query);
+}
+
+export function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
+  const query = client.getQueryCache().find({ exact: true, queryKey });
+  if (query === undefined) return undefined;
+  const noted = failedReads.get(query);
+  if (noted !== undefined || query.state.status !== "error") return noted;
+  return { error: query.state.error, nextPage: readsNextPage(query) };
 }
 
 const waitingForPaused = new WeakSet<QueryClient>();
