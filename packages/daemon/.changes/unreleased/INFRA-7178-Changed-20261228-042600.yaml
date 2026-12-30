@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
-  The rule on real-clock sleeps in Go tests is gone, with each `:go_sleep_test`, and nothing reads
-  a `go_sleeps.txt` any more. The rule that each `TestMain` runs its tests through `testwait.Run`
-  is gone too. The daemon behaves as before.
+  The rule on real-clock sleeps in Go tests is gone, with each `:go_sleep_test` and each
+  `go_sleeps.txt`. The rule that each `TestMain` runs its tests through `testwait.Run` is gone too.
+  The daemon behaves as before.
 time: 2026-12-28T04:26:00Z
 custom:
   Issue: INFRA-7178

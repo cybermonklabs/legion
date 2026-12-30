@@ -16,6 +16,7 @@ import { pressIsArmedOwn } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { MachineLoginPage } from "./MachineLoginPage";
 
 beforeAll(async () => {
@@ -349,6 +350,58 @@ test("code -> lookup -> Approve posts the looked-up code", async () => {
     approveCredentialRecord.mockRestore();
   }
 });
+
+function storedWrites(): { readonly name: string; readonly code: boolean }[] {
+  const stored: { name: string; code: boolean }[] = [];
+  for (let at = 0; at < window.sessionStorage.length; at += 1) {
+    const name = window.sessionStorage.key(at);
+    if (name === null || !name.startsWith("dispatch.write:")) continue;
+    const code = /abcd-?1234/i.test(window.sessionStorage.getItem(name) ?? "");
+    stored.push({ code, name });
+  }
+  return stored;
+}
+
+test.each([
+  ["a lookup", undefined],
+  ["an approval", "Approve"],
+  ["a denial", "Deny"],
+] as const)(
+  "the code of %s still out is in no storage of the tab, and leaving still asks first",
+  async (_write, press) => {
+    const user = userEvent.setup();
+    const out = Promise.withResolvers<Response>();
+    const fetched = spyOn(globalThis, "fetch").mockImplementation(((input: RequestInfo | URL) =>
+      press !== undefined && String(input).endsWith("/machine-lookup")
+        ? Promise.resolve(Response.json(machineRecord()))
+        : out.promise) as typeof fetch);
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+    let queryClient: QueryClient | undefined;
+    try {
+      queryClient = renderPage();
+      queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+      await user.click(screen.getByLabelText("Code shown on the machine"));
+      await user.paste("abcd1234");
+      await user.click(screen.getByRole("button", { name: "Look up" }));
+      if (press !== undefined) {
+        await screen.findByText("worker-7.example.com");
+        await user.click(screen.getByRole("button", { name: press }));
+      }
+      await waitFor(() => expect(fetched).toHaveBeenCalledTimes(press === undefined ? 1 : 2));
+      expect(JSON.stringify(fetched.mock.calls.at(-1)?.[1]?.body)).toContain("ABCD-1234");
+      expect(storedWrites()).toEqual([]);
+      const leaving = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(leaving);
+      expect(leaving.defaultPrevented).toBe(true);
+    } finally {
+      cleanup();
+      if (queryClient !== undefined) writesOf(queryClient).clear();
+      fetched.mockRestore();
+      getMachineLogins.mockRestore();
+      window.sessionStorage.clear();
+    }
+  }
+);
 
 test("a Dispatch sign-in shows its asked scopes and sends the ticked subset", async () => {
   const user = userEvent.setup();
@@ -721,7 +774,7 @@ test("a Dispatch sign-in looked up once approved names what it asked for, not wh
   }
 });
 
-test("a NO_SUCH_CODE lookup failure renders inline under the input", async () => {
+test("a NO_SUCH_CODE lookup failure renders inline under the input and describes it", async () => {
   const user = userEvent.setup();
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockRejectedValue(
     new ApiError(404, { code: "NO_SUCH_CODE", error: "No pending request matches that code." })
@@ -736,6 +789,9 @@ test("a NO_SUCH_CODE lookup failure renders inline under the input", async () =>
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
     expect(await screen.findByText("No pending request matches that code.")).toBeDefined();
+    expect(screen.getByLabelText("Code shown on the machine")).toHaveAccessibleDescription(
+      "No pending request matches that code."
+    );
     expect(screen.queryByText("worker-7.example.com")).not.toBeInTheDocument();
   } finally {
     cleanup();

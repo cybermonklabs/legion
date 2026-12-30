@@ -1,7 +1,15 @@
 ---
 title: Dispatch posts
 parent: dispatch-server
-depends_on: {contracts: build, dispatch-asks: build, dispatch-lib: build, dispatch-pmdoc: build, dispatch-text: build, release-engineering: build}
+depends_on:
+  contracts: build
+  dispatch-asks: build
+  dispatch-lib: build
+  dispatch-model: build
+  dispatch-outbox: build
+  dispatch-pmdoc: build
+  dispatch-text: build
+  release-engineering: build
 paths:
   - packages/envoy/internal/dispatch/outbox/copyrule
   - packages/envoy/internal/dispatch/model/posts_model.go

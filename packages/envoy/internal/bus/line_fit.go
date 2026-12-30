@@ -1,0 +1,59 @@
+package bus
+
+import (
+	"fmt"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const inboxNUIDBytes = 22
+
+type replyShape int
+
+const (
+	noReply    replyShape = 0
+	asyncReply replyShape = replyShape(len(".ABCDEF.ABCDEF"))
+	inboxReply replyShape = replyShape(len(".") + inboxNUIDBytes)
+	muxReply   replyShape = inboxReply + replyShape(len(".ABCDEFGH"))
+)
+
+func (c *Client) lineFits(msg *nats.Msg, reply replyShape) error {
+	total := MessageBytes(msg)
+	replyBytes := 0
+	if reply != noReply {
+		prefix := len(nats.InboxPrefix) - len(".")
+		if c.inboxPrefix != "" {
+			prefix = len(c.inboxPrefix)
+		}
+		replyBytes = prefix + int(reply)
+	}
+	return protocolLineFits(msg.Subject, replyBytes, total-len(msg.Data), total)
+}
+
+func protocolLineFits(subject string, replyBytes, headerBytes, totalBytes int) error {
+	if limit := protocolLineLimit(replyBytes, headerBytes, totalBytes); len(subject) > limit {
+		return fmt.Errorf("%w: a subject of %d bytes, past %d", ErrTooLarge, len(subject), limit)
+	}
+	return nil
+}
+
+func protocolLineLimit(replyBytes, headerBytes, totalBytes int) int {
+	rest := len(" ") + decimalDigits(totalBytes)
+	if replyBytes > 0 {
+		rest += replyBytes + len(" ")
+	}
+	if headerBytes > 0 {
+		rest += decimalDigits(headerBytes) + len(" ")
+	}
+	return min(maxSubjectBytes, native.NatsMaxControlLineBytes-rest)
+}
+
+func decimalDigits(n int) int {
+	digits := 1
+	for ; n >= 10; n /= 10 {
+		digits++
+	}
+	return digits
+}
