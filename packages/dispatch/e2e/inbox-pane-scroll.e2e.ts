@@ -408,10 +408,17 @@ test("the pane's head keeps a first line at the top of the column, and the phone
         `${at} the head's first line stays at the column's top`
       ).toBeLessThanOrEqual(1);
       expect(await offsetInColumn(page, "[data-pane-head-line]")).toBeGreaterThanOrEqual(-1);
-      await expect(
-        line.locator("[data-ask-head-issue]"),
+      const issue = pane
+        .locator("[data-ask-card-head] [data-ask-head-issue]")
+        .filter({ visible: true })
+        .first();
+      await expect(issue, `${at} the head still names the issue`).toBeVisible();
+      const [named, first] = await Promise.all([issue.boundingBox(), line.boundingBox()]);
+      if (named === null || first === null) throw new Error(`${at} the head is not drawn`);
+      expect(
+        [named.y >= first.y - 1, named.y + named.height <= first.y + first.height + 1],
         `${at} the first line still names the issue`
-      ).toBeVisible();
+      ).toEqual([true, true]);
     }
 
     await page.setViewportSize({ height: 844, width: 390 });
