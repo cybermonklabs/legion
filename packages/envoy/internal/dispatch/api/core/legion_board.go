@@ -218,7 +218,7 @@ func (p *legionBoardPopulation) readTelemetry(ctx context.Context, reader *telem
 	cards := p.cardsByProject()
 	projects := len(cards)
 	maps.DeleteFunc(cards, func(project string, _ []string) bool { return slices.Contains(p.private, project) })
-	asked := reader != nil && !private
+	asked := reader != nil && len(cards) == projects
 	var err error
 	if asked {
 		err = numbers.read(ctx, reader, p.project, visible, cards, since, now)
