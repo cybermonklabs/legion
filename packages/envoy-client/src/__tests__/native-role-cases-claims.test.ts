@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { encodeRoleCatchupAnswer } from "@legion/contracts/envoy-native";
+import { encodeRoleCatchupAnswer, encodeRoleLeaseRead } from "@legion/contracts/envoy-native";
 import {
   type Bench,
   MINUTE,
@@ -980,6 +980,71 @@ describe("claims", () => {
         expect(bench.asked("release")).toEqual([`release reviewer ${mode} ${epochOf(bench)}`]);
       }
     }
+  });
+
+  test("K20, 4: a hold ends without a look that is answered, the claim by force has no epoch, and the rights end before a look names the holder", async () => {
+    const bench = await held();
+    bench.service.isSilentTo = (text) => text.startsWith("read");
+    takeOver(bench);
+    await bench.run(1);
+    bench.program.mail.take(REVIEWER);
+    await bench.run(6);
+    expect(bench.hears()).toEqual(["reviewer lost to nobody known"]);
+    bench.service.isSilentTo = () => false;
+    bench.program.signInAgain(rightsTo("OPS"));
+    await bench.run(HOUR);
+    expect(bench.hears()).toEqual(["reviewer not-allowed"]);
+    free(bench);
+    bench.forgetAsked().program.signInAgain(rightsTo("ACME"));
+    await bench.run(1);
+    expect(bench.asked("claim")).toEqual(["claim reviewer soft"]);
+    expect(bench.hears()).toEqual(["reviewer held"]);
+  });
+
+  test("K20, 5: the host has heard who has the role, and rights that end and come back bring no claim", async () => {
+    const bench = await held();
+    takeOver(bench);
+    await bench.run(1);
+    expect(bench.hears()).toEqual([`reviewer lost to ${OTHER_SESSION}`]);
+    bench.program.signInAgain(rightsTo("OPS"));
+    await bench.run(MINUTE);
+    free(bench);
+    bench.forgetAsked().program.signInAgain(rightsTo("ACME"));
+    await bench.run(HOUR);
+    expect(bench.asked("claim")).toEqual([]);
+    expect(bench.hears()).toEqual([]);
+  });
+
+  test("K21, 8: a look from before a claim by force names this session, and another session has the role by then", async () => {
+    const bench = await held();
+    const own = epochOf(bench);
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(1);
+    bench.program.mail.want(REVIEWER);
+    void bench.program.mail.release(REVIEWER, "release");
+    await bench.run(1);
+    bench.hears();
+    const raw = encodeRoleLeaseRead({
+      result: "lease",
+      holder: {
+        session: SESSION,
+        client_instance_id: "process-1",
+        holder_state: "live",
+        last_seen: null,
+        handed_back: false,
+      },
+      holder_epoch: own,
+    });
+    bench.service.plan("read", { answer: { raw, lateBy: 2_000 } });
+    bench.forgetAsked();
+    void bench.program.mail.holder(REVIEWER);
+    await bench.run(0.5);
+    const { epoch } = bench.service.give("reviewer", OTHER_SESSION);
+    bench.program.mail.take(REVIEWER, epoch);
+    await bench.run(MINUTE);
+    expect(bench.asked("claim")).toEqual([`claim reviewer hard seen ${epoch}`]);
+    expect(bench.service.role("reviewer").hold?.session).toBe(SESSION);
+    expect(bench.hears()).toEqual(["reviewer held"]);
   });
 
   test("K20: rights returning after not allowed revive only a soft wish", async () => {
