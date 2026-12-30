@@ -28,7 +28,6 @@
         "e2e/codegraph-text.ts",
         "e2e/completion-head.ts",
         "e2e/dispatch-broker-clients.ts",
-        "e2e/owner-steps-client.ts",
         "e2e/plan-pointer-drive.ts",
         "e2e/verification-results.ts",
         "e2e/dispatch-delivery-intents.ts",
@@ -198,6 +197,7 @@
         "exhaustive-corpus.ts",
         "indented-code-corpus.ts",
         "leaf-marks-corpus.ts",
+        "linked-image-corpus.ts",
         "reference-corpus.ts",
         "url-corpus.ts"
       ]
