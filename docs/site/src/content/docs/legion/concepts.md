@@ -526,8 +526,8 @@ For a phase-based review held by GitHub, a CI settlement of the head supplies th
 If no settlement reached the daemon, the read that supplies the merge state can also supply it.
 That read must find no check run or commit status still running on the same head.
 An applicable CI failure reaches the producer immediately, and an already-running check continues and sends its findings to the active fix.
-An ordinary new commit needs new test and review evidence. A forward merge of `main` keeps the test and review verdicts, including when that merge required conflict resolution.
-Each check that an agent runs still needs its own result at the merge head: the merger records it after a merge that it made, and otherwise the tester, or the reviewer when the issue has no tester, runs the check again or carries the earlier pass with `dispatch result --carried-from`.
+An ordinary new commit needs new test and review evidence. A head that only adds merges of `main` keeps the test and review attestations, including when a merge required conflict resolution.
+Each applicable `before_merge` check that an agent runs by hand still needs its own result at that head: the merger records it after a merge that it made, and otherwise the tester, or the reviewer when the issue has no tester, runs the check again or carries the earlier pass with `dispatch result --carried-from`.
 The repository still decides whether it requires a new GitHub approval after a push.
 
 In a retained phase run, the task's own pull request takes a review after it has merged too, posted at the merged head; one closed without merging takes none.
