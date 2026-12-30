@@ -2,8 +2,9 @@ load("//bazel/bun:defs.bzl", "bun_build", "bun_output", "bun_script_test", "bun_
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
-# Every file of the package but the build's outputs (dist/, legion/) and .cache/, as the whole-
-# package glob each target held before. No target takes it whole; the lists below pick from it.
+# Every file of the package but the build's outputs (dist/, legion/) and .cache/. The whole-package
+# glob each target held before also left out every `*.test.ts` file; this one does not, and
+# _TEST_MAIN_DATA leaves them out itself. No target takes it whole; the lists below pick from it.
 _PACKAGE_FILES = glob(
     ["**"],
     exclude = [
@@ -135,11 +136,14 @@ _TEST_DATA = _BUILD_DATA + _TEST_FILES + _ROOT_FILES + _RELEASE_SCRIPTS + [
     "//scripts:daemon-contract.sh",
 ]
 
-# test:main runs `bun test` with no file named, so Bun runs each file of the package whose name
-# ends in .test, _test, .spec or _spec, in any case, and then .js, .jsx, .ts, .tsx, .mjs, .cjs,
-# .mts or .cts. A `*.test.ts` file reaches the one target whose `srcs` hold it. Every other such
-# file reaches each test:main target here, as it did when each target held the whole package;
-# those under src/, tests/ and the other directories of _CODE already come with _TEST_DATA.
+# test:main runs `bun test` with no file named, so Bun runs each file of the package named
+# <stem>.test.<ext>, <stem>_test.<ext>, <stem>.spec.<ext> or <stem>_spec.<ext>, where <ext> is js,
+# jsx, ts, tsx, mjs, cjs, mts or cts and the name matches in any case (`p.SPEC.TS` runs), except
+# under a directory whose name starts with a dot. _TEST_MAIN_DATA lowercases each path, so it holds
+# every such file, and those under a dot directory too. A `*.test.ts` file reaches the one target
+# whose `srcs` hold it. Every other such file reaches each test:main target here, as it did when
+# each target held the whole package; those under src/, tests/ and the other directories of _CODE
+# already come with _TEST_DATA.
 _BUN_TEST_ENDINGS = tuple([
     kind + "." + extension
     for kind in [
