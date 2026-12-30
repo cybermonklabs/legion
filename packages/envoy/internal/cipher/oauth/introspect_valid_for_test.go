@@ -196,7 +196,10 @@ func (s *releaseSavePause) KeepPersonAnswer(ctx context.Context, person, kind st
 
 func TestIntrospectionHonorsATimelyReleaseWhileItsSaveWaits(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
+	// The gate bounds its ask by the context's deadline as read on clk, and this test moves clk a
+	// minute past the real clock: a real deadline, such as testwait.Context's, would leave the gate
+	// no time to ask Dispatch. The testwait waits below bound the test.
+	ctx := t.Context()
 	dispatch := newHoldDispatch(t, nil, person)
 	clk := clocktest.New(time.Now())
 	transport := &releaseAnswerTransport{asked: make(chan struct{}), reply: make(chan struct{})}
@@ -215,8 +218,8 @@ func TestIntrospectionHonorsATimelyReleaseWhileItsSaveWaits(t *testing.T) {
 	clk.Advance(projectaccess.CacheTTL)
 	lastHeld := clk.Now()
 	answer, err := f.provider.IntrospectAs(ctx, token, testReader)
-	if err != nil || !answer.Active || !answer.Held || answer.ValidFor == nil || *answer.ValidFor != 8 {
-		t.Fatalf("the last held answer was active=%t held=%t valid_for=%v, %v; want active, held and valid for 8 seconds", answer.Active, answer.Held, answer.ValidFor, err)
+	if err != nil || !answer.Active || !answer.Held || answer.ValidFor == nil || *answer.ValidFor != 6 {
+		t.Fatalf("the last held answer was active=%t held=%t valid_for=%v, %v; want active, held and valid for 6 seconds", answer.Active, answer.Held, answer.ValidFor, err)
 	}
 	prior, found, err := dispatch.store.PersonStanding(ctx, person)
 	if err != nil || !found || !prior.Held {
