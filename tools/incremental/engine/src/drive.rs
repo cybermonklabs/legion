@@ -1,6 +1,7 @@
 //! The engine drives: it asks for the units, decides about each after what it needs, and runs those that it must.
 
 use crate::engine::{Engine, Foresight, Heard};
+use crate::foreseen::StartPut;
 use crate::message::{Claim, Ended, Kept, Observer, Question, Unit, Unplaced, Use, Verdict, Why};
 use crate::plan::Plan;
 use crate::plugin::WithoutRun;
@@ -91,11 +92,9 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
                         ends.values().any(|end| matches!(end, End::Ran(..) | End::Restored(_) | End::Failed(..)));
                     let units = ends.iter().filter(|(_, end)| end.is_good()).map(|(unit, _)| unit.as_str());
                     let went = engine.went_up_early(wrote, units);
-                    let did = ends.iter().filter(|(_, end)| !matches!(end, End::Kept(_)));
-                    let did = did.map(|(unit, _)| unit.as_str()).collect();
                     match went {
                         None if !wrote || looked_again => break ends,
-                        None => match engine.saw_another(&did) {
+                        None => match engine.saw_another() {
                             None => break ends,
                             // Once at most: a file that somebody writes all the time would end no run.
                             Some(path) => {
@@ -152,9 +151,19 @@ pub enum Now {
 /// outputs are put back is decided by what the run puts there, which the store has. Nor is a unit known whose record rests
 /// on the load of the project, as no load starts.
 pub fn status(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, Now>> {
+    status_from(engine, wanted, Vec::new())
+}
+
+/// [`status`], after what the start of the run writes before any unit (`start`, [`Engine::foresee_start`]): each unit is
+/// decided from what lies there then.
+pub fn status_from(
+    engine: &mut Engine,
+    wanted: &[String],
+    start: Vec<(PathBuf, StartPut)>,
+) -> Result<BTreeMap<String, Now>> {
     // Nothing runs here, so a look serves each decision until it returns.
     engine.with_shared_looks(|engine| {
-        let now = statuses(engine, wanted);
+        let now = engine.foresee_start(start).and_then(|()| statuses(engine, wanted));
         engine.forget_foreseen();
         now
     })
