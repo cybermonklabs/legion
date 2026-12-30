@@ -435,8 +435,8 @@ The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send
 Dispatch will let a person make a project private, and a table without a class gets no rule that hides the project's rows.
 Update `table_classes.txt` in the same pull request.
 Add new relation names, remove names that leave the schema, and update the class when an existing name changes to a view.
-`TestEveryTableStatesItsClass` compares the file with the schema.
-If you do not know the class, write `open`: the test passes, and a comment on #14294 tells those who decide it.
+`TestEveryTableStatesItsClass` compares the file with the schema, and `TestTheTwoListsOfClassesAgree` compares it with `RowSecurityClasses` (`row_security_classes.go`).
+If you do not know the class, write `open` in the file and `RowSecurityOpen` in `RowSecurityClasses`: both tests pass, and a comment on #14294 tells those who decide it.
 
 **A migration that adds a column or a table grants the read role the columns it may read.**
 The read role `dispatch_reader` reads by column, and only the columns a migration grants it by name (`20261224052013_dispatch_reader_columns`); a deployment makes its operators' read-only login a member.
@@ -1221,8 +1221,9 @@ update key_fills set next_block = 0, stale = 0, done_at = null where table_name 
     'definitions_answer_author');
 ```
 
-Run it after the last such server has ended, with the fill paused and `rest_until` in the past, and before `clear-stop` and `paused = false`.
-A worker that still rests between two batches could else end a later step before the steps that it reads from.
+Run it after the last such server has ended, with the fill paused and no batch running, and before `clear-stop` and `paused = false`.
+A worker that has just read `paused` still finishes its batch, and that could end a later step before the steps that it reads from, so a `rest_until` in the past does not show that it has stopped.
+No batch runs once the server that holds the lease `key-fill` has logged `dispatch: the key fill is paused`, or once nobody holds that lease.
 The job looks for such steps every five minutes and sets `done_at` again as each one ends.
 The statement leaves `started_at`, because the triggers read from it that a table's fill has begun.
 A row that such a server wrote behind the fill has whole keys, and every other step passes over it:
@@ -1236,8 +1237,9 @@ A row that such a server wrote behind the fill has whole keys, and every other s
 A server that writes in a request's name needs no second run, also where it could not record the agent's session in time: the trigger takes the project from the request's own credential (`dispatch_viewer_project`), and a credential that is held to no single project gives the session none either.
 
 A server that records each use and writes without a viewer, as the owner of the tables, needs one more run.
-There `dispatch_viewer_project` gives nothing, so where the session's use could not be recorded in time, an agent's answer to a definition stays without its project, and no step passes over it again.
+There `dispatch_viewer_project` gives nothing, so where the session's use could not be recorded in time, an agent's answer to a definition stays without its project, and no step looks at it again.
 Run the same statement after the last such server has ended, and before `envoy-dispatch row-security on`.
+That run finds the project only where something else names it: such an answer stores no event, so if the session never uses that credential again, its answer stays without the project.
 
 A request records its session's use before it writes anything, because a row that names the session takes its project from that record.
 A session that the caller's token proves is recorded before the route's own checks.

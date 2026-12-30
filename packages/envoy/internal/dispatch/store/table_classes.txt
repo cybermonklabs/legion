@@ -2,7 +2,8 @@
 #
 # Dispatch will let a person make a project private. A request then reads a table through a rule that hides that project's
 # rows, and a table without a class gets no rule. Add new relation names, remove names that leave the schema, and update
-# the class when an existing name changes to a view. TestEveryTableStatesItsClass compares this file with the schema.
+# the class when an existing name changes to a view. TestEveryTableStatesItsClass compares this file with the schema, and
+# TestTheTwoListsOfClassesAgree compares it with RowSecurityClasses.
 #
 # A line is a name, one class and one area. A table outside the schema public has its schema in the name, as in
 # reporting.totals. The classes:
@@ -14,7 +15,8 @@
 #   asker    a view that reads with the rights of whoever asks (security_invoker), so that the rules of its tables hold
 #   open     nobody has decided yet. Each such line has to be decided before row security can be switched on.
 #
-# Write open if you do not know the class: the test passes, and a comment on #14294 tells those who decide it.
+# If you do not know the class, write open here and RowSecurityOpen in RowSecurityClasses: both tests pass, and a comment
+# on #14294 tells those who decide it.
 #
 # The areas: issues (with projects, people and access), content (documents, conversations, events, search, checks),
 # repositories (with deliveries, workflows, references and priorities) and operations.
@@ -444,6 +446,7 @@ workflow_step_fill open repositories
 workflow_step_groups asker repositories
 workflow_step_order open repositories
 workflow_task_attempt_inputs open repositories
+# The author of the next two proposes link for the keys and server for their fill.
 workflow_task_attempt_keys open repositories
 workflow_task_attempt_keys_fill open repositories
 workflow_task_attempts open repositories
