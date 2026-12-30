@@ -44,6 +44,14 @@ import {
   codexNewThreadRolePerson,
   codexNewThreadRoleWaiting,
 } from "./host-records-codex-moved-mail";
+import {
+  codexPodQueueOfAThreadThatWent,
+  codexQueueHistoryUnreadableOnce,
+  codexResumeHookCut,
+  codexSourceEventUnderAnotherEnvelope,
+  codexWorkerKilledBeforeTheAdd,
+  codexWorkerPluginRestart,
+} from "./host-records-codex-review-cases";
 import { codexLoadedRoleResume } from "./host-records-codex-role-resume";
 import { CodexModel } from "./host-records-codex-model";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
@@ -825,6 +833,27 @@ export class CodexScenarios {
           break;
         case "handled/new-thread-role-waiting":
           await codexNewThreadRoleWaiting(this, dir);
+          break;
+        case "handled/worker-plugin-restart":
+          await codexWorkerPluginRestart(this, dir);
+          break;
+        case "handled/worker-killed-before-the-add":
+          await codexWorkerKilledBeforeTheAdd(this, dir);
+          break;
+        case "handled/pod-thread-archived-queued":
+          await codexPodQueueOfAThreadThatWent(this, dir, "archive");
+          break;
+        case "handled/pod-thread-deleted-queued":
+          await codexPodQueueOfAThreadThatWent(this, dir, "delete");
+          break;
+        case "upgrade/source-event-under-another-envelope":
+          await codexSourceEventUnderAnotherEnvelope(this, dir);
+          break;
+        case "upgrade/queue-history-unreadable-once":
+          await codexQueueHistoryUnreadableOnce(this, dir);
+          break;
+        case "follows/resume-hook-cut":
+          await codexResumeHookCut(this, dir);
           break;
         case "upgrade/torn-sent-upgrade":
           await codexTornSentUpgrade(this, dir);
