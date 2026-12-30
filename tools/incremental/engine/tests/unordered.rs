@@ -521,3 +521,88 @@ fn a_unit_whose_asker_is_told_something_else_by_the_end_is_decided_again_in_that
     assert_eq!((starts(&plugin, "looks"), starts(&plugin, "other")), (2, 1), "{ends:?}");
     runs_nothing(&scratch, &mut plugin);
 }
+
+/// `looks` asks as somebody whose standpoint is what `sees/it.txt` holds, and `writes` changes that in the same run. For all
+/// together the plug-in says the same before and after, and that it depends on who asks. That spares the asker of `looks` no
+/// question, since its standpoint is another one by the end: it is told something else, and `looks` runs again in that run.
+#[test]
+fn an_answer_for_all_spares_nothing_where_the_standpoint_is_another_one_by_the_end() {
+    let scratch = Scratch::new();
+    // Each in a directory in which `looks` writes nothing, so that the engine can tell that its run changed neither.
+    scratch.write("sees/it.txt", "old");
+    scratch.write("rules/all.txt", "x");
+    let seen = || scratch.read("sees/it.txt");
+    let run = |name: &str| match name {
+        "looks" => {
+            scratch.write("looks.txt", &seen());
+            with_path(done(name, vec![got(own("sees", "it"), &seen())]), "text", "looks.txt")
+        }
+        "writes" => {
+            scratch.write("sees/it.txt", "new");
+            with_path(done(name, Vec::new()), "text", "sees/it.txt")
+        }
+        _ => done(name, Vec::new()),
+    };
+    let answer = |asker: Option<&str>, asked: &Question| match (asked, asker) {
+        (Question::Own(kind, _), _) if kind == "view" => layer(&seen(), &[file("sees/it.txt")]),
+        (Question::Own(..), None) => {
+            let (answer, rests_on) = (Some(Answer::Found("x".to_owned())), vec![file("rules/all.txt")]);
+            Given::Full(Full { answer, by_asker: true, rests_on, complete: Complete::Yes, ..full() })
+        }
+        (Question::Own(..), Some(_)) => found(&seen()),
+        _ => yes(asked),
+    };
+    let looks = Unit { standpoint: Some(own("view", "L")), ..asker("looks", "L") };
+    let mut plugin = Closures::new(vec![looks, unit("first"), needs("writes", &["first"])], answer, run);
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(scratch.read("looks.txt"), "new", "{ends:?}");
+    assert_eq!((starts(&plugin, "looks"), starts(&plugin, "writes")), (2, 1), "{ends:?}");
+    runs_nothing(&scratch, &mut plugin);
+}
+
+/// `lists` runs and takes each table in `data`. After its end `counts` is kept, for which the plug-in says once more which
+/// tables there are, and the engine puts the output of `table` back beside them. No unit ends after that. What the plug-in
+/// said for `counts` is from before, so it is asked again at the end, and `lists` runs again in that run.
+#[test]
+fn an_answer_from_before_an_output_was_put_back_does_not_serve_at_the_end() {
+    let scratch = Scratch::new();
+    let tables = || {
+        let all = names(&scratch.path("data"));
+        all.into_iter().filter(|name| name.ends_with(".csv")).collect::<Vec<_>>().join(" ")
+    };
+    let taken = || own("tables", "data");
+    let run = |name: &str| match name {
+        "lists" => {
+            scratch.write("lists.txt", &tables());
+            with_path(done(name, vec![Asked::Alone(file("why")), got(taken(), &tables())]), "text", "lists.txt")
+        }
+        "first" => done(name, vec![Asked::Alone(file("why"))]),
+        "counts" => done(name, vec![got(taken(), &tables())]),
+        _ => {
+            scratch.write("data/new.csv", "1");
+            with_path(done(name, Vec::new()), "text", "data/new.csv")
+        }
+    };
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(..) => found(&tables()),
+        _ => yes(asked),
+    };
+    let units = vec![unit("lists"), unit("first"), needs("counts", &["first"]), needs("table", &["first"])];
+    let mut plugin = Closures::new(units, answer, run);
+    let settle = |plugin: &mut Closures, wanted: &[&str]| {
+        let wanted: Vec<String> = wanted.iter().map(|one| (*one).to_owned()).collect();
+        drive(&mut scratch.engine(plugin), &wanted, 4).unwrap()
+    };
+    scratch.write("data/old.csv", "1");
+    scratch.write("why", "1");
+    settle(&mut plugin, &["table"]);
+    fs::remove_file(scratch.path("data/new.csv")).unwrap();
+    settle(&mut plugin, &["lists", "counts"]);
+    scratch.write("why", "2");
+    plugin.started.borrow_mut().clear();
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!((&ends["counts"], &ends["table"]), (&KEPT, &RESTORED), "{ends:?}");
+    assert_eq!(tables(), "new.csv old.csv");
+    assert_eq!(scratch.read("lists.txt"), tables(), "{ends:?}");
+    assert_eq!(starts(&plugin, "lists"), 2, "{ends:?}");
+}
