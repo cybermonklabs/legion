@@ -622,6 +622,30 @@ fn where_nobody_listened_a_server_that_comes_there_changes_the_answer() {
     }
 }
 
+/// What the look at the call found is the answer, and a later look does not stand in for it: with a server that came between
+/// the two, the record would say that somebody listened, for a call that nobody answered. The planted table is that first look
+/// here. It does not show the server of this test, which the call reaches and a later look finds.
+#[test]
+fn what_the_look_at_the_call_found_is_the_answer() {
+    let scratch = Scratch::new("sockets-look");
+    let whole = scratch.at.join("whole");
+    tables(&whole, false);
+    let held = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = held.local_addr().unwrap();
+    let what = format!("listens tcp {at}");
+    let mut settings = settings(&scratch.at);
+    settings.sockets = Some(whole);
+    settings.results = vec![scratch.at.join("said")];
+    settings.variables = vec!["PATH".to_owned()];
+    let (_, seen) = run(&scratch.at, &settings, &format!("{ODD} tcp {at} > said"));
+    let said = std::fs::read_to_string(scratch.at.join("said")).expect("what it said");
+    let fact = common::asked(&seen.asked, &observer::Ask::Host(what.clone()));
+    // The control: the call reached the server, so the table was wrong for it.
+    assert_eq!(said.trim(), "Ok(())");
+    assert_eq!(fact, Some(observer::Got::Found("nobody".to_owned())), "{:?}", seen.gaps);
+    assert_eq!(seen.gaps, vec![format!("host: {what}: it changed while the work ran")]);
+}
+
 /// What the kernel refuses for a reason of the machine's own is a question or a gap, and never nothing.
 #[test]
 fn an_address_that_the_kernel_refuses_says_why() {
