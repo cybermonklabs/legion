@@ -301,9 +301,6 @@ func operatorDecision(entry config.NATSService, user string, layout natslayout.L
 
 func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, user string, layout natslayout.Layout, expiry time.Time) (Decision, error) {
 	phase, holdErr := deps.Hold.phase(ctx)
-	if holdErr != nil {
-		phase = natsgrant.OperatorPhaseReleased
-	}
 	decision, admitted, err := operatorDecision(entry, user, layout, phase)
 	if err != nil {
 		return Decision{}, err
@@ -325,8 +322,9 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // service with its kind's grant, held to its projects (scopeGrant), once its platform token
 // verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
 // its account is listed in services in an entry for the CONNECT user it sent (NATSService.User) that
-// names the token's issuer (decideService). The operator entry's grant is the writer hold's phase's (decideOperator), and
-// every other client it would admit is refused while the hold row cannot be read
+// names the token's issuer (decideService). The operator entry's grant is the writer hold's phase's
+// (decideOperator). While the hold row cannot be read, it is natsgrant.Operator's of no phase, and
+// every other client it would admit is refused
 // (outsideTheHold); either reads the row once, after the credential verified, so a client refused
 // for its credential costs the broker's Postgres nothing. A session's answer is held to its
 // deadline after each later step of its decision that can wait: that read, the read of its path, and

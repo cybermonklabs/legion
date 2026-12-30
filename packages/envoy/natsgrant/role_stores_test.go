@@ -23,9 +23,10 @@ func roleServiceStoreDeletes() []string {
 }
 
 // The list hands out the nine names and nothing else, and a caller that changes its list changes no
-// other caller's. Operator deletes each of the nine in every phase, a phase outside the three
-// included, and so does OperatorHeldIn. No other grant this package builds deletes one, the operator's
-// in CLIENTS under a hold (HeldClientsOperator) included, judged by nats-server's matcher.
+// other caller's. Operator deletes each of the nine in each of the three phases, and so does
+// OperatorHeldIn. No other grant this package builds deletes one, the operator's in a phase outside
+// the three and in CLIENTS under a hold (HeldClientsOperator) included, judged by nats-server's
+// matcher.
 func TestOnlyTheOperatorDeletesTheRoleServicesStores(t *testing.T) {
 	t.Parallel()
 	stores := natsgrant.RoleServiceStores()
@@ -33,7 +34,7 @@ func TestOnlyTheOperatorDeletesTheRoleServicesStores(t *testing.T) {
 	stores[0] = "changed"
 	require.Equal(t, roleServiceStores, natsgrant.RoleServiceStores(), "RoleServiceStores hands out a list another caller changed")
 	grants := grantTable(t)
-	grants["Operator(paused)"] = natsgrant.Operator("paused")
+	grants["paused operator"] = natsgrant.Operator("paused")
 	for name, grant := range grants {
 		for _, row := range roleServiceStoreDeletes() {
 			require.Equal(t, strings.HasPrefix(name, "Operator"), serverPublishes(grant, row), "%s may publish %s", name, row)

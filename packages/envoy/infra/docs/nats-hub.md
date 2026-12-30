@@ -32,12 +32,16 @@ touch `ENVOY_CI_RECEIPTS` or `ENVOY_NOTIFICATIONS`; do not delete individual cop
 ## Deleting the role service's nine stores
 
 The role service keeps its data in nine streams (`natsgrant.RoleServiceStores`). The operator that
-the section above describes may delete each of them by its exact name outside a hold: while the hold
-row reads `released` or `prepare`, or cannot be read. Outside a hold it may not read, purge, create or
-change one of them, and it may delete no other stream. In `held` it may delete every stream on a hub
-with no layout step. On a hub at a step, the user `service` may delete none of the nine in `held`
+the section above describes may delete each of them by its exact name while the hold row reads
+`released` or `prepare`. In those phases it may not read, purge, create or change one of them, and it
+may delete no other stream. In `held` it may delete every stream on a hub with no layout step. On a
+hub at a step, the user `service` may delete none of the nine in `held`
 (`natsgrant.HeldClientsOperator`), and has the nine deletes again once the hold has ended. At the step
 `containment` none of these deletes reaches its store.
+
+While the hold row cannot be read, the operator may delete none of the nine, since a hold may stand.
+The deletes work again once the row can be read. A broker with `BROKER_NATS_HOLD_READ` unset reads no
+row, and answers as in `released`.
 
 Use this when one of the nine is lost. This release has no command that repairs them, so a person
 deletes those that are left, and the deploy job makes all nine again, empty:
@@ -58,7 +62,9 @@ deletes those that are left, and the deploy job makes all nine again, empty:
    `<file>` holds the operator's platform identity token. Judge each delete by its answer, not by the
    exit status: `"success":true` says that the store is deleted, and `stream not found`
    (`err_code` 10059) that it was lost already. `Permissions Violation` says that the hub refused it,
-   and the store stands. The operator may not list the streams, so send all nine.
+   and the store stands. The operator may not list the streams, so send all nine. Where the hub refuses
+   all nine, look at `broker_nats_callout_hold_unknown`: while it is 1, the broker cannot read the hold
+   row. Send the nine again once it is 0.
 3. Run the deploy job, and start the role service once it has made the nine.
 
 The deletes remove the holder of each role that the service has, and each role message that its holder
