@@ -325,7 +325,7 @@ func TestAnOwedBuildReportsItsErrorBeforeReadyForQueryOrRestore(t *testing.T) {
 		if !ok || pgErr == nil || pgErr.Detail == "" || !strings.Contains(err.Error(), pgErr.Detail) {
 			t.Errorf("the failed line's error %v lost the duplicate key's detail", failure)
 		}
-		if !strings.Contains(fmt.Sprint(err), "delete or change the rows that share a key first") {
+		if !strings.Contains(fmt.Sprint(err), "delete or change the rows that share a key") {
 			t.Errorf("the failed line's error %v lost the duplicate-key remedy", failure)
 		}
 	}

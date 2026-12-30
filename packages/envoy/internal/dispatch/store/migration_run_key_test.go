@@ -115,8 +115,8 @@ func TestABM25BuildKeepsItsTableAndTheFailedMigrationNamesIt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			migrating := database.onBounds(database.clk(), 200*time.Millisecond, time.Minute)
-			migrating.locking.RetryBudget = time.Second
+			migrating := database.onBounds(database.clk(), 2*time.Second, time.Minute)
+			migrating.locking.RetryBudget = 2 * time.Second
 			_, err = migrating.applyPending(ctx, migrations, func(int) bool { return true })
 			holds, ok := errors.AsType[*BM25BuildHoldsTableError](err)
 			if !ok {

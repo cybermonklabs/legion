@@ -82,7 +82,7 @@ func (s *Store) clearSearchFirstTries(ctx context.Context, ranking SearchRanking
 	if err != nil {
 		return err
 	}
-	var bm25Names []string
+	bm25Names := []string{}
 	if len(needed) != len(searchIndexes) {
 		for _, index := range searchIndexes {
 			if index.bm25() {

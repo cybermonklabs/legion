@@ -114,8 +114,11 @@ Squawk reads added files only, so the reviewer looks at the locks of an edited o
 `/healthz` names the commit that production runs, and `git cat-file -e <commit>:<path of the file>` tells whether that commit holds the file.
 If it does, the migration has run.
 A marked index build is the exception: its version can be recorded while its index is still owed ([Background index builds](background-index-builds.md)), so for one the author reads in the catalog whether the index is valid.
+Where that index is not valid on a deployed database, an edit of the file with a `replaces` line is allowed if it keeps the index's name and table, and the job of the next release builds the edited text.
+Where the index is valid, the job leaves it as it is, so a later migration corrects it.
 If it does not, the migration has not run, unless a later release was rolled back or ran only a part of its migrations; `schema_version` does not always show that, since a file that merged late runs first and leaves the number as it was.
 [`envoy-dispatch versions`](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations), run with an image that holds the file, settles both: a migration that it does not list as pending has run, and the log of a failed run names the one that failed.
+For a marked index build, a version that it does not list as pending is recorded, but its index can still be owed.
 The author puts the answer in the pull request.
 The author runs `envoy-dispatch versions` before an edit is accepted, because a commit without the file does not show that the migration has not run: `envoy-dispatch migrate` applies the migrations first, and where a later step of it fails, the old build goes on serving.
 

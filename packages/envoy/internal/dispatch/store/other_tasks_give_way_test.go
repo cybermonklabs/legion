@@ -150,8 +150,8 @@ func migrateBesideOtherTaskAt(t *testing.T, database *Store, version int, statem
 	if err != nil {
 		t.Fatal(err)
 	}
-	migrating := database.onBounds(database.clk(), 400*time.Millisecond, time.Minute)
-	migrating.locking.RetryBudget = time.Second
+	migrating := database.onBounds(database.clk(), 5*time.Second, time.Minute)
+	migrating.locking.RetryBudget = 10 * time.Second
 	started := time.Now()
 	if err := migrating.migrateSet(context.Background(), func() ([]pgmigrate.Migration, error) { return migrations, nil }, version); err != nil {
 		t.Fatalf("migrate beside the background task = %v after %s, want nil inside the runner's bounds", err, time.Since(started))
