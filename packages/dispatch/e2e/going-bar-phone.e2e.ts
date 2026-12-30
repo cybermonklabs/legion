@@ -1,6 +1,6 @@
 /** @stack real What a finger can reach on a phone: the bar from the navigation drawer and from the
  *  outline issue page's own Search, the tap target around a tick and around Stop, the Close of a
- *  bar with no run, and Enter on a plan longer than the screen. */
+ *  bar with no run, and Enter on a plan longer than the screen, on a phone and at four sizes. */
 import { createIssue, createProject } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
 import { ask, bar, box, issuesOf, needsStandIns, openBar, planReviews } from "./going-plan-helpers";
@@ -126,76 +126,185 @@ test("on a phone a tap beside a tick turns it off, and every tick carries a fing
   ).toBeGreaterThanOrEqual(44);
 });
 
-test("on a phone Enter on a plan longer than the screen scrolls through it with a line kept, and approves only at its end and 600 ms after the last scroll @phone-only", async ({
-  page,
-}) => {
+interface Spot {
+  readonly bottom: number;
+  readonly id: string;
+  readonly top: number;
+}
+
+interface Spots {
+  readonly bottom: number;
+  readonly rows: readonly Spot[];
+  readonly scrolled: number;
+  readonly top: number;
+}
+
+interface Reading {
+  readonly look: () => Promise<Spots>;
+  readonly seen: () => number;
+  readonly unseen: () => string | undefined;
+}
+
+function readingOf(card: Locator): Reading {
+  const marks = new Map<string, { bottom: boolean; top: boolean }>();
+  let ids: readonly string[] = [];
+  const seen = (id: string) => marks.get(id)?.top === true && marks.get(id)?.bottom === true;
+  return {
+    look: async () => {
+      const spots = await card.evaluate((view) => {
+        const plan = view.querySelector("[data-plan-now]");
+        const shown = view.getBoundingClientRect();
+        const foot = plan?.querySelector("[data-plan-foot]")?.getBoundingClientRect();
+        return {
+          bottom: Math.min(shown.bottom, foot?.top ?? shown.bottom),
+          rows: [...(plan?.querySelectorAll("[data-plan-row]") ?? [])].map((row) => {
+            const at = row.getBoundingClientRect();
+            return { bottom: at.bottom, id: row.getAttribute("data-plan-row") ?? "", top: at.top };
+          }),
+          scrolled: view.scrollTop,
+          top: shown.top,
+        };
+      });
+      const shows = (y: number) => y >= spots.top - 1 && y <= spots.bottom + 1;
+      ids = spots.rows.map((row) => row.id);
+      for (const row of spots.rows) {
+        const was = marks.get(row.id);
+        marks.set(row.id, {
+          bottom: was?.bottom === true || shows(row.bottom),
+          top: was?.top === true || shows(row.top),
+        });
+      }
+      return spots;
+    },
+    seen: () => ids.filter(seen).length,
+    unseen: () => ids.find((id) => !seen(id)),
+  };
+}
+
+function hintOf(page: Page): Locator {
+  return bar(page)
+    .locator("p")
+    .filter({ hasText: /^Enter to / });
+}
+
+async function readsThrough(
+  page: Page,
+  reading: Reading,
+  count: number,
+  reviews: readonly string[],
+  what: string
+): Promise<void> {
+  let now = await reading.look();
+  let presses = 0;
+  while (reading.unseen() !== undefined && presses < count * 3) {
+    presses += 1;
+    const next = reading.unseen() ?? "";
+    await expect(hintOf(page), `${what}: the hint before Enter ${presses}`).toHaveText(
+      reading.seen() === 0 ? "Enter to see the plan" : "Enter to see the rest of the plan"
+    );
+    const before = now;
+    await page.keyboard.press("Enter");
+    now = await reading.look();
+    expect(now.scrolled, `${what}: the view after Enter ${presses}`).not.toBe(before.scrolled);
+    const row = now.rows.find((one) => one.id === next);
+    expect(
+      row !== undefined && row.bottom > now.top && row.top < now.bottom,
+      `${what}: row ${next}, the first not yet in view, after Enter ${presses}`
+    ).toBe(true);
+    expect(reviews, `${what}: the reviews sent by Enter ${presses}`).toEqual([]);
+  }
+  expect(reading.unseen(), `${what}: a row never in view after ${presses} presses`).toBeUndefined();
+  expect(reading.seen(), `${what}: the rows that were in view`).toBe(count);
+  if (presses > 0) {
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(200);
+    expect(reviews, `${what}: the reviews sent by an Enter just after the last scroll`).toEqual([]);
+  }
+  await expect(hintOf(page), `${what}: the hint once every row was in view`).toHaveText(
+    "Enter to approve"
+  );
+  await page.waitForTimeout(700);
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => reviews.length, {
+      message: `${what}: the reviews sent 600 ms after the last scroll`,
+    })
+    .toBe(1);
+}
+
+async function longPlan(page: Page, project: string, count: number): Promise<string[]> {
   needsStandIns();
-  await createProject({ key: "LASH", name: "Lashings" });
+  await createProject({ key: project, name: `Straps of ${project}` });
   const keys = await issuesOf(
-    "LASH",
-    Array.from({ length: 14 }, (_, at) => `Lashing strap ${at + 1}`)
+    project,
+    Array.from({ length: count }, (_, at) => `Strap ${at + 1}`)
   );
   await setDecisions({ picks: { "priority:*": "1" }, yes: ["op:priority"] });
-  await page.goto("/projects/LASH/issues");
-  await expect(page.getByRole("link", { name: /Lashing strap 14/u })).toBeVisible();
+  await page.goto(`/projects/${project}/issues`);
+  await expect(
+    page.getByRole("link", { name: new RegExp(`Strap ${count}\\b`, "u") })
+  ).toBeVisible();
   await openBar(page);
   const reviews = planReviews(page);
   await ask(page, `set ${keys.join(", ")} to P1`);
   await expect(
-    bar(page).getByRole("button", { name: "Approve 14 changes" }),
+    bar(page).getByRole("button", { name: `Approve ${count} changes` }),
     "Approve once the plan can be read"
   ).toBeEnabled();
-  const card = bar(page).getByTestId("plan-run");
-  const hint = bar(page)
-    .locator("p")
-    .filter({ hasText: /^Enter to / });
-  const place = () =>
-    card.evaluate((view) => {
-      const plan = view.querySelector("[data-plan-now]");
-      const rows = [...(plan?.querySelectorAll("[data-plan-row]") ?? [])];
-      const shown = view.getBoundingClientRect();
-      const foot = plan?.querySelector("[data-plan-foot]")?.getBoundingClientRect();
-      const bottom = Math.min(shown.bottom, foot?.top ?? shown.bottom);
-      const last = rows.at(-1)?.getBoundingClientRect();
-      return {
-        end: last !== undefined && last.bottom <= bottom + 1,
-        scrolled: view.scrollTop,
-        seen: rows
-          .filter((row) => {
-            const at = row.getBoundingClientRect();
-            return at.bottom > shown.top && at.top < bottom;
-          })
-          .map((row) => row.getAttribute("data-plan-row") ?? ""),
-      };
-    });
   await box(page).focus();
-  let now = await place();
-  expect(now.end, "the end of the plan in view before any Enter").toBe(false);
-  await expect(hint, "the hint before any Enter").toHaveText("Enter to see the rest of the plan");
-  const seen = new Set(now.seen);
-  for (let presses = 1; !now.end && presses <= 20; presses += 1) {
-    const before = now;
-    await page.keyboard.press("Enter");
-    now = await place();
-    expect(now.scrolled, `the view after Enter ${presses}`).toBeGreaterThan(before.scrolled);
-    expect(
-      now.seen.filter((row) => before.seen.includes(row)),
-      `the rows still in view after Enter ${presses}`
-    ).not.toEqual([]);
-    for (const row of now.seen) seen.add(row);
-    expect(reviews, `the reviews sent by Enter ${presses}`).toEqual([]);
-  }
-  expect(now.end, "the end of the plan in view after the presses").toBe(true);
-  expect(seen.size, "the rows that passed through the view").toBe(14);
-  await expect(hint, "the hint at the end of the plan").toHaveText("Enter to approve");
+  return reviews;
+}
+
+test("on a phone Enter brings in each row of a plan longer than the screen before it approves, and the hint says what the next Enter does @phone-only", async ({
+  page,
+}) => {
+  const reviews = await longPlan(page, "LASH", 14);
+  const reading = readingOf(bar(page).getByTestId("plan-run"));
+  await readsThrough(page, reading, 14, reviews, "a phone with 14 changes");
+});
+
+for (const [width, height, count, project] of [
+  [320, 568, 6, "LSA"],
+  [390, 844, 24, "LSB"],
+  [1280, 720, 18, "LSC"],
+  [1300, 900, 26, "LSD"],
+] as const) {
+  test(`at ${width}x${height} Enter on a plan of ${count} changes under their steps brings in every row before it approves, and the hint says what the next Enter does`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height, width });
+    const reviews = await longPlan(page, project, count);
+    const reading = readingOf(bar(page).getByTestId("plan-run"));
+    await readsThrough(page, reading, count, reviews, `${width}x${height}, ${count} changes`);
+  });
+}
+
+test("after ArrowUp to the last row of a long plan, Enter brings in the first row not yet in view and approves nothing", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 720, width: 1280 });
+  const reviews = await longPlan(page, "LSUP", 18);
+  const reading = readingOf(bar(page).getByTestId("plan-run"));
+  await reading.look();
+  await page.keyboard.press("ArrowUp");
+  await expect(bar(page).locator("[data-plan-tick]").last(), "the last row's tick").toBeFocused();
+  const jumped = await reading.look();
+  const next = reading.unseen();
+  expect(next, "a row not yet in view after ArrowUp").toBeDefined();
+  await expect(hintOf(page), "the hint after ArrowUp").toHaveText(
+    reading.seen() === 0 ? "Enter to see the plan" : "Enter to see the rest of the plan"
+  );
   await page.keyboard.press("Enter");
-  await page.waitForTimeout(200);
-  expect(reviews, "the reviews sent by an Enter just after the last scroll").toEqual([]);
-  await page.waitForTimeout(700);
-  await page.keyboard.press("Enter");
-  await expect
-    .poll(() => reviews.length, { message: "the reviews sent 600 ms after the last scroll" })
-    .toBe(1);
+  const after = await reading.look();
+  expect(after.scrolled, "the view after Enter on the last row").not.toBe(jumped.scrolled);
+  const row = after.rows.find((one) => one.id === next);
+  expect(
+    row !== undefined && row.bottom > after.top && row.top < after.bottom,
+    `row ${next ?? ""}, the first not yet in view, after Enter on the last row`
+  ).toBe(true);
+  await page.waitForTimeout(800);
+  expect(reviews, "the reviews sent by Enter on the last row").toEqual([]);
+  await readsThrough(page, reading, 18, reviews, "after ArrowUp");
 });
 
 test("on a phone Close shuts a bar with no run open @phone-only", async ({ page }) => {

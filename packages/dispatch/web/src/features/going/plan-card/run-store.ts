@@ -74,8 +74,20 @@ export function owesStop(id: string, owed: boolean): void {
   else stopsOwed.delete(id);
 }
 
+const runsGone = new Set<string>();
+
+export function runIsGone(id: string): boolean {
+  return runsGone.has(id);
+}
+
+export function markGone(id: string): void {
+  runsGone.add(id);
+  stopsOwed.delete(id);
+}
+
 export function resetKeptRun(): void {
   choices = new Map();
   stopsOwed.clear();
+  runsGone.clear();
   told(NONE);
 }

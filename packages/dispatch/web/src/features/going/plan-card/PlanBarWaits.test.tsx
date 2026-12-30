@@ -125,7 +125,7 @@ test("Continue after a stop whose calls failed sends that stop again before it c
     await send(bar, WAITING);
     await press("Stop");
     await settle(release);
-    expect(writes(bar, "PUT", STATE)).toHaveLength(2);
+    expect(writes(bar, "PUT", STATE)).toHaveLength(4);
     expect(started(bar)).toEqual([ASKED]);
     stop.down = false;
     const end = runView().querySelector<HTMLElement>("[data-plan-end]");
@@ -133,7 +133,7 @@ test("Continue after a stop whose calls failed sends that stop again before it c
     await act(async () => within(end).getByRole("button", { name: "Continue" }).click());
     await flush();
     await tick(300, 50);
-    expect(writes(bar, "PUT", STATE)).toHaveLength(3);
+    expect(writes(bar, "PUT", STATE)).toHaveLength(5);
     expect(writes(bar, "POST", "/api/v2/going-runs").at(-1)).toEqual(
       expect.objectContaining({ continues: "run-1", words: WAITING })
     );
@@ -166,7 +166,7 @@ test("words sent after a Stop that failed stop the run once more, then continue 
   }
 });
 
-test("Escape while a follow-up waits for the run's stop closes the card, and the follow-up is never sent", async () => {
+test("Escape while a follow-up waits for the run's stop closes the card, never sends the follow-up, and gives its words back to the box", async () => {
   const bar = openBar();
   const stop = stopLine(bar);
   const held = Promise.withResolvers<void>();
@@ -180,6 +180,7 @@ test("Escape while a follow-up waits for the run's stop closes the card, and the
     await settle(() => held.resolve());
     expect(started(bar)).toEqual([ASKED]);
     expect(screen.queryByTestId("plan-run")).toBeNull();
+    expect(box().value).toBe(WAITING);
   } finally {
     held.resolve();
     bar.restore();
@@ -220,6 +221,101 @@ test("Stop while a follow-up waits for the run's stop sends no follow-up and giv
     await bar.user.keyboard("{Enter}");
     await flush();
     await tick(300, 50);
+    expect(started(bar)).toEqual([ASKED, WAITING]);
+  } finally {
+    held.resolve();
+    bar.restore();
+  }
+});
+
+async function continueAfterFailedStops(bar: Bar, stop: StopLine): Promise<() => void> {
+  refuseWhileRunning(bar);
+  stop.down = true;
+  const release = holdFirstStart(bar);
+  await send(bar, ASKED);
+  await press("Stop");
+  await send(bar, WAITING);
+  await press("Stop");
+  await settle(release);
+  expect(writes(bar, "PUT", STATE)).toHaveLength(4);
+  stop.down = false;
+  const held = Promise.withResolvers<void>();
+  stop.hold = held.promise;
+  const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+  if (end === null) throw new Error("the stopped card says nothing");
+  await act(async () => within(end).getByRole("button", { name: "Continue" }).click());
+  await flush();
+  expect(writes(bar, "PUT", STATE)).toHaveLength(5);
+  return () => held.resolve();
+}
+
+test("Stop while a Continue waits for the stop it owes sends no request, also after that stop answers", async () => {
+  const bar = openBar();
+  const stop = stopLine(bar);
+  let release: () => void = () => undefined;
+  try {
+    release = await continueAfterFailedStops(bar, stop);
+    await press("Stop");
+    await settle(release);
+    expect(started(bar)).toEqual([ASKED]);
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("closing the bar while a Continue waits for the stop it owes sends no request, also after that stop answers", async () => {
+  const bar = openBar();
+  const stop = stopLine(bar);
+  let release: () => void = () => undefined;
+  try {
+    release = await continueAfterFailedStops(bar, stop);
+    bar.reopen();
+    await flush();
+    await settle(release);
+    expect(started(bar)).toEqual([ASKED]);
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("a stop that Dispatch answers with no such run owes nothing, and the card sends the next words as a new run", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    bar.answers.set(`PUT ${STATE}`, () => {
+      throw new ApiError(404, { code: "GOING_RUN_NOT_FOUND", error: "The run was not found." });
+    });
+    await press("Stop");
+    expect(writes(bar, "PUT", STATE)).toHaveLength(1);
+    await send(bar, WAITING);
+    await tick(300, 50);
+    expect(started(bar)).toEqual([ASKED, WAITING]);
+    expect(writes(bar, "POST", "/api/v2/going-runs").at(-1)).not.toHaveProperty("continues");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a follow-up that Dispatch refuses as not the latest is not sent again once the bar has closed", async () => {
+  const bar = openBar();
+  stopLine(bar);
+  const starts = startsOf(bar);
+  const held = Promise.withResolvers<void>();
+  bar.answers.set(STARTS, async (body: unknown) => {
+    if (Reflect.get(body as object, "continues") === undefined) return starts(body);
+    await held.promise;
+    throw new ApiError(409, { code: "GOING_RUN_NOT_LATEST", error: "A later run follows it." });
+  });
+  try {
+    await startRun(bar);
+    await send(bar, WAITING);
+    await tick(300, 50);
+    expect(started(bar)).toEqual([ASKED, WAITING]);
+    bar.reopen();
+    await flush();
+    await settle(() => held.resolve());
     expect(started(bar)).toEqual([ASKED, WAITING]);
   } finally {
     held.resolve();

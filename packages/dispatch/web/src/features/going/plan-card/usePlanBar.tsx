@@ -25,7 +25,7 @@ import {
   TurnView,
   undoneWords,
 } from "./PlanCard";
-import type { Choices, NotKept } from "./plan-review";
+import { approveHeld, type Choices, type NotKept, rowsAnew } from "./plan-review";
 import { partsText, planCount, rowView } from "./plan-rows";
 import { type Asked, heardOf, NO_FACTS, runOf, type TurnFacts } from "./plan-turns";
 import {
@@ -42,6 +42,7 @@ import {
   keepDraft,
   keepRun,
   keptRuns,
+  runIsGone,
   type KeptRun as StoredRun,
   stopOwed,
   subscribeKeptRuns,
@@ -79,11 +80,16 @@ export interface PlanBarInput {
   readonly words: string;
 }
 
+export interface BarHint {
+  readonly enter: boolean;
+  readonly words: string;
+}
+
 export interface PlanBar {
   readonly head: { readonly issue: string | undefined; readonly title: string } | undefined;
   readonly box:
     | {
-        readonly enter: string;
+        readonly hint: BarHint;
         readonly label: string;
         readonly onChange: (value: string) => void;
         readonly placeholder: string;
@@ -108,6 +114,7 @@ interface Ticket {
   ending?: Promise<string | undefined>;
   held: boolean;
   moved: boolean;
+  pending: boolean;
   sent?: { readonly id: string | undefined };
   readonly at: number;
   readonly card: Card;
@@ -118,6 +125,7 @@ interface Ticket {
   readonly typed: string;
   readonly waits: Ticket | undefined;
   readonly words: string;
+  waiting?: string;
 }
 
 interface Shown {
@@ -264,34 +272,79 @@ function showNewest(view: HTMLElement): void {
   view.scrollTop += turn.getBoundingClientRect().top - view.getBoundingClientRect().top;
 }
 
-type PlanAt = "away" | "end" | "more";
+type Read = "none" | "some" | "all";
 
-const ENTER_ON_PLAN: Readonly<Record<PlanAt, string>> = {
-  away: "to see the plan",
-  end: "to approve",
-  more: "to see the rest of the plan",
+const READ_ON: Readonly<Record<Exclude<Read, "all">, string>> = {
+  none: "to see the plan",
+  some: "to see the rest of the plan",
 };
+
+const SEND_HINT: BarHint = { enter: true, words: "to send" };
+
+function hintOf(read: Read, held: string | undefined, readable: boolean): BarHint {
+  if (read !== "all") return { enter: true, words: READ_ON[read] };
+  if (held !== undefined) return { enter: false, words: held };
+  return readable ? { enter: true, words: "to approve" } : { enter: false, words: "" };
+}
+
+interface Marks {
+  readonly bottom: boolean;
+  readonly top: boolean;
+}
+
+interface Reading {
+  marks: Map<number, Marks>;
+  plan: ChangePlan | undefined;
+  run: string | undefined;
+}
+
+interface PlanView {
+  readonly bottom: number;
+  readonly rows: readonly HTMLElement[];
+  readonly start: number;
+  readonly top: number;
+}
 
 const LINE_PX = 20;
 
-function planPlace(view: HTMLElement): {
-  readonly at: PlanAt;
-  readonly gap: number;
-  readonly page: number;
-} {
+function planView(view: HTMLElement): PlanView | undefined {
   const plan = view.querySelector<HTMLElement>("[data-plan-now]");
-  if (plan === null) return { at: "away", gap: 0, page: 0 };
+  if (plan === null) return undefined;
   const shown = view.getBoundingClientRect();
   const foot = plan.querySelector<HTMLElement>("[data-plan-foot]")?.getBoundingClientRect();
-  const bottom = foot === undefined ? shown.bottom : Math.min(shown.bottom, foot.top);
-  const rows = plan.querySelectorAll<HTMLElement>("[data-plan-row]");
-  const head = plan.querySelector<HTMLElement>("header") ?? plan;
-  const first = (rows[0] ?? head).getBoundingClientRect();
-  const last = (rows[rows.length - 1] ?? head).getBoundingClientRect();
-  const gap = last.bottom - bottom;
-  const page = bottom - shown.top;
-  if (first.top > bottom || last.bottom < shown.top) return { at: "away", gap, page };
-  return { at: gap <= 1 ? "end" : "more", gap, page };
+  return {
+    bottom: foot === undefined ? shown.bottom : Math.min(shown.bottom, foot.top),
+    rows: [...plan.querySelectorAll<HTMLElement>("[data-plan-row]")],
+    start: plan.getBoundingClientRect().top,
+    top: shown.top,
+  };
+}
+
+function rowOf(element: HTMLElement): number {
+  return Number(element.getAttribute("data-plan-row"));
+}
+
+function seen(marks: Marks | undefined): boolean {
+  return marks?.top === true && marks.bottom;
+}
+
+function markRows(view: HTMLElement, marks: Map<number, Marks>): Read {
+  const place = planView(view);
+  if (place === undefined) return "none";
+  const shows = (y: number) => y >= place.top - 1 && y <= place.bottom + 1;
+  let count = 0;
+  for (const element of place.rows) {
+    const at = element.getBoundingClientRect();
+    const was = marks.get(rowOf(element));
+    const now = {
+      bottom: was?.bottom === true || shows(at.bottom),
+      top: was?.top === true || shows(at.top),
+    };
+    marks.set(rowOf(element), now);
+    if (seen(now)) count += 1;
+  }
+  if (count === place.rows.length) return "all";
+  return count === 0 ? "none" : "some";
 }
 
 function lineOf(element: HTMLElement): number {
@@ -299,15 +352,21 @@ function lineOf(element: HTMLElement): number {
   return Number.isFinite(line) && line > 0 ? line : LINE_PX;
 }
 
-function readOn(view: HTMLElement): boolean {
-  const { at, gap, page } = planPlace(view);
-  if (at === "end") return false;
-  if (at === "away") {
-    showNewest(view);
+function readOn(view: HTMLElement, marks: Map<number, Marks>): boolean {
+  const read = markRows(view, marks);
+  const place = planView(view);
+  const next = place?.rows.find((element) => !seen(marks.get(rowOf(element))));
+  if (place === undefined || next === undefined || read === "all") return false;
+  const at = next.getBoundingClientRect();
+  const line = lineOf(view);
+  if (marks.get(rowOf(next))?.top !== true) {
+    const fromStart = read === "none" && place.start > place.top && place.start < at.top;
+    view.scrollTop += fromStart ? place.start - place.top : at.top - place.top - line;
     return true;
   }
-  const line = lineOf(view);
-  view.scrollTop += Math.min(gap, Math.max(page - line, page / 2, line));
+  const page = Math.max(place.bottom - place.top - line, line);
+  view.scrollTop +=
+    at.bottom > place.bottom ? Math.min(at.bottom - place.bottom, page) : at.bottom - place.bottom;
   return true;
 }
 
@@ -433,7 +492,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }, []);
   useEffect(() => {
     if (id === undefined) return;
-    if (gone || (settled && !undoOpen && phase !== "question")) forgetRun(id);
+    if (gone || runIsGone(id) || (settled && !undoOpen && phase !== "question")) forgetRun(id);
   }, [gone, id, phase, settled, undoOpen]);
   useEffect(() => {
     if (shown !== undefined && phase === "question") input.inputRef.current?.focus();
@@ -448,7 +507,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }, [draft, id]);
   const planKey =
     id === undefined || plan === undefined ? undefined : `${id}:${plan.plan}:${plan.version}`;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (phase !== "review" || planKey === undefined || firstShown.current === planKey) return;
     firstShown.current = planKey;
     if (viewRef.current !== null) showNewest(viewRef.current);
@@ -465,12 +524,28 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }, [input.inputRef, phase]);
   const waits = waitShown && (phase === "landing" || local.busy !== undefined);
   if (waitShown && !waits) setWaitShown(false);
-  const [planAt, setPlanAt] = useState<PlanAt>("end");
+  const [read, setRead] = useState<Read>("all");
+  const reading = useRef<Reading>({ marks: new Map(), plan: undefined, run: undefined });
+  const marksNow = () => {
+    const was = reading.current;
+    if (
+      was.run !== id ||
+      was.plan === undefined ||
+      plan === undefined ||
+      was.plan.plan !== plan.plan
+    ) {
+      reading.current = { marks: new Map(), plan, run: id };
+    } else if (was.plan !== plan) {
+      for (const row of rowsAnew(was.plan, plan)) was.marks.delete(row);
+      was.plan = plan;
+    }
+    return reading.current.marks;
+  };
   const reviewing = shown !== undefined && phase === "review";
   useLayoutEffect(() => {
     const view = viewRef.current;
     if (view === null || !reviewing) return;
-    const look = () => setPlanAt(planPlace(view).at);
+    const look = () => setRead(markRows(view, marksNow()));
     look();
     view.addEventListener("scroll", look, { passive: true });
     window.addEventListener("resize", look);
@@ -481,7 +556,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   });
   const enterOnPlan = () => {
     const view = viewRef.current;
-    if (view !== null && readOn(view)) {
+    if (view !== null && readOn(view, marksNow())) {
       live.holdRead();
       return;
     }
@@ -521,6 +596,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       key,
       line,
       moved: false,
+      pending: true,
       said: said ?? [words],
       typed,
       waits: after === undefined ? undefined : from,
@@ -539,10 +615,19 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       ticket,
     });
     const send = (id: string | undefined) => {
-      const go = () => startChangeRun({ context, continues: id, key, line, words }, input.login);
-      const owed = [...card.facts.runs.keys()].filter((run) => run !== id && stopOwed(run));
+      const go = () => {
+        if (!mayGo(ticket)) return Promise.reject(new Error(CLOSED_BEFORE_SENT));
+        ticket.pending = false;
+        const continued = id === undefined || runIsGone(id) ? undefined : id;
+        return startChangeRun({ context, continues: continued, key, line, words }, input.login);
+      };
+      const owed = [...card.facts.runs.keys()].filter((run) => stopOwed(run));
       if (owed.length === 0) return go();
-      return Promise.all(owed.map((run) => stopChangeRun(run, input.login))).then(go);
+      const paid =
+        owed.length === 1
+          ? stopChangeRun(owed[0] ?? "", input.login)
+          : Promise.all(owed.map((run) => stopChangeRun(run, input.login)));
+      return paid.then(go);
     };
     if (after === undefined) ticket.sent = { id: direct };
     const asked =
@@ -553,7 +638,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             const stopped = from === undefined ? undefined : runOf(card.facts, from.at);
             ticket.sent = { id: base === undefined && !carries ? undefined : (stopped ?? base) };
             setShown((current) => (current?.ticket === ticket ? { ...current } : current));
-            if (!mayGo(ticket)) return Promise.reject(new Error(CLOSED_BEFORE_SENT));
             return send(ticket.sent.id);
           });
     asked.then(
@@ -592,7 +676,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       (error: unknown) => {
         if (ticket.cancelled) return;
         if (runNotLatest(error) && ticket.sent?.id !== undefined) {
-          if (!mayGo(ticket)) return;
           start({
             choices,
             context,
@@ -631,7 +714,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const was = phase;
     const { earlier, ticket } = shown;
     ticket.moved = true;
+    ticket.waiting = request.words;
     void live.endBeforeNext().then((done: boolean) => {
+      ticket.waiting = undefined;
       if (!done || !mayGo(ticket)) {
         if (!mounted.current || ticket.cancelled) return;
         ticket.held = false;
@@ -688,14 +773,15 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
 
   const leave = (keep = false) => {
     if (shown === undefined) return;
-    shown.ticket.cancelled = true;
+    const { ticket } = shown;
+    ticket.cancelled = true;
     if (shown.id !== undefined) {
       if (!keep) forgetRun(shown.id);
       void stopChangeRun(shown.id, input.login).catch(() => undefined);
     }
     setShown(undefined);
     setDraft("");
-    input.onReturn(shown.ticket.typed);
+    input.onReturn(ticket.waiting ?? (ticket.pending ? ticket.words : ticket.typed));
   };
 
   const stopWorking = () => {
@@ -732,6 +818,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         key: newSendKey(),
         line: "do",
         moved: false,
+        pending: false,
         said: [],
         typed: kept.typed,
         waits: undefined,
@@ -1007,7 +1094,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   return {
     head: { issue: shown.context.issue === "" ? undefined : shown.context.issue, title: asked },
     box: {
-      enter: draft.trim() === "" && phase === "review" ? ENTER_ON_PLAN[planAt] : "to send",
+      hint:
+        draft.trim() !== "" || phase !== "review"
+          ? SEND_HINT
+          : hintOf(read, approveHeld(plan?.rows ?? [], live.ticks, live.edits), live.readable),
       label: shownPhase === "question" ? "Answer, or say what to change" : "Say what to change",
       onChange: setDraft,
       placeholder: shownPhase === "question" ? ANSWER_OR_SAY : SAY_WHAT_TO_CHANGE,

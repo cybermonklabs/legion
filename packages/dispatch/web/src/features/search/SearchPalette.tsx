@@ -1143,8 +1143,14 @@ function PaletteDialog({
         value={changeBar.box?.value ?? query}
       />
       {runOpen ? (
-        <p className={`mt-1 text-right text-xs ${textMutedOnSurface}`}>
-          <Kbd>Enter</Kbd> {changeBar.box?.enter}
+        <p className={`mt-1 min-h-4 text-right text-xs ${textMutedOnSurface}`}>
+          {changeBar.box?.hint.enter === false ? (
+            changeBar.box.hint.words
+          ) : (
+            <>
+              <Kbd>Enter</Kbd> {changeBar.box?.hint.words}
+            </>
+          )}
         </p>
       ) : null}
     </div>
