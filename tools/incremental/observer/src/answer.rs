@@ -716,8 +716,23 @@ pub fn host(what: &str) -> Got {
                     words.join(" ")
                 }
             }
-            // Whether standard error is one, which the work has from the client.
-            "terminal" => if isatty(2) == 1 { "yes" } else { "no" }.to_owned(),
+            // Whether standard error is one, and whether the session has one, which a program opens as `/dev/tty`. The work has
+            // both from the client. Mostly both are so or neither is, as at a prompt or in a Job.
+            "terminal" => {
+                let its = open(c"/dev/tty".as_ptr(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+                if its >= 0 {
+                    close(its);
+                } else if [EMFILE, ENFILE, EINTR].contains(&errno()) {
+                    return Got::Unknown;
+                }
+                let said = match (isatty(2) == 1, its >= 0) {
+                    (true, true) => "yes",
+                    (false, false) => "no",
+                    (true, false) => "yes, and /dev/tty opens none",
+                    (false, true) => "no, and /dev/tty opens one",
+                };
+                said.to_owned()
+            }
             // How many processors the work may use, not which: the kernel may move it between them at any moment.
             "cpus" => {
                 let mut may: cpu_set_t = std::mem::zeroed();
