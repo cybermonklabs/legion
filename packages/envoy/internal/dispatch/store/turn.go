@@ -597,8 +597,11 @@ func beginTurnSavepoint(ctx context.Context, tx pgx.Tx, root *turnTx) (pgx.Tx, e
 }
 
 func (t *turnTx) Commit(ctx context.Context) error {
-	defer t.writer.queue.end(t.writer.turn)
-	return t.Tx.Commit(ctx)
+	err := t.Tx.Commit(ctx)
+	if t.opening = err != nil; err == nil {
+		t.writer.queue.end(t.writer.turn)
+	}
+	return err
 }
 
 func (t *turnTx) Rollback(ctx context.Context) error {
