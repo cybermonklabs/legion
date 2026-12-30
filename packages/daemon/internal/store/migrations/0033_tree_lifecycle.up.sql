@@ -141,8 +141,7 @@
 --
 --      kubectl -n <namespace> get sandboxes -l 'legion.dev/project=<project>,!legion.dev/probe'
 --
---      select token, state from claims
---       where project = '<project>' and locator->>'runtime' = 'sandbox';
+--      select token, state from claims where project = '<project>' and locator->>'runtime' = 'sandbox';
 --
 --    The query lists every claim that records a Sandbox locator at all, which is stricter than the
 --    boot check: on the earlier release every such locator is a per-claim one.
