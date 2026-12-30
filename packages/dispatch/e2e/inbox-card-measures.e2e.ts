@@ -789,6 +789,7 @@ const ASSIGN_ROOM = 1024;
 const KIND_WORD_ROOM = 816;
 const SNOOZED_WORDS_ROOM = 576;
 const TIGHT_ROOM = 592;
+const UNSNOOZE_WORD_ROOM = 640;
 
 function headSpace(card: Locator): Promise<number> {
   return card.evaluate((frame) => {
@@ -1378,8 +1379,17 @@ async function expectShare(
   card: Locator,
   at: string,
   share: number,
-  numbers: Record<string, number>
+  numbers: Record<string, number>,
+  finger: boolean
 ): Promise<void> {
+  if (finger) {
+    expect.soft(await takenFaces(card), `${at}: the faces another press area takes`).toEqual([]);
+    for (const { bottom, left, name, right, top } of await pressAreas(card, HEAD_CONTROLS)) {
+      numbers[`${name} press ${at}`] = right - left;
+      expect.soft(bottom - top, `${at}: the height ${name} takes`).toBeGreaterThanOrEqual(44);
+      expect.soft(right - left, `${at}: the width ${name} takes`).toBeGreaterThanOrEqual(44);
+    }
+  }
   const read = await readTitledHead(card);
   const line = await readControlsLine(card);
   numbers[`head ${at}`] = Math.round(read.head);
@@ -1395,8 +1405,8 @@ async function expectShare(
   });
 }
 
-// SLOW(>=2s): eight states seeded on unowned P1 issues, each read in the drawer at 1440, 1024 and 800 px with a mouse and with a finger, and in the reading pane at 1024 px.
-test("in every state of an item on an unowned P1 issue the key and title keep at least 25% of the head in the drawer at 1440, 1024 and 800 px with a mouse and with a finger, and 30% in the reading pane at 1024 px", async ({
+// SLOW(>=2s): eight states seeded on unowned P1 issues, each read with a mouse and with a finger in the drawer at 1440, 1024 and 800 px and in the reading pane at 1024 px.
+test("in every state of an item on an unowned P1 issue the key and title keep at least 25% of the head in the drawer at 1440, 1024 and 800 px and 30% in the reading pane at 1024 px, with a mouse and with a finger, and a finger presses every control of the head over 44 by 44 px", async ({
   browser,
 }, testInfo) => {
   const states = await seedStates();
@@ -1421,16 +1431,20 @@ test("in every state of an item on an unowned P1 issue the key and title keep at
             await card.evaluate((node) => node.scrollIntoView({ block: "center" }));
             await frames(page, 4);
             const at = `the drawer at ${width} px with a ${pointer}, ${item.at}`;
-            await expectShare(card, at, 0.25, numbers);
+            await expectShare(card, at, 0.25, numbers, pointer === "finger");
           }
         }
-        if (pointer === "mouse") {
-          await page.setViewportSize({ height: 900, width: 1024 });
-          for (const item of states) {
-            const card = await openItem(page, item, "/?assignee=everyone");
-            await frames(page, 4);
-            await expectShare(card, `the reading pane at 1024 px, ${item.at}`, 0.3, numbers);
-          }
+        await page.setViewportSize({ height: 900, width: 1024 });
+        for (const item of states) {
+          const card = await openItem(page, item, "/?assignee=everyone");
+          await frames(page, 4);
+          await expectShare(
+            card,
+            `the reading pane at 1024 px with a ${pointer}, ${item.at}`,
+            0.3,
+            numbers,
+            pointer === "finger"
+          );
         }
       } finally {
         await context.close();
@@ -1584,7 +1598,7 @@ test("beside Dismiss in the narrowest pane, and beside Pin in an issue's Threads
       for (const [width, beside, control] of [
         [1024, "Dismiss", "[data-inbox-dismiss]"],
         [1280, "Dismiss", "[data-inbox-dismiss]"],
-        [1728, "Pin", "[data-card-pin]"],
+        [1536, "Pin", "[data-card-pin]"],
       ] as const) {
         await page.setViewportSize({ height: 900, width });
         const at = `${width} px with a ${pointer}, beside ${beside}`;
@@ -1600,6 +1614,12 @@ test("beside Dismiss in the narrowest pane, and beside Pin in an issue's Threads
         const { lines, shown } = await readSnoozedHead(card);
         const row = await readControlsLine(card);
         const space = await headSpace(card);
+        if (beside === "Pin") {
+          expect(
+            [space >= TIGHT_ROOM, space < UNSNOOZE_WORD_ROOM],
+            `${at}: a head of ${space} px has room for Pin and none for Un-snooze's word`
+          ).toEqual([true, true]);
+        }
         expect
           .soft(
             { assign: row.assign, clear: row.clear, lines, rows: row.lines },
