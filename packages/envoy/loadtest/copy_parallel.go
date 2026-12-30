@@ -71,7 +71,7 @@ var copyBoundaryTriggers = map[string]string{"workflow_run_launches": "workflow_
 // boundary is among them only where the multiply maps that boundary: elsewhere its pause would leave
 // a replica the source's own number.
 func (mp *copyMultiplier) namedTriggers() []string {
-	names := slices.Concat(copyVectorTriggers(), copyOwedTriggers, copyReviewPinTriggers, copyStepOrderTriggers, copyWrittenVersionTriggers)
+	names := slices.Concat(copyVectorTriggers(), copyOwedTriggers, copyReviewPinTriggers, copyStepOrderTriggers, copyUpkeepTriggers, copyWrittenVersionTriggers)
 	for _, table := range mp.boundaries {
 		names = append(names, copyBoundaryTriggers[table])
 	}
@@ -79,6 +79,11 @@ func (mp *copyMultiplier) namedTriggers() []string {
 }
 
 var copyStepOrderTriggers = []string{"workflow_step_link_insert", "workflow_step_node_insert"}
+
+// copyUpkeepTriggers mark the inserted rows for the server's search upkeep. That of issues also locks
+// each issue's row of search_upkeep_window_slots until its shard commits. The copy empties the marks,
+// and the server counts the replicas in its first count (settleNewerTables).
+var copyUpkeepTriggers = []string{"search_upkeep_handoffs_insert", "search_upkeep_issues_insert"}
 
 // pauseQuietTriggers commits the triggers' pause, which every connection of the multiply then
 // reads, and keeps the mode of each for resumeQuietTriggers.
