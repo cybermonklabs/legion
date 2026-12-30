@@ -94,7 +94,7 @@ func (s *server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, 
 				"so give a person's email; the default cannot be cleared")
 		return "", false
 	}
-	assignee, err := s.AllowedLogin(r.Context(), sent)
+	assignee, err := core.AllowedLogin(r.Context(), s.Deps.Store.Pool, sent)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return "", false
