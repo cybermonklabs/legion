@@ -2072,8 +2072,8 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 	}
 	// fenced is the fingerprint the last refusal ended on. The next refusal starts from it, so the
 	// stretch from one refusal to the next must write nothing too, and a refusal takes one
-	// fingerprint where it took two. Every other step of the test sets it to nil, and the next
-	// refusal then takes a fingerprint of its own first.
+	// fingerprint where it took two. Each step that writes, or sends a request that may write, sets
+	// it to nil, and the next refusal then takes a fingerprint of its own first.
 	var fenced map[string]string
 	firstPage := func(t *testing.T, login, path, query string) continued {
 		t.Helper()
