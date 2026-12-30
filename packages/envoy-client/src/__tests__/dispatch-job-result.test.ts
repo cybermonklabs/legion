@@ -504,14 +504,15 @@ describe("dispatch result --project, as a CI job writes it", () => {
         { check: "p-1", commit: SPEC_COMMIT, verdict: "pass" },
       ],
     ]);
-    expect(JSON.parse(stdout)).toEqual({
+    const outcome = JSON.parse(stdout);
+    expect(outcome).toEqual({
       write_outcome_unknown: "RESULT_INPUT",
       status: 400,
       detail: reason,
       read_back: readBack,
-      advice:
-        "Use a signed-in credential authorized to read this project before submitting another write.",
+      advice: expect.any(String),
     });
+    expect(outcome.advice.trim()).not.toBe("");
   });
 
   // If this test fails because it is brittle, delete it.

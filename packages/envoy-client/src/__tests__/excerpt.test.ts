@@ -78,6 +78,21 @@ test.each([
   expect(quoted).not.toContain(proof.slice(0, 12));
 });
 
+test.each([
+  [
+    "an absolute URL whose query value ends in punctuation",
+    "https://login.example.invalid/welcome",
+    ",;).",
+  ],
+  ["a document-relative path", "accounts/sign-in", ""],
+  ["a dot-relative path", "../accounts/sign-in", ""],
+  ["a root-relative path with legal punctuation", "/accounts;mode=member/team's/sign-in", ""],
+] as const)("an excerpt hides the query value of %s and keeps the path", (_as, path, tail) => {
+  const value = `${fixtureSecret("query")}${tail}`;
+  const shown = excerpt(`Sign in at ${path}?code=${value} then contact support.`, []);
+  expect(shown).toBe(`Sign in at ${path}?code=[redacted] then contact support.`);
+});
+
 // If this test fails because it is brittle, delete it.
 test("the JWS pattern does bounded work on twenty pages that start a JWS at every fourth character", () => {
   for (let page = 0; page < 20; page += 1) {

@@ -494,9 +494,12 @@ test.each([
 test.each([
   ["/accounts;mode=member/sign-in", ""],
   ["/accounts!private/team's/sign-in", "'"],
+  ["./sign-in", ""],
+  ["../accounts/sign-in", ""],
+  ["accounts/sign-in", ""],
 ])("the raw CLI hides query values in a relative sign-in path %s", async (path, quote) => {
   const token = fixtureSecret("sent");
-  const query = fixtureSecret("query");
+  const query = `${fixtureSecret("query")},;).;`;
   let requests = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -518,8 +521,39 @@ test.each([
     expect(shown.exit).toBe(1);
     const diagnostic = shown.stdout + shown.stderr;
     expect(diagnostic).not.toContain(query.slice(-10));
+    expect(diagnostic).not.toContain(",;).;");
     expect(diagnostic).toContain(`${quote}${path}?code=`);
-    expect(diagnostic).toContain(`${quote}. Contact support for help.`);
+    expect(diagnostic).toContain("Contact support for help.");
+    if (quote) expect(diagnostic).toContain("'. Contact support for help.");
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("the raw CLI masks punctuation at the end of an absolute URL query value", async () => {
+  const token = fixtureSecret("sent");
+  const querySuffix = ",;).;";
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () =>
+      Response.json(
+        {
+          code: "ISSUE_INPUT",
+          error:
+            `Sign in at https://login.example.invalid/welcome?code=${fixtureSecret("query")}${querySuffix} ` +
+            "then contact support.",
+        },
+        { status: 400 }
+      ),
+  });
+  try {
+    const shown = await runRawPost(server.url.origin, "/api/v1/issues", rawCreationBody, token);
+    const diagnostic = shown.stdout + shown.stderr;
+    expect(shown.exit).toBe(1);
+    expect(diagnostic).toContain("login.example.invalid/welcome?code=");
+    expect(diagnostic).toContain("then contact support.");
+    expect(diagnostic).not.toContain(querySuffix);
   } finally {
     server.stop(true);
   }
