@@ -10,7 +10,7 @@ import {
 } from "./dispatch-delivery.ts";
 import { dispatchProgress } from "./dispatch-progress.ts";
 import { records, row, scopeOf, timeline } from "./dispatch-source.ts";
-import { causeOf, dispatchWorkflow } from "./dispatch-workflow.ts";
+import { causeOf, dispatchWorkflow, type WorkflowObservation } from "./dispatch-workflow.ts";
 import { requireDispatchSession } from "./identity.ts";
 import type { FollowAction, FollowDue, FollowInspection } from "./types.ts";
 
@@ -102,15 +102,22 @@ export function createDispatchInspector(
     const events = await timeline(get, scope);
     const progress = dispatchProgress(due, scope, ask, workOwner, replies, events);
     if (progress) return { progress };
-    const workflow =
-      scope.issue && due.step === "approval_progress"
-        ? await dispatchWorkflow(get, scope.issue, due, progressOnly)
-        : undefined;
+    let workflow: WorkflowObservation | undefined;
+    let workflowReadFailure: { error: unknown } | undefined;
+    if (scope.issue && due.step === "approval_progress") {
+      try {
+        workflow = await dispatchWorkflow(get, scope.issue, due, progressOnly);
+      } catch (error) {
+        if (progressOnly) throw error;
+        workflowReadFailure = { error };
+      }
+    }
     if (workflow?.progress) return { progress: workflow.progress };
     if (progressOnly) return {};
     const delivery = await dispatchDelivery(get, due, scope, target, mark, replies, events);
     let cause: FollowInspection["cause"];
     try {
+      if (workflowReadFailure) throw workflowReadFailure.error;
       const diagnosis =
         scope.issue && due.step !== "approval_progress" && !delivery.cause
           ? await dispatchWorkflow(get, scope.issue, due)

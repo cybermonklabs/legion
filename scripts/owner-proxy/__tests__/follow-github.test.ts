@@ -282,6 +282,15 @@ test.each([
   async ({ related, writer, unbound }) => {
     const shaUrl = `https://github.com/example/deploy/commit/${head}`;
     const comments: unknown[] = [];
+    if (writer === "deployer") {
+      comments.push({
+        id: 72,
+        commit_id: head,
+        user: { login: writer },
+        created_at: completed,
+        body: `@deployer Could you share the next step for [this deployment](${runUrl}#environment-8)?\n\n<!-- follow-older -->`,
+      });
+    }
     const posts: string[] = [];
     const responses = {
       [runPath]: { ...run(1, "completed", "failure"), pull_requests: related },

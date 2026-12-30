@@ -113,6 +113,7 @@ function fixture(
     unreadable?: boolean;
     projectDocument?: boolean;
     steps?: unknown[];
+    stepsUnreadable?: boolean;
     resolution?: unknown;
     identityFailure?: boolean;
     message?: Record<string, unknown>;
@@ -184,6 +185,7 @@ function fixture(
           versions: [],
         };
       if (path === "/api/v2/issues/OPS-17/steps?limit=200&offset=0") {
+        if (options.stepsUnreadable) throw new Error("Dispatch steps read failed");
         return { items: options.steps ?? [], total: null, limit: 200, offset: 0 };
       }
       if (options.message && path === `/api/v1/issues/OPS-17/messages/${options.message.id}`) {
@@ -387,6 +389,37 @@ test.each([true, false])(
       });
     } else {
       await expect(inspect(question, mark, config)).rejects.toThrow(`/api/v1/comments/${otherId}`);
+    }
+    expect(operations).toEqual([]);
+  }
+);
+
+test.each([true, false])(
+  "an approval keeps confirmed Inbox delivery when the workflow steps read fails (%s)",
+  async (delivered) => {
+    const reply = {
+      ...comment,
+      body: "Please start the next phase or update the approved document.",
+      mentions: [],
+      deliveries: [],
+    };
+    const { inspect, operations } = fixture({
+      kind: "approval",
+      stepsUnreadable: true,
+      replies: [reply],
+      events: [
+        issueEvent(72, 12, "comment.created", after, {
+          ...reply,
+          thread_logins: delivered ? ["maintainer@example.org"] : undefined,
+        }),
+      ],
+    });
+    if (delivered) {
+      expect(await inspect(approval, mark, config)).toEqual({
+        delivered: "dispatch://OPS-17/comment/672a6884-ab89-4c56-8b92-190040000003",
+      });
+    } else {
+      await expect(inspect(approval, mark, config)).rejects.toThrow("Dispatch steps read failed");
     }
     expect(operations).toEqual([]);
   }

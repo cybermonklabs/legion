@@ -60,9 +60,11 @@ export async function deploymentHandoff(
   const comments = await source.pages(`${path}?per_page=100`);
   if (commit && comments.some((comment) => comment.commit_id !== commit))
     throw new Error("GitHub returned comments for a different deployment commit");
+  const request = `Could you share the next step for [this deployment](${source.item.root}#environment-${source.item.environmentId})?`;
   const linked = comments.filter((entry) => {
     const body = stringField(entry, "body");
-    if (body.trimEnd().endsWith(`<!-- ${mark} -->`)) return false;
+    const reminder = /^@[a-z\d-]+ (.+)\r?\n\r?\n<!-- [\w-]+ -->$/i.exec(body.trimEnd());
+    if (reminder?.[1] === request) return false;
     return body.split(/[\s<>()[\]"']+/).some((link) => {
       const url = URL.parse(link);
       return (
@@ -88,7 +90,7 @@ export async function deploymentHandoff(
         comments,
         { root, path, commit },
         runOwner,
-        `Could you share the next step for [this deployment](${source.item.root}#environment-${source.item.environmentId})?`,
+        request,
         mark,
         due.decision.at,
         cause

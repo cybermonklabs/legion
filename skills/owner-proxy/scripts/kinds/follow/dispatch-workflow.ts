@@ -3,7 +3,7 @@ import { approvalVersions } from "./dispatch-progress.ts";
 import { type DispatchScope, type ReadPath, records, row, timeOf } from "./dispatch-source.ts";
 import type { FollowCause, FollowDue, FollowWitness } from "./types.ts";
 
-type WorkflowObservation = { progress?: FollowWitness; cause?: FollowCause };
+export type WorkflowObservation = { progress?: FollowWitness; cause?: FollowCause };
 
 export async function dispatchWorkflow(
   read: ReadPath,
