@@ -293,12 +293,9 @@ func TestARunThatSaysWhatItReadIsJudgedByThatAndItsEndByTheNamesInIt(t *testing.
 			case !sees && name == "names a hidden issue":
 				reply, events = "", nil
 			}
-			events = append(events, "end failed")
-			if sees {
-				events[len(events)-1] += " " + reason
-			}
-			if run.Reply != reply || (run.StopReason != nil) != sees {
-				t.Errorf("%s reads the run that %s as %s, want the reply %q and the reason told: %t", reader, name, res.Body, reply, sees)
+			events = append(events, "end failed "+core.GoingEndUnknown)
+			if run.Reply != reply || run.StopReason == nil || *run.StopReason != core.GoingEndUnknown {
+				t.Errorf("%s reads the run that %s as %s, want the reply %q and the end told as one Dispatch does not know", reader, name, res.Body, reply)
 			}
 			if got := plainEvents(t, told); !slices.Equal(got, events) {
 				t.Errorf("%s replays the run that %s as\n%q\nwant\n%q", reader, name, got, events)

@@ -278,7 +278,7 @@ func TestAPlanThatNamesAListedProjectByItsNameIsWithheldOnceItsReaderLosesIt(t *
 		t.Fatalf("control: while alice sees VAULT the plan answers HTTP %d and the run tells %s; want %q", code, said, name)
 	}
 	w.LeaveVault(t, private)
-	if code, said := runTells(t, w, path, false); code != http.StatusNotFound || strings.Contains(said, name) {
-		t.Errorf("after alice lost VAULT the plan that names it as %q answers HTTP %d and the run tells %s; want 404 and no %q", name, code, said, name)
+	if code, said := runTells(t, w, path, false); code != http.StatusOK || strings.Contains(said, name) {
+		t.Errorf("after alice lost VAULT the plan that names it as %q answers HTTP %d and the run tells %s; want the plan without %q", name, code, said, name)
 	}
 }

@@ -724,8 +724,8 @@ func TestARunMayRepeatANameThatStoodInTextItsReaderMayRead(t *testing.T) {
 			}
 		}
 		code, said := runTells(t, w, proposed, false)
-		if lost && (code != http.StatusNotFound || strings.Contains(said, title)) {
-			t.Errorf("after alice lost VAULT the plan made from the report answers HTTP %d and the run tells %s, want 404 and no %q", code, said, title)
+		if lost && (code != http.StatusOK || strings.Contains(said, title)) {
+			t.Errorf("after alice lost VAULT the plan made from the report answers HTTP %d and the run tells %s, want the plan without %q", code, said, title)
 		}
 		if !lost && (code != http.StatusOK || !strings.Contains(said, title)) {
 			t.Errorf("the plan that renames %s to the report's title answers HTTP %d and the run tells %s, want the plan with %q", renamed, code, said, title)
