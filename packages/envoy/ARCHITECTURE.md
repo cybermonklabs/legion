@@ -1030,25 +1030,25 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A pull request that has not merged is credited from the commits its writes read, and its keys are filed and taken under the parser's version.
   An intake event or reconcile pass retains immutable verified history separately from an application's outcome, so same-pass backfill and replay defer after rejection, while a distinct completion can reuse messages after fresh metadata validates the same immutable identity, head, base and held-repository identity and a new guarded application wins.
 
-- A history that GitHub refuses for good, of 10,000 commits or more or whose comparison counts another number of commits than the merged pull request, completes the attribution of no row whose issue its commits can still decide, but a complete row of unknown origin stays complete and keeps its issue where a delivery step met the refusal.
+- A history that GitHub refuses for good, such as one of 10,000 commits or more, one whose comparison does not match the merged pull request, or one with a page that does not decode, completes the attribution of no row whose issue its commits can still decide, but a complete row of unknown origin stays complete and keeps its issue where a delivery step met the refusal.
   That read credits nobody from the cut list; a later results read at that head still can.
-  A merge or a partial delivery row whose history is refused so stores its delivery row all the same: every fact of GitHub's pull request answer, the issue its head row holds, and no session or commit key.
+  A merge or a partial delivery row whose history is refused so stores its delivery row all the same: every fact of GitHub's pull request answer, the issue its head row holds, no commit key, and no session but those the row already had.
   That row is neither partial nor unfetchable, so the metrics count it, and its attribution inputs stay stale, so the delivery backfill asks for them again.
   A delivery row whose inputs were already read takes only the pull request's facts from such a merge and keeps its sessions, its keys and, unless a cut list is certified to have given it, its issue.
   A delivery step stamps only the matching merged head read, with the same head, base and positive immutable pull and held-repository identities, while its judgement still depends on commits, its base is unambiguous and no unread mark is newer than its read.
-  An unmatched head, an ambiguous base or a newly linked issue remains eligible for an ordinary refresh, which judges the non-commit evidence even when the history remains permanently refused.
+  An unmatched head, an ambiguous base or an issue newly linked to the pull request itself remains eligible for an ordinary refresh, which judges the non-commit evidence even when the history remains permanently refused.
   An envelope that clears a cut-list credit preserves the unread mark its guarded head write left, including an older event's refusal and an ambiguous base in the same second.
   A permanently refused envelope rejudges attribution in the write transaction, so a direct issue link added during its GitHub read is applied or keeps the head due for a refresh.
-  The delivery backfill asks again after a back-off of 15 minutes to a day, or sooner where a head write changes the row's issue or inputs; a page that fails, or a walk that ends short of the comparison's count, leaves the rows unread for the next pass.
+  The delivery backfill asks again after a back-off of 15 minutes to a day, or sooner where a head write changes the row's issue or inputs; a page that fails in any other way, or a walk that ends short of the comparison's count, leaves the rows unread for the next pass.
   A refusal ends an event or puts off a row only once its write is stored, an event's delivery row in the same transaction, or where a newer write of the head, an event's or a read's, stands in its place: where a head's or a delivery step's write fails, or another write of the head overtakes a delivery step's, the event is handed back and the row stays for the next pass.
-  A redelivered merge whose effect a handling already stored reads the pull request again and drops its row where it left the delivery population, but reads no history and writes no second effect, because the effect's claim commits only with its delivery row.
+  A redelivered merge whose effect a handling already stored reads the pull request again and drops its row where GitHub's answer puts it outside the delivery population, but reads no history and writes no second effect, because the effect's claim commits only with its delivery row.
 
 - The title and body of a write older than a row with certified cut-list credit decide nothing, because they can have changed since, whether a late event or a lagging GitHub answer carries them.
-  The write judges the commits it read with the links and the task binding that Dispatch holds at that moment.
+  Such a write that says merged judges the commits it read with the links and the task binding that Dispatch holds at that moment; one that says open or closed changes nothing.
   A `Dispatch:` trailer of a commit replaces the credit at once: a row holds cut-list credit only where its own title, body, branch and links named nothing that outranks such a trailer.
   A weaker verdict, or one that lacks a repository ID, leaves the credit and its certificate, files the whole keys and leaves the row unread, so the next read of the current text decides it without another comparison.
-  An older event that read no commits, such as one whose body was cut or that names no head repository, leaves the row unread too, so an older write clears the credit only where its read of the commits failed.
-  An older event whose read of the commits failed for now leaves a credited row unread, but not a row that waits for a repository ID.
+  An older merged event that read no commits, such as one whose body was cut or that names no head repository, leaves the row unread too, so an older write clears the credit only where its read of the commits failed.
+  An older merged event whose read of the commits failed for now leaves a credited row unread, but not a row that waits for a repository ID.
   An older backfill or merge completion that replaces the cut-list credit leaves the delivery row's inputs stale, while an answer older than a head that already holds whole-history credit stores its text as fresh where it names that head's own issue.
   Where it names another, a long history is not applied and a short one is stored stale.
 

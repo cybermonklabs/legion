@@ -103,6 +103,6 @@ A failed send adds no observation, with two exceptions, which are timed and then
 A `check_states_owed` sample counts even where that write marks no issue, such as for a commit that no open pull request holds.
 Other writes that a webhook leads to are not timed.
 It includes time waiting in the stream and the intake's work before that commit, not time before the listener stored the webhook.
-A write that rolls back, a head older than the stored one, a repair's answer and a replayed message add no sample, and neither does a message with no stream timestamp.
+A write that rolls back, a head older than the stored one, unless its commits replace the credit of a cut list, a repair's answer and a replayed message add no sample, and neither does a message with no stream timestamp.
 The stream's clock and the Dispatch process's clock must agree.
 Both histograms clamp a negative duration to zero, so clock skew can hide or inflate latency.

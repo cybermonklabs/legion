@@ -792,11 +792,13 @@ These answers are not failures. The loop takes each one as data and goes on, so 
 - a delivery that GitHub no longer has (the sweep marks it expired);
 - a pull request or a workflow run that GitHub says is gone, or whose repository the App is no
   longer installed on (the delivery reconcile marks it as one it cannot fetch);
-- a merged pull request whose whole history GitHub cannot show, of 10,000 commits or more or whose
-  comparison counts another number of commits than the pull request (its merge or its partial row
-  is stored without the commits, and the delivery reconcile backs off its read of the row's
-  attribution inputs); a comparison whose pages end short of its own count is a failure, read again
-  next pass;
+- a merged pull request whose whole history GitHub cannot show: of 10,000 commits or more, whose
+  comparison does not match the pull request, or with a page that Dispatch cannot decode (its merge
+  or its partial row is stored without the commits, and the delivery reconcile backs off its read of
+  the row's attribution inputs); a comparison whose pages end short of its own count is a failure,
+  read again next pass;
+- a pull request that GitHub answers as another one than the stored one (the delivery reconcile
+  backs off its read);
 - a pull request whose history the attribution-input backfill's call budget for the pass cannot
   cover (it stays unread for a later pass);
 - a pull request head that GitHub no longer has, or of a repository the App cannot read (the
@@ -1014,8 +1016,8 @@ its first reading, and after GitHub no longer has the repository it read before.
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's reads, and in the metrics its writes too), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
   for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
   intakes), `commit_history` (a delivery read of a merged pull request's whole history past
-  the 250 commits that GitHub lists: the pages of the comparison of its base and head, and each
-  read of the pull request that is made for them or to check stored keys), `results` (results reads, including check-run listings only in legacy serving),
+  the 250 commits that GitHub lists: the pages of the comparison of its base and head, and the read
+  of the pull request that a head write makes for them or to check stored keys), `results` (results reads, including check-run listings only in legacy serving),
   `proxy` (the GitHub proxy), `api` (every other route of the API) and `rate_reading` (the reading itself).
   A call without an explicit caller is grouped under `source:<function>` when Dispatch can identify the initiating function, or `UNKNOWN` otherwise.
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
