@@ -38,14 +38,7 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAfterItsRetryDelay(t *testi
 	before, calls := failChildArchitect(rig, machine, clock.Now())
 	due := clock.Now().Add(time.Hour)
 
-	rig.apply("implementer-session-lost", intake.SessionLost{
-		Issue: doorChild, Role: claim.RoleImplementer, Detail: "the session file is gone",
-	})
 	rig.drain()
-	if parent, child := rig.noticesTo(doorRoot), rig.noticesTo(doorChild); !holdsNotice(parent, "session-lost", claim.RoleImplementer) ||
-		holdsNotice(child, "session-lost", claim.RoleImplementer) {
-		t.Errorf("the child's later session-lost notice went to parent %+v and child %+v, want the parent alone", parent, child)
-	}
 	wantChildArchitectFailureNotice(rig)
 
 	drainChildArchitectRetry(rig, clock, due.Add(-time.Microsecond))

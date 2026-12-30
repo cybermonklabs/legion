@@ -544,7 +544,7 @@ func (b *childArchitectBoard) daemonWrite(issue dispatch.Issue, status string) (
 			Message: fmt.Sprintf("the issue changed since the sequence you read: read %d, now %d", issue.LastSeq, row.LastSeq)}
 	}
 	b.commit(intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: row.LastSeq + 1, Type: "issue.updated", Status: status,
-		Title: row.Title, Parent: intake.ParentKey(row.Parent), Rank: row.Rank, Labels: row.Labels, ActorSession: dispatch.DaemonSession(issue.Key),
+		Title: row.Title, Parent: intake.ParentKey(row.Parent), Rank: row.Rank, Labels: issue.Labels, ActorSession: dispatch.DaemonSession(issue.Key),
 		StatusChanged: true})
 	return b.IssueRow(context.Background(), issue.Key)
 }
@@ -1075,6 +1075,15 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 				!strings.Contains(started[0].Reason, doorChild+" was admitted under "+doorRoot) ||
 				!strings.Contains(started[0].Reason, "Its own architect is queued") {
 				t.Fatalf("the architect of %s was published %+v, want one notice of %s's admission and its queued architect", tc.above, started, doorChild)
+			}
+			other := parent
+			if tc.above == parent {
+				other = doorRoot
+			}
+			for _, notice := range rig.noticesTo(other) {
+				if notice.Kind == "child-status" {
+					t.Fatalf("the non-owning architect of %s received the child's admission: %+v", other, notice)
+				}
 			}
 			for _, notice := range rig.noticesTo(doorChild)[1:] {
 				if notice.Kind == "child-status" || notice.Phase == phase.Admitted {
