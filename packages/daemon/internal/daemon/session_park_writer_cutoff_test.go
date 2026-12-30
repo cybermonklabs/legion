@@ -872,6 +872,7 @@ type parkGate struct {
 	what    string
 	entered chan struct{}
 	release chan struct{}
+	freed   sync.Once
 	left    chan error
 	taken   bool
 	at      time.Time
@@ -898,20 +899,26 @@ func (h *parkHolds) hook(o *overrides) {
 	o.checkLaunch, o.beforeStartTask, o.holdOutbox = h.checkLaunch, h.beforeStartTask, h.holdOutbox
 }
 
-func newParkGate(what string) *parkGate {
-	return &parkGate{what: what, entered: make(chan struct{}), release: make(chan struct{}), left: make(chan error, 1)}
+func newParkGate(t *testing.T, what string) *parkGate {
+	gate := &parkGate{what: what, entered: make(chan struct{}), release: make(chan struct{}), left: make(chan error, 1)}
+	t.Cleanup(gate.free)
+	return gate
 }
 
-func (h *parkHolds) armLaunch(token claim.Token, what string) *parkGate {
-	gate := newParkGate(what)
+func (g *parkGate) free() {
+	g.freed.Do(func() { close(g.release) })
+}
+
+func (h *parkHolds) armLaunch(t *testing.T, token claim.Token, what string) *parkGate {
+	gate := newParkGate(t, what)
 	h.mu.Lock()
 	h.launch[token] = gate
 	h.mu.Unlock()
 	return gate
 }
 
-func (h *parkHolds) armAssign(issue string, role claim.Role, what string) *parkGate {
-	gate := newParkGate(what)
+func (h *parkHolds) armAssign(t *testing.T, issue string, role claim.Role, what string) *parkGate {
+	gate := newParkGate(t, what)
 	h.mu.Lock()
 	h.assign[issue+"/"+string(role)] = gate
 	h.mu.Unlock()
@@ -1036,7 +1043,7 @@ func (p *parkWriterRig) heldQueuedStart(t *testing.T, h *parkHolds, tree admitte
 	token := p.implementerOf(t, tree)
 	team := p.liveWorkers(tree.root)
 	task := "the queued start of " + tree.root + "'s implementer, held before its final check"
-	gate := h.armLaunch(token, "queued start")
+	gate := h.armLaunch(t, token, "queued start")
 	p.queueStart(t, tree, task)
 	p.entered(t, gate, tree, token)
 	p.heldPark(t, h, tree, token)
@@ -1054,7 +1061,7 @@ func (p *parkWriterRig) heldRetry(t *testing.T, h *parkHolds, tree admittedParkT
 		t.Fatalf("read the process of %s's implementer: %v", tree.root, err)
 	}
 	team := p.liveWorkers(tree.root)
-	gate := h.armLaunch(token, "retry")
+	gate := h.armLaunch(t, token, "retry")
 	if err := syscall.Kill(worker.pid, syscall.SIGKILL); err != nil {
 		t.Fatalf("kill %s's implementer process %d: %v", tree.root, worker.pid, err)
 	}
@@ -1108,7 +1115,7 @@ func (p *parkWriterRig) heldWake(t *testing.T, h *parkHolds, tree admittedParkTr
 	}
 	t.Logf("the relaunch of %s's implementer waits in the wake pacing: %s", tree.root, waits[len(waits)-1])
 	p.heldPark(t, h, tree, token)
-	gate := h.armLaunch(token, "wait wake")
+	gate := h.armLaunch(t, token, "wait wake")
 	turned := time.Now()
 	h.pace.release()
 	p.entered(t, gate, tree, token)
@@ -1185,7 +1192,7 @@ func (p *parkWriterRig) heldAssignment(t *testing.T, h *parkHolds, tree admitted
 	}
 	team := p.liveWorkers(tree.root)
 	task := "the next attempt's task for " + tree.root + "'s running implementer, held before its delivery"
-	gate := h.armAssign(tree.root, claim.RoleImplementer, "first assignment")
+	gate := h.armAssign(t, tree.root, claim.RoleImplementer, "first assignment")
 	p.queueStart(t, tree, task)
 	p.entered(t, gate, tree, token)
 	t.Logf("the start row %d giving %q to %s's running implementer (process %d, launch generation %d) is held after its outbox stop check and before its delivery",
@@ -1193,7 +1200,7 @@ func (p *parkWriterRig) heldAssignment(t *testing.T, h *parkHolds, tree admitted
 	p.heldPark(t, h, tree, token)
 	launches := p.launches(tree)
 	released := time.Now()
-	close(gate.release)
+	gate.free()
 	if err := <-gate.left; err != nil {
 		t.Fatalf("premise: the held first assignment of %s left its hold by %v, not by the test's release", tree.root, err)
 	}
@@ -1230,7 +1237,13 @@ func (p *parkWriterRig) resumeServesOnce(t *testing.T, tree admittedParkTree, he
 		map[string]any{"status": "todo"}, signedInAsThePerson); status != http.StatusOK {
 		t.Fatalf("the person's move of %s to todo = %d %s, want 200", tree.root, status, answerNote(answer))
 	}
-	settled(t, p.api, "readmit "+tree.root+" after the person's resume", func(s api.State) bool { return slices.Contains(s.Admission.Active, tree.root) })
+	if !testwait.Holds(testwait.Bounded(t, 2*parkTakeWithin, testwait.Margin()), idleRigPoll, func() bool {
+		status, read := p.api.request(http.MethodGet, "/legion/v1/state", nil, true)
+		var state api.State
+		return status == http.StatusOK && json.Unmarshal(read, &state) == nil && slices.Contains(state.Admission.Active, tree.root)
+	}) {
+		t.Fatalf("premise: Legion did not readmit %s after the person's resume\nthe daemon's log lines naming %s:\n%s", tree.root, tree.root, p.logLines(tree.root, 120))
+	}
 	launches := p.launches(tree)
 	task := "the task of the start written after " + tree.root + "'s resume"
 	p.queueStart(t, tree, task)
@@ -1309,6 +1322,7 @@ func (p *parkWriterRig) entered(t *testing.T, gate *parkGate, tree admittedParkT
 func (p *parkWriterRig) heldPark(t *testing.T, h *parkHolds, tree admittedParkTree, token claim.Token) {
 	t.Helper()
 	h.holdCleanup(tree.root, true)
+	t.Cleanup(func() { h.holdCleanup(tree.root, false) })
 	var before int64
 	if err := p.pool.QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox").Scan(&before); err != nil {
 		t.Fatalf("read the last outbox row before %s's park: %v", tree.root, err)
@@ -1352,7 +1366,7 @@ func (p *parkWriterRig) heldLaunchStartsNothing(t *testing.T, h *parkHolds, tree
 	t.Helper()
 	launches, generation := p.launches(tree), gate.claim.Generation
 	released := time.Now()
-	close(gate.release)
+	gate.free()
 	if err := <-gate.left; err != nil {
 		t.Fatalf("premise: the held %s of %s left its hold by %v, not by the test's release: it never reached its final check", gate.what, tree.root, err)
 	}
