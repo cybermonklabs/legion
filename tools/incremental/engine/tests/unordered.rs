@@ -400,7 +400,8 @@ fn a_unit_does_not_wait_for_a_writer_that_needs_it_while_another_one_runs() {
 }
 
 /// `pack` needs `use`, and `use` reads where the plug-in says that `pack` writes: `use` can never come after `pack`, so
-/// it does not wait for it, and the run decides `use` first. The next run runs it, and it fails.
+/// it does not wait for it, and the run decides `use` first. Where `pack` then lists no unit that writes there any more, the
+/// same run decides `use` again: it runs, and it fails, and `pack`, which needs it, does not keep the end of its run.
 #[test]
 fn a_unit_that_reads_where_a_maker_writes_that_needs_it_is_decided_first() {
     let scratch = Scratch::new();
@@ -413,10 +414,11 @@ fn a_unit_that_reads_where_a_maker_writes_that_needs_it_is_decided_first() {
     assert_eq!(said["use"], Now::Waits("pack".to_owned()), "{said:?}");
     assert!(matches!(said["pack"], Now::Runs(_)), "{said:?}");
     let ends = scratch.drive(&mut plugin);
-    assert_eq!(ends["use"], KEPT, "{ends:?}");
-    assert!(matches!(ends["pack"], End::Ran(..)), "{ends:?}");
+    assert!(matches!(ends["use"], End::Failed(..)), "{ends:?}");
+    assert!(matches!(ends["pack"], End::CannotRun(_)), "{ends:?}");
     let next = scratch.drive(&mut plugin);
     assert!(matches!(next["use"], End::Failed(..)), "{next:?}");
+    assert!(matches!(next["pack"], End::CannotRun(_)), "{next:?}");
 }
 
 /// `pack` needs `r1`, and `r1` and `r2` read each other: nothing is ready, and the run takes those two, as each only turned
