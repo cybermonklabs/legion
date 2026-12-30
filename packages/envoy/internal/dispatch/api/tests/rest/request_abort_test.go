@@ -183,7 +183,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 			}
 			if !slices.ContainsFunc(apitest.ErrorLinesIn(written), func(line string) bool {
 				return strings.Contains(line, `msg="dispatch: API handler failed"`) &&
-					strings.Contains(line, "sqlstate=57014") && strings.Contains(line, "pathSessionOfThePerson")
+					strings.Contains(line, "sqlstate=57014") && strings.Contains(line, "followerWriter")
 			}) {
 				t.Errorf("the %s follower write with a live client logged no session-owner 57014 error:\n%s", kind, written)
 			}

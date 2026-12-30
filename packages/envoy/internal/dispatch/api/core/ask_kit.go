@@ -54,11 +54,11 @@ func (k AskKit) Writer(r *http.Request, supplied *model.Actor) (writer model.Act
 	if !ok {
 		return model.Actor{}, "", ErrNoAdmittedCaller
 	}
-	return k.ResolveRecordedActor(r, caller, human, supplied)
+	return k.resolveRecordedActor(r, caller, human, supplied)
 }
 
 func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Actor) {
-	NoteActorSession(r, session, supplied)
+	noteActorSession(r, session, supplied)
 }
 
 func (k AskKit) ChargeActing(r *http.Request, session string) {

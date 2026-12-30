@@ -13,6 +13,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -304,16 +305,19 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 			handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
 			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A session asks", "A spec")
 			token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
-			ask := func() *http.Request {
-				req := jsonRequest(t, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/asks", token.Token, map[string]any{
-					"question": "Which option?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}, "actor": namedActor,
+			ask := func(query, asking, key string) *http.Request {
+				req := jsonRequest(t, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/asks"+query, token.Token, map[string]any{
+					"question": "Which option?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
+					"actor": map[string]any{"kind": "session", "id": asking},
 				})
-				req.Header.Set("Idempotency-Key", "a-keyed-ask")
+				req.Header.Set("Idempotency-Key", key)
 				return req
 			}
 			measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated)
-			measured.Send(t, ask(), named)
-			measured.Send(t, ask(), named)
+			measured.Send(t, ask("", named, "a-keyed-ask"), named)
+			measured.Send(t, ask("", named, "a-keyed-ask"), named)
+			measured.Send(t, ask("", " "+named+" ", "a-padded-session"), named)
+			measured.Send(t, ask("?session="+url.QueryEscape(named), " "+named+" ", "a-padded-session-and-its-parameter"), named)
 		})
 	}
 
