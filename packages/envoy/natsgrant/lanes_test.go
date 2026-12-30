@@ -91,6 +91,7 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	ci := []string{"notifications.ci.>"}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
