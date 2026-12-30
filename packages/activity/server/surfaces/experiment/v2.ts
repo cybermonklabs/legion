@@ -45,6 +45,12 @@ const modelCodes = [
   "MODEL_UNAVAILABLE",
 ] as const satisfies readonly ProblemCode[];
 
+/**
+ * Why a comparison reads whole milliseconds: it cuts each selection into 4 periods and places the
+ * change against their bounds, and a bound finer than a millisecond would not divide exactly.
+ */
+const wholeMsReason = "a comparison cuts each selection into 4 exact periods";
+
 /** The `{key}` of a project route, or 400 `INVALID_PROJECT`. */
 function projectKey(key: string): string {
   if (!projectKeySchema.safeParse(key).success)
@@ -211,17 +217,17 @@ export function routes({ model }: { model: ReadModel }) {
           required: true,
           description: "The baseline: <KEY>/experiment:<id> for a project's label, or an ID.",
         }),
-        window: exactWindow(),
+        window: exactWindow("", `in whole milliseconds, because ${wholeMsReason}`),
         compare_experiment: text({
           description: "The compared experiment, in the same form; the baseline's when absent.",
         }),
-        compared: exactWindow("compare_"),
+        compared: exactWindow("compare_", `in whole milliseconds, because ${wholeMsReason}`),
         change_at: text({
-          description:
-            "An RFC 3339 time: the baseline ends at or before it, the compared starts at or after it.",
+          description: `An RFC 3339 time in whole milliseconds, because ${wholeMsReason}: the baseline ends at or before it, the compared starts at or after it.`,
         }),
       },
-      problems: ["INVALID_PROJECT", "PROJECT_NOT_FOUND", "NOT_FOUND", ...modelCodes],
+      // The comparison reads no project path key: a malformed experiment value is INVALID_QUERY.
+      problems: ["PROJECT_NOT_FOUND", "NOT_FOUND", ...modelCodes],
       schema: experimentComparisonSchema,
       async handle({ query }) {
         const baseline = comparedExperiment("experiment", query.experiment);
@@ -234,11 +240,19 @@ export function routes({ model }: { model: ReadModel }) {
             "INVALID_QUERY",
             "the two selections have different lengths: compare_to - compare_from must equal to - from"
           );
+        let changeAtMs: number | null = null;
         if (query.change_at !== null) {
           // The one shared parser, so a bad time is refused in Dispatch's words.
           const changeAt = utcNanos(query.change_at);
           if (typeof changeAt === "string")
             throw new ProblemError("INVALID_QUERY", changeAt, { members: { key: "change_at" } });
+          if (changeAt % nanosPerMs !== 0n)
+            throw new ProblemError(
+              "INVALID_QUERY",
+              `change_at must name a whole millisecond: ${wholeMsReason}`,
+              { members: { key: "change_at" } }
+            );
+          changeAtMs = Number(changeAt / nanosPerMs);
           if (baseline.project !== compared.project || baseline.id !== compared.id)
             throw new ProblemError(
               "INVALID_QUERY",
@@ -253,7 +267,7 @@ export function routes({ model }: { model: ReadModel }) {
           if (window.fromNs % nanosPerMs !== 0n || window.toNs % nanosPerMs !== 0n)
             throw new ProblemError(
               "INVALID_QUERY",
-              `${keys} must name whole milliseconds: a comparison cuts each selection into 4 exact periods`
+              `${keys} must name whole milliseconds: ${wholeMsReason}`
             );
           return window;
         };
@@ -273,7 +287,7 @@ export function routes({ model }: { model: ReadModel }) {
               from: query.compared.from,
               to: query.compared.to,
             },
-            changeAt: query.change_at === null ? null : Number(utcNanos(query.change_at)) / 1e6,
+            changeAt: changeAtMs,
           })) as unknown;
           return answer as ExperimentComparison;
         } catch (error) {

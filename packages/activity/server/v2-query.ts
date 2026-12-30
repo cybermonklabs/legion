@@ -70,9 +70,14 @@ export function hourInWindow(hourStart: number, window: ExactWindow): boolean {
 
 /**
  * A window under `<prefix>from` and `<prefix>to`, both required: the exact times the reader sends,
- * half-open, `from` before `to`, and 7 days or less (plan decision 7).
+ * half-open, `from` before `to`, and 7 days or less (plan decision 7). `precision` is how finely
+ * the route reads a bound, in its own words: `utcNanos` keeps nine fraction digits, and a route
+ * that needs less refuses the rest itself.
  */
-export function exactWindow(prefix = ""): QueryField<ExactWindow> {
+export function exactWindow(
+  prefix = "",
+  precision = "to the nanosecond, with up to nine fraction digits"
+): QueryField<ExactWindow> {
   const [fromKey, toKey] = [`${prefix}from`, `${prefix}to`];
   const bound = (given: URLSearchParams, key: string) => {
     const raw = single(given, key);
@@ -111,7 +116,7 @@ export function exactWindow(prefix = ""): QueryField<ExactWindow> {
         name,
         in: "query",
         required: true,
-        description: `${what}: an RFC 3339 time with an offset, to the millisecond, such as ${exampleTime}. The window [${fromKey}, ${toKey}) is 7 days or less.`,
+        description: `${what}: an RFC 3339 time with an offset, ${precision}, such as ${exampleTime}. The window [${fromKey}, ${toKey}) is 7 days or less.`,
         schema: { type: "string", format: "date-time" },
       })),
   };

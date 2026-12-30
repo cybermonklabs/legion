@@ -394,22 +394,6 @@ test.each([
   }
 );
 
-test("the v2 document lists MODEL_BUILDING and MODEL_UNAVAILABLE on each experiment route, and no STALE_GENERATION, which none can answer", async () => {
-  using model = experimentModel();
-  const document = await get(model, "/api/v2/openapi");
-  const rows = Object.entries(
-    document.body.paths as Record<string, { get: { "x-refusal-codes": Record<string, number> } }>
-  ).filter(([path]) => path.includes("experiment"));
-  expect(rows).toHaveLength(4);
-  for (const [path, { get: operation }] of rows)
-    expect([path, operation["x-refusal-codes"]]).toEqual([
-      path,
-      expect.objectContaining({ MODEL_BUILDING: 503, MODEL_UNAVAILABLE: 503 }),
-    ]);
-  for (const [, { get: operation }] of rows)
-    expect(operation["x-refusal-codes"]).not.toHaveProperty("STALE_GENERATION");
-});
-
 test.each([
   ["experiment:exp-a", null],
   ["experiment:exp--a", null],
@@ -460,7 +444,7 @@ test("an experiment with no membership in the data set is NOT_FOUND; one with no
 });
 
 const comparison = {
-  experiment: "ACME/experiment:exp-a",
+  experiment: "ACME/experiment:forest-exp-a",
   from: "2026-12-26T00:00:00Z",
   to: "2026-12-26T08:00:00Z",
   compare_from: "2026-12-26T08:00:00Z",
@@ -486,23 +470,32 @@ test.each([
 
 test.each([
   ["2026-12-26 08:00", "Use an RFC 3339 timestamp with seconds and an offset."],
-  ["2026-12-26T08:00:00+00:00", null],
+  ["2026-12-26T08:00:00+00:00", { answered: "2026-12-26T08:00:00Z" }],
+  ["2026-12-26T08:00:00.002Z", { answered: "2026-12-26T08:00:00.002Z" }],
   ["2026-02-30T08:00:00Z", "The date 2026-02-30 has an invalid day 30."],
   ["2026-12-26T23:59:60Z", "leap seconds are not supported"],
   ["2026-12-26T08:00:00.0000000001Z", "fractional seconds must be exact to a nanosecond"],
-])("change_at reads %p with the one shared parser", async (change_at, detail) => {
-  using model = experimentModel();
-  withProject(model);
-  const answered = await get(model, comparisonPath, { ...comparison, change_at });
-  if (detail === null) expect(answered.body.code).not.toBe("INVALID_QUERY");
-  else
-    expect([answered.status, answered.body.code, answered.body.detail, answered.body.key]).toEqual([
-      400,
-      "INVALID_QUERY",
-      detail,
-      "change_at",
-    ]);
-});
+  [
+    "2026-12-26T08:00:00.000000001Z",
+    "change_at must name a whole millisecond: a comparison cuts each selection into 4 exact periods",
+  ],
+])(
+  "change_at reads %p with the one shared parser, in whole milliseconds",
+  async (change_at, detail) => {
+    using model = experimentModel();
+    withProject(model);
+    const answered = await get(model, comparisonPath, { ...comparison, change_at });
+    if (typeof detail !== "string")
+      expect([answered.status, answered.body.change_at]).toEqual([200, detail.answered]);
+    else
+      expect([
+        answered.status,
+        answered.body.code,
+        answered.body.detail,
+        answered.body.key,
+      ]).toEqual([400, "INVALID_QUERY", detail, "change_at"]);
+  }
+);
 
 test("the comparison answers both selections and their periods, and refuses a key it does not read", async () => {
   using model = experimentModel();
@@ -1230,5 +1223,147 @@ test("a share whose issue difference passes the threshold is real, and one that 
   expect([blocked?.verdict, blocked?.reason]).toEqual([
     "not_verifiable",
     "The issue contributions for one or both selections are unavailable.",
+  ]);
+});
+
+// The codes the layers in front of every /api/v2 route answer; each route lists them too.
+const everyRouteCodes = [
+  "BUSY",
+  "CANCELLED",
+  "INTERNAL",
+  "INVALID_QUERY",
+  "QUERY_KEY_UNKNOWN",
+  "STOPPING",
+  "UNAUTHORIZED",
+  "UNAVAILABLE",
+  "WARMING",
+];
+const refusalStatus: Record<string, number> = {
+  INVALID_PROJECT: 400,
+  INVALID_LIMIT: 400,
+  INVALID_OFFSET: 400,
+  PROJECT_NOT_FOUND: 404,
+  NOT_FOUND: 404,
+  MODEL_BUILDING: 503,
+  MODEL_UNAVAILABLE: 503,
+};
+const missingLabel = "/api/v2/projects/ACME/activity/experiments/experiment%3Anever-launched";
+
+// Each route's own codes, each with a request that brings it. The model codes come last: they
+// take the model's generation away. STALE_GENERATION is none of them, since no route takes a pin.
+test.each([
+  [
+    "/api/v2/projects/{key}/activity/experiments",
+    {
+      INVALID_PROJECT: ["/api/v2/projects/acme/activity/experiments", window],
+      PROJECT_NOT_FOUND: ["/api/v2/projects/NOPE/activity/experiments", window],
+      INVALID_LIMIT: [collectionPath, { ...window, limit: "0" }],
+      INVALID_OFFSET: [collectionPath, { ...window, offset: "-1" }],
+      MODEL_BUILDING: [collectionPath, window],
+      MODEL_UNAVAILABLE: [collectionPath, window],
+    },
+  ],
+  [
+    "/api/v2/projects/{key}/activity/experiments/{label}",
+    {
+      INVALID_PROJECT: [
+        "/api/v2/projects/acme/activity/experiments/experiment%3Aforest-exp-a",
+        window,
+      ],
+      PROJECT_NOT_FOUND: [
+        "/api/v2/projects/NOPE/activity/experiments/experiment%3Aforest-exp-a",
+        window,
+      ],
+      NOT_FOUND: [missingLabel, window],
+      MODEL_BUILDING: [liveItem, window],
+      MODEL_UNAVAILABLE: [liveItem, window],
+    },
+  ],
+  [
+    "/api/v2/activity/experiments/{id}",
+    {
+      NOT_FOUND: ["/api/v2/activity/experiments/never-launched", window],
+      MODEL_BUILDING: ["/api/v2/activity/experiments/forest-exp-a", window],
+      MODEL_UNAVAILABLE: ["/api/v2/activity/experiments/forest-exp-a", window],
+    },
+  ],
+  [
+    comparisonPath,
+    {
+      PROJECT_NOT_FOUND: [
+        comparisonPath,
+        { ...comparison, experiment: "NOPE/experiment:forest-exp-a" },
+      ],
+      NOT_FOUND: [comparisonPath, { ...comparison, experiment: "ACME/experiment:never-launched" }],
+      MODEL_BUILDING: [comparisonPath, comparison],
+      MODEL_UNAVAILABLE: [comparisonPath, comparison],
+    },
+  ],
+] as const)(
+  "%s lists exactly the codes of its own that a request can bring",
+  async (route, requests) => {
+    using model = experimentModel();
+    withProject(model);
+    const document = await get(model, "/api/v2/openapi");
+    const listed = document.body.paths[route].get["x-refusal-codes"] as Record<string, number>;
+    const own = Object.keys(listed).filter((code) => !everyRouteCodes.includes(code));
+    expect(own.sort()).toEqual(Object.keys(requests).sort());
+    expect(everyRouteCodes.filter((code) => !(code in listed))).toEqual([]);
+    for (const [code, [path, query]] of Object.entries(requests) as [
+      string,
+      readonly [string, Record<string, string>],
+    ][]) {
+      if (code === "MODEL_BUILDING") model.db.run("UPDATE generation SET id = NULL");
+      if (code === "MODEL_UNAVAILABLE")
+        model.db.run(
+          "UPDATE generation SET id = NULL, refresh_error = 'The Activity writer stopped.'"
+        );
+      const refused = await get(model, path, query);
+      expect([code, refused.status, refused.body.code]).toEqual([code, refusalStatus[code], code]);
+      expect([code, listed[code]]).toEqual([code, refusalStatus[code]]);
+    }
+  }
+);
+
+test("each route's document states how finely it reads a time, and the comparison refuses a finer bound in the same words", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const document = await get(model, "/api/v2/openapi");
+  const described = (route: string, name: string) =>
+    (document.body.paths[route].get.parameters as { name: string; description: string }[]).find(
+      (parameter) => parameter.name === name
+    )?.description;
+  const nanosecond =
+    "an RFC 3339 time with an offset, to the nanosecond, with up to nine fraction digits";
+  const wholeMs =
+    "in whole milliseconds, because a comparison cuts each selection into 4 exact periods";
+  for (const route of [
+    "/api/v2/projects/{key}/activity/experiments",
+    "/api/v2/projects/{key}/activity/experiments/{label}",
+    "/api/v2/activity/experiments/{id}",
+  ])
+    for (const name of ["from", "to"])
+      expect([route, name, described(route, name)]).toEqual([
+        route,
+        name,
+        expect.stringContaining(nanosecond),
+      ]);
+  for (const name of ["from", "to", "compare_from", "compare_to", "change_at"])
+    expect([name, described(comparisonPath, name)]).toEqual([
+      name,
+      expect.stringContaining(wholeMs),
+    ]);
+  // The item reads the nanosecond its description promises; the comparison refuses it.
+  const item = await get(model, liveItem, { ...window, to: "2026-12-26T23:00:00.000000001Z" });
+  expect(item.status).toBe(200);
+  const refused = await get(model, comparisonPath, {
+    ...comparison,
+    to: "2026-12-26T08:00:00.000000001Z",
+    compare_to: "2026-12-26T16:00:00.000000001Z",
+  });
+  expect([refused.status, refused.body.code, refused.body.detail]).toEqual([
+    400,
+    "INVALID_QUERY",
+    "from and to must name whole milliseconds: a comparison cuts each selection into 4 exact periods",
   ]);
 });
