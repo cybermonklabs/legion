@@ -375,7 +375,8 @@ Runs too large for an issue pod run in a Job on the build cluster, from a pushed
 - `job/lists-job.yaml` runs `job/lists-run.sh`: the ten-times corpus, the roster front at 22,890 sessions, a probed step of [routes-INFRA-7293.txt](routes-INFRA-7293.txt), and `loadgen accesslog -judge`.
   It exits 0 when every route meets the limits, 3 when one does not, 4 when the step was set aside or the harness or its log collection failed.
 
-- `job/issue-list-job.yaml` runs `job/issue-list-run.sh` in one mode a run: the issue list's load at the base or the head, its lists at ten times the data, its query plans and its other heavy checks; `job/v2-tenfold-start-state.sh` is a `--before-window` script, and `job/v1-evidence-build.sh` builds a source tree with a fixed clock for the `v1-same` mode's evidence.
+- `job/issue-list-job.yaml` runs `job/issue-list-run.sh` in one mode a run: the issue list's load at the base or the head, its lists at ten times the data, its query plans and its other heavy checks; `job/v2-tenfold-start-state.sh` is a `--before-window` script.
+  No mode runs `TestTheSharedV1ReadsAnswerTheBaseBytes` (`cmd/dispatch`): its only proof input is `DISPATCH_BASE_SERVER`, an ordinary base build with `-tags testhooks`.
 
 - `job/continuation-job.yaml` runs `job/continuation-run.sh`: `loadgen continuation-cost` on a seed of 178,440 issues, on a build that the judge must fail, or on a restored copy of production's data.
   The script's `--help` gives its modes, its exits, and its commands `render` and `bed`.
@@ -592,7 +593,7 @@ From `packages/envoy`:
 | `cmd/webhook-corpus` | `go run ./loadtest/cmd/webhook-corpus --help`, `mix --help`, `scan --help`; [its README](cmd/webhook-corpus/README.md) gives its inputs. |
 | `stack.sh`, `run-step.sh`, `run-series.sh`, `restart-step.sh`, `read-limits.sh`, `polls-limits.sh`, `polls-check.sh`, `replay.sh` | `loadtest/<script> --help` |
 | `cluster/cluster.sh`, `cluster/render-nats.sh`, `vm/vm.sh`, `vm/sample.sh` | `loadtest/<path> --help` |
-| `job/lists-run.sh`, `job/issue-list-run.sh`, `job/continuation-run.sh`, `job/v2-tenfold-start-state.sh`, `job/v1-evidence-build.sh` | `loadtest/<path> --help` |
+| `job/lists-run.sh`, `job/issue-list-run.sh`, `job/continuation-run.sh`, `job/v2-tenfold-start-state.sh` | `loadtest/<path> --help` |
 | [common.sh](common.sh) | None: a library the scripts source. |
 
 The CI webhook rig has [its own README](cievents/README.md).
