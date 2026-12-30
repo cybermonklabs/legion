@@ -57,6 +57,10 @@ var followerEventTypes = []string{
 // Cut returns the message without what its Dispatch event holds that the reader may not see, and
 // the text itself where there is nothing to cut.
 //
+// It does not ask whether the reader may see the message at all. So the caller asks Projects first,
+// together with Undelivered and the projects of the subject, and nobody who may not see one of them
+// gets the text. It leaves what the event holds for the servers alone (WithoutListenerFields).
+//
 // On an error the message is not to be shown: it can hold what the reader may not see.
 func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	defer recoverCut(&t.Event, &err)
