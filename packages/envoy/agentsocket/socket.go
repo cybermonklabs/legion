@@ -1,0 +1,238 @@
+package agentsocket
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Options selects the socket, harness policy and the maximum time for one call.
+type Options struct {
+	Path    string
+	Kind    string
+	Timeout time.Duration
+}
+
+// Client binds one command or tool server to the first valid owner it observes.
+type Client struct {
+	options Options
+	gate    chan struct{}
+	owner   string
+	changed bool
+}
+
+// New constructs a client without dialing the socket.
+func New(options Options) *Client {
+	if options.Timeout <= 0 {
+		options.Timeout = 10 * time.Second
+	}
+	return &Client{options: options, gate: make(chan struct{}, 1)}
+}
+
+// Session returns the freshly checked owner, reply address and local state.
+func (c *Client) Session(ctx context.Context) (Session, error) {
+	return c.perform(ctx, "", "", nil, nil)
+}
+
+// PrepareWrite checks the current session and, in a Go harness, the turn and reply grant.
+func (c *Client) PrepareWrite(ctx context.Context, write Write) (PreparedWrite, error) {
+	session, err := c.Session(ctx)
+	if err != nil {
+		return PreparedWrite{}, err
+	}
+	if c.options.Kind == "go-harness" {
+		return CheckWrite(session, write)
+	}
+	return PreparedWrite{Session: session, Key: write.Key}, nil
+}
+
+// Inbox reads recent messages from the bound session.
+func (c *Client) Inbox(ctx context.Context, limit int) (InboxAnswer, error) {
+	var answer InboxAnswer
+	target := "/inbox"
+	if limit != 0 {
+		target += "?limit=" + strconv.Itoa(limit)
+	}
+	_, err := c.perform(ctx, http.MethodGet, target, nil, &answer)
+	return answer, err
+}
+
+type topicsRequest struct {
+	Topics []string `json:"topics,omitempty"`
+}
+
+// Subscribe adds topics to the bound session.
+func (c *Client) Subscribe(ctx context.Context, topics []string) (SubscribeAnswer, error) {
+	var answer SubscribeAnswer
+	_, err := c.perform(ctx, http.MethodPost, "/subscribe", topicsRequest{Topics: topics}, &answer)
+	return answer, err
+}
+
+// Unsubscribe removes the given topics, or all removable topics when topics is empty.
+func (c *Client) Unsubscribe(ctx context.Context, topics []string) (UnsubscribeAnswer, error) {
+	var answer UnsubscribeAnswer
+	_, err := c.perform(ctx, http.MethodPost, "/unsubscribe", topicsRequest{Topics: topics}, &answer)
+	return answer, err
+}
+
+// Role takes a role for the bound session.
+func (c *Client) Role(ctx context.Context, role string) (RoleAnswer, error) {
+	var answer RoleAnswer
+	_, err := c.perform(ctx, http.MethodPost, "/role", struct {
+		Role string `json:"role"`
+	}{Role: role}, &answer)
+	return answer, err
+}
+
+func (c *Client) perform(parent context.Context, method, path string, input, output any) (Session, error) {
+	if c.options.Path == "" {
+		return Session{}, notConnected()
+	}
+	ctx, cancel := context.WithTimeout(parent, c.options.Timeout)
+	defer cancel()
+	select {
+	case c.gate <- struct{}{}:
+		defer func() { <-c.gate }()
+	case <-ctx.Done():
+		return Session{}, notConnected()
+	}
+	if c.changed {
+		return Session{}, changedSession()
+	}
+	var payload []byte
+	if input != nil {
+		var err error
+		payload, err = json.Marshal(input)
+		if err != nil {
+			return Session{}, &Error{Code: "invalid", Applied: "no", Detail: "cannot encode the socket request"}
+		}
+	}
+	for {
+		session, err := c.try(ctx, method, path, payload, output)
+		if !errors.Is(err, errConnectionLost) {
+			return session, err
+		}
+		timer := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return Session{}, notConnected()
+		case <-timer.C:
+		}
+	}
+}
+
+var errConnectionLost = errors.New("socket connection interrupted")
+
+func notConnected() *Error {
+	return &Error{Code: "not_connected", Applied: "no", Detail: "the configured Envoy socket did not answer"}
+}
+func changedSession() *Error {
+	return &Error{Code: "SESSION_CHANGED", Applied: "no", Detail: "the Envoy socket answered for a different session"}
+}
+
+func (c *Client) try(ctx context.Context, method, path string, payload []byte, output any) (Session, error) {
+	conn, err := new(net.Dialer).DialContext(ctx, "unix", c.options.Path)
+	if err != nil {
+		return Session{}, errConnectionLost
+	}
+	defer conn.Close()
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return Session{}, errConnectionLost
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	tracked := &countedConn{Conn: conn}
+	reader := bufio.NewReader(conn)
+	var session Session
+	if err := exchange(tracked, reader, http.MethodGet, "/session", nil, &session); err != nil {
+		return Session{}, err
+	}
+	if session.Session == "" || strings.ContainsAny(session.Session, " \t\r\n\x00") {
+		return Session{}, &Error{Code: "invalid", Applied: "no", Detail: "the socket did not return a valid session"}
+	}
+	if c.owner != "" && c.owner != session.Session {
+		c.changed = true
+		return Session{}, changedSession()
+	}
+	c.owner = session.Session
+	if path == "" {
+		return session, nil
+	}
+	if method == http.MethodPost && c.options.Kind == "go-harness" {
+		if _, err := CheckWrite(session, Write{Route: path}); err != nil {
+			return Session{}, err
+		}
+	}
+	return session, exchange(tracked, reader, method, path, payload, output)
+}
+
+type countedConn struct {
+	net.Conn
+	written int
+}
+
+func (c *countedConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	c.written += n
+	return n, err
+}
+
+func exchange(conn *countedConn, reader *bufio.Reader, method, path string, payload []byte, output any) error {
+	req, err := http.NewRequest(method, "http://envoy"+path, bytes.NewReader(payload))
+	if err != nil {
+		return &Error{Code: "invalid", Applied: "no", Detail: "cannot build the socket request"}
+	}
+	if len(payload) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	before := conn.written
+	lost := func() error {
+		if method == http.MethodPost && conn.written != before {
+			return &Error{Code: "OUTCOME_UNKNOWN", Applied: "unknown", Detail: "the local write was sent and its answer was lost"}
+		}
+		return errConnectionLost
+	}
+	if err := req.Write(conn); err != nil {
+		return lost()
+	}
+	resp, err := http.ReadResponse(reader, req)
+	if err != nil {
+		return lost()
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return lost()
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var refusal struct {
+			Code   string `json:"code"`
+			Detail string `json:"error"`
+		}
+		_ = json.Unmarshal(data, &refusal)
+		if refusal.Code == "" {
+			refusal.Code = "failed"
+		}
+		if refusal.Detail == "" {
+			refusal.Detail = "the socket refused the request"
+		}
+		return &Error{Code: refusal.Code, Detail: refusal.Detail, Status: resp.StatusCode, Applied: "no"}
+	}
+	if err := json.Unmarshal(data, output); err != nil || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		if method == http.MethodPost {
+			return lost()
+		}
+		return &Error{Code: "invalid", Applied: "no", Detail: "the socket returned an unreadable answer"}
+	}
+	return nil
+}
