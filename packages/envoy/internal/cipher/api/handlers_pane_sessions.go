@@ -139,10 +139,12 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.C
 // paneDecision).
 //
 // The refusals come in this order: the caller (paneMachine); the body (400 INVALID_REQUEST, for
-// any body outside paneSessionBody's shape); the list (403 PANE_REGISTRAR_NOT_LISTED); the
-// machine's entry (403 MACHINE_REFUSED); the session (400 SESSION_INVALID); and then the name's
-// holder (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR), read only for a session no check before
-// refuses. The list is BROKER_PANE_REGISTRARS
+// any body outside paneSessionBody's shape); the list (403 PANE_REGISTRAR_NOT_LISTED); the hold of
+// the person the machine's entry names (refuseHeld: 403 MEMBERSHIP_HELD, or 503 HOLD_UNCHECKABLE
+// while the gate cannot decide), since a pane's token acts for that person and a held person's
+// machine gets no new session; the machine's entry (403 MACHINE_REFUSED); the session (400
+// SESSION_INVALID); and then the name's holder (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR), read
+// only for a session no check before refuses. The list is BROKER_PANE_REGISTRARS
 // (oauth.ExchangeConfig.PaneRegistrars), the registration's authority: a machine it does not list
 // is refused, naming the machine, the one 403 a registrar retries, and with the setting unset
 // every registration is. The machine's exchange entry must name a person and give no job list,
@@ -178,6 +180,9 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 	if !s.deps.OAuth.PaneRegistrar(machine.Principal) {
 		writeError(w, http.StatusForbidden, "PANE_REGISTRAR_NOT_LISTED",
 			fmt.Sprintf("%s is not listed to register pane sessions (BROKER_PANE_REGISTRARS)", machine.Principal))
+		return
+	}
+	if s.refuseHeld(w, r, s.deps.OAuth.PanePerson(machine.Principal)) {
 		return
 	}
 	stored, err := s.deps.OAuth.RegisterPaneSession(r.Context(), machine.Principal, body.Session, body.Thumbprint, body.Generation)

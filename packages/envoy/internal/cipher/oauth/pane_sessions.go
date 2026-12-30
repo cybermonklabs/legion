@@ -140,7 +140,7 @@ func (p *Provider) PaneRegistrar(principal string) bool {
 // then binds the name to the person the machine's entry names, and a name that belongs to another
 // person is its *oauthstore.PaneSessionHeldError (oauthstore.Store.RegisterPaneSession); a name
 // bound before names were bound to a person belongs to the person its machine's entry names now
-// (panePerson).
+// (PanePerson).
 func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jkt string, generation int64) (oauthstore.PaneSessionRegistration, error) {
 	if !p.PaneRegistrar(machine) {
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: %s is not listed to register pane sessions (BROKER_PANE_REGISTRARS)", ErrPaneRegistrarNotListed, machine)
@@ -163,7 +163,7 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 	if err := p.heldForAnotherPerson(ctx, session, listing.Person); err != nil {
 		return oauthstore.PaneSessionRegistration{}, err
 	}
-	return p.store.RegisterPaneSession(ctx, oauthstore.PaneRegistrant{Machine: machine, Person: listing.Person, PersonOf: p.panePerson}, session, jkt, generation)
+	return p.store.RegisterPaneSession(ctx, oauthstore.PaneRegistrant{Machine: machine, Person: listing.Person, PersonOf: p.PanePerson}, session, jkt, generation)
 }
 
 // heldForAnotherPerson answers a *oauthstore.PaneSessionHeldError (Bound) when the live binding of
@@ -186,7 +186,7 @@ func (p *Provider) heldForAnotherPerson(ctx context.Context, session, person str
 // holdingPerson answers the person the identity holding a session name's live binding acts for,
 // as held reads it. For a holder that last claimed the name through a pane's trade it is the
 // person the name's pane registration records, or, where the registration records none, the one
-// its first machine's entry names now (panePerson), as the registration's own check reads it
+// its first machine's entry names now (PanePerson), as the registration's own check reads it
 // (oauthstore.Store.RegisterPaneSession): a pane's trade is admitted only while its machine's
 // entry names the person the registration records (paneDecision), so that is the person the
 // holder acted for when it claimed the name, whatever its entry names now. For any other holder,
@@ -197,7 +197,7 @@ func (p *Provider) holdingPerson(held oauthstore.LiveSessionHolding) string {
 		if held.Person != "" {
 			return held.Person
 		}
-		return p.panePerson(held.Registrar)
+		return p.PanePerson(held.Registrar)
 	}
 	if acting, _ := p.exchange.Registry.Policy().Listed(held.Holder); acting.Person != "" {
 		return acting.Person
@@ -206,10 +206,11 @@ func (p *Provider) holdingPerson(held oauthstore.LiveSessionHolding) string {
 	return person
 }
 
-// panePerson answers the person the exchange entry of the machine identity machine names now,
+// PanePerson answers the person the exchange entry of the machine identity machine names now,
 // whom its panes trade for, or "" for the actor pilot and a machine whose entry, if any, is no
-// pane registrar's (paneEntry).
-func (p *Provider) panePerson(machine string) string {
+// pane registrar's (paneEntry). The pane-session route asks the hold about this person before a
+// registration (api's registerPaneSession).
+func (p *Provider) PanePerson(machine string) string {
 	listing, listed := p.exchange.Registry.Policy().Listed(machine)
 	if p.isActorPilot(machine) || !paneEntry(listing, listed) {
 		return ""
