@@ -1396,6 +1396,21 @@ func (x *copyPrivateIDs) issueKey(key string) string {
 	return x.key(project) + "-" + number
 }
 
+// copyPausedTriggers names, by table, the triggers that the rename of private keys pauses beside
+// those that keep a table (KeptBy): the rename writes the rows of each table they write itself. The
+// scope marks tell a reader who kept a comment list that a row beside a comment changed, and nobody
+// reads the copy while it is written. A parent under its new key is the parent an issue had, so the
+// issue owes its check states no settle for it.
+var copyPausedTriggers = map[string][]string{
+	"artifacts":   {"artifacts_scope_marks"},
+	"asks":        {"asks_scope_marks"},
+	"comments":    {"comments_scope_marks"},
+	"graph_nodes": {"graph_nodes_scope_marks_insert", "graph_nodes_scope_marks_update"},
+	"issues":      {"check_states_owe_reparented_approval"},
+	"messages":    {"messages_scope_marks"},
+	"embeddings":  {"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_relabel", "meaning_vectors_clear"},
+}
+
 func pauseKeptByTriggers(ctx context.Context, tx pgx.Tx, pause bool) (func() error, error) {
 	if !pause {
 		return func() error { return nil }, nil
