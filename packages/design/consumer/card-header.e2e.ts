@@ -691,10 +691,10 @@ test.describe("coarse pointer", () => {
           if (mark !== null) {
             const face = mark.getBoundingClientRect();
             for (const [x, y, inside] of [
-              [face.left - 27, face.top - 13, true],
-              [face.left - 27, face.bottom + 13, true],
-              [face.right - 2, face.top - 13, true],
-              [face.right - 2, face.bottom + 13, true],
+              [face.left - 27, face.top + face.height / 2 - 21, true],
+              [face.left - 27, face.top + face.height / 2 + 21, true],
+              [face.right - 2, face.top + face.height / 2 - 21, true],
+              [face.right - 2, face.top + face.height / 2 + 21, true],
               [face.right + 2, face.top + face.height / 2, false],
             ] as const) {
               const hit = document.elementFromPoint(x, y);
