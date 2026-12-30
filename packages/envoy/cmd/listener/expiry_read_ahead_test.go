@@ -547,6 +547,56 @@ func TestAPositionThatGetsNoAnswerDoesNotCountAsNothingRead(t *testing.T) {
 	}
 }
 
+func TestARefusedReadOfAPositionLeavesTheWalkToAnotherListener(t *testing.T) {
+	t.Parallel()
+	const stopped = "ses_expiry_stopped_reader"
+	ctx := testwait.Context(t)
+	seed, public := testnats.User(t)
+	url := testnats.StartNkeyDenied(t, public, "$JS.API.CONSUMER.INFO."+bus.Stream+".>")
+	rig := expiryRigOn(t, expiryRelayOn(t, timedURL(t, url)))
+	var records storedRecords
+	records.follows(stopped, nil, time.Now())
+	fillBuckets(t, testnats.Connect(t, rig.url), records)
+	read := rig.store(t, contracts.LegacyAgentSubject(stopped))
+	rig.storeRaw(t, bus.SessionResumeSubject(stopped), mustJSON(t, bus.SessionResumeRecord{Floor: read, StreamID: rig.streamID(t)}))
+
+	client := relayRigClient(t, rig.url, bus.WithKeepInterval(backgroundReadsHeld), bus.WithEnvironment(testnats.SeedOnly(seed)))
+	refused := unwalkedExpiryRigOn(t, newRelayRigUnownedOn(t, client, rig.url, relayPauseFirst, relayPauseMax))
+	now := time.Now().Add(walkedAge)
+	err := refused.walkAt(ctx, now.Add(expiryWalkLease+presenceInterval))
+	if !errors.Is(err, errExpiryPlaceRefused) || !strings.Contains(err.Error(), fmt.Sprintf(": 1 for the message at %d", read)) {
+		t.Fatalf("the walk that may not read a session's position ends with %v, want %v for one session", err, errExpiryPlaceRefused)
+	}
+	requireUnowed := func(when string) {
+		t.Helper()
+		record, found, err := rig.deps.known.Read(ctx, stopped)
+		if err != nil || !found {
+			t.Fatalf("read the record of %s: found %t, %v", stopped, found, err)
+		}
+		if record.Expiry != nil && len(record.Expiry.Owed) > 0 {
+			t.Fatalf("%s %s is owed %v, and it had read the message at %d", when, stopped, expirySequences(record.Expiry.Owed), read)
+		}
+	}
+	requireUnowed("after the refused walk")
+	place := rig.readPlace(t)
+	if place.Through >= read {
+		t.Fatalf("the refused walk passed the message at %d", read)
+	}
+	if err := refused.walkAt(ctx, now.Add(expiryWalkLease+2*presenceInterval)); !errors.Is(err, errExpiryPlaceRefused) {
+		t.Fatalf("the next refused walk ends with %v, want %v", err, errExpiryPlaceRefused)
+	}
+	if again := rig.readPlace(t); again.StoredAt != place.StoredAt {
+		t.Fatalf("the refused walk renewed its lease from %d to %d", place.StoredAt, again.StoredAt)
+	}
+	if err := rig.walkAt(ctx, now.Add(2*expiryWalkLease+3*presenceInterval)); err != nil {
+		t.Fatalf("the walk of a listener with the right, once the lease has ended: %v", err)
+	}
+	if through := rig.readPlace(t).Through; through < read {
+		t.Fatalf("the listener with the right left the walk at %d, want it past the message at %d", through, read)
+	}
+	requireUnowed("after the walk of the listener with the right")
+}
+
 func TestTheWalkReadsAStoppedSessionsPlaceOnce(t *testing.T) {
 	t.Parallel()
 	const sessions, messages, topic = 20, expiryWalkReadAhead + 6, "notifications.team.expiry-stopped-followers"

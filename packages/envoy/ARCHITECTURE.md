@@ -918,6 +918,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   They say that the event names another session but not which one, since a set for each session would grow the record with every agent that writes, so the walk reads them again for a recipient that the message names.
   An earlier build writes no such part and drops it from each record that it rewrites: without it, the listener waits while it cannot read which projects are private, or while a project is private and nothing recorded the session's own, and otherwise tells as that build does.
   Where the walk has not seen each message after a session's position, as when messages left the stream before it read them, the stream's first sequence speaks after all: a notice that can be wrong is better than a loss that nobody hears of.
+  A message that leaves the stream with no answer of the session is a loss, whatever the relay's record or the consumer's position says of it; only a message that a rule withheld from the session is none.
+  A withholding speaks for one delivery, while the server takes an acknowledgement of any delivery for the whole message, so a message that was handed out before goes on the record as owed, with its new delivery, before a relay shows it again.
+  A relay that sends a frame again on the same delivery, as after a pause, names the sending in `Envoy-Relay-Sending`, from 2 on, and an edge socket's withheld answer names the sending that it withheld, so a late one about an earlier sending settles nothing, while the session's own `done` counts for every sending.
+  While a release rolls, an older relay or socket names no sending, and a withheld answer then counts for the last one.
+  Two sockets of one session can differ in access, so the host's word on a sending outranks a socket's withheld answer to it: after the host's `received` that answer settles nothing, and where it came first, `received` puts the message on the record as owed until the host's `done`.
+  A listener ends a mark on the record by what the bucket's leader holds, since its own copy can be behind the listener that wrote the mark.
+  One listener walks the stream for every session, and the walk's place and its lease hold the server's time, so a listener whose own clock is wrong neither passes mail early nor takes the walk from another.
 
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.

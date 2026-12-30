@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session on the relay is now told of a message that it was shown after its relay had paused, never
+  answered and lost by expiry, where the relay socket's answer that it had withheld the same frame before
+  the pause came only after that. The relay numbers a frame that it sends again in `Envoy-Relay-Sending`,
+  and the socket names the sending that it withheld. This holds once the relay and the socket both run
+  this build.
+time: 2026-12-29T23:30:00Z
+custom:
+    Issue: INFRA-8612

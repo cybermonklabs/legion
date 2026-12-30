@@ -86,6 +86,7 @@ func TestTheFrontsGapIsKeptForAHostThatConfirmsUntilItDoes(t *testing.T) {
 		back.epoch = "epoch-2"
 		rig.requireFront(t, "after the client restarted and more mail left", back, first)
 		rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+		rig.takes(t)
 		back.resume = &first
 		rig.requireFront(t, "at the next resume point, for the mail that left since", back, second)
 	})
@@ -328,6 +329,70 @@ func TestALossTheSessionMayReadIsToldBesideAReportItMayNot(t *testing.T) {
 			rig.requireNoLoss(t, "at the last confirmation", back.confirming(told))
 		})
 	}
+}
+
+func TestWhatTheFrontTakesAfterItsNoticeIsToldOnceTogether(t *testing.T) {
+	t.Parallel()
+	restarts := func(t *testing.T, rig *expiryRig, back *expiryReturn) {
+		rig.leave(t)
+		back.epoch = "epoch-2"
+	}
+	for _, row := range []struct {
+		name       string
+		reconnects int
+		then       func(t *testing.T, rig *expiryRig, back *expiryReturn)
+	}{
+		{"at the session's start after a stop", 0, restarts},
+		{"after two reconnects and the session's next message", 2, func(t *testing.T, rig *expiryRig, _ *expiryReturn) { rig.takes(t) }},
+		{"after two reconnects and a stop", 2, restarts},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t)
+			back := expiryReturn{resume: &rig.resume}
+			told := rig.requireFront(t, "when the front first passes the session", back, rig.loseUnseen(t))
+			rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+			for range row.reconnects {
+				rig.loseUnseen(t)
+				rig.requireNoLoss(t, "at a reconnect after the front moved again, with no message taken since the notice", back)
+			}
+			gone := rig.loseUnseen(t)
+			row.then(t, rig, &back)
+			told = rig.requireFront(t, row.name, back, gone)
+			rig.requireNoLoss(t, "at the second confirmation", back.confirming(told))
+			rig.requireNoLoss(t, "at the registration after that", back)
+		})
+	}
+}
+
+func TestAQuietSessionHearsNothingMoreWhereTheWalkHasSeenWhatLeft(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	back := expiryReturn{resume: &rig.resume}
+	told := rig.requireFront(t, "when the front first passes the session", back, rig.loseUnseen(t))
+	rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+	for start := 2; start <= 5; start++ {
+		seen := rig.storeBeside(t)
+		rig.storeBeside(t)
+		rig.pass(t, walkedAge)
+		rig.ageOut(t, seen)
+		rig.leave(t)
+		back.epoch = fmt.Sprintf("epoch-%d", start)
+		rig.requireNoLoss(t, fmt.Sprintf("at start %d, with only others' mail gone and the walk past it", start), back)
+	}
+}
+
+func TestARegistrationSentAgainAfterALostAnswerTellsTheSameNotice(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	back := expiryReturn{resume: &rig.resume}
+	gone := rig.loseUnseen(t)
+	first := rig.requireFront(t, "at the registration whose answer is lost", back, gone)
+	if again := rig.requireFront(t, "at the same registration", back, gone); *again != *first {
+		t.Fatalf("the same registration tells the notice %+v, want %+v, which its host may have shown", *again, *first)
+	}
+	rig.requireNoLoss(t, "at the confirmation", back.confirming(first))
+	rig.requireNoLoss(t, "at the registration after that", back)
 }
 
 func TestAFrontGapBesideAReportThatCannotBeToldIsToldOnce(t *testing.T) {

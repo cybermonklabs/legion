@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session is now also told of a message that one listener withheld and another one showed it later,
+  where the first listener's acknowledgement was lost and the message then expired with no answer.
+  The listener records such a message as owed before it shows it. In return, a session that answered a
+  message whose acknowledgement was lost can be told of that message once, where it was shown again and
+  expired with no second answer.
+time: 2026-12-29T17:00:00Z
+custom:
+    Issue: INFRA-8612

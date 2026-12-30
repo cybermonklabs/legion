@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Where a session has two relay sockets and only one of them may see a message, the session is now told
+  if its host received the message, never answered it and lost it by expiry. The host's word now outranks
+  the other socket's answer that it withheld the message, whichever came first. A session is also no
+  longer told of a message that it answered, or that was withheld from it, where the listener's copy of
+  the session's known-session record was behind the listener that had shown the message before.
+time: 2026-12-29T23:50:00Z
+custom:
+    Issue: INFRA-8612
