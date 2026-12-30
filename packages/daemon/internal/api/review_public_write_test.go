@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -381,6 +382,17 @@ func TestReviewPublicWriteTextNamesNoDaemonFile(t *testing.T) {
 	reviewWriteEnvironment(t)
 	for _, text := range []string{"-FROM golang:1.22", "--attach", "--body-file=/not/a/daemon/file", "-F/not/a/daemon/file"} {
 		t.Run(text, func(t *testing.T) {
+			dir := t.TempDir()
+			calls := filepath.Join(dir, "calls")
+			if err := os.Mkdir(calls, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			check := filepath.Join(dir, "public-leak-check.sh")
+			script := "#!/bin/sh\nn=0\nwhile [ -e '" + calls + "'/$n ]; do n=$((n+1)); done\nfor a; do printf '%s\\0' \"$a\"; done >'" + calls + "'/$n\nexit 0\n"
+			if err := os.WriteFile(check, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(leakguard.CheckVar, check)
 			rig := newReviewWriteRig(t, "cybermonklabs/legion")
 			comments := []ReviewComment{{Path: "example.go", Line: 1, Body: text}}
 			req := rig.request("Reviewed the requested head.", comments)
@@ -390,6 +402,17 @@ func TestReviewPublicWriteTextNamesNoDaemonFile(t *testing.T) {
 			}
 			if !reflect.DeepEqual(rig.posted.Comments, comments) {
 				t.Fatalf("GitHub received comments %+v, want %+v", rig.posted.Comments, comments)
+			}
+			if _, err := os.Stat(filepath.Join(calls, "2")); err == nil {
+				t.Fatalf("the shared check ran more than twice, want twice: the body, then the inline comment")
+			}
+			recorded, err := os.ReadFile(filepath.Join(calls, "1"))
+			if err != nil {
+				t.Fatalf("the shared check did not run for the inline comment: %v", err)
+			}
+			argv := strings.Split(strings.TrimSuffix(string(recorded), "\x00"), "\x00")
+			if n := len(argv); n < 2 || argv[n-2] != "--body" || argv[n-1] != text || slices.Contains(argv[:n-2], text) {
+				t.Fatalf("the shared check read the inline comment as %q, want it once, as the value of --body", argv)
 			}
 		})
 	}
