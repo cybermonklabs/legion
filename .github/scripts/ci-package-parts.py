@@ -64,7 +64,8 @@ def plan(packages):
     server = dispatch and (API in packages or ('infra' in parts and ENVOY in packages))
     if server or mixed_listener or ('tools' in parts and touches(PROGRAMS)):
         parts.append('programs')
-    if API in packages and packages.intersection({SCRIPTS, BUS, TELEMETRY}):
+    three_commands = dispatch and {PROGRAMS + '/cipherd', PROGRAMS + '/listener'} <= packages
+    if API in packages and (three_commands or packages.intersection({SCRIPTS, BUS, TELEMETRY})):
         parts.append('api')
     if server and BUS in packages and TELEMETRY in packages:
         parts.append('events')

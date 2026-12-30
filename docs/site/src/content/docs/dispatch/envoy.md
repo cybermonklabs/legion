@@ -1057,9 +1057,11 @@ which no session may follow and which the publish route refuses. A session that 
 given a new consumer starting where the old one stopped: at the lower of the resume point its own
 plugin kept and that record, or at the record alone when the plugin has none, as after a `/clear`
 or a fresh install, and never past the stream's end. So it is handed what was published while it
-was away. Its plugin's delivery ledger drops a message it already wrote, so each message is
-written once, within the ledger's limits: 72 hours and 20,000 frames (`DELIVERY_LEDGER_TTL_MS`
-and `DELIVERY_LEDGER_LIMIT` in `packages/envoy-client/src/delivery-ledger.ts`).
+was away. Its plugin drops a message it already wrote, so each message is written once. An
+Oh My Pi session finds it in the records of its own transcript, which stay as long as the
+conversation. A Claude Code or Codex session finds it in its delivery ledger, within the ledger's
+limits: 72 hours and 20,000 frames (`DELIVERY_LEDGER_TTL_MS` and `DELIVERY_LEDGER_LIMIT` in
+`packages/envoy-client/src/delivery-ledger.ts`).
 
 - **What comes this way:** the session's inbox, `notifications.agent.<session_id>` (direct
   messages, Dispatch deliveries, and the forwards of role messages to a role it holds), and the
@@ -1111,13 +1113,20 @@ notification topic.
   starts no turn at all: an Oh My Pi session shows it as one inert notice once it is idle (a turn
   running when it comes back ends first), and a Claude Code session passes it over.
 - **Once:** the session records what it was shown, in its transcript (Oh My Pi) or in a state
-  file per session (Claude Code), so a restart or resume does not show a message again (up to
-  20,000 messages shown in 72 hours). An Oh My Pi session counts a message shown only once its
+  file per session (Claude Code), so a restart or resume does not show a message again. Oh My Pi's
+  records stay as long as the conversation; Claude Code's file holds up to 20,000 messages shown in
+  72 hours. An Oh My Pi session counts a message shown only once its
   transcript holds it: a message handed over while a turn runs waits in memory until the turn
-  takes it, and one still waiting when the session stopped is shown after the restart. A crash
-  between showing a message and recording it can show that message twice; it is never lost. A
+  takes it, and one still waiting when the session stopped is shown after the restart. A
   message the session fails to show three times is replaced by one notice naming it and saying
   how to read it.
+- **A repeat after a crash:** a crash can make the session show a message again; it is never lost.
+  An Oh My Pi session shows a message again where its transcript did not hold it yet, and adds a line that begins `This may be a repeat`.
+  A task subagent also gets a saved message again if it had not answered it, with the same repeat line.
+  A notice that gives an ended subagent's mail to its parent puts those words in a `repeat:` field instead.
+  The line or field also comes with a message that the agent has not had, such as one still waiting when the session stopped, since the session cannot tell the two apart.
+  A Claude Code or Codex session shows again a message that it had shown and not yet recorded, and adds no line.
+  An agent can act twice on a message that shows again, for example send a mail twice.
 - **A person's message once:** a Claude Code session records each attempt it has handled in
   `${CLAUDE_PLUGIN_DATA}/turns/<session id>.json`, written before it asks Dispatch to accept the
   attempt and kept across a restart, so a frame that names a recorded attempt arrives as a card
@@ -1844,7 +1853,7 @@ pod left are back, for at most 7 seconds. Each session still gets its events in 
 exception: after a lost node, an idle session can get its next message about a minute late and behind
 later ones, because the NATS server keeps the lost pod's pull request for up to 30 seconds.
 A pod that stops while it restarts a session's consumer can also leave that session without messages
-until its next registration. A session that registers without a resume point can lose them.
+until its next registration. The messages stored meanwhile then arrive late.
 
 The listener's NATS user needs the `envoy_listener` bucket in its grant to run beside a standby;
 without it the listener logs an error naming the bucket and runs as the machine's only deliverer, so

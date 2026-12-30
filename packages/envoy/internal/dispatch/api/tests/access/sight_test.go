@@ -63,6 +63,8 @@ func answersEveryBrowserItsRule(route core.ApiRouteForTest) bool {
 
 func refusesEveryBrowserLate(rule core.CallerRuleForTest) bool {
 	switch rule.Kind {
+	case core.CallerFenceRaiserForTest:
+		return true
 	case core.CallerExclusionRosterReaderForTest, core.CallerAccessAccountForTest, core.CallerAdminForTest, core.CallerAdminApproveForTest, core.CallerSessionMoveConsumerForTest, core.CallerBoxSessionForTest,
 		core.CallerProvenSessionForTest, core.CallerPrivacyStoreForTest, core.CallerNamedSessionForTest, core.CallerWorkflowWaitSessionForTest:
 		return true
@@ -91,7 +93,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	walk := func(t *testing.T, hiddenPrivate bool) {
 		t.Helper()
 		walked, ran := 0, 0
-		visits := apptest.VisitsOf(t, api.ServerDepsForTest(fixture.Rig.Served).TestHooksEnabled, apptest.EveryRoute)
+		visits := apptest.VisitsOf(t, api.ServerDepsForTest(fixture.Rig.Served).TestHooks.Enabled, apptest.EveryRoute)
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
 			row, addressed := core.SightRowsForTest[route.ProjectOf]
@@ -227,7 +229,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	admitsABearerAlone := func(route core.ApiRouteForTest) bool {
 		return api.CallerRuleAuthForTest(route.Caller) == "bearer" && route.Sight == core.SightPathForTest
 	}
-	visits := apptest.VisitsOf(t, api.ServerDepsForTest(fixture.Rig.Served).TestHooksEnabled, admitsABearerAlone)
+	visits := apptest.VisitsOf(t, api.ServerDepsForTest(fixture.Rig.Served).TestHooks.Enabled, admitsABearerAlone)
 	bearerOnly := 0
 	for _, route := range testserver.ServedRoutes(fixture.Rig.Served) {
 		if !admitsABearerAlone(route) {

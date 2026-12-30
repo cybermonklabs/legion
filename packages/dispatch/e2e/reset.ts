@@ -225,6 +225,9 @@ const tablesIfPresent = [
   "pull_request_item_heads",
   "pull_request_items",
   "live_undelivered_marks_owed",
+  "session_use_restore_jobs",
+  "session_use_waiting",
+  "session_use_propagation",
   "writing_check_events",
   "word_questions",
   "ask_rewrites",
@@ -335,6 +338,8 @@ const kept: Readonly<Record<string, string>> = {
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
   server_process_excerpts_owed_by_document:
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
+  server_process_fence_protocols:
+    "each live server process's registration that it checks the Legion fence (migration 20261202165325), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before the fence, and every raise of a fence would answer 503 FENCE_NOT_CHECKED (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:
     "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
   server_process_rank_lock_order:
@@ -427,6 +432,22 @@ const keptIfPresent: Readonly<Record<string, string>> = {
     "from when the record of session uses is complete (migration 20261229080204): an operator sets it by hand, and no scenario writes it",
   server_process_session_recording:
     "each live server process's registration that it records session uses (migration 20261229080304), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the key fill could not start (internal/dispatch/processes)",
+  session_use_state:
+    "the session-use record's one row, which its migration inserts: without it every read of the record fails and no use gets a number",
+  session_use_census:
+    "the session census's one row, which its migration inserts: without it the census never ends, and ReadSessionUseState, which joins it to session_use_state, finds no row",
+  session_use_broker_records:
+    "the broker's numbered rows: session_use_state keeps the newest number held, and the broker sends only later rows, so an emptied row does not come back",
+  session_use_historical_accounts:
+    "the projects of each account that a kept broker row names, gathered over time: the broker sends only those of now, so an emptied row loses the earlier ones",
+  session_use_own_records:
+    "Dispatch's own numbered rows: the hub's list names those the broker has not confirmed, so an emptied row reads as lost in a restore and can close its session",
+  session_use_floor_losses:
+    "the rows asked of the broker: it repeats its answer until Dispatch accepts it, and Dispatch refuses an answer to a row that is not here",
+  session_use_closures:
+    "the sessions closed for good: agent_sessions keeps restore_closed, and a replayed closing is not applied again",
+  session_use_sessions:
+    "the sessions that the census, a use, a broker batch or the waiting job entered, with their seals: session_use_census keeps that it is complete, so an emptied list reads as every session sealed",
   row_security_switch:
     "the row policies' one switch row, which its migration inserts: a trigger raises on any delete or truncate, so a reset that empties it fails",
   github_repository_identity_cursor:

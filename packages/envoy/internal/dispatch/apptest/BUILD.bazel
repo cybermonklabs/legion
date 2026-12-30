@@ -6,6 +6,8 @@ go_library(
     name = "apptest",
     srcs = [
         "apptest.go",
+        "hooks_nohooks.go",
+        "hooks_testhooks.go",
         "modules_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/apptest",
