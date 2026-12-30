@@ -43,13 +43,15 @@ Each concern goes through one module (paths under `web/src/`):
   Where the handler gave that answer (`refusedByItsHandler`), or its code is one that Dispatch gives to every such change (`refusedForGood`: a hand-on of a question that is closed or whose issue is closed, a snooze to a time that has passed), each further try is refused too, so the alert and the row of Pending changes say the doubt and that answer, and offer no Retry (`writeFailure`, `retryCanHelp`).
   A PUT or a DELETE without a key is known by those codes alone, since Dispatch names no key on its answers, so after a doubt every other refusal of one keeps its Retry.
   The sentence on what a Retry does is left out for a hand-on and for a release of a claim (`repeatActsAgain`), since a second one can undo what somebody did in between.
-  A place that draws a write kept over a reload takes its words from the write's row in the store, so the doubt stays there whichever place made the Retry that was refused.
-  `useSubjectWrites` gives such a place the write, asks `retryCanHelp` once, and gives it a Retry or none; a kept decline is read by `useHeldDecline` instead, and `declineFailure` decides its Retry.
-  Outside the Inbox, a card that takes a refusal of its own Retry (`onKeptError`) also takes the row out of Pending changes; the row of a write in doubt stays, unless the card draws that doubt itself with the findings on the form of The Spec.
   Some alerts of a press made on the open page still offer a Retry after a refusal by the handler: that of an upload, since its Retry reads the document it replaces again (a Retry in Pending changes does so only where that document could not be read, `NothingSentError`), and those of a reply to a question and of a question back.
   The row in Pending changes of any write that names a version which is no longer the current one (`isPreconditionFailed`), such as an upload or an edit of a comment, says so and offers no Retry, since the row can only send the same version again.
   After an upload in doubt a page reads the list of artifacts alone, not the issue: a failed read of the issue draws its error in place of the page, and the file on the upload line would go with it.
   The other alerts have words of their own, and go by the last answer and by whether the reader stopped the write.
+
+- A write that two places draw: the row of the store, which Pending changes and the page's own alert both read, so neither says less than the other.
+  A place that draws a write kept over a reload takes its words from the write's row in the store, so the doubt stays there whichever place made the Retry that was refused.
+  `useSubjectWrites` gives such a place the write, asks `retryCanHelp` once, and gives it a Retry or none; a kept decline is read by `useHeldDecline` instead, and `declineFailure` decides its Retry.
+  Outside the Inbox, a card that takes a refusal of its own Retry (`onKeptError`) also takes the row out of Pending changes; the row of a write in doubt stays, unless the card draws that doubt itself with the findings on the form of The Spec.
   `useKeyedWrite` keeps one link from a failed press to its row in Pending changes: the id of the row.
   A Retry of the alert reads that row first: it waits for a send of the row that is out, sends the row again where its refusal retries under its key, and otherwise takes the row's place under a new key.
   A Retry of the row that lands ends the alert, and so does a Discard; one that is refused or stopped gives the alert that ending.
