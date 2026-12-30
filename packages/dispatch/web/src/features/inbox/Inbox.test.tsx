@@ -5442,7 +5442,7 @@ function layRowsDown(scrollY: number, above: () => number = () => 0): () => void
       const count = document.querySelectorAll("[data-inbox-row]").length;
       return new DOMRect(0, above() - window.scrollY, 200, count * LAID_ROW_PX);
     }
-    const row = this.matches('[data-inbox-row], input[type="checkbox"]')
+    const row = this.matches('[data-inbox-row], [role="checkbox"]')
       ? this.closest("[data-inbox-row]")
       : null;
     if (row === null) return real.call(this);
@@ -7763,13 +7763,17 @@ test("j and k move the selection down and up the list, the address following eac
     await user.keyboard("k");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     expect(address()).toBe("/?item=ask-a");
+    const ticked = () =>
+      rowIds().filter((row) => markOf(row).getAttribute("aria-checked") === "true");
+    const marked: string[] = [];
     for (const [id, key] of [
       ["ask-a", "k"],
       ["ask-b", "j"],
     ] as const) {
       await user.click(shortRow(id));
       await user.keyboard("x");
-      const marked = rowIds().map((row) => (markOf(row) as HTMLInputElement).checked);
+      marked.push(id);
+      expect(ticked()).toEqual(marked);
       const scroller = screen.getByTestId("inbox-pane-scroller");
       act(() => scroller.focus());
       for (const press of [key, `{Shift>}${key}{/Shift}`]) {
@@ -7777,7 +7781,7 @@ test("j and k move the selection down and up the list, the address following eac
         expect(selectedIds()).toEqual([id]);
         expect(address()).toBe(`/?item=${id}`);
         expect(scroller).toHaveFocus();
-        expect(rowIds().map((row) => (markOf(row) as HTMLInputElement).checked)).toEqual(marked);
+        expect(ticked()).toEqual(marked);
       }
     }
   } finally {
@@ -8287,9 +8291,7 @@ test("a short row's checkbox marks the row without selecting it or writing the a
 
     await user.click(within(shortRow("ask-b")).getByRole("checkbox"));
     await screen.findByText("1 selected");
-    expect((within(shortRow("ask-b")).getByRole("checkbox") as HTMLInputElement).checked).toBe(
-      true
-    );
+    expect(within(shortRow("ask-b")).getByRole("checkbox")).toBeChecked();
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
   } finally {
@@ -8315,7 +8317,7 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
 
   try {
     await screen.findByTestId("inbox-pane");
-    const mark = within(shortRow("ask-b")).getByRole<HTMLInputElement>("checkbox");
+    const mark = within(shortRow("ask-b")).getByRole("checkbox");
     await user.click(mark);
     await screen.findByText("1 selected");
 
@@ -8328,11 +8330,11 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
     expect(screen.queryByRole("dialog", { name: "View" })).not.toBeInTheDocument();
     await waitFor(() => expect(trigger).toHaveFocus());
     expect(screen.getByText("1 selected")).toBeInTheDocument();
-    expect(mark.checked).toBe(true);
+    expect(mark).toBeChecked();
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByText("1 selected")).not.toBeInTheDocument());
-    expect(mark.checked).toBe(false);
+    expect(mark).not.toBeChecked();
   } finally {
     unmount();
     narrow();
@@ -9505,9 +9507,7 @@ test("the keys act on the selected row and the pane: Enter, 1-9, x, h and Escape
     shortRow("ask-a").focus();
     await user.keyboard("x");
     await screen.findByText("1 selected");
-    expect((within(shortRow("ask-a")).getByRole("checkbox") as HTMLInputElement).checked).toBe(
-      true
-    );
+    expect(within(shortRow("ask-a")).getByRole("checkbox")).toBeChecked();
   } finally {
     unmount();
     narrow();
@@ -9553,9 +9553,8 @@ test("the Inbox's range keys", async () => {
     await user.keyboard("{Shift>}X{/Shift}{Shift>}J{/Shift}{Shift>}K{/Shift}");
     expect(document.activeElement).toBe(document.body);
     expect(screen.queryByRole("toolbar", { name: "Selected rows" })).not.toBeInTheDocument();
-    expect(
-      screen.getAllByRole("checkbox").filter((box) => (box as HTMLInputElement).checked)
-    ).toEqual([]);
+    expect(screen.getAllByRole("checkbox", { checked: false })).toHaveLength(rows.length);
+    expect(screen.queryAllByRole("checkbox", { checked: true })).toEqual([]);
     await user.keyboard("{Shift>}");
     await user.click(markOf("ask-c"));
     await user.keyboard("{/Shift}");
@@ -9563,8 +9562,7 @@ test("the Inbox's range keys", async () => {
     expect(markOf("ask-c")).toHaveFocus();
     expect(
       screen
-        .getAllByRole("checkbox")
-        .filter((box) => (box as HTMLInputElement).checked)
+        .getAllByRole("checkbox", { checked: true })
         .map((box) => box.closest("[data-inbox-row]")?.getAttribute("data-inbox-row"))
     ).toEqual(["ask-c"]);
 
@@ -12953,7 +12951,7 @@ function focusPlace(): string {
   const row = focused.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
   const what = focused.matches("[data-inbox-row]")
     ? "the row"
-    : focused.matches('input[type="checkbox"]')
+    : focused.matches('[role="checkbox"]')
       ? "the mark"
       : (focused.getAttribute("aria-label") ?? focused.tagName);
   return row === undefined ? what : `${what} of ${row}`;
