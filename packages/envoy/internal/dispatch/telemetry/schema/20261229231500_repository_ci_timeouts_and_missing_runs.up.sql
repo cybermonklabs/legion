@@ -112,35 +112,49 @@ FROM (
 -- [since, until), with the jobs of those runs. required is the checks the default branch requires,
 -- as the caller reads them from the repository's ruleset: the store holds no ruleset. The runs are the
 -- first attempts on the head, each read by its own run, and a run is of a required workflow
---   where one of its jobs is named one of them, or
---   where a run of its workflow file, made on its UTC day or in the 7 days before, holds a job so named,
---   whatever jobs it holds itself: the check's own job can be the last that GitHub queues.
+--   where a job of it, or of another of the head's runs of its workflow file, is named one of them;
+--   where a run of its workflow file, on any head, made before it on its UTC day, in the same second or in
+--   the 7 days before that day, holds a job so named, whatever jobs it holds itself: the check's own job
+--   can be the last that GitHub queues; or
+--   where its row names no workflow file: it can be a run of any, and matches no other run, one with no
+--   file either included.
+-- It is held to each check that makes it one. Of a run whose row names no file nothing says which checks it
+-- posts, so its own jobs have to show each required check. Runs are in the order of their creation, which
+-- GitHub gives in whole seconds, so of two made in the same second neither is the later one.
 -- A run with no job counts in runs, and jobless_runs says how many do. Each head's runs are read from its
 -- first run to its last, whenever they were made, so its first run, and so its start and whether it is
 -- in the window, do not depend on the window a query names. A repository with no name has no head.
 --
--- state says what the wait is. It is open while one of those runs or jobs has not completed. It is not
--- measured where the store holds no end of the wait:
---   no run holds a job named one of the required checks;
---   a run that completed lacks a required check that its workflow file posted in those days, unless a
---   job of that check, of the same file, ran on the head in another of those runs, and either the run
---   that lacks it ended cancelled, or the other run was made later and the job ended no earlier than the
---   run that lacks it completed. That completion bounds a job the store does not hold, whatever became
---   of it, and says nothing of whether there was one. A check of one workflow file or of one name stands
---   for no other: the store does not hold which checks the file posts at the run's commit, so a check
---   that moved to another file reads as one that was lost;
+-- A run has a check of its own where the job so named ran, which says when it ended and not that it
+-- passed: a job that a runner had and that was cancelled ends at its own completed_at. It has one too where
+-- GitHub skipped the job in a run that completed and was not cancelled: such a skip accounts for that check
+-- of that run alone and gives no time. A job that no runner took in a cancelled run did not run, and a job
+-- with no end of its own has none: the end of its run is not its end.
+--
+-- state says what the wait is. It is open while one of those runs has not completed. It is not measured
+-- where the store holds no end of the wait:
+--   no job of the runs with a check of their own ran;
+--   a run that completed, cancelled or not, lacks a required check that it is held to, unless a job of that
+--   check, of the same workflow file, ran on the head in a run made later, and ended no earlier than the run
+--   that lacks it completed. That completion bounds a job the store does not hold, whatever became of it,
+--   and says nothing of whether there was one. A check of one workflow file or of one name stands for no
+--   other: the store does not hold which checks the file posts at the run's commit, so a check that moved
+--   to another file reads as one that was lost;
+--   a run that completed lacks no check, and the end or the queued time of another job of it is not held;
 --   a job on the head named one of the required checks has no row of its run. That job is read from
 --   events.ci_jobs_by_head, which holds no job stored before that table was made until its one-time fill.
+--   A job of another name with no row of its run, and a later attempt whose first has no row, do not
+--   withhold the wait, so until that first attempt's row arrives a measured wait can be too short.
 -- It is measured otherwise. The wait is null unless it is measured. checks gives the same reading for each
--- required check: measured where a job of that name completed in those runs, open where none has and the
--- head is open, and not measured otherwise, as for a check that no Actions job posts.
+-- required check: measured where a job of that name ran in those runs, open where none has and the head is
+-- open, and not measured otherwise, as for a check that GitHub skipped or that no Actions job posts.
 --
 -- A run an edit of the pull request started (edit_triggered) leaves the head's code as it was, so it is
 -- no part of the wait: edit_runs counts such runs of a required workflow on the head, and
 -- edit_run_seconds adds their times, each from its creation to its end. jobs holds each completed job of
--- the other runs that hold a job named one of the required checks: (run_id, job_id, path, name, queued_at,
+-- the other runs that have a required check of their own: (run_id, job_id, path, name, queued_at,
 -- started_at, completed_at, ran, steps_read, steps), with ran as events.repository_ci_jobs gives it. The
--- wait ends with the last of them, so a run cancelled before its check had a job can start a head's wait
+-- wait ends with the last of them that ran, so a run cancelled before its check ran can start a head's wait
 -- and never ends it. run_times holds each of the other runs' (run_id, created_at).
 CREATE OR REPLACE VIEW events.repository_ci_heads
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -159,18 +173,22 @@ WITH
     assumeNotNull(least({since:DateTime64(3, 'UTC')}, ifNull(made_at.1, {since:DateTime64(3, 'UTC')}))) AS from_at,
     assumeNotNull(greatest({until:DateTime64(3, 'UTC')}, ifNull(made_at.2, {until:DateTime64(3, 'UTC')}) + INTERVAL 1 SECOND)) AS to_at,
     required_paths AS (
-        SELECT r.path AS path, groupUniqArray((toDate(assumeNotNull(r.created_at)), j.name)) AS posted
+        SELECT path, groupArray((made_on, name, first_at)) AS posted
         FROM (
-            SELECT run_id, name FROM events.ci_jobs
-            WHERE repository = lower({repository:String}) AND has({required:Array(String)}, name) AND run_id IN (
-                SELECT run_id FROM events.ci_runs
-                WHERE repository = lower({repository:String}) AND created_at >= from_at - INTERVAL 8 DAY AND created_at < to_at + INTERVAL 1 DAY
-            )
-        ) AS j
-        INNER JOIN (
-            SELECT run_id, path, created_at FROM events.ci_runs
-            WHERE repository = lower({repository:String}) AND created_at >= from_at - INTERVAL 8 DAY AND created_at < to_at + INTERVAL 1 DAY
-        ) AS r ON r.run_id = j.run_id
+            SELECT r.path AS path, toDate(assumeNotNull(r.created_at)) AS made_on, j.name AS name, min(assumeNotNull(r.created_at)) AS first_at
+            FROM (
+                SELECT run_id, name FROM events.ci_jobs
+                WHERE repository = lower({repository:String}) AND has({required:Array(String)}, name) AND run_id IN (
+                    SELECT run_id FROM events.ci_runs
+                    WHERE repository = lower({repository:String}) AND created_at >= from_at - INTERVAL 8 DAY AND created_at < to_at
+                )
+            ) AS j
+            INNER JOIN (
+                SELECT run_id, path, created_at FROM events.ci_runs
+                WHERE repository = lower({repository:String}) AND path != '' AND created_at >= from_at - INTERVAL 8 DAY AND created_at < to_at
+            ) AS r ON r.run_id = j.run_id
+            GROUP BY path, made_on, name
+        )
         GROUP BY path
     ),
     unheld_heads AS (
@@ -182,20 +200,20 @@ WITH
             )
     )
 SELECT repository, kind, head_sha, pull_request, first_run_at, runs, length(jobs) AS job_count, toUInt8(state = 'open') AS is_open,
-    if(state = 'measured', arrayMax(x -> x.7, jobs), NULL) AS last_job_at,
+    if(state = 'measured', arrayMax(x -> x.7, arrayFilter(x -> x.8 = 1, jobs)), NULL) AS last_job_at,
     if(state = 'measured', dateDiff('millisecond', first_run_at, assumeNotNull(last_job_at)) / 1000, NULL) AS wait_seconds,
     edit_runs, edit_run_seconds, run_times, jobs,
-    multiIf(open_runs > 0 OR open_jobs > 0, 'open',
-        empty(jobs) OR unheld_job = 1 OR arrayExists(run -> arrayExists(check -> NOT arrayExists(job ->
-            job.3 = run.path AND job.4 = check AND job.8 = 1 AND (run.cancelled = 1 OR ifNull(job.7 >= run.ended, false)
-                AND arrayExists(x -> x.1 = job.1 AND x.2 > run.made, run_times)), jobs), run.checks), lacking_runs), 'not measured', 'measured') AS state,
+    multiIf(open_runs > 0, 'open',
+        NOT arrayExists(job -> job.8 = 1, jobs) OR unheld_job = 1 OR unended_jobs > 0 OR arrayExists(run -> arrayExists(check -> NOT arrayExists(job ->
+            run.path != '' AND job.3 = run.path AND job.4 = check AND job.8 = 1 AND ifNull(job.7 >= run.ended, false)
+                AND arrayExists(x -> x.1 = job.1 AND x.2 > run.made, run_times), jobs), run.checks), lacking_runs), 'not measured', 'measured') AS state,
     jobless_runs,
-    mapFromArrays(arrayDistinct({required:Array(String)}), arrayMap(check -> multiIf(arrayExists(x -> x.4 = check, jobs), 'measured', state = 'open', 'open', 'not measured'),
+    mapFromArrays(arrayDistinct({required:Array(String)}), arrayMap(check -> multiIf(arrayExists(x -> x.4 = check AND x.8 = 1, jobs), 'measured', state = 'open', 'open', 'not measured'),
         arrayDistinct({required:Array(String)}))) AS checks
 FROM (
     SELECT lower({repository:String}) AS repository, kind, head_sha, max(pull_request) AS pull_request, minIf(run_created_at, edit_triggered = 0) AS first_run_at,
         uniqExactIf(run_id, edit_triggered = 0) AS runs, uniqExactIf(run_id, run_status != 'completed' AND edit_triggered = 0) AS open_runs,
-        countIf(has_job = 1 AND (status != 'completed' OR completed_at IS NULL OR queued_at IS NULL) AND edit_triggered = 0) AS open_jobs,
+        countIf(has_job = 1 AND empty(lacking) AND (status != 'completed' OR completed_at IS NULL OR queued_at IS NULL) AND edit_triggered = 0) AS unended_jobs,
         groupArrayIf((run_id, job_id, path, name, assumeNotNull(queued_at), assumeNotNull(ifNull(started_at, queued_at)),
             assumeNotNull(completed_at), ran, steps_read, steps),
             has_check = 1 AND status = 'completed' AND completed_at IS NOT NULL AND queued_at IS NOT NULL AND edit_triggered = 0) AS jobs,
@@ -204,22 +222,25 @@ FROM (
         arraySum(arrayMap(x -> x.2, groupUniqArrayIf((run_id, dateDiff('millisecond', run_created_at, assumeNotNull(run_completed_at)) / 1000),
             edit_triggered = 1 AND run_completed_at IS NOT NULL))) AS edit_run_seconds,
         uniqExactIf(run_id, has_job = 0 AND edit_triggered = 0) AS jobless_runs,
-        groupUniqArrayIf(CAST((path, run_conclusion = 'cancelled', run_created_at, run_completed_at, lacking),
-            'Tuple(path String, cancelled UInt8, made DateTime64(3, \'UTC\'), ended Nullable(DateTime64(3, \'UTC\')), checks Array(String))'),
+        groupUniqArrayIf(CAST((path, run_created_at, run_completed_at, lacking),
+            'Tuple(path String, made DateTime64(3, \'UTC\'), ended Nullable(DateTime64(3, \'UTC\')), checks Array(String))'),
             notEmpty(lacking) AND edit_triggered = 0) AS lacking_runs,
         toUInt8(head_sha IN (SELECT head_sha FROM unheld_heads)) AS unheld_job
     FROM (
         SELECT r.kind AS kind, r.head_sha AS head_sha, r.pull_request AS pull_request, r.run_id AS run_id, r.path AS path,
-            assumeNotNull(r.created_at) AS run_created_at, r.status AS run_status, r.conclusion AS run_conclusion, r.completed_at AS run_completed_at,
+            assumeNotNull(r.created_at) AS run_created_at, r.status AS run_status, r.completed_at AS run_completed_at,
             r.edit_triggered AS edit_triggered, j.has_job AS has_job, j.job_id AS job_id, j.name AS name, j.status AS status, j.created_at AS queued_at,
             j.started_at AS started_at, j.completed_at AS completed_at, j.ran AS ran, j.steps_read AS steps_read, j.steps AS steps,
-            groupUniqArrayIf(j.name, j.has_job = 1 AND has({required:Array(String)}, j.name)) OVER (PARTITION BY r.run_id) AS own_checks,
+            toUInt8(j.has_job = 1 AND has({required:Array(String)}, j.name)) AS named_check,
+            groupUniqArrayIf(j.name, named_check = 1 AND (j.ran = 1 OR (j.status != 'completed' AND r.status != 'completed')
+                OR (j.conclusion = 'skipped' AND r.status = 'completed' AND r.conclusion NOT IN ('', 'cancelled')))) OVER (PARTITION BY r.run_id) AS own_checks,
+            groupUniqArrayIf(j.name, named_check = 1) OVER (PARTITION BY r.kind, r.head_sha, r.path) AS head_checks,
             notEmpty(own_checks) AS has_check,
-            arrayDistinct(arrayMap(x -> x.2, arrayFilter(x -> x.1 <= toDate(run_created_at) AND x.1 >= toDate(run_created_at) - 7
-                AND NOT has(own_checks, x.2), p.posted))) AS lacking,
+            arrayFilter(x -> NOT has(own_checks, x), arrayDistinct(if(r.path = '', {required:Array(String)}, arrayConcat(head_checks,
+                arrayMap(x -> x.2, arrayFilter(x -> x.1 >= toDate(run_created_at) - 7 AND x.3 <= run_created_at, p.posted)))))) AS lacking,
             has_check = 1 OR notEmpty(lacking) AS required_run
         FROM (
-            SELECT run_id, job_id, name, status, created_at, started_at, completed_at, steps_read, toUInt8(1) AS has_job,
+            SELECT run_id, job_id, name, status, conclusion, created_at, started_at, completed_at, steps_read, toUInt8(1) AS has_job,
                 toUInt8(ifNull(runner_name != '' AND status = 'completed' AND completed_at >= started_at, false)) AS ran,
                 CAST(steps AS Array(Tuple(UInt32, String, String, String, Nullable(DateTime64(3, 'UTC')), Nullable(DateTime64(3, 'UTC'))))) AS steps
             FROM events.ci_jobs FINAL
@@ -240,9 +261,9 @@ FROM (
 );
 
 -- The wait of each pull-request head and merge group (INFRA-4858's R3): from the creation of the first
--- run on it of a required workflow to the end of the last job of those of its runs that hold a required
--- check's job, first attempts only, leaving out each run an edit of the pull request started, which
--- edit_runs and edit_run_seconds give apart. state, jobless_runs and checks are those of
+-- run on it of a required workflow to the end of the last job that ran of those of its runs that have a
+-- required check of their own, first attempts only, leaving out each run an edit of the pull request
+-- started, which edit_runs and edit_run_seconds give apart. state, jobless_runs and checks are those of
 -- events.repository_ci_heads.
 CREATE OR REPLACE VIEW events.repository_ci_waits
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -285,18 +306,18 @@ LEFT JOIN (
     GROUP BY kind
 ) AS w ON w.kind = k.kind;
 
--- The critical path of each measured wait, in parts that add up to it. The path ends with the job
--- that ended last; the job before each job on it is the job of the same run that ended last at or
--- before that job's queued time. The parts: "later run", from the head's first run's creation to
--- the creation of the run on the path, where that run was made later; "run queue", from that run's
--- creation to its first job's queued time on the path; for each job on the path its "runner wait",
--- then each "step" (its start to its end) and "outside steps" (the rest of the job's time), or
--- "job" where the job's steps were not collected; and "between jobs", from one job's end to the
--- next job's queued time. A part is the difference of GitHub's own times as they stand, so the
--- parts add up to the wait; where GitHub's times put a part's end before its start (a skipped job
--- completed a second before it was queued), the part is negative and inconsistent is 1, which the
--- part ranks count. No source in the store gives a build-cluster Job's parts (ci-route's records),
--- so a step that submits one is one part.
+-- The critical path of each measured wait, in parts that add up to it. The path ends with the job that
+-- ended last of those that ran; the job before each job on it is the job of the
+-- same run that ended last at or before that job's queued time. The parts: "later run", from the head's
+-- first run's creation to the creation of the run on the path, where that run was made later; "run queue",
+-- from that run's creation to its first job's queued time on the path; for each job on the path its
+-- "runner wait", then each "step" (its start to its end) and "outside steps" (the rest of the job's time),
+-- or "job" where the job's steps were not collected; and "between jobs", from one job's end to the next
+-- job's queued time. A part is the difference of GitHub's own times as they stand, so the parts add up to
+-- the wait; where GitHub's times put a part's end before its start (a skipped job completed a second
+-- before it was queued), the part is negative and inconsistent is 1, which the part ranks count. No source
+-- in the store gives a build-cluster Job's parts (ci-route's records), so a step that submits one is one
+-- part.
 CREATE OR REPLACE VIEW events.repository_ci_wait_parts
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT repository, kind, head_sha, pull_request, wait_seconds, part_index, item.1 AS part, item.2 AS path, item.3 AS job,
@@ -304,7 +325,7 @@ SELECT repository, kind, head_sha, pull_request, wait_seconds, part_index, item.
 FROM (
     SELECT repository, kind, head_sha, pull_request, wait_seconds, first_run_at,
         arrayReverseSort(x -> (x.7, x.2), jobs) AS by_end,
-        by_end[1] AS last,
+        arrayFirst(x -> x.8 = 1, by_end) AS last,
         arrayFilter(x -> x.1 = last.1 AND x.2 != last.2, by_end) AS earlier,
         arrayReverse(arrayFold((acc, x) -> if(x.7 <= acc.1, (x.5, arrayPushBack(acc.2, x)), acc), earlier, (last.5, [last])).2) AS path_jobs,
         arrayFirst(x -> x.1 = last.1, run_times).2 AS run_at,
@@ -487,8 +508,9 @@ FROM (
 --
 -- A withheld job is one whose own delivery names no repository. Only its run could say whose it is, so no
 -- view of a repository shows it. withheld_jobs counts it, with nothing else of it: in the hour of its run
--- attempt where this repository holds that run, and in its own queued hour, for every repository, where
--- no repository holds it. The hour's coverage is incomplete where orphan_jobs or withheld_jobs is above 0.
+-- attempt where this repository holds that run, and in its own queued hour, for every repository, where no
+-- repository holds it or only a private one does: that a private repository holds a run changes no count
+-- of another. The hour's coverage is incomplete where orphan_jobs or withheld_jobs is above 0.
 CREATE OR REPLACE VIEW events.repository_ci_completeness
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT lower({repository:String}) AS repository, hour, sum(run) AS runs, sum(completed) AS completed_runs,
@@ -523,7 +545,8 @@ FROM (
         AND if(h.held = 1, h.attempt_at, j.created_at) < {until:DateTime64(3, 'UTC')}
         AND (h.held = 1 OR (j.run_id, j.run_attempt) NOT IN (
             SELECT run_id, run_attempt FROM events.ci_runs
-            WHERE repository != '' AND run_id IN (SELECT run_id FROM events.ci_jobs WHERE repository = '')
+            WHERE repository != '' AND repository NOT IN (SELECT repository FROM events.private_repositories)
+                AND run_id IN (SELECT run_id FROM events.ci_jobs WHERE repository = '')
         ))
     UNION ALL
     SELECT toDateTime(toStartOfHour(received_at), 'UTC'), 0, 0, 0, 0, 0, 1, 0

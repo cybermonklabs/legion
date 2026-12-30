@@ -1175,28 +1175,40 @@ INFRA-4858's R3 job times: for each workflow file (`path`), `name` and `kind`, t
 
 ### events.repository_ci_heads
 
-Each pull-request head and merge group whose first run of a required workflow was made in the window. A head's runs are the first attempts on it, and a run is of a required workflow where one of its jobs is named one of `required`, or where a run of its workflow file (`path`), made on its UTC day or in the 7 days before, holds a job so named, whatever jobs it holds itself. GitHub queues a job only once the jobs it needs have ended, so the check's own job can be the last to appear, and a run cancelled before then never holds it. A run with no job counts in `runs`, and `jobless_runs` says how many do. A run that holds no required check's job, and whose workflow file has no such run, is not counted: nothing in the store says that it posts a required check.
+Each pull-request head and merge group whose first run of a required workflow was made in the window. A head's runs are the first attempts on it. A run is of a required workflow, and is held to a check of `required`, in three cases:
 
-A run an edit of the pull request started (`edit_triggered`) leaves the head's code as it was, so it is no part of the wait: `edit_runs` counts such runs of a required workflow on the head, and `edit_run_seconds` adds their times, each from its creation to its end. The heads are those with a first attempt made in the window, and each head's runs and jobs are read from its first run to its last, whenever they were made, so a head's start, its wait and whether it is in the window are the same in a query of a day and of a week. `jobs` holds each completed job of those of the head's runs that hold a job named one of `required`, as (`run_id`, `job_id`, `path`, `name`, `queued_at`, `started_at`, `completed_at`, `ran`, `steps_read`, `steps`), and `run_times` each run's (`run_id`, `created_at`).
+- a job of it, or of another of the head's runs of its workflow file (`path`), is named that check, whenever those runs were made;
+- a run of its workflow file, on any head, holds a job so named, and was made before it on its UTC day, in the same second, or in the 7 days before that day;
+- its row names no workflow file. It can be a run of any, and it matches no other run, one with no file either included. Nothing says which checks it posts, so its own jobs have to show each check of `required`.
+
+What jobs the run holds itself does not matter. GitHub queues a job only once the jobs it needs have ended, so the check's own job can be the last to appear, and a run cancelled before then never holds it. A run with no job counts in `runs`, and `jobless_runs` says how many do. Any other run is not counted: nothing in the store says that it posts a required check.
+
+Runs are in the order of their `created_at`, which GitHub gives in whole seconds, so of two runs made in the same second neither is the later one. The 7 days are counted in UTC days, so a run made up to 8 days before still counts. A check that a file first posts on another head after the run was made is none of the run's. A file that posted no required check in those days, and none on the head, is not known to post one: its run is not counted, and a `measured` wait of the head's other runs can then be too short.
+
+A run an edit of the pull request started (`edit_triggered`) leaves the head's code as it was, so it is no part of the wait: `edit_runs` counts such runs of a required workflow on the head, and `edit_run_seconds` adds their times, each from its creation to its end. The heads are those with a first attempt made in the window, and each head's runs and jobs are read from its first run to its last, whenever they were made, so a head's start, its wait and whether it is in the window are the same in a query of a day and of a week. `jobs` holds each completed job of those of the head's runs that have a required check of their own, as (`run_id`, `job_id`, `path`, `name`, `queued_at`, `started_at`, `completed_at`, `ran`, `steps_read`, `steps`), and `run_times` each run's (`run_id`, `created_at`).
+
+A run has a check of its own where the job so named `ran`. That says when the check ended and not that it passed: a job that a runner had and that was cancelled ends at its own `completed_at`. The run has one too where GitHub skipped the job in a run that completed and was not cancelled. Such a skip accounts for that check in that run alone, and gives no time. A job that no runner took in a cancelled run did not run, and a job with no end of its own has none, since the end of its run is not its end: its run lacks the check.
 
 `state` says what the wait is, and the wait is null unless it is `measured`:
 
-- `open`: one of those runs or their jobs has not completed;
-- `not measured`: they have, and the store does not hold the wait's end. No run holds a job named one of `required`; or a run that completed lacks a check of `required` that its workflow file posted in those 8 days, unless another run on the head accounts for it, as below; or a job on the head named one of `required` has no row of its run (`run_held` 0), so nothing says whether that run is one of the head's;
+- `open`: one of those runs has not completed;
+- `not measured`: they have, and the store does not hold the wait's end. No job of the runs with a check of their own `ran`; or a run that completed lacks a check that it is held to, and no other run on the head accounts for it, as below; or a run that completed lacks none, and the end or the queued time of another job of it is not held; or a job on the head named one of `required` has no row of its run (`run_held` 0), so nothing says whether that run is one of the head's;
 - `measured`: otherwise.
 
-`checks` gives a reading for each name in `required`: `measured` where a job of that name completed in those runs, `open` where none has and the head is open, and `not measured` otherwise, as for a required check that no Actions job posts. A measured wait can stand beside a check that is not measured: the wait is of the runs that the store holds.
+`checks` gives a reading for each name in `required`: `measured` where a job of that name in `jobs` `ran`, `open` where none did and the head is open, and `not measured` otherwise, as for a required check that GitHub skipped or that no Actions job posts. A measured wait can stand beside a check that is not measured: the wait is of the runs that the store holds.
 
-The wait ends with the last job of a run that holds a required check's job. A run cancelled before its check had a job can start a head's wait but never ends it, so one made after the check completed changes no wait once it has ended.
+The wait ends with the last job in `jobs` that `ran`. The end of a cancelled run is no job's end, and neither is a skip. A run cancelled before its check ran can start a head's wait and never ends it.
 
-A completed run that lacks a required check of its workflow file starts the wait like any other where, for each check it lacks, a job of that check ran on the head in another of the head's runs, of the same workflow file. A run that ended `cancelled` needs no more. For any other run, the run that holds the job was made later, and the job ended no earlier than the run that lacks it completed. A run's completion bounds each of its jobs, held here or not, so none that is missing can have ended after that job. It does not say that there was one, and no missing job is given a time. This holds for any completed run. One case of it is a head whose first run was a draft's, its check's job skipped under another name, and which was marked ready at the same commit: its wait runs from the draft's run to the end of the later run, the time between the two included.
+A completed run that lacks a check, cancelled or not, starts the wait like any other where, for each check it lacks, another of the head's runs accounts for it. That run is of the same workflow file, which both rows name, and was made later; its job of that name `ran`, and ended no earlier than the run that lacks the check completed. A run's completion bounds each of its jobs, held here or not, so none that is missing can have ended after that job. It does not say that there was one, and no missing job is given a time. Where the completion has no time, nothing is bounded. So where a later run of a head is cancelled before its check ran, the head reads `not measured` until a run made after it says when the check ended; where the check ran first, the cancelled run ends the wait like any other. A head whose first run was a draft's, its check's job skipped under another name, and which was marked ready at the same commit, waits from the draft's run to the end of the later run, the time between the two included.
 
 A required check is known by its workflow file and its name, and one stands for no other. Two files can post checks of one name, and one file can post several, so where a completed run lacks one of them, the end that the head's other checks give could be too early. `checks` reads each name alone, so it can say `measured` for a name whose head is `not measured`.
 
-The store does not hold which checks a run's workflow file posts at the run's own head commit. A run is held to every required check that its file posted in the 8 days, so these heads read `not measured` though nothing of them was lost, until 7 days after the file last posted the check:
+The store does not hold which checks a run's workflow file posts at the run's own head commit. A run is held to every required check that its file posted in those days, so these heads read `not measured` though nothing of them was lost:
 
 - a head whose workflow file no longer posts the check, which another file posts in its place: the store holds the same rows where both files post it and the first one's was lost;
 - a head with a run that holds one required check of its file and lacks a second one, which the file posted on another branch, and with no other run that accounts for it.
+
+**A `measured` wait can be too short where the store does not hold the first attempt of a run.** A job named one of `required` whose run has no row withholds its head's wait. A job with another name does not, and neither does the job or the row of a later attempt whose first attempt has no row, though each says that there was a first attempt. A run with neither a row nor a job leaves no sign. The wait is right once the first attempt's row arrives. `orphan_jobs` of `events.repository_ci_completeness` counts, by hour, the jobs whose run attempt has no row.
 
 The jobs with no row of their run are read from `events.ci_jobs_by_head`. No migration fills that table from rows already stored, so for a head whose jobs were stored before the table was made, a missing run leaves the wait `measured` until the one-time fill of `events.ci_jobs_by_head` has run ("CI on an issue's pull requests").
 
@@ -1208,9 +1220,9 @@ The jobs with no row of their run are read from `events.ci_jobs_by_head`. No mig
 | `pull_request` | `UInt64` | Its pull request. |
 | `first_run_at` | `DateTime64(3, 'UTC')` | The creation of the head's first required run: the wait's start. |
 | `runs` | `UInt64` | Its runs of a required workflow that no edit started, each run with no job among them. |
-| `job_count` | `UInt64` | The completed jobs of those of them that hold a required check's job. |
+| `job_count` | `UInt64` | The completed jobs of those of them that have a required check of their own. |
 | `is_open` | `UInt8` | 1 where `state` is `open`. |
-| `last_job_at` | `Nullable(DateTime64(3, 'UTC'))` | The end of the last job that `job_count` counts; null unless the wait is measured. |
+| `last_job_at` | `Nullable(DateTime64(3, 'UTC'))` | The end of the last job that `job_count` counts and that ran; null unless the wait is measured. |
 | `wait_seconds` | `Nullable(Float64)` | The wait; null unless it is measured. |
 | `edit_runs` | `UInt64` | Its runs of a required workflow that an edit of the pull request started. |
 | `edit_run_seconds` | `Float64` | Their times added, each from its creation to its end. |
@@ -1222,7 +1234,7 @@ The jobs with no row of their run are read from `events.ci_jobs_by_head`. No mig
 
 ### events.repository_ci_waits
 
-The wait of each pull-request head and merge group, as INFRA-4858's R3 holds it: from the creation of the head's first run of a required workflow to the end of the last job of those of its runs that hold a required check's job, first attempts only, leaving out each run an edit of the pull request started, which the head's edit-run figures give apart. A run with no job counts in `runs` and has no end, so it is no wait of 0 seconds: `state` and `checks` say what was measured, as `events.repository_ci_heads` reads it.
+The wait of each pull-request head and merge group, as INFRA-4858's R3 holds it: from the creation of the head's first run of a required workflow to the end of the last job that ran of those of its runs that have a required check of their own, first attempts only, leaving out each run an edit of the pull request started, which the head's edit-run figures give apart. A run with no job counts in `runs` and has no end, so it is no wait of 0 seconds: `state` and `checks` say what was measured, as `events.repository_ci_heads` reads it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1231,11 +1243,11 @@ The wait of each pull-request head and merge group, as INFRA-4858's R3 holds it:
 | `head_sha` | `String` | The head's commit. |
 | `pull_request` | `UInt64` | Its pull request. |
 | `first_run_at` | `DateTime64(3, 'UTC')` | The creation of the head's first required run: the wait's start. |
-| `last_job_at` | `Nullable(DateTime64(3, 'UTC'))` | The end of the last job that `job_count` counts; null unless the wait is measured. |
+| `last_job_at` | `Nullable(DateTime64(3, 'UTC'))` | The end of the last job that `job_count` counts and that ran; null unless the wait is measured. |
 | `wait_seconds` | `Nullable(Float64)` | The wait; null unless it is measured. |
 | `is_open` | `UInt8` | 1 where `state` is `open`. |
 | `runs` | `UInt64` | Its runs of a required workflow that no edit started, each run with no job among them. |
-| `job_count` | `UInt64` | The completed jobs of those of them that hold a required check's job. |
+| `job_count` | `UInt64` | The completed jobs of those of them that have a required check of their own. |
 | `edit_runs` | `UInt64` | Its runs of a required workflow that an edit of the pull request started. |
 | `edit_run_seconds` | `Float64` | Their times added, each from its creation to its end. |
 | `state` | `String` | `measured`, `open` or `not measured`, as `events.repository_ci_heads` gives it. |
@@ -1649,7 +1661,7 @@ INFRA-4858's R7 ceilings that the store's records give: for each workflow file (
 
 For each `hour` that holds a run attempt, a job that no held run attempt names, or a marker: the `runs` held, the `completed_runs` GitHub's delivery says completed, those with no job held (`jobless_runs`), those whose every held job completed (`runs_all_jobs_ended`) and their `share_all_jobs_ended` of the completed runs that hold a job, the `orphan_jobs` held, by their queued hour, that no held run attempt names, the CI lane's `markers` received in the hour, deliveries too large to store whole, and the `withheld_jobs`. An hour with no run attempt reads 0 runs and a null share. A completed run whose held job never completed lost that job's last delivery.
 
-An hour whose `orphan_jobs` or `withheld_jobs` is above 0 is not covered whole. An orphan job is one of this repository, and `events.repository_ci_jobs` shows it with `run_held` 0. A withheld job is one whose own delivery names no repository, so only its run could say whose it is, and no view of a repository shows it. `withheld_jobs` counts it and gives nothing else of it: in the hour of its run attempt where this repository holds that run, and, where no repository holds it, in its own queued hour for every repository, since it may be any one's.
+An hour whose `orphan_jobs` or `withheld_jobs` is above 0 is not covered whole. An orphan job is one of this repository, and `events.repository_ci_jobs` shows it with `run_held` 0. A withheld job is one whose own delivery names no repository, so only its run could say whose it is, and no view of a repository shows it. `withheld_jobs` counts it and gives nothing else of it: in the hour of its run attempt where this repository holds that run, and, where no repository holds it or only a private one does, in its own queued hour for every repository, since it may be any one's. That a private repository holds the run changes no count of another repository.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1662,7 +1674,7 @@ An hour whose `orphan_jobs` or `withheld_jobs` is above 0 is not covered whole. 
 | `share_all_jobs_ended` | `Nullable(Float64)` | That share of the completed runs that hold a job; null where none does. |
 | `orphan_jobs` | `UInt64` | The jobs held, by their queued hour, that no held run attempt names. |
 | `markers` | `UInt64` | The CI lane's markers received in the hour. |
-| `withheld_jobs` | `UInt64` | The jobs whose own delivery names no repository, of a run attempt this repository holds or of one that no repository holds. |
+| `withheld_jobs` | `UInt64` | The jobs whose own delivery names no repository, of a run attempt this repository holds or of one that no repository, or only a private one, holds. |
 
 ### events.repository_ci_completeness_public
 
