@@ -2468,7 +2468,7 @@ esac
         workspace.mkdir()
         pkg = workspace / "pkg"
         pkg.mkdir()
-        manifest = '{"name":"@test/bundled-ver","version":"1.0.0","files":["index.js"],"dependencies":{"fake-bundled":"1.0.0"},"bundledDependencies":["fake-bundled"]}'
+        manifest = '{"name":"@test/bundled-ver","version":"1.0.0","files":["index.js"],"dependencies":{"fake-bundled":"9.9.9"},"bundledDependencies":["fake-bundled"]}'
         stamped = subprocess.run(
             ["jq", "--arg", "v", "1.0.0", ".version = $v"],
             input=manifest, capture_output=True, text=True, check=True)
@@ -2490,8 +2490,6 @@ esac
         prev_tarball = list(pack_dest.glob("*.tgz"))
         self.assertTrue(prev_tarball, "bun pm pack produced no tarball")
 
-        # Verify the archive carries both manifests at their intended
-        # versions: root at 1.0.0, bundled dep at 9.9.9.
         with tarfile.open(prev_tarball[0]) as tf:
             root_ver = json.loads(
                 tf.extractfile("package/package.json").read()
@@ -2503,6 +2501,11 @@ esac
             )["version"]
         self.assertEqual(root_ver, "1.0.0")
         self.assertEqual(bundled_ver, "9.9.9")
+
+        restamp = subprocess.run(
+            ["jq", "--arg", "v", "2.0.0", ".version = $v"],
+            input=manifest, capture_output=True, text=True, check=True)
+        (pkg / "package.json").write_text(restamp.stdout)
 
         result = subprocess.run(
             ["bash", str(SCRIPTS / "release-pack-decision.sh"),
