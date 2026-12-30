@@ -70,7 +70,7 @@ type copyOptions struct {
 	VectorIndexMemoryGiB int
 }
 
-func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*copyRecord, error) {
+func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *copyRecord, err error) {
 	if target == nil {
 		return nil, errors.New("copyDatabase requires a non-nil target")
 	}
@@ -118,7 +118,11 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		if err := checkCopyComplete(ctx, database, opts.CopyID, logger); err != nil {
 			return nil, err
 		}
-		return nil, copyProgress{pool: database.Pool, copyID: opts.CopyID}.requireScrubIdentity(ctx, opts)
+		progress := copyProgress{pool: database.Pool, copyID: opts.CopyID}
+		if err := progress.requireOnlyCopy(ctx); err != nil {
+			return nil, err
+		}
+		return nil, progress.requireScrubIdentity(ctx, opts)
 	}
 	if opts.ProbeProjects {
 		return runCopyProbeProjects(ctx, database, opts, logger)
@@ -162,6 +166,11 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if progress.copyID == "" {
 		progress.copyID = copyIDFor(source.SnapshotTime, opts.Multiple)
 	}
+	ctx, release, err := progress.holdDatabase(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = release(err) }()
 	if opts.ImageMigrated {
 		if err := checkImageMigratedCopyRun(ctx, progress, opts); err != nil {
 			return nil, err
@@ -348,6 +357,78 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	return rec, nil
 }
 
+// copyDatabaseLock is the advisory lock that a copy holds on its database. No copy waits for it, so it
+// closes no cycle with the locks that the copy's own steps wait for.
+const copyDatabaseLock int64 = 0x4C4F4144434F5059
+
+// holdDatabase takes the database for this copy alone, or refuses at once and names the session that
+// holds it. A copy saves its census long after it has looked for another's, so of two that run
+// together each could find none.
+//
+// The lock is on a session of its own that runs nothing else: Postgres finds the end of a killed
+// process there at once and that of a lost machine by the keepalives, and the server's idle timeout
+// does not end it. A copy whose session ends before its release is cancelled, since from then on
+// another could start. The release gives the lock back itself, since Postgres can end a session
+// after its Close has returned.
+func (p copyProgress) holdDatabase(ctx context.Context) (held context.Context, release func(error) error, err error) {
+	conn, err := p.pool.Dedicated(ctx, "loadgen-copy "+p.copyID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open the session that holds the database for copy %q: %w", p.copyID, err)
+	}
+	leave := func() {
+		leaving, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer done()
+		_, _ = conn.Exec(leaving, `select pg_advisory_unlock_all()`)
+		_ = conn.Close(leaving)
+	}
+	var taken bool
+	_, err = conn.Exec(ctx, `set idle_session_timeout = 0; set tcp_keepalives_idle = 60; set tcp_keepalives_interval = 10; set tcp_keepalives_count = 6`)
+	if err == nil {
+		err = conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, copyDatabaseLock).Scan(&taken)
+	}
+	if err == nil && !taken {
+		err = p.heldByAnother(ctx)
+	}
+	if err != nil {
+		leave()
+		return nil, nil, fmt.Errorf("hold the database for copy %q: %w", p.copyID, err)
+	}
+	held, cancel := context.WithCancel(ctx)
+	watched := make(chan struct{})
+	var lost error
+	go func() {
+		defer close(watched)
+		if _, err := conn.WaitForNotification(held); conn.IsClosed() {
+			lost = fmt.Errorf("copy %q stopped, since the session that held its database ended and another copy could start: go on with the same -copy-id: %w", p.copyID, err)
+			cancel()
+		}
+	}()
+	return held, func(err error) error {
+		cancel()
+		<-watched
+		leave()
+		if lost != nil {
+			return errors.Join(lost, err)
+		}
+		return err
+	}, nil
+}
+
+func (p copyProgress) heldByAnother(ctx context.Context) error {
+	var holder string
+	if err := p.pool.QueryRow(ctx, `select coalesce(max(concat_ws(', ', a.application_name, 'session ' || a.pid,
+			'since ' || to_char(a.backend_start at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))), 'its session has just ended')
+		from pg_locks l join pg_stat_activity a using (pid)
+		where l.locktype = 'advisory' and l.granted and a.datname = current_database()
+			and l.objsubid = 1 and (l.classid::bigint << 32 | l.objid::bigint) = $1`, copyDatabaseLock).Scan(&holder); err != nil {
+		return fmt.Errorf("another copy command holds it; read which: %w", err)
+	}
+	return fmt.Errorf("another copy command holds it (%s), and only one at a time may work on a database: wait until that one ends, or stop it, then start again", holder)
+}
+
+// requireOnlyCopy refuses a database that holds the census of another copy id. Up to the scrub's
+// first saved step the rows are still the source's: a second id could count and scrub them, and the
+// first could then not go on. After that step no second id can go on (requireScrubIdentity).
 func (p copyProgress) requireOnlyCopy(ctx context.Context) error {
 	var held []string
 	if err := p.pool.QueryRow(ctx, `select coalesce(array_agg(copy_id order by copy_id), '{}')
@@ -361,7 +442,7 @@ func (p copyProgress) requireOnlyCopy(ctx context.Context) error {
 	if len(held) == 1 {
 		next = fmt.Sprintf("go on with -copy-id %q, or %s", held[0], next)
 	}
-	return fmt.Errorf("copy %q: this database already holds the census of copy %s, and a second copy id would move its times again and lose its records of the indexes and constraints it dropped: %s",
+	return fmt.Errorf("copy %q: this database already holds the census of copy %s, and one copy id alone can count and scrub a database, since the names that a scrub replaced cannot be classified again: %s",
 		p.copyID, strings.Join(held, " and of copy "), next)
 }
 
@@ -644,8 +725,9 @@ func copyTargetFlags(fs *flag.FlagSet, cfg *copyCLIConfig, target string) {
 func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
 	fs := newCommandFlagSet("copy", "-dsn-file <file> -target cloudsql|incluster [flags]", `Prepares a scratch Dispatch database, never production. Each mode runs the target guard:
   -check-target    Verify the target without writing.
-  -check-complete  Check without writing the progress records for -copy-id, and that this build's
-                   privacy rules, -scrub-seed and, where given, -private-projects scrubbed it.
+  -check-complete  Check without writing the progress records for -copy-id, that the database holds
+                   no other copy's census, and that this build's privacy rules, -scrub-seed and,
+                   where given, -private-projects scrubbed it.
   -make-rank-copy  Make the ranking copy, dispatch_rank, a file copy of the target on its server.
   -drop-rank-copy  Drop the ranking copy.
   Default          Multiply the source by -multiple, or by the smallest whole multiple at which

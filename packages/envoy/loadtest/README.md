@@ -324,7 +324,11 @@ Any change to the scrub's code, paused triggers or kept words, other than to a c
 The digests cover neither what the scrub calls in Dispatch's own packages, above all the document reader, nor the migrations, whose check and enum words the scrub keeps.
 Before another image reuses a copy, compare both between the two commits; where they differ in what the scrub uses, restore the dump afresh and scrub it again.
 The copy records no private project's key, so each command that starts one again (`start`, `tenfold`, `shape` and `failover` with `--reuse-copy`) takes the list from its caller and refuses a copy that another list scrubbed.
-A database that holds one copy's census refuses every other copy id before it applies a migration or changes a row, since a second would move the times again and lose what the first recorded of the indexes and constraints it dropped.
+One copy at a time works on a database: from before it looks for a census until it ends, it holds a lock there on a session of its own, `loadgen-copy <copy id>` in `pg_stat_activity`.
+A second one, with the same copy id or another, is refused at once with the name of that session.
+Postgres frees the lock when the copy ends or its process dies; a copy that loses the session stops, and can go on under its copy id.
+A database that holds one copy's census refuses every other copy id before it applies a migration or changes a row, and one that holds two refuses both, `-check-complete` too.
+Until the scrub saves its first step the rows are still the source's: a second id could count and scrub them, and the first could then not go on. After that step no second id can go on, since the names that the scrub replaced cannot be classified again.
 Go on with the copy id that the refusal names, or restore the dump afresh and copy it under a new one; a restore that no copy has counted takes any id.
 After migrations, before its census or any scrub or multiply step, every copy checks the live table and column catalog against its rules.
 The same check runs again on resume; an unclassified column stops the copy with its table and column name, before a progress row or copied row is written.
