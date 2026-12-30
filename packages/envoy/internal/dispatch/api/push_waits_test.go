@@ -423,6 +423,7 @@ func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
 		values ($1, 'PUB-1', '{"kind":"user","id":"alice"}', 'Public?'),
 		       ($2, 'PRIV-1', '{"kind":"user","id":"alice"}', 'Private?')`, publicAsk, privateAsk)
 	file := uuid.NewString()
+	useSession(t, database, "push-protection-session", "alice")
 	pushSQL(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
 		values ($1, 'push-protection-session', 'notes', 'Notes', 'doc', '{"kind":"user","id":"alice"}')`, file)
 	pushSQL(t, database, `insert into asks (id, artifact_id, author, question)

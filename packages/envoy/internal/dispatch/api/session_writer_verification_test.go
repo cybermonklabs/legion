@@ -20,6 +20,7 @@ func TestALimitedMembersWordsStayInTheirProjectAfterAColleagueUsesTheSession(t *
 	listener := newRoleRouteListener(t)
 	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: listener.server.URL})
 	const carol = "carol@example.com"
+	useSession(t, rig.database, brokerTestSession, "")
 	requireTaken(t, "place the session in its first broker project", rig.send(t, scopedToken, http.MethodGet, "/api/v1/whoami", nil), http.StatusOK)
 	seedMember(t, rig.database, rig.deps, carol, "restricted", privateTestProject)
 	seedMember(t, rig.database, rig.deps, "dave", "full", "")

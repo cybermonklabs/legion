@@ -39,6 +39,7 @@ func TestAnAnswerIsReadWithoutItsHiddenFirstMessage(t *testing.T) {
 	const writer, bystander = "writer@example.com", "bob"
 	const firstWords, answerWords = "The private launch password is violet.", "The launch moved to Friday."
 
+	useSession(t, rig.database, "s1", "")
 	seedMember(t, rig.database, rig.deps, writer, "restricted", privateTestProject)
 	minted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 		"name": "private writer", "scopes": []string{model.ScopePerson}, "projects": []string{privateTestProject},

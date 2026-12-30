@@ -68,7 +68,6 @@ func accessTourSteps() []tourStep {
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Body: emptySessionUseBatch(), As: tourBearer(tour.serviceTokens.mintAs(t, tourAccessAccount))}
 			},
-			RefusesUndeclared: true,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/membership", Status: http.StatusOK,

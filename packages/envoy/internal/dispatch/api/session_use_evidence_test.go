@@ -218,7 +218,7 @@ func TestProvenSessionUseCacheMissesChangedExactTuple(t *testing.T) {
 			}
 			wrote := false
 			for _, statement := range trace.since(from) {
-				wrote = wrote || strings.Contains(statement.sql, "session_use_state")
+				wrote = wrote || strings.Contains(statement.sql, "session_use_own_records")
 			}
 			if !wrote {
 				t.Fatal("a different exact credential reused the preceding credential's evidence cache")

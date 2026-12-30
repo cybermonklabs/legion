@@ -197,7 +197,7 @@ func TestV2RouteTour(t *testing.T) {
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
 				sending := tour.request(t, route, request, "")
 				proof, carried := dpopProofOf(t, sending)
-				wantTie := tour.expectedTie(request.As.Token)
+				wantTie, usedSession := tour.expectedTie(request.As.Token), tour.credentialSession(request.As.Token)
 				var before map[string]string
 				var proofsBefore map[dpopProof]bool
 				var ownersBefore map[string]bool
@@ -209,10 +209,11 @@ func TestV2RouteTour(t *testing.T) {
 					}
 					before, proofsBefore, ownersBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
 					before["agent_sessions"] = otherAgentSessions(t, tour.database, wantTie)
+					maps.Copy(before, otherSessionUses(t, tour.database, usedSession))
 				}
 				response := tour.serve(sending)
 				refusal := decodeBody[queryKeyUnknownBody](t, response)
-				if want := declaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
+				if want := declaredQueryKeys(route); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
 					t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
 				}
@@ -221,6 +222,7 @@ func TestV2RouteTour(t *testing.T) {
 					awaitRelayAndOutboxIdle(t, tour.database)
 					after := databaseFingerprint(t, tour.database)
 					after["agent_sessions"] = otherAgentSessions(t, tour.database, wantTie)
+					maps.Copy(after, otherSessionUses(t, tour.database, usedSession))
 					for _, problem := range refusedWriteProblems(before, after,
 						proofsBefore, dpopProofRows(t, tour.database), ownersBefore, sessionOwnerRows(t, tour.database), proof, carried,
 						wantTie) {
@@ -707,8 +709,11 @@ func withUndeclaredMember(t *testing.T, body any) any {
 	return members
 }
 
-func declaredQueryKeys(query any) []string {
-	keys := []string{"session"}
+func declaredQueryKeys(route apiRoute) []string {
+	keys := []string{}
+	if !route.NoSession {
+		keys = append(keys, "session")
+	}
 	var collect func(typ reflect.Type)
 	collect = func(typ reflect.Type) {
 		for index := range typ.NumField() {
@@ -723,8 +728,8 @@ func declaredQueryKeys(query any) []string {
 			}
 		}
 	}
-	if query != nil {
-		collect(reflect.TypeOf(query))
+	if route.Query != nil {
+		collect(reflect.TypeOf(route.Query))
 	}
 	slices.Sort(keys)
 	return keys

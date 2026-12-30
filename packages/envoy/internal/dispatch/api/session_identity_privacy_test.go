@@ -20,7 +20,7 @@ func TestASessionOfNoProjectIsReadAfterItWritesInAPrivateProject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	const session = "unplaced-session-with-private-work"
-	seedExec(t, rig.database, "an unplaced session", `insert into agent_sessions (id, person) values ($1, 'alice')`, session)
+	useSession(t, rig.database, session, "alice")
 	seedExec(t, rig.database, "the listed session", `insert into route_roster (answered, sessions, sent_at, expires_at)
 		values (true, jsonb_build_array(jsonb_build_object('session_id', $1::text, 'title', 'An older listener title')), now(), now() + interval '1 hour')
 		on conflict (id) do update set sessions = excluded.sessions, answered = excluded.answered, sent_at = excluded.sent_at, expires_at = excluded.expires_at`, session)

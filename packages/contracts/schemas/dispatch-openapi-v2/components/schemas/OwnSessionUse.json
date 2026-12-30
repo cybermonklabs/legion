@@ -1,0 +1,72 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "type": "string"
+    },
+    "number": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "person": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "projects": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "registered_at": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "registration": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session": {
+      "type": "string"
+    },
+    "session_sha256": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "transcript_sources": {},
+    "transcript_sources_at": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "unresolved": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "number",
+    "kind",
+    "session",
+    "session_sha256",
+    "person",
+    "projects",
+    "unresolved",
+    "transcript_sources",
+    "registration",
+    "registered_at",
+    "transcript_sources_at"
+  ],
+  "type": "object"
+}

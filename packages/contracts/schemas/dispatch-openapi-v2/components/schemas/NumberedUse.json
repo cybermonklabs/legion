@@ -1,0 +1,113 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "covered_by": {
+      "items": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "first_token_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "held_for": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "number": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "own": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/OwnSessionUse"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "person": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "principal": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "principals": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "project_scope": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "projects": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "service": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session": {
+      "type": "string"
+    },
+    "use_number": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "number",
+    "kind",
+    "session",
+    "principal",
+    "person",
+    "service",
+    "held_for",
+    "project_scope",
+    "projects",
+    "first_token_at",
+    "principals",
+    "use_number",
+    "own",
+    "covered_by"
+  ],
+  "type": "object"
+}

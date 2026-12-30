@@ -264,7 +264,26 @@ func sessionUsePoliciesSQL(name string) (up, down string, err error) {
 	return up, down, nil
 }
 
-func sessionUseObjects(classes RowSecurityList) ([]string, map[string]string, error) {
+const searchTermsFunction = "function public.dispatch_search_items_terms(tid[], text, jsonb)"
+
+// searchTermsSQL is the installed text of dispatch_search_items_terms, which writes the rule of search_items out, with
+// the rule that classes give.
+func searchTermsSQL(classes RowSecurityList, installed string) (string, error) {
+	held, err := RowSecuritySourcePredicate(beforeSessionUseRegistry, "search_items", "s", requestRowViewer)
+	if err != nil {
+		return "", err
+	}
+	if strings.Count(installed, held) != 1 {
+		return "", fmt.Errorf("row security: %s does not hold the rule of search_items once", searchTermsFunction)
+	}
+	rule, err := RowSecuritySourcePredicate(classes, "search_items", "s", requestRowViewer)
+	if err != nil {
+		return "", err
+	}
+	return strings.Replace(installed, held, rule, 1), nil
+}
+
+func sessionUseObjects(classes RowSecurityList, installed map[string]installedObject) ([]string, map[string]string, error) {
 	names, texts, err := joinedObjects(classes)
 	if err != nil {
 		return nil, nil, err
@@ -275,7 +294,10 @@ func sessionUseObjects(classes RowSecurityList) ([]string, map[string]string, er
 	}
 	_, policies, created := createdObjects(policy)
 	maps.Copy(texts, created)
-	return append(names, policies...), texts, nil
+	if texts[searchTermsFunction], err = searchTermsSQL(classes, installed[searchTermsFunction].text); err != nil {
+		return nil, nil, err
+	}
+	return append(append(names, policies...), searchTermsFunction), texts, nil
 }
 
 // countReferencesAgainSQL has the workers count every reference again: the stage changes the columns of counted tables.
@@ -286,11 +308,11 @@ func sessionUseStampMigrations() ([]RowSecurityMigration, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, before, err := sessionUseObjects(beforeSessionUseRegistry)
+	_, before, err := sessionUseObjects(beforeSessionUseRegistry, installed)
 	if err != nil {
 		return nil, err
 	}
-	names, texts, err := sessionUseObjects(RowSecurityClasses)
+	names, texts, err := sessionUseObjects(RowSecurityClasses, installed)
 	if err != nil {
 		return nil, err
 	}

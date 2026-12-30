@@ -1,0 +1,109 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "broker_complete": {
+      "type": "boolean"
+    },
+    "broker_newest": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "broker_uses": {
+      "items": {
+        "$ref": "#/components/schemas/NumberedUse"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "confirmed": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "confirmed_own": {
+      "items": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "effective_on": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "missing_own": {
+      "items": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "own_complete": {
+      "type": "boolean"
+    },
+    "own_newest": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "own_uses": {
+      "items": {
+        "$ref": "#/components/schemas/OwnSessionUse"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "reset": {
+      "type": "boolean"
+    },
+    "row_rules_since": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "seal_cursor": {
+      "type": "string"
+    },
+    "seals_complete": {
+      "type": "boolean"
+    },
+    "sessions_to_seal": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "confirmed",
+    "reset",
+    "effective_on",
+    "row_rules_since",
+    "own_uses",
+    "own_newest",
+    "broker_uses",
+    "broker_newest",
+    "sessions_to_seal",
+    "seal_cursor",
+    "broker_complete",
+    "own_complete",
+    "seals_complete",
+    "confirmed_own",
+    "missing_own"
+  ],
+  "type": "object"
+}

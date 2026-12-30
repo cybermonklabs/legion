@@ -74,6 +74,7 @@ func newCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
 			t.Fatalf("create compatibility project %s: %d %s", key, created.Code, created.Body)
 		}
 	}
+	useSession(t, tour.database, sessionActor()["id"].(string), "")
 	world := &compatibilityWorld{tour: tour, server: served, callers: map[string]tourCaller{
 		"person":             tourPerson("alice"),
 		"another-person":     tourPerson("bob"),
@@ -133,6 +134,7 @@ func (world *compatibilityWorld) makeUnrelatedPrivate(t *testing.T) {
 
 func (world *compatibilityWorld) authorizeSession(t *testing.T, session string) {
 	t.Helper()
+	useSession(t, world.tour.database, session, "", compatibilityAdmitted)
 	seedExec(t, world.tour.database, "place the addressed session in the admitted project",
 		`insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
 		values ($1, $2, true, array[$2]::text[])

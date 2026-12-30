@@ -83,6 +83,7 @@ func TestADocumentsNewWriterStopsTheNextOutboundFrameWithoutAnAccessNotice(t *te
 	}, nil)
 	createPlainIssue(t, rig.handler, "VAULT")
 	hideSocketProject(t, rig)
+	useSession(t, database, plannerSessionID, "alice")
 	var room string
 	if err := database.Pool.QueryRow(t.Context(), `
 		insert into artifacts (session_id, slug, name, kind, created_by)

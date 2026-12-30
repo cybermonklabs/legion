@@ -109,6 +109,19 @@ func otherAgentSessions(t *testing.T, database *store.Store, tie string) string 
 	return fingerprint
 }
 
+func otherSessionUses(t *testing.T, database *store.Store, session string) map[string]string {
+	t.Helper()
+	var records, sessions, state string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select count(*) || ':' || coalesce(sum(hashtextextended(r::text, 0)), 0) from session_use_own_records r where r.session_id <> $1),
+			(select count(*) || ':' || coalesce(sum(hashtextextended(s::text, 0)), 0) from session_use_sessions s where s.session_id <> $1),
+			(select (to_jsonb(s) - 'own_any')::text from session_use_state s)`,
+		session).Scan(&records, &sessions, &state); err != nil {
+		t.Fatalf("read the session uses: %v", err)
+	}
+	return map[string]string{"session_use_own_records": records, "session_use_sessions": sessions, "session_use_state": state}
+}
+
 func refusedWriteProblems(before, after map[string]string, proofsBefore, proofsAfter map[dpopProof]bool, ownersBefore, ownersAfter map[string]bool, proof dpopProof, carried bool, wantTie string) []string {
 	var problems []string
 	for _, table := range slices.Sorted(maps.Keys(after)) {

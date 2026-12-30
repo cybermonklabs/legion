@@ -23,6 +23,7 @@ func TestAnAcceptFollowsTheReceivingSessionsProject(t *testing.T) {
 	answer := liveNamedToken(rig.caller.jkt)
 	answer.Session, answer.Projects = receiver, []string{privateTestProject}
 	rig.broker.Says(receiverToken, answer)
+	useSession(t, rig.database, receiver, "")
 
 	for _, placed := range []bool{false, true} {
 		project := ""

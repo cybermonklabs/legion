@@ -69,6 +69,12 @@ func (tour *routeTour) expectedTie(token string) string {
 	return answer.Session + " " + answer.Person
 }
 
+func (tour *routeTour) credentialSession(token string) string {
+	tour.brokerAnswersMu.Lock()
+	defer tour.brokerAnswersMu.Unlock()
+	return tour.brokerAnswers[token].Session
+}
+
 const (
 	tourExclusionProject = "TOURROSTER"
 	tourExclusionService = "roster-reader"
