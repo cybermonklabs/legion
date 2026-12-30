@@ -2,8 +2,6 @@ package core
 
 import (
 	"context"
-	"errors"
-	"log/slog"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -11,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner Owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor) (*model.Anchor, string, *docs.VersionResult, error) {
@@ -128,28 +125,4 @@ func (s *Server) ReadAnchorArtifact(ctx context.Context, q Queryer, owner Owner,
 		return model.Artifact{}, Errorf(apicode.InvalidAnchor, "anchor must target this document")
 	}
 	return artifact, nil
-}
-
-func (s *Server) AnchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, error) {
-	if anchor == nil || anchor.BlockID == nil || *anchor.BlockID == "" {
-		return model.AnchorPosition{}, nil
-	}
-	path, err := s.Deps.Docs.BlockPath(docs.WithoutRecoveryWait(ctx), anchor.ArtifactID, *anchor.BlockID)
-	if err == nil {
-		return model.AnchorPosition{AnchorBlock: &path}, nil
-	}
-	code, documentError := DocumentErrorCode(err)
-	switch {
-	case ctx.Err() != nil:
-		return model.AnchorPosition{}, ctx.Err()
-	case documentError && code == apicode.DocServiceUnavailable:
-	case errors.Is(err, pmdoc.ErrTargetNotFound):
-		return model.AnchorPosition{}, nil
-	case documentError:
-	default:
-		code = apicode.InternalError
-	}
-	slog.Warn("dispatch: answer a comment or ask read without its anchor's block position",
-		"artifact", anchor.ArtifactID, "block", *anchor.BlockID, "anchor_block_error", code.V1Name(), "error", docs.LoggedError(err))
-	return model.AnchorPosition{AnchorBlockError: code.V1Name()}, nil
 }
