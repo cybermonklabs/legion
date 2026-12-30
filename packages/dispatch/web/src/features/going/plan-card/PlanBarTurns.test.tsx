@@ -1,9 +1,9 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { onlineManager } from "@tanstack/react-query";
 import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
-import { ApiError } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   ASKED,
@@ -305,6 +305,68 @@ test("a follow-up after Made 3 changes keeps that result and its Undo above the 
     await flush();
     expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/reversal")).toHaveLength(1);
   } finally {
+    bar.restore();
+  }
+});
+
+test("an earlier turn keeps the answer it gave above its plan", async () => {
+  const bar = openBar();
+  const answered = "DEMO-15 holds the parser work.";
+  const beforePlan: unknown = JSON.parse(`{"text":${JSON.stringify(answered)},"then":"plan"}`);
+  bar.answers.set(`PUT ${REVIEW}`, () =>
+    changePlan(
+      threeRows.map((row) => ({ ...row, state: "approved" as const })),
+      { state: "approved" }
+    )
+  );
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "reply", beforePlan);
+    await showPlan(bar, changePlan(threeRows));
+    await tick(700, 100);
+    await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
+    await flush();
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(landed(threeRows), { state: "done" }),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    await typeWords(bar, "and set DEMO-16 to P2");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await give(bar, "run-1", "reply", beforePlan);
+    const earlier = runView().querySelector<HTMLElement>("[data-plan-earlier]");
+    if (earlier === null) throw new Error("the earlier turn is not above the new turn");
+    expect(earlier.querySelector("[data-plan-answer]")?.textContent).toContain(answered);
+    expect(earlier.textContent).toContain("Made 3 changes");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the spoken status gives an answer's words, not its markdown", async () => {
+  const bar = openBar();
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-15",
+    project: "DEMO",
+    status: "todo",
+    title: "Export the board as CSV",
+  });
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "reply", { text: "[DEMO-15](dispatch://DEMO-15) holds the parser." });
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    const spoken = within(runView()).getByRole("status").textContent ?? "";
+    expect(spoken).toContain("DEMO-15");
+    expect(spoken).toContain("holds the parser.");
+    expect(spoken).not.toContain("](");
+    expect(spoken).not.toContain("dispatch://");
+  } finally {
+    summary.mockRestore();
     bar.restore();
   }
 });

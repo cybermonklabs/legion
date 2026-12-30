@@ -33,6 +33,7 @@ import {
 } from "../../../theme/shell-classes";
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { issueKeyPattern } from "../../refs/page-routes";
+import { PlainText } from "../../refs/plain-text";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { AnswerBlock } from "../blocks/AnswerBlock";
 import { HISTORY_LABEL } from "../history/history-route";
@@ -937,6 +938,19 @@ function RequestHeading({
   );
 }
 
+function RunBlocks({ blocks }: { readonly blocks: readonly GoingBlockData[] }): ReactNode {
+  return blocks.map((block, at) => <AnswerBlock block={block} key={`${at}-${block.kind}`} />);
+}
+
+function SpokenStatus({ model }: { readonly model: RunModel }): ReactNode {
+  if (model.phase !== "question") return model.status;
+  return (
+    <PlainText markdown={model.status} taskComments={WHOLE_TEXT}>
+      {(text) => text ?? ""}
+    </PlainText>
+  );
+}
+
 export function TurnView({
   model,
   turn,
@@ -947,6 +961,8 @@ export function TurnView({
   return (
     <div className="flex min-w-0 flex-col gap-3" data-plan-earlier={turn} tabIndex={-1}>
       <RequestHeading corrections={model.corrections} words={model.words} />
+      <RunBlocks blocks={model.blocks} />
+      {model.answer === undefined ? null : <RunWords model={model} words={model.answer} />}
       {model.plan === undefined ? null : <PlanList model={model} plan={model.plan} />}
       {model.note === undefined ? null : (
         <p className={`min-w-0 text-sm ${dangerText}`}>{model.note}</p>
@@ -1062,9 +1078,7 @@ export function RunView({
           {PLAN_MOVED_WORDS}
         </p>
       ) : null}
-      {model.blocks.map((block, at) => (
-        <AnswerBlock block={block} key={`${at}-${block.kind}`} />
-      ))}
+      <RunBlocks blocks={model.blocks} />
       {model.answer === undefined ? null : <RunWords model={model} words={model.answer} />}
       {plan === undefined ||
       phase === "working" ||
@@ -1109,7 +1123,7 @@ export function RunView({
         <p className={`text-sm ${textSecondaryOnSurface}`}>{model.hint}</p>
       )}
       <p aria-live="polite" className="sr-only" role="status">
-        {model.lost ? LOST_WORDS : (model.hint ?? model.status)}
+        {model.lost ? LOST_WORDS : (model.hint ?? <SpokenStatus model={model} />)}
       </p>
     </div>
   );
