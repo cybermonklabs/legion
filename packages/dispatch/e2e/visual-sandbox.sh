@@ -40,4 +40,9 @@ for log in "$work"/dispatch-e2e-run-*/worker-*/log/*.log; do
   mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/logs/$worker"
   cp "$log" "$TEST_UNDECLARED_OUTPUTS_DIR/logs/$worker/"
 done
+{ find "$results" -type f -name '*-actual.png' 2>/dev/null || :; find e2e/__screenshots__ -type f -name '*.png' -newer "$started" 2>/dev/null || :; } | sort | while IFS= read -r shot; do
+  printf 'PROBE-PNG-BEGIN %s\n' "$shot"
+  node -e 'process.stdout.write(require("fs").readFileSync(process.argv[1]).toString("base64"))' "$shot" || base64 -w0 "$shot" || :
+  printf '\nPROBE-PNG-END %s\n' "$shot"
+done || :
 exit "$status"
