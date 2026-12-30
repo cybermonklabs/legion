@@ -1,0 +1,14 @@
+# nats-kind-placed-without-being-named: a step places each kind in its own account, whether the setting names it or not.
+# package: ./natslayout/
+# must fail: TestOneKindChangesOverAlone
+--- a/packages/envoy/natslayout/layout.go
++++ b/packages/envoy/natslayout/layout.go
+@@ -238,7 +238,7 @@
+ // always holds, and CalloutAccount for every other, which is "" with no layout.
+ func (l Layout) Place(o Occupant, changed Kinds) string {
+ 	i := slices.IndexFunc(l.Placements, func(p Placement) bool { return p.Occupant == o })
+-	if i >= 0 && (l.Placements[i].Always || changed.Has(o.Kind)) {
++	if i >= 0 {
+ 		return l.Placements[i].Account
+ 	}
+ 	return l.CalloutAccount

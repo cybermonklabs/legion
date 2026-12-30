@@ -3,7 +3,7 @@
 # must fail: TestTheVerifierRefuses/readiness-get-from-another-exporter
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1067,7 +1067,7 @@
+@@ -1129,7 +1129,7 @@
  			sameName := i.Alias == ""
  			switch {
  			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName && i.From == holder:
@@ -11,4 +11,4 @@
 +			case i.Subject == readinessGet && sameName && (a.Name == natslayout.RoleAccount || a.Name == natslayout.ClientsAccount):
  			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
  			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
- 			default:
+ 			case j.makesStores(a.Name) && sameName && i.From == holder && slices.Contains(natsgrant.Topology().Publish, i.Subject):

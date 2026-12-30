@@ -5,11 +5,11 @@
 # must fail: TestTheRenderRefusesWhatTheVerifierRefuses/static-user-publishes-a-catchup-session
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -52,7 +52,6 @@
+@@ -59,7 +59,6 @@
  	jsapiAlias,
  	flowControlExport,
  	catchupSessionImport,
 -	catchupSessionPublish,
- 	catchupLiveExport,
- 	fanoutCrossing,
- 	readerReset,
+ 	answerWritesStore,
+ 	liveCrossing,
+ 	sessionServerCall,

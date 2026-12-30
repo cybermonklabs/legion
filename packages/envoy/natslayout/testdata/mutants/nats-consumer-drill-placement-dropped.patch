@@ -1,13 +1,14 @@
 # nats-consumer-drill-placement-dropped: the declaration leaves consumer-drill out of the service kinds it places in CLIENTS, so the step does not place it as the reviewed list does.
 # package: ./natslayout/
-# must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays/containment
+# must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays/session
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -618,7 +618,6 @@
- 		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
- 		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
- 		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
--		natsgrant.KindConsumerDrill,
+@@ -562,7 +562,7 @@
+ 	for _, kind := range []string{
+ 		natsgrant.KindOperator, natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindEdgeListener,
+ 		natsgrant.KindDaemon, natsgrant.KindCatchupAnswer, natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind,
+-		natsgrant.KindOSSVFindConsumers, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill, natsgrant.KindAuditRead,
++		natsgrant.KindOSSVFindConsumers, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindAuditRead,
  	} {
  		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
  	}

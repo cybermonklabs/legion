@@ -1,0 +1,15 @@
+# nats-today-push-prefix-word-global: CLIENTS imports <root>.global.> from $G in place of <root>.notifications.>, so a push delivery under the prefix of the account's word reaches no client.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/service-dispatch/push/delivery-jobs
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/service-edge-listener/push/listener-durable
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -265,7 +265,7 @@
+ 		roots = append(roots, natsgrant.EdgeInboxPrefix(machine))
+ 	}
+ 	for _, root := range roots {
+-		b.stream(GlobalAccount, ClientsAccount, root+"."+AccountWord(GlobalAccount)+".>")
++		b.stream(GlobalAccount, ClientsAccount, root+".global.>")
+ 	}
+ 	for _, account := range storeAccounts {
+ 		b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
