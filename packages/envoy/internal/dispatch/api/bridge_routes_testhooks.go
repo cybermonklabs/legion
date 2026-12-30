@@ -15,6 +15,8 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var ApplyRefusalFormsForTest = applyRefusalForms
+
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
 
 const AsOfCallerRowForTest = asOfCallerRow
@@ -98,6 +100,8 @@ const HorizonLagSecondsForTest = horizonLagSeconds
 
 const HorizonObserveEveryForTest = horizonObserveEvery
 
+type InboxScopeFiltersForTest = inboxScopeFilters
+
 const IncludedPageMaxForTest = includedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
@@ -139,6 +143,8 @@ var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 var OpenAPIRoutesForTest = openAPIRoutes
 
 var OpenAPITimestampForTest = openAPITimestamp
+
+var ParseInboxScopeFiltersForTest = parseInboxScopeFilters
 
 type PersonNodesV2QueryForTest = personNodesV2Query
 
@@ -189,6 +195,8 @@ type RouteLayerFieldsForTest struct {
 }
 
 type RouteLayerForTest = routeLayer
+
+var RouteRefusalPolicyForTest = routeRefusalPolicy
 
 var ServeAtCutForTest = serveAtCut
 
@@ -267,6 +275,10 @@ var TakeSuccessorValuesForTest = takeSuccessorValues
 var UndecidedIDRoutesForTest = undecidedIDRoutes
 
 var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
+
+var WithMountForTest = withMount
+
+var WithinHandlerScopeForTest = withinHandlerScope
 
 const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
 

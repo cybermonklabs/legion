@@ -41,6 +41,7 @@ type RouteTour struct {
 	Served                      *api.ServerForTest
 	Routes                      map[string]core.ApiRouteForTest
 	Listener                    *apitest.FakeListener
+	MoveRegistrations           *sync.Map
 	AgentStream                 *agentstream.Memory
 	Github                      *apitest.TourGitHub
 	Secrets                     *apitest.TourSecretsBroker
@@ -93,13 +94,24 @@ func (tour *RouteTour) ExpectedTie(token string) string {
 
 func NewRouteTour(t *testing.T) *RouteTour {
 	t.Helper()
-	return NewRouteTourTracing(t, nil)
+	return newRouteTourOn(t, nil, nil)
+}
+
+func NewRouteTourServing(t *testing.T, register RegisterServer) *RouteTour {
+	t.Helper()
+	return newRouteTourOn(t, register, nil)
 }
 
 func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 	t.Helper()
+	return newRouteTourOn(t, nil, queryTracer)
+}
+
+func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer) *RouteTour {
+	t.Helper()
 	fakeURL, listener := NewFakeListener(t, nil, nil)
-	listenerURL := TourDeliveryListener(t, fakeURL)
+	moveRegistrations := &sync.Map{}
+	listenerURL := TourDeliveryListener(t, fakeURL, moveRegistrations)
 	github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
 	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.Serve})
 	secrets := apitest.NewTourSecretsBroker(t)
@@ -127,6 +139,7 @@ func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 	serviceTokens := apitest.NewServiceTokenIssuer(t)
 	requests := apitest.NewRouteRequests()
 	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
+		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
 		App:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
@@ -136,6 +149,7 @@ func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 		Oidc:                     serviceTokens.Verifier(t),
 		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 		AccessAccounts:           []core.ServiceSubject{{Subject: apitest.TourAccessAccount}},
+		SessionMoveConsumers:     []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 		PrivacyStores:            PrivacyTestStores(),
 		ExclusionRosterReaders:   map[string]string{apitest.TourExclusionProject: apitest.TourExclusionService, "NOROSTER": apitest.TourExclusionService},
 		AgentStream:              agentStream,
@@ -154,7 +168,7 @@ func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
 		Handler: handler, Database: database, Served: served, Routes: tourRouteIndex(served),
-		Listener: listener, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
+		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
 		ServiceTokens:  serviceTokens,
 		AgentStream:    agentStream,
 		PersonToken:    PersonalTokenOwnedBy(t, database, "alice", model.ScopePerson),
@@ -171,7 +185,7 @@ func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 
 func tourRouteIndex(served *api.ServerForTest) map[string]core.ApiRouteForTest {
 	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range ServedRoutes(served) {
 		if core.ApiRouteV2BoundForTest(route) {
 			routes[route.Method+" "+route.Pattern] = route
 		}
@@ -312,7 +326,7 @@ func (tour *RouteTour) WritePlan(t *testing.T, issue apitest.TourIssue, plan str
 	return apitest.DecodeBody[model.PlanRecord](t, written)
 }
 
-func TourDeliveryListener(t *testing.T, upstream string) string {
+func TourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync.Map) string {
 	t.Helper()
 	target, err := url.Parse(upstream)
 	if err != nil {
@@ -323,6 +337,13 @@ func TourDeliveryListener(t *testing.T, upstream string) string {
 		`"roles":[],"capabilities":["aside","btw","steer"]}]`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && r.URL.Query().Get("view") == "live-move-registration":
+			registration, live := moveRegistrations.Load(strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			if !live {
+				http.NotFound(w, r)
+				return
+			}
+			core.WriteJSON(w, http.StatusOK, registration)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			apitest.WriteSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":

@@ -39,7 +39,7 @@ func (state *startupState) runCodegraphRole() {
 		var err error
 		database, err = openServerStore(ctx, boot, state.leaseCallers, nil)
 		if err == nil {
-			err = database.MigrateForServing(ctx)
+			err = database.Migrate(ctx)
 		}
 		if err != nil {
 			slog.ErrorContext(ctx, "dispatch codegraph bases: open and migrate database", "error", err)
