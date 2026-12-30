@@ -1735,8 +1735,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So the moves and the replacements are estimates, and the lists here name the cases in which each is wrong.
   Tests compare the lists between the markers with the code or with the cases that they play, so an entry comes and goes with its cause or its case.
 
-- With fresh consumer names, a copy that an earlier relay had framed can count as a first send and not as `redelivered`.
-  That happens while a replaced consumer still delivers to one relay and a later one to another, from the replacement's publication until the replaced consumer's delete, which can come late or fail.
+- A copy that another relay had framed can count as a first send and not as `redelivered`, where the session's consumer was made again between the two relays' pulls of the message.
+  With fresh names that also happens while a replaced consumer still delivers to one relay and a later one to the other, from the replacement's publication until the replaced consumer's delete, which can come late or fail.
 
 - The answer to a registration and the next frame can tell a session of one gap, and the listener pairs the two to count one notice.
   Where the binding passes between processes of the machine in between, the pair can count as two notices, or the pairing can join notices that the session shows apart.
@@ -1754,8 +1754,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - `ENVOY_RELAY_LOG=1` makes the listener write one log record at each point of a relay's life and at each bind, so that a reader outside the process can check these counts.
   Unset or `0`, it writes none.
 
-- `ENVOY_PROFILE_PORT` starts the profile server on a port of its own, `6060` in the cluster deployment; unset, none starts.
-  That server checks no credential, so a deployment fences the port to trusted callers before it sets it.
+- `ENVOY_PROFILE_PORT` starts the profile server on a port of its own; unset, as in the listener's Deployment, none starts.
+  A cluster deployment that serves the profiles sets `6060`, and first fences that port to trusted callers, since the server checks no credential.
 
 ### Moves
 
@@ -1765,7 +1765,7 @@ Its `binding` count misses a move wherever a `machine` move wrongly counts in it
 
 <!-- binding-move-windows:begin -->
 
-- `live-unseen-relay`: it misses a move whose earlier relay still runs, and where both relays take a receipt for one message, `received` counts it twice.
+- `live-unseen-relay`: it misses a move whose earlier relay still runs unseen, where this process finds no holder and a consumer that was made again after its own start and not yet pulled from; where both relays take a receipt for one message, `received` counts it twice.
 
 - `ended-recreated-undelivered`: it misses a move where the session's consumer was made after this process started and had delivered nothing when this process's relay started.
 
@@ -1773,7 +1773,7 @@ Its `binding` count misses a move wherever a `machine` move wrongly counts in it
 
 - `second-unbound-process`: it counts a false move where a process that never relayed the session made its consumer before this process started, and this process's first bind finds no holder.
 
-- `holder-never-relayed`: it counts a false move where the holder that the bind found never relayed the session, or was an earlier subscription of this process.
+- `holder-never-relayed`: it counts a false move where the holder that the bind found did not relay the session meanwhile, or was an earlier subscription of this process.
 
 - `rebind-unseen-holder`: it misses a move at a rebind that found no holder, where another process had relayed the session unseen.
 
@@ -1816,13 +1816,13 @@ After more than 256 creates with no answer and no look that finds a consumer, a 
 
 Some orders of three or more independent events can still send a message a second time; no message is lost in them:
 
-- A restart keeps a consumer that another process made again during that restart, the session stays silent over the receipt wait, and another listener's session works on a message when this relay restarts.
-  The check after the pause then finds the consumer unchanged, so this relay restarts later than it could, until the next change.
+- With fixed names, a restart keeps a consumer that another process made again during that restart, the session stays silent over the receipt wait, and another listener's session works on a message when this relay restarts.
+  The check after the pause finds the consumer unchanged, so this relay restarts only later, and the message that the other session works on then can come again, until the next change.
 
 - A restart's create meets a stream made again, and the new stream grows up to the restart's start before the next restart a second later.
   What another listener's session took from it meanwhile can come again, until the next change.
 
-- A restart adopts a consumer without learning its stream, and another listener's session works on a message when this relay restarts a second later.
+- A restart's create gets no answer, so it adopts a consumer without learning its stream, another listener's relay restarts for a reason of its own right after that, and its session still works on a message when this relay restarts a second later.
   That message can come again, until the next change.
 
 - With fresh names, a look that found no consumer is followed by one that could not settle whether there is one, and another process makes a consumer in that second.
@@ -1919,7 +1919,7 @@ A fault-only cause is one that no listener process reaches without a fault, so a
 
 - `known_record_unreadable`: the session's known-session record could not be read or cleared.
 
-- `registration_continuity`: the session's record holds a key, and the caller proved neither that key nor a right to replace it.
+- `registration_continuity`: the session's record holds a key, and the caller proved neither that key nor a right to replace it, or the session's stored entry was written with a broker token and the caller, not Dispatch, carries none.
 
 - `edge_bus_unavailable`: the bus gave no answer when the listener released a role claim that the caller may not hold; fault-only
 
