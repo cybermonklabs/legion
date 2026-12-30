@@ -157,6 +157,28 @@ func TestStopRefusesLaterWorkAndLetsRunningWorkEnd(t *testing.T) {
 	})
 }
 
+func TestHeldWorkStartsAfterStopAndIsJoined(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var w Work
+		w.Begin(1)
+		w.Stop()
+		release := make(chan struct{})
+		w.GoHeld(func() { <-release })
+		w.Done()
+		returned := waitIn(&w)
+		requireBlocked(t, "Wait", returned)
+		close(release)
+		requireReturned(t, "Wait", returned)
+		defer func() {
+			if recover() == nil {
+				t.Fatal("GoHeld started work beside none")
+			}
+		}()
+		w.GoHeld(func() {})
+	})
+}
+
 func TestWorkBegunWhileCloseWaitsIsRefused(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

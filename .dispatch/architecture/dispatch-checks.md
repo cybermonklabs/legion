@@ -5,6 +5,7 @@ depends_on:
   clock: build
   contracts: build
   daemon: runtime
+  dispatch-api: build
   dispatch-delivery: build
   dispatch-docs: build
   dispatch-documents: build

@@ -6,12 +6,12 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime"
+	"sync"
 
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -65,14 +65,16 @@ func buildEach(count int, build func(index int)) {
 	if workers > count {
 		workers = count
 	}
-	var wait duty.Work
+	var wait sync.WaitGroup
 	texts := make(chan int)
 	for range workers {
-		wait.Go(func() {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
 			for index := range texts {
 				build(index)
 			}
-		})
+		}()
 	}
 	for index := range count {
 		texts <- index

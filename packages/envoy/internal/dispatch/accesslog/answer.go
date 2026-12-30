@@ -15,8 +15,8 @@ const (
 	// Aborted is a plain abort, by http.ErrAbortHandler or a failed write: the row keeps the
 	// status sent and reads aborted=true.
 	Aborted
-	// ClientClosed is a request its client closed (MarkClosedByClient): the row reads
-	// StatusClientClosed and no aborted.
+	// ClientClosed is a request its client closed (MarkClosedByClient, MarkClientEnded): the row
+	// reads StatusClientClosed and no aborted.
 	ClientClosed
 	// PanicAborted is an unexpected panic after commitment, whose connection the boundary
 	// aborts: the row keeps the status sent and reads aborted=true.
@@ -60,10 +60,15 @@ type answerLine struct {
 	shares   *Shares
 }
 
-func observeAnswer(w http.ResponseWriter) *AnswerObservation {
+type boundary interface {
+	AnswerObservation() *AnswerObservation
+	BeginLastFlush()
+}
+
+func boundaryOf(w http.ResponseWriter) boundary {
 	for w != nil {
-		if answer, ok := w.(interface{ AnswerObservation() *AnswerObservation }); ok {
-			return answer.AnswerObservation()
+		if answer, ok := w.(boundary); ok {
+			return answer
 		}
 		layer, ok := w.(interface{ Unwrap() http.ResponseWriter })
 		if !ok {

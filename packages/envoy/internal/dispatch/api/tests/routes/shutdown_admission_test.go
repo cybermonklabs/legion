@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -431,7 +432,7 @@ func TestARelatedRecordRetryTheStopRefusesStillLogsItsLoss(t *testing.T) {
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 	api.ServerBackgroundForTest(served).Stop()
 	wrote := false
-	core.ServerRetryRecordForTest(served.Server, context.DeadlineExceeded, func(context.Context) error {
+	core.ServerRetryRecordForTest(served.Server, t.Context(), context.DeadlineExceeded, func(context.Context) error {
 		wrote = true
 		return nil
 	}, message, "rows", 1)
@@ -444,5 +445,55 @@ func TestARelatedRecordRetryTheStopRefusesStillLogsItsLoss(t *testing.T) {
 	}
 	if retrying := api.ServerRelatedRecordRetryingForTest(served).Load(); retrying != 0 {
 		t.Fatalf("the refused retry left %d retries counted, want none", retrying)
+	}
+}
+
+func TestAKeyedWriteOnceDetachedWorkClosedIsRefusedAsShuttingDownAndClaimsNoKey(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
+	api.ServerBackgroundForTest(rig.Server).Stop()
+	response := rig.Send(t, "a", nil, "alice", "after-close")
+	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "SHUTTING_DOWN" {
+		t.Fatalf("a keyed write once detached work closed: status=%d code=%s, want 503 SHUTTING_DOWN", response.Code, code)
+	}
+	if runs := rig.Runs.Load(); runs != 0 {
+		t.Fatalf("the refused keyed write ran its handler %d times, want none", runs)
+	}
+	if rows := rig.Rows(t); rows != 0 {
+		t.Fatalf("the refused keyed write left %d key rows, want none", rows)
+	}
+}
+
+func TestADeliverySweepOnceDetachedWorkClosedSendsNothingAndLeavesTheSideQuestionOwed(t *testing.T) {
+	t.Parallel()
+	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
+	testserver.CreateTestIssue(t, handler, "SHUT", "An owed side question")
+	document := testserver.CreateProjectDocument(t, handler, "SHUT", "Glossary", "# Glossary\n\nA word.\n").ID
+	id := testserver.SweepRig{T: t, Database: database}.StrandSideQuestions(document, 1, "30 seconds")[0]
+	api.ServerBackgroundForTest(served).Stop()
+	if err := api.ServerSettleOwedDeliveriesForTest(served, context.Background()); err != nil {
+		t.Fatalf("the sweep pass once detached work closed returned %v, want nil", err)
+	}
+	if keys := apitest.KeysOf(sends); len(keys) != 0 {
+		t.Fatalf("the sweep pass once detached work closed sent %v, want nothing", keys)
+	}
+	var owed bool
+	if err := database.Pool.QueryRow(context.Background(), `select question_owed from definitions where id = $1::uuid`, id).Scan(&owed); err != nil {
+		t.Fatalf("read the side question: %v", err)
+	}
+	if !owed {
+		t.Fatal("the sweep pass once detached work closed settled the side question, want it left owed")
+	}
+}
+
+func TestARewriteSideQuestionOnceDetachedWorkClosedAnswersNoSideAnswer(t *testing.T) {
+	t.Parallel()
+	served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
+	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
+	api.ServerBackgroundForTest(served).Stop()
+	answers := api.ServerAskRewriteSideQuestionForTest(served, t.Context(), t.Context(), api.AskRewriteRunForTest{}, reviewer.Subject{}, time.Time{})
+	if side := testwait.Receive(t, "the refused side question's answer", answers); api.SideAnswerAnswerForTest(&side).Text != "" || api.SideAnswerMessageForTest(&side) != "" {
+		t.Fatalf("the refused side question answered %+v, want no side answer", side)
 	}
 }

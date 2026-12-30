@@ -157,11 +157,14 @@ func shutdown(c clock.Clock, plan shutdownPlan, exitDeadline time.Time) {
 	if err := plan.documents.Shutdown(documentCtx); err != nil {
 		slog.Warn("dispatch: shutdown document service", "error", err)
 	}
-	joins := startJoins(drained, steps)
-	if waitUntilIdle(joins, plan.running, plan.pool, plan.probes) {
+	switch waitUntilIdle(c, startJoins(drained, steps), plan, exitDeadline) {
+	case poolIdle:
 		waitForOutbox(c, plan.outboxStopped, exitDeadline)
 		plan.deregister()
 		closePool(plan.pool, plan.probes)
+	case exitDeadlinePassed:
+		plan.deregister()
+	case databaseSilent:
 	}
 }
 
@@ -218,36 +221,53 @@ func (j *shutdownJoins) waiting() []string {
 	return waiting
 }
 
-func waitUntilIdle(joins *shutdownJoins, running func() map[string]int, pool *store.Pool, bounds silenceBounds) bool {
-	silent := silence{bounds: bounds}
+type joinEnd uint8
+
+const (
+	poolIdle joinEnd = iota
+	databaseSilent
+	exitDeadlinePassed
+)
+
+func waitUntilIdle(c clock.Clock, joins *shutdownJoins, plan shutdownPlan, exitDeadline time.Time) joinEnd {
+	silent := silence{bounds: plan.probes}
 	for {
-		before := pool.Use()
+		before := plan.pool.Use()
 		select {
 		case <-joins.joined:
 			if before.InUse == 0 {
-				return true
+				return poolIdle
 			}
 		default:
 		}
-		if silent.probe(pool, before) {
-			warnStillJoining(joins.waiting(), running())
-			return false
+		if !c.Now().Before(exitDeadline) {
+			slog.Warn(joinsPastDeadlineWarning, append(stillJoining(joins.waiting(), plan.running()), "connections_in_use", before.InUse)...)
+			if silent.failed > 0 {
+				return databaseSilent
+			}
+			return exitDeadlinePassed
 		}
-		<-bounds.clock.After(bounds.pause)
+		if silent.probe(plan.pool, before) {
+			if waiting, running := joins.waiting(), plan.running(); len(waiting) != 0 || len(running) != 0 {
+				slog.Warn(stillJoiningWarning, stillJoining(waiting, running)...)
+			}
+			return databaseSilent
+		}
+		<-plan.probes.clock.After(plan.probes.pause)
 	}
 }
 
-const stillJoiningWarning = "dispatch: stopped waiting for background work once the database stopped answering"
+const (
+	stillJoiningWarning      = "dispatch: stopped waiting for background work once the database stopped answering"
+	joinsPastDeadlineWarning = "dispatch: stopped waiting for background work at the exit deadline"
+)
 
-func warnStillJoining(waiting []string, running map[string]int) {
-	if len(waiting) == 0 && len(running) == 0 {
-		return
-	}
+func stillJoining(waiting []string, running map[string]int) []any {
 	attrs := []any{"waiting_for", waiting}
 	for _, kind := range slices.Sorted(maps.Keys(running)) {
 		attrs = append(attrs, kind, running[kind])
 	}
-	slog.Warn(stillJoiningWarning, attrs...)
+	return attrs
 }
 
 func isClosed(ch <-chan struct{}) bool {

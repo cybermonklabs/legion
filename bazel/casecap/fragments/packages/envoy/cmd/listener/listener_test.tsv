@@ -728,8 +728,6 @@
 ["TestRoleSetConcurrentClaimsOfOneRoleAnswerOnlyWhatTheRouteDocuments"]	270
 ["TestRoleSetHandlerSoftClaimPredecessorInstance"]	270
 ["TestRoleSetHandler_SetsRole"]	270
-["TestRunSelfHealthMonitor_CountsADisconnectedProbeAfterARebuild"]	270
-["TestRunSelfHealthMonitor_DisconnectedFailuresDoNotAccumulateAcrossRecoveries"]	270
 ["TestRunSelfHealthMonitor_ExitsAfterThreeRebuildsThatLeaveAFault"]	270
 ["TestRunSelfHealthMonitor_KeepsRunningThroughFaultsEachRebuildRepairs"]	270
 ["TestRunSelfHealthMonitor_RebuildsTerminalWatcher"]	270

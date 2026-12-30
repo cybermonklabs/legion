@@ -171,9 +171,8 @@ func testMergeBotReaderCancellation(t *testing.T, warm bool) {
 	})
 	t.Logf("Bot.Run reached its settler reader on the publisher (already bound %t):\n%s", warm, trace)
 	if warm {
-		testwait.Until(t, "the bound reader's MaxAge read to reach the stalled publisher", func() ([]uint64, bool) {
-			ids := goroutinetest.Running("bus.KeyValue.ReadStreamState")
-			return ids, len(ids) > 0
+		testwait.Until(t, "the merge bot's own MaxAge read to wait on the stalled publisher's lock", func() (string, bool) {
+			return goroutinetest.LockWaitUnder(id, "github.com/nats-io/nats%2ego.", "bus.KeyValue.ReadStreamState")
 		})
 	}
 	cancel()

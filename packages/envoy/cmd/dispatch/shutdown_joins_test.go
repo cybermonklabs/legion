@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -65,7 +67,7 @@ func TestShutdownJoinsDetachedWorkARequestStartsWhileHTTPDrains(t *testing.T) {
 		shutdown(clock.Real(), shutdownPlan{
 			server: server, documents: documentService, pool: database.Pool, background: []shutdownStep{{"api", detached.Wait}},
 			stopAdmission: detached.Stop, running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
-		}, time.Time{})
+		}, time.Now().Add(stopGrace-shutdownExitReserve))
 	}()
 	_ = testwait.Until(t, "HTTP's drain to close the listener with the request still in flight", func() (error, bool) {
 		conn, err := net.Dial("tcp", listener.Addr().String())
@@ -102,6 +104,69 @@ func TestShutdownJoinsDetachedWorkARequestStartsWhileHTTPDrains(t *testing.T) {
 	testwait.Receive(t, "shutdown to return once the detached work returned", done)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err == nil {
 		t.Fatal("shutdown left the pool open")
+	}
+}
+
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
+func TestShutdownPassesAHeldStepAtTheExitDeadline(t *testing.T) {
+	database := storetest.Open(t)
+	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	entered, release, stepped := make(chan error, 1), make(chan struct{}), make(chan struct{})
+	defer func() {
+		close(release)
+		<-stepped
+	}()
+	mergeBot := shutdownStep{"merge_bot", func() {
+		defer close(stepped)
+		connection, err := database.Pool.Acquire(context.Background())
+		entered <- err
+		<-release
+		if err == nil {
+			connection.Release()
+		}
+	}}
+	began := time.Date(2026, time.December, 30, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(began)
+	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
+	deregistered := false
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		shutdown(fake, shutdownPlan{
+			server: server.Config, documents: documentService, pool: database.Pool, background: []shutdownStep{{"api", func() {}}, mergeBot},
+			stopAdmission: func() {}, running: func() map[string]int { return map[string]int{"detached": 2} },
+			deregister: func() { deregistered = true }, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		}, exitDeadline)
+	}()
+	if err := testwait.Receive(t, "the merge bot's step to hold a connection", entered); err != nil {
+		t.Fatalf("take the merge bot's connection: %v", err)
+	}
+	fake.Set(exitDeadline.Add(-time.Nanosecond))
+	if _, returned := testwait.Within(done, 2*drainPollInterval); returned {
+		t.Fatal("shutdown passed the held step before the exit deadline")
+	}
+	fake.Set(exitDeadline)
+	testwait.Receive(t, "shutdown to return at the exit deadline with the step still held", done)
+	line := logged.Lines(joinsPastDeadlineWarning)
+	var warning struct {
+		Level       string   `json:"level"`
+		WaitingFor  []string `json:"waiting_for"`
+		Detached    int      `json:"detached"`
+		Connections int      `json:"connections_in_use"`
+	}
+	if strings.Count(line, joinsPastDeadlineWarning) != 1 || json.Unmarshal([]byte(line), &warning) != nil || warning.Level != "WARN" ||
+		!slices.Equal(warning.WaitingFor, []string{"merge_bot"}) || warning.Detached != 2 || warning.Connections != 1 {
+		t.Errorf("shutdown logged %q, want one WARN naming the held merge_bot step, two detached works and its one connection:\n%s", line, logged.String())
+	}
+	if !deregistered {
+		t.Error("shutdown passed the held step without deregistering the process")
+	}
+	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
+		t.Errorf("shutdown closed the pool the held step still uses: %v", err)
 	}
 }
 

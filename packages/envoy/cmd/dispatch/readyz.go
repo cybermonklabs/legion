@@ -47,7 +47,7 @@ func readyzHandler(database *store.Store, release *readiness.Build, outbox outbo
 			}
 			return nil
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), readyzTimeout)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), readyzTimeout)
 		report, err := readiness.Check(ctx, database.Pool, *release)
 		cancel()
 		switch {
