@@ -156,12 +156,15 @@ export function useLiveAnnouncement(
   const [announcement, setAnnouncement] = useState<Announcement>({ count: 0, text: "" });
   const memory = useRef({
     asked: new Set<string>(),
+    awaitsPlan: false,
+    awaitsSubagents: false,
     conversation,
     lastCurrent: undefined as string | undefined,
     pending: null as News | null,
     prefix,
     replays,
     seen: null as Seen | null,
+    settle: undefined as number | undefined,
     timer: undefined as number | undefined,
   });
 
@@ -171,16 +174,39 @@ export function useLiveAnnouncement(
 
   useEffect(() => {
     const held = memory.current;
+    const previous = held.conversation;
     held.conversation = conversation;
     const asked = new Set(waitingQuestions(conversation).filter((id) => !held.asked.has(id)));
     for (const id of asked) held.asked.add(id);
     const before = held.seen;
     held.seen = seenOf(conversation);
-    if (before === null || status !== "live" || replays !== held.replays) {
+    if (replays !== held.replays) {
       held.replays = replays;
+      window.clearTimeout(held.timer);
+      held.timer = undefined;
+      held.pending = null;
+      held.lastCurrent = undefined;
+      held.awaitsPlan = true;
+      held.awaitsSubagents = true;
+      window.clearTimeout(held.settle);
+      held.settle = window.setTimeout(() => {
+        held.awaitsPlan = false;
+        held.awaitsSubagents = false;
+        held.settle = undefined;
+      }, ANNOUNCE_GAP_MS);
       return;
     }
-    const news = newsBetween(before, conversation, asked);
+    if (before === null || status !== "live") return;
+    const takesPlan = held.awaitsPlan && conversation.plan !== previous.plan;
+    const takesSubagents = held.awaitsSubagents && conversation.subagents !== previous.subagents;
+    if (takesPlan) held.awaitsPlan = false;
+    if (takesSubagents) held.awaitsSubagents = false;
+    const known = {
+      ...before,
+      planKnown: before.planKnown && !takesPlan,
+      subagentsKnown: before.subagentsKnown && !takesSubagents,
+    };
+    const news = newsBetween(known, conversation, asked);
     const speak = (said: News): boolean => {
       const { current, words } = wordsOf(said, held.conversation, held.lastCurrent);
       if (words.length === 0) return false;
@@ -205,7 +231,9 @@ export function useLiveAnnouncement(
     const held = memory.current;
     return () => {
       window.clearTimeout(held.timer);
+      window.clearTimeout(held.settle);
       held.timer = undefined;
+      held.settle = undefined;
       held.pending = null;
     };
   }, []);

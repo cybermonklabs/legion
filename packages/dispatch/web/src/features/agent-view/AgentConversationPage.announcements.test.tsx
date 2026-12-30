@@ -343,13 +343,40 @@ test("a replay after a reconnect or a rotation says nothing for what it brings, 
   await screen.findByText("Question from the agent");
   expect(heard()).toEqual([]);
 
-  act(() => sockets.latest().drop(LIVE_SOCKET_MAX_AGE_CLOSE));
-  replay([said("Ready.", 1_000, 1), running(11, "turn-2"), question(12, "ask-2", 4_000)]);
-  replay([said("Ready.", 1_000, 1), idle(13), question(12, "ask-2", 4_000)]);
-  expect(heard()).toEqual([]);
+  await onFakeClock(async () => {
+    act(() => sockets.latest().drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    replay([said("Ready.", 1_000, 1), running(11, "turn-2"), question(12, "ask-2", 4_000)]);
+    replay([said("Ready.", 1_000, 1), idle(13), question(12, "ask-2", 4_000)]);
+    live(plan(3, "Write the parser"));
+    await tick(ANNOUNCE_GAP_MS);
+    expect(heard()).toEqual([]);
 
-  live(plan(14, "Write the importer"));
+    live(plan(14, "Write the importer"));
+  });
   expect(heard()).toEqual(["Current to-do: Write the importer."]);
+});
+
+test("a reconnect drops what waits to be said, and the lists the session sends again after it make what changed while the view was away known without saying it", async () => {
+  await liveView();
+  live(plan(2, "Write the parser"));
+  live(subagents(3, { Child: "running" }));
+  const heard = listen();
+  await onFakeClock(async () => {
+    live(plan(4, "Write the importer"));
+    live(question(5, "ask-1", 2_000));
+    expect(heard()).toEqual(["Current to-do: Write the importer."]);
+
+    act(() => sockets.latest().drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    replay([said("Ready.", 1_000, 1), question(5, "ask-1", 2_000)]);
+    live(plan(6, "Write the reader"));
+    live(subagents(7, { Child: "completed" }));
+    live(plan(8, "Write the writer"));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual([
+    "Current to-do: Write the importer.",
+    "Current to-do: Write the writer.",
+  ]);
 });
 
 test("earlier turns that load say nothing for a question they hold, and a new question is still said", async () => {
