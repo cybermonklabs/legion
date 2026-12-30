@@ -92,8 +92,10 @@ func renameEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
 func issueEventPayloadTexts(raw json.RawMessage, visit eventTextVisit) {
 	var payload struct {
 		Components model.IssueComponents `json:"components"`
+		Reason     string                `json:"reason"`
 	}
 	_ = json.Unmarshal(raw, &payload)
+	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "reason", payload.Reason)
 	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".components", "reason", Deref(payload.Components.Reason))
 }
 

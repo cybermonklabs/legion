@@ -138,6 +138,8 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{
 		Row: displaymodel.IssueTreeNode{}, Field: "Text", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v2/issues/{key}/tree", Only: nil},
 	{Row: displaymodel.IssueTreeNode{}, Field: "Attributes", Form: apitest.TreeAttributeFields, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree", Only: nil},
+	{Row: displaymodel.IssueTreeAnswer{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
+	{Row: displaymodel.IssueTreeAnswer{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
 	{Row: model.GraphNode{}, Field: "Text", Form: apitest.TreeSibling, Mode: ownNodeMode, Reads: "the references reads", Only: nil},
 	{Row: model.BlockPin{}, Field: "Text", Form: apitest.TreeSibling, Mode: pinnedNodeMode, Reads: "the references reads", Only: nil},
 	{Row: model.GraphExcerpt{}, Field: "Text", Form: apitest.TreeSibling, Mode: edgeExcerptMode, Reads: "the references reads", Only: nil},
@@ -454,8 +456,8 @@ var storedTextReads = map[string]storedTextRead{
 		why: "an answered or resolved ask carries its answer, its thread's answers and its resolution's reason, which no open ask does",
 	},
 	"GET /api/v2/issues/{key}/tree": {
-		also: []string{"/api/v2/issues/$issue/tree?kind=issue", "/api/v2/issues/$issue/tree?view=plan"},
-		why:  "issue children and the Plan view answer stored titles and plan blocks through their own reads",
+		also: []string{"/api/v2/issues/$issue/tree?kind=issue", "/api/v2/issues/$issue/tree?view=plan", "/api/v2/issues/$issue/tree?view=conversation"},
+		why:  "issue children, the Plan view and the conversation view answer their stored texts through reads of their own",
 	},
 	"GET /api/v1/projects/{key}/related": {
 		target: "/api/v1/projects/$project/related?title=The+ledger+and+the+rows+of+its+page" +

@@ -271,6 +271,7 @@ func TestAnEventCarriesTheTreeOfEachTextItsPayloadHolds(t *testing.T) {
 	body := func(text string) json.RawMessage { return pmdoc.DisplayJSON(text, pmdoc.DisplayBody) }
 	review := model.ArtifactReviewEventPayload{Reason: &reason}
 	issue := model.IssueEventPayload{Issue: model.Issue{Components: model.IssueComponents{Mode: "none", Reason: &reason}}}
+	moved := model.IssueEventPayload{Reason: &quoted}
 	for _, event := range []struct {
 		what, kind string
 		payload    any
@@ -284,6 +285,8 @@ func TestAnEventCarriesTheTreeOfEachTextItsPayloadHolds(t *testing.T) {
 		{"a new issue", "issue.created", issue, map[string]json.RawMessage{"payload.components.reason": latest(reason)}},
 		{"a changed issue", "issue.updated", issue, map[string]json.RawMessage{"payload.components.reason": latest(reason)}},
 		{"a closed issue", "issue.closed", issue, map[string]json.RawMessage{"payload.components.reason": latest(reason)}},
+		{"an issue moved with a reason", "issue.updated", moved, map[string]json.RawMessage{"payload.reason": body(quoted)}},
+		{"an issue closed with a reason", "issue.closed", moved, map[string]json.RawMessage{"payload.reason": body(quoted)}},
 		{"a released claim", "issue.released", model.IssueClaimEventPayload{Reason: "closed"}, nil},
 		{"a reply to a whole message", "message.answered", model.MessageEventPayload{ReplyBody: quoted},
 			map[string]json.RawMessage{"payload.reply_body": body(quoted)}},

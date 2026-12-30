@@ -577,7 +577,10 @@ func (w *DriveWorld) seedClosedIssue(
 			"project": apitest.DriveProject, "title": "Hire a reader for the drive", "force": true,
 			"components": map[string]any{"mode": "none", "reason": "It is **hiring**, not code."},
 		}, http.StatusCreated))
-	write("the close of that issue", http.MethodPatch, "/api/v1/issues/"+closed.Key, map[string]any{"status": "done"}, http.StatusOK)
+	write("the move of that issue with its reason", http.MethodPut, apitest.IssueStatePath(closed.Key),
+		map[string]any{"state": "backlog", "reason": "The drive reads **alone** for now."}, http.StatusOK)
+	write("the close of that issue with its reason", http.MethodPut, apitest.IssueStatePath(closed.Key),
+		map[string]any{"state": "done", "reason": "The *reader* is hired."}, http.StatusOK)
 	w.Values["closedIssue"] = closed.Key
 }
 

@@ -462,6 +462,7 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		add(child(child(payload, "artifact"), "approval"), "payload.artifact.approval", "reason", pmdoc.DisplayLatest)
 	case "issue.closed", "issue.created", "issue.updated":
 		add(child(payload, "components"), "payload.components", "reason", pmdoc.DisplayLatest)
+		add(payload, "payload", "reason", pmdoc.DisplayBody)
 	case "architecture.synced", "artifact.created", "artifact.version", "handoff.recorded",
 		"issue.pull_request_attribution_changed", "issue.role_holders_changed",
 		"plan.recorded", "priority.updated", "project.created", "project.updated", "pull_request.finalized",
@@ -561,8 +562,10 @@ var LoggedEventTexts = []string{
 	"ask.answered payload.answer.selected.0",
 	"comment.created payload.reply_block.text",
 	"issue.closed payload.components.reason",
+	"issue.closed payload.reason",
 	"issue.created payload.components.reason",
 	"issue.updated payload.components.reason",
+	"issue.updated payload.reason",
 	"message.answered payload.reply_block.text",
 	"message.answered payload.reply_body",
 }

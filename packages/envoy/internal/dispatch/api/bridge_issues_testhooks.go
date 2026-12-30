@@ -25,6 +25,8 @@ type BroadcastForTest = broadcast
 
 var ControllerRuleFaultsForTest = controllerRuleFaults
 
+const ConversationViewForTest = conversationView
+
 const DefaultIssueStreamBlockCapForTest = defaultIssueStreamBlockCap
 
 const DefaultIssueStreamBlockSizeForTest = defaultIssueStreamBlockSize
@@ -347,6 +349,8 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 
 var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
 
+var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
+
 var ServerAskUsesForTest = (*server).AskUses
 
 var ServerDeliveryIssueFactsForTest = (*server).DeliveryIssueFacts
@@ -416,10 +420,6 @@ var ServerScanIssueSummariesForTest = (*server).scanIssueSummaries
 var ServerShapeComponentsReasonsForTest = (*server).shapeComponentsReasons
 
 var ServerSinceHorizonForTest = (*server).SinceHorizon
-
-func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
-	return &v.StatusChangeAfterStep
-}
 
 var ServerWriteIssueForTest = (*server).WriteIssue
 
