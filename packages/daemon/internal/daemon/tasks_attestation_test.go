@@ -77,7 +77,7 @@ Check both inputs on the joined pull request. If the check fails, name only the 
 :::plan_task{#review role="reviewer" needs=%[4]q attests=%[4]q}
 Review the exact tested joined head.
 :::
-`, inputs, inputs, fmt.Sprintf("%s#%d", liveRepo, number), planBlock+"c"))
+`, inputs, inputs, fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number), planBlock+"c"))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register the native attestation plan = %d %s, want 200", status, body)
 	}
@@ -374,11 +374,12 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 					if launch.Number != identity.Launch {
 						continue
 					}
-					if launch.Retired || launch.BindingID != identity.BindingID || launch.Session != c.session ||
+					if launch.Retired || launch.BindingID != "" || launch.Session != c.session ||
 						launch.ReportWriteRoute != report.DurableWriteRoute || launch.Placement == nil ||
 						!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
 						launch.Placement.Revision != head || launch.Placement.PullRequest != pull {
-						t.Fatalf("the %s prompt lacks the exact durable binding for %s#%d at %s: %+v", id, liveRepo, pull, head, launch)
+						t.Fatalf("the %s prompt lacks the durable placement for %s#%d at %s: launch %+v, placement %+v",
+							id, liveRepo, pull, head, launch, launch.Placement)
 					}
 					task.placement = *launch.Placement
 					break
