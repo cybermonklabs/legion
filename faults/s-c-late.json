@@ -1,0 +1,210 @@
+[
+ {
+  "case": "rule 2",
+  "build": "One that forgets the older receipts with the answer to a newer one",
+  "test": "rule 2: a receipt with places names another mailbox although a newer try is answered, and that mailbox is read at once",
+  "expects": "expect(reads(rig)).toBe(count + 1);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "    outdate(turn, (attempt) => attempt.kind === \"receipt\" && attempt.call < call);",
+    "to": "    remove(turn, \"receipt\", call);"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One that forgets the older tries of a refusal with the answer to a newer one",
+  "test": "rule 2: a refusal names another mailbox although a newer try is answered, and that mailbox is read at once",
+  "expects": "expect(reads(rig)).toBe(count + 1);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  outdate(turn, (one) => one.kind === \"refuse\" && one.messageId === attempt.messageId);",
+    "to": "  update(turn, {\n    attempts: turn.state.attempts.filter(\n      (one) => one.kind !== \"refuse\" || one.messageId !== attempt.messageId\n    ),\n  });"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One that forgets the refusals that are out with a new mailbox",
+  "test": "rule 2: a refusal from before the present mailbox names one that is newer still, and that one is read",
+  "expects": "expect(rig.state.mailbox.store).toBe(\"m3\");",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "  outdate(turn, ({ kind }) => kind === \"refuse\");",
+    "to": "  update(turn, { attempts: turn.state.attempts.filter(({ kind }) => kind !== \"refuse\") });"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One that hears a needless try from a former connection",
+  "test": "rule 2: a needless try is heard for two minutes, on its own connection",
+  "expects": "expect(heard((rig) => reconnect(rig))).toBe(0);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "    attempts: [],\n    past: new Map(),\n    lanes: {\n      list: reconnect",
+    "to": "    attempts: [],\n    lanes: {\n      list: reconnect"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One that hears a needless try for ever",
+  "test": "rule 2: a needless try is heard for two minutes, on its own connection",
+  "expects": "expect(heard((rig) => rig.advance(rig.now + 120_000))).toBe(0);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "past === undefined || turn.now >= past.until)",
+    "to": "past === undefined)"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One that waits for no answer to a needless try",
+  "test": "rule 2: a needless try is heard for two minutes, on its own connection",
+  "expects": "expect(openCalls(settledTwice().rig.state).has(settledTwice().older.call)).toBe(true);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "[...state.attempts.map(({ call }) => call), ...state.past.keys()]",
+    "to": "state.attempts.map(({ call }) => call)"
+   }
+  ]
+ },
+ {
+  "case": "HB7",
+  "build": "One whose standstill ends with any copy",
+  "test": "HB7: a page that only brings back what the host has put off ends no standstill while more is to be read",
+  "expects": "expect(told(rig)).toEqual([\"mail-silent\"]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "next.copies.some(isUnasked)",
+    "to": "next.copies.length > 0"
+   }
+  ]
+ },
+ {
+  "case": "HB7",
+  "build": "One whose standstill ends with a message that the host has put off under the mailbox before",
+  "test": "HB7: a message of the mailbox before that the host has put off is no news in the present one",
+  "expects": "expect(told(rig)).toEqual([\"mail-silent\"]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "    !putAside.has(id) &&\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "HB7",
+  "build": "One whose standstill ends with no copy at all",
+  "test": "HB7: such a page ends it where it brings a message that the host was not asked about",
+  "expects": "expect(told(rig)).toEqual([\"mail-silent\", \"mail-answers\"]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "(isFurther || next.copies.some(isUnasked))",
+    "to": "isFurther"
+   }
+  ]
+ },
+ {
+  "case": "rule 9",
+  "build": "One whose gap waits behind a copy that had to be read again before it was put off",
+  "test": "rule 9: a gap that is put off after the copy before it has to be read again comes after its own five seconds",
+  "expects": "expect(gaps()).toBe(2);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "  } else if (\"gap\" in item) update(turn, { row: gapsFirst(turn.state.row) });",
+    "to": "  } else if (\"gap\" in item) return;"
+   }
+  ]
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose end waits for a pause that ends after its bound",
+  "test": "rule 14: the end of a session waits for no receipt and no refusal whose pause ends after its presence has to end > a receipt can go only after that",
+  "expects": "expect([presences(rig), ends(rig)]).toEqual([1, [\"list1\"]]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "const goes = (pace: Pace): boolean => opensAt(pace) <= sendAt;",
+    "to": "const goes = (_: Pace): boolean => true;"
+   }
+  ]
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose end waits for a pause that ends with its bound",
+  "test": "rule 14: the end of a session waits for no receipt and no refusal whose pause ends after its presence has to end > a refusal can go only after that",
+  "expects": "expect([presences(rig), ends(rig)]).toEqual([1, [\"list1\"]]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "const goes = (pace: Pace): boolean => opensAt(pace) <= sendAt;",
+    "to": "const goes = (pace: Pace): boolean => opensAt(pace) <= (end?.last ?? Infinity);"
+   }
+  ]
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose end waits for no pause",
+  "test": "rule 14: the end of a session waits for no receipt and no refusal whose pause ends after its presence has to end > a receipt goes just before it, or is out",
+  "expects": "expect([presences(rig), ends(rig)]).toEqual([0, []]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "const goes = (pace: Pace): boolean => opensAt(pace) <= sendAt;",
+    "to": "const goes = (pace: Pace): boolean => opensAt(pace) === -Infinity;"
+   }
+  ]
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose end waits for no receipt that is out",
+  "test": "rule 14: a stop waits for a receipt that names only a gap and that has no time for another try",
+  "expects": "expect(hasLeft(rig.event({ kind: \"close\", withinMs: 4_000 }).run())).toBe(false);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "        isOut(\"receipt\")))",
+    "to": "        false))"
+   }
+  ]
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose end waits for no refusal that is out",
+  "test": "rule 14: the end of a session waits for no receipt and no refusal whose pause ends after its presence has to end > a refusal goes just before it, or is out",
+  "expects": "expect([presences(open), ends(open)]).toEqual([0, []]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "        (goes(pace) && !isHeld(\"refuse\", pace.store)) ||\n        attempts.some((open) => open.kind === \"refuse\" && open.messageId === id)\n",
+    "to": "        goes(pace) && !isHeld(\"refuse\", pace.store)\n"
+   }
+  ]
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose end leaves out what no receipt has named yet",
+  "test": "rule 14: the end of a session waits for no receipt and no refusal whose pause ends after its presence has to end > what no receipt has named yet goes, though the repeat of a lower place waits beyond the bound",
+  "expects": "expect([rig.calls(\"receipt\").length, presences(rig)]).toEqual([receipts + 1, 0]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "(goes(lanes.receipt) || (lanes.receipt.hold === \"repair\" && hasNews(state)))",
+    "to": "goes(lanes.receipt)"
+   }
+  ]
+ }
+]

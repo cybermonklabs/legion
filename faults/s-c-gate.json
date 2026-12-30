@@ -1,0 +1,72 @@
+[
+ {
+  "case": "rule 5",
+  "build": "One whose receipt waits for a sign-in that has no answer",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "  if (reading === \"none\" || store === undefined) return;\n",
+    "to": "  if (reading === \"none\" || (turn.state.follows.debts.start ?? turn.state.follows.debts.rights) !== undefined || store === undefined) return;\n"
+   }
+  ],
+  "test": "rule 5: a receipt goes at once while the whole list after no_list has no answer",
+  "expects": "expect(rig.calls(\"receipt\")).toHaveLength(receipts + 1);"
+ },
+ {
+  "case": "rule 8",
+  "build": "One whose refusal waits for a sign-in that has no answer",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "  if (turn.state.mailbox.reading === \"none\") return;\n  const refusals",
+    "to": "  if (turn.state.mailbox.reading === \"none\" || (turn.state.follows.debts.start ?? turn.state.follows.debts.rights) !== undefined) return;\n  const refusals"
+   }
+  ],
+  "test": "rule 8: a refusal goes at once while the whole list after no_list has no answer",
+  "expects": "expect(rig.calls(\"refuse\")).toHaveLength(1);"
+ },
+ {
+  "case": "rule 5",
+  "build": "One whose receipt goes before the first page of the connection",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "  if (reading === \"none\" || store === undefined) return;\n",
+    "to": "  if (store === undefined) return;\n"
+   },
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  if (state.reading === \"none\") return false;\n",
+    "to": ""
+   }
+  ],
+  "test": "rule 5: a receipt still waits for the first page of a connection whose list has no answer",
+  "expects": "expect(rig.calls(\"receipt\")).toHaveLength(before);"
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose end does not wait for the receipt while a sign-in is owed",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "turn.state.mailbox.reading !== \"none\" || !end.forever || !isMailHeld(turn.state.follows);",
+    "to": "!end.forever || !isMailHeld(turn.state.follows);"
+   }
+  ],
+  "test": "rule 14: an end after no_list sends the receipt first and waits for its answer",
+  "expects": "expect(rig.acts.filter(({ kind }) => kind === \"end-presence\")).toEqual([]);"
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose end waits for a receipt that cannot go without a page",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "(canSend && owed(turn.state))",
+    "to": "owed(turn.state)"
+   }
+  ],
+  "test": "rule 14: an end after no_list on a connection without a page waits for the open calls alone",
+  "expects": "expect(ends()).toBe(1);"
+ }
+]

@@ -1,0 +1,1954 @@
+[
+ {
+  "case": "R1",
+  "build": "compares at changed alone, not before the list of a change",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "const asked = signInFirst(follows, turn.now);",
+    "to": "const asked = follows.changes.size === 0 ? signInFirst(follows, turn.now) : undefined;"
+   }
+  ],
+  "test": "rights R1: every send compares the held list rights, not changed alone",
+  "expects": "expect(signIns(rig)).toBe(2)"
+ },
+ {
+  "case": "R2a",
+  "build": "sends before the new sign-in",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "    turn.acts.push({ kind: \"sign-in-again\" });\n    return;",
+    "to": "    turn.acts.push({ kind: \"sign-in-again\" });"
+   }
+  ],
+  "test": "rights R2: fresh sign-in precedes an empty list and the agent change",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(before)"
+ },
+ {
+  "case": "R2b",
+  "build": "owes no list for one that came from other rights, so the change goes in the list after the token",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "if (isForeign(next.under)) return owe(next, \"rights\");",
+    "to": "if (isForeign(next.under)) return next;"
+   }
+  ],
+  "test": "rights R2: fresh sign-in precedes an empty list and the agent change",
+  "expects": "request: { start: false, add: [], remove: []"
+ },
+ {
+  "case": "R2c",
+  "build": "a sign-in adds a start",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  under: signedIn(state.under),\n",
+    "to": "  debts: { ...state.debts, start: 99 },\n  under: signedIn(state.under),\n"
+   }
+  ],
+  "test": "rights R2: fresh sign-in precedes an empty list and the agent change",
+  "expects": "request: { start: false, add: [], remove: []"
+ },
+ {
+  "case": "R3a",
+  "build": "an owed list for one from other rights holds the reads",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  state.debts.start !== undefined || state.firstList === undefined;",
+    "to": "  isSignInOwed(state) || state.firstList === undefined;"
+   }
+  ],
+  "test": "rights R3: an unpaid foreign-rights list stops no read receipt or live copy",
+  "expects": "expect(rig.calls(\"mail\")).toHaveLength(reads + 1);"
+ },
+ {
+  "case": "R3b",
+  "build": "holds back the read while the token fails",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "    listDue: isMailHeld(turn.state.follows),\n",
+    "to": "    listDue: isMailHeld(turn.state.follows) || turn.state.follows.under.list?.needsSignIn,\n"
+   }
+  ],
+  "test": "rights R3: an unpaid foreign-rights list stops no read receipt or live copy",
+  "expects": "expect(rig.calls(\"mail\")).toHaveLength(reads + 1)"
+ },
+ {
+  "case": "R3c",
+  "build": "drops live copies while the token fails",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "live(turn, event.live, event.own, event.connection);",
+    "to": "if (!turn.state.follows.under.list?.needsSignIn) live(turn, event.live, event.own, event.connection);"
+   }
+  ],
+  "test": "rights R3: an unpaid foreign-rights list stops no read receipt or live copy",
+  "expects": "expect(messages(rig)).toEqual([\"m1\"])"
+ },
+ {
+  "case": "R4",
+  "build": "changed ends the start that is owed",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "holdOther(isOtherLog ? signIn(state, \"start\") : state, taken)",
+    "to": "holdOther(isOtherLog ? signIn(state, \"start\") : { ...state, debts: {} }, taken)"
+   }
+  ],
+  "test": "rights R4: start survives changed and refresh until its stored",
+  "expects": "toMatchObject({ request: { start: true, add: [] } })"
+ },
+ {
+  "case": "R5",
+  "build": "forgets the start that replaces_wanted asks for",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "return state.debts.start === undefined && word.replaces_wanted ? signIn(next, \"start\") : next;",
+    "to": "return next;"
+   }
+  ],
+  "test": "rights R5: replaces wanted keeps start through a fresh sign-in",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(before + 1)"
+ },
+ {
+  "case": "R6",
+  "build": "asks for a second sign-in over its own last list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "context_id, needsSignIn: false } };",
+    "to": "context_id, needsSignIn: true } };"
+   }
+  ],
+  "test": "rights R6: changed own rights need one list and no second sign-in",
+  "expects": "expect(signIns(rig)).toBe(0)"
+ },
+ {
+  "case": "R7",
+  "build": "takes the answer to an earlier try as a new list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "call.call <= state.answeredCall || call.version !== state.version",
+    "to": "call.version !== state.version"
+   },
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "settle(turn, \"list\", isNew ? Infinity : call,",
+    "to": "settle(turn, \"list\", call,"
+   }
+  ],
+  "test": "rights R7: a late second answer with the same list asks for no second sign-in",
+  "expects": "expect(signIns(rig)).toBe(1)"
+ },
+ {
+  "case": "R8",
+  "build": "begins the ten minutes as the list goes out, so its repeat waits for them",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "          open: call,\n",
+    "to": "          open: call,\n          under: { ...state.under, retry: { context_id: call.over ?? \"\", pace: { wait: { since: now, missingSince: now, tries: 0, until: now + 600_000 } } } },\n"
+   }
+  ],
+  "test": "rights R8: a list whose answer is lost goes out again at its own pace, not at the brake's",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(stated + 1)"
+ },
+ {
+  "case": "R9",
+  "build": "counts a connection that comes back as the sign-in",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "follows: standUnder(turn.state.follows, event.under) });\n      return;\n    case \"down\":",
+    "to": "follows: signedInAgain(standUnder(turn.state.follows, event.under)) });\n      return;\n    case \"down\":"
+   }
+  ],
+  "test": "rights R9: a connection that comes back is no sign-in",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(before)"
+ },
+ {
+  "case": "R10",
+  "build": "counts a sign-in for a list that came after it was asked for",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "state.list === undefined || !isSame(state.list.at, signingIn.at)",
+    "to": "state.list === undefined"
+   }
+  ],
+  "test": "rights R10: a sign-in that was asked for before the newest list is not counted for it",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(before)"
+ },
+ {
+  "case": "R11",
+  "build": "takes the list that waited for the host as one of our own rights",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "afterList(next, hostQuestion.taken, isKnown)",
+    "to": "afterList(next, { ...hostQuestion.taken, context_id: next.under.own?.context_id ?? \"\" }, isKnown)"
+   }
+  ],
+  "test": "rights R11: the list of a recovery is compared before the next list on it",
+  "expects": "expect(signIns(rig)).toBe(1)"
+ },
+ {
+  "case": "R12",
+  "build": "is silent while an own start waits for its sign-in",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "since: Math.max(signingIn?.since ?? Infinity, mailHeldSince),",
+    "to": "since: signingIn === undefined ? Infinity : Infinity,"
+   }
+  ],
+  "test": "rights R12: mail that waits for the sign-in of an own start is told as standing still",
+  "expects": "expect(silent()).toEqual([{ kind: \"tell\", notice: { kind: \"mail-silent\", since: 0 } }])"
+ },
+ {
+  "case": "R13",
+  "build": "counts new rights as the sign-in",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "if (event.kind === \"rights\")\n        update(turn, { follows: standUnder(turn.state.follows, event.under) });",
+    "to": "if (event.kind === \"rights\")\n        update(turn, { follows: signedInAgain(standUnder(turn.state.follows, event.under)) });"
+   }
+  ],
+  "test": "rights R13: new rights alone are no sign-in for a list that came from elsewhere",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(before)"
+ },
+ {
+  "case": "R14",
+  "build": "forgets the start where the whole list meets another list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "return afterList(state, taken, whole && base === null);",
+    "to": "return afterList(whole ? { ...state, debts: {} } : state, taken, whole && base === null);"
+   }
+  ],
+  "test": "rights R14: a start whose whole list meets a list under other rights signs in first and stays a start",
+  "expects": "request: { start: true, whole: false, base: { log_id: \"l1\", list_seq: 2n }, add: [] }"
+ },
+ {
+  "case": "R15",
+  "build": "owes no sign-in for the recovery of a running program",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "const { isPastGaps, ...rest } = signIn(state, \"start\");",
+    "to": "const { isPastGaps, ...rest } = state;"
+   }
+  ],
+  "test": "rights R15: a running program whose whole list meets a list under other rights signs in on it with start",
+  "expects": "expect(signIns(rig)).toBe(1);"
+ },
+ {
+  "case": "FO27.3",
+  "build": "a sign-in forgets the recovery that it serves",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  under: signedIn(state.under),\n",
+    "to": "  lostList: undefined,\n  under: signedIn(state.under),\n"
+   }
+  ],
+  "test": "FO27.3: a recovery that needs a fresh token keeps its base and its topics through it, and asks the host nothing",
+  "expects": "request: { start: true, whole: true, base: { log_id: \"l1\", list_seq: 5n }, add: [\"T\", \"U\"] }"
+ },
+ {
+  "case": "B1a",
+  "build": "has no brake",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "return Math.max(since + BRAKE_MS, ",
+    "to": "return Math.max(since, "
+   }
+  ],
+  "test": "brake B1: an empty list waits ten minutes for the same two rights and is never dropped",
+  "expects": "expect(signIns(rig)).toBe(1)"
+ },
+ {
+  "case": "B1b",
+  "build": "the brake drops the call",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "now < passiveListAt(state, now)",
+    "to": "passiveListAt(state, now) > -Infinity"
+   }
+  ],
+  "test": "brake B1: an empty list waits ten minutes for the same two rights and is never dropped",
+  "expects": "expect(signIns(rig)).toBe(2)"
+ },
+ {
+  "case": "B2",
+  "build": "the brake holds up a change of the agent",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "readyChanges(state, now).length === 0",
+    "to": "readyChanges(state, now).length >= 0"
+   }
+  ],
+  "test": "brake B2: an agent change releases the brake but still waits for sign-in",
+  "expects": "expect(signIns(rig)).toBe(2)"
+ },
+ {
+  "case": "B3",
+  "build": "the brake holds up a saved word of the service",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  readyNotices(state).size === 0 &&\n  readyChanges",
+    "to": "  readyChanges"
+   }
+  ],
+  "test": "brake B3: a saved service word releases the brake",
+  "expects": "expect(signIns(rig)).toBe(2)"
+ },
+ {
+  "case": "B4",
+  "build": "the brake holds up a start",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  !isMailHeld(state) &&\n",
+    "to": ""
+   }
+  ],
+  "test": "brake B4: a required replacement start releases the brake",
+  "expects": "expect(signIns(rig)).toBe(2)"
+ },
+ {
+  "case": "B5",
+  "build": "a change that has to wait ends the brake",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "readyChanges(state, now).length === 0",
+    "to": "state.changes.size === 0"
+   }
+  ],
+  "test": "brake B5: a postponed agent word releases nothing before its own retry time",
+  "expects": "expect(signIns(rig)).toBe(signs)"
+ },
+ {
+  "case": "B6",
+  "build": "takes the same two rights the other way round as others",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "[own, other].sort().join(\"/\")",
+    "to": "[own, other].join(\"/\")"
+   }
+  ],
+  "test": "brake B6: the same two rights the other way round wait the same ten minutes",
+  "expects": "expect(signIns(rig)).toBe(signs)"
+ },
+ {
+  "case": "B7",
+  "build": "has one pause for all rights",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "[own, other].sort().join(\"/\")",
+    "to": "String(own.length + other.length)"
+   }
+  ],
+  "test": "brake B7: another two rights have a pause of their own",
+  "expects": "expect(signIns(contended(third))).toBe(2);"
+ },
+ {
+  "case": "P1a",
+  "build": "is silent about lacks",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "if (lacks === undefined) return state;",
+    "to": "if (lacks === undefined || lacks !== undefined) return state;"
+   }
+  ],
+  "test": "projects P1: lacks and its list are durable in one save, then stored ends both losses",
+  "expects": "expect(losses(rig)).toEqual([{ project: \"ACME\", since: 123 }, { since: 123 }])"
+ },
+ {
+  "case": "P1b",
+  "build": "saves the loss in another save than the list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "{ ...state, projects: { ...projects, record, isUnsaved: false, notices: [] } },\n    {\n      ...part,",
+    "to": "queueNews({ ...state, projects: { ...projects, record, isUnsaved: false, notices: [] } }, part),\n    {"
+   }
+  ],
+  "test": "projects P1: lacks and its list are durable in one save, then stored ends both losses",
+  "expects": "expect(losses(rig)).toEqual([{ project: \"ACME\", since: 123 }, { since: 123 }])"
+ },
+ {
+  "case": "P1c",
+  "build": "tells the end of a loss in no save",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "...(projects.notices.length === 0 ? {} : { notices: projects.notices }),",
+    "to": ""
+   }
+  ],
+  "test": "projects P1: lacks and its list are durable in one save, then stored ends both losses",
+  "expects": "{ kind: \"project-back\", project: \"ACME\", since: 123, until: 700 }"
+ },
+ {
+  "case": "P2",
+  "build": "waits for a stored although the list stands under our own rights",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "context_id === own?.context_id ? projectsBack(next, own, heardAt) : next",
+    "to": "next"
+   }
+  ],
+  "test": "projects P2: same-rights changed ends lacks in its save without another list",
+  "expects": "notices: [ { kind: \"project-back\", project: \"ACME\", since: 12, until: 90 }"
+ },
+ {
+  "case": "P3",
+  "build": "is silent about lacks in no_list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "askWhole(takeLacks(rest, answer.lacks), call, saving)",
+    "to": "askWhole(rest, call, saving)"
+   }
+  ],
+  "test": "projects P3: no_list carries lacks into the whole list's save",
+  "expects": "expect(news(rig).at(-1)?.notices).toEqual([ { kind: \"project-back\", project: \"ACME\", since: 5, until: 100 }, { kind: \"mail-may-be-missing\", since: 5, until: 100 }, ])"
+ },
+ {
+  "case": "FO26.9",
+  "build": "is silent about lacks without a saved list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "takeLacks(state, lacks);",
+    "to": "takeLacks(state, state.savedList && lacks);"
+   }
+  ],
+  "test": "FO26.9: without a saved list the loss is told and no topic is",
+  "expects": "expect(host.show()).toEqual([`ACME from ${at(9)} to ${at(10)}`]);"
+ },
+ {
+  "case": "FO26.13",
+  "build": "ignores the time because the saved list is of another stay",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "takeLacks(state, lacks);",
+    "to": "takeLacks(state.savedList === undefined || state.savedList.at.logId === \"l1\" ? state : { ...state, projects: { ...state.projects, since: heardAt } }, lacks);"
+   }
+  ],
+  "test": "FO26.13: a confirmation from before a move bounds the loss, although the list from there counts for nothing",
+  "expects": "expect(host.show()).toEqual([`ACME from ${at(9)} to ${at(10)}`]);"
+ },
+ {
+  "case": "P5",
+  "build": "ends the loss of a project that our rights lack",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "HOLD_UNNAMED.includes(rights.scope) ||",
+    "to": "HOLD_UNNAMED.includes(rights.scope) || rights.projects.length > 0 ||"
+   }
+  ],
+  "test": "projects P5: a project absent from our new rights stays open while others ends",
+  "expects": "expect(news(rig).at(-1)?.notices).toEqual([ { kind: \"mail-may-be-missing\", since: 1, until: 200 }, ])"
+ },
+ {
+  "case": "P6",
+  "build": "forgets the open losses at a start",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "return { record: known, isUnsaved: false",
+    "to": "return { record: { losses: [] }, isUnsaved: false"
+   }
+  ],
+  "test": "projects P6: restart restores an open loss with its start",
+  "expects": "expect(news(restarted).at(-1)?.notices).toEqual([ { kind: \"project-back\", project: \"ACME\", since: 1, until: 300 }, { kind: \"mail-may-be-missing\", since: 1, until: 300 }, ])"
+ },
+ {
+  "case": "P7a",
+  "build": "says nothing of a lost record",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "known === \"lost\" ? [{ kind: \"mail-may-be-missing\" }] : []",
+    "to": "[]"
+   }
+  ],
+  "test": "projects P7: the record lost is replaced once at the first answered sign-in",
+  "expects": "expect<unknown>(news(rig)[0]?.notices).toEqual(notices)"
+ },
+ {
+  "case": "P7b",
+  "build": "writes no record where the session never had one",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "isUnsaved: known !== undefined,",
+    "to": "isUnsaved: known === \"lost\","
+   }
+  ],
+  "test": "projects P7: the record none is replaced once at the first answered sign-in",
+  "expects": "expect(losses(rig)).toEqual([])"
+ },
+ {
+  "case": "P9",
+  "build": "opens a loss twice",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "loss.project === project && loss.until === undefined",
+    "to": "loss.project === project && loss.until === 0"
+   }
+  ],
+  "test": "projects P9: a loss named again keeps its first start, also after a later confirmation",
+  "expects": "expect(rig.state.follows.projects.record.losses).toEqual([ { project: \"ACME\", since: 1 }, { since: 1 }, ])"
+ },
+ {
+  "case": "P9b",
+  "build": "a later confirmation narrows an open loss",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "if (fresh.length === 0) return state;",
+    "to": "if (fresh.length === 0) return { ...state, projects: { ...projects, record: { ...projects.record, losses: projects.record.losses.map((loss) => ({ ...loss, since: projects.since })) } } };"
+   }
+  ],
+  "test": "projects P9: a loss named again keeps its first start, also after a later confirmation",
+  "expects": "expect(rig.state.follows.projects.record.losses).toEqual([ { project: \"ACME\", since: 1 }, { since: 1 }, ])"
+ },
+ {
+  "case": "P10",
+  "build": "keeps an ended loss for good",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "until === undefined || until + LOSS_KEPT_MS > now",
+    "to": "until === undefined || until + LOSS_KEPT_MS > 0"
+   }
+  ],
+  "test": "projects P10: a loss leaves the record 72 hours after its end",
+  "expects": "expect(losses(rig)).toHaveLength(kept)"
+ },
+ {
+  "case": "P11",
+  "build": "forgets what a lower list lacks",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "afterList(next, hostQuestion.taken, isKnown)",
+    "to": "afterList(next, { ...hostQuestion.taken, lacks: undefined }, isKnown)"
+   }
+  ],
+  "test": "projects P11: a lower list keeps what it lacks for the save of the recovered list",
+  "expects": "notices: [ { kind: \"project-back\", project: \"ACME\", since: 3, until: 50 }"
+ },
+ {
+  "case": "H1a",
+  "build": "counts a stored as confirmed",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "listConfirmedAt: state.listConfirmedAt,",
+    "to": "listConfirmedAt: state.listConfirmedAt ?? (state.follows.firstList === undefined ? undefined : 0),"
+   }
+  ],
+  "test": "confirmed H1: stored is not confirmation and a heartbeat uses its send time",
+  "expects": "expect(times(rig)).toEqual([undefined, undefined])"
+ },
+ {
+  "case": "H1b",
+  "build": "takes the time of the answer",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "Math.max(listConfirmedAt, sentAt)",
+    "to": "Math.max(listConfirmedAt, turn.now)"
+   }
+  ],
+  "test": "confirmed H1: stored is not confirmation and a heartbeat uses its send time",
+  "expects": "expect(times(rig)).toEqual([100, 100])"
+ },
+ {
+  "case": "H1c",
+  "build": "takes the time of the answer for the mailbox",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "?? -Infinity, sentAt)",
+    "to": "?? -Infinity, turn.now)"
+   }
+  ],
+  "test": "confirmed H1: stored is not confirmation and a heartbeat uses its send time",
+  "expects": "expect(times(rig)).toEqual([100, 100])"
+ },
+ {
+  "case": "H2a",
+  "build": "counts an answer with gaps",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "    !mail.gaps &&\n",
+    "to": ""
+   }
+  ],
+  "test": "confirmed H2: gaps and unread lists confirm neither clock",
+  "expects": "expect(times(rig)).toEqual([100, 100])"
+ },
+ {
+  "case": "H2b",
+  "build": "counts a list that fan-out has not read",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "    mail.list_read &&\n",
+    "to": ""
+   }
+  ],
+  "test": "confirmed H2: gaps and unread lists confirm neither clock",
+  "expects": "expect(times(rig)).toEqual([100, 100])"
+ },
+ {
+  "case": "H3",
+  "build": "counts another list number",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "    follows.base.list_seq === mail.list_seq &&\n",
+    "to": ""
+   }
+  ],
+  "test": "confirmed H3: only the number of the saved list confirms, whoever stored that list",
+  "expects": "expect(times(rig)).toEqual([undefined, undefined])"
+ },
+ {
+  "case": "H4",
+  "build": "counts an answer while the list and its loss wait for their save",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "list !== undefined || projectRecord !== undefined",
+    "to": "list !== undefined && projectRecord === undefined"
+   }
+  ],
+  "test": "confirmed H4: a pending list or loss save holds both clocks but not mail",
+  "expects": "expect(times(rig)).toEqual([10, 10])"
+ },
+ {
+  "case": "H5a",
+  "build": "counts mail that waits in the mailbox as had",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "mailbox.number.seq >= (mail.newest.get(name) ?? 0n) &&",
+    "to": "mailbox.number.seq >= 0n &&"
+   }
+  ],
+  "test": "confirmed H5: mail that the host does not have holds only nothingMissingAt",
+  "expects": "expect(times(rig)).toEqual([30, 10])"
+ },
+ {
+  "case": "H5b",
+  "build": "counts a copy that the host put off as had",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "place.kind === \"open\"",
+    "to": "place.kind !== \"gone\""
+   }
+  ],
+  "test": "confirmed H5: mail that the host does not have holds only nothingMissingAt",
+  "expects": "expect(times(rig)).toEqual([70, 50])"
+ },
+ {
+  "case": "H6",
+  "build": "an older answer moves the time back",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "Math.max(listConfirmedAt, sentAt)",
+    "to": "sentAt"
+   }
+  ],
+  "test": "confirmed H6: older answers cannot move confirmation backwards",
+  "expects": "expect(times(rig)).toEqual([30, 30])"
+ },
+ {
+  "case": "H7",
+  "build": "dates the next loss from the start of the program",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  projects: { ...state.projects, since: at },\n",
+    "to": ""
+   }
+  ],
+  "test": "confirmed H7: a confirmed heartbeat supplies the next loss start",
+  "expects": "{ kind: \"project-back\", project: \"ACME\", since: 100, until: 200 }"
+ },
+ {
+  "case": "H8",
+  "build": "counts a heartbeat from before the newest list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "    answeredCall === follows.answeredCall &&\n",
+    "to": ""
+   }
+  ],
+  "test": "confirmed H8: a heartbeat sent before the newest list was answered confirms nothing",
+  "expects": "expect(times(rig)).toEqual([undefined, undefined])"
+ },
+ {
+  "case": "H9",
+  "build": "measures by what this run gave the host",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "{ mailbox, row, name }: Session",
+    "to": "{ mailbox, row, name, atHost }: Session"
+   },
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "mailbox.number.seq >= (mail.newest",
+    "to": "atHost >= (mail.newest"
+   }
+  ],
+  "test": "confirmed H9: after a restart mail that was handled before is nothing missing",
+  "expects": "expect(times(rig)).toEqual([10, 10])"
+ },
+ {
+  "case": "H10",
+  "build": "a late answer covers what a newer one showed missing",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "[name, nothingAt]",
+    "to": "[name, at]"
+   }
+  ],
+  "test": "confirmed H10: a late answer does not cover what a newer one showed missing",
+  "expects": "expect(times(rig)).toEqual([30, 10])"
+ },
+ {
+  "case": "C1",
+  "build": "drops a field that it does not know",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/project-record.ts",
+    "from": "{ ...value, losses: value.losses }",
+    "to": "{ losses: value.losses }"
+   }
+  ],
+  "test": "codec C1: project records retain unknown fields and loss extensions",
+  "expects": "toEqual(JSON.parse(text))"
+ },
+ {
+  "case": "C2",
+  "build": "takes a loss without a time",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/project-record.ts",
+    "from": "typeof value.since === \"number\" &&",
+    "to": "value.since !== undefined &&"
+   }
+  ],
+  "test": "codec C2: the unreadable record {\"losses\":[{\"since\":\"wrong\"}]} counts as lost",
+  "expects": "expect(decodeProjectRecord(text)).toBe(\"lost\")"
+ },
+ {
+  "case": "C4",
+  "build": "gives up names before ended losses",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/project-record.ts",
+    "from": "{ ...record, losses: open },",
+    "to": ""
+   }
+  ],
+  "test": "codec C4: a record above the bound gives up ended losses, then names, then unknown fields",
+  "expects": "toEqual({ losses: open, word: 1 })"
+ },
+ {
+  "case": "B8",
+  "build": "retries changed without a pause",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "until: now + repeatPause(tries, random)",
+    "to": "until: -Infinity"
+   }
+  ],
+  "test": "brake B8: a due list that hears changed goes again after 5, 10, 20 and 30 seconds with its one token",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists)"
+ },
+ {
+  "case": "B8b",
+  "build": "asks for a token at each retry",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": " &&\n    !(isPassive && retry?.context_id === list.context_id)",
+    "to": ""
+   }
+  ],
+  "test": "brake B8: a due list that hears changed goes again after 5, 10, 20 and 30 seconds with its one token",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists)"
+ },
+ {
+  "case": "B9",
+  "build": "keeps the retry of the last list after a stored",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "return { ...state, stored, list:",
+    "to": "return { ...state, ...(retry === undefined ? {} : { retry }), stored, list:"
+   }
+  ],
+  "test": "brake B9: only a stored list begins the next ten minutes, and the pauses begin anew after it",
+  "expects": "expect(signIns(rig)).toBe(signs + 1)"
+ },
+ {
+  "case": "B10",
+  "build": "keeps the old token under a third context",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "isPassive && retry?.context_id === list.context_id",
+    "to": "isPassive && retry !== undefined"
+   }
+  ],
+  "test": "brake B10: a due list that hears of other rights keeps its pause and asks for a new token",
+  "expects": "expect(signIns(rig)).toBe(signs + 1)"
+ },
+ {
+  "case": "B11",
+  "build": "a retry breaks the pause of another pair",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "return Math.max(since + BRAKE_MS, retry?.until ?? -Infinity);",
+    "to": "return retry?.until ?? since + BRAKE_MS;"
+   }
+  ],
+  "test": "brake B11: other rights whose own ten minutes still run keep them",
+  "expects": "expect(signIns(rig)).toBe(signs)"
+ },
+ {
+  "case": "B12",
+  "build": "a change of the agent uses the token of the retry",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "isPassive && retry?.context_id === list.context_id",
+    "to": "retry?.context_id === list.context_id"
+   }
+  ],
+  "test": "brake B12: a change of the agent goes at once during a retry pause, with its own sign-in",
+  "expects": "expect(signIns(rig)).toBe(signs + 1)"
+ },
+ {
+  "case": "B13",
+  "build": "a saved word uses the token of the retry",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "isPassive && retry?.context_id === list.context_id",
+    "to": "retry?.context_id === list.context_id"
+   }
+  ],
+  "test": "brake B13: a saved word goes at once during a retry pause, with its own sign-in",
+  "expects": "expect(signIns(rig)).toBe(signs + 1)"
+ },
+ {
+  "case": "B14",
+  "build": "a break shortens the pause",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  under: { ...state.under, own },\n",
+    "to": "  under: { ...state.under, own, ...(state.under.retry === undefined ? {} : { retry: { ...state.under.retry, until: -Infinity } }) },\n"
+   }
+  ],
+  "test": "brake B14: a connection that comes back neither shortens a retry pause nor costs a token",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists)"
+ },
+ {
+  "case": "B15",
+  "build": "counts from the answer",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "holdOwnList(state.under, list, call)",
+    "to": "holdOwnList(state.under, list, { ...call, sentAt: now })"
+   }
+  ],
+  "test": "brake B15: the ten minutes count from when the stored list went out, however late its answer",
+  "expects": "expect(signIns(rig)).toBe(signs + 1)"
+ },
+ {
+  "case": "R17",
+  "build": "keeps the list as installed after its rights ended, so a change goes before the new ones",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "case \"rights\":\n      reset(turn, true);",
+    "to": "case \"rights\":\n      reset(turn, event.kind === \"rights\");"
+   }
+  ],
+  "test": "rights R17: rights that end stop every call, and the ones after them are installed before a change or a read",
+  "expects": "expect(rig.last(\"list\").request).toMatchObject({ request: { start: false, add: [] } })"
+ },
+ {
+  "case": "B16a",
+  "build": "counts a stored start as the last rights-only list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": " && !start && saved.length === 0)",
+    "to": " && saved.length === 0)"
+   }
+  ],
+  "test": "brake B16: a stored list that carries a start begins no ten minutes",
+  "expects": "expect(signIns(rig)).toBe(signs + 1)"
+ },
+ {
+  "case": "B16b",
+  "build": "counts a stored list with a saved word as the last rights-only list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": " && !start && saved.length === 0)",
+    "to": " && !start)"
+   }
+  ],
+  "test": "brake B16: a stored list that carries a saved word begins no ten minutes",
+  "expects": "expect(signIns(rig)).toBe(signs + 1)"
+ },
+ {
+  "case": "B8c",
+  "build": "resets every retry to 5 seconds",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "const tries = (retry?.tries ?? 0) + 1;",
+    "to": "const tries = 1;"
+   }
+  ],
+  "test": "brake B8: a due list that hears changed goes again after 5, 10, 20 and 30 seconds with its one token",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists)"
+ },
+ {
+  "case": "FO24.1a",
+  "build": "delays the query from its own-context list behind the passive brake",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  state.debts.rights !== undefined &&\n  !isMailHeld",
+    "to": "  !isMailHeld"
+   },
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "stored.get(pair(own.context_id, list.context_id)) ?? -Infinity",
+    "to": "Math.max(-Infinity, ...stored.values())"
+   }
+  ],
+  "test": "FO24.1: another number is asked about at once inside the pause, and no more once a list of other rights is held",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists + 1)"
+ },
+ {
+  "case": "FO24.1b",
+  "build": "refreshes at each passive heartbeat",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "now < passiveListAt(state, now)",
+    "to": "(state.otherList === undefined && now < passiveListAt(state, now))"
+   }
+  ],
+  "test": "FO24.1: another number is asked about at once inside the pause, and no more once a list of other rights is held",
+  "expects": "expect(signIns(rig)).toBe(1)"
+ },
+ {
+  "case": "FO24.2",
+  "build": "takes changed rights for the sign-in of a list that came from elsewhere",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  under: { ...state.under, own },\n",
+    "to": "  under: { ...state.under, own, ...(state.under.list === undefined ? {} : { list: { ...state.under.list, needsSignIn: false } }) },\n"
+   }
+  ],
+  "test": "FO24.2: rights that change inside the pause are installed at once, and the new pair has no pause yet",
+  "expects": "expect(signIns(rig)).toBe(2)"
+ },
+ {
+  "case": "FO24.5",
+  "build": "blocks reads after the passive deadline while the token has no answer",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "    listDue: isMailHeld(turn.state.follows),\n",
+    "to": "    listDue: isMailHeld(turn.state.follows) || turn.state.follows.under.signingIn !== undefined,\n"
+   }
+  ],
+  "test": "FO24.5: mail, reads and receipts go on long after the deadline while the token has no answer",
+  "expects": "expect(messages(rig).at(-1)).toBe(`m${seq}`)"
+ },
+ {
+  "case": "FO24.6",
+  "build": "blocks reads while the passive list has no answer",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "    listDue: isMailHeld(turn.state.follows),\n",
+    "to": "    listDue: isMailHeld(turn.state.follows) || turn.state.follows.open !== undefined,\n"
+   }
+  ],
+  "test": "FO24.6: mail, reads and receipts go on while the due list has no answer, and it goes again with its one token",
+  "expects": "expect(messages(rig).at(-1)).toBe(`m${seq}`)"
+ },
+ {
+  "case": "FO24.7",
+  "build": "starts the ten minutes at changed and starves for the hour",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "until: now + repeatPause(tries, random)",
+    "to": "until: now + BRAKE_MS"
+   }
+  ],
+  "test": "FO24.7: for an hour beside a program that stores its list every five minutes, each due list is stored five seconds late",
+  "expects": "expect(storedAt).toEqual([360_000, 965_000"
+ },
+ {
+  "case": "FO26.1",
+  "build": "closes a loss only with a stored, although the list has our rights",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "context_id === own?.context_id ? projectsBack(next, own, heardAt) : next",
+    "to": "next"
+   }
+  ],
+  "test": "FO26.1: a project that is back before its loss is heard is told once, and costs no list",
+  "expects": "expect(host.save(rig)).toMatchObject({"
+ },
+ {
+  "case": "FO26.2",
+  "build": "is silent about what no_list lacks",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "askWhole(takeLacks(rest, answer.lacks), call, saving)",
+    "to": "askWhole(rest, call, saving)"
+   }
+  ],
+  "test": "FO26.2: the loss is told although the program that left the project out has ended",
+  "expects": "expect(host.show()).toEqual([`ACME"
+ },
+ {
+  "case": "FO26.3",
+  "build": "closes a loss at a list of other rights",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "context_id === own?.context_id ? projectsBack(next, own, heardAt) : next",
+    "to": "projectsBack(next, own, heardAt)"
+   }
+  ],
+  "test": "FO26.3: a loss that no_list names stays open until the program's own list is stored",
+  "expects": "expect(host.show()).toEqual([])"
+ },
+ {
+  "case": "FO26.4",
+  "build": "ignores others beside names",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "lacks.others ? [undefined] : []",
+    "to": "lacks.others && lacks.projects.length === 0 ? [undefined] : []"
+   }
+  ],
+  "test": "FO26.4: what nobody can name is told beside the named project, each once and with the same times",
+  "expects": "expect(host.show()).toEqual([`ACME"
+ },
+ {
+  "case": "FO26.5",
+  "build": "writes a record for a list that names no loss",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "if (lacks === undefined) return state;",
+    "to": "if (lacks === undefined) return { ...state, projects: { ...state.projects, isUnsaved: true } };"
+   }
+  ],
+  "test": "FO26.5: a list that names no loss makes none",
+  "expects": "expect(host.options.projectRecord).toBeUndefined()"
+ },
+ {
+  "case": "FO26.6",
+  "build": "a host that forgets its confirmation and begins at the restart",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-record.ts",
+    "from": "this.confirmed ?? this.recordLostAt ?? this.first?.at",
+    "to": "now"
+   }
+  ],
+  "test": "FO26.6: a stop before the save leaves the old list or the new one with its notice, which is shown once",
+  "expects": "expect(host.show()).toEqual([`ACME"
+ },
+ {
+  "case": "FO26.7",
+  "build": "saves the list before its loss",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "{ ...state, projects: { ...projects, record, isUnsaved: false, notices: [] } },\n    {\n      ...part,",
+    "to": "queueNews({ ...state, projects: { ...projects, record, isUnsaved: false, notices: [] } }, part),\n    {"
+   }
+  ],
+  "test": "FO26.7: a stop between the write and its word to the library leaves the old list or the new one with its notice, which is shown once",
+  "expects": "expect(host.owed).toHaveLength(done === \"none\" ? 0 : 1)"
+ },
+ {
+  "case": "FO26.8",
+  "build": "a host that shows a notice again after a restart",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-record.ts",
+    "from": "this.owed = [];\n    return lines;",
+    "to": "return lines;"
+   }
+  ],
+  "test": "FO26.8: a stop after the save and before the notice is shown leaves the old list or the new one with its notice, which is shown once",
+  "expects": "expect(host.show()).toEqual([])"
+ },
+ {
+  "case": "FO26.10",
+  "build": "a host that prefers the time of its lost record to a confirmation",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-record.ts",
+    "from": "this.confirmed ?? this.recordLostAt ?? this.first?.at",
+    "to": "this.recordLostAt ?? this.confirmed ?? this.first?.at"
+   }
+  ],
+  "test": "FO26.10: the last confirmation bounds a loss, and never the start of the program",
+  "expects": "expect(host.show()).toEqual([`ACME"
+ },
+ {
+  "case": "FO26.11",
+  "build": "a host that omits \"or earlier\" for a lost record",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-record.ts",
+    "from": "since === this.recordLostAt ||",
+    "to": "false ||"
+   }
+  ],
+  "test": "FO26.11: the time at which the record was found lost bounds a loss, and never the start of the program",
+  "expects": "expect(host.show()).toEqual([`ACME"
+ },
+ {
+  "case": "FO26.12",
+  "build": "a host that begins at the restart",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-record.ts",
+    "from": "this.confirmed ?? this.recordLostAt ?? this.first?.at",
+    "to": "this.confirmed ?? this.recordLostAt ?? now"
+   }
+  ],
+  "test": "FO26.12: the first connection of this session bounds a loss, and never the start of the program",
+  "expects": "expect(host.show()).toEqual([`ACME"
+ },
+ {
+  "case": "FO26.14",
+  "build": "uses the time of a stored list as a confirmation",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "isNew: false,",
+    "to": "isNew: false,\n        projects: { ...adopted.projects, since: now },"
+   }
+  ],
+  "test": "FO26.14: neither the time of the first stored list nor a restart narrows the first bound",
+  "expects": "expect(save?.kind === \"save\" && save.news.notices).toEqual(["
+ },
+ {
+  "case": "FO26.15",
+  "build": "narrows an open loss by a later confirmation",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "{ kind: \"project-back\" as const, project, since, until: now }",
+    "to": "{ kind: \"project-back\" as const, project, since: Math.max(since, state.projects.since), until: now }"
+   }
+  ],
+  "test": "FO26.15: a confirmation of this run bounds the next loss, and a later one narrows no open loss",
+  "expects": "expect(host.show()).toEqual([`ACME"
+ },
+ {
+  "case": "FO26.16",
+  "build": "a host that opens mail although the write of its first bound failed",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-record.ts",
+    "from": "this.#disk();\n    this.first ??=",
+    "to": "this.first ??="
+   }
+  ],
+  "test": "FO26.16: a host that cannot save the first bound opens no mail, and the bound is the time that it saved",
+  "expects": "expect(() => host.open(at(10), true)).toThrow(\"no write\")"
+ },
+ {
+  "case": "FO26.17",
+  "build": "advances the times by the list that waits for its save",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "list !== undefined || projectRecord !== undefined",
+    "to": "list !== undefined && projectRecord === undefined"
+   }
+  ],
+  "test": "FO26.17: while the save of a list and its loss fails, a heartbeat that names the list that waits for its save moves neither time",
+  "expects": "expect(times(rig)).toEqual([at(10), at(10)])"
+ },
+ {
+  "case": "FO26.18",
+  "build": "advances the times by the older saved list while a newer one waits for its save",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "    follows.base?.log_id === mail.log_id &&\n    follows.base.list_seq === mail.list_seq &&\n    !isListWaiting(follows)",
+    "to": "    follows.savedList?.at?.logId === mail.log_id &&\n    follows.savedList.at.listSeq === mail.list_seq"
+   }
+  ],
+  "test": "FO26.18: while the save of a list and its loss fails, a heartbeat that names the list that is saved moves neither time",
+  "expects": "expect(times(rig)).toEqual([at(10), at(10)])"
+ },
+ {
+  "case": "FO26 equal",
+  "build": "a host that takes an equal millisecond for proof",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-record.ts",
+    "from": "since === this.recordLostAt ||",
+    "to": "(since === this.recordLostAt && since !== this.confirmed) ||"
+   }
+  ],
+  "test": "FO26: a confirmation of the very millisecond at which the record was found lost proves nothing",
+  "expects": "expect(host.show()).toEqual([`ACME"
+ },
+ {
+  "case": "FO26 lost",
+  "build": "a host that forgets the doubt of its lost record after a confirmation",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-record.ts",
+    "from": "since === this.recordLostAt ||",
+    "to": "(since === this.recordLostAt && this.confirmed === undefined) ||"
+   }
+  ],
+  "test": "FO26: a host that lost its record hears of a loss by changed",
+  "expects": "expect(host.show()).toEqual([LOST"
+ },
+ {
+  "case": "FO26 first",
+  "build": "a host that forgets the doubt of its first opening after a confirmation",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-record.ts",
+    "from": "(this.first?.isUncertain === true &&",
+    "to": "(this.confirmed === undefined && this.first?.isUncertain === true &&"
+   }
+  ],
+  "test": "FO26: a session that was there before its mail was first opened hears of a loss by no_list",
+  "expects": "expect(host.show()).toEqual([LOST"
+ },
+ {
+  "case": "FO26 new",
+  "build": "a host that doubts the first start of a new session",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-record.ts",
+    "from": "(this.first?.isUncertain === true &&",
+    "to": "(this.first !== undefined &&"
+   }
+  ],
+  "test": "FO26: a new session hears of a loss by changed",
+  "expects": "expect(host.show()).toEqual([LOST"
+ },
+ {
+  "case": "rule 7",
+  "build": "compares the rights of a list that waited with those of the program once the host has answered",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "afterList(next, hostQuestion.taken, isKnown)",
+    "to": "afterList(next, { ...hostQuestion.taken, own: next.under.own }, isKnown)"
+   }
+  ],
+  "test": "a list that stood under our rights as it was heard needs no second token when they change before the host has named its topics",
+  "expects": "expect(signIns(rig)).toBe(0);"
+ },
+ {
+  "case": "rule 7",
+  "build": "keeps no rights of a list that waits for the host",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "afterList(next, hostQuestion.taken, isKnown)",
+    "to": "afterList(next, { ...hostQuestion.taken, context_id: next.under.own?.context_id ?? \"\" }, isKnown)"
+   }
+  ],
+  "test": "a restored list of the program's old rights is still one of other rights once the host has named its topics",
+  "expects": "expect(signIns(rig)).toBe(1);"
+ },
+ {
+  "case": "FO4",
+  "build": "forgets under which rights the list of a marked start stands",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "hostQuestion: { taken, isByMark } };",
+    "to": "hostQuestion: { taken: isByMark ? { ...taken, own: { ...own, context_id: taken.context_id } } : taken, isByMark } };"
+   }
+  ],
+  "test": "a start whose mark asks the host compares the rights of the list that waited",
+  "expects": "expect(signIns(rig)).toBe(1);"
+ },
+ {
+  "case": "LO13",
+  "build": "states its rights again although the list stands under them",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "  const { rights, ...debts } = next.debts;\n  return { ...next, debts };",
+    "to": "  return next;"
+   }
+  ],
+  "test": "brake B18: a list that stands under our own rights again leaves nothing to state",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists);"
+ },
+ {
+  "case": "LO13.2",
+  "build": "takes a list under the new rights for the one that installs them",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "  if (next.firstList === undefined) return next;\n",
+    "to": ""
+   }
+  ],
+  "test": "LO13.2: new rights that hear of a list under these very rights are stored on it all the same, before a read",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists + 1);"
+ },
+ {
+  "case": "LO13.4",
+  "build": "ends the agent's change with a changed",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "adopt(known, list, false)",
+    "to": "adopt({ ...known, changes: new Map() }, list, false)"
+   }
+  ],
+  "test": "LO13.4: an own change that hears changed goes once more on the answered list, and only its own answer ends it",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists + 1);"
+ },
+ {
+  "case": "LO13.6",
+  "build": "owes a start after its own stored in another log",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "          state.debts.start === undefined || state.debts.start === call.debts.start\n",
+    "to": "          state.base !== undefined && state.base.log_id !== list.log_id\n            ? { start: state.debtCount }\n            : state.debts.start === undefined || state.debts.start === call.debts.start\n"
+   }
+  ],
+  "test": "LO13.6: a query that is stored under another log needs no sign-in for that log",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists);"
+ },
+ {
+  "case": "rule 7",
+  "build": "the sign-in for another log waits for the end of the pause",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  !isMailHeld(state) &&\n",
+    "to": ""
+   }
+  ],
+  "test": "brake B17: a sign-in that another log needs releases the brake",
+  "expects": "expect(signIns(rig)).toBe(2);"
+ },
+ {
+  "case": "LO10",
+  "build": "signs in for another log with the token it has, although that list has other rights",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "state, taken);\n  return queueListNews",
+    "to": "state, isOtherLog ? { ...taken, own: { ...taken.own, context_id: taken.context_id } } : taken);\n  return queueListNews"
+   }
+  ],
+  "test": "a wish under other rights learning another log signs in before its wish and accepts clean live mail",
+  "expects": "expect(signIns(rig)).toBe(tokens);"
+ },
+ {
+  "case": "rule 13",
+  "build": "a program that stops states its rights again",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "(end.forever || !isMailHeld(turn.state.follows) || !owed(turn.state))",
+    "to": "(end.forever || !owed(turn.state))"
+   }
+  ],
+  "test": "brake B19: a program that stops asks for no token to state its rights again",
+  "expects": "expect(signIns(rig)).toBe(signs);"
+ },
+ {
+  "case": "FO24",
+  "build": "begins no pause where the answer names the very list that is held",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "heardChanged(state.under, call.over, answer.context_id, now, random)",
+    "to": "state.under.list?.at.list_seq === answer.list.list_seq ? state.under : heardChanged(state.under, call.over, answer.context_id, now, random)"
+   }
+  ],
+  "test": "brake B20: a due list that hears of the very list it went out over goes again with growing pauses too",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists);"
+ },
+ {
+  "case": "FO26",
+  "build": "counts an answer while a list waits for the host's topics",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "    hostQuestion?.taken !== undefined ||\n",
+    "to": ""
+   }
+  ],
+  "test": "confirmed H11: a list that waits for the host's topics holds both clocks, since what it left out is not saved",
+  "expects": "expect(times(rig)).toEqual([10, 10]);"
+ },
+ {
+  "case": "FO24",
+  "build": "does not wake at the end of the pause",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "    later(turn, passiveListAt(follows, turn.now));\n",
+    "to": ""
+   }
+  ],
+  "test": "brake B1: an empty list waits ten minutes for the same two rights and is never dropped",
+  "expects": "expect(signIns(rig)).toBe(2)"
+ },
+ {
+  "case": "rule 10",
+  "build": "a change that is answered ends the pause while the save of its answer waits",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-changes.ts",
+    "from": "      !isAnswerBeingSaved(state, word.id) &&\n",
+    "to": ""
+   }
+  ],
+  "test": "brake B21: a change of the agent that is answered ends no pause while the save of that answer waits",
+  "expects": "expect(signIns(rig)).toBe(signs);"
+ },
+ {
+  "case": "rule 10",
+  "build": "a follow of a topic whose removal is told ends the pause while the save of that notice waits",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-changes.ts",
+    "from": " &&\n      !isHeldByRemoval(state, word)",
+    "to": ""
+   }
+  ],
+  "test": "brake B22: a follow that the notice of a removal ends ends no pause while the save of that notice waits",
+  "expects": "expect(signIns(rig)).toBe(signs);"
+ },
+ {
+  "case": "rule 14",
+  "build": "the end of the session waits for a token where its list stands under other rights",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "    !turn.state.up ||\n    !can(turn, turn.state.lanes.end)",
+    "to": "    !turn.state.up ||\n    turn.state.follows.under.list?.needsSignIn ||\n    !can(turn, turn.state.lanes.end)"
+   }
+  ],
+  "test": "rights R18: the end of a session names its list at once, although that list stands under other rights",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists + 1);"
+ },
+ {
+  "case": "FO4",
+  "build": "after the word that the follows are gone, compares a list from other rights with nothing",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "((saved !== undefined || state.told.has(topic)) &&",
+    "to": "((saved?.at !== undefined || state.told.has(topic)) &&"
+   }
+  ],
+  "test": "rights R19: once the follows are gone, a list under other rights tells each of its topics and is signed in on, with a saved list: false",
+  "expects": "expect(told.flatMap(({ takenOn }) => takenOn)).toEqual(["
+ },
+ {
+  "case": "FO24.12",
+  "build": "ends the pause that the service named where no list is in force",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "  if (event.regular) regularBeat(turn);\n",
+    "to": "  if (event.regular) regularBeat(turn);\n  if (event.mail?.state === \"known\" && event.mail.list_seq === null)\n    update(turn, { lanes: { ...turn.state.lanes, list: {} } });\n"
+   }
+  ],
+  "test": "FO24.12: a heartbeat that says that no list is in force leaves a pause that the service has named",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists);"
+ },
+ {
+  "case": "FO24.9a",
+  "build": "waits out the ten minutes though no list is in force",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "lapsed === list.context_id",
+    "to": "false"
+   }
+  ],
+  "test": "FO24.9: a heartbeat that says that no list is in force ends the ten minutes, and the topics are followed again at once",
+  "expects": "expect(signIns(rig)).toBe(2)"
+ },
+ {
+  "case": "FO24.10",
+  "build": "ends the ten minutes at any other number",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "list_seq === null && isSignInOwed(state) ?",
+    "to": "isSignInOwed(state) ?"
+   }
+  ],
+  "test": "FO24.10: a heartbeat with another number ends no ten minutes",
+  "expects": "expect(signIns(rig)).toBe(1)"
+ },
+ {
+  "case": "FO24.11",
+  "build": "a heartbeat without a list cuts the pause that runs after a changed",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "{ ...state, lapsed: state.list.context_id }",
+    "to": "{ ...state, ...(state.retry === undefined ? {} : { retry: { ...state.retry, pace: {} } }), lapsed: state.list.context_id }"
+   }
+  ],
+  "test": "FO24.11: a heartbeat that says again that no list is in force leaves the 30 seconds after the fourth changed",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists);"
+ },
+ {
+  "case": "FO24.13a",
+  "build": "waits the ten minutes again after a changed",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "return { ...before, retry: {",
+    "to": "return { ...state, retry: {"
+   }
+  ],
+  "test": "FO24.13: a request that such a heartbeat made due stays due after a changed until it is stored, which begins the ten minutes",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists + 1);"
+ },
+ {
+  "case": "FO24.13b",
+  "build": "keeps the request due after its stored",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "{ retry, lapsed, ...state }: ListRights,\n  { log_id, list_seq }",
+    "to": "{ retry, ...state }: ListRights,\n  { log_id, list_seq }"
+   }
+  ],
+  "test": "FO24.13: a request that such a heartbeat made due stays due after a changed until it is stored, which begins the ten minutes",
+  "expects": "expect(signIns(rig)).toBe(2)"
+ },
+ {
+  "case": "FO24.14",
+  "build": "hears a heartbeat that went out before the last answer to a list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "state.endIsOut || sent.answeredCall !== state.answeredCall",
+    "to": "state.endIsOut"
+   }
+  ],
+  "test": "FO24.14: such a heartbeat that went out before the last answer to a list makes nothing due",
+  "expects": "expect(signIns(rig)).toBe(1)"
+ },
+ {
+  "case": "FO24.15",
+  "build": "a number that comes before the token makes the request wait again",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "list_seq === null && isSignInOwed(state) ? { ...state, under: lapse(state.under) } : state;",
+    "to": "isSignInOwed(state) ? { ...state, under: list_seq === null ? lapse(state.under) : { ...state.under, lapsed: undefined } } : state;"
+   }
+  ],
+  "test": "FO24.15: a heartbeat with a number that comes before the token leaves the request due",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists + 1);"
+ },
+ {
+  "case": "FO24.16",
+  "build": "asks once more after the stored of a list that was out",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "return named === null || named === list_seq || (base.list_seq < named && named < list_seq);",
+    "to": "return named === list_seq || (named !== null && base.list_seq < named && named < list_seq);"
+   }
+  ],
+  "test": "FO24.16: such a heartbeat while the due list is out asks for no other list",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists);"
+ },
+ {
+  "case": "FO24.17",
+  "build": "ends the ten minutes of every two rights at once",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "lapsed === list.context_id",
+    "to": "lapsed !== undefined"
+   }
+  ],
+  "test": "FO24.17: a changed that names a list under third rights leaves the ten minutes that run for those",
+  "expects": "expect(signIns(rig)).toBe(signs);"
+ },
+ {
+  "case": "FO24.18a",
+  "build": "a stored start leaves what the heartbeat said",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "return { ...state, stored, list: { at: { log_id, list_seq }, context_id, needsSignIn: false } };",
+    "to": "return { ...state, ...(start && lapsed !== undefined ? { lapsed } : {}), stored, list: { at: { log_id, list_seq }, context_id, needsSignIn: false } };"
+   }
+  ],
+  "test": "FO24.18: our whole list that is stored ends what such a heartbeat said, so the ten minutes hold again",
+  "expects": "expect(signIns(rig)).toBe(2);"
+ },
+ {
+  "case": "FO24.18b",
+  "build": "a changed under our own rights leaves what the heartbeat said",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "if (context_id === own) return state;",
+    "to": "if (context_id === own) return lapsed === undefined ? state : { ...state, lapsed };"
+   }
+  ],
+  "test": "FO24.18: a changed that names a list under our own rights ends what such a heartbeat said, so the ten minutes hold again",
+  "expects": "expect(signIns(rig)).toBe(2);"
+ },
+ {
+  "case": "FO26.20a",
+  "build": "keeps a loss open for good under the rights person",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "const HOLD_UNNAMED: readonly RoleScopeKind[] = [\"all\", \"person\", \"public\"];",
+    "to": "const HOLD_UNNAMED: readonly RoleScopeKind[] = [\"all\", \"public\"];"
+   }
+  ],
+  "test": "FO26.20: under the rights person, which name no projects, a loss stays open under a list of other rights and ends with the program's own stored",
+  "expects": "expect(host.show()).toEqual([`ACME from ${at(9)} to ${at(10, 31)}`]);"
+ },
+ {
+  "case": "FO26.20b",
+  "build": "keeps a loss open for good under the rights public",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "const HOLD_UNNAMED: readonly RoleScopeKind[] = [\"all\", \"person\", \"public\"];",
+    "to": "const HOLD_UNNAMED: readonly RoleScopeKind[] = [\"all\", \"person\"];"
+   }
+  ],
+  "test": "FO26.20: under the rights public, which name no projects, a loss stays open under a list of other rights and ends with the program's own stored",
+  "expects": "expect(host.show()).toEqual([`ACME from ${at(9)} to ${at(10, 31)}`]);"
+ },
+ {
+  "case": "FO26.20c",
+  "build": "ends a loss under a changed list of other rights, where our rights name no projects",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "context_id === own?.context_id ? projectsBack(next, own, heardAt) : next",
+    "to": "context_id === own?.context_id || HOLD_UNNAMED.includes(own?.rights.scope ?? \"none\") ? projectsBack(next, own, heardAt) : next"
+   }
+  ],
+  "test": "FO26.20: under the rights person, which name no projects, a loss stays open under a list of other rights and ends with the program's own stored",
+  "expects": "expect(host.show()).toEqual([]);"
+ },
+ {
+  "case": "FO26.21",
+  "build": "waits for its own stored although the list has the same rights without names",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "context_id === own?.context_id ? projectsBack(next, own, heardAt) : next",
+    "to": "context_id === own?.context_id && !HOLD_UNNAMED.includes(own?.rights.scope ?? \"none\") ? projectsBack(next, own, heardAt) : next"
+   }
+  ],
+  "test": "FO26.21: under the rights person a changed that names a list of the same rights ends the loss that it tells of",
+  "expects": "expect(host.show()).toEqual([`ACME from ${at(9)} to ${at(10, 30)}`]);"
+ },
+ {
+  "case": "FO26.22a",
+  "build": "ends the loss of a project that our named rights lack",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "HOLD_UNNAMED.includes(rights.scope) ||",
+    "to": "HOLD_UNNAMED.includes(rights.scope) || rights.scope === \"named\" ||"
+   }
+  ],
+  "test": "FO26.22: rights that name other projects leave the loss open after the program's own stored",
+  "expects": "expect(host.show()).toEqual([]);"
+ },
+ {
+  "case": "FO26.22b",
+  "build": "ends a loss under rights that hold no project",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-projects.ts",
+    "from": "HOLD_UNNAMED.includes(rights.scope) ||",
+    "to": "rights.projects.length === 0 || HOLD_UNNAMED.includes(rights.scope) ||"
+   }
+  ],
+  "test": "FO26.22: rights that hold no project leave the loss open after the program's own stored",
+  "expects": "expect(host.show()).toEqual([]);"
+ },
+ {
+  "case": "FO23",
+  "build": "One that waits for A's next heartbeat to repair the overwritten rights",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "if (isForeign(next.under)) return owe(next, \"rights\");",
+    "to": "if (isForeign(next.under)) return next;"
+   }
+  ],
+  "test": "rights R1: every send compares the held list rights, not changed alone",
+  "expects": "expect(signIns(rig)).toBe(1);"
+ },
+ {
+  "case": "FO24",
+  "build": "One that blocks reads during the passive pause",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "state.debts.start !== undefined || state.firstList === undefined;",
+    "to": "isSignInOwed(state) || state.firstList === undefined;"
+   }
+  ],
+  "test": "FO24.1: another number is asked about at once inside the pause, and no more once a list of other rights is held",
+  "expects": "expect(messages(rig).at(-1)).toBe(`m${seq}`);"
+ },
+ {
+  "case": "FO25",
+  "build": "One that forgets the held context during the pause",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "    list?.needsSignIn === true &&",
+    "to": "    list?.needsSignIn === true &&\n    !state.stored.has(pair(state.own?.context_id ?? \"\", list.context_id)) &&"
+   }
+  ],
+  "test": "brake B2: an agent change releases the brake but still waits for sign-in",
+  "expects": "expect(signIns(rig)).toBe(2);"
+ },
+ {
+  "case": "FO25",
+  "build": "One that loses the obligation while refreshing",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  under: signedIn(state.under),\n",
+    "to": "  debts: {},\n  under: signedIn(state.under),\n"
+   }
+  ],
+  "test": "rights R1: every send compares the held list rights, not changed alone",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(before + 1);"
+ },
+ {
+  "case": "FO26",
+  "build": "A host that bypasses the time at which its record was found lost",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-record.ts",
+    "from": "this.confirmed ?? this.recordLostAt ?? this.first?.at",
+    "to": "this.confirmed ?? this.first?.at"
+   }
+  ],
+  "test": "FO26.11: the time at which the record was found lost bounds a loss, and never the start of the program",
+  "expects": "expect(host.show()).toEqual([`ACME from ${from} to ${at(10)}`, `mail from ${from} to ${at(10)}`]);"
+ },
+ {
+  "case": "FO26",
+  "build": "A host that forgets initial persistence",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-record.ts",
+    "from": "    this.first ??= { at: now, isUncertain: !isNewSession };\n    return this.start(now);",
+    "to": "    this.first ??= { at: now, isUncertain: !isNewSession };\n    const rig = this.start(now);\n    this.first = undefined;\n    return rig;"
+   }
+  ],
+  "test": "FO26.14: neither the time of the first stored list nor a restart narrows the first bound",
+  "expects": "expect(host.show()).toEqual([\n    `ACME from ${at(10)} to ${at(10, 20)}`,"
+ },
+ {
+  "case": "FO27",
+  "build": "One that clears an owed start on token refresh",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  under: signedIn(state.under),\n",
+    "to": "  debts: (({ start: _, ...debts }) => debts)(state.debts),\n  under: signedIn(state.under),\n"
+   }
+  ],
+  "test": "rights R4: start survives changed and refresh until its stored",
+  "expects": "expect(rig.last(\"list\").request).toMatchObject({ request: { start: true, add: [] } });"
+ },
+ {
+  "case": "HB11",
+  "build": "One that erases saved confirmation",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-record.ts",
+    "from": "this.confirmed = listConfirmedAt ?? this.confirmed;",
+    "to": "this.confirmed = listConfirmedAt;"
+   }
+  ],
+  "test": "HB11.4: direct mail that is handled after a list nobody has read moves neither time, also after that list is lost",
+  "expects": "expect(kept()).toEqual([9 * HOUR, 9 * HOUR]);"
+ },
+ {
+  "case": "GP8",
+  "build": "One that erases saved confirmation",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/session-record.ts",
+    "from": "this.confirmed = listConfirmedAt ?? this.confirmed;",
+    "to": "this.confirmed = listConfirmedAt;"
+   }
+  ],
+  "test": "HB11.4: direct mail that is handled after a list nobody has read moves neither time, also after that list is lost",
+  "expects": "expect(kept()).toEqual([9 * HOUR, 9 * HOUR]);"
+ },
+ {
+  "case": "HB11",
+  "build": "One that uses the ancient saved time despite a newer current confirmation",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  projects: { ...state.projects, since: at },\n",
+    "to": ""
+   }
+  ],
+  "test": "FO26.15: a confirmation of this run bounds the next loss, and a later one narrows no open loss",
+  "expects": "expect(host.show()).toEqual([`ACME from ${at(10, 5)} to ${at(10, 20)}`]);"
+ },
+ {
+  "case": "FO24.19",
+  "build": "hides the word that no list is in force behind the number that an earlier heartbeat named",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "list_seq === null && isSignInOwed(state) ?",
+    "to": "list_seq === null && isSignInOwed(state) && state.otherList === undefined ?"
+   }
+  ],
+  "test": "FO24.19: after a heartbeat with another number, one that says half a second later that no list is in force makes the request due at once",
+  "expects": "expect(signIns(rig)).toBe(2);"
+ },
+ {
+  "case": "FO24.20",
+  "build": "hides another log behind the number that an earlier heartbeat named",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  const isOther =\n    state.lostList === undefined &&\n",
+    "to": "  const isOther =\n    state.lostList === undefined &&\n    state.otherList === undefined &&\n"
+   }
+  ],
+  "test": "FO24.20: after a heartbeat with another number, one that names another log half a second later makes a start go at once",
+  "expects": "expect(signIns(rig)).toBe(2);"
+ },
+ {
+  "case": "FO24",
+  "build": "ends the ten minutes for a saved notice whose topic has a newer one waiting for its save",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  readyNotices(state).size === 0 &&\n",
+    "to": "  state.saved.size === 0 &&\n"
+   }
+  ],
+  "test": "a saved notice of a topic that has a newer one waiting for its save ends no ten minutes, and that save does",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists);"
+ },
+ {
+  "case": "FO24",
+  "build": "ends a session for good without its receipt where a list is owed for other rights alone",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "turn.state.mailbox.reading !== \"none\" || !end.forever || !isMailHeld(turn.state.follows);",
+    "to": "turn.state.mailbox.reading !== \"none\" || !end.forever || (!isMailHeld(turn.state.follows) && turn.state.follows.debts.rights === undefined);"
+   }
+  ],
+  "test": "an end for good while a list is owed for other rights alone waits for the first page and sends the receipt after it",
+  "expects": "expect(ends()).toBe(0);"
+ },
+ {
+  "case": "HB13",
+  "build": "names no number after the restore until it gives something new: a page of the restored mailbox does not count",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  countAtHost(turn, page.copies);\n",
+    "to": ""
+   }
+  ],
+  "test": "HB13, second run: what the host has counts under its new number once the restored mailbox has shown it, with the handled message on the higher one",
+  "expects": "expect(heartbeatMail(rig.state)).toEqual({ mailbox_id: \"m2\", at_host });"
+ }
+]

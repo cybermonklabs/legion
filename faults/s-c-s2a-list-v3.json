@@ -1,0 +1,522 @@
+[
+ {
+  "case": "rule 13",
+  "build": "One that forgets the first list when a heartbeat names another log",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "(why === \"rights\" || firstList === undefined ? {} : { firstList })",
+    "to": "(why !== \"start\" || firstList === undefined ? {} : { firstList })"
+   }
+  ],
+  "test": "rule 13: another log that a heartbeat names leaves the first list of this one",
+  "expects": "expect(state.firstList?.list_seq).toBe(5_000_000n);"
+ },
+ {
+  "case": "rule 10",
+  "build": "One that names a saved move while a newer removal of the topic waits",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": ".filter(([topic]) => !isNoticeBeingSaved(state, topic))",
+    "to": ""
+   }
+  ],
+  "test": "rule 10: a saved move is not acknowledged while a newer removal of the topic waits for its save",
+  "expects": "expect(nextList(state, 0)).toBeUndefined();"
+ },
+ {
+  "case": "rule 10",
+  "build": "One whose answer ends each notice of the topic, also one saved since: a move",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "call.notices.get(topic)?.notice !== notice",
+    "to": "!call.notices.has(topic)"
+   }
+  ],
+  "test": "rule 10: the answer to a call that acknowledged a move ends no removal that was saved since",
+  "expects": "expect(nextList(state, 0)?.saved).toEqual([\"T\"]);"
+ },
+ {
+  "case": "rule 10",
+  "build": "One whose answer ends each notice of the topic, also one saved since: a removal",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "call.notices.get(topic)?.notice !== notice",
+    "to": "!call.notices.has(topic)"
+   }
+  ],
+  "test": "rule 10: the answer to a call that acknowledged one removal ends no later one of the topic",
+  "expects": "expect(nextList(state, 0)?.saved).toEqual([\"T\"]);"
+ },
+ {
+  "case": "rule 10",
+  "build": "One that takes the acknowledgement of a move away with a later removal",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "state.told.get(topic)?.notice !== notice ||",
+    "to": "!state.told.has(topic) ||"
+   }
+  ],
+  "test": "rule 10: a saved move is still acknowledged when a later removal of the topic is over",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ add: [\"B\"], saved: [\"T\"] });"
+ },
+ {
+  "case": "rule 10",
+  "build": "One that takes a saved removal for a move that is told",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "const moved = new Set(stored?.answer.added);",
+    "to": "const moved = new Set(stored?.answer.added?.filter((topic) => !state.saved.has(topic)));"
+   }
+  ],
+  "test": "rule 10: a topic that the service adds after its saved removal comes with the service's own reason",
+  "expects": "expect(back.news.flatMap(({ news }) => news.takenOn)).toEqual([{ topic: \"T\", reason: \"move\" }]);"
+ },
+ {
+  "case": "rule 7",
+  "build": "One that sends a follow again at once although later names its topic",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "    if (open?.kind === \"follow\")\n      changes.set(topic, { ...open, until: Math.max(until, open.until ?? until) });\n",
+    "to": ""
+   }
+  ],
+  "test": "rule 7: a follow that waited when the whole list went out waits for the time that later names",
+  "expects": "expect(nextList(state, 29_999)).toBeUndefined();"
+ },
+ {
+  "case": "rule 11",
+  "build": "One whose newer follow drops the wait of its topic",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-changes.ts",
+    "from": "...waitOf(word, previous), ",
+    "to": ""
+   }
+  ],
+  "test": "rule 11: a newer follow of a topic in later waits until the same time, whether it came before the answer or after it",
+  "expects": "expect(nextList(state, 29_999)).toBeUndefined();"
+ },
+ {
+  "case": "rule 11",
+  "build": "One that lets an end wait for the time that later names",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "    if (open?.kind === \"follow\")\n",
+    "to": "    if (open !== undefined)\n"
+   }
+  ],
+  "test": "rule 11: a newer follow of a topic in later waits until the same time, whether it came before the answer or after it",
+  "expects": "expect(nextList(takeAnswer(ended, sent.call, later, 0, () => 0), 0)).toMatchObject({"
+ },
+ {
+  "case": "MV2",
+  "build": "One that loses a topic of the old path that can't be judged now",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "    if (isOver(topic) || wordsOnceSaved(state, topic).length > 0) continue;",
+    "to": "    if (!known.includes(topic) || wordsOnceSaved(state, topic).length > 0) continue;"
+   }
+  ],
+  "test": "the first list after a move names what the old path followed > a topic that cannot be judged now is saved as a follow without an answer, and goes out after its time",
+  "expects": "expect(made).toMatchObject([{ topic: \"OLD\", kind: \"follow\" }]);"
+ },
+ {
+  "case": "rule 7",
+  "build": "One that keeps a word apart for good after it has ended",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-save.ts",
+    "from": "    split: state.split\n      .map((ids) => ids.filter((word) => waiting.has(word)))\n      .filter(({ length }) => length > 0),",
+    "to": "    split: state.split,"
+   }
+  ],
+  "test": "rule 7: a follow that was too long alone, or whose topic the service removed, is not kept apart any more",
+  "expects": "expect(state.split).toEqual([[\"t\"]]);"
+ },
+ {
+  "case": "rule 7",
+  "build": "One that drops the saved base for a log that is named before the first answer",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.answeredCall > 0 &&\n",
+    "to": ""
+   }
+  ],
+  "test": "rule 7: before the first answer another log changes nothing, so the saved base goes out",
+  "expects": "expect(nextList(heard, 0)).toMatchObject({ start: true, base: { log_id: \"l1\", list_seq: 10n } });"
+ },
+ {
+  "case": "rule 13",
+  "build": "One that begins the sign-in anew with each copy of the new log",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.base !== undefined &&\n    state.base.log_id !== log;",
+    "to": "    state.base?.log_id !== log;"
+   }
+  ],
+  "test": "rule 13: each copy and heartbeat of another log asks for one sign-in together, until that is stored",
+  "expects": "expect(beat(underLog(sent.state, \"l2\"), 3, off(), \"l2\")).toEqual(sent.state);"
+ },
+ {
+  "case": "LO16",
+  "build": "One that signs in for a heartbeat's log while the host is asked",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "const named = isAsking ? state : underLog(state, word.log_id);",
+    "to": "const named = underLog(state, word.log_id);"
+   }
+  ],
+  "test": "LO16: a live copy of another log begins the sign-in also while the host is asked, and a heartbeat does not",
+  "expects": "expect(beat(state, 3, off(), \"l2\")).toEqual(state);"
+ },
+ {
+  "case": "LO16",
+  "build": "One that passes over a live copy of another log while the host is asked",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.lostList === undefined &&\n    state.answeredCall",
+    "to": "    state.lostList === undefined &&\n    state.hostQuestion === undefined &&\n    state.answeredCall"
+   }
+  ],
+  "test": "LO16: a live copy of another log begins the sign-in also while the host is asked, and a heartbeat does not",
+  "expects": "expect(named.debts.start).toBeDefined();"
+ },
+ {
+  "case": "rule 13",
+  "build": "One that gives up the whole list for a log that a copy names meanwhile",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.lostList === undefined &&\n    state.answeredCall",
+    "to": "    state.answeredCall"
+   }
+  ],
+  "test": "rule 13: while the whole list is owed, another log gives up no list that is out",
+  "expects": "expect(underLog(whole.state, \"l2\")).toBe(whole.state);"
+ },
+ {
+  "case": "rule 10",
+  "build": "One that keeps the first list that named a removal",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/removals.ts",
+    "from": "isOlder(word, removal.list)",
+    "to": "removal.notice > 0"
+   }
+  ],
+  "test": "rule 10: a list between two that named the removal brings no topic back",
+  "expects": "expect(between.news.flatMap(({ news }) => news.takenOn)).toEqual([]);"
+ },
+ {
+  "case": "rule 10",
+  "build": "One that takes the list that named a removal last, however old",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/removals.ts",
+    "from": "isOlder(word, removal.list)",
+    "to": "false"
+   }
+  ],
+  "test": "rule 10: an older heartbeat that names the removal leaves the newest list that named it",
+  "expects": "expect(between.news.flatMap(({ news }) => news.takenOn)).toEqual([]);"
+ },
+ {
+  "case": "rule 11",
+  "build": "One that lets only the follow wait that the call carried",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "    if (open?.kind === \"follow\")\n",
+    "to": "    if (open?.kind === \"follow\" && call.changes.some(({ id }) => id === open.id))\n"
+   }
+  ],
+  "test": "rule 11: a newer follow of a topic in later waits until the same time, whether it came before the answer or after it",
+  "expects": "expect(nextList(state, 29_999)).toBeUndefined();"
+ },
+ {
+  "case": "rule 11",
+  "build": "One whose end inherits the wait of its topic",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-changes.ts",
+    "from": "kind === \"unfollow\" || previous",
+    "to": "previous"
+   }
+  ],
+  "test": "rule 11: a newer follow of a topic in later waits until the same time, whether it came before the answer or after it",
+  "expects": "expect(nextList(change(state, [unfollow(\"e\", \"T\")]), 0)).toMatchObject({ remove: [\"T\"] });"
+ },
+ {
+  "case": "rule 11",
+  "build": "One whose wait ends with the host's whole list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-changes.ts",
+    "from": "        ...waitOf(listed, word),\n",
+    "to": ""
+   }
+  ],
+  "test": "rule 11: a follow from the host's whole list keeps the wait of a topic in later",
+  "expects": "expect(nextList(state, 29_999)?.add ?? []).toEqual([]);"
+ },
+ {
+  "case": "rule 7",
+  "build": "One that repeats ends that are too long together",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "isMixed ? ends.length : Math.ceil(ends.length / 2)",
+    "to": "ends.length"
+   }
+  ],
+  "test": "rule 7: ends that are too long together go out in several calls, and each of them once",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ add: [], remove: [\"A\", \"B\"] });"
+ },
+ {
+  "case": "rule 7",
+  "build": "One that sends the follows before the ends",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "[ends.slice(0, first), ends.slice(first), ...follows]",
+    "to": "[...follows, ends.slice(0, first), ends.slice(first)]"
+   }
+  ],
+  "test": "FO7: a too-large call sends its ends, then follows singly in host order",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ add: [], remove: [\"old\"] });"
+ },
+ {
+  "case": "rule 7",
+  "build": "One that keeps the notices beside each part",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "changes = notices.size > 0 ? [] : part",
+    "to": "changes = part"
+   }
+  ],
+  "test": "rule 7: a change that is too long only beside a saved notice is not dropped, and the notice goes first",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ changes: [], saved: [\"T\"] });"
+ },
+ {
+  "case": "rule 7",
+  "build": "One that drops a follow that was too long beside a notice",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "parts.length === 1 && call.notices.size === 0",
+    "to": "parts.length === 1"
+   }
+  ],
+  "test": "rule 7: a change that is too long only beside a saved notice is not dropped, and the notice goes first",
+  "expects": "expect(state.news).toEqual([]);"
+ },
+ {
+  "case": "rule 8",
+  "build": "One whose save of followsGone ends the mark",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-save.ts",
+    "from": "entry.news.listAskIsOver ? { listWasAsked: false }",
+    "to": "entry.news.listAskIsOver || entry.news.followsGone\n      ? { listWasAsked: false }"
+   }
+  ],
+  "test": "FO4: not-known waits for the host to save followsGone before the empty whole list",
+  "expects": "expect(state.listWasAsked).toBe(true);"
+ },
+ {
+  "case": "rule 8",
+  "build": "One whose save of followsGone ends the recovery",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-save.ts",
+    "from": "listAsk === undefined || entry.endsAsk === listAsk;",
+    "to": "listAsk === undefined || entry.endsAsk === listAsk || entry.news.followsGone;"
+   }
+  ],
+  "test": "FO4: not-known waits for the host to save followsGone before the empty whole list",
+  "expects": "expect(isRecoveryOpen(state)).toBe(true);"
+ },
+ {
+  "case": "rule 10",
+  "build": "One that is silent about a topic that was off, because a follow of it waits",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "      !again.includes(topic)\n",
+    "to": "      !again.includes(topic) &&\n      !isAdding(topic)\n"
+   }
+  ],
+  "test": "rule 10: a topic that was off is told once though a follow of it waits, without the mark",
+  "expects": "expect(state.news.at(-1)?.news.takenOff).toEqual([elsewhere(\"T\")]);"
+ },
+ {
+  "case": "rule 7",
+  "build": "One that adds a waiting follow back after not-known",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "hostQuestion.taken, isKnown)",
+    "to": "hostQuestion.taken, true)"
+   }
+  ],
+  "test": "FO4: not-known after a lower list tells its missing topic as gone, with a waiting follow",
+  "expects": "expect(words(state)).toEqual([[[elsewhere(\"T\")], [], []]]);"
+ },
+ {
+  "case": "rule 13",
+  "build": "One that tells a topic that it adds back in both lists",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": " &&\n      !again.includes(topic)\n",
+    "to": "\n"
+   }
+  ],
+  "test": "rule 13: a topic that the host's list adds back after a lower list is told in takenOn alone",
+  "expects": "expect(words(state)).toEqual([[[], [elsewhere(\"T\")], []]]);"
+ },
+ {
+  "case": "FO12",
+  "build": "One that names another program for a topic that its own try has brought",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "          !own.has(topic) &&\n          !asksTo(state, \"follow\", topic)))",
+    "to": "          !own.has(topic) &&\n          wordsOnceSaved(state, topic).at(-1)?.kind !== \"follow\"))"
+   }
+  ],
+  "test": "FO12: a topic that an own try without an answer brought is not told, and its end goes out",
+  "expects": "expect(state.news.flatMap(({ news }) => news.takenOn)).toEqual([]);"
+ },
+ {
+  "case": "rule 10",
+  "build": "One that tells a topic as gone though an end of it had been tried",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "      !asksTo(state, \"unfollow\", topic) &&",
+    "to": "      wordsOnceSaved(state, topic).at(-1)?.kind !== \"unfollow\" &&"
+   }
+  ],
+  "test": "rule 10: nothing is told of a topic that a waiting end or an own try without an answer explains",
+  "expects": "expect(state.news.flatMap(({ news }) => news.takenOff)).toEqual([]);"
+ },
+ {
+  "case": "rule 10",
+  "build": "One that tells a topic in later as gone",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "    ...(stored?.answer.later?.topics ?? []),\n",
+    "to": ""
+   }
+  ],
+  "test": "rule 10: a topic that this answer names in later is not told as gone, whether its follow was in the call or not",
+  "expects": "expect(state.news.flatMap(({ news }) => news.takenOff)).toEqual([]);"
+ },
+ {
+  "case": "FO21",
+  "build": "One that says an own name was taken off",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "gone.filter(isForeign)",
+    "to": "gone"
+   }
+  ],
+  "test": "FO21: a saved list that has the own name notifications.agent.me loses it without a word",
+  "expects": "expect(state.news.flatMap(({ news }) => [...news.takenOff, ...news.takenOn])).toEqual([]);"
+ },
+ {
+  "case": "FO21",
+  "build": "One that says an own name was taken on",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "[...come, ...again].filter(isForeign)",
+    "to": "[...come, ...again]"
+   }
+  ],
+  "test": "FO21: a list that has the own name notifications.agent.me brings it without a word",
+  "expects": "expect(state.news.flatMap(({ news }) => [...news.takenOff, ...news.takenOn])).toEqual([]);"
+ },
+ {
+  "case": "FO21",
+  "build": "One that knows only its own direct name",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-names.ts",
+    "from": "(address === session || taskSubagentOwner(address) === session)",
+    "to": "address === session"
+   }
+  ],
+  "test": "FO21: a saved list that has the own name notifications.agent.subagent~bWU~child loses it without a word",
+  "expects": "expect(state.news.flatMap(({ news }) => [...news.takenOff, ...news.takenOn])).toEqual([]);"
+ },
+ {
+  "case": "FO21",
+  "build": "One that knows no own name with a project",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-names.ts",
+    "from": "topicForms(topic).includes(legacyAgentSubject(address))",
+    "to": "topic === legacyAgentSubject(address)"
+   }
+  ],
+  "test": "FO21: a saved list that has the own name notifications.agent.ACME.me loses it without a word",
+  "expects": "expect(state.news.flatMap(({ news }) => [...news.takenOff, ...news.takenOn])).toEqual([]);"
+ },
+ {
+  "case": "FO21",
+  "build": "One that takes every subject that ends with its name for its own",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-names.ts",
+    "from": "\n    topicForms(topic).includes(legacyAgentSubject(address))",
+    "to": "\n    topicForms(topic).length > 0"
+   }
+  ],
+  "test": "FO21: notifications.github.acme.me is no own name, so its loss and its return are told",
+  "expects": "expect(lost.news.flatMap(({ news }) => news.takenOff)).toEqual([elsewhere(name)]);"
+ },
+ {
+  "case": "MV2",
+  "build": "One that is silent about a topic of the old path that is refused now",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "own.has(refusal.topic) || !isToldAlready(refusal)",
+    "to": "call.changes.some(({ topic }) => topic === refusal.topic) && (own.has(refusal.topic) || !isToldAlready(refusal))"
+   }
+  ],
+  "test": "the first list after a move names what the old path followed > a topic that is refused now is told once, also where the answer comes again before the save",
+  "expects": "expect(state.news.map(({ news }) => news.refused)).toEqual([refused]);"
+ },
+ {
+  "case": "rule 13",
+  "build": "One that begins a sign-in with each live copy of another log",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.base !== undefined &&\n    state.base.log_id !== log;",
+    "to": "    state.base?.log_id !== log;"
+   }
+  ],
+  "test": "rule 13: live copies of another log begin one sign-in and no more until it is stored, signed in",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists + more + 1);"
+ }
+]

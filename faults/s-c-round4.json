@@ -1,0 +1,454 @@
+[
+ {
+  "case": "rule 2",
+  "build": "One for which a message that waits to come back is still at hand",
+  "test": "rule 2: a put-off message whose next page did not show it is given when it comes live",
+  "expects": "expect(messages(rig)).toEqual([\"m1\", \"m1\", \"m2\"]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "key === id && place.kind !== \"gone\"));",
+    "to": "key === id));"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One that gives a put-off message at once when it comes live",
+  "test": "rule 2: a put-off message that comes live keeps its five seconds, in one mailbox and after a word on another",
+  "expects": "expect(messages(rig.advance(4_999))).toEqual([\"m1\"]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "if (since !== undefined && turn.now < since + PUT_OFF_MS) row = holdBack(row, key, since);",
+    "to": "if (since !== undefined && turn.now < since) row = holdBack(row, key, since);"
+   }
+  ]
+ },
+ {
+  "case": "rule 8",
+  "build": "One that gives a message again whose mode the host takes no more",
+  "test": "rule 8: a message whose mode the host has stopped taking is refused and not given again, after not-now",
+  "expects": "expect(messages(rig)).toEqual([\"m1\"]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "  else if (!turnsAway(turn, item)) {",
+    "to": "  else {"
+   }
+  ]
+ },
+ {
+  "case": "rule 9",
+  "build": "One that puts a page's gap behind the copies of its own page",
+  "test": "rule 9: a page's gap comes before each copy of that page, also beside an open one with a higher number",
+  "expects": "expect(given).toEqual([\"m2\", \"gap\", \"m1\", \"m3\"]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "item }, (other) => \"gap\" in other),",
+    "to": "item }, () => true),"
+   },
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "  update(turn, { row: gapsFirst(turn.state.row) });\n}",
+    "to": "}"
+   }
+  ]
+ },
+ {
+  "case": "EN2",
+  "build": "One that gives up the last receipt when the end goes out",
+  "test": "EN2: the last receipt goes out before a close that leaves one second",
+  "expects": "expect(one.sent.slice(before)).toContain(verb);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "kind !== \"list\" && kind !== \"mail\"),",
+    "to": "kind === \"end\"),"
+   }
+  ]
+ },
+ {
+  "case": "EN2",
+  "build": "One for which the answer to the last receipt still counts after the end",
+  "test": "EN2: what answers the last receipt changes nothing that the host hears",
+  "expects": "expect(rig.acts.slice(before)).toEqual([]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  if (turn.state.end?.sent && attempt.kind !== \"end\") {\n    drop(turn, call);\n    return;\n  }\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose end waits for a receipt though no first read can go before the bound",
+  "test": "rule 14: an end after handled waits for no receipt whose first read can go only after the bound",
+  "expects": "expect(rig.acts.filter(({ kind }) => kind === \"end-presence\")).toHaveLength(1);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "  if (!isReadable) return false;\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose end waits for no receipt once a first read has failed",
+  "test": "rule 14: an end waits for a receipt whose first read goes again before the bound",
+  "expects": "expect(rig.acts.filter(({ kind }) => kind === \"end-presence\")).toHaveLength(0);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "(Math.max(opensAt(lanes.mail), pageWait(mailbox) ?? 0) < sendAt || isReadOut)",
+    "to": "isReadOut"
+   }
+  ]
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose finished stop takes another word to stop",
+  "test": "rule 14: a stop that is finished takes no end any more",
+  "expects": "expect(hasEnded(rig.state, rig.now)).toBe(true);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "      if (hasEnded(turn.state, turn.now)) return;\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "rule 7",
+  "build": "One in which a stored sign-in begins the pauses of a change anew",
+  "test": "rule 7: a sign-in that is stored between two tries does not begin their pauses anew",
+  "expects": "expect(one.rig.advance(14_999).calls(\"list\")).toHaveLength(lists);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "list.changes.length > 0 || follows.changes.size === 0",
+    "to": "list.start || list.changes.length > 0 || follows.changes.size === 0"
+   }
+  ]
+ },
+ {
+  "case": "rule 7",
+  "build": "One whose pauses go on after the change is stored",
+  "test": "rule 7: the pauses begin anew once the change itself is stored",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists + 1);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "list.changes.length > 0 || follows.changes.size === 0",
+    "to": "list.changes.length === 0"
+   }
+  ]
+ },
+ {
+  "case": "FO14",
+  "build": "One that stops its lists for the refusal of a list that was replaced",
+  "test": "rule 13, FO14: a late bad_request to a list that a sign-in for another log has replaced counts for nothing",
+  "expects": "expect(rig.acts.slice(before)).toEqual([]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "if (!isWait && (isEnded || isAbandoned(turn.state, attempt))) {",
+    "to": "if (!isWait && isEnded) {"
+   },
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  if (attempt.isRepeated) {\n",
+    "to": "  if (attempt.isRepeated && attempt.kind !== \"list\") {\n"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One that passes over a wait which the service names for a list that was replaced",
+  "test": "rule 11: a wait that the service names for a list that a sign-in for another log has replaced holds the sign-in's repeat",
+  "expects": "expect(rig.advance(44_999).last(\"list\").call).toBe(fresh.call);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "if (!isWait && (isEnded || isAbandoned(turn.state, attempt))) {",
+    "to": "if ((!isWait && isEnded) || isAbandoned(turn.state, attempt)) {"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One whose read goes at once after each list that is stored anew",
+  "test": "rule 11: where list says stored and mail says no_list, both go again with growing pauses, until a page comes",
+  "expects": "expect(sent).toEqual([0, 10_000, 30_000, 60_000, 90_000, 120_000]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-waits.ts",
+    "from": "  if ((refused ?? 0) >= 2) return undefined;",
+    "to": "  if ((refused ?? 0) >= 99) return undefined;"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One that forgets after such a list how many reads have heard no_list",
+  "test": "rule 11: where list says stored and mail says no_list, both go again with growing pauses, until a page comes",
+  "expects": "expect(sent).toEqual([0, 10_000, 30_000, 60_000, 90_000, 120_000]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-waits.ts",
+    "from": "  if (refused === undefined || pace.wait === undefined) return pace;\n",
+    "to": "  if (refused === undefined || pace.wait !== undefined) return pace;\n"
+   }
+  ]
+ },
+ {
+  "case": "RD10",
+  "build": "One in which a second answer to a refusal counts",
+  "test": "RD10: only the first answer to a refusal counts, also where it names another mailbox",
+  "expects": "expect(openCalls(rig.state).has(refused.call)).toBe(false);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "      drop(turn, attempt.call);\n      if (!attempt.isRepeated)",
+    "to": "      if (!attempt.isRepeated)"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One that forgets the wait of a refusal with its mailbox",
+  "test": "rule 11: the wait that the service names for a refusal outlives a word on another mailbox, and the page of m1, where it comes before it",
+  "expects": "expect(rig.advance(29_999).calls(\"refuse\")).toHaveLength(sent);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-refusals.ts",
+    "from": "if (refusal.closedUntil !== undefined) closed.set(id, refusal.closedUntil);",
+    "to": "if (refusal.closedUntil === undefined) closed.delete(id);"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One that ends the wait of a page with a heartbeat from before it",
+  "test": "rule 11: a heartbeat from between two pages ends the wait of the first alone",
+  "expects": "expect(rig.advance(35_999).calls(\"mail\")).toHaveLength(reads);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "const longer = isOfStore ? next.waits.filter((wait) => wait.until > until) : [];",
+    "to": "const longer: PageWait[] = [];\n  if (isOfStore && next.waits.some((wait) => wait.until > until)) return next;"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One whose later page with a shorter wait ends the longer one",
+  "test": "rule 11: a heartbeat from after both pages ends both waits, and without one the longer counts",
+  "expects": "expect(rig.advance(64_999).calls(\"mail\")).toHaveLength(reads);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "const longer = isOfStore ? next.waits.filter((wait) => wait.until > until) : [];",
+    "to": "const longer: PageWait[] = [];"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One in which a heartbeat from after a page leaves its wait",
+  "test": "rule 11: a heartbeat from after both pages ends both waits, and without one the longer counts",
+  "expects": "expect(beat(rig, naming(\"m1\")).calls(\"mail\")).toHaveLength(reads + 1);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "wait.store === store || pages < wait.page",
+    "to": "wait.store !== \"\" || pages < wait.page"
+   }
+  ]
+ },
+ {
+  "case": "rule 6",
+  "build": "One that hears an unreadable copy of a connection that was given up",
+  "test": "rule 6: a copy that cannot be read and comes from a connection that was given up counts for nothing",
+  "expects": "expect(rig.state).toEqual(before);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "  if (!isLiveHeard(turn, connection)) return;\n  countDropped(turn);",
+    "to": "  if (!isLiveHeard(turn)) return;\n  countDropped(turn);"
+   }
+  ]
+ },
+ {
+  "case": "rule 12",
+  "build": "One that tells of a standstill though the mail that it asked for has come",
+  "test": "rule 12: a read that the service has called wrong is no standstill once its mail has come live",
+  "expects": "expect(silentSince(rig)).toEqual([]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-waits.ts",
+    "from": "rest.closedUntil ?? now)) return rest;\n",
+    "to": "rest.closedUntil ?? now)) return before;\n"
+   }
+  ]
+ },
+ {
+  "case": "rule 12",
+  "build": "One that never tells of such a read again",
+  "test": "rule 12: the silence of such a read begins with the next mail that it owes",
+  "expects": "expect(silentSince(rig)).toEqual([MINUTE]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-waits.ts",
+    "from": "if (hold !== \"blocked\" || (wait !== undefined",
+    "to": "if (hold === \"blocked\" || (wait !== undefined"
+   }
+  ]
+ },
+ {
+  "case": "rules 7 and 12",
+  "build": "One that counts the time of an end from the follow before it",
+  "test": "rules 7 and 12: an end counts its two minutes from its own word, once the follow before it is answered",
+  "expects": "expect(changesSilent(rig)).toEqual([]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "[id, changeSince.get(id) ?? turn.now] as const)",
+    "to": "[id, Math.min(turn.now, ...unanswered(follows, word).flatMap((one) => changeSince.get(one) ?? []))] as const)"
+   }
+  ]
+ },
+ {
+  "case": "rules 7 and 12",
+  "build": "One that forgets the follow before the end while it has no answer",
+  "test": "rules 7 and 12: while the follow before it has no answer, the topic's two minutes count from that",
+  "expects": "expect(changesSilent(rig)).toEqual([0]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "Math.min(...unanswered(follows, word).map((id) => changeSince.get(id) ?? turn.now))",
+    "to": "changeSince.get(word.id) ?? turn.now"
+   }
+  ]
+ },
+ {
+  "case": "a broken answer",
+  "build": "One for which a page that ends below the reach of its read is the last one",
+  "test": "the first page of a connection opens the live way, also where it ends below its reach",
+  "expects": "expect(messages(rig)).toEqual([\"m1\", \"m2\"]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  const isShort =\n    page.retry_after_ms === undefined && through !== undefined && through.seq < (after.reach ?? 0n);",
+    "to": "  if (through !== undefined && through.seq < (after.reach ?? 0n) && !page.more)\n    return { kind: \"unreadable\", state: ended, gaps: [], copies: [] };\n  const isShort = false;"
+   }
+  ]
+ },
+ {
+  "case": "a broken answer",
+  "build": "One that reads again at once after a page that ends below its reach and brings nothing",
+  "test": "a page that ends below its reach and brings nothing further waits like a call without an answer",
+  "expects": "expect(sent).toEqual([5_000, 15_000, 35_000, 65_000]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  const goesOn = page.more || isShort;\n",
+    "to": "  const goesOn = page.more || (isShort && page.copies.length > 0);\n"
+   }
+  ]
+ },
+ {
+  "case": "a broken answer",
+  "build": "One that takes a page of another mailbox than its read has named",
+  "test": "nothing counts of a page that names another mailbox than its read",
+  "expects": "expect(messages(rig)).toEqual([]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    isOfOther ||\n",
+    "to": "    (isOfOther && page.copies.length === 0) ||\n"
+   }
+  ]
+ },
+ {
+  "case": "a broken answer",
+  "build": "One that moves for an other_mailbox to a read that named none",
+  "test": "other_mailbox counts for nothing where the read named none",
+  "expects": "expect(sent).toEqual([5_000, 15_000, 35_000]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "if (naming === undefined || naming.store === refusal.mailbox_id) {",
+    "to": "if (naming?.store === refusal.mailbox_id) {"
+   }
+  ]
+ },
+ {
+  "case": "a broken answer",
+  "build": "One that repeats a call at once whose own mailbox the service calls another one",
+  "test": "other_mailbox counts for nothing where it names the mailbox that the call itself has named: receipt",
+  "expects": "expect(rig.calls(verb)).toHaveLength(before);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "if (naming === undefined || naming.store === refusal.mailbox_id) {",
+    "to": "if (naming === undefined) {"
+   }
+  ]
+ },
+ {
+  "case": "HB8",
+  "build": "One that counts the check of the mailbox as a read for a higher number",
+  "test": "HB8: each read counts under the reason for which it goes",
+  "expects": "expect(counted()).toEqual({ ...moved, mailbox: 1 });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "if (state.otherStores !== undefined) return \"mailbox\";",
+    "to": "if (state.otherStores !== undefined) return \"reach\";"
+   }
+  ]
+ },
+ {
+  "case": "HB8",
+  "build": "One that counts a read for a dropped message as one from the place",
+  "test": "a page that went over its number without it brings a read from the place for its sake",
+  "expects": "expect(run.asks()).toMatchObject({ why: \"dropped\", after: new Map() });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "? \"dropped\" : undefined;",
+    "to": "? \"from-place\" : undefined;"
+   }
+  ]
+ },
+ {
+  "case": "rule 9",
+  "build": "One whose new gap waits behind a copy that was put off",
+  "test": "rule 9: a page's new gap goes at once, though the one before it is open at the host behind a copy that was put off",
+  "expects": "expect(gaps).toEqual([10, 20]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "  update(turn, { row: gapsFirst(turn.state.row) });\n}",
+    "to": "}"
+   }
+  ]
+ },
+ {
+  "case": "rule 9",
+  "build": "One whose gap that was put off waits for a copy that came in later",
+  "test": "rule 9: a gap that was put off keeps its own five seconds beside a copy that was put off later and comes in by a page",
+  "expects": "expect(gaps()).toBe(2);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "  update(turn, { row: gapsFirst(turn.state.row) });\n}",
+    "to": "}"
+   }
+  ]
+ }
+]

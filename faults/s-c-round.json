@@ -1,0 +1,275 @@
+[
+ {
+  "case": "#16681, finding 2",
+  "build": "One whose notice holds back the sign-in until each later list is saved too",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "    holds: isAddedBack ? \"list\" : \"host\",\n",
+    "to": "    holds: \"list\",\n"
+   }
+  ],
+  "test": "rule 7: only the save that tells of the restored topic holds the sign-in back, and no later list's save",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ start: true, base: { list_seq: 13n } });"
+ },
+ {
+  "case": "#16681, finding 6",
+  "build": "One that forgets the first list over a lower one: every live copy is paged",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": ": firstList === undefined ? {} : { firstList }",
+    "to": ": {}"
+   }
+  ],
+  "test": "rules 2 and 13: a lower list of the service leaves the first list as it was, where no sign-in is owed",
+  "expects": "expect(state.firstList).toEqual(first);"
+ },
+ {
+  "case": "#16681, finding 6",
+  "build": "One that takes the lower number for its first list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "isStored && firstList?.log_id !== log_id",
+    "to": "(isStored && firstList?.log_id !== log_id) || (firstList?.log_id === log_id && list.list_seq < firstList.list_seq)"
+   }
+  ],
+  "test": "rules 2 and 13: a lower list of the service leaves the first list as it was, where no sign-in is owed",
+  "expects": "expect(state.firstList).toEqual(first);"
+ },
+ {
+  "case": "#16681, finding 7",
+  "build": "One that begins at the place that the service answered",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  let place: Spot | undefined;\n  const dropped = lowestDropped(state);",
+    "to": "  if (state.reading !== \"none\") return state.answered;\n  let place: Spot | undefined;\n  const dropped = lowestDropped(state);"
+   }
+  ],
+  "test": "rule 4: a service whose place went back is told the library's own place again",
+  "expects": "expect(place(state)).toEqual(spot(1));"
+ },
+ {
+  "case": "#16681, finding 7",
+  "build": "One that ends each copy up to the answered place, handled or not",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  const settled = own.seq > answered.seq ? answered : own;",
+    "to": "  const settled = answered;"
+   }
+  ],
+  "test": "rule 4: another program's higher place ends no copy that the host still has",
+  "expects": "expect(isSafe(state, [], new Map(), spot(2))).toBe(false);"
+ },
+ {
+  "case": "#16681, finding 7",
+  "build": "One that keeps its own place over a copy that comes to light below it",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    if (one.seq > state.number.seq || isUnfinished(state, one)) break;",
+    "to": "    if (one.seq > state.number.seq) break;\n    if (isUnfinished(state, one)) continue;"
+   }
+  ],
+  "test": "rule 1: a copy that comes to light below the library's own place holds it back",
+  "expects": "expect(place(next.state)).toBeUndefined();"
+ },
+ {
+  "case": "#16681, finding 8",
+  "build": "One whose next connection forgets the copies that it drops",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    reach: higher(state.reach, lastCopy(state)),\n",
+    "to": ""
+   }
+  ],
+  "test": "rule 3: a new reading reaches the highest copy that it dropped, past a page that ends earlier",
+  "expects": "expect(wanted(state, free)?.reach).toBe(2n);"
+ },
+ {
+  "case": "#16681, finding 9",
+  "build": "One that hears no number of a handled message in a copy that it does not take",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    if (seq <= (known?.numbers.get(store) ?? -1n)) continue;",
+    "to": "    if (known !== undefined) continue;"
+   }
+  ],
+  "test": "rule 1: a live copy that is not taken still raises the number of a handled message",
+  "expects": "expect(next.copies).toEqual([]);"
+ },
+ {
+  "case": "#16681, finding 9",
+  "build": "One that hears no number of an open message in a copy that it does not take",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    if (seq <= (known?.numbers.get(store) ?? -1n)) continue;",
+    "to": "    if (known !== undefined) continue;"
+   }
+  ],
+  "test": "rule 1: a live copy that is not taken raises the number of a message that the host still has",
+  "expects": "expect(next.copies).toEqual([]);"
+ },
+ {
+  "case": "#16681, finding 10",
+  "build": "One that takes the first page of another mailbox than the one heard since",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "after.moment <= state.readsFrom || (isOther && after.isFirst === true);",
+    "to": "after.moment <= state.readsFrom;"
+   }
+  ],
+  "test": "LV7: a first page of another mailbox than the one heard since asks once more, without a number",
+  "expects": "expect(late.kind).toBe(\"stale\");"
+ },
+ {
+  "case": "#16681, finding 11",
+  "build": "One that adds the random part to a whole day",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/wait.ts",
+    "from": "Math.min(longer(Math.max(ms, NAMED_MIN_MS), random), NAMED_MAX_MS)",
+    "to": "longer(Math.min(Math.max(ms, NAMED_MIN_MS), NAMED_MAX_MS), random)"
+   }
+  ],
+  "test": "a pause that the service named > is a second at least and a day at most",
+  "expects": "expect(pause(30 * DAY, 0, random).until).toBe(DAY);"
+ },
+ {
+  "case": "FO5, version 34",
+  "build": "One that asks the host before the mark is saved",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "return queueNews(next, { listWasAsked: true }, { holds: \"list\" });",
+    "to": "return queueNews(next, { listWasAsked: true });"
+   }
+  ],
+  "test": "FO5: the question to the host waits until the mark is saved, and the host's answer writes none",
+  "expects": "expect(rig.acts.some(({ kind }) => kind === \"whole\")).toBe(false);"
+ },
+ {
+  "case": "FO5, version 34",
+  "build": "One that writes a mark for a new session",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "if (state.isNew || isBeingMarked || (!isEnding && next.listWasAsked)) return next;",
+    "to": "if (isBeingMarked || (!isEnding && next.listWasAsked)) return next;"
+   }
+  ],
+  "test": "a new session's first no_list writes no mark",
+  "expects": "expect(marks(host)).toBe(0);"
+ },
+ {
+  "case": "FO5, version 34",
+  "build": "One that lets the older page's proof stand",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "const { isPastGaps, ...rest } = signIn(state, \"start\");",
+    "to": "const rest = signIn(state, \"start\");"
+   }
+  ],
+  "test": "FO5: a newer no_list overtakes the end of the older recovery: its gap is open",
+  "expects": "expect(ends(host)).toBe(at === \"out\" ? 1 : 0);"
+ },
+ {
+  "case": "FO5, version 34",
+  "build": "One that still sends an unsent end of the older recovery",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "!news.listAskIsOver || id === saving",
+    "to": "true"
+   }
+  ],
+  "test": "FO5: a newer no_list overtakes the end of the older recovery: unsent",
+  "expects": "expect(ends(host)).toBe(at === \"out\" ? 1 : 0);"
+ },
+ {
+  "case": "FO5, version 34",
+  "build": "One that forgets an end that is out: its save clears the newer mark",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": " || id === saving",
+    "to": ""
+   }
+  ],
+  "test": "FO5: a newer no_list overtakes the end of the older recovery: out",
+  "expects": "expect(rig.last(\"list\").request).toMatchObject({ request: { whole: false } });"
+ },
+ {
+  "case": "FO5, version 34",
+  "build": "One that saves a failed older end again",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-save.ts",
+    "from": "  if (!later.some(({ news }) => news.listWasAsked)) return state;\n",
+    "to": "  if (first !== undefined) return state;\n"
+   }
+  ],
+  "test": "FO5: a newer no_list overtakes the end of the older recovery: out, and then fails",
+  "expects": "expect(ends(host)).toBe(at === \"out\" ? 1 : 0);"
+ },
+ {
+  "case": "FO5, version 34",
+  "build": "One that ends the mark while a gap is still with the host",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "  if (!turn.state.row.entries.some(({ item }) => \"gap\" in item))\n    update",
+    "to": "  update"
+   }
+  ],
+  "test": "FO5: each own gap names the recovery, also after a crash, until the word that ends it is saved: a remembered list",
+  "expects": "expect(rig.state.saving).toBeUndefined();"
+ },
+ {
+  "case": "FO5, version 34",
+  "build": "One that takes each page for the end of the own gaps",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "if (next.isPastGaps) update",
+    "to": "update"
+   }
+  ],
+  "test": "FO5: a page with own gaps and a wait has not passed the gaps of the session's own record",
+  "expects": "expect(ends(host)).toBe(isEnd ? 1 : 0);"
+ },
+ {
+  "case": "FO5, version 34",
+  "build": "One that names the recovery on an older session's gap",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": " && gap.session === name",
+    "to": ""
+   }
+  ],
+  "test": "FO5: a page with only inherited mail and more has not passed the gaps of the session's own record",
+  "expects": "expect(slept(rig)).toEqual(given.gaps.map(({ session: whose }) => whose === session));"
+ },
+ {
+  "case": "FO5, version 34",
+  "build": "One that names the recovery on a gap of a move",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": " && gap.kind === \"lost\"",
+    "to": ""
+   }
+  ],
+  "test": "FO5: a gap that names a move carries no topics of the recovery",
+  "expects": "expect(slept(rig)).toEqual([false]);"
+ }
+]

@@ -1,0 +1,158 @@
+[
+ {
+  "case": "rule 2",
+  "build": "One that forgets the number that a discarded page shows of a message it knows",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    let next = drop(lowerAnswered(ended, after, page), page.mailbox_id, page.copies);",
+    "to": "    let next = lowerAnswered(ended, after, page);"
+   }
+  ],
+  "test": "RD14: after a restore of the session records the host gets message 1 once > rule 1: a page from before a reset shows the higher number of a message that comes again",
+  "expects": "expect(run.given).toEqual([\"b\", \"b\", \"a\"]);"
+ },
+ {
+  "case": "NF6",
+  "build": "One that keeps the place of a dropped copy whose new text it refuses",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "row: { ...row, entries: row.entries.filter(({ key }) => key !== mail.message_id) },",
+    "to": "row,"
+   }
+  ],
+  "test": "NF6: a copy that was given once and is refused when it is read again holds up no later mail",
+  "expects": "expect(messages(rig)).toEqual([\"m1\", \"m2\"]);"
+ },
+ {
+  "case": "rule 3",
+  "build": "One that keeps the put-off copies ahead of the one that starts the reset",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "forgetFrom(turn.state.row, 0, (entry) => \"mail\" in entry)",
+    "to": "forgetFrom(turn.state.row, result.taken.index, (entry) => \"mail\" in entry)"
+   }
+  ],
+  "test": "rule 3: a copy that is put off again does not come from memory while the mailbox is read anew",
+  "expects": "expect(messages(rig)).toHaveLength(given);"
+ },
+ {
+  "case": "section 2",
+  "build": "One whose lost read stays open for ever",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "[...state.tries.values()].some((at) => isOnItsWay(at, now))",
+    "to": "state.tries.size > 0"
+   }
+  ],
+  "test": "section 2: a read whose answer is lost keeps no finished message in memory once nothing asks for it",
+  "expects": "expect(rig.state.mailbox.identities.size).toBe(0);"
+ },
+ {
+  "case": "rule 10",
+  "build": "One whose answer to the agent's own follow leaves the refusal out, since the whole list was refused it already",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "own.has(refusal.topic) || !isToldAlready(refusal)",
+    "to": "!isToldAlready(refusal)"
+   }
+  ],
+  "test": "rule 10: the answer to the agent's own follow says its refusal, though the whole list was refused it too",
+  "expects": ".toEqual([refused]);"
+ },
+ {
+  "case": "FO12",
+  "build": "One that sends the marked follow after the notice",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-news.ts",
+    "from": "!news.answered.includes(word.id) && !(isRemoved && isOfKnownTopic(word))",
+    "to": "news !== undefined || !isRemoved"
+   }
+  ],
+  "test": "rule 10: the save that tells of a removal ends what waits for the topic > a follow of what was followed until now ends there, by a heartbeat's notice too",
+  "expects": "expect(goes(saved(state))).toEqual([\"saved T\"]);"
+ },
+ {
+  "case": "FO12",
+  "build": "One that ends a new follow by a removal",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-news.ts",
+    "from": "kind === \"follow\" && wasFollowed === true;",
+    "to": "kind === \"follow\" && (wasFollowed === true || true);"
+   }
+  ],
+  "test": "rule 10: the save that tells of a removal ends what waits for the topic > a new follow stays and goes out after it, and so does an end",
+  "expects": "expect(state.news[0]?.news.answered).toEqual([]);"
+ },
+ {
+  "case": "FO12",
+  "build": "One that ends a follow by a removal that is only repeated",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "    answered: endedBy(state, removals),",
+    "to": "    answered: endedBy(state, newRemovals(new Map(), list.taken_off)),"
+   }
+  ],
+  "test": "this answer's removal reason excludes restoration even when previously saved: true",
+  "expects": "expect(nextList(state, 0)?.add ?? []).toEqual(wasSaved ? [\"T\"] : []);"
+ },
+ {
+  "case": "LV7",
+  "build": "One that throws the second first page away without looking at its mailbox",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    if (isOther && !state.leftStores.has(page.mailbox_id))",
+    "to": "    if (isOther && state.reading !== \"stands\" && !state.leftStores.has(page.mailbox_id))"
+   }
+  ],
+  "test": "LV7: the page of the first read's second try that names another mailbox than the first page asks once more",
+  "expects": "expect(wanted(two.state, free)).toBeDefined();"
+ },
+ {
+  "case": "rule 13",
+  "build": "One whose own place keeps the name of the old log",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  passed.set(through.seq, { ...passed.get(through.seq), ...spotOf(through) });\n",
+    "to": "  if (!passed.has(through.seq)) passed.set(through.seq, spotOf(through));\n"
+   }
+  ],
+  "test": "rule 13: an empty mailbox confirms a gap after its log was restored under another name",
+  "expects": "expect(currentReceipt(rig)).toEqual("
+ },
+ {
+  "case": "rule 13",
+  "build": "One whose number keeps the name of the old log",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "through.seq >= current.number.seq ? through",
+    "to": "through.seq > current.number.seq ? through"
+   }
+  ],
+  "test": "rule 13: a numbered page at the own place gives that number the name of the restored log",
+  "expects": "expect(next.number).toEqual(through);"
+ },
+ {
+  "case": "FO12",
+  "build": "One that goes by the callback and forgets the mark at a restart",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    options.changes\n  );",
+    "to": "    options.changes.map(({ wasFollowed, ...word }) => word)\n  );"
+   }
+  ],
+  "test": "FO12: a topic that the service took off is not followed again when the program stops before the save that tells of it",
+  "expects": "expect(request).toMatchObject({"
+ }
+]

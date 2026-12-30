@@ -1,0 +1,67 @@
+[
+ {
+  "case": "FO5",
+  "build": "one that knows the names only in the run that heard `no_list`: after the crash the agent hears of a gap and not of which topics",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "listWasAsked: options.listWasAsked ?? false,",
+    "to": "listWasAsked: false,"
+   }
+  ],
+  "test": "FO5: a remembered list goes out once the host has saved that it was asked",
+  "expects": "expect(saved(answer(restart, stored(list(21)))).listWasAsked).toBe(true);"
+ },
+ {
+  "case": "FO16",
+  "build": "One that says it for as long as the program lives: the loss is silent",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "isNew: false,",
+    "to": "isNew: state.isNew,"
+   }
+  ],
+  "test": "FO16: a loss of all stores after the first stored is no new session",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ start: false, new_session: false });"
+ },
+ {
+  "case": "New: a start while `listWasAsked` stands",
+  "build": "One that asks for the mark again while it stands",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "if (state.isNew || isBeingMarked || (!isEnding && next.listWasAsked)) return next;",
+    "to": "if (state.isNew || isBeingMarked) return next;"
+   }
+  ],
+  "test": "FO5: a second loss of the list asks for no second mark, and an older end of it changes nothing",
+  "expects": "expect(marks(lost())).toEqual([]);"
+ },
+ {
+  "case": "FO6.9",
+  "build": "One that forgets the host's saved changes when its sign-in is answered `changed`",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "tell(adopt(known, list, false), told, removals, list, taken), news",
+    "to": "{ ...tell(adopt(known, list, false), told, removals, list, taken), changes: new Map() }, news"
+   }
+  ],
+  "test": "FO6 no-baseline before-list: a crash retains the host wish without a restoration notice",
+  "expects": "expect(rig.last(\"list\").request).toMatchObject({ request: { start: false, add: [\"T\"] } });"
+ },
+ {
+  "case": "FO5.3",
+  "build": "First-page recovery mark is ended on stored list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "        isNew: false,\n      },\n",
+    "to": "        isNew: false,\n        listAsk: undefined,\n        listWasAsked: false,\n      },\n"
+   }
+  ],
+  "test": "FO5: the completed whole-list save keeps its mark until the restarted page's gap is saved, and then a word of its own ends it",
+  "expects": "expect(rig.given()[0]?.item).toMatchObject({ kind: \"gap\", followsSlept: true });"
+ }
+]

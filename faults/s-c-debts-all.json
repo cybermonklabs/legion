@@ -1,0 +1,405 @@
+[
+ {
+  "case": "start debt / never begins",
+  "build": "One that starts without an owed sign-in",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "debts: { start: 1 },",
+    "to": "debts: {},"
+   }
+  ],
+  "test": "start debt begins at start and ends only at stored start",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ start: true, add: [] });"
+ },
+ {
+  "case": "start debt / never ends",
+  "build": "One that keeps the start after its stored answer",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "state.debts.start === call.debts.start",
+    "to": "false"
+   }
+  ],
+  "test": "start debt begins at start and ends only at stored start",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ start: false, add: [\"a\"] });"
+ },
+ {
+  "case": "start debt / another event ends it",
+  "build": "One whose changed answer pays a start",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "if (!isLost && !isByMark) return afterList(state, taken, whole && base === null);",
+    "to": "if (!isLost && !isByMark) {\n    const { start: _, ...debts } = state.debts;\n    return afterList({ ...state, debts }, taken, whole && base === null);\n  }"
+   }
+  ],
+  "test": "start debt begins at start and ends only at stored start",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ start: true, add: [] });"
+ },
+ {
+  "case": "rights debt / never begins",
+  "build": "One that records no new-rights obligation",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "debts: { ...state.debts, [debt]: debtCount } };",
+    "to": "debts: debt === \"rights\" ? state.debts : { ...state.debts, [debt]: debtCount } };"
+   }
+  ],
+  "test": "rights debt begins at new rights and ends only at stored sign-in",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ start: false, add: [] });"
+ },
+ {
+  "case": "rights debt / never ends",
+  "build": "One that keeps the new-rights obligation after stored",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "          state.debts.start === undefined || state.debts.start === call.debts.start\n            ? {}\n",
+    "to": "          state.debts.start === undefined || state.debts.start === call.debts.start\n            ? state.debts.rights === undefined ? {} : { rights: state.debts.rights }\n"
+   }
+  ],
+  "test": "rights debt begins at new rights and ends only at stored sign-in",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ add: [\"a\"] });"
+ },
+ {
+  "case": "rights debt / another event ends it",
+  "build": "One whose host answer pays the rights acquired during its question",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "const { hostQuestion, ...rest } = state;",
+    "to": "const { rights, ...debts } = state.debts;\n  const { hostQuestion, ...rest } = { ...state, debts };"
+   }
+  ],
+  "test": "rights acquired during a host question survive its answer",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ start: false, whole: false, add: [] });"
+ },
+ {
+  "case": "lost payload debt / never begins",
+  "build": "One that sends no whole payload after no_list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "    lostList: { base, changes: [] },\n",
+    "to": ""
+   }
+  ],
+  "test": "lost payload begins at no_list and ends at the next adopted list",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ whole: true, start: true, add: [\"T\"] });"
+ },
+ {
+  "case": "lost payload debt / never ends",
+  "build": "One that retains the lost payload after adopting a list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "const { firstList, lostList, ...rest } = state;",
+    "to": "const { firstList, ...rest } = state;"
+   }
+  ],
+  "test": "lost payload begins at no_list and ends at the next adopted list",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ whole: false, start: true, add: [] });"
+ },
+ {
+  "case": "lost payload debt / another event ends it",
+  "build": "One whose rights change forgets the lost payload",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "const source = why === \"start\" ? state : reconnect(state);",
+    "to": "const { lostList, ...withoutLost } = state;\n  const source = why === \"start\" ? state : reconnect(why === \"rights\" ? withoutLost : state);"
+   }
+  ],
+  "test": "new rights preserve the lost payload and its saved base",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ whole: true, base: { list_seq: 10n }, add: [\"T\"] });"
+ },
+ {
+  "case": "host question debt / never begins",
+  "build": "One that adopts a lower changed list without the host",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "const isLost = base !== null && (isOther ? whole : list.list_seq < base.list_seq);",
+    "to": "const isLost = base !== null && isOther && whole;"
+   }
+  ],
+  "test": "a lower changed answer adopts nothing until the host answers",
+  "expects": "expect(isHostAsked(state)).toBe(true);"
+ },
+ {
+  "case": "host question debt / never ends",
+  "build": "One that keeps asking after the host has answered",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "const { hostQuestion, ...rest } = state;",
+    "to": "const { hostQuestion } = state;\n  const rest = state;"
+   }
+  ],
+  "test": "a lower changed answer adopts nothing until the host answers",
+  "expects": "expect(isHostAsked(state)).toBe(false);"
+ },
+ {
+  "case": "host question debt / another event ends it",
+  "build": "One whose connection fence forgets the host question",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "export function reconnect(state: Follows): Follows {\n  const { open, ...rest } = state;",
+    "to": "export function reconnect(state: Follows): Follows {\n  const { open, hostQuestion, ...rest } = state;"
+   }
+  ],
+  "test": "a question survives retired stored answers and a rights fence",
+  "expects": "expect(isHostAsked(state)).toBe(true);"
+ },
+ {
+  "case": "exact save gate debt / never begins",
+  "build": "One whose queued marker save does not gate the callback",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-news.ts",
+    "from": "...(holds === undefined ? {} : { holds }),",
+    "to": "...(true ? {} : { holds }),"
+   }
+  ],
+  "test": "the exact marker save gates list and host callback",
+  "expects": "expect(isHostAsked(state)).toBe(false);"
+ },
+ {
+  "case": "exact save gate debt / never ends",
+  "build": "One that keeps its gate-bearing entry after its save succeeds",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-save.ts",
+    "from": "news: state.news.slice(1),",
+    "to": "news: entry.holds === \"list\" ? state.news : state.news.slice(1),"
+   }
+  ],
+  "test": "the exact restoration save releases the gate despite a later unrelated save",
+  "expects": "expect(next.news).toHaveLength(1);"
+ },
+ {
+  "case": "exact save gate debt / another event ends it",
+  "build": "One whose rights change releases an unsaved gate",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "return { ...state, debtCount, debts: { ...state.debts, [debt]: debtCount } };",
+    "to": "return {\n    ...state,\n    news: debt === \"rights\" ? state.news.map(({ holds, ...entry }) => entry) : state.news,\n    debtCount,\n    debts: { ...state.debts, [debt]: debtCount },\n  };"
+   }
+  ],
+  "test": "rights and reconnect cannot release an unsaved empty-list gate",
+  "expects": "expect(nextList(state, 0)).toBeUndefined();"
+ },
+ {
+  "case": "durable mark debt / never begins",
+  "build": "One that saves the marker without recording it",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-save.ts",
+    "from": "...(entry.news.listWasAsked ? { listWasAsked: true } : {}),",
+    "to": "...(entry.news.listWasAsked ? { listWasAsked: false } : {}),"
+   }
+  ],
+  "test": "the durable mark begins only at its save and ends only at completion save",
+  "expects": "expect(state.listWasAsked).toBe(true);"
+ },
+ {
+  "case": "durable mark debt / never ends",
+  "build": "One whose completion save leaves the durable marker set",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-save.ts",
+    "from": "...(entry.news.listAskIsOver ? { listWasAsked: false } : {}),",
+    "to": "...(entry.news.listAskIsOver ? { listWasAsked: true } : {}),"
+   }
+  ],
+  "test": "the durable mark begins only at its save and ends only at completion save",
+  "expects": "expect(saved(state).listWasAsked).toBe(false);"
+ },
+ {
+  "case": "durable mark debt / another event ends it",
+  "build": "One whose stored list clears the mark without a completion save",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "      isNew: false,",
+    "to": "      isNew: false,\n      listWasAsked: false,"
+   }
+  ],
+  "test": "the durable mark begins only at its save and ends only at completion save",
+  "expects": "expect(state.listWasAsked).toBe(true);"
+ },
+ {
+  "case": "call debt snapshot",
+  "build": "One whose rights-only stored call ends a start it did not carry",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "state.debts.start === call.debts.start",
+    "to": "(call.debts.start !== undefined || call.debts.rights !== undefined)"
+   }
+  ],
+  "test": "a rights-only stored call ends no start requested while it was out",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ start: true, add: [] });"
+ },
+ {
+  "case": "recovery generation",
+  "build": "One whose older completion save ends the newer recovery",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-save.ts",
+    "from": "entry.endsAsk === listAsk",
+    "to": "entry.news.listAskIsOver"
+   }
+  ],
+  "test": "an older completion save cannot close the newer recovery",
+  "expects": "expect(isRecoveryOpen(state)).toBe(true);"
+ },
+ {
+  "case": "recovery opening boundary",
+  "build": "One that opens recovery only after the marker save",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "export const isRecoveryOpen = (state: Follows): boolean => state.listAsk !== undefined;",
+    "to": "export const isRecoveryOpen = (state: Follows): boolean => state.listAsk !== undefined && state.listWasAsked;"
+   }
+  ],
+  "test": "a recovery is open before its mark save succeeds",
+  "expects": "expect(isRecoveryOpen(state)).toBe(true);"
+ },
+ {
+  "case": "another-log first-list boundary",
+  "build": "One that takes its first-list threshold from changed",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "const isFirst = isStored && ",
+    "to": "const isFirst = (isStored || firstList?.log_id !== log_id) && "
+   }
+  ],
+  "test": "changed under another log signs in before the wish without a heartbeat",
+  "expects": "expect(state.firstList).toEqual({ log_id: \"l1\", list_seq: 10n });"
+ },
+ {
+  "case": "another-log sign-in beginning",
+  "build": "One that waits for a heartbeat after changed names another log",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "const isOtherLog = state.base !== undefined && state.base.log_id !== list.log_id;",
+    "to": "const isOtherLog = false;"
+   }
+  ],
+  "test": "changed under another log signs in before the query without a heartbeat",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ start: true, base: { log_id: \"l2\", list_seq: 8n }, add: [], remove: [], });"
+ },
+ {
+  "case": "the answers' orders",
+  "build": "One to which an end that is answered explains why a topic is missing: nobody hears that it is gone",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "wordsOnceSaved(state, topic).some(\n    (word, at, { length }) =>\n      word.kind === kind && (at === length - 1 || state.wordsOut.has(word.id))\n  );",
+    "to": "[...state.changes].some(([name, words]) => name === topic && chain(words).some((word) => word.kind === kind));"
+   }
+  ],
+  "test": "rule 10: a topic that another program ends is told as gone, though an end and a follow of the agent wait for the save of their answer",
+  "expects": "expect(state.news.at(-1)?.news.takenOff).toEqual([elsewhere(\"U\")]);"
+ },
+ {
+  "case": "the answers' orders",
+  "build": "One that asks the host and marks anew after a no_list to the whole list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "  if (whole) return state;\n",
+    "to": ""
+   }
+  ],
+  "test": "rule 7: no_list to the whole list itself, the host's, sends the same list again and asks nobody anew",
+  "expects": "expect(isHostAsked(again)).toBe(false);"
+ },
+ {
+  "case": "the answers' orders",
+  "build": "One that hears no replaces_wanted while the host is asked",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  if (state.lostList !== undefined) return state;\n",
+    "to": "  if (state.lostList !== undefined || state.hostQuestion !== undefined) return state;\n"
+   }
+  ],
+  "test": "rule 7: replaces_wanted while the host is asked after a lower list owes a start once it has answered",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, base: { list_seq: 9n } });"
+ },
+ {
+  "case": "the answers' orders",
+  "build": "One that asks once more for a list that its answer has brought",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "    isReached(otherList.listSeq, state.base, answer.list);",
+    "to": "    false;"
+   }
+  ],
+  "test": "rule 13: a heartbeat that overtakes the answer to a list and names that list asks again: false",
+  "expects": "expect(nextList(state, 0) !== undefined).toBe(isAskedAgain);"
+ },
+ {
+  "case": "the answers' orders",
+  "build": "One that takes a loss for settled by an older answer with a higher number",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "(base.list_seq < named && named < list_seq)",
+    "to": "named < list_seq"
+   }
+  ],
+  "test": "rule 13: a heartbeat that overtakes the answer to a list and names one below the base, so a loss asks again: true",
+  "expects": "expect(nextList(state, 0) !== undefined).toBe(isAskedAgain);"
+ },
+ {
+  "case": "the answers' orders",
+  "build": "One that drops an open page after a lower list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "const isLost = result.status === \"no_list\";",
+    "to": "const isLost = result.status === \"no_list\" || follows.hostQuestion !== undefined;"
+   }
+  ],
+  "test": "LO11: a lower list that asks the host leaves an open page, the first list and the sign-in as they are",
+  "expects": "expect(rig.given()[0]?.item).toEqual({ kind: \"gap\", gap: gap() });"
+ },
+ {
+  "case": "the answers' orders",
+  "build": "One that takes a page from before no_list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "const isLost = result.status === \"no_list\";",
+    "to": "const isLost = false;"
+   }
+  ],
+  "test": "FO6: a page asked for before no_list is not the first one after the whole list",
+  "expects": "expect(rig.given()).toEqual([]);"
+ },
+ {
+  "case": "the answers' orders",
+  "build": "One that trusts its confirmation though the first page shows the message again",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  current = lowerAnswered(current, after, page);\n",
+    "to": ""
+   }
+  ],
+  "test": "rule 4: a handled message that the first page shows again is confirmed again before it is forgotten",
+  "expects": "expect(place(state)).toEqual(spot(2));"
+ }
+]

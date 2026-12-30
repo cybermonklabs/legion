@@ -1,0 +1,93 @@
+[
+ {
+  "case": "FO6.24",
+  "build": "One that invents restoration evidence for every new-session pending follow",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": ".filter((topic) => before.has(topic) ||",
+    "to": ".filter((topic) => state.isNew || before.has(topic) ||"
+   }
+  ],
+  "test": "FO6 v34: a new session's competing whole list creates no restoration notice or save gate",
+  "expects": "expect(rig.last(\"list\").request).toMatchObject({"
+ },
+ {
+  "case": "FO17.16",
+  "build": "One that clears recovery attribution when an intervening own list stores",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "      isNew: false,",
+    "to": "      isNew: false,\n      listAsk: undefined,\n      listWasAsked: false,"
+   }
+  ],
+  "test": "FO17 v34: marked deferred T retains both page gaps across another change",
+  "expects": "expect(rig.given().at(-1)?.item).toMatchObject({ kind: \"gap\", followsSlept: true });"
+ },
+ {
+  "case": "FO17.17",
+  "build": "One that clears recovery attribution when an intervening own list stores",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "      isNew: false,",
+    "to": "      isNew: false,\n      listAsk: undefined,\n      listWasAsked: false,"
+   }
+  ],
+  "test": "FO17 v34: marked deferred T retains both page gaps across restart before save",
+  "expects": "expect(rig.given().at(-1)?.item).toMatchObject({ kind: \"gap\", followsSlept: true });"
+ },
+ {
+  "case": "FO17.18",
+  "build": "One that clears recovery attribution when an intervening own list stores",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "      isNew: false,",
+    "to": "      isNew: false,\n      listAsk: undefined,\n      listWasAsked: false,"
+   }
+  ],
+  "test": "FO17 v34: marked deferred T retains both page gaps across restart after save",
+  "expects": "expect(rig.given().at(-1)?.item).toMatchObject({ kind: \"gap\", followsSlept: true });"
+ },
+ {
+  "case": "FO23.1",
+  "build": "One that folds pending T into rights installation",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  if (!isSignInOwed(state)) {\n",
+    "to": "  if (state.debts.start === undefined) {\n"
+   }
+  ],
+  "test": "FO23 v34: late project mail follows rights storage while the pending follow remains separate",
+  "expects": "expect(rig.last(\"list\").request).toMatchObject({"
+ },
+ {
+  "case": "FO24.8",
+  "build": "One that removes the random quarter from the shared retry",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/wait.ts",
+    "from": "return ms + Math.floor((ms / 4) * random());",
+    "to": "return ms;"
+   }
+  ],
+  "test": "FO24 v34: the shared growing retry preserves its quarter jitter",
+  "expects": "expect(canGo(pace, now + pause * 1.24 - 1)).toBe(false);"
+ },
+ {
+  "case": "FO27.3",
+  "build": "One that empties the remembered recovery topics on changed rights",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    ...(why === \"log\" || base === undefined ? {} : { base }),",
+    "to": "    ...(why === \"rights\" && state.savedList !== undefined && state.lostList !== undefined ? { savedList: { ...state.savedList, topics: [] } } : {}),\n    ...(why === \"log\" || base === undefined ? {} : { base }),"
+   }
+  ],
+  "test": "FO27 v34: changed rights preserve a nonempty whole recovery through its retry",
+  "expects": "expect(rig.last(\"list\").request).toEqual(before);"
+ }
+]

@@ -1,0 +1,111 @@
+[
+ {
+  "case": "FO5",
+  "build": "one that lets a heartbeat list pass an open ordinary add-back question or its holding save [this part: a heartbeat's list passes the open question]",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.hostQuestion !== undefined ||\n",
+    "to": ""
+   }
+  ],
+  "test": "FO5: no heartbeat sends a list past the question that a lower list opened, nor past the save of what it adds back",
+  "expects": "expect(nextList(state, 0)).toBeUndefined();"
+ },
+ {
+  "case": "FO5",
+  "build": "one that lets a heartbeat list pass an open ordinary add-back question or its holding save [this part: a heartbeat's list passes the save of what is added back]",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.news.some(({ holds }) => holds === \"list\")",
+    "to": "    false"
+   }
+  ],
+  "test": "FO5: no heartbeat sends a list past the question that a lower list opened, nor past the save of what it adds back",
+  "expects": "expect(nextList(heartbeat(state, state, wanted), 0)).toBeUndefined();"
+ },
+ {
+  "case": "FO12",
+  "build": "one that tells a removal from a heartbeat that is older than the newest `list` answer",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "if (state.endIsOut || sent.answeredCall !== state.answeredCall) return state;",
+    "to": "if (state.endIsOut) return state;"
+   }
+  ],
+  "test": "rule 10: a removal is told once > a heartbeat that is older than the newest list answer tells none",
+  "expects": "expect(words(beat(next, 11, off(), sent))).toEqual([]);"
+ },
+ {
+  "case": "FO12",
+  "build": "or because an answer had no `taken_off` at all [this part: tells a removal again because an answer had no taken_off at all]",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "    update(turn, { unknownSince: turn.state.unknownSince ?? turn.now });",
+    "to": "    update(turn, {\n      unknownSince: turn.state.unknownSince ?? turn.now,\n      follows: { ...turn.state.follows, told: new Map() },\n    });"
+   }
+  ],
+  "test": "FO12: an unknown answer to a heartbeat before the word saved is stored brings no second notice",
+  "expects": "expect(run.host.told()).toEqual({ on: [], off: [\"T\"] });"
+ },
+ {
+  "case": "FO17",
+  "build": "one that brings T back in the second",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "(listOnceSaved(state)?.topics ?? [])",
+    "to": "(state.savedList?.topics ?? [])"
+   },
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "const known = listOnceSaved(state)?.topics ?? [];",
+    "to": "const known = state.savedList?.topics ?? [];"
+   }
+  ],
+  "test": "rule 7: a topic whose removal waits for its save is not brought back by the remembered list",
+  "expects": "expect(ids(next)).toEqual([]);"
+ },
+ {
+  "case": "FO22",
+  "build": "a library that sends no field, saves it across restart, retains the first value after another `no_list`, asks the host or saves the mark twice, changes `last_write` between tries of one call, or spins on repeated conflicts [this part: spins on repeated conflicts]",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "!(isLost && list.whole)",
+    "to": "true"
+   }
+  ],
+  "test": "rule 13: no_list again and again to the whole list repeats it with growing pauses, and asks nobody",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(count);"
+ },
+ {
+  "case": "LO2",
+  "build": "one that compares number/write alone and ignores the new identity",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "const named = isAsking ? state : underLog(state, word.log_id);",
+    "to": "const named =\n    isAsking || word.list_seq === state.base?.list_seq ? state : underLog(state, word.log_id);"
+   }
+  ],
+  "test": "LO2: another log with the very number of the own list is another list, so the sign-in names no base",
+  "expects": "expect(nextList(next, 0)?.base).toBeNull();"
+ },
+ {
+  "case": "LO10",
+  "build": "one that accepts a live copy in a log with no own stored threshold",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "    firstList: follows.firstList,",
+    "to": "    firstList: follows.base,"
+   }
+  ],
+  "test": "LO10: a live copy of another log waits for the own stored there, though changed has named that log",
+  "expects": "expect(messages(rig)).toEqual([]);"
+ }
+]

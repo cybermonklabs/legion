@@ -1,0 +1,275 @@
+[
+ {
+  "case": "Rule 13",
+  "build": "One that passes a read's no_list over once the host has put a message off",
+  "test": "rule 13: a sign-in is owed from a read's no_list on, also where the host has put a message off since and a newer read is out",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists + 1);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "refusal.code === \"no_list\" ? mailbox.endedFrom : mailbox.readsFrom",
+    "to": "mailbox.readsFrom"
+   }
+  ]
+ },
+ {
+  "case": "Rule 12",
+  "build": "One for which an answer with a lower place ends no silence once the service has called the newest receipt wrong",
+  "test": "rule 12: a receipt that is answered with a lower place begins the silence anew, though the service has called the newest one wrong",
+  "expects": "expect(silentSince(rig)).toEqual([]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "if (isLower && isClosed(pace, turn.now)) lane(turn, \"receipt\", answered(pace, turn.now));\n  else if (isLower)",
+    "to": "if (isLower && !isClosed(pace, turn.now))"
+   }
+  ]
+ },
+ {
+  "case": "Rule 11",
+  "build": "One that holds an owed sign-in in the pause of the list that was too long",
+  "test": "rule 11: a list that is too long lets the sign-in that has replaced it go at once",
+  "expects": "expect(rig.last(\"list\").request).toMatchObject({ request: { start: true, add: [] } });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "if (attempt.list.version === follows.version) defer(turn, attempt, paceOf(turn, attempt));\n      else settle(turn, \"list\", attempt.call);",
+    "to": "defer(turn, attempt, paceOf(turn, attempt));"
+   }
+  ]
+ },
+ {
+  "case": "Rule 4",
+  "build": "One that holds no place for a live copy of which only the mailbox and the number can be read",
+  "test": "a newer message that is handled first is confirmed only with it, also where only its mailbox and its number can be read",
+  "expects": "expect(places(rig).filter((place) => (place ?? 0n) > 7n)).toEqual([]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "const observed = isGap ? state : drop(state, store, [copy]);",
+    "to": "const observed = isGap || !(\"message_id\" in copy) ? state : drop(state, store, [copy]);"
+   }
+  ]
+ },
+ {
+  "case": "Rule 4",
+  "build": "One that ends the hold of a dropped copy with a page that was asked for before it",
+  "test": "a page that was asked for before such a copy ends no hold of it, and the next one from the start does",
+  "expects": "expect(rig.calls(\"mail\")).toHaveLength(reads + 1);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "(since < read.moment && seq <= through));",
+    "to": "(since <= read.moment && seq <= through));"
+   }
+  ]
+ },
+ {
+  "case": "HB11",
+  "build": "One that says that nothing is missing while only a dropped copy has shown a message",
+  "test": "confirmed H12: a copy that was dropped holds nothingMissingAt until a read has gone over it",
+  "expects": "expect(times(rig)).toEqual([30, 10]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "    !mailbox.dropped.some(({ store }) => store === mailbox.store) &&\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "HB11",
+  "build": "One that is confirmed by a list that waits for its save",
+  "test": "confirmed H13: a list that waits for its save holds both clocks",
+  "expects": "expect(times(rig)).toEqual([10, 10]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "list !== undefined || projectRecord !== undefined",
+    "to": "projectRecord !== undefined"
+   }
+  ]
+ },
+ {
+  "case": "HB11",
+  "build": "One that is confirmed while no save holds a loss yet",
+  "test": "confirmed H14: a loss that no save holds yet holds both clocks",
+  "expects": "expect(times(rig)).toEqual([10, 10]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "    projects.isUnsaved ||\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "HB11",
+  "build": "One that is confirmed while the record of its losses waits for its save",
+  "test": "confirmed H15: a record of losses that waits for its save alone holds both clocks",
+  "expects": "expect(times(rig)).toEqual(before);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "list !== undefined || projectRecord !== undefined",
+    "to": "list !== undefined"
+   }
+  ]
+ },
+ {
+  "case": "HB11",
+  "build": "One that is confirmed by the same number under another log",
+  "test": "confirmed H16: the same number under another log confirms neither clock, also before the first answer of a program",
+  "expects": "expect(times(again)).toEqual([undefined, undefined]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "    follows.base?.log_id === mail.log_id &&\n    follows.base.list_seq",
+    "to": "    follows.base?.list_seq"
+   }
+  ]
+ },
+ {
+  "case": "HB11",
+  "build": "One that says that nothing is missing before the first page of a connection",
+  "test": "confirmed H17: before the first page of a connection, and while a page says that there is more, only the list is confirmed",
+  "expects": "expect(times(rig)).toEqual([30, 10]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "    mailbox.reading === \"stands\" &&\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "HB11",
+  "build": "One that says that nothing is missing while a page says that there is more",
+  "test": "confirmed H17: before the first page of a connection, and while a page says that there is more, only the list is confirmed",
+  "expects": "expect(times(rig)).toEqual([50, 10]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "    !mailbox.hasMore &&\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "FO26.5",
+  "build": "One that ends a loss by the rights at the host's answer and not at the service's",
+  "test": "a loss that a list under our own rights has made good is told, also where our rights have changed before the host gave its topics",
+  "expects": "expect(host.show()).toEqual([`ACME from ${at(9)} to ${at(10, 30)}`]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "{ ...takeOtherList(state, taken), under:",
+    "to": "{ ...takeOtherList(state, { ...taken, own: state.under.own }), under:"
+   }
+  ]
+ },
+ {
+  "case": "Rule 14",
+  "build": "One that forgets a start which another one has overtaken",
+  "test": "rule 14: the end names the newest list that the service has stored, also one of a start that another one has overtaken",
+  "expects": "expect(rig.last(\"list\").request).toMatchObject({ request: { end: true, list_id: \"stored\" } });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  if (isNew) outdate(turn, (one) => isOtherStart(one, list));\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "FO16",
+  "build": "One that still hears the other tries of an answered whole list",
+  "test": "FO16: of two tries of a whole list that hear different lists the older one's answer counts when it is the first, and a change of the host goes out after it",
+  "expects": "expectInert(rig, late, other);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "attempt.list.start && attempt.list.debts.start !== debts.start",
+    "to": "attempt.list.start && debts !== undefined"
+   }
+  ]
+ },
+ {
+  "case": "FO9",
+  "build": "One that keeps the other tries of a change open",
+  "test": "FO9: the first definite list answer retires every try and later wishes still go out",
+  "expects": "expect(openCalls(rig.state).has(second.call)).toBe(false);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "attempt.kind === \"list\" && attempt.list.start && attempt.list.debts.start !== debts.start",
+    "to": "attempt.kind === \"list\" && debts !== undefined"
+   }
+  ]
+ },
+ {
+  "case": "HB13",
+  "build": "One that counts a live copy which the library drops",
+  "test": "HB13: a message that the host has counts under the highest number that a page or a live copy which the library takes has shown it under, live, with room for 1",
+  "expects": "expect(heartbeatMail(rig.state)).toEqual({ mailbox_id: \"m1\", at_host });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "  const next = hearLive(turn, copy, known);\n",
+    "to": "  const next = hearLive(turn, copy, known);\n  if (\"message_id\" in copy.copy && copy.mailbox_id === next.state.store) countAtHost(turn, [copy.copy]);\n"
+   }
+  ]
+ },
+ {
+  "case": "HB13",
+  "build": "One that counts no live copy of a message that the host has",
+  "test": "HB13: a message that the host has counts under the highest number that a page or a live copy which the library takes has shown it under, live, with room for 16",
+  "expects": "expect(heartbeatMail(rig.state)).toEqual({ mailbox_id: \"m1\", at_host });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "    countAtHost(turn, [copy.copy]);\n    reapply",
+    "to": "    reapply"
+   }
+  ]
+ },
+ {
+  "case": "HB13",
+  "build": "One that counts a message which was put off under its old number",
+  "test": "HB13: a message that was put off counts under the higher number that a page shows it under",
+  "expects": "expect(heartbeatMail(rig.state)).toEqual({ mailbox_id: \"m1\", at_host });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "    putAside.has(id) ||\n    row.entries.some(({ key, since }) => key === id && since !== undefined);",
+    "to": "    row.entries.some(({ key, place }) => key === id && place.kind === \"open\");"
+   }
+  ]
+ },
+ {
+  "case": "HB13",
+  "build": "One that forgets a message which was put off and has left the row",
+  "test": "HB13, second run: so does one that was put off after the restore and has left the row",
+  "expects": "expect(heartbeatMail(rig.state)).toEqual({ mailbox_id: \"m2\", at_host });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "    putAside.has(id) ||\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "HB13",
+  "build": "One that forgets a message which was put off long before the last put-off",
+  "test": "HB13: so does one that was put off long before the last put-off and has not come again",
+  "expects": "expect(heartbeatMail(rig.state)).toEqual({ mailbox_id: \"m1\", at_host });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "row.entries.some(({ key, since }) => key === id && since !== undefined);",
+    "to": "row.entries.some(({ key, place }) => key === id && place.kind === \"open\");"
+   }
+  ]
+ }
+]

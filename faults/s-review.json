@@ -1,0 +1,223 @@
+[
+ {
+  "case": "rule 7",
+  "build": "One that sends a topic which no list can hold",
+  "test": "rule 7: a topic that no list can hold is refused at once, and holds back nothing behind it",
+  "expects": "expect(state.news.map(({ news }) => news)).toMatchObject([",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": ".length > LIST_BYTES;",
+    "to": ".length > Infinity;"
+   }
+  ]
+ },
+ {
+  "case": "rule 7",
+  "build": "One that measures a topic without its quotes",
+  "test": "rule 7: a topic that no list can hold is refused at once, and holds back nothing behind it",
+  "expects": "expect(state.news.map(({ news }) => news)).toMatchObject([",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "JSON.stringify([topic])",
+    "to": "topic"
+   }
+  ]
+ },
+ {
+  "case": "rule 7",
+  "build": "One that refuses the end of such a topic too",
+  "test": "rule 7: a topic that no list can hold is refused at once, and holds back nothing behind it",
+  "expects": "expect(state.news.map(({ news }) => news)).toMatchObject([",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "none.filter(({ kind }) => kind === \"follow\")",
+    "to": "none.filter(({ kind }) => kind !== undefined)"
+   }
+  ]
+ },
+ {
+  "case": "rule 7",
+  "build": "One that sends notices which are too long together again and again",
+  "test": "rule 7: saved notices that are too long together go out in several calls",
+  "expects": "expect(nextList(state, 0)).toMatchObject({ start, saved: [\"T\", \"U\"], changes: [] });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "parts.length === 0 && call.notices.size > 1",
+    "to": "call.notices.size < 0"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One whose second word in later shortens the first",
+  "test": "rule 11: a second word in later does not shorten the first",
+  "expects": "expect(nextList(state, 29_999)).toBeUndefined();",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "Math.max(until, open.until ?? until)",
+    "to": "until"
+   }
+  ]
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose end names no list that only an older try has named",
+  "test": "rule 14: the end names the list of an older try that is answered after a no_list",
+  "expects": "expect(late).toEqual({ ...asked, newestList: { id: \"list-11\", call: first.call.call } });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "  if (state.endIsOut) return state;\n",
+    "to": "  if (state.endIsOut || call.call <= state.answeredCall) return state;\n"
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One that forgets a wait when it moves to its mailbox",
+  "test": "rule 11: it stands where a live copy makes that mailbox the present one",
+  "expects": "expect(run.isReadDue()).toBe(false);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    waits: waitsOf(state, store),\n    reach: 0n,\n",
+    "to": "    waits: [],\n    reach: 0n,\n"
+   }
+  ]
+ },
+ {
+  "case": "rule 4",
+  "build": "One in which a message that was given up holds the place for good",
+  "test": "one that was given up before the host got it holds the place no more once a page has gone over it",
+  "expects": "expect(run.isReadDue()).toBe(false);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "!(id !== undefined && open.has(id) && isPassed(state, id))",
+    "to": "!isPassed(state, id)"
+   }
+  ]
+ },
+ {
+  "case": "rule 4",
+  "build": "One whose check lets a receipt pass a message that only a dropped copy has shown",
+  "test": "the check of a receipt refuses a place above it",
+  "expects": "expect(isSafe(run.state, [], new Map(), spot(1))).toBe(false);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  if (reaches(candidate.seq, lowestDropped(state))) return false;\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "LV15",
+  "build": "One whose number at the host rises with a copy under another session's subject",
+  "test": "LV15: a copy under the subject of another session raises no number at the host",
+  "expects": "expect(heartbeatMail(rig.state)).toEqual(before);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "  if (!own) {\n    countDropped(turn);\n",
+    "to": "  if (!own) {\n    if (\"message_id\" in copy.copy) countAtHost(turn, [copy.copy]);\n    countDropped(turn);\n"
+   }
+  ]
+ },
+ {
+  "case": "rule 11, the judge",
+  "build": "The search's judge that passes over the wait of a dropped page of another mailbox",
+  "test": "a read within the wait that a dropped page of another mailbox names: its broken client is found",
+  "expects": "expect(played(order, trial)?.map(statementOf)).toContain(statementOf(STATEMENTS[statement]));",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/mailbox-order-rest.ts",
+    "from": "    if (!isOwn && read <= this.#newest) return;",
+    "to": "    if (!isOwn) return;"
+   }
+  ]
+ },
+ {
+  "case": "rule 11, the judge",
+  "build": "The search's judge that lets a read go within that wait",
+  "test": "a read within the wait that a dropped page of another mailbox names: its broken client is found",
+  "expects": "expect(played(order, trial)?.map(statementOf)).toContain(statementOf(STATEMENTS[statement]));",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/mailbox-order-duties.ts",
+    "from": "named === \"perhaps\" && !(hold === \"yes\" && isHeldByOther)",
+    "to": "named === \"perhaps\""
+   }
+  ]
+ },
+ {
+  "case": "rule 11, the judge",
+  "build": "The search's judge that lets such a wait go on after a later heartbeat",
+  "test": "a wait that goes on though a later heartbeat names another mailbox: the library itself keeps to it",
+  "expects": "expect(faultsOf(order)).toEqual([]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/mailbox-order-rest.ts",
+    "from": "one.store === store || sentAt <= one.heardAt",
+    "to": "one.store !== undefined"
+   }
+  ]
+ },
+ {
+  "case": "rule 11, the judge",
+  "build": "The search's judge that ends a wait with a heartbeat from before its page",
+  "test": "a wait that ends with a heartbeat from before its page: its broken client is found",
+  "expects": "expect(played(order, trial)?.map(statementOf)).toContain(statementOf(STATEMENTS[statement]));",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/mailbox-order-rest.ts",
+    "from": "one.store === store || sentAt <= one.heardAt",
+    "to": "one.store === store"
+   }
+  ]
+ },
+ {
+  "case": "rule 4, the judge",
+  "build": "The search's judge that lets a lower place wait after that page too",
+  "test": "a receipt that does not go out again after that page either: its broken client is found",
+  "expects": "expect(played(order, trial)?.map(statementOf)).toContain(statementOf(STATEMENTS[statement]));",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/mailbox-order-places.ts",
+    "from": "this.#known.isPastPlace(own) ? \"may\" : \"must\"",
+    "to": "\"may\""
+   }
+  ]
+ },
+ {
+  "case": "rule 4, the judge",
+  "build": "The search's judge that asks for the lower place before that page",
+  "test": "runs of the rules > rule 4: after a restore of the records no receipt is owed for such a place",
+  "expects": "expect(played(order)).toEqual([]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/mailbox-order-places.ts",
+    "from": "this.#known.isPastPlace(own) ? \"may\" : \"must\"",
+    "to": "\"must\""
+   }
+  ]
+ },
+ {
+  "case": "rule 4, the judge",
+  "build": "The search's judge that forgets a confirmed place when its message comes again",
+  "test": "rule 4: the place of a confirmed copy stays one after its message has come again",
+  "expects": "expect(played(order)).toEqual([]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/mailbox-order-identities.ts",
+    "from": "if (spot.message_id === id && seq <= answered) this.#prefix",
+    "to": "if (spot.message_id === id && seq < 0n) this.#prefix"
+   }
+  ]
+ }
+]

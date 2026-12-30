@@ -1,0 +1,67 @@
+[
+ {
+  "case": "FO24.8",
+  "build": "One that drops jitter on the actual passive changed-answer retry",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "until: now + repeatPause(tries, random)",
+    "to": "until: now + repeatPause(tries, () => 0)"
+   }
+  ],
+  "test": "FO24.8: passive changed retries use quarter jitter and one token until stored resets them",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(lists);"
+ },
+ {
+  "case": "FO27.3",
+  "build": "One that sends the agent's changes in place of the remembered topics where a recovery needs a fresh token",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "add: (lost?.base ?? null) === null ? followed",
+    "to": "add: (lost?.base ?? null) === null || state.under.list?.context_id !== state.under.own?.context_id ? followed"
+   }
+  ],
+  "test": "FO27.3: a recovery that needs a fresh token keeps its base and its topics through it, and asks the host nothing",
+  "expects": "expect(request).toMatchObject({"
+ },
+ {
+  "case": "FO23.1",
+  "build": "One that folds pending T into the rights-only list after a fresh token",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  if (!isSignInOwed(state)) {\n",
+    "to": "  if (state.debts.start === undefined) {\n"
+   }
+  ],
+  "test": "FO23 v34: late project mail follows rights storage while the pending follow remains separate",
+  "expects": "expect(rig.last(\"list\").request).toMatchObject({"
+ },
+ {
+  "case": "FO23.3",
+  "build": "One that refreshes until two legitimately different contexts match",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-rights.ts",
+    "from": "return { ...state, list: { ...state.list, needsSignIn: false } };",
+    "to": "return { ...state, list: { ...state.list, needsSignIn: isForeign(state) } };"
+   }
+  ],
+  "test": "FO23.3: a new token that lacks a project is asked for once, and what was put off of that project stays away",
+  "expects": "expect(signIns(rig)).toBe(1);"
+ },
+ {
+  "case": "HB11.4",
+  "build": "One that advances either time under `list_read:false`",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-confirmation.ts",
+    "from": "    mail.list_read &&\n    !mail.gaps &&",
+    "to": "    !mail.gaps &&"
+   }
+  ],
+  "test": "HB11.4: direct mail that is handled after a list nobody has read moves neither time, also after that list is lost",
+  "expects": "expect(kept()).toEqual([9 * HOUR, 9 * HOUR]);"
+ }
+]

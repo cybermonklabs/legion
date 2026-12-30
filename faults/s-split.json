@@ -1,0 +1,353 @@
+[
+ {
+  "case": "rule 2",
+  "build": "One that begins the pauses anew with a page of the first mailbox",
+  "test": "rule 2, LV12: while two copies of the service differ, a call of receipt that hears of one that was left goes again with growing pauses",
+  "expects": "expect(both.sent).toEqual(REPEATS);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  if (read.mailbox_id === page.mailbox_id) hearHere(turn, { kind: \"mail\", store: page.mailbox_id });\n",
+    "to": "  if (read.mailbox_id === page.mailbox_id) hearHere(turn, { kind: \"mail\", store: page.mailbox_id });\n  update(turn, { elsewhere: turn.state.elsewhere.filter(({ store }) => store !== page.mailbox_id) });\n"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One in which a page that names the other mailbox ends the pause",
+  "test": "rule 2: where one copy of the service has m1 and the other m2, the calls of receipt for each of them have pauses of their own",
+  "expects": "expect(both.sentTo(name)).toEqual(REPEATS);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  if (read.mailbox_id === page.mailbox_id) hearHere(turn, { kind: \"mail\", store: page.mailbox_id });\n",
+    "to": "  if (read.mailbox_id === page.mailbox_id) hearHere(turn, { kind: \"mail\", store: page.mailbox_id });\n  update(turn, { elsewhere: turn.state.elsewhere.filter(({ store }) => store === page.mailbox_id) });\n"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One that ends the pause when it moves to the other mailbox",
+  "test": "rule 2: the pause of receipt that hears of one that was never seen goes on while that mailbox is the present one",
+  "expects": "expect(both.runs(34_999).sent).toEqual([0, 5_000, 15_000]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "    hostPause: undefined,\n  });\n  outdate",
+    "to": "    hostPause: undefined,\n    elsewhere: [],\n  });\n  outdate"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One whose pauses do not grow",
+  "test": "rule 2, LV12: while two copies of the service differ, a call of refuse that hears of one that was never seen goes again with growing pauses",
+  "expects": "expect(both.sent).toEqual(REPEATS);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-elsewhere.ts",
+    "from": "(before?.tries ?? 0) + (isAgain ? 0 : 1)",
+    "to": "isAgain ? 0 : 1"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One whose reads that name the mailbox go at once",
+  "test": "rule 2, LV12: while two copies of the service differ, a call of mail that hears of one that was left goes again with growing pauses",
+  "expects": "expect(both.sent).toEqual(REPEATS);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "  if (store === undefined || !isHeldElsewhere(turn, { kind: \"mail\", store })) return read;",
+    "to": "  return read;"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One whose receipts go at once",
+  "test": "rule 2, LV12: while two copies of the service differ, a call of receipt that hears of one that was never seen goes again with growing pauses",
+  "expects": "expect(both.sent).toEqual(REPEATS);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "receipt === undefined || isHeldElsewhere(turn, { kind: \"receipt\", store })",
+    "to": "receipt === undefined"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One whose refusals go at once",
+  "test": "rule 2, LV12: while two copies of the service differ, a call of refuse that hears of one that was never seen goes again with growing pauses",
+  "expects": "expect(both.sent).toEqual(REPEATS);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "if (isHeld || !can(turn, value)) return value;",
+    "to": "if (!can(turn, value)) return value;"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One that asks for no time at the end of the pause",
+  "test": "rule 2, LV12: while two copies of the service differ, a call of receipt that hears of one that was left goes again with growing pauses",
+  "expects": "expect(both.sent).toEqual(REPEATS);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-state.ts",
+    "from": "  later(turn, until);\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One that forgets a receipt that is answered with places of another mailbox",
+  "test": "rule 2, LV12: so does a receipt that is answered with places of m3",
+  "expects": "expect(both.runs(95_000).sent).toEqual(REPEATS);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "    hearElsewhere(turn, call, namingOf(attempt), result.mailbox_id);\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One whose pause of mail outlives an answer that says how the call went",
+  "test": "rule 2: an answer that says how a call of mail went sets the pauses back, also after one that was left",
+  "expects": "expect(both.runs(30_000).sent).toEqual([0, 5_000, 15_000, 15_000, 20_000, 30_000]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  if (read.mailbox_id === page.mailbox_id) hearHere(turn, { kind: \"mail\", store: page.mailbox_id });\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One whose pause of receipt outlives an answer that says how the call went",
+  "test": "rule 2: an answer that says how a call of receipt went sets the pauses back, also after one that was left",
+  "expects": "expect(both.runs(30_000).sent).toEqual([0, 5_000, 15_000, 15_000, 20_000, 30_000]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  hearHere(turn, { kind: \"receipt\", store: result.mailbox_id });\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One whose pause of refuse outlives an answer that says how the call went",
+  "test": "rule 2: an answer that says how a call of refuse went sets the pauses back, also after one that was left",
+  "expects": "expect(both.runs(30_000).sent).toEqual([0, 5_000, 15_000, 15_000, 20_000, 30_000]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  hearHere(turn, { kind: \"refuse\", store: attempt.store });\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One whose pause outlives the connection",
+  "test": "rule 11: after a new connection a call of receipt that heard of one that was left goes at once, one time",
+  "expects": "expect(both.runs(26_999).sent).toEqual([0, 5_000, 7_000]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "    elsewhere: reconnectElsewhere(state.elsewhere, turn.now),\n",
+    "to": ""
+   }
+  ]
+ },
+ {
+  "case": "rule 11",
+  "build": "One whose pauses begin anew with the connection",
+  "test": "rule 11: after a new connection a call of receipt that heard of one that was left goes at once, one time",
+  "expects": "expect(both.runs(26_999).sent).toEqual([0, 5_000, 7_000]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "    elsewhere: reconnectElsewhere(state.elsewhere, turn.now),\n",
+    "to": "    elsewhere: [],\n"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One in which each of two refusals that were out together makes the pause grow",
+  "test": "rule 2: refusals that were out together make their pause grow once",
+  "expects": "expect(both.sent).toEqual([0, 0, 5_000, 5_000, 15_000, 15_000]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-elsewhere.ts",
+    "from": "before !== undefined && call <= before.calls",
+    "to": "false"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One that passes over what an older receipt hears",
+  "test": "rule 2: an older receipt that hears of the other mailbox holds the next one back, also when a newer one is answered",
+  "expects": "expect(both.runs(10_000).sent).toEqual([5_000]);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  hearElsewhere(turn, call, naming, mailbox_id);\n  restore(turn, mailbox_id, attempt.pages);\n",
+    "to": "  restore(turn, mailbox_id, attempt.pages);\n"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One pause for all three calls",
+  "test": "rule 2: the pause of a receipt holds no refusal of the same mailbox",
+  "expects": "expect(rig.calls(\"refuse\")).toHaveLength(1);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-elsewhere.ts",
+    "from": "kind === naming?.kind && store === naming.store",
+    "to": "store === naming?.store"
+   }
+  ]
+ },
+ {
+  "case": "rule 2",
+  "build": "One pause for all mailboxes",
+  "test": "rule 2: the pause of a receipt holds none that names a third mailbox",
+  "expects": "expect(rig.calls(\"receipt\")).toHaveLength(sent + 1);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-elsewhere.ts",
+    "from": "kind === naming?.kind && store === naming.store",
+    "to": "kind === naming?.kind"
+   }
+  ]
+ },
+ {
+  "case": "rule 12",
+  "build": "One whose refusals stand still while they are answered",
+  "test": "rule 12: while refuse hears of one that was left, the host is told of a standstill of the reads alone",
+  "expects": "expect(told).toEqual(kind === \"mail\" ? [\"mail-silent\"] : []);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "      if (!attempt.isRepeated) paceTo(turn, attempt, opened(paceOf(turn, attempt), turn.now));",
+    "to": "      if (!attempt.isRepeated) paceTo(turn, attempt, paceOf(turn, attempt));"
+   }
+  ]
+ },
+ {
+  "case": "rule 12",
+  "build": "One whose receipts stand still while they are answered",
+  "test": "rule 12: while receipt hears of one that was left, the host is told of a standstill of the reads alone",
+  "expects": "expect(told).toEqual(kind === \"mail\" ? [\"mail-silent\"] : []);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "if (attempt.kind === \"receipt\") settle(turn, \"receipt\", attempt.call);",
+    "to": "if (attempt.kind === \"receipt\") settle(turn, \"receipt\", attempt.call, false);"
+   }
+  ]
+ },
+ {
+  "case": "rule 12",
+  "build": "One whose reads move while they bring nothing",
+  "test": "rule 12: while mail hears of one that was left, the host is told of a standstill of the reads alone",
+  "expects": "expect(told).toEqual(kind === \"mail\" ? [\"mail-silent\"] : []);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "      settleRead(turn, attempt, false);\n",
+    "to": "      settleRead(turn, attempt, true);\n"
+   }
+  ]
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose end waits for a receipt that is held past its bound",
+  "test": "rule 14: an end waits for no receipt whose pause ends after its bound",
+  "expects": "expect(rig.acts.filter((act) => act.kind === \"end-presence\")).toHaveLength(1);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "((!isHeld(\"receipt\", mailbox.store) &&\n        (goes",
+    "to": "((\n        (goes"
+   }
+  ]
+ },
+ {
+  "case": "rule 14",
+  "build": "One whose end waits for a refusal that is held past its bound",
+  "test": "rule 14: an end waits for no refuse whose pause ends after its bound",
+  "expects": "expect(rig.acts.filter((act) => act.kind === \"end-presence\")).toHaveLength(1);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-calls.ts",
+    "from": "goes(pace) && !isHeld(\"refuse\", pace.store)",
+    "to": "goes(pace)"
+   }
+  ]
+ },
+ {
+  "case": "rule 4",
+  "build": "One whose read for a dropped message does not say its number",
+  "test": "the read that it owes names the highest such number, and leaves the mailbox out of `after`",
+  "expects": "expect(run.asks()).toMatchObject({ mailbox_id: \"m1\", after: new Map(), reach: 3n });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  const reach = passedOver(state).reduce(",
+    "to": "  const reach = passedOver({ ...state, dropped: [] }).reduce("
+   }
+  ]
+ },
+ {
+  "case": "rule 4",
+  "build": "One whose read for dropped messages names the lowest number",
+  "test": "the read that it owes names the highest such number, and leaves the mailbox out of `after`",
+  "expects": "expect(run.asks()).toMatchObject({ mailbox_id: \"m1\", after: new Map(), reach: 3n });",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "(isAway ? highest : higher(seq, highest))",
+    "to": "(isAway || highest > 0n ? highest : seq)"
+   }
+  ]
+ },
+ {
+  "case": "rule 4",
+  "build": "One whose read names a number that came while another mailbox was the present one",
+  "test": "it names no number that came while another mailbox was the present one",
+  "expects": "expect(reach).toBeUndefined();",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "(isAway ? highest : higher(seq, highest))",
+    "to": "higher(seq, highest)"
+   }
+  ]
+ },
+ {
+  "case": "rule 4, the judge",
+  "build": "The search's judge that asks for no number in the read for a dropped message",
+  "test": "a read for a message that a late page has shown that does not say its number: its broken client is found",
+  "expects": "expect(played(order, trial)?.map(statementOf)).toContain(statementOf(STATEMENTS[statement]));",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/mailbox-order-duties.ts",
+    "from": "else if (asked < first)",
+    "to": "else if (asked < 0n)"
+   }
+  ]
+ }
+]

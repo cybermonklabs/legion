@@ -1,0 +1,1116 @@
+[
+ {
+  "case": "RD8.1",
+  "build": "RD8: takes any heartbeat for the regular one and reads again",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "  if (event.regular) regularBeat(turn);",
+    "to": "  regularBeat(turn);"
+   }
+  ],
+  "test": "RD8: bad_request unblocks on the regular heartbeat and tells once",
+  "expects": "expect(rig.calls(\"mail\")).toHaveLength(1);"
+ },
+ {
+  "case": "RD10.1",
+  "build": "RD10: tells that the mail stands still after ten minutes, not two",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/standstill.ts",
+    "from": "const STILL_MS = 2 * 60_000;",
+    "to": "const STILL_MS = 10 * 60_000;"
+   }
+  ],
+  "test": "RD10: answered heartbeats and unavailable reads never count as mail progress",
+  "expects": "expect(silences()).toHaveLength("
+ },
+ {
+  "case": "RD10.4",
+  "build": "RD10: tells the standstill of reads that hear receipts after ten minutes, not two",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/standstill.ts",
+    "from": "const STILL_MS = 2 * 60_000;",
+    "to": "const STILL_MS = 10 * 60_000;"
+   }
+  ],
+  "test": "RD10: such a receipt ends no standstill of the reads, which is told after two minutes",
+  "expects": "expect(silences(rig)).toHaveLength(rig.now < from + 120_000 ? 0 : 1);"
+ },
+ {
+  "case": "NF1.4, NF1.5",
+  "build": "NF1: rounds a large format for the host (page)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/read-session-copy.ts",
+    "from": "{ kind: \"newer_format\", format: error.format }",
+    "to": "{ kind: \"newer_format\", format: Math.min(error.format, Number.MAX_SAFE_INTEGER) }"
+   }
+  ],
+  "test": "NF1: page newer formats that a refusal cannot carry are told with their exact numbers, and each holds the place until its refusal is answered",
+  "expects": "rig.given().map(({ item }) => (item.kind === \"unreadable\" ? item.reason : item.kind))"
+ },
+ {
+  "case": "NF1.4, NF1.5",
+  "build": "NF1: sends a number in the refusal that is no safe integer (page)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-refusals.ts",
+    "from": "  return \"format\" in reason && !Number.isSafeInteger(reason.format)\n    ? { kind: reason.kind }\n    : reason;",
+    "to": "  return reason;"
+   }
+  ],
+  "test": "NF1: page newer formats that a refusal cannot carry are told with their exact numbers, and each holds the place until its refusal is answered",
+  "expects": "refusals.map(({ request }) => request.verb === \"refuse\" && request.request.reason)"
+ },
+ {
+  "case": "NF1.4, NF1.5",
+  "build": "NF1: passes the place over a refusal without an answer (page)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "    else if (item.item.kind === \"unreadable\")\n      refuse(turn, item.mail, item.store, refusalOf(item.item.reason));",
+    "to": "    else if (item.item.kind === \"unreadable\") {\n      refuse(turn, item.mail, item.store, refusalOf(item.item.reason));\n      update(turn, { mailbox: complete(turn.state.mailbox, item.mail.message_id, false) });\n    }"
+   },
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  for (const unfinished of refusals.values())\n    if (unfinished.store === state.store && unfinished.spot.seq <= candidate.seq) return false;\n",
+    "to": ""
+   }
+  ],
+  "test": "NF1: page newer formats that a refusal cannot carry are told with their exact numbers, and each holds the place until its refusal is answered",
+  "expects": "expect(currentReceipt(rig).places.get(session)?.seq ?? 0n).toBe(0n);"
+ },
+ {
+  "case": "NF1.4, NF1.5",
+  "build": "NF1: rounds a large format for the host (live)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/read-session-copy.ts",
+    "from": "{ kind: \"newer_format\", format: error.format }",
+    "to": "{ kind: \"newer_format\", format: Math.min(error.format, Number.MAX_SAFE_INTEGER) }"
+   }
+  ],
+  "test": "NF1: live newer formats that a refusal cannot carry are told with their exact numbers, and each holds the place until its refusal is answered",
+  "expects": "rig.given().map(({ item }) => (item.kind === \"unreadable\" ? item.reason : item.kind))"
+ },
+ {
+  "case": "NF1.4, NF1.5",
+  "build": "NF1: sends a number in the refusal that is no safe integer (live)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-refusals.ts",
+    "from": "  return \"format\" in reason && !Number.isSafeInteger(reason.format)\n    ? { kind: reason.kind }\n    : reason;",
+    "to": "  return reason;"
+   }
+  ],
+  "test": "NF1: live newer formats that a refusal cannot carry are told with their exact numbers, and each holds the place until its refusal is answered",
+  "expects": "refusals.map(({ request }) => request.verb === \"refuse\" && request.request.reason)"
+ },
+ {
+  "case": "NF1.4, NF1.5",
+  "build": "NF1: passes the place over a refusal without an answer (live)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-delivery.ts",
+    "from": "    else if (item.item.kind === \"unreadable\")\n      refuse(turn, item.mail, item.store, refusalOf(item.item.reason));",
+    "to": "    else if (item.item.kind === \"unreadable\") {\n      refuse(turn, item.mail, item.store, refusalOf(item.item.reason));\n      update(turn, { mailbox: complete(turn.state.mailbox, item.mail.message_id, false) });\n    }"
+   },
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  for (const unfinished of refusals.values())\n    if (unfinished.store === state.store && unfinished.spot.seq <= candidate.seq) return false;\n",
+    "to": ""
+   }
+  ],
+  "test": "NF1: live newer formats that a refusal cannot carry are told with their exact numbers, and each holds the place until its refusal is answered",
+  "expects": "expect(currentReceipt(rig).places.get(session)?.seq ?? 0n).toBe(0n);"
+ },
+ {
+  "case": "RC15.3",
+  "build": "RC15: forgets a handled message once the own place alone has passed it",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  const settled = own.seq > answered.seq ? answered : own;",
+    "to": "  const settled = own;"
+   }
+  ],
+  "test": "RC15: a handled message that comes back is not given again while the own place alone has passed its number",
+  "expects": "expect(messages(rig)).toEqual([\"m1\", \"m2\", \"X\"]);"
+ },
+ {
+  "case": "RC15.4",
+  "build": "RC15: forgets a handled message once the answered place alone has passed it",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    if (highest === undefined || highest > settled.seq) continue;",
+    "to": "    if (highest === undefined || highest > answered.seq) continue;"
+   }
+  ],
+  "test": "RC15: a handled message that comes back is not given again while the answered place alone has passed its number",
+  "expects": "expect(messages(rig)).toEqual([\"m1\", \"m2\", \"X\"]);"
+ },
+ {
+  "case": "HB5.2, HB5.4 to HB5.7",
+  "build": "HB5: adds the random part after the limit of a day (1 days, no change)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/wait.ts",
+    "from": "now + Math.min(longer(Math.max(ms, NAMED_MIN_MS), random), NAMED_MAX_MS)",
+    "to": "now + longer(Math.min(Math.max(ms, NAMED_MIN_MS), NAMED_MAX_MS), random)"
+   }
+  ],
+  "test": "HB5: a read that is told to wait one day goes after one day at any random part, over no change",
+  "expects": "expect(rig.calls(\"mail\")).toHaveLength(reads + 1);"
+ },
+ {
+  "case": "HB5.2, HB5.4 to HB5.7",
+  "build": "HB5: adds the random part after the limit of a day (1 days, a new connection)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/wait.ts",
+    "from": "now + Math.min(longer(Math.max(ms, NAMED_MIN_MS), random), NAMED_MAX_MS)",
+    "to": "now + longer(Math.min(Math.max(ms, NAMED_MIN_MS), NAMED_MAX_MS), random)"
+   }
+  ],
+  "test": "HB5: a read that is told to wait one day goes after one day at any random part, over a new connection",
+  "expects": "expect(rig.calls(\"mail\")).toHaveLength(reads + 1);"
+ },
+ {
+  "case": "HB5.4 to HB5.7",
+  "build": "HB5: loses the named wait of a read over a new connection (1 days)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "mail: reconnect(state.lanes.mail, turn.now),",
+    "to": "mail: {},"
+   }
+  ],
+  "test": "HB5: a read that is told to wait one day goes after one day at any random part, over a new connection",
+  "expects": "expect(rig.calls(\"mail\")).toHaveLength(reads);"
+ },
+ {
+  "case": "HB5.2, HB5.4 to HB5.7",
+  "build": "HB5: adds the random part after the limit of a day (1 days, new rights)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/wait.ts",
+    "from": "now + Math.min(longer(Math.max(ms, NAMED_MIN_MS), random), NAMED_MAX_MS)",
+    "to": "now + longer(Math.min(Math.max(ms, NAMED_MIN_MS), NAMED_MAX_MS), random)"
+   }
+  ],
+  "test": "HB5: a read that is told to wait one day goes after one day at any random part, over new rights",
+  "expects": "expect(rig.calls(\"mail\")).toHaveLength(reads + 1);"
+ },
+ {
+  "case": "HB5.4 to HB5.7",
+  "build": "HB5: loses the named wait of a read over new rights (1 days)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "mail: reconnect(state.lanes.mail, turn.now),",
+    "to": "mail: rights ? {} : reconnect(state.lanes.mail, turn.now),"
+   }
+  ],
+  "test": "HB5: a read that is told to wait one day goes after one day at any random part, over new rights",
+  "expects": "expect(rig.calls(\"mail\")).toHaveLength(reads);"
+ },
+ {
+  "case": "HB5.2, HB5.4 to HB5.7",
+  "build": "HB5: adds the random part after the limit of a day (30 days, no change)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/wait.ts",
+    "from": "now + Math.min(longer(Math.max(ms, NAMED_MIN_MS), random), NAMED_MAX_MS)",
+    "to": "now + longer(Math.min(Math.max(ms, NAMED_MIN_MS), NAMED_MAX_MS), random)"
+   }
+  ],
+  "test": "HB5: a read that is told to wait 30 days goes after one day at any random part, over no change",
+  "expects": "expect(rig.calls(\"mail\")).toHaveLength(reads + 1);"
+ },
+ {
+  "case": "HB5.2, HB5.4 to HB5.7",
+  "build": "HB5: adds the random part after the limit of a day (30 days, a new connection)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/wait.ts",
+    "from": "now + Math.min(longer(Math.max(ms, NAMED_MIN_MS), random), NAMED_MAX_MS)",
+    "to": "now + longer(Math.min(Math.max(ms, NAMED_MIN_MS), NAMED_MAX_MS), random)"
+   }
+  ],
+  "test": "HB5: a read that is told to wait 30 days goes after one day at any random part, over a new connection",
+  "expects": "expect(rig.calls(\"mail\")).toHaveLength(reads + 1);"
+ },
+ {
+  "case": "HB5.4 to HB5.7",
+  "build": "HB5: loses the named wait of a read over a new connection (30 days)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "mail: reconnect(state.lanes.mail, turn.now),",
+    "to": "mail: {},"
+   }
+  ],
+  "test": "HB5: a read that is told to wait 30 days goes after one day at any random part, over a new connection",
+  "expects": "expect(rig.calls(\"mail\")).toHaveLength(reads);"
+ },
+ {
+  "case": "HB5.2, HB5.4 to HB5.7",
+  "build": "HB5: adds the random part after the limit of a day (30 days, new rights)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/wait.ts",
+    "from": "now + Math.min(longer(Math.max(ms, NAMED_MIN_MS), random), NAMED_MAX_MS)",
+    "to": "now + longer(Math.min(Math.max(ms, NAMED_MIN_MS), NAMED_MAX_MS), random)"
+   }
+  ],
+  "test": "HB5: a read that is told to wait 30 days goes after one day at any random part, over new rights",
+  "expects": "expect(rig.calls(\"mail\")).toHaveLength(reads + 1);"
+ },
+ {
+  "case": "HB5.4 to HB5.7",
+  "build": "HB5: loses the named wait of a read over new rights (30 days)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "mail: reconnect(state.lanes.mail, turn.now),",
+    "to": "mail: rights ? {} : reconnect(state.lanes.mail, turn.now),"
+   }
+  ],
+  "test": "HB5: a read that is told to wait 30 days goes after one day at any random part, over new rights",
+  "expects": "expect(rig.calls(\"mail\")).toHaveLength(reads);"
+ },
+ {
+  "case": "HB12.5",
+  "build": "HB12: finishes a put-off copy below the answered place",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  fit(turn, \"receipt\");\n",
+    "to": "  fit(turn, \"receipt\");\n  update(turn, {\n    row: {\n      ...turn.state.row,\n      entries: turn.state.row.entries.filter(\n        ({ item, place }) => !(\"mail\" in item) || place.kind === \"open\" || item.mail.seq > spot.seq\n      ),\n    },\n  });\n"
+   }
+  ],
+  "test": "HB12: a place that no receipt has named yet goes at once, and one that goes again waits > nor does it finish a copy that the host has put off: it comes again, and the own place stays before it",
+  "expects": "expect(messages(rig)).toEqual([\"m1\", \"m2\", \"m3\", \"m2\"]);"
+ },
+ {
+  "case": "HB12.7",
+  "build": "HB12: finishes waiting copies below the answered place",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  fit(turn, \"receipt\");\n",
+    "to": "  fit(turn, \"receipt\");\n  update(turn, {\n    row: {\n      ...turn.state.row,\n      entries: turn.state.row.entries.filter(\n        ({ item, place }) => !(\"mail\" in item) || place.kind === \"open\" || item.mail.seq > spot.seq\n      ),\n    },\n  });\n"
+   }
+  ],
+  "test": "HB12: a place that no receipt has named yet goes at once, and one that goes again waits > nor copies of a page that wait for a free call",
+  "expects": "expect(messages(rig)).toEqual([\"m1\", \"m2\", \"m3\""
+ },
+ {
+  "case": "HB12.6",
+  "build": "HB12: gives no copy of a page below the answered place, so a dropped one is lost",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "if (!known.has(copy.message_id)) fresh.push(copy);",
+    "to": "if (!known.has(copy.message_id) && copy.seq > (current.answered?.seq ?? 0n)) fresh.push(copy);"
+   }
+  ],
+  "test": "HB12: a place that no receipt has named yet goes at once, and one that goes again waits > nor a live copy that was dropped: the next read brings it, with the one that is missing before it",
+  "expects": "expect(messages(rig)).toEqual([\"m1\", \"m2\", \"m3\"]);"
+ },
+ {
+  "case": "HB12.5",
+  "build": "HB12: takes the answered place for the own one",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "isShownLower ? next : { ...next, answered }",
+    "to": "isShownLower ? next : { ...next, answered, passed: [spotOf(answered), ...next.passed.filter(({ seq }) => seq > answered.seq)] }"
+   }
+  ],
+  "test": "HB12: a place that no receipt has named yet goes at once, and one that goes again waits > nor does it finish a copy that the host has put off: it comes again, and the own place stays before it",
+  "expects": "expect([sent(rig), placed(rig)]).toEqual([2, 1]);"
+ },
+ {
+  "case": "HB12.7",
+  "build": "HB12: takes the answered place for the own one",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "isShownLower ? next : { ...next, answered }",
+    "to": "isShownLower ? next : { ...next, answered, passed: [spotOf(answered), ...next.passed.filter(({ seq }) => seq > answered.seq)] }"
+   }
+  ],
+  "test": "HB12: a place that no receipt has named yet goes at once, and one that goes again waits > nor copies of a page that wait for a free call",
+  "expects": "expect([sent(rig), placed(rig)]).toEqual([2, 1]);"
+ },
+ {
+  "case": "HB12.6",
+  "build": "HB12: takes the answered place for the own one",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "isShownLower ? next : { ...next, answered }",
+    "to": "isShownLower ? next : { ...next, answered, passed: [spotOf(answered), ...next.passed.filter(({ seq }) => seq > answered.seq)] }"
+   }
+  ],
+  "test": "HB12: a place that no receipt has named yet goes at once, and one that goes again waits > nor a live copy that was dropped: the next read brings it, with the one that is missing before it",
+  "expects": "expect([sent(rig), placed(rig)]).toEqual([2, 1]);"
+ },
+ {
+  "case": "LO11.12",
+  "build": "LO11: takes a lower answer to a try from before a new connection",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "row: forgetMail(state.row),\n    attempts: [],",
+    "to": "row: forgetMail(state.row),"
+   },
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "call.call <= state.answeredCall || call.version !== state.version",
+    "to": "call.call <= state.answeredCall"
+   }
+  ],
+  "test": "LO11: a lower answer to a try from before a new connection asks the host for nothing and changes nothing",
+  "expects": "expect(textOf(rig.state)).toBe(state);"
+ },
+ {
+  "case": "LO11.12",
+  "build": "LO11: takes a lower answer to a try from before new rights",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "row: forgetMail(state.row),\n    attempts: [],",
+    "to": "row: forgetMail(state.row),"
+   },
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "call.call <= state.answeredCall || call.version !== state.version",
+    "to": "call.call <= state.answeredCall"
+   }
+  ],
+  "test": "LO11: a lower answer to a try from before new rights asks the host for nothing and changes nothing",
+  "expects": "expect(textOf(rig.state)).toBe(state);"
+ },
+ {
+  "case": "FO12.5",
+  "build": "FO12: tells a topic that the changed list takes off also as added back",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": " && !removedNow.has(topic))\n    .filter",
+    "to": ")\n    .filter"
+   }
+  ],
+  "test": "rule 10: a topic added back is not one that the notice in the queue takes off",
+  "expects": "expect(words(next)).toEqual([OFF, `U on: ${elsewhere}`]);"
+ },
+ {
+  "case": "FO12.9",
+  "build": "FO12: a removal in a changed list ends a new follow of the topic too",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "    answered: endedBy(state, removals),\n    ...differences(state, list, { told, removals, addsBack }),",
+    "to": "    answered: removals.flatMap(({ topic }) => wordsOnceSaved(state, topic)).map(({ id }) => id),\n    ...differences(state, list, { told, removals, addsBack }),"
+   }
+  ],
+  "test": "rule 10: the save that tells of a removal ends what waits for the topic > a new follow stays and goes out after it, and so does an end",
+  "expects": "expect(state.news[0]?.news.answered).toEqual([]);"
+ },
+ {
+  "case": "FO12.35",
+  "build": "FO12: a whole list under the same log does not end the removal of a topic that it carried",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "stillTold(state, list, call, call.add)",
+    "to": "stillTold(\n    state,\n    list,\n    call,\n    call.whole && [...state.told.values()].some((one) => one.list.log_id === list.log_id)\n      ? []\n      : call.add\n  )"
+   },
+   {
+    "file": "packages/envoy-client/src/native/removals.ts",
+    "from": "call > removal.calls || ",
+    "to": ""
+   }
+  ],
+  "test": "rule 10: a removal is told once > a stored answer to a call that carried a new follow of it ends the removal, also with a lower number or under another log name",
+  "expects": "expect(next.news.at(-1)?.news).toMatchObject({ takenOn: [], list: { topics: [\"T\"] } });"
+ },
+ {
+  "case": "FO14.4",
+  "build": "FO14: takes the answer to the newer try after the older one's",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "call.call <= state.answeredCall || call.version !== state.version",
+    "to": "call.version !== state.version"
+   },
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "isNew ? Infinity : call, !(isLost",
+    "to": "call, !(isLost"
+   },
+   {
+    "file": "packages/envoy-client/src/native/session-state.ts",
+    "from": "attempt.call > through",
+    "to": "(through === Infinity ? false : attempt.call !== through)"
+   }
+  ],
+  "test": "FO14: an end between two tries of the follow goes out after the older try's answer, and the newer try's answer changes nothing",
+  "expects": "expect(textOf(rig.state)).toBe(state);"
+ },
+ {
+  "case": "FO14.4",
+  "build": "FO14: the older try's answer ends the later end too",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "      ...chain(word)\n",
+    "to": "      ...chain(changes.get(topic) ?? word)\n"
+   }
+  ],
+  "test": "FO14: an end between two tries of the follow goes out after the older try's answer, and the newer try's answer changes nothing",
+  "expects": "expect(request).toMatchObject({\n    request: { start: false,"
+ },
+ {
+  "case": "FO14.5",
+  "build": "FO14: takes the answer to the older try after the newer one's",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "call.call <= state.answeredCall || call.version !== state.version",
+    "to": "call.version !== state.version"
+   },
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "isNew ? Infinity : call, !(isLost",
+    "to": "call, !(isLost"
+   },
+   {
+    "file": "packages/envoy-client/src/native/session-state.ts",
+    "from": "attempt.call > through",
+    "to": "(through === Infinity ? false : attempt.call !== through)"
+   }
+  ],
+  "test": "FO14: the newer try's answer settles the follow and the end between the tries, and the older try's answer changes nothing",
+  "expects": "expect(textOf(rig.state)).toBe(state);"
+ },
+ {
+  "case": "FO14.5",
+  "build": "FO14: the newer try's answer leaves the follow that its end came after",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "      ...chain(word)\n",
+    "to": "      ...[word]\n"
+   }
+  ],
+  "test": "FO14: the newer try's answer settles the follow and the end between the tries, and the older try's answer changes nothing",
+  "expects": "expect(host.options).toMatchObject({ changes: [], savedList: { topics: [] } });"
+ },
+ {
+  "case": "FO14.5",
+  "build": "FO14: sends a list with nothing in it once all is settled",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    if (changes.length === 0 && notices.size === 0 && state.otherList === undefined)\n      return undefined;\n",
+    "to": ""
+   }
+  ],
+  "test": "FO14: the newer try's answer settles the follow and the end between the tries, and the older try's answer changes nothing",
+  "expects": "expect(rig.last(\"list\").call).toBe(newer);"
+ },
+ {
+  "case": "FO14.6",
+  "build": "FO14: unavailable gives up the other try too",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  drop(turn, attempt.call);\n  if (attempt.kind === \"mail\")\n",
+    "to": "  update(turn, { attempts: turn.state.attempts.filter(({ kind }) => kind !== attempt.kind) });\n  if (attempt.kind === \"mail\")\n"
+   }
+  ],
+  "test": "FO14: a try that hears unavailable leaves the other one eligible, and the end between them waits for the named time",
+  "expects": "expect(host.options.savedList?.topics).toEqual([\"X\"]);"
+ },
+ {
+  "case": "FO14.6",
+  "build": "FO14: the answer to the older try ends the named pause of the newer",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "lane(turn, kind, opened(pace, turn.now));",
+    "to": "lane(turn, kind, {});"
+   }
+  ],
+  "test": "FO14: a try that hears unavailable leaves the other one eligible, and the end between them waits for the named time",
+  "expects": "expect(isOut(rig)).toBe(false);"
+ },
+ {
+  "case": "FO14.7",
+  "build": "FO14: takes the answer to a try from before a new connection",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "row: forgetMail(state.row),\n    attempts: [],",
+    "to": "row: forgetMail(state.row),"
+   },
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "call.call <= state.answeredCall || call.version !== state.version",
+    "to": "call.call <= state.answeredCall"
+   }
+  ],
+  "test": "FO14: after a new connection no answer to a try from before it counts, and the end between the tries goes out",
+  "expects": "expect(textOf(rig.state)).toBe(state);"
+ },
+ {
+  "case": "FO14.7",
+  "build": "FO14: a new connection gives up what waits for an answer",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  const { open, ...rest } = state;\n  return { ...rest, version: state.version + 1, trying: new Set() };",
+    "to": "  const { open, ...rest } = state;\n  return { ...rest, version: state.version + 1, trying: new Set(), changes: new Map() };"
+   }
+  ],
+  "test": "FO14: after a new connection no answer to a try from before it counts, and the end between the tries goes out",
+  "expects": "expect(call).toBeGreaterThan(before);"
+ },
+ {
+  "case": "FO14.8",
+  "build": "FO14: takes the answer to a try from before new rights",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "row: forgetMail(state.row),\n    attempts: [],",
+    "to": "row: forgetMail(state.row),"
+   },
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "call.call <= state.answeredCall || call.version !== state.version",
+    "to": "call.call <= state.answeredCall"
+   }
+  ],
+  "test": "FO14: after new rights no answer to a try from before it counts, and the end between the tries goes out",
+  "expects": "expect(textOf(rig.state)).toBe(state);"
+ },
+ {
+  "case": "FO14.8",
+  "build": "FO14: new rights gives up what waits for an answer",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  const { open, ...rest } = state;\n  return { ...rest, version: state.version + 1, trying: new Set() };",
+    "to": "  const { open, ...rest } = state;\n  return { ...rest, version: state.version + 1, trying: new Set(), changes: new Map() };"
+   }
+  ],
+  "test": "FO14: after new rights no answer to a try from before it counts, and the end between the tries goes out",
+  "expects": "expect(request).toMatchObject({\n    request: { start: false,"
+ },
+ {
+  "case": "FO16.2",
+  "build": "FO16: only the answer to the newest try of the whole list counts",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "call.call <= state.answeredCall",
+    "to": "call.call < state.calls"
+   }
+  ],
+  "test": "FO16: of two tries of a whole list that hear different lists the older one's answer counts when it is the first, and a change of the host goes out after it",
+  "expects": "expect(host.options.savedList?.at.listSeq).toBe(result.list.list_seq);"
+ },
+ {
+  "case": "FO16.2",
+  "build": "FO16: takes the late answer to the newer try too",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "call.call <= state.answeredCall || call.version !== state.version",
+    "to": "call.version !== state.version"
+   },
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "isNew ? Infinity : call, !(isLost",
+    "to": "call, !(isLost"
+   },
+   {
+    "file": "packages/envoy-client/src/native/session-state.ts",
+    "from": "attempt.call > through",
+    "to": "(through === Infinity ? false : attempt.call !== through)"
+   }
+  ],
+  "test": "FO16: of two tries of a whole list that hear different lists the older one's answer counts when it is the first, and a change of the host goes out after it",
+  "expects": "expect(textOf(rig.state)).toBe(state);"
+ },
+ {
+  "case": "FO16.3",
+  "build": "FO16: takes the late answer to the older try too",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "call.call <= state.answeredCall || call.version !== state.version",
+    "to": "call.version !== state.version"
+   },
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "isNew ? Infinity : call, !(isLost",
+    "to": "call, !(isLost"
+   },
+   {
+    "file": "packages/envoy-client/src/native/session-state.ts",
+    "from": "attempt.call > through",
+    "to": "(through === Infinity ? false : attempt.call !== through)"
+   }
+  ],
+  "test": "FO16: of two tries of a whole list that hear different lists the newer one's answer counts when it is the first, and a change of the host goes out after it",
+  "expects": "expect(textOf(rig.state)).toBe(state);"
+ },
+ {
+  "case": "FO16.2",
+  "build": "FO16: the whole list answers a change that it did not carry (older)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "for (const word of call.changes) {",
+    "to": "for (const word of call.whole ? state.changes.values() : call.changes) {"
+   }
+  ],
+  "test": "FO16: of two tries of a whole list that hear different lists the older one's answer counts when it is the first, and a change of the host goes out after it",
+  "expects": "toEqual([\"T\", \"U\", \"V\"]);"
+ },
+ {
+  "case": "FO16.2",
+  "build": "FO16: tells no topic that the other list brought (older)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "((saved !== undefined || state.told.has(topic)) &&",
+    "to": "(state.told.has(topic) &&"
+   }
+  ],
+  "test": "FO16: of two tries of a whole list that hear different lists the older one's answer counts when it is the first, and a change of the host goes out after it",
+  "expects": "expect(host.told()).toEqual({ on: [\"U\"], off: [] });"
+ },
+ {
+  "case": "FO16.3",
+  "build": "FO16: tells no topic that the other list brought (newer)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "((saved !== undefined || state.told.has(topic)) &&",
+    "to": "(state.told.has(topic) &&"
+   }
+  ],
+  "test": "FO16: of two tries of a whole list that hear different lists the newer one's answer counts when it is the first, and a change of the host goes out after it",
+  "expects": "expect(host.told()).toEqual({ on: [\"U\"], off: [] });"
+ },
+ {
+  "case": "FO5.30",
+  "build": "FO5: sends a list past the open question over heartbeats",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.hostQuestion !== undefined ||\n",
+    "to": ""
+   }
+  ],
+  "test": "FO5: a marked start without a saved list asks the host once, and over heartbeats no list goes before its answer and the save of its topics",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(1);"
+ },
+ {
+  "case": "FO5.30",
+  "build": "FO5: sends a list past the save of the topics that are added back over heartbeats",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.news.some(({ holds }) => holds === \"list\")",
+    "to": "    false"
+   }
+  ],
+  "test": "FO5: a marked start without a saved list asks the host once, and over heartbeats no list goes before its answer and the save of its topics",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(1);"
+ },
+ {
+  "case": "FO5.31",
+  "build": "FO5: sends a list past the open question over a new connection",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.hostQuestion !== undefined ||\n",
+    "to": ""
+   }
+  ],
+  "test": "FO5: a marked start without a saved list asks the host once, and over a new connection no list goes before its answer and the save of its topics",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(1);"
+ },
+ {
+  "case": "FO5.31",
+  "build": "FO5: sends a list past the save of the topics that are added back over a new connection",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.news.some(({ holds }) => holds === \"list\")",
+    "to": "    false"
+   }
+  ],
+  "test": "FO5: a marked start without a saved list asks the host once, and over a new connection no list goes before its answer and the save of its topics",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(1);"
+ },
+ {
+  "case": "FO5.31",
+  "build": "FO5: asks the host again over a new connection",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "row: forgetMail(state.row),\n    attempts: [],",
+    "to": "row: forgetMail(state.row),\n    whole: undefined,\n    attempts: [],"
+   }
+  ],
+  "test": "FO5: a marked start without a saved list asks the host once, and over a new connection no list goes before its answer and the save of its topics",
+  "expects": "expect(rig.acts.filter(({ kind }) => kind === \"whole\")).toHaveLength(1);"
+ },
+ {
+  "case": "FO5.32",
+  "build": "FO5: sends a list past the open question over new rights",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.hostQuestion !== undefined ||\n",
+    "to": ""
+   }
+  ],
+  "test": "FO5: a marked start without a saved list asks the host once, and over new rights no list goes before its answer and the save of its topics",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(1);"
+ },
+ {
+  "case": "FO5.32",
+  "build": "FO5: sends a list past the save of the topics that are added back over new rights",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.news.some(({ holds }) => holds === \"list\")",
+    "to": "    false"
+   }
+  ],
+  "test": "FO5: a marked start without a saved list asks the host once, and over new rights no list goes before its answer and the save of its topics",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(1);"
+ },
+ {
+  "case": "FO5.32",
+  "build": "FO5: asks the host again over new rights",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session.ts",
+    "from": "row: forgetMail(state.row),\n    attempts: [],",
+    "to": "row: forgetMail(state.row),\n    whole: undefined,\n    attempts: [],"
+   }
+  ],
+  "test": "FO5: a marked start without a saved list asks the host once, and over new rights no list goes before its answer and the save of its topics",
+  "expects": "expect(rig.acts.filter(({ kind }) => kind === \"whole\")).toHaveLength(1);"
+ },
+ {
+  "case": "FO5.33",
+  "build": "FO5: sends a list past the open question over replaces_wanted",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.hostQuestion !== undefined ||\n",
+    "to": ""
+   }
+  ],
+  "test": "FO5: a marked start without a saved list asks the host once, and over replaces_wanted no list goes before its answer and the save of its topics",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(1);"
+ },
+ {
+  "case": "FO5.33",
+  "build": "FO5: sends a list past the save of the topics that are added back over replaces_wanted",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.news.some(({ holds }) => holds === \"list\")",
+    "to": "    false"
+   }
+  ],
+  "test": "FO5: a marked start without a saved list asks the host once, and over replaces_wanted no list goes before its answer and the save of its topics",
+  "expects": "expect(rig.calls(\"list\")).toHaveLength(1);"
+ },
+ {
+  "case": "FO18.10",
+  "build": "FO18: only the answer to the newest try of the end counts",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "        turn.state.end !== undefined\n      ) {",
+    "to": "        turn.state.end !== undefined &&\n        turn.state.attempts.findLast(({ kind }) => kind === \"end\")?.call === call\n      ) {"
+   }
+  ],
+  "test": "EN3: list end repeats quickly and any outstanding try can answer it",
+  "expects": "expect(hasEnded(rig.state, rig.now)).toBe(true);"
+ },
+ {
+  "case": "FO18.11",
+  "build": "FO18: only the answer to the oldest open try of the end counts",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "        turn.state.end !== undefined\n      ) {",
+    "to": "        turn.state.end !== undefined &&\n        turn.state.attempts.find(({ kind }) => kind === \"end\")?.call === call\n      ) {"
+   }
+  ],
+  "test": "EN3: list end repeats quickly and any outstanding try can answer it, also the last one",
+  "expects": "expect(hasEnded(rig.state, rig.now)).toBe(true);"
+ },
+ {
+  "case": "FO18.12",
+  "build": "FO18: only the answer to the first try of the end counts, also after unavailable",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "        turn.state.end !== undefined\n      ) {",
+    "to": "        turn.state.end !== undefined &&\n        turn.state.lanes.end.wait?.tries === 1\n      ) {"
+   }
+  ],
+  "test": "EN3: unavailable list ends repeat after the short pause, not the named wait",
+  "expects": "expect(hasEnded(rig.state, rig.now)).toBe(true);"
+ },
+ {
+  "case": "RD10.2",
+  "build": "RD10: keeps a request for an old copy open after its first answer, a page, and takes the second",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  const ended = { ...giveUpRead(state, after), pages: state.pages + 1 };",
+    "to": "  const ended = { ...state, pages: state.pages + 1 };"
+   },
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  settleRead(turn, attempt, next.kind === \"page\" && (isFurther || next.copies.some(isUnasked)));",
+    "to": "  lane(turn, \"mail\", {});"
+   }
+  ],
+  "test": "RD10.2: the first page answer alone controls its request",
+  "expects": "expect(textOf(rig.state)).toBe(state);"
+ },
+ {
+  "case": "RD10.3",
+  "build": "RD10: keeps a request for an old copy open after its first answer, a unavailable, and takes the second",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "  drop(turn, attempt.call);\n  if (attempt.kind === \"mail\")\n    update(turn, { mailbox: giveUpRead(turn.state.mailbox, attempt.read) });\n",
+    "to": ""
+   }
+  ],
+  "test": "RD10.3: the first unavailable answer alone controls its request",
+  "expects": "expect(textOf(rig.state)).toBe(state);"
+ },
+ {
+  "case": "RD10.2",
+  "build": "RD10: names no reach in the request for old copies",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    ...(!checkingStore && reach > 0n ? { reach } : {}),\n",
+    "to": ""
+   }
+  ],
+  "test": "RD10.2: the first page answer alone controls its request",
+  "expects": "expect(request.request).toEqual(expect.objectContaining({"
+ },
+ {
+  "case": "FO12",
+  "build": "FO12: a word of the agent whose stored answer waits for its save explains what another program did (follow, unfollow)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "  wordsOnceSaved(state, topic).some(\n    (word, at, { length }) =>\n      word.kind === kind && (at === length - 1 || state.wordsOut.has(word.id))\n  );",
+    "to": "  [state.changes.get(topic)]\n    .flatMap((word) => (word === undefined ? [] : chain(word)))\n    .some((word) => word.kind === kind);"
+   }
+  ],
+  "test": "FO12: the follow and the unfollow of the agent, stored while a save is slow, explain nothing that another program does after them",
+  "expects": "expect(run.host.saved.flatMap(({ takenOn }) => takenOn)).toEqual("
+ },
+ {
+  "case": "FO12",
+  "build": "FO12: a word of the agent whose stored answer waits for its save explains what another program did (unfollow, follow)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "  wordsOnceSaved(state, topic).some(\n    (word, at, { length }) =>\n      word.kind === kind && (at === length - 1 || state.wordsOut.has(word.id))\n  );",
+    "to": "  [state.changes.get(topic)]\n    .flatMap((word) => (word === undefined ? [] : chain(word)))\n    .some((word) => word.kind === kind);"
+   }
+  ],
+  "test": "FO12: the unfollow and the follow of the agent, stored while a save is slow, explain nothing that another program does after them",
+  "expects": "expect(run.host.saved.flatMap(({ takenOff }) => takenOff)).toEqual("
+ },
+ {
+  "case": "FO17",
+  "build": "FO17: tells a topic in later as gone",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "    ...(stored?.answer.later?.topics ?? []),\n",
+    "to": ""
+   }
+  ],
+  "test": "FO17: a topic in later is not told as gone while a save is slow, and the library's own follow of it goes out after its time",
+  "expects": "expect(host.told()).toEqual({ on: [], off: [] });"
+ },
+ {
+  "case": "FO17",
+  "build": "FO17: compares a later list with the last list whose save has ended",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "  const saved = listOnceSaved(state);\n  const before",
+    "to": "  const saved = state.savedList;\n  const before"
+   }
+  ],
+  "test": "FO17: a topic in later is not told as gone while a save is slow, and the library's own follow of it goes out after its time",
+  "expects": "expect(host.told()).toEqual({ on: [], off: [] });"
+ },
+ {
+  "case": "FO17",
+  "build": "FO17: makes no follow of its own of a topic in later",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "    if (isOver(topic) || wordsOnceSaved(state, topic).length > 0) continue;\n",
+    "to": "    if (call.whole || isOver(topic)) continue;\n"
+   }
+  ],
+  "test": "FO17: a topic in later is not told as gone while a save is slow, and the library's own follow of it goes out after its time",
+  "expects": "expect(host.options.changes).toMatchObject([{ topic: \"C\", kind: \"follow\" }]);"
+ },
+ {
+  "case": "FO12",
+  "build": "FO12: hears no removal while it has no base",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "  if (state.endIsOut || sent.answeredCall !== state.answeredCall) return state;",
+    "to": "  if (state.endIsOut || sent.answeredCall !== state.answeredCall || state.base === undefined)\n    return state;"
+   }
+  ],
+  "test": "FO12: a removal is told once with its reason where no list stands in a new log and the host is asked for its topics",
+  "expects": "toEqual([{ topic: \"T\", reason }]);"
+ },
+ {
+  "case": "FO12",
+  "build": "FO12: holds the whole list back until the removal is saved",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    state.news.some(({ holds }) => holds === \"list\") ||\n    now < passiveListAt",
+    "to": "    state.news.length > 0 ||\n    now < passiveListAt"
+   }
+  ],
+  "test": "FO12: the host's whole list holds the topic and waits for no save of its removal, and a stored after that save says that the topic is back",
+  "expects": "expect(run.rig.last(\"list\").request).toMatchObject({request: { start: true, whole: true, base: null, add: [\"T\", \"U\"] },"
+ },
+ {
+  "case": "FO12",
+  "build": "FO12: leaves a topic out of the host's whole list while its removal waits for the save",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/follows.ts",
+    "from": "    isPartOf(state.changes.get(topic), id)\n",
+    "to": "    isPartOf(state.changes.get(topic), id) && !isHeldByRemoval(state, { kind: \"follow\", topic, id, before: [] })\n"
+   }
+  ],
+  "test": "FO12: the host's whole list holds the topic and waits for no save of its removal, and a changed before that save says nothing more of it",
+  "expects": "expect(run.rig.last(\"list\").request).toMatchObject({request: { start: true, whole: true, base: null, add: [\"T\", \"U\"] },"
+ },
+ {
+  "case": "FO12",
+  "build": "FO12: keeps a marked follow that the host handed on before the removal was saved",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-news.ts",
+    "from": " && !(isRemoved && isOfKnownTopic(word))",
+    "to": ""
+   }
+  ],
+  "test": "FO12: the host's whole list holds the topic and waits for no save of its removal, and a changed after that save says nothing more of it",
+  "expects": "expect([...run.rig.state.follows.changes.keys()]).toEqual([\"U\"]);"
+ },
+ {
+  "case": "FO12",
+  "build": "FO12: does not tell that the topic is back in the stored whole list that added it (after the save)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/removals.ts",
+    "from": "    if (added.includes(topic)) continue;\n",
+    "to": ""
+   },
+   {
+    "file": "packages/envoy-client/src/native/removals.ts",
+    "from": "call > removal.calls || ",
+    "to": ""
+   },
+   {
+    "file": "packages/envoy-client/src/native/removals.ts",
+    "from": "  removal !== undefined &&\n  (removal.list",
+    "to": "  removal === undefined &&\n  (removal.list"
+   }
+  ],
+  "test": "FO12: the host's whole list holds the topic and waits for no save of its removal, and a stored after that save says that the topic is back",
+  "expects": "expect(run.host.saved.flatMap(({ takenOn }) => takenOn)).toEqual("
+ },
+ {
+  "case": "FO12",
+  "build": "FO12: tells the removal again from a changed that still names it (after the save)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "  const told = stillTold(state, list, taken);",
+    "to": "  const told: ToldRemovals = new Map();"
+   }
+  ],
+  "test": "FO12: the host's whole list holds the topic and waits for no save of its removal, and a changed after that save says nothing more of it",
+  "expects": "expect(run.host.saved.flatMap(({ takenOff }) => takenOff)).toEqual([{ topic: \"T\", reason }]);"
+ },
+ {
+  "case": "FO12",
+  "build": "FO12: does not tell that the topic is back in the stored whole list that added it (before the save)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/removals.ts",
+    "from": "    if (added.includes(topic)) continue;\n",
+    "to": ""
+   },
+   {
+    "file": "packages/envoy-client/src/native/removals.ts",
+    "from": "call > removal.calls || ",
+    "to": ""
+   },
+   {
+    "file": "packages/envoy-client/src/native/removals.ts",
+    "from": "  removal !== undefined &&\n  (removal.list",
+    "to": "  removal === undefined &&\n  (removal.list"
+   }
+  ],
+  "test": "FO12: the host's whole list holds the topic and waits for no save of its removal, and a stored before that save says that the topic is back",
+  "expects": "expect(run.host.saved.flatMap(({ takenOn }) => takenOn)).toEqual("
+ },
+ {
+  "case": "FO12",
+  "build": "FO12: tells the removal again from a changed that still names it (before the save)",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "  const told = stillTold(state, list, taken);",
+    "to": "  const told: ToldRemovals = new Map();"
+   }
+  ],
+  "test": "FO12: the host's whole list holds the topic and waits for no save of its removal, and a changed before that save says nothing more of it",
+  "expects": "expect(run.host.saved.flatMap(({ takenOff }) => takenOff)).toEqual([{ topic: \"T\", reason }]);"
+ }
+]

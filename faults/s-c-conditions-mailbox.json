@@ -1,0 +1,433 @@
+[
+ {
+  "case": "section 2",
+  "build": "section 2: takes an older number for one that is not reached",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "seq > state.reach && seq > state.number.seq",
+    "to": "seq > state.reach"
+   }
+  ],
+  "test": "a heartbeat with an older number leaves none for the next read",
+  "expects": "expect(read.reach).toBeUndefined();"
+ },
+ {
+  "case": "section 2",
+  "build": "section 2: takes the own number for one that is not reached",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "seq > state.reach && seq > state.number.seq",
+    "to": "seq > state.reach && seq >= state.number.seq"
+   }
+  ],
+  "test": "a heartbeat with the own number leaves none for the next read",
+  "expects": "expect(read.reach).toBeUndefined();"
+ },
+ {
+  "case": "section 2",
+  "build": "section 2: a live copy that is next leaves its own number as not reached",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "reach: heard.reach > copy.seq ? heard.reach : 0n,",
+    "to": "reach: heard.reach,"
+   }
+  ],
+  "test": "a live copy that is next leaves none for the next read",
+  "expects": "expect(read.reach).toBeUndefined();"
+ },
+ {
+  "case": "section 2",
+  "build": "section 2: a page leaves the number that it brings as not reached",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "reach: number.seq >= reach ? 0n : reach,",
+    "to": "reach,"
+   }
+  ],
+  "test": "a page that brings the number leaves none for the next read",
+  "expects": "expect(read.reach).toBeUndefined();"
+ },
+ {
+  "case": "rule 3",
+  "build": "rule 3: a live copy that is next forgets the higher number of a heartbeat",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "reach: heard.reach > copy.seq ? heard.reach : 0n,",
+    "to": "reach: 0n,"
+   }
+  ],
+  "test": "a live copy that is next leaves the higher one of a heartbeat, and one read goes for it",
+  "expects": "expect(run.isReadDue()).toBe(true);"
+ },
+ {
+  "case": "rule 3",
+  "build": "rule 3: a new connection keeps the number of the reading before",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    number: { seq: 0n, log_seq: 0n, log_id: \"\" },\n    reach: higher(state.reach, lastCopy(state)),",
+    "to": "    reach: higher(state.reach, lastCopy(state)),"
+   }
+  ],
+  "test": "the first read of a connection names one that the connection before had reached",
+  "expects": "expect.objectContaining({ mailbox_id: \"m1\", after: new Map(), reach: 5n })"
+ },
+ {
+  "case": "rule 5",
+  "build": "rule 5: a page that begins right behind the place shows a lower one",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "receipt.shown < answered.seq",
+    "to": "receipt.shown <= answered.seq"
+   }
+  ],
+  "test": "one that begins right behind the place of the receipt leaves its answer",
+  "expects": "expect(run.sends()).toBeUndefined();"
+ },
+ {
+  "case": "rule 5",
+  "build": "rule 5: a page after a number takes back what one from the start has shown",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "lower === undefined || (receipt.shown !== undefined && receipt.shown <= lower)",
+    "to": "lower !== undefined && receipt.shown !== undefined && receipt.shown <= lower"
+   }
+  ],
+  "test": "one that showed a lower one counts, also where a page after a number comes behind it",
+  "expects": "expect(run.sends()?.place).toBe(1n);"
+ },
+ {
+  "case": "rule 5",
+  "build": "rule 5: a page after a number shows a lower place",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "read.after.has(session) || receipt.mailbox_id !== page.mailbox_id",
+    "to": "receipt.mailbox_id !== page.mailbox_id"
+   }
+  ],
+  "test": "a page after a number shows none, though it brings the copy that the receipt names",
+  "expects": "expect(run.sends()).toBeUndefined();"
+ },
+ {
+  "case": "rule 3",
+  "build": "rule 3: a dropped page of another mailbox takes the present answered place back",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    state.store !== page.mailbox_id ||\n    state.answered === undefined",
+    "to": "    state.answered === undefined"
+   }
+  ],
+  "test": "a dropped page of a mailbox that was left takes nothing back in the present one",
+  "expects": "expect(run.sends()).toBeUndefined();"
+ },
+ {
+  "case": "rule 3",
+  "build": "rule 3: a dropped page without a place takes the answered place back",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "shown === undefined || shown >= state.answered.seq",
+    "to": "shown !== undefined && shown >= state.answered.seq"
+   }
+  ],
+  "test": "a dropped page that names no place takes nothing back",
+  "expects": "expect(run.sends()).toBeUndefined();"
+ },
+ {
+  "case": "rule 9",
+  "build": "rule 9: takes a page with `more` for one that is past the gaps",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "      !hasMore,\n",
+    "to": "      page.retry_after_ms === undefined,\n"
+   }
+  ],
+  "test": "but not with none of these",
+  "expects": "expect(cut.isPastGaps).toBe(false);"
+ },
+ {
+  "case": "rule 11",
+  "build": "rule 11: a longer wait does not count beside a shorter one",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  const { until } = pause(ms, now, random);\n",
+    "to": "  if (isOfStore) return next;\n  const { until } = pause(ms, now, random);\n"
+   }
+  ],
+  "test": "a longer one that a page names after it counts",
+  "expects": "expect(run.isReadDue()).toBe(false);"
+ },
+ {
+  "case": "RD13",
+  "build": "RD13: the first word of a mailbox ends its own wait",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "waits: waitsOf(state, store) };",
+    "to": "waits: [] };"
+   }
+  ],
+  "test": "RD13: it stands where a heartbeat makes that mailbox the first known one",
+  "expects": "expect(run.isReadDue()).toBe(false);"
+ },
+ {
+  "case": "RD13",
+  "build": "RD13: the first page leaves the wait of another mailbox",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "current = otherMailbox(ended, page.mailbox_id);",
+    "to": "current = { ...ended, store: page.mailbox_id };"
+   },
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "if (ms === undefined) return isOfStore ? next : { ...next, waits: [] };",
+    "to": "if (ms === undefined) return next;"
+   }
+  ],
+  "test": "RD13: it ends with the first page that counts, where that one is of another mailbox",
+  "expects": "expect(run.isReadDue()).toBe(true);"
+ },
+ {
+  "case": "rule 13",
+  "build": "rule 13: takes the reading of the connection before for the present one",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "reading !== \"none\" && passed.some(",
+    "to": "passed.some("
+   }
+  ],
+  "test": "rule 13: the first read of a connection counts, though the host puts off a message of the mailbox before while it is out",
+  "expects": "expect(rig.last(\"mail\").call).toBe(call);"
+ },
+ {
+  "case": "RC15",
+  "build": "RC15: the mailbox gives a handled message that comes live again",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "gate.isKnown || isComplete(state, copy.message_id) ? \"known\" : \"give\"",
+    "to": "gate.isKnown ? \"known\" : \"give\""
+   }
+  ],
+  "test": "RC15: a live copy of a handled message takes the number that is next, and is not given",
+  "expects": "expect(run.hears(copy(3, \"x\"))).toBe(\"known\");"
+ },
+ {
+  "case": "RC8",
+  "build": "RC8: a page that shows a handled message under the restored log takes it from the log before",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    lastHandled: newestHandled(current),\n",
+    "to": ""
+   }
+  ],
+  "test": "RC8: a handled message that a page shows again under the restored log stays the newest one of the log before",
+  "expects": "expect([\"l1\", \"l2\"].map((log) => handled(state, log)?.log_id)).toEqual([\"l1\", \"l2\"]);"
+ },
+ {
+  "case": "LV14",
+  "build": "LV14: takes a live copy without a list number",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    copy.list_seq === undefined ||\n",
+    "to": ""
+   }
+  ],
+  "test": "LV14: a live copy with a bad list number or kind is read and not refused, and a bad body goes on",
+  "expects": "expect([next.kind, next.state.number.seq]).toEqual([kind, number]);"
+ },
+ {
+  "case": "section 2",
+  "build": "section 2: hears the page of a try at two minutes",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "now - at < TRY_MS;",
+    "to": "now - at <= TRY_MS;"
+   }
+  ],
+  "test": "its page is heard for less than two minutes: after 120000 ms message b has the number 2",
+  "expects": "expect(numberOf(run.state, \"b\")).toBe(number);"
+ },
+ {
+  "case": "rule 4",
+  "build": "rule 4: a page behind the lower number of an open message ends its hold",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    !(id !== undefined && open.has(id) && isPassed(state, id)) &&\n",
+    "to": ""
+   }
+  ],
+  "test": "a page that goes on behind it does not go over it",
+  "expects": "expect(run.sends()).toBeUndefined();"
+ },
+ {
+  "case": "rule 4",
+  "build": "rule 4: takes a page that ends below the number for one that goes over it",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "(since < read.moment && seq <= through));",
+    "to": "since < read.moment);"
+   }
+  ],
+  "test": "a page of the mailbox that stands again does not go over it either, where it ends below it",
+  "expects": "expect(run.sends()?.place).toBe(1n);"
+ },
+ {
+  "case": "rule 4",
+  "build": "rule 4: a message that a page has shown holds its lower number on",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "(page.copies.some(({ message_id }) => message_id === id) ||\n      (since",
+    "to": "(false ||\n      (since"
+   }
+  ],
+  "test": "a page that shows it under a higher number answers it, though it came while the read was out",
+  "expects": "expect(run.sends()?.place).toBe(2n);"
+ },
+ {
+  "case": "rule 4",
+  "build": "rule 4: a later message under the same number ends the word on the earlier one",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "one.store === store && one.id === id && one.seq === seq",
+    "to": "one.store === store && one.seq === seq"
+   }
+  ],
+  "test": "two messages that had one number, the later one after a restore of the log, both hold it",
+  "expects": "expect(run.sends()?.place).toBe(1n);"
+ },
+ {
+  "case": "rule 4",
+  "build": "rule 4: a word on another mailbox ends the one on this mailbox",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "one.store === store && one.id === id && one.seq === seq",
+    "to": "one.id === id && one.seq === seq"
+   }
+  ],
+  "test": "a word on it in another mailbox leaves the one on this mailbox",
+  "expects": "expect(run.sends()?.place).toBe(0n);"
+ },
+ {
+  "case": "rule 4",
+  "build": "rule 4: a word on a mailbox that was left keeps the present one reading",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "store === state.store && seq <= state.number.seq && !isPassed(state, id)",
+    "to": "seq <= state.number.seq && !isPassed(state, id)"
+   }
+  ],
+  "test": "a word on a mailbox that was left holds nothing in the present one, and no page of that one goes over it",
+  "expects": "expect(run.isReadDue()).toBe(false);"
+ },
+ {
+  "case": "rule 4",
+  "build": "rule 4: a word on a mailbox that was left holds the place of the present one",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "\n    .filter((one) => one.store === store)",
+    "to": ""
+   }
+  ],
+  "test": "a word on a mailbox that was left holds nothing in the present one, and no page of that one goes over it",
+  "expects": "expect(run.sends()?.place).toBe(2n);"
+ },
+ {
+  "case": "rule 4",
+  "build": "rule 4: a page of the present mailbox goes over the numbers of the other one",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    store === page.mailbox_id &&\n    !(id !== undefined && open.has(id) && isPassed(state, id)) &&\n",
+    "to": "    !(id !== undefined && open.has(id) && isPassed(state, id)) &&\n"
+   }
+  ],
+  "test": "a word on a mailbox that was left holds nothing in the present one, and no page of that one goes over it",
+  "expects": "expect(run.sends()?.place).toBe(0n);"
+ },
+ {
+  "case": "rule 10",
+  "build": "rule 10: a follow that a removal has ended explains why its topic is back",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "stored?.call.changes.filter((word) => isLeft(state, word)).map(",
+    "to": "stored?.call.changes.map("
+   }
+  ],
+  "test": "rule 10: the host's whole list can hold the topic before the notice is saved too, and its answer is told",
+  "expects": "expect(words(next)).toEqual([BACK]);"
+ },
+ {
+  "case": "rule 4",
+  "build": "rule 4: a page that shows an open message under a higher number alone ends the hold of its lower one",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    !(id !== undefined && open.has(id) && isPassed(state, id)) &&\n",
+    "to": ""
+   },
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "      (since < read.moment && seq <= through));",
+    "to": "      (since < read.moment && seq <= through && !(id !== undefined && open.has(id) && isPassed(state, id))));"
+   }
+  ],
+  "test": "a page that shows the message under a higher number alone does not end its hold while it is open",
+  "expects": "expect(run.sends()).toBeUndefined();"
+ },
+ {
+  "case": "rule 4",
+  "build": "rule 4: a page that shows a message whose refusal has no answer ends the hold of its lower number",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    !(id !== undefined && open.has(id) && isPassed(state, id)) &&\n",
+    "to": ""
+   },
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "      (since < read.moment && seq <= through));",
+    "to": "      (since < read.moment && seq <= through && !(id !== undefined && open.has(id) && isPassed(state, id))));"
+   }
+  ],
+  "test": "a message with an unanswered refusal that a page shows under a higher number alone: the library itself keeps to it",
+  "expects": "expect(faultsOf(order)).toEqual([]);"
+ },
+ {
+  "case": "rule 4, the judge",
+  "build": "the search's judge lets a receipt pass the lower number of an open message that a page shows",
+  "edits": [
+   {
+    "file": "packages/envoy-client/test/native/mailbox-order-identities.ts",
+    "from": "      if (this.at(id) !== \"in hand\") return \"over\";\n",
+    "to": "      if (shown.has(id) || this.at(id) !== \"in hand\") return \"over\";\n"
+   }
+  ],
+  "test": "an open message that a page shows under a higher number alone: its broken client is found",
+  "expects": "expect(played(order, trial)?.map(statementOf)).toContain(statementOf(STATEMENTS[statement]));"
+ }
+]

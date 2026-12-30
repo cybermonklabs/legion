@@ -1,0 +1,28 @@
+[
+ {
+  "case": "rule 11",
+  "build": "One that lets a late answer to an older try open a call that heard bad_request",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-waits.ts",
+    "from": "  if (hold === \"blocked\") return answered(before, now);\n",
+    "to": ""
+   }
+  ],
+  "test": "rule 11: after bad_request a late answer to an older mail brings no earlier call",
+  "expects": "expect(rig.calls(verb)).toHaveLength(calls);"
+ },
+ {
+  "case": "rule 11",
+  "build": "One that lets a late answer to an older try open a call that heard bad_request",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-waits.ts",
+    "from": "  if (hold === \"blocked\") return answered(before, now);\n",
+    "to": ""
+   }
+  ],
+  "test": "rule 11: after bad_request a late answer to an older list brings no earlier call",
+  "expects": "expect(rig.calls(verb)).toHaveLength(calls);"
+ }
+]
