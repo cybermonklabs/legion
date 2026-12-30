@@ -18,8 +18,9 @@
 -- ci_receipt_repairs holds the claim of one read: its key is the object a read names (the head only
 -- for a commit status), its generation comes from ci_receipt_claim_gen, and the claim ends at
 -- claim_until with no writer. Every claim effect names its generation. Once the broker stored a
--- read's covering answer, the claim's lease extends to a day (answer_stored_at), so an answer the
--- intake has not applied yet costs no second read; a read after such a lease lapses is counted.
+-- read's covering answer, the claim's lease extends to a day (answer_stored_at). attempted_through
+-- remains after the lease ends, so an ambiguous sent request does not authorize another read of
+-- the same receipt. A release of a request that never went out restores the preceding boundary.
 --
 -- ci_receipt_debts.covered_seq is a per-row mark, written only as raw_seq, by the prune for a
 -- receipt whose own delivery applied and by the loss scan for a row a proof or a fact covers, and
@@ -69,12 +70,13 @@ create table ci_receipt_repairs (
     head_key text not null,
     claim_gen bigint not null default 0,
     claim_through bigint not null default 0,
+    attempted_through bigint not null default 0,
     claim_until timestamptz,
     answer_stored_at timestamptz,
     updated_at timestamptz not null default clock_timestamp(),
     primary key (raw_stream, stream_epoch, repo, kind, object_id, context, attempt, head_key),
     check ((claim_through = 0) = (claim_until is null)),
-    check (claim_through >= 0),
+    check (claim_through >= 0 and attempted_through >= 0),
     check (claim_through = 0 or claim_gen > 0),
     check (answer_stored_at is null or claim_through > 0)
 );
@@ -205,7 +207,7 @@ begin
         grant select (instance, ci_receipt_repair) on public.server_process_ci_receipt_repair to dispatch_reader;
         grant select (covered_seq) on public.ci_receipt_debts to dispatch_reader;
         grant select (raw_stream, stream_epoch, repo, kind, object_id, context, attempt, head_key, claim_gen,
-            claim_through, claim_until, answer_stored_at, updated_at) on public.ci_receipt_repairs to dispatch_reader;
+            claim_through, attempted_through, claim_until, answer_stored_at, updated_at) on public.ci_receipt_repairs to dispatch_reader;
         grant select (raw_stream, stream_epoch, repo, head_sha, kind, object_id, context, attempt, covered_through,
             covered_status_at, covered_status_id, updated_at) on public.ci_receipt_proofs to dispatch_reader;
         grant select (raw_stream, stream_epoch, repo, head_sha, kind, object_id, context, attempt, status_at, status_id,

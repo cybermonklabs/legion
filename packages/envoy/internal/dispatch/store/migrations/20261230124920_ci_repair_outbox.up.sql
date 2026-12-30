@@ -22,3 +22,12 @@ create table public.ci_repair_outbox (
     stored_at timestamptz not null default clock_timestamp(),
     unique (raw_stream, stream_epoch, repo, kind, object_id, context, attempt, head_key)
 );
+
+do $$
+begin
+    if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+        grant select (raw_stream, stream_epoch, repo, kind, object_id, context, attempt, head_key, claim_gen, lease_until,
+            status_created_at, status_id, insufficient, end_reads, answer, stored_at) on public.ci_repair_outbox to dispatch_reader;
+    end if;
+end
+$$;

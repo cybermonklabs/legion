@@ -245,7 +245,7 @@ func TestAnOlderGenerationsReleaseLeavesTheNewClaim(t *testing.T) {
 		t.Fatalf("pass B's claim %+v after A's %+v, want a live claim of another generation through the same copy", second, first)
 	}
 	o := lanerepair.Object{Repo: keyRepo, HeadSHA: readerSHA, Kind: contracts.GithubCheckRun, ID: 70000}
-	if err := rig.step.releaseClaim(ctx, receiptDebt{object: o, epoch: rig.epoch, rawSeq: 1, delivery: "receipt-1"}, first.gen); err != nil {
+	if err := rig.step.releaseClaim(ctx, receiptDebt{object: o, epoch: rig.epoch, rawSeq: 1, delivery: "receipt-1"}, first.gen, nil); err != nil {
 		t.Fatal(err)
 	}
 	if after := rig.claim(70000, ""); after != second {
@@ -1682,5 +1682,37 @@ func TestACommittedRepairAnswerIsRetriedWithoutGitHub(t *testing.T) {
 	rig.intake()
 	if uncovered := rig.uncovered("receipt-1"); uncovered != 0 {
 		t.Fatalf("receipt-1 is uncovered %d times after applying the replay, want zero", uncovered)
+	}
+}
+
+func TestASentRepairIsNotReadAgainAfterItsLease(t *testing.T) {
+	for _, failure := range []string{"truncated", "502"} {
+		t.Run(failure, func(t *testing.T) {
+			t.Parallel()
+			rig := newKeyRig(t, 1)
+			before := rig.wireRequests()
+			if failure == "truncated" {
+				rig.drop("70000", true)
+			} else {
+				rig.answerWith("70000", http.StatusBadGateway)
+			}
+			rig.pass(nil)
+			first := rig.wireRequests() - before
+			if first != 1 || rig.uncovered("receipt-1") != 1 {
+				t.Fatalf("first pass sent %d requests and left %d uncovered receipt rows, want one each", first, rig.uncovered("receipt-1"))
+			}
+			rig.drop("70000", false)
+			rig.answerWith("70000", 0)
+			rig.ageClaims(CIRepairClaimLease + time.Minute)
+			resumed := NewRepairStep(rig.pool, rig.step.Publisher, nil)
+			rig.pass(resumed)
+			total := rig.wireRequests() - before
+			rig.intake()
+			uncovered := rig.uncovered("receipt-1")
+			t.Logf("failure=%s initial wire=%d restart wire=%d uncovered=%d", failure, first, total-first, uncovered)
+			if total != 1 || uncovered != 1 {
+				t.Fatalf("sent %d GitHub requests and left %d uncovered receipts, want one original request and one uncovered receipt after restart", total, uncovered)
+			}
+		})
 	}
 }

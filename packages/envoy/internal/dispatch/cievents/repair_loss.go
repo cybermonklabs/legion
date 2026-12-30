@@ -150,8 +150,8 @@ const receiptRepairKey = `(k.raw_stream, k.stream_epoch, k.repo, k.kind, k.objec
 		(r.raw_stream, r.stream_epoch, r.repo, r.kind, r.object_id, r.context, r.attempt,
 			case when r.kind = 'status' then r.head_sha else '' end)`
 
-const liveReceiptClaim = `(exists (select from ci_receipt_repairs k where ` + receiptRepairKey + `
-		and k.claim_through >= r.raw_seq and k.claim_until > clock_timestamp())
+const receiptReadHeld = `(exists (select from ci_receipt_repairs k where ` + receiptRepairKey + `
+		and (k.attempted_through >= r.raw_seq or k.claim_through >= r.raw_seq and k.claim_until > clock_timestamp()))
 	or exists (select from ci_repair_outbox k where ` + receiptRepairKey + `))`
 
 const pendingLossRanges = `select id, stream_epoch, first_seq, last_seq, retained_through,
@@ -209,7 +209,7 @@ func (s *RepairStep) captureRecordedPurges(ctx context.Context, stream bus.Notif
 
 const rangeReceipts = `with page as materialized (
 	select r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.raw_seq, r.delivery_guid,
-		coalesce(r.receipt_seq,0) as receipt_seq, r.status_created_at, r.status_id, c.covered, ` + liveReceiptClaim + ` as claimed
+		coalesce(r.receipt_seq,0) as receipt_seq, r.status_created_at, r.status_id, c.covered, ` + receiptReadHeld + ` as claimed
 	from ci_receipt_debts r cross join lateral (select public.ci_receipt_covered(r) as covered) c
 	where r.stream_epoch = $1 and r.raw_seq between $2 and $3 and r.raw_stream = $8 and r.raw_seq > r.covered_seq
 		and (r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid) > ($4, $5, $6)
@@ -428,7 +428,7 @@ func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stre
 		// (claimed_through, answered_through, recovery_checked) off the receipt row.
 		err = s.Pool.QueryRow(ctx, `select exists (select 1 from ci_receipt_debts r
 			where stream_epoch=$1 and raw_stream=$2 and raw_seq between $3 and $4 and raw_seq > covered_seq
-				and public.ci_receipt_owes(r) and not `+liveReceiptClaim+`
+				and public.ci_receipt_owes(r) and not `+receiptReadHeld+`
 				and (raw_seq,coalesce(receipt_seq,0),delivery_guid) <= ($5,$6,$7))`,
 			c.epoch, s.Publisher.CopyStream(), int64(stream.FirstSeq), through,
 			c.after.raw, c.after.receipt, c.after.guid).Scan(&wrap)
