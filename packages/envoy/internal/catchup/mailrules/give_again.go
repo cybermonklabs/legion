@@ -97,6 +97,7 @@ func AdvanceReplay(open *ReplayStretch, receipts []ReplayReceipt) *ReplayStretch
 }
 
 // ReplayCopyFacts supplies the current judgement, never a cached permission.
+// State is absent only when all three servers explicitly report that they lack the copy.
 type ReplayCopyFacts struct {
 	Seq        uint64
 	LogAt      int64
@@ -107,11 +108,12 @@ type ReplayCopyFacts struct {
 }
 
 // JudgeReplayCopy never gives old daemon instructions or project-removal commands again.
+// An absent copy is skipped; an unanswered copy waits regardless of its age.
 func JudgeReplayCopy(stretch ReplayStretch, copy ReplayCopyFacts) string {
 	if copy.Seq < stretch.Next || copy.Seq > stretch.To {
 		return "outside"
 	}
-	if copy.State == "ended" || copy.Kind == "project_removed" || copy.Daemon || copy.Visibility == "deny" {
+	if copy.State == "ended" || copy.State == "absent" || copy.Kind == "project_removed" || copy.Daemon || copy.Visibility == "deny" {
 		return "skip"
 	}
 	if copy.State != "present" || copy.LogAt == 0 {

@@ -110,6 +110,29 @@ func TestAJoinedGapStaysAtTheLaterMembersPlace(t *testing.T) {
 	if !reflect.DeepEqual(open, before) || len(ConfirmGaps(got.Gaps, gapReceipts(open[20], open[30]))) != 32 {
 		t.Fatal("joining changed the input or an old receipt ended the joined gap")
 	}
+	rest := fullGapRecord()
+	older := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", LastLost: 4, Since: 20}
+	next = Gap{ID: gapThree, Kind: "lost", Session: "a", MailboxID: "other", LastLost: 9, Since: 10}
+	for _, tc := range []struct {
+		name  string
+		later Gap
+		want  GapDecision
+	}{
+		{"new loss of another mailbox", Gap{ID: gapTwo, Kind: "lost", Session: "a", MailboxID: "m", LastLost: 7, Since: 50}, GapDecision{Gaps: slices.Concat(rest[:10], rest[11:20], []Gap{joined}, rest[21:], []Gap{next}), Write: true}},
+		{"new loss without an older pair", Gap{ID: gapTwo, Kind: "lost", Session: "b", MailboxID: "m", LastLost: 7, Since: 50}, GapDecision{Retry: true, LogError: true, GapsFull: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			open := fullGapRecord()
+			open[10], open[20] = older, tc.later
+			before := slices.Clone(open)
+			if got := AddGap(open, next, joined.ID); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+			if !reflect.DeepEqual(open, before) {
+				t.Fatal("overflow changed the input")
+			}
+		})
+	}
 }
 
 func TestAnOpenStartIsNotPartOfAGapsReceiptName(t *testing.T) {
@@ -317,6 +340,31 @@ func TestAFanoutGapIsTheCopyBeforeALoss(t *testing.T) {
 	since, open = LostGapStart(900000000, nil)
 	if since != 640800000 || !open {
 		t.Fatalf("an unbounded loss did not cover older mail: %d, %v", since, open)
+	}
+}
+
+func TestOnlySubagentMailBeforeListGivesAFanoutGapASureStart(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		open   bool
+	}{
+		{"stood_still", true},
+		{"log_lost", true},
+		{"bucket_lost", true},
+		{"list_missing", true},
+		{"before_first_copy", true},
+		{"list_chain_broken", true},
+		{"chain_not_readable", true},
+		{"row_lost", true},
+		{"subagent_mail_before_list", false},
+		{"reason_of_a_later_release", true},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			since, open := FanoutGapStart(tc.reason, 1234)
+			if since != 1234 || open != tc.open {
+				t.Fatalf("got %d, %v; want 1234, %v", since, open, tc.open)
+			}
+		})
 	}
 }
 

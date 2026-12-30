@@ -84,7 +84,7 @@ func TestSparseReplayReceiptsPassThroughApplyReceipt(t *testing.T) {
 }
 
 func TestReplayJudgesEachCopyNow(t *testing.T) {
-	stretch := ReplayStretch{Next: 1, To: 9, Since: 10}
+	stretch := ReplayStretch{Next: 1, To: 9, Since: 10, GivenAt: 1}
 	for _, tc := range []struct {
 		name string
 		copy ReplayCopyFacts
@@ -93,6 +93,8 @@ func TestReplayJudgesEachCopyNow(t *testing.T) {
 		{"message", ReplayCopyFacts{Seq: 1, LogAt: 10, State: "present", Visibility: "allow"}, "copy"},
 		{"old", ReplayCopyFacts{Seq: 1, LogAt: 9, State: "present"}, "skip"},
 		{"ended", ReplayCopyFacts{Seq: 1, State: "ended"}, "skip"},
+		{"absent on all three servers", ReplayCopyFacts{Seq: 1, State: "absent"}, "skip"},
+		{"unanswered copy of an old showing", ReplayCopyFacts{Seq: 1, LogAt: 1, State: "unanswered", Visibility: "allow"}, "later"},
 		{"hidden", ReplayCopyFacts{Seq: 1, LogAt: 10, Visibility: "deny"}, "skip"},
 		{"unread right", ReplayCopyFacts{Seq: 1, LogAt: 10, State: "present"}, "later"},
 		{"unread copy without time", ReplayCopyFacts{Seq: 1, State: "unread"}, "later"},
