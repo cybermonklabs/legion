@@ -9,12 +9,15 @@ go_library(
         "dead_other.go",
         "later_migrations.go",
         "logindb.go",
+        "test_time.go",
+        "turn.go",
         "tx.go",
     ],
     embedsrcs = glob(["migrations/**"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/cipher/logindb",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/pgdsn",
@@ -41,6 +44,7 @@ go_test(
         "pool_test.go",
         "quiet_test.go",
         "silent_test.go",
+        "turn_test.go",
     ],
     embed = [":logindb"],
     services = ["postgres"],

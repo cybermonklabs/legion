@@ -1,0 +1,14 @@
+# nats-session-path-login-ended-copy-serves-for-ever: a copy that ended without its drain counts as serving for ever.
+# package: ./cmd/cipherd/
+# must fail: TestACopyWithoutTheLoginsTablesStaysOutWhileAnotherOneServes/the-key-cannot-be-read-and-the-older-one-is-killed
+--- a/packages/envoy/internal/cipher/store/policy_revisions.go
++++ b/packages/envoy/internal/cipher/store/policy_revisions.go
+@@ -183,7 +183,7 @@
+ 	var found bool
+ 	err := s.Pool.QueryRow(ctx, `select exists (select from policy_replicas
+ 		where serves = $1 and serving and profile_generation = $2 and profile_file_digest = $3 and configuration_digest = $4
+-			and seen_at + live_for >= clock_timestamp())`,
++			and seen_at is not null)`,
+ 		serves, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest).Scan(&found)
+ 	return found, err
+ }
