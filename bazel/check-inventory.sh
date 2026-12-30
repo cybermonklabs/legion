@@ -168,9 +168,9 @@ if [[ -s $scratch/changed ]]; then
   graph_for_head=$scratch/candidate.rules
   graph_for_base=$scratch/comparison.rules
   base_tree=$scratch/base-tree
-  git worktree add --quiet --detach "$head_tree" "$head" || unknown 'could not check out the candidate'
+  GIT_LFS_SKIP_SMUDGE=1 git worktree add --quiet --detach "$head_tree" "$head" || unknown 'could not check out the candidate'
   own_trees+=("$head_tree")
-  git worktree add --quiet --detach "$base_tree" "$base" || unknown 'could not check out the comparison base'
+  GIT_LFS_SKIP_SMUDGE=1 git worktree add --quiet --detach "$base_tree" "$base" || unknown 'could not check out the comparison base'
   own_trees+=("$base_tree")
   base_bazel=$scratch/base-bazel
   printf 'common "--repo_contents_cache=%s"\n' "$scratch/base-repo-contents" > "$scratch/base.bazelrc"
@@ -224,6 +224,23 @@ SH
     git show "$base:$path" > "$head_tree/$path" || unknown "could not read $path at $base"
     [[ $mode != 100755 ]] || chmod +x "$head_tree/$path"
   done < "$scratch/checkers"
+  shard_base=2121ea9672b281b644972373e0ce0eab79e9347c
+  shard_change=face9e6d26dc98f7212fa80f733cd1439d54cde8
+  shard_blob=7851135139275001dbfdd85dc9a451a5468ee48f
+  if [[ $base == "$shard_base" ]]; then
+    if git merge-base --is-ancestor "$shard_change" "$head"; then
+      git show "$shard_change:bazel/slow_tests.py" > "$scratch/shard-checker" ||
+        unknown 'could not read the merged slow-test checker for moved shards'
+      [[ $(git hash-object "$scratch/shard-checker") == "$shard_blob" ]] ||
+        unknown 'the moved-shard checker does not match its reviewed contents'
+      for tree in "$head_tree" "$base_tree"; do
+        cp "$scratch/shard-checker" "$tree/bazel/slow_tests.py" || unknown 'could not install the moved-shard checker'
+      done
+      printf 'test inventory: replay moved shards with bazel/slow_tests.py from %s on both trees; comparison base %s\n' "$shard_change" "$base"
+    elif (( $? != 1 )); then
+      unknown 'could not check the ancestry of the moved-shard checker'
+    fi
+  fi
   base_blob=$(git rev-parse --verify "$base:bazel/test-inventory.sh") ||
     unknown "the inventory of $base has no committed script"
   git cat-file blob "$base_blob" > "$scratch/base-inventory" || unknown "could not read the inventory of $base"
@@ -257,9 +274,11 @@ readonly new_findings
 candidate_matches_head() {
   local extra
   [[ $(git rev-parse --verify HEAD) == "$head" ]] &&
-    git diff --quiet "$head" -- &&
-    extra=$(git ls-files --others --exclude=node_modules --exclude=/.jj --exclude=/.worktrees \
-      --exclude='**/__pycache__/*.pyc') && [[ -z $extra ]]
+    git ls-files -v | LC_ALL=C awk '!/^H / { exit 1 }' &&
+    git ls-files -z | git check-attr -z --stdin --all | LC_ALL=C awk -v RS='\0' 'NR % 3 == 2 && $0 == "filter" { exit 1 }' &&
+    git -c core.fsmonitor=false -c core.checkStat=default -c core.trustctime=true diff --quiet "$head" -- &&
+    extra=$(git ls-files --others --exclude=node_modules/ --exclude=/.jj/ --exclude=/.worktrees/) &&
+    [[ -z $extra ]]
 }
 
 candidate_scratch=$(mktemp -d)

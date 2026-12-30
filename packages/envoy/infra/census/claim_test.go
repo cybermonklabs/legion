@@ -29,7 +29,7 @@ func TestStartHoldClaimPreservesSameHoldAndScheduledHistory(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newStartWorld(t)
-			w.req.HoldID = "own"
+			holdOwnRow(t, w)
 			first := w.deps.clock.Now()
 			name := "nats-census-read"
 			if tc.scheduled {
@@ -87,7 +87,7 @@ func TestStartHoldClaimPreservesSameHoldAndScheduledHistory(t *testing.T) {
 
 func TestStartUIDConflictNeverForceDeletesReplacement(t *testing.T) {
 	w := newStartWorld(t)
-	w.req.HoldID = "own"
+	holdOwnRow(t, w)
 	var deletes []metav1.DeleteOptions
 	w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs") {

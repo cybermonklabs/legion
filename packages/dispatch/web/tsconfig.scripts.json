@@ -6,7 +6,12 @@
     "rootDir": "../../..",
     "outDir": "../.tsbuild/scripts"
   },
-  "files": ["../../../scripts/third-party-notices.ts"],
+  "files": [
+    "../../../scripts/third-party-notices.ts",
+    "../../design/checks/built-css-tokens.ts",
+    "../../design/checks/css-source.ts",
+    "src/theme/fixtures/colours-main.json"
+  ],
   "include": [
     "scripts/**/*.ts",
     "scripts/**/*.tsx",
