@@ -11,11 +11,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -89,6 +93,79 @@ func TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 			requireTwoViewerReads(t, rig.Served, hook, path+" as "+apitest.BrokerTestPerson, func() int {
 				return rig.AsPerson(t, http.MethodGet, path, nil).Code
 			})
+		})
+	}
+}
+
+// A reader who sees none of the project a search names is answered by keywords alone, with no
+// embedding, on the read of what it sees before the search's transaction. Where the project is
+// given to it between that read and the transaction, the search runs by meaning too: its answer
+// holds the issue that only its meaning finds beside the one its words find, or it would leave the
+// first out and name no reason.
+func TestASearchOfAProjectGivenToItsReaderHoldsWhatItFindsByMeaning(t *testing.T) {
+	t.Parallel()
+	const byMeaning = "A lantern for the harbour"
+	for _, search := range []struct {
+		name, path string
+		past       bool
+	}{
+		{"v1 search", "/api/v1/search", false},
+		{"v2 search results", "/api/v2/search-results", false},
+		{"v1 search at a past time", "/api/v1/search", true},
+	} {
+		t.Run(search.name, func(t *testing.T) {
+			t.Parallel()
+			hook := &apitest.AfterTheViewerRead{}
+			embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
+				snapshotSearchWord: apitest.QueryVector(), byMeaning: apitest.AngledVector(0.9, 2),
+			}}
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+				Tracer: hook, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder},
+			})
+			apitest.SeedSnapshotReader(t, rig.Database)
+			wordsFind := rig.Issue(t, apitest.PrivateTestProject, snapshotSearchWord+" orrery", nil)
+			meaningFinds := rig.Issue(t, apitest.PrivateTestProject, byMeaning, nil)
+			rig.MakePrivate(t)
+			apitest.ProcessAllPending(t, rig.Database, embedder)
+			testserver.AwaitQuietDatabase(t, rig.Database, false)
+			path := search.path + "?" + url.Values{"q": {snapshotSearchWord}, "project": {apitest.PrivateTestProject}}.Encode()
+			if search.past {
+				cut := apitest.DatabaseCut(t, rig.Database)
+				apitest.FillTextVersionsPast(t, rig.Database, cut)
+				path = testserver.WithAsOf(t, path, cut)
+			}
+			ask := func() (answer string, embeddings int) {
+				embedder.CallsMu.Lock()
+				before := embedder.Calls
+				embedder.CallsMu.Unlock()
+				response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s as %s: %d %s", path, apitest.SnapshotReader, response.Code, response.Body.String())
+				}
+				embedder.CallsMu.Lock()
+				defer embedder.CallsMu.Unlock()
+				return response.Body.String(), embedder.Calls - before
+			}
+			if answer, embeddings := ask(); embeddings != 0 || strings.Contains(answer, wordsFind) || strings.Contains(answer, meaningFinds) {
+				t.Errorf("%s as %s, who may not read %s, embedded its words %d times and answered %s, want no embedding and nothing of the project",
+					path, apitest.SnapshotReader, apitest.PrivateTestProject, embeddings, answer)
+			}
+			hook.Act = func() {
+				apitest.AccessWrite(t, rig.Database, "give the project to every member", func(tx pgx.Tx) error {
+					_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, model.ProjectPublic,
+						model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
+					return err
+				})
+			}
+			hook.Armed.Store(true)
+			answer, embeddings := ask()
+			if !hook.Ran.Load() {
+				t.Fatalf("%s as %s read nothing of what its caller sees, so nothing was given to it: %s", path, apitest.SnapshotReader, answer)
+			}
+			if !strings.Contains(answer, wordsFind) || !strings.Contains(answer, meaningFinds) || embeddings == 0 || strings.Contains(answer, `"degraded"`) {
+				t.Errorf("%s as %s, who was given %s before the search's transaction, embedded its words %d times and answered %s, want %s, which its words find, and %s, which its meaning finds, and no mark",
+					path, apitest.SnapshotReader, apitest.PrivateTestProject, embeddings, answer, wordsFind, meaningFinds)
+			}
 		})
 	}
 }

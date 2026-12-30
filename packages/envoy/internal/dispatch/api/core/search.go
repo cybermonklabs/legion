@@ -1414,13 +1414,19 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.Limit, Offset: parameters.Offset}, nil
 		}
 	}
+	return s.runSearchPath(ctx, trace, parameters)
+}
+
+func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, parameters SearchParameters) (displaymodel.SearchResponse, error) {
 	run := s.runKeywordOnlyDegraded
 	busy := false
 	switch {
 	case parameters.KeywordsOnly:
 		run = s.runKeywordsOnly
-	case parameters.wordsAloneAtACut(), parameters.Project != "" && !parameters.Viewer.Reads(parameters.Project):
+	case parameters.wordsAloneAtACut():
 		run = s.runKeywordsOnly
+	case parameters.Project != "" && !parameters.Viewer.Reads(parameters.Project):
+		run = s.runHiddenProject
 	case s.Deps.Embedder == nil:
 		trace.noteNoEmbedder()
 	default:
@@ -1461,7 +1467,12 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 		}
 	}
 	trace.startStatement(searchStepStatement)
-	response, err = run(ctx, parameters)
+	response, err := run(ctx, parameters)
+	var shown *searchProjectShown
+	if errors.As(err, &shown) {
+		parameters.Viewer = shown.viewer
+		return s.runSearchPath(ctx, trace, parameters)
+	}
 	if err != nil {
 		err = SearchFailed(ctx, err)
 	}
@@ -1625,6 +1636,17 @@ func (s *Server) runKeywordsOnly(ctx context.Context, parameters SearchParameter
 	return s.RunKeywordSearch(ctx, parameters, s.StatementBound())
 }
 
+type searchProjectShown struct{ viewer model.Viewer }
+
+func (*searchProjectShown) Error() string {
+	return "api: a project the search names became readable while the search ran"
+}
+
+func (s *Server) runHiddenProject(ctx context.Context, parameters SearchParameters) (displaymodel.SearchResponse, error) {
+	parameters.hiddenProject = true
+	return s.runKeywordsOnly(ctx, parameters)
+}
+
 func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(parameters.Viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -1637,6 +1659,9 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if ctx, parameters.Viewer, err = SnapshotViewerOf(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
+	}
+	if parameters.hiddenProject && parameters.Viewer.Reads(parameters.Project) {
+		return displaymodel.SearchResponse{}, &searchProjectShown{viewer: parameters.Viewer}
 	}
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
