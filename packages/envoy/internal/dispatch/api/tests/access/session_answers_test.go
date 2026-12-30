@@ -21,7 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 
@@ -1170,18 +1170,18 @@ type refusingOutboxPublisher struct {
 	refusedPast int
 }
 
-func (p *refusingOutboxPublisher) WindowUntil(func() time.Time) bus.Sender { return p }
+func (p *refusingOutboxPublisher) WindowUntil(func() time.Time) envoybustest.Sender { return p }
 
 func (p *refusingOutboxPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	if len(item.Payload) <= p.refusedPast {
 		return p.RecordingOutboxPublisher.PublishAsync(item)
 	}
 	refused := make(chan error, 1)
-	refused <- fmt.Errorf("%w: a payload of %d bytes against a maximum of %d", bus.ErrTooLarge, len(item.Payload), p.refusedPast)
+	refused <- fmt.Errorf("%w: a payload of %d bytes against a maximum of %d", envoybustest.ErrTooLarge, len(item.Payload), p.refusedPast)
 	return refused
 }
 
-func (p *refusingOutboxPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *refusingOutboxPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return p.PublishAsync(item)
 }
 

@@ -11,8 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -41,10 +40,10 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, url := testnats.Start(t)
-			bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+			envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 			hold := testnats.StartHandshakeHold(t, url)
-			publisher, err := bus.Connect([]string{hold.URL()}, bus.WithConnectInBackground(),
-				bus.WithSilentCutDetection(), bus.WithPublishAcknowledgementClock(clocktest.Held()))
+			publisher, err := envoybustest.Connect([]string{hold.URL()}, envoybustest.WithConnectInBackground(),
+				envoybustest.WithSilentCutDetection(), envoybustest.WithPublishAcknowledgementClock(clocktest.Held()))
 			if err != nil {
 				t.Fatalf("connect the publisher: %v", err)
 			}
