@@ -12,6 +12,7 @@ import {
   readLedgerLocation,
   writeLedgerLocation,
 } from "../../../skills/owner-proxy/scripts/lib/lifecycle-location.ts";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const session = "00000000-0000-0000-0000-000000000001";
@@ -67,13 +68,14 @@ async function fixture(mode: "shadow" | "decide" = "shadow") {
         })
       );
     }
-    async function invoke(command: string) {
+    async function invoke(command: string, attest = false) {
       const child = Bun.spawn([process.execPath, cli, command, "--config", path], {
         env: {
           ...process.env,
           OMP_SESSION_ID: session,
           DISPATCH_URL: "http://127.0.0.1:1",
           OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: undefined,
+          ...(attest && attestDispatchFixture(dir, "http://127.0.0.1:1")),
           XDG_STATE_HOME: dir,
         },
         stdout: "pipe",
@@ -97,16 +99,17 @@ test("moves the complete history before activating the destination and keeps a s
   const rig = await fixture();
   try {
     const expected = await rig.source.readDays();
-    expect(await rig.invoke("start")).toMatchObject({
+    rig.config(true);
+    expect(await rig.invoke("start", true)).toMatchObject({
       code: 1,
       answer: { error: expect.stringContaining("switch-ledger") },
     });
-    expect(await rig.invoke("wake")).toMatchObject({
+    expect(await rig.invoke("wake", true)).toMatchObject({
       code: 1,
       answer: { error: expect.stringContaining("switch-ledger") },
     });
     await rig.target.append(rig.start);
-    expect(await rig.invoke("switch-ledger")).toMatchObject({
+    expect(await rig.invoke("switch-ledger", true)).toMatchObject({
       code: 0,
       answer: { ledger: rig.to, copied: 6 },
     });
@@ -118,7 +121,7 @@ test("moves the complete history before activating the destination and keeps a s
       { from: rig.from, to: rig.to, start_id: rig.start.id, graph_records: "dispatch://GRAPH" },
     ]);
     writeLedgerLocation(rig.path, rig.from);
-    expect(await rig.invoke("switch-ledger")).toMatchObject({
+    expect(await rig.invoke("switch-ledger", true)).toMatchObject({
       code: 0,
       answer: { ledger: rig.to },
     });
@@ -204,13 +207,16 @@ test.each(["current", "retired", "historical"] as const)(
         project: "EXAMPLE",
         revision: 9,
         mode: "decide",
-        arrived: at,
+        arrived: new Date(Date.parse(cutoff) + 1).toISOString(),
         free_at: null,
         entry_id: null,
       };
       const facts = {
         subject: DISPATCH_QUESTION_SUBJECT,
-        evidence: [{ link: work.item, text: "The restore is scoped to the test queue." }],
+        evidence: [
+          { link: work.item, text: "The restore is scoped to the test queue." },
+          { link: "dispatch://EXAMPLE-1", text: '{"resolved_repo":null}' },
+        ],
       };
       const first = {
         verdict: "act",
@@ -268,7 +274,7 @@ test.each(["current", "retired", "historical"] as const)(
       writeFileSync(
         join(packetDir, "facts.json"),
         JSON.stringify({
-          item: { ...work, evidence_at: cutoff },
+          item: { ...work, issue: "EXAMPLE-1", evidence_at: cutoff },
           facts,
           withheld: [],
         })

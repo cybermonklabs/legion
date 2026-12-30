@@ -3,6 +3,7 @@ import { checkWakeDeadline } from "../../lib/wake-deadline.ts";
 import type { EventIndexRow, Source, SourceEvent, SourceScope } from "../registry.ts";
 import { readDispatchInbox } from "./inbox-source.ts";
 import {
+  isAskLifecycleEvent,
   type ShadowDispatchFallback,
   shadowEventDetail,
   shadowEventKind,
@@ -68,22 +69,28 @@ export async function readDispatchEventIndex(
     const type = text(row?.type);
     if (id <= prior) throw new Error("Dispatch event IDs are invalid or out of order");
     prior = id;
-    if (!type) return { id, type: "", decodeError: `Dispatch event ${id} has no valid type` };
     const legacy = fallback && row && Object.hasOwn(row, "payload") ? fallback : undefined;
-    const kind = legacy ? shadowEventKind(type, row) : text(row?.kind);
+    const wireKind = text(row?.kind);
+    const kind =
+      legacy && type
+        ? shadowEventKind(type, row)
+        : wireKind === "approval" || wireKind === "question"
+          ? wireKind
+          : undefined;
     const project = text(row?.project);
-    if (
-      !legacy &&
-      ((row?.kind !== undefined && kind !== "approval" && kind !== "question") ||
-        (row?.project !== undefined && !project))
-    ) {
-      return { id, type, decodeError: `Dispatch event ${id} has invalid scope metadata` };
-    }
-    return {
+    const eligibility = {
       id,
-      type,
+      type: type ?? "",
       ...(kind && { kind }),
       ...(project && { project }),
+    };
+    if (!type) return { ...eligibility, decodeError: `Dispatch event ${id} has no valid type` };
+    const invalidKind = !kind && (row?.kind !== undefined || isAskLifecycleEvent(type));
+    if (!legacy && (invalidKind || (row?.project !== undefined && !project))) {
+      return { ...eligibility, decodeError: `Dispatch event ${id} has invalid scope metadata` };
+    }
+    return {
+      ...eligibility,
       ...(legacy && kind && row && { shadowDetail: { row, pageUrl: legacy.receiptUrl(route) } }),
     };
   });

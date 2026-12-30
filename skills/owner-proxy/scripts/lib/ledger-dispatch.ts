@@ -1,15 +1,18 @@
-import {
-  captureCommand,
-  captureDispatchLedgerCommand,
-  captureDispatchLedgerCreate,
-  type DispatchGet,
-  dispatchApiAnswer,
-  dispatchCreateKey,
-} from "./commands.ts";
-import { dispatchCreateAttempt } from "./dispatch-create-attempt.ts";
+import { captureDispatchLedgerCommand, type DispatchGet } from "./commands.ts";
+import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import { datedDays } from "./entry-format.ts";
 import { field, stringField } from "./json.ts";
 import type { LedgerBackend, LedgerSnapshot } from "./ledger.ts";
+import {
+  createProjectDay,
+  type DayCreateResult,
+  DispatchLedgerCreateUnknown,
+  dayHeading,
+  dayOfDocument,
+  dispatchLedgerGet,
+  ledgerCommandTimeoutMs,
+  readCanonicalProjectDay,
+} from "./ledger-day-create.ts";
 import {
   type CommandText,
   type RecordDocument,
@@ -19,8 +22,16 @@ import {
   recordSectionPlacement,
   recordSlug,
 } from "./record-doc.ts";
+import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 type Scope = "issue" | "project";
+
+function createDetail(created: DayCreateResult): string {
+  if ("text" in created) return created.text || "New day did not read back";
+  return created.status === "uncertain"
+    ? created.detail
+    : `New day did not read back (${created.status})`;
+}
 interface Edit {
   scope: Scope;
   key: string;
@@ -31,39 +42,13 @@ interface Edit {
 }
 export interface DispatchLedgerDeps {
   get: DispatchGet;
-  create(project: string, name: string, content: string): Promise<CommandText>;
+  create(project: string, name: string, content: string): Promise<DayCreateResult>;
   insert(edit: Edit): Promise<CommandText>;
 }
 
-const timeoutMs = 30_000;
 const dispatch: DispatchLedgerDeps = {
-  async get(path) {
-    const result = await captureCommand(["dispatch", "api", "--path", path], { timeoutMs });
-    return dispatchApiAnswer(result.code, result.stdout, result.stderr);
-  },
-  async create(project, name, content) {
-    const day = /^owner-proxy-record-(\d{4}-\d\d-\d\d)\.md$/.exec(name)?.[1];
-    if (!/^[A-Z][A-Z0-9]*$/.test(project) || !day || content !== `# Owner proxy record ${day}\n`) {
-      throw new Error("Unknown Dispatch ledger document create");
-    }
-    const attempt = await dispatchCreateAttempt(
-      `/api/v1/projects/${project}/artifacts`,
-      dispatchCreateKey("ledger-day", project, day),
-      { name, content }
-    );
-    if (!attempt.replayable) {
-      return { ok: false, text: "The Dispatch ledger create replay window has expired" };
-    }
-    const result = await captureDispatchLedgerCreate(
-      project,
-      stringField(attempt.body, "name"),
-      stringField(attempt.body, "content"),
-      attempt.key,
-      attempt.actor,
-      { timeoutMs, beforeSpawn: attempt.beforeSpawn }
-    );
-    return { ok: result.code === 0, text: (result.stderr || result.stdout).trim() };
-  },
+  get: dispatchLedgerGet,
+  create: createProjectDay,
   async insert(edit) {
     const result = await captureDispatchLedgerCommand(
       [
@@ -79,7 +64,7 @@ const dispatch: DispatchLedgerDeps = {
         "-",
       ],
       {
-        timeoutMs,
+        timeoutMs: ledgerCommandTimeoutMs,
         stdin: JSON.stringify([{ op: "insert", after: edit.after, markdown: edit.markdown }]),
       }
     );
@@ -100,7 +85,11 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
   const dated = slug !== undefined;
 
   async function readExisting(day: string): Promise<RecordDocument | null> {
-    if (scope === "project") return readRecordDocument(deps.get, key, slug ?? recordSlug(day), ref);
+    if (scope === "project") {
+      return slug
+        ? readRecordDocument(deps.get, key, slug, ref)
+        : readCanonicalProjectDay(deps.get, key, day, ref);
+    }
     const response = await deps.get(`/api/v1/issues/${key}/artifacts/${slug}`);
     const id = stringField(response.body, "id");
     if (response.status !== 200 || !id || field(response.body, "kind") !== "doc") {
@@ -121,9 +110,8 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
         throw new Error(`Could not list ledger documents of ${ref}`);
       return response.body.flatMap((artifact) => {
         const day =
-          field(artifact, "kind") === "doc" &&
-          /^owner-proxy-record-(\d{4}-\d\d-\d\d)\.md$/.exec(stringField(artifact, "name"));
-        return day ? [day[1] as string] : [];
+          field(artifact, "kind") === "doc" && dayOfDocument(stringField(artifact, "name"));
+        return day ? [day] : [];
       });
     },
     async read(day) {
@@ -134,10 +122,23 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
     },
     async insert(snapshot: LedgerSnapshot, day, section, rendered) {
       if (!snapshot.token && !dated) {
-        const created = await deps.create(key, recordName(day), `# Owner proxy record ${day}\n`);
-        return (await readExisting(day))
-          ? { status: "stale" }
-          : { status: "ambiguous", reason: created.text || "New day did not read back" };
+        const created = await deps.create(key, recordName(day), dayHeading(day));
+        if ("status" in created && created.status === "refused") {
+          throw new DispatchCreateRefused(created.code);
+        }
+        const expired = "status" in created && created.status === "expired" ? created : undefined;
+        const canonical = await readExisting(day).catch((error: unknown) => {
+          if (!expired || error instanceof WakeDeadlineExceeded) throw error;
+          return null;
+        });
+        if (canonical) {
+          if ("confirm" in created) await created.confirm();
+          return { status: "stale" };
+        }
+        if (expired) {
+          throw new DispatchLedgerCreateUnknown(expired.key, `${ref}/artifact/${recordSlug(day)}`);
+        }
+        return { status: "ambiguous", reason: createDetail(created) };
       }
       const doc = snapshot as RecordDocument;
       const answer = await deps.insert({

@@ -5,7 +5,12 @@ import {
   reportFields,
   reportTargets,
 } from "./failure-report.ts";
-import { type PendingReport, planBatches, unrecordedReports } from "./failure-report-journal.ts";
+import { type PendingReport, planBatches } from "./failure-report-journal.ts";
+import {
+  legacyBudgetOmission,
+  legacyReportIdentity,
+  recoverReportJournal,
+} from "./failure-report-recovery.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 import type { WakeEntry, WakeState } from "./wake-state.ts";
 
@@ -25,7 +30,9 @@ export async function sendWakeReport(
       errors: [error instanceof Error ? error.message : String(error)],
     };
   });
-  await state.append(reportFields(failure, attempt, retryOf));
+  if (!(previous?.ownerUnknown && attempt.ownerUnknown)) {
+    await state.append(reportFields(failure, attempt, retryOf));
+  }
   state.reports.push(failure);
 }
 
@@ -37,33 +44,88 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+function reportAliases(records: readonly WakeEntry[]): Map<string, string> {
+  const aliases = new Map<string, string>();
+  for (const entry of records) {
+    if (entry.type !== "report") continue;
+    const key = text(entry.delivery_key);
+    if (!key) continue;
+    aliases.set(entry.id, key);
+    const retryOf = text(entry.report_retry_of);
+    if (retryOf) aliases.set(retryOf, key);
+  }
+  return aliases;
+}
+
 export function* pendingReports(
   records: readonly WakeEntry[],
-  includeBatched = false
+  includeBatched = false,
+  legacyMessages: ReadonlyMap<string, string> = new Map()
 ): Generator<PendingReport> {
-  const latest = new Map<string, WakeEntry>();
-  for (const entry of records) {
-    if (entry.type === "report" && Array.isArray(entry.delivery_pending)) {
-      latest.set(text(entry.report_retry_of) ?? entry.id, entry);
+  const aliases = reportAliases(records);
+  const latest = new Map<
+    string,
+    {
+      entry: WakeEntry;
+      retryOf: string;
+      receipt?: string;
+      unknown?: boolean;
+      refusalCode?: string;
     }
+  >();
+  const batched = new Set<string>();
+  const receipted = new Set<string>();
+  for (const entry of records) {
+    if (entry.type !== "report") continue;
+    if (Array.isArray(entry.report_batch_members)) {
+      for (const id of entry.report_batch_members) {
+        if (typeof id === "string") batched.add(aliases.get(id) ?? id);
+      }
+    }
+    if (!Array.isArray(entry.delivery_pending)) continue;
+    const retryOf = text(entry.report_retry_of) ?? entry.id;
+    const family = text(entry.delivery_key) ?? aliases.get(retryOf) ?? retryOf;
+    const previous = latest.get(family);
+    const confirmed = entry.owner_delivered === true ? text(entry.owner_receipt) : undefined;
+    if (confirmed) {
+      const identity = legacyReportIdentity(entry);
+      if (identity) receipted.add(identity);
+    }
+    latest.set(family, {
+      entry,
+      retryOf,
+      receipt: confirmed || previous?.receipt,
+      unknown: entry.state === "unknown" || previous?.unknown,
+      refusalCode: text(entry.delivery_refusal_code) || previous?.refusalCode,
+    });
   }
-  const batched = new Set(
-    [...latest.values()].flatMap(({ report_batch_members }) =>
-      Array.isArray(report_batch_members) ? report_batch_members : []
-    )
-  );
-  for (const [retryOf, entry] of latest) {
-    if (!includeBatched && batched.has(retryOf)) continue;
+  for (const [family, { entry, retryOf, receipt, unknown, refusalCode }] of latest) {
+    if (!includeBatched && batched.has(family)) continue;
+    const legacy = legacyBudgetOmission(entry);
+    const identity = legacy ? legacyReportIdentity(entry) : undefined;
+    const ownerDone = Boolean(receipt || refusalCode || (identity && receipted.has(identity)));
     const type = text(entry.failure_type);
-    const message = text(entry.message);
-    const pending = (entry.delivery_pending as unknown[]).filter(reportTarget);
+    const message =
+      text(entry.message) ??
+      (legacy
+        ? (legacyMessages.get(entry.id) ??
+          [
+            "The previous wake omitted this report at the Dispatch post limit. Its saved message could not be matched.",
+            ...(entry.failure_session
+              ? [`Original session: ${text(entry.failure_session) ?? ""}`]
+              : []),
+          ].join("\n\n"))
+        : undefined);
+    const pending = (
+      legacy ? ["owner" as const] : (entry.delivery_pending as unknown[]).filter(reportTarget)
+    ).filter((target) => !ownerDone || target !== "owner");
     if (!type || message === undefined || !pending.length) continue;
     const batchMembers = Array.isArray(entry.report_batch_members)
       ? entry.report_batch_members.filter((id): id is string => typeof id === "string")
       : undefined;
     yield {
       retryOf,
-      omitted: entry.delivery_omitted === true,
+      omitted: !unknown && entry.delivery_omitted === true,
       failure: {
         type,
         message,
@@ -76,12 +138,15 @@ export function* pendingReports(
       },
       previous: {
         ownerDelivered:
-          typeof entry.owner_delivered === "boolean"
+          receipt !== undefined ||
+          (typeof entry.owner_delivered === "boolean"
             ? entry.owner_delivered
-            : entry.state === "reported",
-        ownerReceipt: text(entry.owner_receipt),
+            : entry.state === "reported"),
+        ownerReceipt: receipt ?? text(entry.owner_receipt),
+        ownerUnknown: !ownerDone && unknown,
+        refusalCode: receipt ? undefined : refusalCode,
         destination: text(entry.delivery_destination),
-        deliveryKey: text(entry.delivery_key),
+        deliveryKey: text(entry.delivery_key) ?? aliases.get(retryOf),
         locallyRecorded: entry.delivery_route === "local",
         askId: text(entry.ask_id),
         pending,
@@ -95,12 +160,20 @@ export async function retryWakeReports(
   include: (failure: ProxyFailure) => boolean = () => true
 ): Promise<void> {
   const config = state.runtime.config;
+  const recovery = config ? await recoverReportJournal(config, state.records) : undefined;
+  const aliases = reportAliases(state.records);
+  const recorded = new Set(aliases.values());
   const reports = [
-    ...pendingReports(state.records),
-    ...(config ? await unrecordedReports(config, state.records) : []),
+    ...pendingReports(state.records, false, recovery?.legacyMessages),
+    ...(recovery?.reports ?? []).filter(
+      ({ previous }) => !previous.deliveryKey || !recorded.has(previous.deliveryKey)
+    ),
   ];
   const original = new Map(
-    [...pendingReports(state.records, true)].map((row) => [row.retryOf, row.failure])
+    [...pendingReports(state.records, true, recovery?.legacyMessages)].map((row) => [
+      aliases.get(row.retryOf) ?? row.retryOf,
+      row.failure,
+    ])
   );
   const groups = new Map<string, PendingReport[]>();
   const retries: PendingReport[] = [];
@@ -109,7 +182,7 @@ export async function retryWakeReports(
     if (
       !include(failure) &&
       !failure.batchMembers?.some((id) => {
-        const member = original.get(id);
+        const member = original.get(aliases.get(id) ?? id);
         return member !== undefined && include(member);
       })
     )

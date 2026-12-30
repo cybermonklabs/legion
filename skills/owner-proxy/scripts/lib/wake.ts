@@ -18,7 +18,12 @@ import { judgeDirectory } from "./judge-runtime.ts";
 import { pruneJudgeTranscripts } from "./judge-transcripts.ts";
 import { openLedger } from "./ledger.ts";
 import { readGrantProjectRepositories, stopForConfigError } from "./lifecycle.ts";
-import { requireCurrentLedger, requireReportDestination } from "./lifecycle-location.ts";
+import {
+  requireCurrentLedger,
+  requireReportDestination,
+  withLedgerLocationLock,
+} from "./lifecycle-location.ts";
+import { wakeDayReports } from "./wake-day-reports.ts";
 import {
   checkWakeDeadline,
   WakeDeadlineExceeded,
@@ -65,7 +70,9 @@ function judgeRunning(session: string): boolean {
 export async function wakeCommand(args: string[], configPath?: string) {
   const now = new Date();
   try {
-    return await withWakeDeadline({}, () => runWakeCommand(args, configPath, now));
+    return await withWakeDeadline({}, () =>
+      withLedgerLocationLock(configPath, false, () => runWakeCommand(args, configPath, now))
+    );
   } catch (error) {
     if (error instanceof WakeDeadlineExceeded) return expiredWake();
     throw error;
@@ -90,7 +97,8 @@ async function runWakeCommand(args: string[], configPath: string | undefined, no
   }
   await requireReportDestination(config);
   checkWakeDeadline();
-  const ledger = openLedger(requireCurrentLedger(config));
+  const ledgerRef = requireCurrentLedger(config);
+  const ledger = openLedger(ledgerRef);
   let records = await ledger.readDays();
   checkWakeDeadline();
   const session =
@@ -100,6 +108,7 @@ async function runWakeCommand(args: string[], configPath: string | undefined, no
   const active = session ? { config, ledger, now, session } : undefined;
   const claimedGraphAsks = graphClaims(config, registeredKind("graph_items")?.source);
   let writes: Promise<unknown> = Promise.resolve();
+  const dayReports = wakeDayReports(config, ledgerRef, ledger);
   const append: WakeRuntime["append"] = (fields) => {
     checkWakeDeadline();
     if (!session) throw new Error("The owner proxy has no parent session ID");
@@ -108,10 +117,7 @@ async function runWakeCommand(args: string[], configPath: string | undefined, no
       session,
       actor: fields.actor ?? `agent:${session}`,
     });
-    const write = writes.then(() => {
-      checkWakeDeadline();
-      return ledger.append(entry);
-    });
+    const write = writes.then(() => dayReports.append(entry));
     writes = write.catch(() => {});
     return write;
   };
@@ -125,6 +131,9 @@ async function runWakeCommand(args: string[], configPath: string | undefined, no
     });
   let sources = scopedSources();
   const lifecycle = records.findLast(({ type }) => type === "start" || type === "stop");
+  if (active && lifecycle?.type === "start" && sources.length > 0 && !githubDelivery) {
+    await dayReports.recover();
+  }
   if (!githubDelivery) await pruneJudgeTranscripts(now.getTime(), wakeDeadlineSignal());
   if (active && !githubDelivery && lifecycle?.type === "start") {
     for (const hook of wakeHooks) {

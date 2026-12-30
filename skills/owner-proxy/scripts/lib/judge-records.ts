@@ -1,0 +1,99 @@
+import type { Mode, ProxyConfig } from "./config.ts";
+import { newEntry, type ProxyEntry } from "./entry.ts";
+import type { FixedVerdict, StagedJudgement } from "./judge-stages.ts";
+import { withAttribution } from "./judge-verdict.ts";
+import { type JudgeJob, judgeDue, judgeFields, matchesWork } from "./judge-work.ts";
+import type { Ledger } from "./ledger.ts";
+
+export function firstJudgeEntry(
+  job: JudgeJob,
+  first: FixedVerdict,
+  instructionsRevision: string | undefined,
+  reads: string
+) {
+  return newEntry({
+    ...judgeFields(job),
+    type: "verdict_before",
+    state: "judging",
+    verdict_before: first.verdict,
+    verdict_before_hash: first.hash,
+    verdict_before_at: first.at,
+    instructions_revision: instructionsRevision,
+    evidence: first.verdict.evidence,
+    initial_reads: reads,
+  });
+}
+
+export function finalJudgeEntry(input: {
+  job: JudgeJob;
+  config: Pick<ProxyConfig, "model" | "sample">;
+  result: StagedJudgement;
+  mode: Exclude<Mode, "off">;
+  judgedRevision: string | undefined;
+  finished: string;
+  cost: number;
+}) {
+  const { job, config, result, mode, judgedRevision, finished, cost } = input;
+  const { verdict, ...prior } = result;
+  const finalVerdict =
+    verdict.verdict === "act" ? { ...verdict, act_text: withAttribution(verdict.act_text) } : verdict;
+  const sampleDraw = Math.random();
+  return newEntry({
+    ...judgeFields(job),
+    ...prior,
+    ...finalVerdict,
+    type: "verdict",
+    state: "final",
+    mode,
+    ...(judgedRevision ? { instructions_revision: judgedRevision } : {}),
+    finished,
+    due: judgeDue(job.work),
+    sample_draw: sampleDraw,
+    sample: sampleDraw < config.sample,
+    model: config.model,
+    cost,
+    reason:
+      verdict.verdict === "hold" &&
+      result.verdict_before.verdict !== "hold" &&
+      verdict.evidence.length === 0
+        ? "No hold quotation could be confirmed in the late argument"
+        : undefined,
+    new_fact_link: result.new_fact ? job.work.item : undefined,
+  });
+}
+
+export function cancelledJudgeEntry(job: JudgeJob, finished?: string) {
+  return newEntry({
+    ...judgeFields(job),
+    type: "cancelled",
+    state: "final",
+    finished: finished ?? new Date().toISOString(),
+  });
+}
+
+export async function recordJudgeRetry(
+  ledger: Ledger,
+  job: JudgeJob,
+  latest: ProxyEntry,
+  records: readonly ProxyEntry[],
+  error: unknown,
+  finished?: string
+) {
+  const reason = error instanceof Error ? error.message : String(error);
+  const attempts =
+    1 + records.filter((entry) => entry.type === "retry" && matchesWork(entry, job.work)).length;
+  await ledger.append(
+    newEntry({
+      ...judgeFields(job),
+      type: "retry",
+      state: "retry",
+      reason,
+      finished: finished ?? new Date().toISOString(),
+      attempts,
+      verdict_before: latest.verdict_before,
+      verdict_before_at: latest.verdict_before_at,
+      verdict_before_hash: latest.verdict_before_hash,
+    }),
+    { ifLatest: latest.id }
+  );
+}

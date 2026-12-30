@@ -129,8 +129,12 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
         )
       : undefined;
   if (review) void review.catch(() => {});
-  if (reads) await initializeDispatchCursor(state);
-  await retryWakeReports(state);
+  if (reads) {
+    await initializeDispatchCursor(state);
+    await reads.reportRecoveredFailures();
+  } else {
+    await retryWakeReports(state);
+  }
   checkWakeDeadline();
   await runtime.reportActiveGrants?.(state);
   checkWakeDeadline();
@@ -153,10 +157,15 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
       observations.push({ scope: source, item: observed.item, at: observed.at, path: "event" });
     }
     await discoverObservations(state, observations);
+    await checkpoints.reportIssues();
   } else if (reads) {
     reads.startDeferredReads();
     cursor = await replayEvents(state, reads.readGap, eventPage);
-    ({ sources, fullSources } = await reads.collect());
+    const collected = await reads.collect();
+    ({ sources, fullSources } = collected);
+    const emitted = new Set(state.reports.flatMap(({ key }) => (key ? [key] : [])));
+    await retryWakeReports(state, ({ key }) => !key || !emitted.has(key));
+    await discoverObservations(state, collected.observations);
     checkWakeDeadline();
     await runtime.beforeWork?.(state);
     await reportJudgmentFailures(state);

@@ -23,7 +23,7 @@ export interface LateJudgement {
   new_fact_span?: string;
 }
 
-interface StagedJudgement extends LateJudgement {
+export interface StagedJudgement extends LateJudgement {
   verdict_before: JudgeVerdict;
   verdict_before_at: string;
   verdict_before_hash: string;
@@ -71,6 +71,10 @@ export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
     verdict_before_at: at,
     verdict_before_hash: hash,
   };
+  const cannotJudge = (reason: string): StagedJudgement => ({
+    ...recorded,
+    verdict: { verdict: "cannot_judge", cannot_judge_reason: reason, evidence: [] },
+  });
   if (before.verdict !== "act") return { ...recorded, verdict: before };
 
   let argument: string;
@@ -80,12 +84,7 @@ export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
     revised = await stages.final(argument, before);
   } catch (error) {
     if (!(error instanceof LateStageUnavailable)) throw error;
-    const verdict: JudgeVerdict = {
-      verdict: "cannot_judge",
-      cannot_judge_reason: error.message,
-      evidence: [],
-    };
-    return { ...recorded, verdict };
+    return cannotJudge(error.message);
   }
   if (revised.verdict.verdict !== "act") return { ...recorded, verdict: revised.verdict };
 
@@ -99,21 +98,31 @@ export async function judgeInStages(stages: Stages): Promise<StagedJudgement> {
       (text) =>
         !firstReads.includes(text) && !firstReads.includes(JSON.stringify(text).slice(1, -1))
     );
-  const verification = candidate
-    ? asObject(
-        await stages
-          .verifyNewFact({ fact, span, firstReads, before, after: revised.verdict })
-          .catch(() => null)
-      )
-    : null;
-  const changed =
-    verification?.span === span &&
-    verification?.supported === true &&
-    verification.novel === true &&
-    verification.explains_revision === true;
-  return {
-    ...recorded,
-    verdict: changed ? revised.verdict : before,
-    ...(changed && fact && span ? { new_fact: fact, new_fact_span: span } : {}),
-  };
+  if (!candidate) return { ...recorded, verdict: before };
+
+  let reply: unknown;
+  try {
+    reply = await stages.verifyNewFact({ fact, span, firstReads, before, after: revised.verdict });
+  } catch (error) {
+    return cannotJudge(
+      error instanceof SyntaxError
+        ? "Late fact verification returned invalid JSON"
+        : "Late fact verification did not complete"
+    );
+  }
+  const verification = asObject(reply);
+  if (!verification) return cannotJudge("The late verifier did not return a JSON object");
+
+  const { supported, novel, explains_revision } = verification;
+  if (verification.span !== span)
+    return cannotJudge("The late fact verification response did not echo the quoted excerpt");
+  if (
+    typeof supported !== "boolean" ||
+    typeof novel !== "boolean" ||
+    typeof explains_revision !== "boolean"
+  )
+    return cannotJudge("The late verifier did not return all three boolean assessments");
+
+  if (!supported || !novel || !explains_revision) return { ...recorded, verdict: before };
+  return { ...recorded, verdict: revised.verdict, new_fact: fact, new_fact_span: span };
 }

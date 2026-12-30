@@ -27,6 +27,7 @@ const hold = {
 const fixtures: {
   name: string;
   currentTitle: string;
+  createdAt?: string;
   label: string;
   lateHold: boolean;
   holdQuote?: string;
@@ -41,6 +42,7 @@ const fixtures: {
   },
   {
     name: "later issue title",
+    createdAt: "2026-01-01T23:00:00.000Z",
     currentTitle: sensitive,
     label: "Keep the existing queue",
     lateHold: false,
@@ -95,6 +97,10 @@ test.each(fixtures)(
       const ledger = join(directory, "ledger.md");
       const marker = join(directory, "verifier-launched");
       const launcher = join(directory, "omp");
+      const modelAnswer =
+        fixture.name === "ordinary question"
+          ? { ...answer, act_text: "Keep the existing build queue. The owner's proxy wrote this." }
+          : answer;
       await writeFile(
         config,
         JSON.stringify({
@@ -115,7 +121,8 @@ test.each(fixtures)(
           id: askId,
           issue_key: "TEST-42",
           kind: "question",
-          created_at: arrived,
+          created_at: fixture.createdAt ?? arrived,
+          edited_at: fixture.createdAt ? arrived : null,
           question: sensitive,
           options: [{ label: fixture.label }, { label: "Use a new queue" }],
         },
@@ -132,12 +139,32 @@ let result;
 if (url.pathname === "/api/v1/asks/${askId}") result = ${JSON.stringify(ask)};
 else if (url.pathname === "/api/v1/issues/TEST-42") result = {
   title: url.searchParams.get("as_of") === ${JSON.stringify(cut)} ? ${JSON.stringify(title)} : ${JSON.stringify(fixture.currentTitle)},
+  resolved_repo: null,
 };
+else if (url.pathname === "/api/v1/issues/TEST-42/asks") result = [
+  ${JSON.stringify(ask.ask)},
+  { id: "01222222-1111-4222-8333-555555555555", question: "Which prior build queue worked?" }
+];
 else if (url.pathname === "/api/v1/issues/TEST-42/comments") result = [];
 else if (url.pathname === "/api/v1/issues/TEST-43/artifacts/principles") result = { id: "fixture-principles" };
 else if (url.pathname === "/api/v1/artifacts/fixture-principles/text") result = {
   version: url.searchParams.has("as_of") ? 1 : 2,
   markdown: url.searchParams.has("as_of") ? "The previous build queue policy." : ${JSON.stringify(currentPrinciple)},
+};
+else if (url.pathname === "/api/v1/search" && url.searchParams.get("q") === "prior build queue") result = {
+  results: [
+    { kind: "comment", id: "01222222-1111-4222-8333-666666666666", snippet: ${JSON.stringify(sensitive)} },
+    { kind: "comment", id: "01222222-1111-4222-8333-777777777777", snippet: "Independent precedent" },
+    { kind: "document", id: "01222222-1111-4222-8333-888888888888", snippet: "Use a new queue" },
+  ], total: 3, offset: 0, limit: 20,
+};
+else if (url.pathname === "/api/v1/comments/01222222-1111-4222-8333-666666666666" &&
+  url.searchParams.get("as_of") === ${JSON.stringify(cut)}) result = {
+  comment: { id: "01222222-1111-4222-8333-666666666666", ask_id: ${JSON.stringify(askId)} }
+};
+else if (url.pathname === "/api/v1/comments/01222222-1111-4222-8333-777777777777" &&
+  url.searchParams.get("as_of") === ${JSON.stringify(cut)}) result = {
+  comment: { id: "01222222-1111-4222-8333-777777777777", ask_id: null }
 };
 else if (url.pathname === "/api/v1/search") result = { results: [] };
 else throw new Error("Unexpected Dispatch route " + url.pathname);
@@ -164,6 +191,24 @@ for await (const line of console) {
   if (tools.has("decision_read_skill")) {
     for (const name of ["dispatch-decision-support", "using-dispatch"])
       await tools.get("decision_read_skill").execute("read-skill", { uri: "skill://" + name });
+    if (scenario === "later issue title") {
+      const { content } = await tools.get("decision_dispatch_read").execute("earlier-asks", {
+        path: "/api/v1/issues/TEST-42/asks"
+      });
+      const asks = JSON.parse(content[0].text);
+      if (!asks.some(row => row.question === "Which prior build queue worked?"))
+        throw new Error("Earlier sibling decision did not reach the reader");
+      if (JSON.stringify(asks).includes(${JSON.stringify(sensitive)}) || JSON.stringify(asks).includes("Use a new queue"))
+        throw new Error("The current ask reached Decision Support before the first verdict");
+      const search = await tools.get("decision_dispatch_read").execute("search", {
+        path: "/api/v1/search?q=prior+build+queue"
+      });
+      const page = JSON.parse(search.content[0].text);
+      if (page.results.length !== 3 || !page.results.some(row => row.snippet === "Independent precedent"))
+        throw new Error("Unrelated search evidence or search pagination was lost");
+      if (JSON.stringify(page).includes(${JSON.stringify(sensitive)}) || JSON.stringify(page).includes("Use a new queue"))
+        throw new Error("The current ask reached Decision Support in a historical search snippet");
+    }
     reply = [];
   } else if (++turn === 1) {
     for (const name of ["owner_proxy_facts", "dispatch_decision_support", "owner_proxy_instructions"])
@@ -171,7 +216,7 @@ for await (const line of console) {
     if (scenario === "unreadable late packet") await Bun.write("packet/argument.json", "{");
     if (scenario === "empty packet without a completed late response")
       await Bun.write("packet/argument.json", JSON.stringify({argument:"",entries:[]}));
-    reply = ${JSON.stringify(answer)};
+    reply = ${JSON.stringify(modelAnswer)};
   } else {
     if (scenario === "refused late response" || scenario === "empty packet without a completed late response") {
       console.log(JSON.stringify({type:"response",id:request.id,success:false,error:"Synthetic refusal"}));
@@ -194,7 +239,7 @@ for await (const line of console) {
               new_fact: "The proposed step creates an external account.",
               new_fact_span: sensitive,
             }
-          : answer
+          : modelAnswer
     )};
   }
   console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:JSON.stringify(reply)}]}}));
@@ -211,7 +256,8 @@ import { startJudge, judgeDirectory } from ${JSON.stringify(join(lib, "judge-run
 const config = loadConfig(${JSON.stringify(config)});
 const ledger = openLedger(config.ledger);
 const found = await ledger.append(newEntry({ type:"found", kind:"questions", item:${JSON.stringify(item)},
-  project:"TEST", revision:null, mode:"shadow", arrived:${JSON.stringify(arrived)}, state:"open",
+  project:"TEST", revision:${JSON.stringify(fixture.createdAt ? arrived : null)}, mode:"shadow",
+  arrived:${JSON.stringify(fixture.createdAt ?? arrived)}, state:"open",
   session:"fixture-session", actor:"fixture-parent" }));
 const keepAlive = setTimeout(() => { throw new Error("Judge did not return"); }, 55_000);
 try {
@@ -238,7 +284,7 @@ try {
       });
       expect(child.exitCode, child.stderr.toString()).toBe(0);
       const { result, facts, reads, rows } = JSON.parse(child.stdout.toString());
-      expect(result.exitCode).toBe(0);
+      expect(result.exitCode, child.stderr.toString()).toBe(0);
       expect(rows.map((row: { type: string }) => row.type)).toEqual([
         "found",
         "judging",
@@ -248,6 +294,7 @@ try {
       const [, , before, final] = rows;
       expect(before.verdict_before).toMatchObject(answer);
       expect(final.verdict_before_hash).toBe(before.verdict_before_hash);
+      expect(final.arrived).toBe(arrived);
       const firstPacket = reads.find(
         (read: { name: string }) => read.name === "owner_proxy_facts"
       ).value;

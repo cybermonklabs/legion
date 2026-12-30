@@ -3,6 +3,7 @@ import type { Kind } from "./config.ts";
 import { type DispatchAskTarget, dispatchAskTarget, dispatchGet, readAsk } from "./dispatch-ask.ts";
 import { readDispatchEvidence } from "./dispatch-item-evidence.ts";
 import { field, stringField } from "./json.ts";
+import { latestQuestionRequest } from "./judge-request.ts";
 
 export { dispatchAskTarget, dispatchGet } from "./dispatch-ask.ts";
 
@@ -15,6 +16,7 @@ export interface DispatchItem extends DispatchAskTarget {
   item: string;
   arrived: string;
   revision: Revision;
+  request_seq?: number;
   evidence_at?: string;
   documents: { artifact_id: string; name: string; version: number }[];
 }
@@ -67,13 +69,8 @@ export async function readDispatchItem(
   };
   if (ask.kind === "question") {
     const created = stringField(ask, "created_at");
-    if (Number.isNaN(Date.parse(created))) throw new Error("The arrival time is unreadable");
     const edited = typeof ask.edited_at === "string" ? ask.edited_at : null;
-    const arrived = [edited, ask.asked_of_at].reduce<string>(
-      (latest, time) =>
-        typeof time === "string" && Date.parse(time) > Date.parse(latest) ? time : latest,
-      created
-    );
+    const arrived = latestQuestionRequest(created, edited, ask.asked_of_at);
     return {
       item: { ...shared, kind: "questions", arrived, revision: edited, documents: [] },
       ask,
@@ -88,8 +85,8 @@ export async function readDispatchItem(
       .sort((left, right) => left.artifact_id.localeCompare(right.artifact_id)),
   };
   const scope = target.issue ? `/issues/${target.issue}` : `/artifacts/${shared.artifact}`;
-  const arrived = await approvalArrival(`/api/v2${scope}/events`, target.id, documents, read);
-  return { item: { ...shared, kind: "approvals", arrived, revision, documents }, ask };
+  const arrival = await approvalArrival(`/api/v2${scope}/events`, target.id, documents, read);
+  return { item: { ...shared, kind: "approvals", ...arrival, revision, documents }, ask };
 }
 
 export async function describeDispatchItem(
@@ -122,7 +119,7 @@ export async function dispatchFacts(
       : DISPATCH_QUESTION_SUBJECT;
   const evidence: JudgeFacts["evidence"] = [];
   try {
-    const ask = options?.ask ?? (await readAsk(work, read, evidenceAt)).ask;
+    const ask = options?.ask ?? (await readAsk(work, read, work.kind === "approvals" ? work.arrived : evidenceAt)).ask;
     await readDispatchEvidence({ ...work, evidence_at: evidenceAt }, owner, read, evidence, ask);
     return {
       subject,
@@ -138,11 +135,7 @@ export async function dispatchFacts(
 }
 
 export async function dispatchArgument(work: DispatchItem, get = dispatchGet): Promise<string> {
-  const { ask } = await readAsk(
-    work,
-    get,
-    work.kind === "questions" ? undefined : work.evidence_at
-  );
+  const { ask } = await readAsk(work, get, work.kind === "approvals" ? work.arrived : undefined);
   const question = stringField(ask, "question");
   if (work.kind === "approvals") return question;
   const options = readOptions(ask);

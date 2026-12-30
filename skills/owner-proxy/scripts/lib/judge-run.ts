@@ -1,12 +1,13 @@
 import { join } from "node:path";
 import { effectiveMode } from "./config.ts";
-import { newEntry } from "./entry.ts";
 import { stringField } from "./json.ts";
 import {
-  prepareJudgeInputs,
   readLoggedJudgeArgument,
   requireSavedQuestionFacts,
+  savedDispatchRequestMatches,
 } from "./judge-files.ts";
+import { cancelledJudgeEntry, finalJudgeEntry, firstJudgeEntry, recordJudgeRetry } from "./judge-records.ts";
+import { prepareJudgeInputs } from "./judge-inputs.ts";
 import { finalJudgeMode } from "./judge-instructions.ts";
 import {
   FIRST_PROMPT,
@@ -21,8 +22,6 @@ import { readFirstJudgement, savedFirstVerdict } from "./judge-verdict.ts";
 import {
   JUDGE_TIMEOUT_MS,
   type JudgeJob,
-  judgeDue,
-  judgeFields,
   matchesWork,
   stopIsCurrent,
 } from "./judge-work.ts";
@@ -39,7 +38,6 @@ async function runJudge(job: JudgeJob) {
     return ledger.readDays();
   }
   const directory = judgeDirectory(session);
-  const fields = judgeFields(job);
   const logPath = join(directory, "reads.jsonl");
   const records = await readRecords();
   const claim = records.findLast((entry) => matchesWork(entry, work));
@@ -62,33 +60,36 @@ async function runJudge(job: JudgeJob) {
   }
   const cancel = () => {
     readActiveConfig();
-    return ledger.append(
-      newEntry({
-        ...fields,
-        type: "cancelled",
-        state: "final",
-        finished: finished ?? new Date().toISOString(),
-      }),
-      { ifLatest: latest.id }
-    );
+    return ledger.append(cancelledJudgeEntry(job, finished), { ifLatest: latest.id });
   };
   try {
     if (stopIsCurrent(records)) {
       await cancel();
       return;
     }
-    const first = latest.type === "verdict_before" ? latest : undefined;
     if (effectiveMode(config, records, work.kind, work.project) === "off") {
       await cancel();
       return;
     }
-    let initialReads = stringField(first, "initial_reads");
     const inputs =
       timeout() > 0 && work.packetDir
         ? await prepareJudgeInputs(directory, job, config, records)
         : undefined;
+    const dispatch = inputs?.item.kind === "questions" || inputs?.item.kind === "approvals"
+      ? inputs.item
+      : undefined;
+    const first =
+      latest.type === "verdict_before" && (!dispatch || savedDispatchRequestMatches(latest, dispatch))
+        ? latest
+        : undefined;
+    if (dispatch) {
+      work.revision_arrived = dispatch.arrived;
+      work.request_seq = dispatch.request_seq;
+    }
+    let initialReads = stringField(first, "initial_reads");
     if (first && work.kind === "questions") {
-      requireSavedQuestionFacts(initialReads, work, inputs?.item.arrived ?? undefined);
+      const arrival = dispatch?.arrived ?? work.revision_arrived;
+      requireSavedQuestionFacts(initialReads, work, arrival);
     }
     const instructionsRevision = inputs?.instructionsRevision;
     const judgedRevision = first
@@ -111,6 +112,7 @@ async function runJudge(job: JudgeJob) {
               ...inputs.facts,
               as_of: inputs.item.evidence_at,
               revision_arrived: inputs.item.arrived,
+              request_seq: work.request_seq,
             },
           });
           return {
@@ -135,17 +137,7 @@ async function runJudge(job: JudgeJob) {
           throw new LedgerConflictError("The proxy stopped before the first verdict");
         readActiveConfig();
         latest = await ledger.append(
-          newEntry({
-            ...fields,
-            type: "verdict_before",
-            state: "judging",
-            verdict_before: verdict,
-            verdict_before_hash: hash,
-            verdict_before_at: at,
-            instructions_revision: instructionsRevision,
-            evidence: verdict.evidence,
-            initial_reads: initialReads,
-          }),
+          firstJudgeEntry(job, { verdict, hash, at }, instructionsRevision, initialReads),
           { ifLatest: latest.id, ifRunning: true }
         );
       },
@@ -201,32 +193,17 @@ async function runJudge(job: JudgeJob) {
       await cancel();
       return;
     }
-    const { verdict, ...prior } = result;
-    const sampleDraw = Math.random();
     readActiveConfig();
     latest = await appendVerdict(
       ledger,
-      newEntry({
-        ...fields,
-        ...prior,
-        ...verdict,
-        type: "verdict",
-        state: "final",
+      finalJudgeEntry({
+        job,
+        config,
+        result,
         mode,
-        ...(judgedRevision ? { instructions_revision: judgedRevision } : {}),
+        judgedRevision,
         finished,
-        due: judgeDue(work),
-        sample_draw: sampleDraw,
-        sample: sampleDraw < config.sample,
-        model: config.model,
         cost: (activeModel?.cost() ?? 0) + verificationCost,
-        reason:
-          verdict.verdict === "hold" &&
-          result.verdict_before.verdict !== "hold" &&
-          verdict.evidence.length === 0
-            ? "No hold quotation could be confirmed in the late argument"
-            : undefined,
-        new_fact_link: result.new_fact ? work.item : undefined,
       }),
       latestRecords
     );
@@ -238,24 +215,8 @@ async function runJudge(job: JudgeJob) {
       await cancel();
       return;
     }
-    const reason = error instanceof Error ? error.message : String(error);
-    const attempts =
-      1 + records.filter((entry) => entry.type === "retry" && matchesWork(entry, work)).length;
     readActiveConfig();
-    await ledger.append(
-      newEntry({
-        ...fields,
-        type: "retry",
-        state: "retry",
-        reason,
-        finished: finished ?? new Date().toISOString(),
-        attempts,
-        verdict_before: latest.verdict_before,
-        verdict_before_at: latest.verdict_before_at,
-        verdict_before_hash: latest.verdict_before_hash,
-      }),
-      { ifLatest: latest.id }
-    );
+    await recordJudgeRetry(ledger, job, latest, records, error, finished);
     throw error;
   }
 }

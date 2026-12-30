@@ -7,7 +7,13 @@ import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 const commands = new URL("../../../skills/owner-proxy/scripts/lib/commands.ts", import.meta.url)
   .pathname;
 
-async function fixture(isolated: boolean, capped = false, updateOrigin = false, wrapped = false) {
+async function fixture(
+  isolated: boolean,
+  capped = false,
+  updateOrigin = false,
+  wrapped = false,
+  indirectMethod = false
+) {
   const dir = mkdtempSync(join(tmpdir(), "owner-proxy-write-boundary-"));
   try {
     const log = join(dir, "dispatch.log");
@@ -40,6 +46,7 @@ for (const command of [
   ["dispatch", "api", "--method", "GET", "--method", "POST", "--path", "/api/v1/issues/PROBE-1/comments"],
   ${wrapped ? '["/usr/bin/env", "dispatch", "comment", "--ref", "dispatch://PROBE-4"], ["agent-secrets", "READER=DISPATCH_TOKEN", "--", "/usr/bin/env", "dispatch", "comment", "--ref", "dispatch://PROBE-5"],' : ""}
   ${capped ? '["dispatch", "comment", "--ref", "dispatch://PROBE-2"], ["dispatch", "comment", "--ref", "dispatch://PROBE-3"],' : ""}
+  ${indirectMethod ? '["dispatch", "api", "--method-file", "method.txt", "--path", "/api/v1/issues/PROBE-1/comments"], ["agent-secrets", "READER=DISPATCH_TOKEN", "--", "dispatch", "api", "--method-file=method.txt", "--path", "/api/v1/issues/PROBE-1/comments"],' : ""}
 ]) results.push((await execute(command)).code);
 return results;
 };
@@ -126,4 +133,13 @@ test("an unsupported wrapper cannot start a visible write directly or through th
   const { calls, codes } = await fixture(false, false, false, true);
   expect(codes).toEqual([0, 0, 77, 77, 77, 77, 77]);
   expect(calls).toHaveLength(2);
+});
+
+test("the Dispatch command boundary refuses indirect method input before spawning", async () => {
+  const { calls, codes } = await fixture(false, false, false, false, true);
+  expect(codes).toEqual([0, 0, 77, 77, 77, 77, 77]);
+  expect(calls).toEqual([
+    "api --path /api/v1/issues/PROBE-1",
+    "doc-edit --ref dispatch://PROBE/artifact/plain-md",
+  ]);
 });

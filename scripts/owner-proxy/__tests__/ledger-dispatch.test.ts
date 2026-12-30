@@ -82,6 +82,32 @@ test("a known arrival selects the document without listing the ledger's other da
   expect(await ledger.readDays(day, day)).toEqual([found, unknownArrival]);
 });
 
+test("a claim with the original arrival reads only that day", async () => {
+  const { ledger, deps } = fixture("project");
+  await ledger.append(found);
+  const calls: string[] = [];
+  const get = deps.get;
+  deps.get = (path) => {
+    calls.push(path);
+    return get(path);
+  };
+  expect(await ledger.append(claim, { ifLatest: found.id })).toEqual(claim);
+  expect(calls).not.toContain("/api/v1/projects/REC/artifacts?unlinked=true");
+  expect(calls.filter((path) => path.endsWith(`/artifacts/${daySlug}`))).toHaveLength(2);
+});
+
+test("a later arrival still checks a claim against its original day", async () => {
+  const { ledger, docs } = fixture("project");
+  await ledger.append(found);
+  const later = { ...claim, arrived: `${next}T00:01:00.000Z` };
+  const laterSlug = `owner-proxy-record-${next}-md`;
+  docs.put("REC", `owner-proxy-record-${next}.md`, `# Owner proxy record ${next}\n`);
+  await expect(ledger.append(later, { ifLatest: null })).rejects.toThrow("Ledger claim conflict");
+  expect(await ledger.append(later, { ifLatest: found.id })).toEqual(later);
+  expect(await ledger.readDays(day, day)).toEqual([found, later]);
+  expect(docs.markdown("REC", laterSlug)).toBe(`# Owner proxy record ${next}\n`);
+});
+
 for (const mode of ["project", "document"] as const) {
   test(`${mode} round-trips graph_items while preserving the separate graph_records section`, async () => {
     const { docs, ledger, slug } = fixture(mode);

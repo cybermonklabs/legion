@@ -17,6 +17,7 @@ import type { ReportConfig } from "./failure-report.ts";
 import { asObject, field } from "./json.ts";
 import { assertReportDestination } from "./report-destination.ts";
 import { appendRunReport } from "./run-report-file.ts";
+import { checkWakeDeadline, wakeDeadlineSignal } from "./wake-deadline.ts";
 
 function locationPath(configPath?: string): string {
   const config =
@@ -105,6 +106,7 @@ export async function withLedgerLocationLock<T>(
 ): Promise<T> {
   const path = locationPath(configPath);
   if (!existsSync(dirname(path))) return action();
+  checkWakeDeadline();
   const child = Bun.spawn(
     [
       "flock",
@@ -117,12 +119,14 @@ export async function withLedgerLocationLock<T>(
       "-c",
       "printf 'locked\\n' && exec cat >/dev/null",
     ],
-    { stdin: "pipe", stdout: "pipe", stderr: "pipe" }
+    { stdin: "pipe", stdout: "pipe", stderr: "pipe", signal: wakeDeadlineSignal() }
   );
   const ready = child.stdout.getReader();
   const error = new Response(child.stderr).text();
   try {
-    if ((await ready.read()).done) {
+    const marker = await ready.read();
+    checkWakeDeadline();
+    if (marker.done) {
       if ((await child.exited) === 75)
         throw new Error("The ledger has an active writer or switch. Retry after it finishes");
       throw new Error((await error).trim() || "Could not lock the owner proxy ledger location");

@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { type FileHandle, lstat, mkdir, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { asObject } from "./json.ts";
-import { checkWakeDeadline } from "./wake-deadline.ts";
+import { checkWakeDeadline, wakeDeadlineSignal } from "./wake-deadline.ts";
 
 export function runReportPath(): string {
   const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
@@ -43,44 +44,104 @@ export async function withRunReport<T>(
       stdin: file.fd,
       stdout: "ignore",
       stderr: "ignore",
+      signal: wakeDeadlineSignal(),
     });
-    if ((await lock.exited) !== 0) throw new Error(`Cannot lock owner proxy report file: ${path}`);
+    const result = await lock.exited;
     checkWakeDeadline();
+    if (result !== 0) throw new Error(`Cannot lock owner proxy report file: ${path}`);
     return await use(file);
   } finally {
     await file.close();
   }
 }
 
-async function readReportText(file: FileHandle): Promise<string> {
-  const contents = await file.readFile();
-  const end = contents.lastIndexOf(10) + 1;
-  if (end === contents.length) return contents.toString("utf8");
-  try {
-    JSON.parse(contents.subarray(end).toString("utf8"));
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    await file.truncate(end);
-    await file.writeFile(
-      `${JSON.stringify({
-        type: "report_tail_recovered",
-        at: new Date().toISOString(),
-        discarded_bytes: contents.length - end,
-      })}\n`
-    );
-    await file.sync();
-    return contents.subarray(0, end).toString("utf8");
+function* reportLines(contents: Buffer) {
+  for (let start = 0, line = 1; start < contents.length; line++) {
+    const newline = contents.indexOf(10, start);
+    const end = newline < 0 ? contents.length : newline;
+    yield { line, bytes: contents.subarray(start, end) };
+    start = end + 1;
   }
-  await file.writeFile("\n");
-  await file.sync();
-  return contents.toString("utf8");
 }
 
-export async function readReportRows(file: FileHandle) {
-  return (await readReportText(file))
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => asObject(JSON.parse(line)));
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+function parseReportRow(bytes: Buffer): Record<string, unknown> | null {
+  try {
+    return asObject(JSON.parse(utf8.decode(bytes)));
+  } catch {
+    return null;
+  }
+}
+
+function parseRunReportRow(bytes: Buffer): Record<string, unknown> | null {
+  const row = parseReportRow(bytes);
+  if (
+    row?.type !== "report" ||
+    (row.delivery_scope === undefined &&
+      row.delivery_key === undefined &&
+      row.delivery_body === undefined)
+  )
+    return row;
+  const failure = asObject(row.failure);
+  return typeof row.delivery_scope === "string" &&
+    row.delivery_scope &&
+    typeof row.delivery_key === "string" &&
+    row.delivery_key &&
+    typeof row.delivery_body === "string" &&
+    typeof failure?.type === "string" &&
+    failure.type &&
+    typeof failure.message === "string" &&
+    typeof failure.at === "string" &&
+    Number.isFinite(Date.parse(failure.at))
+    ? row
+    : null;
+}
+
+function finalSeparator(contents: Buffer): string {
+  return contents.length && contents[contents.length - 1] !== 10 ? "\n" : "";
+}
+
+export async function readReportRows(file: FileHandle, journal = "report checkpoint") {
+  const contents = await file.readFile();
+  const rows = [];
+  for (const { line, bytes } of reportLines(contents)) {
+    const row = parseReportRow(bytes);
+    if (!row) throw new Error(`Unreadable owner proxy ${journal} at line ${line}`);
+    rows.push(row);
+  }
+  if (finalSeparator(contents)) {
+    await file.writeFile("\n");
+    await file.sync();
+  }
+  return rows;
+}
+
+export async function readRunReportRows(file: FileHandle): Promise<Record<string, unknown>[]> {
+  const contents = await file.readFile();
+  const rows: Record<string, unknown>[] = [];
+  const damaged = [];
+  const diagnosed = new Set<string>();
+  for (const { line, bytes } of reportLines(contents)) {
+    const row = parseRunReportRow(bytes);
+    if (row) {
+      rows.push(row);
+      if (row.type === "report_row_unreadable") diagnosed.add(`${row.line}:${row.row_hash}`);
+    } else {
+      const row_hash = createHash("sha256").update(bytes).digest("hex");
+      damaged.push({ type: "report_row_unreadable", line, row_hash, at: new Date().toISOString() });
+    }
+  }
+  const newDiagnostics = damaged.filter(
+    ({ line, row_hash }) => !diagnosed.has(`${line}:${row_hash}`)
+  );
+  const appended =
+    finalSeparator(contents) + newDiagnostics.map((row) => `${JSON.stringify(row)}\n`).join("");
+  if (appended) {
+    await file.writeFile(appended);
+    await file.sync();
+  }
+  return [...rows, ...newDiagnostics];
 }
 
 export async function appendRunReport(
@@ -88,11 +149,22 @@ export async function appendRunReport(
   { durable = false }: { durable?: boolean } = {}
 ): Promise<void> {
   await withRunReport(true, async (file) => {
-    const { size } = await file.stat();
-    if (size > 0) {
-      const last = Buffer.alloc(1);
-      await file.read(last, 0, 1, size - 1);
-      if (last[0] !== 10) await readReportText(file);
+    const { type, delivery_scope: scope, delivery_key: key } = record;
+    if (type === "report" && typeof scope === "string" && typeof key === "string") {
+      const rows = await readRunReportRows(file);
+      if (
+        rows.some(
+          (row) => row?.type === type && row.delivery_scope === scope && row.delivery_key === key
+        )
+      )
+        return;
+    } else {
+      const { size } = await file.stat();
+      if (size > 0) {
+        const last = Buffer.alloc(1);
+        await file.read(last, 0, 1, size - 1);
+        if (last[0] !== 10) await readRunReportRows(file);
+      }
     }
     await file.writeFile(`${JSON.stringify(record)}\n`);
     if (durable) await file.sync();

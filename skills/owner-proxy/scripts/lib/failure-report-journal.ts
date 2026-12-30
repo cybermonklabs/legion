@@ -1,14 +1,9 @@
-import { existsSync } from "node:fs";
 import { dispatchCreateKey } from "./commands.ts";
-import {
-  type ProxyFailure,
-  type ReportConfig,
-  type ReportProgress,
-  reportDeliveryScope,
-} from "./failure-report.ts";
+import { sendFailure } from "./failure-delivery.ts";
+import type { ProxyFailure, ReportConfig, ReportProgress } from "./failure-report.ts";
 import { asObject } from "./json.ts";
+import { normalizeLedgerRef } from "./ledger.ts";
 import { readReportRows, runReportPath, withRunReport } from "./run-report-file.ts";
-import type { WakeEntry } from "./wake-state.ts";
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
@@ -86,57 +81,78 @@ export async function planBatches(
   );
 }
 
-export async function unrecordedReports(
+export function reportDeliveryScope(config: ReportConfig, issue = config.report_to): string {
+  return JSON.stringify([
+    config.owner.email.toLowerCase(),
+    config.owner.github.toLowerCase(),
+    normalizeLedgerRef(config.ledger),
+    process.env.DISPATCH_URL ?? "",
+    issue,
+  ]);
+}
+
+export async function reportUnknownDispatchCreate(
   config: ReportConfig,
-  records: readonly WakeEntry[]
-): Promise<PendingReport[]> {
-  const destination = config.report_to;
-  const path = runReportPath();
-  if (!destination || !existsSync(path)) return [];
+  original: { key: string; target: string }
+): Promise<string | false> {
+  const issue = config.report_to;
+  if (!issue) throw new Error("The Dispatch create uncertainty notice requires report_to");
   const scope = reportDeliveryScope(config);
-  const recorded = new Set(
-    records.filter(({ type }) => type === "report").map(({ delivery_key }) => delivery_key)
-  );
-  return withRunReport(
+  const key = dispatchCreateKey("unknown-dispatch-create", issue, original.key);
+  const journal = `${runReportPath()}.unknown-creates.jsonl`;
+  const saved = await withRunReport(
     true,
     async (file) => {
-      const reports: PendingReport[] = [];
-      for (const row of await readReportRows(file)) {
-        if (row?.type !== "report" || row.delivery_scope !== scope) continue;
-        const deliveryKey = text(row.delivery_key);
-        const deliveryBody = text(row.delivery_body);
-        const saved = asObject(row.failure);
-        const type = text(saved?.type);
-        const message = text(saved?.message);
-        const at = text(saved?.at);
-        if (!deliveryKey || deliveryBody === undefined || !type || message === undefined || !at)
-          throw new Error("Invalid owner proxy failure report checkpoint");
-        if (recorded.has(deliveryKey)) continue;
-        recorded.add(deliveryKey);
-        reports.push({
-          retryOf: deliveryKey,
-          omitted: false,
-          failure: {
-            type,
-            message,
-            at,
-            key: text(saved?.key),
-            kind: text(saved?.kind),
-            item: text(saved?.item),
-            session: text(saved?.session),
-          },
-          previous: {
-            ownerDelivered: false,
-            destination,
-            deliveryKey,
-            deliveryBody,
-            locallyRecorded: true,
-            pending: ["owner"],
-          },
-        });
+      const rows = (await readReportRows(file)).filter(
+        (row) => row?.key === key && row.scope === scope
+      );
+      const receipt = text(
+        rows.find((row) => row?.type === "unknown_create_notice_receipt")?.receipt
+      );
+      const pending = rows.find((row) => row?.type === "unknown_dispatch_create");
+      if (pending) {
+        const body = text(pending.body);
+        if (!body) throw new Error("Invalid Dispatch create uncertainty checkpoint");
+        return { body, receipt };
       }
-      return reports;
+      const body =
+        `The owner proxy could not confirm a Dispatch create for ${original.target} before its replay window expired.\n\n` +
+        "The proxy will keep checking Dispatch for a receipt for the original request.";
+      await file.writeFile(
+        `${JSON.stringify({
+          type: "unknown_dispatch_create",
+          state: "unknown",
+          scope,
+          key,
+          body,
+          original,
+        })}\n`
+      );
+      await file.sync();
+      return { body, receipt };
     },
-    path
+    journal
   );
+  if (saved.receipt) return saved.receipt;
+  const receipt = await sendFailure({ channel: "comment", issue, key, body: saved.body });
+  if (receipt === false) return false;
+  await withRunReport(
+    true,
+    async (file) => {
+      const rows = await readReportRows(file);
+      if (
+        rows.some(
+          (row) =>
+            row?.type === "unknown_create_notice_receipt" && row.key === key && row.scope === scope
+        )
+      )
+        return;
+      await file.writeFile(
+        `${JSON.stringify({ type: "unknown_create_notice_receipt", scope, key, receipt })}\n`
+      );
+      await file.sync();
+    },
+    journal
+  );
+  return receipt;
 }

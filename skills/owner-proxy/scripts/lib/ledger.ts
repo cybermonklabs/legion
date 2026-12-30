@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import {
   entrySection,
   graphRecordFormat,
@@ -8,8 +9,10 @@ import {
   renderEntry,
 } from "./entry.ts";
 import { datedSection, markdownLines, readMarkedEntries } from "./entry-format.ts";
+import { DispatchLedgerCreateUnknown } from "./ledger-day-create.ts";
 import { type DispatchLedgerDeps, dispatchBackend } from "./ledger-dispatch.ts";
 import { fileBackend } from "./ledger-file.ts";
+import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 export type { DispatchLedgerDeps };
 
@@ -102,13 +105,25 @@ export function createLedger(backend: LedgerBackend): Ledger {
     readDays,
     async append(input, options) {
       const entry = parseEntry(input);
-      const first =
-        entry.item && entry.arrived == null
-          ? (await readDays()).find((record) => sameItem(record, entry))
-          : undefined;
-      const day = (entry.arrived ?? first?.arrived ?? first?.at ?? entry.at).slice(0, 10);
+      let day = (entry.arrived ?? entry.at).slice(0, 10);
+      let firstSnapshot: LedgerSnapshot | undefined;
+      if (entry.item && (entry.type !== "found" || entry.arrived == null)) {
+        if (entry.arrived != null) firstSnapshot = await backend.read(day);
+        if (
+          !firstSnapshot ||
+          !entriesOf(backend, firstSnapshot, day).some((record) => sameItem(record, entry))
+        ) {
+          const first = (await readDays()).find((record) => sameItem(record, entry));
+          const originalDay = (first?.arrived ?? first?.at)?.slice(0, 10);
+          if (originalDay && originalDay !== day) {
+            day = originalDay;
+            firstSnapshot = undefined;
+          }
+        }
+      }
       for (let attempt = 0; attempt < 5; attempt++) {
-        const snapshot = await backend.read(day);
+        const snapshot = firstSnapshot ?? (await backend.read(day));
+        firstSnapshot = undefined;
         if (options?.ifRunning && stopIsCurrent(await readDays())) {
           throw new LedgerConflictError("The proxy stopped before recording the judgement");
         }
@@ -128,6 +143,12 @@ export function createLedger(backend: LedgerBackend): Ledger {
         try {
           result = await backend.insert(snapshot, day, entrySection(entry), renderEntry(entry));
         } catch (error) {
+          if (
+            error instanceof WakeDeadlineExceeded ||
+            error instanceof DispatchLedgerCreateUnknown ||
+            error instanceof DispatchCreateRefused
+          )
+            throw error;
           result = { status: "ambiguous", reason: String(error) };
         }
         if (result.status === "stale") continue;
@@ -138,6 +159,7 @@ export function createLedger(backend: LedgerBackend): Ledger {
             (record) => record.id === entry.id
           );
         } catch (error) {
+          if (error instanceof WakeDeadlineExceeded) throw error;
           throw new Error(`Ambiguous ledger write ${entry.id}: ${String(error)}`);
         }
         if (returned && isDeepStrictEqual(entry, returned)) return returned;

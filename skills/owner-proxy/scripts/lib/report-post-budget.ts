@@ -2,11 +2,12 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, rename, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { appendRunReport, runReportPath } from "./run-report-file.ts";
-import { checkWakeDeadline } from "./wake-deadline.ts";
+import { checkWakeDeadline, wakeDeadlineSignal } from "./wake-deadline.ts";
 
 const intervalMs = 5 * 60_000;
 const individualLimit = 3;
 const safeOpen = constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const wakePosts = new WeakMap<AbortSignal, number>();
 
 interface SummaryTarget {
   issue: string;
@@ -103,6 +104,7 @@ export async function claimReportPost(
   includeInSummary = true
 ): Promise<{ sent: boolean; settled?: OmittedSummary }> {
   checkWakeDeadline();
+  const wake = wakeDeadlineSignal();
   const directory = dirname(runReportPath());
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const parent = await lstat(directory);
@@ -117,21 +119,25 @@ export async function claimReportPost(
       stdin: lock.fd,
       stdout: "ignore",
       stderr: "ignore",
+      signal: wake,
     });
-    if ((await acquire.exited) !== 0)
-      throw new Error(`Cannot lock owner proxy post budget: ${path}`);
+    const status = await acquire.exited;
     checkWakeDeadline();
+    if (status !== 0) throw new Error(`Cannot lock owner proxy post budget: ${path}`);
     const previous = await readCounter(path, parent.uid);
     const now = new Date(Date.now());
     const window = Math.max(previous?.window ?? 0, Math.floor(now.getTime() / intervalMs));
-    let settled: OmittedSummary | undefined;
-    if (previous && previous.window < window && previous.omitted > 0) {
-      settled = { window: previous.window, count: previous.omitted, target: previous.target };
-      await appendRunReport({ type: "report_posts_omitted", at: now.toISOString(), ...settled });
-    }
     const count = previous?.window === window ? previous : { window, posted: 0, omitted: 0 };
-    if (count.posted < individualLimit) {
+    const postedByWake = wake ? (wakePosts.get(wake) ?? 0) : 0;
+    const windowFull = count.posted >= individualLimit;
+    if (!windowFull && postedByWake < individualLimit) {
+      let settled: OmittedSummary | undefined;
+      if (previous && previous.window < window && previous.omitted > 0) {
+        settled = { window: previous.window, count: previous.omitted, target: previous.target };
+        await appendRunReport({ type: "report_posts_omitted", at: now.toISOString(), ...settled });
+      }
       await saveCounter(path, { ...count, posted: count.posted + 1 }, parent.uid);
+      if (wake) wakePosts.set(wake, postedByWake + 1);
       return { sent: true, settled };
     }
     await appendRunReport({
@@ -140,7 +146,7 @@ export async function claimReportPost(
       at: now.toISOString(),
       window,
     });
-    if (!includeInSummary) return { sent: false };
+    if (!includeInSummary || !windowFull) return { sent: false };
     await saveCounter(
       path,
       { ...count, omitted: count.omitted + 1, target: count.target ?? target },

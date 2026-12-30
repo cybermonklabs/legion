@@ -33,7 +33,7 @@ interface SavedJudgeFixture {
   activeConfig: string;
   activeLedger: string;
   runCli(configPath: string): Promise<CommandResult>;
-  runResume(configPath?: string, cwd?: string): Promise<CommandResult>;
+  runResume(configPath?: string, cwd?: string, launcher?: string): Promise<CommandResult>;
 }
 
 function writeConfig(
@@ -120,14 +120,14 @@ async function savedJudge(
     writeFile(join(packetDir, "argument.json"), "{}"),
   ]);
 
-  async function run(args: string[], stdin?: Blob, cwd = directory) {
+  async function run(args: string[], stdin?: Blob, cwd = directory, launcher = "/bin/true") {
     const child = Bun.spawn([process.execPath, ...args], {
       cwd,
       env: {
         ...process.env,
         XDG_STATE_HOME: state,
         XDG_CONFIG_HOME: directory,
-        OWNER_PROXY_OMP: "/bin/true",
+        OWNER_PROXY_OMP: launcher,
       },
       stdin: stdin ?? "ignore",
       stdout: "pipe",
@@ -158,7 +158,7 @@ async function savedJudge(
       ),
     // The public CLI finds a session by claim. Call the exported resume command in
     // a subprocess when the test needs to name a session independently of the ledger.
-    runResume: (configPath?: string, cwd?: string) =>
+    runResume: (configPath?: string, cwd?: string, launcher?: string) =>
       run(
         [
           "--eval",
@@ -167,7 +167,8 @@ import { resumeJudge } from ${JSON.stringify(runtime)};
 await resumeJudge(${JSON.stringify(session)}${configPath === undefined ? "" : `, loadConfig(${JSON.stringify(configPath)})`});`,
         ],
         undefined,
-        cwd
+        cwd,
+        launcher
       ),
   };
 }
@@ -328,6 +329,81 @@ test.each([
         verdict.cannot_judge_reason ??
         "The late argument packet could not be read before the judgement deadline",
       verdict_before: verdict,
+    });
+  });
+});
+
+test("a resumed act puts its disclosure on its own line and preserves the saved first verdict", async () => {
+  await withSavedJudge(async (fixture) => {
+    const git = (...args: string[]) => {
+      const result = Bun.spawnSync(["git", "-C", fixture.job.checkout, ...args]);
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+    };
+    git("init", "-q");
+    git("remote", "add", "origin", "https://github.com/example/repo.git");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-qm", "Fixture");
+    const verdict = {
+      verdict: "act",
+      action: "approve",
+      act_text: "Keep the queue. The owner's proxy wrote this.",
+      evidence: [{ link: "https://github.com/example/repo/pull/42", quote: "Keep the queue" }],
+    };
+    const before = newEntry({
+      ...fixture.claim,
+      type: "verdict_before",
+      verdict_before: verdict,
+      verdict_before_hash: hashVerdict(verdict),
+      verdict_before_at: fixture.claim.at,
+    });
+    const launcher = join(fixture.jobDir, "omp");
+    await Promise.all([
+      writeFile(
+        fixture.activeLedger,
+        insertInDay("", before.at.slice(0, 10), before.kind, renderEntry(before))
+      ),
+      writeFile(
+        fixture.jobPath,
+        JSON.stringify({ ...fixture.job, started: new Date().toISOString() })
+      ),
+      writeFile(
+        join(fixture.jobDir, "packet", "facts.json"),
+        JSON.stringify({
+          item: { ...fixture.job.work, repository: "example/repo" },
+          facts: { subject: "Review", evidence: [] },
+          withheld: [],
+        })
+      ),
+      writeFile(
+        join(fixture.jobDir, "packet", "argument.json"),
+        JSON.stringify({ argument: "Leave the queue in place.", entries: [] })
+      ),
+      writeFile(
+        launcher,
+        `#!${process.execPath}
+for await (const line of console) {
+  const request = JSON.parse(line);
+  if (!request.message.includes("Leave the queue in place.")) process.exit(1);
+  console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:${JSON.stringify(JSON.stringify(verdict))}}]}}));
+  console.log(JSON.stringify({type:"prompt_result",id:request.id,status:"completed"}));
+}
+`,
+        { mode: 0o700 }
+      ),
+    ]);
+    const result = await fixture.runResume(fixture.activeConfig, undefined, launcher);
+    expect(result.status, result.stderr).toBe(0);
+    const [saved, final, ...extra] = await openLedger(fixture.activeLedger).readDays();
+    expect(extra).toHaveLength(0);
+    expect(saved).toMatchObject({ type: "verdict_before", verdict_before: verdict });
+    expect(saved.verdict_before_hash).toMatch(/^[\da-f]{64}$/);
+    expect(saved.verdict_before_at).toBe(fixture.claim.at);
+    expect(final).toMatchObject({
+      type: "verdict",
+      verdict: "act",
+      act_text: "Keep the queue.\n\nThe owner's proxy wrote this.",
+      verdict_before: verdict,
+      verdict_before_hash: saved.verdict_before_hash,
+      verdict_before_at: saved.verdict_before_at,
     });
   });
 });

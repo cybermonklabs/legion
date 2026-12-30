@@ -4,7 +4,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
-import { parseVerdict } from "../../../skills/owner-proxy/scripts/lib/judge-model.ts";
+import { parseModelReply } from "../../../skills/owner-proxy/scripts/lib/json.ts";
+import {
+  parseVerdict,
+  readRevisionJudgement,
+} from "../../../skills/owner-proxy/scripts/lib/judge-model.ts";
 import { judgeInStages } from "../../../skills/owner-proxy/scripts/lib/judge-stages.ts";
 import * as judgement from "../../../skills/owner-proxy/scripts/lib/judge-verdict.ts";
 import { readWork } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
@@ -207,34 +211,168 @@ test.each([
   }
 );
 
-test.each(["unavailable", "different excerpt"] as const)(
-  "keeps the sealed verdict when revision verification returns %s",
-  async (failure) => {
-    const span = "Only an organization owner may change the setting.";
-    let proposals = 0;
-    const result = await judgeInStages({
-      initial: async () => before,
-      persistBefore: async () => {},
-      readArgument: async () => span,
-      final: async () => ({
-        verdict: after,
-        new_fact: "Only organization owners can change the setting.",
-        new_fact_span: span,
-      }),
-      verifyNewFact: async () => {
-        proposals++;
-        if (failure === "unavailable") throw new Error("Verifier deadline elapsed");
-        return { ...verifiedFact, span: "An unrelated excerpt from the first reads." };
-      },
-    });
-    expect(proposals).toBe(1);
-    expect(result.verdict).toEqual(before);
-    expect(result.verdict_before_hash).toBe(
-      createHash("sha256").update(JSON.stringify(before)).digest("hex")
-    );
-    expect(result).not.toHaveProperty("new_fact");
-  }
-);
+test("a late judgement proposing no revision skips fact verification", async () => {
+  let verificationCalls = 0;
+  const result = await judgeInStages({
+    initial: async () => before,
+    persistBefore: async () => {},
+    readArgument: async () => "The queue has spare capacity.",
+    final: async () => ({ verdict: before }),
+    verifyNewFact: async () => {
+      verificationCalls++;
+      return null;
+    },
+  });
+  expect(result.verdict).toEqual(before);
+  expect(verificationCalls).toBe(0);
+});
+
+const revisionExcerpt = "Only an organization owner may change the setting.";
+const refusal = "Synthetic verifier refusal";
+test.each([
+  {
+    name: "a refusal",
+    reply: () => {
+      throw new Error(refusal);
+    },
+    reason: /verif.*(complete|unavailable)/i,
+  },
+  {
+    name: "unparseable JSON",
+    reply: () => parseModelReply('{"span":'),
+    reason: /verif.*(unreadable|malformed|invalid JSON)/i,
+  },
+  {
+    name: "a reply without an object",
+    reply: () => "I verified the fact.",
+    reason: /verif.*(unreadable|malformed|object)/i,
+  },
+  {
+    name: "a missing assessment",
+    reply: () => ({ span: revisionExcerpt, supported: false, novel: true }),
+    reason: /verif.*(boolean|assessment)/i,
+  },
+  {
+    name: "a non-boolean assessment",
+    reply: () => ({ ...verifiedFact, span: revisionExcerpt, supported: "false" }),
+    reason: /verif.*(boolean|assessment)/i,
+  },
+  {
+    name: "a missing excerpt",
+    reply: () => verifiedFact,
+    reason: /verif.*(excerpt|span)/i,
+  },
+  {
+    name: "a different excerpt",
+    reply: () => ({ ...verifiedFact, span: "An unrelated excerpt from the first reads." }),
+    reason: /verif.*(excerpt|span)/i,
+  },
+])("records an incomplete verification after $name", async ({ reply, reason }) => {
+  let proposals = 0;
+  let persistedHash = "";
+  const result = await judgeInStages({
+    initial: async () => before,
+    persistBefore: async (_verdict, hash) => {
+      persistedHash = hash;
+    },
+    readArgument: async () => revisionExcerpt,
+    final: async () => ({
+      verdict: after,
+      new_fact: "Only organization owners can change the setting.",
+      new_fact_span: revisionExcerpt,
+    }),
+    verifyNewFact: async () => {
+      proposals++;
+      return reply();
+    },
+    now: () => new Date("2026-01-01T00:02:00Z"),
+  });
+  expect(proposals).toBe(1);
+  expect(persistedHash).toMatch(/^[\da-f]{64}$/);
+  expect(result).toMatchObject({
+    verdict: { verdict: "cannot_judge", cannot_judge_reason: expect.stringMatching(reason) },
+    verdict_before: before,
+    verdict_before_at: "2026-01-01T00:02:00.000Z",
+    verdict_before_hash: persistedHash,
+  });
+  expect(JSON.stringify(result.verdict)).not.toContain(refusal);
+  expect(result).not.toHaveProperty("new_fact");
+});
+
+test.each([
+  { name: "missing", fields: {} },
+  { name: "blank", fields: { hold_reason: "  " } },
+  { name: "malformed", fields: { hold_reason: ["outside-account"] } },
+])("records an incomplete late hold with a $name reason", async ({ fields }) => {
+  const item = "dispatch://TEST-1/ask/item";
+  const quote = "The queue has spare capacity.";
+  let persistedHash = "";
+  const result = await judgeInStages({
+    initial: async () => before,
+    persistBefore: async (_verdict, hash) => {
+      persistedHash = hash;
+    },
+    readArgument: async () => quote,
+    final: async (argument) =>
+      readRevisionJudgement(
+        async () => ({ verdict: "hold", evidence: [{ link: item, quote }], ...fields }),
+        [],
+        { argument, item }
+      ),
+    verifyNewFact: unexpectedVerification,
+    now: () => new Date("2026-01-01T00:02:00Z"),
+  });
+  expect(persistedHash).toMatch(/^[\da-f]{64}$/);
+  expect(result).toMatchObject({
+    verdict: {
+      verdict: "cannot_judge",
+      cannot_judge_reason: expect.stringMatching(/hold.*(reason|category)/i),
+    },
+    verdict_before: before,
+    verdict_before_at: "2026-01-01T00:02:00.000Z",
+    verdict_before_hash: persistedHash,
+  });
+});
+
+test("a quoted late hold keeps the model's category spelling", async () => {
+  const item = "dispatch://TEST-1/ask/item";
+  const quote = "The proposed step opens an outside account.";
+  const reply = {
+    verdict: "hold",
+    hold_reason: "outside account",
+    evidence: [{ link: "https://example.test/unrelated", quote }],
+  };
+  const late = await readRevisionJudgement(async () => reply, [], { argument: quote, item });
+  expect(late.verdict).toEqual({
+    verdict: "hold",
+    hold_reason: "outside account",
+    evidence: [{ link: item, quote }],
+  });
+});
+
+test.each([
+  {
+    name: "inline disclosure",
+    input: "Keep the queue. The owner's proxy wrote this.",
+    expected: "Keep the queue.\n\nThe owner's proxy wrote this.",
+  },
+  {
+    name: "standalone disclosure",
+    input: "Keep the queue.\nThe owner's proxy wrote this.",
+    expected: "Keep the queue.\nThe owner's proxy wrote this.",
+  },
+  {
+    name: "missing disclosure",
+    input: "Keep the queue.",
+    expected: "Keep the queue.\n\nThe owner's proxy wrote this.",
+  },
+])("the first and late act parsers format $name", ({ input, expected }) => {
+  const raw = { verdict: "act", action: "answer", act_text: input, evidence };
+  expect(parseVerdict(raw, [])).toMatchObject({ act_text: expected });
+  expect(
+    judgement.parseLateVerdict(raw, [], { argument: "Keep the queue?", item: "dispatch://TEST-1" })
+  ).toMatchObject({ act_text: expected });
+});
 
 test("the verdict parser refuses model uncertainty as a reason to wait for the owner", () => {
   expect(() =>

@@ -1,9 +1,11 @@
-import { dispatchCreateKey } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
 import { proxySession } from "./dispatch-create-attempt.ts";
+import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
 import { newEntry } from "./entry.ts";
-import { sendFailure } from "./failure-delivery.ts";
-import { type Ledger, normalizeLedgerRef, openLedger } from "./ledger.ts";
+import { DispatchCreateUnknown, sendFailure } from "./failure-delivery.ts";
+import { reportDeliveryScope, reportUnknownDispatchCreate } from "./failure-report-journal.ts";
+import { planDelivery } from "./failure-report-plan.ts";
+import { type Ledger, openLedger } from "./ledger.ts";
 import { assertReportDestination } from "./report-destination.ts";
 import { appendRunReport } from "./run-report-file.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
@@ -35,6 +37,8 @@ export type ReportTarget = (typeof reportTargets)[number];
 export interface ReportProgress {
   ownerDelivered: boolean;
   ownerReceipt?: string;
+  ownerUnknown?: boolean;
+  refusalCode?: string;
   destination?: string;
   deliveryKey?: string;
   deliveryBody?: string;
@@ -55,60 +59,6 @@ export function ownerProxyRole(config: Pick<ProxyConfig, "owner">): string {
 
 export { proxySession };
 
-export function reportDeliveryScope(config: ReportConfig, issue = config.report_to): string {
-  return JSON.stringify([
-    config.owner.email.toLowerCase(),
-    config.owner.github.toLowerCase(),
-    normalizeLedgerRef(config.ledger),
-    process.env.DISPATCH_URL ?? "",
-    issue,
-  ]);
-}
-
-function planDelivery(
-  config: ReportConfig,
-  failure: ProxyFailure,
-  issue: string | undefined,
-  previous: ReportProgress | undefined
-): ReportDelivery | undefined {
-  if (!issue || (previous && (previous.ownerDelivered || !previous.pending.includes("owner")))) {
-    return undefined;
-  }
-  const location = [failure.kind, failure.item].filter(Boolean).join(" ");
-  const notice =
-    failure.key && ["unknown_write", "stale_caught", "pre_send_failure"].includes(failure.type)
-      ? { key: failure.key, at: failure.at }
-      : undefined;
-  const key =
-    previous?.deliveryKey ??
-    notice?.key ??
-    (failure.batchMembers && failure.key
-      ? failure.key
-      : dispatchCreateKey(
-          "failure-report",
-          config.owner.email.toLowerCase(),
-          issue,
-          failure.key ??
-            JSON.stringify([
-              failure.type,
-              failure.at,
-              failure.kind,
-              failure.item,
-              failure.session,
-              failure.message,
-            ])
-        ));
-  return {
-    channel: "comment",
-    issue,
-    key,
-    body:
-      previous?.deliveryBody ??
-      `Owner proxy reported ${failure.type} at ${failure.at}.\n\n${failure.message}${location ? `\n\n${location}` : ""}`,
-    ...(notice && { notice }),
-  };
-}
-
 export async function deliverFailure(
   config: ReportConfig,
   failure: ProxyFailure,
@@ -124,6 +74,8 @@ export async function deliverFailure(
     ownerDelivered: previous?.ownerDelivered ?? false,
     ownerReceipt: previous?.ownerReceipt,
     destination: issue,
+    ownerUnknown: previous?.ownerUnknown,
+    refusalCode: previous?.refusalCode,
     deliveryKey: delivery?.key ?? previous?.deliveryKey,
     locallyRecorded: previous?.locallyRecorded ?? false,
     askId: previous?.askId,
@@ -174,9 +126,32 @@ export async function deliverFailure(
       ...attempt,
       ownerDelivered: true,
       ownerReceipt: typeof receipt === "string" ? receipt : undefined,
+      ownerUnknown: undefined,
     };
   } catch (error) {
     if (error instanceof WakeDeadlineExceeded) throw error;
+    if (error instanceof DispatchCreateRefused) {
+      return {
+        ...attempt,
+        ownerUnknown: undefined,
+        refusalCode: error.code,
+        errors: [error.message],
+      };
+    }
+    if (error instanceof DispatchCreateUnknown) {
+      const target = [delivery.issue, failure.item].filter(Boolean).join(" for ");
+      const errors = [error.message];
+      try {
+        await reportUnknownDispatchCreate(
+          { ...config, report_to: delivery.issue },
+          { key: delivery.key, target }
+        );
+      } catch (noticeError) {
+        if (noticeError instanceof WakeDeadlineExceeded) throw noticeError;
+        errors.push(`Could not confirm the separate uncertainty notice: ${noticeError}`);
+      }
+      return { ...attempt, ownerUnknown: true, pending: ["owner"], errors };
+    }
     return { ...attempt, pending: ["owner"], errors: [`Comment delivery failed: ${error}`] };
   }
 }
@@ -186,7 +161,15 @@ export function reportFields(failure: ProxyFailure, attempt: ReportAttempt, retr
   return {
     type: "report",
     kind: "proxy",
-    state: recorded ? "reported" : "delivery_failed",
+    state: attempt.ownerDelivered
+      ? "reported"
+      : attempt.refusalCode
+        ? "refused"
+        : attempt.ownerUnknown
+          ? "unknown"
+          : recorded
+            ? "reported"
+            : "delivery_failed",
     failure_at: failure.at,
     failure_type: failure.type,
     message: attempt.locallyRecorded && !attempt.pending.length ? undefined : failure.message,
@@ -200,6 +183,7 @@ export function reportFields(failure: ProxyFailure, attempt: ReportAttempt, retr
     delivery_key: attempt.deliveryKey,
     delivery_route: attempt.locallyRecorded ? "local" : undefined,
     destination_refused: attempt.refusedDestination,
+    delivery_refusal_code: attempt.refusalCode,
     delivery_omitted: attempt.ownerOmitted,
     ask_id: attempt.askId,
     attempted_key: failure.key,
@@ -219,10 +203,12 @@ export async function reportUsingLedger(
   retryOf?: string
 ): Promise<ReportAttempt> {
   const attempt = await deliverFailure(config, failure, parent, sendFailure, previous);
-  const session = proxySession();
-  await ledger.append(
-    newEntry({ ...reportFields(failure, attempt, retryOf), session, actor: session })
-  );
+  if (!(previous?.ownerUnknown && attempt.ownerUnknown)) {
+    const session = proxySession();
+    await ledger.append(
+      newEntry({ ...reportFields(failure, attempt, retryOf), session, actor: session })
+    );
+  }
   return attempt;
 }
 

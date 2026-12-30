@@ -224,7 +224,10 @@ export async function resumeJudge(
     effectiveMode(current, records, work.kind, work.project) !== "off"
   ) {
     const path = work.packetDir;
+    const refreshDispatch =
+      preparePackets && (work.kind === "questions" || work.kind === "approvals");
     if (
+      refreshDispatch ||
       !path ||
       !(await Bun.file(join(path, "facts.json")).exists()) ||
       !(await Bun.file(join(path, "argument.json")).exists())
@@ -233,7 +236,7 @@ export async function resumeJudge(
         work.packetDir = await preparePackets?.();
         await prepareJudgePacket(job, current.owner.email, judgeDirectory(session));
       } catch (error) {
-        if (latest.type !== "verdict_before") throw error;
+        if (latest.type !== "verdict_before" || refreshDispatch) throw error;
         delete work.packetDir;
       }
     }

@@ -1,10 +1,10 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { captureCommand } from "./commands.ts";
-import { withoutAskSearchSnippets, withoutCurrentAsk } from "./decision-read-evidence.ts";
+import { withheldSearch, withoutCurrentAsk } from "./decision-read-evidence.ts";
 import { field, stringField } from "./json.ts";
 import { type RepositoryPrinciples, readRepositoryPrinciples } from "./judge-architecture.ts";
-import { dispatchGet } from "./judge-packet.ts";
+import { dispatchGet } from "./dispatch-ask.ts";
 
 export interface DecisionEvidence {
   kind: "answer" | "review" | "principle";
@@ -180,11 +180,9 @@ export default function readerTools(host: ReaderHost): void {
       const evidence = await dispatchGet(datedPath);
       if (!askId) return evidence;
       const visible = datedPath.startsWith("/api/v1/search?")
-        ? await withoutAskSearchSnippets(evidence, askId, (id) =>
-            dispatchGet(`/api/v1/comments/${id}`, cut)
-          )
-        : evidence;
-      return withoutCurrentAsk(visible, askId) ?? { withheld: true };
+        ? await withheldSearch(evidence, askId, cut)
+        : withoutCurrentAsk(evidence, askId);
+      return visible ?? { withheld: true };
     }
   );
   register(

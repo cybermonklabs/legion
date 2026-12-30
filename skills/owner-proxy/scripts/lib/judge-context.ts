@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { withoutAskSearchSnippets, withoutCurrentAsk } from "./decision-read-evidence.ts";
+import { exactDecisions } from "./decision-read-evidence.ts";
 import { dispatchGet, readAsk } from "./dispatch-ask.ts";
 import { utcTime } from "./entry.ts";
 import { field, stringField } from "./json.ts";
@@ -18,63 +18,6 @@ interface ReaderOptions {
 }
 
 const readerInstructions = `Use decision_read_skill to read skill://dispatch-decision-support, skill://using-dispatch and their references. Follow the fresh-reader procedure. Get the owner, caller and cutoff from decision_identity. Read Dispatch through decision_dispatch_read and repository principles through decision_architecture. Follow artifact:// continuations with read. Use repository and project scope when there is no issue. Return only the validated JSON list.`;
-
-async function exactDecisions(
-  work: JudgedItem,
-  topic: string,
-  owner: string
-): Promise<DecisionEvidence[]> {
-  const query =
-    topic
-      .match(/[a-z][\w-]{3,}/gi)
-      ?.slice(0, 6)
-      .join(" ") ?? topic;
-  if (!query) return [];
-  const params = new URLSearchParams({ q: query, project: work.project, kind: "ask", limit: "20" });
-  const found = await dispatchGet(`/api/v1/search?${params}`, work.evidence_at);
-  const answer =
-    "id" in work
-      ? withoutCurrentAsk(
-          await withoutAskSearchSnippets(found, work.id, (id) =>
-            dispatchGet(`/api/v1/comments/${id}`, work.evidence_at)
-          ),
-          work.id
-        )
-      : found;
-  const results = field(answer, "results");
-  if (!Array.isArray(results)) throw new Error("Dispatch search returned no result list");
-  const exact: DecisionEvidence[] = [];
-  for (const hit of results) {
-    const id = stringField(hit, "id");
-    if (("id" in work && id === work.id) || !/^[0-9a-f-]{36}$/.test(id)) continue;
-    const preview = field(field(hit, "ask"), "answer");
-    if (stringField(preview, "user").toLowerCase() !== owner.toLowerCase()) continue;
-    const envelope = await dispatchGet(`/api/v1/asks/${id}`, work.evidence_at);
-    const ask = field(envelope, "ask");
-    const decision = field(ask, "answer");
-    const issue = stringField(ask, "issue_key");
-    const date = stringField(decision, "at");
-    if (!issue || !date || stringField(decision, "user").toLowerCase() !== owner.toLowerCase())
-      continue;
-    const selected = field(decision, "selected");
-    const quotes = Array.isArray(selected)
-      ? selected.filter((option): option is string => typeof option === "string")
-      : [];
-    const words = stringField(decision, "text");
-    if (words) quotes.push(words);
-    if (quotes.length === 0) continue;
-    exact.push({
-      kind: "answer",
-      link: `dispatch://${issue}/ask/${id}`,
-      date,
-      quotes,
-      context: stringField(ask, "question"),
-      same_question: false,
-    });
-    if (exact.length === 8) break;
-  }
-  return exact;
-}
 
 function architecture(snapshot: RepositoryPrinciples): DecisionEvidence[] {
   const records: DecisionEvidence[] = [];

@@ -3,7 +3,7 @@ import { credentialFor, type ProxyConfig } from "../../lib/config.ts";
 
 export type DispatchRead = (config: ProxyConfig, path: string, asOf?: string) => Promise<unknown>;
 
-const REQUEST_TIMEOUT_MS = 60_000;
+export const REQUEST_TIMEOUT_MS = 60_000;
 
 function submillisecondMicros(value: string): number {
   const digits = /[.,](\d+)(?:Z|[+-]\d\d:\d\d)$/.exec(value)?.[1] ?? "";

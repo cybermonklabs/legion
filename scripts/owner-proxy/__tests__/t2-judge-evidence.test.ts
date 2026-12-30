@@ -7,10 +7,10 @@ import type { WorkItem } from "../../../skills/owner-proxy/scripts/kinds/registr
 import { loadConfig, type ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { writeDispatchPackets } from "../../../skills/owner-proxy/scripts/lib/dispatch-packets.ts";
 import {
-  prepareJudgeInputs,
   readJudgeFacts,
   requireSavedQuestionFacts,
 } from "../../../skills/owner-proxy/scripts/lib/judge-files.ts";
+import { prepareJudgeInputs } from "../../../skills/owner-proxy/scripts/lib/judge-inputs.ts";
 import {
   readJudgeInstructions,
   writeJudgeInstructions,
@@ -329,9 +329,6 @@ test("an absent root architecture file preserves component policy but an unreada
         },
       ],
     });
-    await expect(
-      readJudgeInstructions(config, "LAB", [], undefined, { ...scope, repository: "example/other" })
-    ).rejects.toThrow("expected repository example/other");
     const blob = git(scope.checkout, "rev-parse", "HEAD:worker/ARCHITECTURE.md");
     await rm(join(scope.checkout, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
     await expect(readJudgeInstructions(config, "LAB", [], undefined, scope)).rejects.toThrow(

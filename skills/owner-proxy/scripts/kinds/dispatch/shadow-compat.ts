@@ -128,9 +128,13 @@ export function configuredShadowDispatchFallback(
   );
 }
 
+export function isAskLifecycleEvent(type: string): boolean {
+  return Object.hasOwn(ASK_EVENTS, type);
+}
+
 export function shadowEventKind(type: string, row: Record<string, unknown> | undefined) {
   const kind = object(row?.payload)?.kind;
-  if (Object.hasOwn(ASK_EVENTS, type) && (kind === "question" || kind === "approval")) return kind;
+  if (isAskLifecycleEvent(type) && (kind === "question" || kind === "approval")) return kind;
 }
 
 export function shadowFilters(scope: SourceScope, kind: WireKind): string[] {

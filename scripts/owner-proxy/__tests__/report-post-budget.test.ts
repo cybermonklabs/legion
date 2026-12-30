@@ -9,18 +9,41 @@ const interval = 5 * 60_000;
 const window = Math.floor(Date.now() / interval);
 const pinned = window * interval + 1000;
 const script = `import { captureCommand } from ${JSON.stringify(`${lib}commands.ts`)};
+import { runWake } from ${JSON.stringify(`${lib}wake-engine.ts`)};
 const [clock, attempts, mode, name] = process.argv.slice(2);
-Date.now = () => Number(clock);
+let now = Number(clock);
+Date.now = () => now;
 if (mode === "race") {
   process.send("ready");
   await Bun.stdin.text();
 }
 const command = ["dispatch", "comment", "--ref", "dispatch://PROBE-1", "--body-file", "-"];
 const results = [];
-for (let i = 0; i < Number(attempts); i++) {
-  const result = await captureCommand(command, { timeoutMs: 10000, stdin: name + "-" + i });
-  results.push(result.code);
-  if (result.code !== 0 && result.code !== 78) console.error(result.stderr);
+async function postAll() {
+  for (let i = 0; i < Number(attempts); i++) {
+    if (mode === "wake" && i === 3) now += 2;
+    const result = await captureCommand(command, {
+      timeoutMs: 10000, stdin: name + "-" + i, summarizeOmissions: mode !== "wake",
+    });
+    results.push(result.code);
+    if (result.code !== 0 && result.code !== 78) console.error(result.stderr);
+  }
+}
+if (mode === "wake") {
+  const nowAtStart = new Date(now);
+  const empty = async () => ({ ok: true, count: 0, items: [] });
+  const result = await runWake({
+    now: nowAtStart,
+    records: [{ type: "start", kind: "proxy", id: "start", at: nowAtStart.toISOString() }],
+    sources: [{ kind: "questions", mode: () => "shadow", waiting: empty, full: empty }],
+    append: async (fields) => ({ ...fields, at: new Date(now).toISOString(), id: "fixture" }),
+    report: async () => { throw Error("Unexpected source report"); },
+    alwaysAsk: [],
+    beforeWork: postAll,
+  });
+  if (!result.wake) throw Error("The test did not reach the end of the wake");
+} else {
+  await postAll();
 }
 console.log(JSON.stringify(results));
 `;
@@ -150,4 +173,17 @@ test("a process killed after reservation keeps its slot and the next window is f
     { window, body: "after-0" },
     { window: window + 1, body: "next-3" },
   ]);
+}, 90_000);
+
+test("one wake cannot refill its post budget across a five-minute boundary", async () => {
+  const lastMs = (window + 1) * interval - 1;
+  const results = await claim("one-wake", 6, "wake", lastMs);
+  expect(posted()).toEqual(["one-wake-0", "one-wake-1", "one-wake-2"]);
+  expect(results).toEqual([0, 0, 0, 78, 78, 78]);
+  expect(journal("report_post_refused")).toMatchObject([
+    { window: window + 1, body: "one-wake-3" },
+    { window: window + 1, body: "one-wake-4" },
+    { window: window + 1, body: "one-wake-5" },
+  ]);
+  expect(await claim("next-caller", 4, "spawn", lastMs + 2)).toEqual([0, 0, 0, 78]);
 }, 90_000);
