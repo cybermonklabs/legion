@@ -84,6 +84,8 @@ curl --fail-with-body "$ACTIVITY_URL/api/v2/projects/ACME/activity/experiments/e
 
 Until the store shows its records of which sessions belong to the experiment complete through the window's end, each number that sums, counts or ranks the experiment's sessions is null with that reason: the counts, hours, time open, time split and tool time of `total` and of each role, `top` (with `top_unknown`), `cost`, `others` (except `hosts`), and `per_proof`. The reason names each host of the read's sessions whose transcripts are not loaded to the window's end; a host that holds only sessions the store does not show cannot be named. The session rows, `delivered` and `grades` stand. In a comparison, each tool class of the session rows keeps its `tool_share` measure, with null numbers and that reason.
 
+While the refresh could not read the store's session invalidations, `notes` holds "events.session_invalidations. Replica status unavailable. Results may be incomplete.". A missed invalidation means a session's rows may have changed after the read, so the hours, time open and time split of `total`, of each role and of each session row are null with that reason, and so are the comparison's part shares; `per_proof.work_ms`, which divides the time split's work, is null too. The session counts and `unmeasured` stand: they come from ties, which that source does not feed. While the store does not show its session invalidations ready, it cannot verify the saved tool time, so the tool time and model cost are null with "Tool time and model cost are unknown because the store could not verify the saved tool observation."
+
 ### The comparison
 
 `GET /api/v2/activity/experiment-comparison` compares two selections, each an experiment over a window:

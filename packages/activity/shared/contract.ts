@@ -31,7 +31,7 @@ export const workNotMeasuredSource = "work not measured yet";
 /** The coverage line for the new members that a capped refresh holds back for a later one. */
 export const sessionsBeingAddedSource = "sessions being added";
 
-const sessionInvalidationTable = "events.session_invalidations";
+export const sessionInvalidationTable = "events.session_invalidations";
 
 export const eventReplicaStatusSources: readonly string[] = [
   "events.dispatch_events",
@@ -48,6 +48,13 @@ export const eventReplicaStatusSources: readonly string[] = [
 ];
 
 export const replicaStatusUnavailable = "Replica status unavailable. Results may be incomplete.";
+
+/**
+ * Why the time of an experiment's sessions is not known while the refresh could not read the
+ * store's session invalidations (`sessionInvalidationTable`): the read may have missed one.
+ */
+export const sessionInvalidationsUnavailable =
+  "the store's session invalidations were unavailable, and a missed invalidation means a session's rows may have changed after the read";
 
 export const issueTimelineVisibilitySource = "issue timeline visibility";
 export const observationUtcCoverageSource = "observation UTC";

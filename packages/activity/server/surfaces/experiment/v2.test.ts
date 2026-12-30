@@ -1500,6 +1500,132 @@ test("while the store's session-change status is not ready it cannot verify the 
   expect(served.body.cost).toMatchObject({ usd: null, usd_unknown: toolProofReason });
 });
 
+// While the refresh could not read the store's session invalidations, its receipt holds their
+// replica notice, and the store's replica status still shows them not ready.
+const invalidationsNotice =
+  "events.session_invalidations. Replica status unavailable. Results may be incomplete.";
+const rowsMayHaveChanged =
+  "the store's session invalidations were unavailable, and a missed invalidation means a session's rows may have changed after the read";
+const invalidationsUnready: StoreReader = async function* (sql, params, decode, signal) {
+  if (sql.includes("FROM events.activity_replica_status_v1"))
+    yield decode({ ...readyReplicaProjection, session_changes: "unknown" });
+  else yield* verifyingStore(sql, params, decode, signal);
+};
+
+/**
+ * The item of `provedMeasuredDay`, with its session rows: with its source ready, or, `missed`,
+ * without the session invalidations.
+ */
+async function measuredItem(missed: boolean) {
+  using model = provedMeasuredDay();
+  if (missed)
+    model.db.run(
+      "INSERT INTO coverage VALUES ('events.session_invalidations', NULL, NULL, 'unknown', 'Replica status unavailable. Results may be incomplete.', NULL)"
+    );
+  const store = missed ? invalidationsUnready : verifyingStore;
+  const served = await get(model, idItem, { ...window, include: "sessions" }, store);
+  expect(served.status).toBe(200);
+  return served.body;
+}
+
+test("with membership proved and the store's session invalidations ready, the item shows its hours, time open, split, tool time and cost", async () => {
+  const { total, roles, sessions, cost, notes } = await measuredItem(false);
+  expect(total).toMatchObject({
+    sessions: 1,
+    hours: 24,
+    hours_unknown: null,
+    open_ms_unknown: null,
+    tools_unknown: null,
+    unmeasured: 0,
+  });
+  expect([total.open_ms, total.parts.work]).toEqual([expect.any(Number), expect.any(Number)]);
+  expect(roles[0]).toMatchObject({ sessions: 1, hours: 24, hours_unknown: null });
+  expect(roles[0].parts.work).toEqual(expect.any(Number));
+  expect(sessions[0]).toMatchObject({ hours: 24, hours_unknown: null, open_ms_unknown: null });
+  expect(sessions[0].parts.work).toEqual(expect.any(Number));
+  expect([cost.usd, cost.usd_unknown]).toEqual([0.5, null]);
+  expect(notes).not.toContain(invalidationsNotice);
+});
+
+test("while the store's session invalidations are unavailable, the item's tool time and model cost are unknown in v1's words", async () => {
+  const { total, roles, cost } = await measuredItem(true);
+  const v1 =
+    "Tool time and model cost are unknown because the store could not verify the saved tool observation.";
+  expect([total.tools, total.tools_unknown]).toEqual([[], v1]);
+  expect([cost.usd, cost.usd_unknown]).toEqual([null, v1]);
+  expect([roles[0].tools, roles[0].tools_unknown, roles[0].usd, roles[0].usd_unknown]).toEqual([
+    [],
+    v1,
+    null,
+    v1,
+  ]);
+});
+
+test("while the store's session invalidations are unavailable, the hours, time open and split of the total, each role and each session, and the comparison's part shares, are unknown with the reason", async () => {
+  const ready = await measuredItem(false);
+  const { total, roles, sessions } = await measuredItem(true);
+  for (const [name, figures, before] of [
+    ["total", total, ready.total],
+    ["role", roles[0], ready.roles[0]],
+    ["session", sessions[0], ready.sessions[0]],
+  ] as const) {
+    expect([name, figures.hours, figures.hours_unknown]).toEqual([name, null, rowsMayHaveChanged]);
+    // Every part is null: a part the ready read knew has the reason, and one it did not know
+    // keeps its own reason.
+    type PartReason = { part: string; reason: string };
+    const reasons = (split: { parts_unknown: PartReason[] }) =>
+      Object.fromEntries(split.parts_unknown.map(({ part, reason }) => [part, reason]));
+    const expected = Object.fromEntries(
+      Object.entries(before.parts).map(([part, ms]) => [
+        part,
+        ms === null ? (reasons(before)[part] ?? "no reason in the ready read") : rowsMayHaveChanged,
+      ])
+    );
+    expect(Object.values(expected)).toContain(rowsMayHaveChanged);
+    expect([name, Object.values(figures.parts).filter((ms) => ms !== null)]).toEqual([name, []]);
+    expect([name, reasons(figures)]).toEqual([name, expected]);
+  }
+  for (const [name, figures] of [
+    ["total", total],
+    ["session", sessions[0]],
+  ] as const)
+    expect([name, figures.open_ms, figures.open_ms_unknown]).toEqual([
+      name,
+      null,
+      rowsMayHaveChanged,
+    ]);
+  // The comparison reads the same items, so its work share has the reason on both sides.
+  using model = provedComparisonModel({ baseline: 20, compared: 20 });
+  const shown = measureOf(
+    (await compareOver(model, { change_at: changeAt })).body,
+    "part_share:work"
+  );
+  expect([shown.baseline_reason, shown.compared_reason]).toEqual([null, null]);
+  model.db.run(
+    "INSERT INTO coverage VALUES ('events.session_invalidations', NULL, NULL, 'unknown', 'Replica status unavailable. Results may be incomplete.', NULL)"
+  );
+  const served = await compareOver(model, { change_at: changeAt });
+  expect(served.status).toBe(200);
+  const work = measureOf(served.body, "part_share:work");
+  expect([work.baseline, work.baseline_reason, work.compared, work.compared_reason]).toEqual([
+    null,
+    rowsMayHaveChanged,
+    null,
+    rowsMayHaveChanged,
+  ]);
+});
+
+test("while the store's session invalidations are unavailable, the session counts stay known: they come from ties, which that source does not feed", async () => {
+  const { total, roles } = await measuredItem(true);
+  expect([total.sessions, total.sessions_unknown, total.unmeasured]).toEqual([1, null, 0]);
+  expect([roles[0].sessions, roles[0].sessions_unknown, roles[0].unmeasured]).toEqual([1, null, 0]);
+});
+
+test("while the store's session invalidations are unavailable, the receipt's line reaches the notes word for word, once", async () => {
+  const { notes } = await measuredItem(true);
+  expect(notes.filter((note: string) => note === invalidationsNotice)).toHaveLength(1);
+});
+
 test("the shipped fit for the four-hour before-and-after work share gives its measured rates, and its own reason as the verdict's", async () => {
   using model = provedComparisonModel({ baseline: 20, compared: 20 }, { varying: true });
   const served = await compareOver(model, { change_at: changeAt });

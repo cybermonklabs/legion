@@ -3,6 +3,8 @@ import {
   experimentLabelKey,
   replicaStatusUnavailable,
   type Selection,
+  sessionInvalidationsUnavailable,
+  sessionInvalidationTable,
   sessionsBeingAddedSource,
 } from "../../../shared/contract";
 import { labelExperimentId } from "../../../shared/experiment-label";
@@ -1215,10 +1217,10 @@ function unprovedReason(db: Database, hosts: readonly string[], window: ExactWin
 }
 
 /**
- * A split of sums over the sessions while membership is not proved: each part null, a part
- * already null with its own reason.
+ * A split of sums over the sessions that is not known, such as while membership is not proved:
+ * each part null with `reason`, a part already null with its own reason.
  */
-function unprovedSplit(split: SplitFacts, reason: string): SplitFacts {
+function nulledSplit(split: SplitFacts, reason: string): SplitFacts {
   return {
     parts: Object.fromEntries(
       partNames.map((part) => [part, null])
@@ -1253,7 +1255,7 @@ function unprovedItem(facts: ItemFacts, reason: string): ItemFacts {
   const unknown = known(null, reason);
   const role = (own: RoleFacts): RoleFacts => ({
     ...own,
-    ...unprovedSplit(own, reason),
+    ...nulledSplit(own, reason),
     ...unprovedTools(own, reason),
     sessions: null,
     sessions_unknown: own.sessions_unknown ?? { reason: "membership_not_proved", detail: reason },
@@ -1272,7 +1274,7 @@ function unprovedItem(facts: ItemFacts, reason: string): ItemFacts {
             sessions: read.sessions,
             roles: read.roles.map(role),
             total: {
-              ...unprovedSplit(read.total, reason),
+              ...nulledSplit(read.total, reason),
               ...unprovedTools(read.total, reason),
               open_ms: read.total.open_ms.value === null ? read.total.open_ms : unknown,
               unmeasured: null,
@@ -1287,6 +1289,53 @@ function unprovedItem(facts: ItemFacts, reason: string): ItemFacts {
       hosts: others.hosts,
       sessions: others.sessions.value === null ? others.sessions : unknown,
       usd: others.usd.value === null ? others.usd : unknown,
+    },
+  };
+}
+
+/**
+ * Whether the refresh could not read the store's session invalidations: its receipt holds the
+ * replica notice of `sessionInvalidationTable`.
+ */
+function sessionInvalidationsMissed(coverage: Experiment["receipt"]["coverage"]): boolean {
+  return coverage.some(
+    ({ source, state, detail }) =>
+      source === sessionInvalidationTable &&
+      state === "unknown" &&
+      detail === replicaStatusUnavailable
+  );
+}
+
+/**
+ * `facts` while the refresh could not read the store's session invalidations: a missed
+ * invalidation means a session's rows may have changed after the read, so the time the rows give
+ * (the hours, the time open, and the split with its states) of each session, each role and the
+ * total is null with `reason`, and a figure already null keeps its own reason. The session counts
+ * and the unmeasured sessions come from ties, which that source does not feed, so they stand. The
+ * tool time and cost already wait on the store's check of the saved tool time (`proveItemTools`),
+ * which fails while the store does not show its session invalidations ready.
+ */
+function invalidationsMissedItem(facts: ItemFacts, reason: string): ItemFacts {
+  const { read } = facts;
+  if ("reason" in read) return facts;
+  const { durationsNs: _durations, ...kept } = facts;
+  const unknown = known(null, reason);
+  return {
+    ...kept,
+    read: {
+      sessions: read.sessions.map((session) => ({
+        ...session,
+        ...nulledSplit(session, reason),
+        hours: session.hours.rows === null ? session.hours : { rows: null, reason },
+        open_ms: session.open_ms.value === null ? session.open_ms : unknown,
+        states: {},
+      })),
+      roles: read.roles.map((role) => ({ ...role, ...nulledSplit(role, reason), states: {} })),
+      total: {
+        ...read.total,
+        ...nulledSplit(read.total, reason),
+        open_ms: read.total.open_ms.value === null ? read.total.open_ms : unknown,
+      },
     },
   };
 }
@@ -1643,10 +1692,13 @@ export function readItemFromExperimentReader(
         ...coverageNotices(item.receipt.coverage, item.notes),
       };
       const unmappedOrFacts = unmapped === null ? facts : unmappedItem(facts, unmapped);
+      const readFacts = sessionInvalidationsMissed(item.receipt.coverage)
+        ? invalidationsMissedItem(unmappedOrFacts, sessionInvalidationsUnavailable)
+        : unmappedOrFacts;
       const answered = experimentMembershipProved(model.db, window)
-        ? unmappedOrFacts
+        ? readFacts
         : unprovedItem(
-            unmappedOrFacts,
+            readFacts,
             unprovedReason(
               model.db,
               sessions.map(({ facts }) => facts.host),
