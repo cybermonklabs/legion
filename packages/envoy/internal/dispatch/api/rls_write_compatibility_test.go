@@ -316,8 +316,6 @@ func compatibilityAnswer(t *testing.T, route apiRoute, response *httptest.Respon
 			route.Method == http.MethodPatch && path == "/me/agent-tokens/{id}" {
 			body = compatibilityTokenPrefix.ReplaceAll(body, []byte(`"prefix":"<prefix>"`))
 		}
-		// Each world draws the numbers of its own uses from its clock. They tell the broker which uses it lacks, and no
-		// other caller gets them.
 		if path == "/access/session-uses" {
 			body = compatibilityUseNumber.ReplaceAll(body, []byte(`"$1":"<drawn from the clock>"`))
 		}

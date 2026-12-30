@@ -20,7 +20,6 @@ const firstUseLock = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 
 const sessionRowLock = `select from public.agent_sessions where id = $1 for update`
 
-// sessionUseLimits run in this order: each one reads what the one before it set.
 var sessionUseLimits = []string{
 	`select set_config('transaction_timeout', '0', true) where current_setting('transaction_timeout')::interval > interval '5 s'`,
 	`select set_config('transaction_timeout', '5s', true) where current_setting('transaction_timeout') = '0'`,
@@ -128,7 +127,6 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 	if !known {
 		locks := &pgx.Batch{}
 		QueueLockWait(locks, "wait for what names the session "+use.Session, firstUseLock, SessionLockNamespace, use.Session)
-		// A writer that names a session with a row holds the row, and not the first-use lock.
 		QueueLockWait(locks, "wait for what names the reported session "+use.Session, sessionRowLock, use.Session)
 		if err := tx.SendBatch(ctx, locks).Close(); err != nil {
 			return false, err
@@ -137,7 +135,6 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 	return writeSessionUse(ctx, tx, use)
 }
 
-// writeSessionUse is recordSessionUseIn for a caller that holds the limits and both locks of the session.
 func writeSessionUse(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, error) {
 	projects := use.Projects
 	if projects == nil {

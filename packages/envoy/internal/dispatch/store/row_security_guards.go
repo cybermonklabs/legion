@@ -113,8 +113,6 @@ func (l RowSecurityList) sourcesReady(parents []RowSecurityParent, copied bool, 
 	return strings.Join(ready, " and ")
 }
 
-// semanticChange is whether a write changed more of a row than its stored keys. The second projects of a NeverUnfilled
-// table count as a change: a comment that a session's seal opens to a reader must reach the lists that were kept without it.
 func (l RowSecurityList) semanticChange(name string) string {
 	table := l[name]
 	filled := table.HasTargets() && !table.NeverUnfilled

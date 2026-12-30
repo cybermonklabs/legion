@@ -47,7 +47,6 @@ func repairsJoinedSources(name string, table RowSecurityTable) bool {
 		!slices.Contains(retainedDocumentRevisionTables, name)
 }
 
-// reachesJoinedSource reads the registry from before the stage of the sessions' uses, whose columns no fill reaches.
 func reachesJoinedSource(name string) bool {
 	return slices.Contains(liveRowSecurityReached, name) || len(joinedGains[name]) != 0 ||
 		slices.ContainsFunc(beforeSessionUseRegistry[name].edges(), func(edge RowSecurityParent) bool {

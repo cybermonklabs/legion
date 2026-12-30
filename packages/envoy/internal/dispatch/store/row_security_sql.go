@@ -75,9 +75,6 @@ func (v RowSecurityViewer) seesProjects(keys string) string {
 		" and array_position(" + keys + ", null) is null)"
 }
 
-// seesDecidedProjects is seesProjects for a list that can hold marks of undecided sessions. A reader passes the marks of
-// its own entries, and a reader of every project passes each mark, but no other reserved key. An anonymous viewer calls no
-// helper, so it passes no mark.
 func (v RowSecurityViewer) seesDecidedProjects(keys string) string {
 	projects, marks := "("+v.Projects+")::text[]", v.Marks
 	if marks == "" {

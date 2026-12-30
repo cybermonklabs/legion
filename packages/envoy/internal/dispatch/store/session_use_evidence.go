@@ -348,8 +348,6 @@ func ownSessionHash(own oauthwire.OwnSessionUse) string {
 	return evidenceSessionSHA256(own.Session)
 }
 
-// onlyEdgeReportedSQL is whether the row alias of agent_sessions holds nothing but reports of edge listeners. Whoever
-// breaks into one can name any session, so such a row is no use from before the records.
 func onlyEdgeReportedSQL(alias string) string {
 	return "(" + alias + ".placed_by_edge and not " + alias + ".seen_before)"
 }
@@ -872,9 +870,7 @@ func sessionUseReceiptIn(ctx context.Context, tx pgx.Tx, batch oauthwire.Numbere
 	return answer, err
 }
 
-// sessionUseReplay returns the missing rows that fit into one list of an answer, from the lowest number on, and whether
-// the first row that it leaves out is in the range of the message. The bound counts the JSON that the answer writes, which
-// escapes what the database's text of a row does not. A first row that is larger goes alone.
+// The size of a message counts JSON, which escapes what the database's text of a row does not.
 func sessionUseReplay[Use any](ctx context.Context, tx pgx.Tx, missing string, arguments ...any) (uses []Use, unsent bool, err error) {
 	rows, err := tx.Query(ctx, fmt.Sprintf(`select body,in_range from (%s) missing order by number limit %d`, missing, oauthwire.MaxNumberedUses+1), arguments...)
 	if err != nil {
@@ -1089,9 +1085,6 @@ func reconcileBrokerEvidencePlacement(ctx context.Context, tx pgx.Tx, session st
 	return err
 }
 
-// readHeldUse says whether a use is on record already, by the number of its own record or in the broker's words, which
-// have the number zero, and whether the session's row has all that the use gives it: the row is built from its evidence,
-// and a use that a request proved has taken the row's place from the broker.
 func readHeldUse(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSessionUse, proven *oauthwire.SessionUse) (number int64, held, whole bool, err error) {
 	body, identity, err := ownIdentity(own)
 	if err != nil {
@@ -1168,8 +1161,6 @@ func RecordOwnSessionUse(ctx context.Context, tx pgx.Tx, own oauthwire.OwnSessio
 	return number, settled, nil
 }
 
-// writeEvidencedUse writes the session's row. The caller holds both locks of the session, but not for a repeated use: that
-// one changes nothing, so it waits for no writer that names the session.
 func writeEvidencedUse(ctx context.Context, tx pgx.Tx, use SessionUse, repeated bool) (settled bool, err error) {
 	if repeated {
 		return recordSessionUseIn(ctx, tx, use)

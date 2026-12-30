@@ -1225,6 +1225,38 @@ Both leave the dependants of a row with more than 200 of them to `session_use_pr
 A request never does: what it writes has its keys, and so have its dependants, when it commits.
 A line from before a restore closed its session (`session_use_closures`) is never decided, so its row stays hidden.
 
+What the stamps hold to:
+
+- A row that only follows its sources has no line of its own, because it takes their marks as they change.
+- A row that copies words once waits for a copied mark by a line of its own, whatever becomes of the row that it copied, so its stamp judges after it has read the copied keys.
+- A row without such lines takes no mark from a copy, only from the source that it follows: a copied mark would stay after its source is decided.
+- For the row that a stamp judges, its table's `_session_origins` function leaves out the sources that the row follows, because those wait by lines of their own.
+- Only a stamp gives a row a mark. A refresh of copied keys does not count a source's mark as missing.
+- A list of second projects that is null opens the row to every full member, so a row with a mark never has a null list.
+- `session_use_waits` alone says whether a session is decided, for the stamp and for the job, so the job takes no row that a stamp would leave as it is.
+- A migration that writes these stamps again repairs no row from between two of its files: no preparation finishes before the walk has stamped each old entry.
+- While the origin of a session is not known, each of its projects counts as used from the start, since the unknown origin can have used it before.
+- A session row that only edge listeners reported is no use from before the records, because whoever breaks into such a listener can name any session.
+- The rows of the shared catalogue belong to the deployment, so none of them waits for a session.
+
+What the job and the walk hold to:
+
+- The job makes a session's record before it decides an entry, because an entry can name a session before anything else does, and nothing is decided about a session that reaches one without a record.
+- The walk commits new records of sessions before it judges the page, because such a record locks the state that every use of the session writes.
+- The walk leaves out an entry for each session that it already waits for: the job decides those.
+- The job locks a queued row before its place in the queue, in the order of the write that queues it.
+- Each batch reads the queued row as it is then, and a write that changes the row queues its earlier dependants again.
+- A dependant without a primary key has no order, so a batch takes any of those whose stored keys are not the present ones.
+- A step that meets a lock of a request gives way, and the next pass takes it up.
+
+A use of a session that has no row takes the session's first-use lock, and then the lock of the row, since a writer that names a session with a row holds only that.
+A repeated use changes nothing, so it takes neither lock.
+
+A change of second projects alone counts as a change of a comment: one that a seal opens to a reader has to reach the lists that were kept without it.
+A kept count answers only a reader of every project, who passes each mark, so its rule leaves out the second projects of a table that is never unfilled.
+The stored count of an ask also leaves out the ask's own row rule, which passes for the worker, or the storage identity would name each function that the rule calls.
+The stage of these stamps changes columns of counted tables, so its migration has every reference counted again.
+
 ## Meaning vectors
 
 `meaning_vectors` holds current vectors for issues, ask parts, message blocks, comment blocks and document blocks.

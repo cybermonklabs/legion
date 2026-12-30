@@ -88,7 +88,6 @@ func (l RowSecurityList) sessionUseSteps(parent string) []propagationStep {
 	})
 }
 
-// session_use_propagation names a queued row by its primary key.
 func (l RowSecurityList) boundsPropagation(name string) bool {
 	return l[name].Undecided && len(sessionUseRowKeys(name)) != 0 && len(l.sessionUseSteps(name)) != 0
 }
@@ -101,7 +100,6 @@ const (
 	sessionUseStampVariables = "  session_use_recopied boolean := false; session_use_marked boolean := false; session_use_rewritten boolean := false; session_use_written boolean := false;\n"
 )
 
-// A stamp's write of its own keys changes no words, so those columns are not among them.
 func (l RowSecurityList) sessionUseWords(name string) ([]string, error) {
 	table := l[name]
 	columns, err := table.ownOriginColumns()
@@ -119,8 +117,6 @@ func (l RowSecurityList) sessionOriginsOfRowSQL(name string) (string, error) {
 	return "public." + name + "_session_origins(" + row + ", '{}'::text[])", err
 }
 
-// The stamp judges after it has read the copied keys: a row that copied a mark then waits by a line of its own, whatever
-// becomes of the row that it copied.
 func (l RowSecurityList) sessionUseStampSQL(name string) (string, error) {
 	words, err := l.sessionUseWords(name)
 	if err != nil {
@@ -146,9 +142,7 @@ t := new;
 `, changedColumns(words), sessionUseWalks, sessionUseRepairs, writer, name, sessionUseRowKeySQL(name, "new"), origins), nil
 }
 
-// Only the walk and the waiting job set sessionUseBounded: a request must reach every dependant before it commits.
-// PostgreSQL locks each table that a condition names, whatever the condition's first half says, so the count has an if
-// of its own.
+// PostgreSQL locks each table that a condition names, whatever the condition's first half says.
 func leaveToQueueSQL(parent string, steps []propagationStep) string {
 	reached := make([]string, len(steps))
 	for index, step := range steps {
@@ -224,7 +218,6 @@ func RowSecuritySessionUseMigrations() ([]RowSecurityMigration, error) {
 	return slices.Concat([]RowSecurityMigration{rules}, columns, reads, stamps), nil
 }
 
-// The defaults say that a stored row takes no project, so the columns need no fill.
 func sessionUseColumnsSQL(name string) (up, down string) {
 	held := rowSecurityStoredColumns(beforeSessionUseRegistry, name)
 	var added, dropped, readable []string
@@ -275,8 +268,6 @@ func sessionUsePoliciesSQL(name string) (up, down string, err error) {
 
 const searchTermsFunction = "function public.dispatch_search_items_terms(tid[], text, jsonb)"
 
-// searchTermsSQL is the installed text of dispatch_search_items_terms, which writes the rule of search_items out, with
-// the rule that classes give.
 func searchTermsSQL(classes RowSecurityList, installed string) (string, error) {
 	held, err := RowSecuritySourcePredicate(beforeSessionUseRegistry, "search_items", "s", requestRowViewer)
 	if err != nil {
@@ -309,7 +300,6 @@ func sessionUseObjects(classes RowSecurityList, installed map[string]installedOb
 	return append(append(names, policies...), searchTermsFunction), texts, nil
 }
 
-// countReferencesAgainSQL has the workers count every reference again: the stage changes the columns of counted tables.
 const countReferencesAgainSQL = "insert into public.backlink_pending (kind, key) values ('everything', '');\n"
 
 func sessionUseStampMigrations() ([]RowSecurityMigration, error) {

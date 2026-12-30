@@ -92,7 +92,6 @@ func sharedCatalogueTargetPredicate(classes RowSecurityList, name string) (strin
 		}
 		return pgx.Identifier{name}.Sanitize()
 	}
-	// The catalogue's rows are the deployment's own, so none of them waits for a session.
 	table.Undecided = false
 	copies := rowSecurityTargetPredicate(table, column, sharedCatalogueViewer)
 	return sharedCatalogueReader + " and " + sharedCatalogueNames(`"to_kind"`, `"to_id"`) + " and " + owned + " and " + copies, nil

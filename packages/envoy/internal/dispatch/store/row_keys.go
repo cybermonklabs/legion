@@ -588,7 +588,6 @@ func (l RowSecurityList) targetOfRow(name string, copying bool, markers []string
 			marked = append(marked, reaches(marker))
 		}
 		if table.Undecided {
-			// Every full member reads a row whose targets are null.
 			marked = append(marked, "exists (select from "+targets+" and public.session_use_undecided(targets.project))")
 		}
 		if len(marked) != 0 {

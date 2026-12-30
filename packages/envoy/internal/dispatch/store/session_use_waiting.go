@@ -33,9 +33,7 @@ const (
 
 const (
 	repairSessionUse = `select set_config('dispatch.session_use_repair', 'on', true)`
-	// boundSessionUse lets a row with more than sessionUsePropagationRows dependants leave them to the queue. A request
-	// never sets it, so what a request writes is whole when it commits.
-	boundSessionUse = `select set_config('dispatch.session_use_bounded', 'on', true)`
+	boundSessionUse  = `select set_config('dispatch.session_use_bounded', 'on', true)`
 )
 
 var undecidedMarkForm = regexp.MustCompile(`(?s)` + undecidedMark)
@@ -134,10 +132,6 @@ func SessionUseClosedSQL(table, alias string) (string, error) {
 
 const noSessionUseLines = "select null::text as session_id, null::timestamptz as since, null::text as waits, null::timestamptz as written_at, null::boolean as received where false"
 
-// sessionUseLines selects what row t of name waits for: its own lines, and those of each row whose second projects it
-// takes as they change. A row that copied words once has lines of its own for them. written_at is when the row's words of
-// that session were last written, and null where nobody can tell. received says that the row holds no words of that session
-// but was written to it.
 func sessionUseLines(name string, path []string) (string, error) {
 	path = append(slices.Clone(path), name)
 	var lines []string
@@ -170,8 +164,6 @@ func sessionUseLines(name string, path []string) (string, error) {
 	return strings.Join(lines, " union all "), nil
 }
 
-// sessionUseKeyColumns are the primary keys, in their own order, of the tables with waiting lines or queued dependants
-// whose key is not id. A table that is here with no column has no primary key, so it queues nothing.
 var sessionUseKeyColumns = map[string][]string{
 	"comment_deliveries":            {"comment_id", "target", "attempt"},
 	"decision_keeps":                {"artifact_id", "block_id"},
@@ -234,8 +226,6 @@ func sessionUseKeyList(keys []string, alias string) string {
 	return strings.Join(columns, ", ")
 }
 
-// rewriteSessionUseEntries stamps the entries of table again and answers the place, from 1, of each that it wrote. It
-// leaves out one that another transaction holds, and one that is gone.
 func rewriteSessionUseEntries(ctx context.Context, tx pgx.Tx, table string, entries []json.RawMessage) ([]int, error) {
 	if len(entries) == 0 {
 		return nil, nil
@@ -259,7 +249,6 @@ func rewriteSessionUseEntries(ctx context.Context, tx pgx.Tx, table string, entr
 	return pgx.CollectRows(rows, pgx.RowTo[int])
 }
 
-// storeSessionUseBroker records whether this deployment has a secrets broker, for the stamps, which cannot ask a server.
 func storeSessionUseBroker(ctx context.Context, tx pgx.Tx, configured bool) error {
 	_, err := tx.Exec(ctx, `update public.session_use_state set broker_configured = $1 where singleton and broker_configured is distinct from $1`, configured)
 	return err
@@ -280,8 +269,6 @@ func (s *Store) RunSessionUseWaitingInBackground(ctx context.Context, log *slog.
 	}
 }
 
-// passSessionUseWaiting goes once over the queue of unfinished dependants and over every waiting session, and answers how
-// many entries it wrote.
 func (s *Store) passSessionUseWaiting(ctx context.Context, brokerConfigured bool, ready func(context.Context) (bool, error)) (int, error) {
 	ctx = WithSystemWork(ctx)
 	if _, err := s.stepSessionUse(ctx, func(tx pgx.Tx) (int, error) {
@@ -324,8 +311,6 @@ func (s *Store) passSessionUseWaiting(ctx context.Context, brokerConfigured bool
 	}
 }
 
-// stepSessionUse runs step in a short transaction of its own. A step that meets a lock of a request gives way: it answers
-// no progress, and the next pass takes it up.
 func (s *Store) stepSessionUse(ctx context.Context, step func(pgx.Tx) (int, error)) (int, error) {
 	done := 0
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -358,8 +343,6 @@ func (s *Store) waitingSessions(ctx context.Context, after string) ([]string, er
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// An entry can name a session before anything else does, and public.session_use_facts decides nothing about a session while
-// one that it reaches has no record.
 func enterWaitingSessions(ctx context.Context, tx pgx.Tx, sessions []string) (int, error) {
 	var missing []string
 	if err := tx.QueryRow(ctx, `with recursive reached(session) as (
@@ -388,9 +371,6 @@ type sessionUseLine struct {
 	Key     json.RawMessage `json:"row_key"`
 }
 
-// decideWaitingEntries stamps again the entries whose line about one of sessions a stamp would now decide or give another
-// reason. It answers how many entries it wrote and lines of lost entries it dropped. The stamp drops the line of an entry
-// that it decides. A line from before the closure of its session is never decided, so it stays.
 func decideWaitingEntries(ctx context.Context, tx pgx.Tx, sessions []string) (int, error) {
 	tables, err := sessionUseWorkTables()
 	if err != nil {
@@ -459,10 +439,6 @@ func dropLostWaitingLines(ctx context.Context, tx pgx.Tx, table string, lines []
 	return int(dropped.RowsAffected()), err
 }
 
-// stepSessionUsePropagation gives at most sessionUsePropagationRows dependants of one queued row its present second
-// projects, and answers whether it moved the queue. Each batch reads the row as it is now, so what the row takes between
-// two batches reaches the later dependants, and the write that changed it queues the earlier ones again. It locks the row
-// before its place in the queue, in the order of the write that queues it.
 func stepSessionUsePropagation(ctx context.Context, tx pgx.Tx) (int, error) {
 	rows, err := tx.Query(ctx, `select source_table, row_key from public.session_use_propagation where source_table = any($1::text[]) order by queued_at limit $2`,
 		sessionUseQueuedTables(), sessionUsePropagationQueued)
@@ -513,8 +489,6 @@ func stepSessionUsePropagation(ctx context.Context, tx pgx.Tx) (int, error) {
 	return 0, nil
 }
 
-// propagateSessionUse stamps the next batch of the dependants of the row of parent that key names, and moves its place in
-// the queue. child names the step that the last batch was in, and a name that this release does not know starts again.
 func (l RowSecurityList) propagateSessionUse(ctx context.Context, tx pgx.Tx, parent string, key json.RawMessage, child *string, after json.RawMessage) error {
 	if _, err := tx.Exec(ctx, boundSessionUse); err != nil {
 		return err
@@ -553,9 +527,6 @@ func (s propagationStep) name() string {
 	return s.table
 }
 
-// stampSessionUseBatch stamps one batch of the rows that step reaches from the row of parent that key names. It takes the
-// rows in the order of their primary key from after on. A table without a primary key has no such order, so its batch is
-// any of the rows whose stored keys are not the present ones.
 func (l RowSecurityList) stampSessionUseBatch(ctx context.Context, tx pgx.Tx, parent string, key json.RawMessage, step propagationStep, after json.RawMessage) (int, json.RawMessage, error) {
 	row, source := "t", "p"
 	if step.above {

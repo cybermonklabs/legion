@@ -71,8 +71,7 @@ type propagationLookup struct {
 	source, child, alias, row, sql string
 	upper                          string
 	insert, update                 bool
-	// counted is set for a lookup that only counts the rows, before the propagation takes any.
-	counted bool
+	counted                        bool
 }
 
 var (

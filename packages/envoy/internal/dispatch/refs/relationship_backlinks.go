@@ -54,10 +54,6 @@ func keptSourceCalled() []string {
 	}
 }
 
-// keptSourcePolicy is the rule of a source for a reader of every project, the only one whom a kept count answers. Such a
-// reader passes each mark of an undecided session. So the rule leaves out the second projects of a NeverUnfilled table,
-// which are projects and marks alone and whose changes fire no dispatch_kept_source trigger. In any other table a mark
-// leaves the count to the live statement.
 func keptSourcePolicy(table, alias string) string {
 	classes := maps.Clone(store.RowSecurityClasses)
 	class := classes[table]

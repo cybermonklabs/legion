@@ -36,13 +36,11 @@ func (l RowSecurityList) undecidedSources(name string) []RowSecurityParent {
 	return slices.DeleteFunc(sessionUseSources(l[name].Targets), func(source RowSecurityParent) bool { return !l[source.Table].Undecided })
 }
 
-// A row that only follows its sources takes their marks as they change, so it needs no line of its own.
 func (l RowSecurityList) judgesSessionUse(name string) bool {
 	return l[name].Undecided && (len(l[name].SessionOrigins) != 0 ||
 		slices.ContainsFunc(l.undecidedSources(name), func(source RowSecurityParent) bool { return source.Copy }))
 }
 
-// A copy of a mark would stay once its source is decided, so such a row takes each mark from the source that it follows.
 func (l RowSecurityList) copiesFollowedMarks(name string) bool {
 	return !l.judgesSessionUse(name) && slices.ContainsFunc(l[name].Targets, func(edge RowSecurityParent) bool {
 		return edge.Second && edge.Copy && l[edge.Table].Undecided
@@ -61,7 +59,7 @@ func (t RowSecurityTable) ownOriginColumns() ([]string, error) {
 	return columnsRead(strings.Join(read, " "), "t")
 }
 
-// A whole row would bring the full text of a document along at each call.
+// PostgreSQL would read the full text of a document along with a whole row, at each call.
 func (l RowSecurityList) sessionOriginRowSQL(name, alias string) (string, error) {
 	columns, err := l[name].ownOriginColumns()
 	if err != nil {
@@ -84,8 +82,6 @@ func sessionUseEntrySQL(name, alias string) string {
 	return "'" + name + ":' || " + sessionUseRowKeySQL(name, alias) + "::text"
 }
 
-// A row that is given with no path is the one that a stamp judges. The sources that it follows wait by lines of their own,
-// so the function leaves them out for it alone.
 func (l RowSecurityList) sessionOriginsSQL(name string) (string, error) {
 	class, found := l[name]
 	if !found {

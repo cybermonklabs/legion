@@ -14,8 +14,6 @@ import (
 var conversationWaitsStatement = `select coalesce(public.session_use_judging() and ` + access.SessionClause("$1::text", "$2") + `
 	and public.session_use_waits($1::text, 'uses', clock_timestamp()) is not null, false)`
 
-// conversationWaits is whether the caller sees session while a use of it can still be missing. A file that the caller
-// puts into its conversation then takes the mark of the session, which the caller does not pass.
 func conversationWaits(ctx context.Context, tx pgx.Tx, session string) (waits bool, err error) {
 	viewer := viewerFrom(ctx)
 	if access.SeesEveryRow(viewer) {

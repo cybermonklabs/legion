@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
-// undecidedMark is the form of a second project that stands for a session whose uses are not decided yet. A project's key
-// has no star, and each other text that starts with one stays a refusal of its own.
 const undecidedMark = `^\*(session:.+|writer:(session|person):.+|writer:system)$`
 
 const judgedProjectsSQL = `select project.key from public.projects project where project.visibility is distinct from 'public'
@@ -16,11 +14,6 @@ const judgedProjectsSQL = `select project.key from public.projects project where
         order by newest.revision desc limit 1) is distinct from 'cancelled'
         and exists(select from public.project_privacy_preparations prepared where prepared.project_key = project.key)`
 
-// sessionUseRulesSQL are the functions by which a stamp, the walk over old entries and the waiting job decide an entry.
-// session_use_waits alone says whether a session is decided for one cause, so the job takes no row that a stamp would
-// leave as it is. In session_use_facts, counted_times has the line of each project that the session counts as having used,
-// and project_times has none while the origin of the session is not known, since the unknown one can have used each before.
-// used_projects are those with a use on record: an old account or a restore only makes the others possible.
 var sessionUseRulesSQL = strings.NewReplacer(
 	"{{mark}}", QuoteLiteral(undecidedMark),
 	"{{marks}}", SessionUseViewerMarksSQL("public.dispatch_viewer_person()",

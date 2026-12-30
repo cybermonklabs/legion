@@ -203,7 +203,6 @@ func (w sessionUseWork) sweep(ctx context.Context, tx pgx.Tx, table sessionUseWo
 		return swept, err
 	}
 	if entered != 0 {
-		// The record of a session locks the state that every use of a session writes, so it commits before the page is judged.
 		swept.progressed = true
 		return swept, nil
 	}
@@ -249,7 +248,6 @@ func (w sessionUseWork) sweep(ctx context.Context, tx pgx.Tx, table sessionUseWo
 	return swept, err
 }
 
-// The waiting job decides an entry for each session that it already waits for, so the walk leaves those out.
 func (w sessionUseWork) page(ctx context.Context, tx pgx.Tx, table sessionUseWorkTable, after json.RawMessage) ([]sessionUseEntry, error) {
 	keys := sessionUseRowKeys(table.name)
 	order := sessionUseKeyList(keys, "t")
@@ -343,8 +341,6 @@ func sessionUsePrimaryKey(ctx context.Context, q Queryer, table string) ([]strin
 	return keys, err
 }
 
-// The walk and the waiting job write only the tables whose entries wait by lines of their own: every other row takes its
-// marks from the rows that it follows.
 var sessionUseWorkTables = sync.OnceValues(func() (map[string]sessionUseWorkTable, error) {
 	tables := map[string]sessionUseWorkTable{}
 	for name, class := range RowSecurityClasses {

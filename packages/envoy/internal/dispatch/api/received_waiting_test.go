@@ -51,7 +51,6 @@ func (call handedCall) send(t *testing.T, rig *privateProjectRig, handler http.H
 	return response
 }
 
-// A handedItem is one item that Dispatch addressed to sharedReceiver. The last of its calls stores the session's answer.
 type handedItem struct {
 	id     string
 	kind   receivedKind
@@ -362,7 +361,6 @@ func TestAnItemIsAnsweredOnlyOnceItsSessionMayHaveIt(t *testing.T) {
 	})
 }
 
-// onePass ends a background loop at its first pause.
 type onePass struct{ clock.Clock }
 
 func (onePass) Sleep(context.Context, time.Duration) error { return context.Canceled }

@@ -93,9 +93,6 @@ func writtenByMore(files map[string]string) map[string][]string {
 	return written
 }
 
-// decidesEveryRow says whether a migration writes the stamps that public.session_use_judged answers for. They need no
-// first form: while the walk over old entries (StepSessionUseWork) is not past a table, no preparation finishes, and the
-// walk stamps each entry again whatever form stamped it.
 func decidesEveryRow(name string) bool {
 	return strings.HasPrefix(name, sessionUseFunctions) || strings.HasPrefix(name, sessionUseStamps)
 }
