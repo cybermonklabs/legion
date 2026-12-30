@@ -2292,7 +2292,7 @@ func parseManagedPersonPods(cfg *Config, raw string) error {
 		if worker.Engineering == nil && len(missing) > 0 {
 			return fmt.Errorf("%s worker %s needs %s: without them or engineering_role the broker refuses every Pod in the worker's namespaces", setting, issuer, strings.Join(missing, ", "))
 		}
-		personal := worker.ClassValue != "" || worker.OwnerIssuer != "" || worker.SessionLabel != "" || len(worker.Protection) > 0
+		personal := worker.ClassValue != "" || worker.OwnerIssuer != "" || worker.SessionLabel != "" || worker.Protection != nil
 		if worker.Engineering != nil && personal && len(missing) > 0 {
 			return fmt.Errorf("%s worker %s sets personal Pod settings beside engineering_role and needs %s: without them the broker refuses every personal Pod in the worker's namespaces", setting, issuer, strings.Join(missing, ", "))
 		}
