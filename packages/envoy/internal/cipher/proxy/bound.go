@@ -756,7 +756,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				refuse(http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": "+why)
 				return
 			}
-			if !again.ChannelsOnly {
+			// MUTANT: the Legion Slack bot token's checks the call started with are made.
+			if !secret.ChannelsOnly {
 				post = ""
 			}
 			if refreshed, held := again.Slots[chosen.slot]; held && refreshed != value {
