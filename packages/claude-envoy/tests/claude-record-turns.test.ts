@@ -19,7 +19,11 @@ import {
 } from "../src/claude-record-delivery"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import type { ChannelNotificationOutcome } from "../src/envoy-channel-server"
-import { ModRequestNotSentError, ModRequestUnansweredError } from "../src/mod-link"
+import {
+  ModRequestLateError,
+  ModRequestNotSentError,
+  ModRequestUnansweredError,
+} from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import {
@@ -1858,6 +1862,39 @@ function sideQuestionsOn(
     stderr: () => undefined,
   })
 }
+
+test.each([
+  {
+    error: new ModRequestLateError("the mod did not answer model.fork within 600000 ms"),
+    how: "that Claude Code left open past its limit tells its person no internal error",
+    isInternal: true,
+  },
+  {
+    error: new ModRequestUnansweredError("the mod link closed before the mod answered"),
+    how: "that the end of the link cut off tells its person that reason",
+    isInternal: false,
+  },
+] as const)("a side question $how", async ({ error, isInternal }) => {
+  const f = await fixture("what blocks it?", { mode: "btw" })
+  const warned: string[] = []
+  const told: DeliveryReplyArgs[] = []
+  const { fork } = modSession({
+    link: { connected: () => true, request: () => Promise.reject(error) },
+    warn: (line) => {
+      warned.push(line)
+    },
+  })
+  const delivery = sideQuestionsOn("Claude Code", f, f.runtime, {
+    ask: () => fork("what blocks it?"),
+    reply: async (_, result) => {
+      told.push(result)
+    },
+  })
+  await delivery.enqueue({ subject, raw: f.raw }, openDelivery)
+  expect(told).toHaveLength(1)
+  expect(told[0]?.error?.includes(error.message)).toBe(!isInternal)
+  expect(warned).toEqual(isInternal ? [expect.stringContaining(error.message)] : [])
+})
 
 test.each([...HOSTS])(
   "on %s, a side question is done only once Dispatch has its answer, and a repeat asks nothing, also after a restart",

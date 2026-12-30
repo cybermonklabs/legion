@@ -370,6 +370,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A failed write in a process that lives adds no line, since that process knows that the message was not shown.
   A Codex session saves a `hand-over` for a side question only, because the records of its takes decide about each card.
   A comparison of a row with a message's words leaves the line out (`spokenWords` in `src/taken-lines.ts`), because Claude Code can still hold the copy without it.
+- Claude Code answers no side question while a hook still checks a prompt.
+  So one that passes the limit of `model.fork` can have waited, or its answer took that long: its asker reads that no answer came and may ask again, and the log has the link's own reason.
 - With host records, a side question that comes while the session takes no messages, or that comes again after its process ended, is not asked.
   It shows as a card, unless Dispatch shows an answer to it.
   Where Dispatch cannot say, the question waits.

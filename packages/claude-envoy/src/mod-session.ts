@@ -21,7 +21,7 @@ import {
 } from "../hooks/mod-protocol"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { claudeCommandOutput, claudeEchoedCommandLine } from "./claude-rows"
-import type { ModLink } from "./mod-link"
+import { type ModLink, ModRequestLateError } from "./mod-link"
 import type { TmuxPaneInput } from "./session-title"
 
 const COMPOSER_TIMEOUT_MS = 3_000
@@ -54,7 +54,10 @@ export const SHOW_TIMEOUT_MS = 30_000
 
 const COMMAND_TIMEOUT_MS = 24 * 60 * 60 * 1_000
 
-const FORK_TIMEOUT_MS = 10 * 60 * 1_000
+const FORK_TIMEOUT_MINUTES = 10
+const FORK_TIMEOUT_MS = FORK_TIMEOUT_MINUTES * 60 * 1_000
+
+const SIDE_QUESTION_UNANSWERED = `This side question got no answer within ${FORK_TIMEOUT_MINUTES} minutes. Claude Code may still have been checking another message, or it was still working on the answer. Ask it again if you still need it.`
 
 const COMMAND_OUTPUT_MS = 2_000
 
@@ -661,7 +664,13 @@ export function modSession(options: ModSessionOptions): ModSession {
       }
     },
     async fork(prompt) {
-      const result = await link.request("model.fork", { prompt }, { timeoutMs: FORK_TIMEOUT_MS })
+      const result = await link
+        .request("model.fork", { prompt }, { timeoutMs: FORK_TIMEOUT_MS })
+        .catch((error: unknown) => {
+          if (!(error instanceof ModRequestLateError)) throw error
+          warn(`a side question got no answer — ${messageFor(error)}`)
+          throw new Error(SIDE_QUESTION_UNANSWERED, { cause: error })
+        })
       if (!result.isAnswered) throw new Error(result.reason)
       return result.text
     },
