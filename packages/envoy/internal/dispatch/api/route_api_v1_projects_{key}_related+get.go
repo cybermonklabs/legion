@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -22,6 +23,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"PROJECT_NOT_FOUND.",
 		relatedExcludeLimit, core.SearchOwnWindowBudgetDescription(), contracts.SearchQueryMax, core.RouteDescriptionNumbers.Sprintf("%d", contracts.SearchQueryMax),
 	),
+	OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).getRelated(arg0, arg1)
 	},
