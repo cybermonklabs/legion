@@ -1,5 +1,5 @@
 import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
-import { type HTMLAttributes, type ReactNode, useId, useState } from "react";
+import { type HTMLAttributes, type ReactNode, useId } from "react";
 
 import type { IssuePriority } from "../../api/types";
 import {
@@ -25,7 +25,7 @@ import {
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { ChevronDownIcon, dsGhostTrigger, dsGhostTriggerFace } from "../design-controls";
-import { type ListMarks, MultiSelect } from "../MultiSelect";
+import { type ListMarks, type MenuControl, MultiSelect, useMenuOpen } from "../MultiSelect";
 import { QueryError } from "../QueryError";
 import { type PageWords, usePageWords } from "../tooltips";
 
@@ -44,10 +44,13 @@ export function PriorityControl({
   compact = false,
   disabled,
   issueKey,
+  onOpenChange,
+  open,
   priority,
+  restoreFocusTo,
   urgentMark,
   variant,
-}: {
+}: MenuControl & {
   chevron?: boolean;
   compact?: boolean;
   disabled?: boolean;
@@ -63,6 +66,9 @@ export function PriorityControl({
       compact={compact}
       disabled={disabled}
       issueKey={issueKey}
+      onOpenChange={onOpenChange}
+      open={open}
+      restoreFocusTo={restoreFocusTo}
       urgentMark={urgentMark}
       variant={variant}
       write={write}
@@ -75,10 +81,13 @@ export function PriorityEditor({
   compact = false,
   disabled = false,
   issueKey,
+  onOpenChange,
+  open: controlledOpen,
+  restoreFocusTo,
   urgentMark = "square",
   variant = "badge",
   write,
-}: {
+}: MenuControl & {
   chevron?: boolean;
   compact?: boolean;
   disabled?: boolean;
@@ -88,7 +97,7 @@ export function PriorityEditor({
   write: IssuePriorityWrite;
 }): ReactNode {
   const page = usePageWords();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useMenuOpen({ onOpenChange, open: controlledOpen });
   const { from, level: priority, own } = write.shown;
   const waitsForAnswer = write.pending && own === null;
   const value = own === null ? UNSET : String(own);
@@ -127,6 +136,7 @@ export function PriorityEditor({
           ariaDisabled={disabled}
           chevron={false}
           emptyMessage="No priority matches that."
+          homeEndMark
           label={`Priority of ${issueKey}`}
           marks={PRIORITY_MARKS}
           mode="single"
@@ -137,7 +147,9 @@ export function PriorityEditor({
           }}
           open={open}
           optionLabel={(option) => (option === UNSET ? "Unset" : `P${option}`)}
+          optionShortcut={(option) => (option === UNSET ? undefined : option)}
           options={PRIORITY_OPTIONS}
+          restoreFocusTo={restoreFocusTo}
           searchLabel="Search priorities"
           triggerClassName={
             variant === "design"

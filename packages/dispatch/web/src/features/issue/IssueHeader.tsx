@@ -27,7 +27,12 @@ import { armHeldClick } from "../../components/held-press";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
 import { StatusSelectPill } from "../../components/list/status";
-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
+import {
+  type ListMarks,
+  type MenuControl,
+  MultiSelect,
+  useMenuOpen,
+} from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -113,14 +118,18 @@ export function IssueHeader({
   documentArtifact,
   isClosed,
   issue,
+  priorityMenu,
   priorityWrite,
   state,
+  statusMenu = {},
 }: {
   documentArtifact: Artifact | undefined;
   isClosed: boolean;
   issue: IssueDetails;
+  priorityMenu?: MenuControl;
   priorityWrite: IssuePriorityWrite;
   state: UserIssueState;
+  statusMenu?: MenuControl;
 }): ReactNode {
   const queryClient = useQueryClient();
   const [editingTitle, setEditingTitle] = useState(false);
@@ -246,7 +255,7 @@ export function IssueHeader({
   const statusSavingId = useId();
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
   const shownStatus = pendingStatus ?? issue.status;
-  const [statusOpen, setStatusOpen] = useState(false);
+  const [statusOpen, setStatusOpen] = useMenuOpen(statusMenu);
   const statusHeld = isClosed || statusBusy;
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
@@ -581,6 +590,7 @@ export function IssueHeader({
                   ariaDisabled={statusHeld}
                   chevron={false}
                   emptyMessage="No status matches that."
+                  homeEndMark
                   label="Status"
                   marks={statusMarks(shownStatus)}
                   mode="single"
@@ -591,6 +601,7 @@ export function IssueHeader({
                   open={statusOpen}
                   optionLabel={statusText}
                   options={selectableStatuses}
+                  restoreFocusTo={statusMenu.restoreFocusTo}
                   searchLabel="Search statuses"
                   triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
                   triggerDescribedBy={statusSaving ? statusSavingId : undefined}
@@ -604,6 +615,7 @@ export function IssueHeader({
               disabled={isClosed || updateIssue.isPending}
               issueKey={issue.key}
               write={priorityWrite}
+              {...priorityMenu}
             />
             <AssigneeControl
               assignee={issue.assignee}

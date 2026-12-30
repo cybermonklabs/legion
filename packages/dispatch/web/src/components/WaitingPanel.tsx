@@ -54,6 +54,7 @@ export function WaitingPanel({
   className,
   "data-palette": palette,
   focusOnOpen = true,
+  giveBack,
   id,
   label,
   onComposing,
@@ -72,6 +73,8 @@ export function WaitingPanel({
   const parent = container != null && "current" in container ? container.current : container;
   const close = useRef((how: PanelDismissal) => onOpenChange(false, how));
   close.current = (how) => onOpenChange(false, how);
+  const goBack = useRef(giveBack);
+  goBack.current = giveBack;
   usePanelNesting(box, anchorRef, () => close.current("dialog"));
 
   useEffect(() => {
@@ -111,7 +114,8 @@ export function WaitingPanel({
       if (event.key !== "Escape" || inputMethodKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      returnFocusRef.current?.focus();
+      if (goBack.current === undefined) returnFocusRef.current?.focus();
+      else goBack.current();
       close.current("escape");
     };
     document.addEventListener("click", moveOn, true);

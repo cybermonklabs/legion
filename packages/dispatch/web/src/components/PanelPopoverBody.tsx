@@ -27,6 +27,7 @@ export interface PanelPopoverProps
   readonly dialog?: boolean;
   readonly escapeAnywhere?: boolean;
   readonly focusOnOpen?: boolean;
+  readonly giveBack?: () => void;
   readonly label: string | undefined;
   readonly makesRoom?: boolean;
   readonly onOpenChange: (open: boolean, how: PanelDismissal) => void;
@@ -43,6 +44,7 @@ export function PanelPopoverBody({
   dialog = true,
   escapeAnywhere = false,
   focusOnOpen = true,
+  giveBack,
   label,
   makesRoom = true,
   onOpenChange,
@@ -113,8 +115,10 @@ export function PanelPopoverBody({
       details.cancel();
       return;
     }
-    if (popup?.contains(document.activeElement) || (escaped && escapeAnywhere))
-      returnFocusRef.current?.focus();
+    if (popup?.contains(document.activeElement) || (escaped && escapeAnywhere)) {
+      if (giveBack === undefined) returnFocusRef.current?.focus();
+      else giveBack();
+    }
     const gone = (anchorRef.current?.getClientRects().length ?? 0) === 0;
     onOpenChange(
       next,

@@ -86,7 +86,7 @@ export {
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export { usePopupLayer } from "./layers";
+export { type RestoreFocus, usePopupLayer } from "./layers";
 export {
   Menu,
   MenuCheckboxItem,
