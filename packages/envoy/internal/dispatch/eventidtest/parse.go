@@ -151,11 +151,6 @@ func (w *sqlWalker) walkSQLNode(node *jsonNode) error {
 		}
 		return nil
 	}
-	for _, item := range node.items {
-		if err := w.walkSQLNode(item); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
