@@ -38,7 +38,7 @@ func OnLog(query string) string {
 }
 
 func knownEventLog(log string) error {
-	if log == "" {
+	if log == "none" {
 		return errors.New("the event log's identity is not known: its storage is changing, or is not permanent")
 	}
 	return nil
