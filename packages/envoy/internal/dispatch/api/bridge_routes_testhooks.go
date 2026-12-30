@@ -78,6 +78,8 @@ const HorizonLagSecondsForTest = horizonLagSeconds
 
 const HorizonObserveEveryForTest = horizonObserveEvery
 
+type InboxScopeFiltersForTest = inboxScopeFilters
+
 const IncludedPageMaxForTest = includedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
@@ -119,6 +121,8 @@ var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 var OpenAPIRoutesForTest = openAPIRoutes
 
 var OpenAPITimestampForTest = openAPITimestamp
+
+var ParseInboxScopeFiltersForTest = parseInboxScopeFilters
 
 type PersonNodesV2QueryForTest = personNodesV2Query
 

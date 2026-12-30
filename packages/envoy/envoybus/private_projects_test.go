@@ -4,8 +4,10 @@ package envoybus_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -79,18 +82,30 @@ func (h privateProjectsHub) listings(t *testing.T) func() int {
 	t.Helper()
 	conn := testnats.Connect(t, h.server.AdminURL)
 	t.Cleanup(conn.Close)
-	watches, err := conn.SubscribeSync("$JS.API.CONSUMER.CREATE.KV_" + bus.PrivateProjectsBucket + ".>")
+	listings, err := conn.SubscribeSync("$JS.API.STREAM.INFO.KV_" + bus.PrivateProjectsBucket)
 	require.NoError(t, err)
 	require.NoError(t, conn.Flush())
-	seen := 0
 	return func() int {
 		t.Helper()
 		require.NoError(t, conn.Flush())
-		pending, _, err := watches.Pending()
+		pending, _, err := listings.Pending()
 		require.NoError(t, err)
-		since := pending - seen
-		seen = pending
-		return since
+		seen := 0
+		for range pending {
+			request, err := listings.NextMsgWithContext(testnats.Context(t))
+			require.NoError(t, err)
+			if len(request.Data) == 0 {
+				continue
+			}
+			var body struct {
+				SubjectsFilter string `json:"subjects_filter"`
+			}
+			require.NoError(t, json.Unmarshal(request.Data, &body))
+			if body.SubjectsFilter != "" {
+				seen++
+			}
+		}
+		return seen
 	}
 }
 
@@ -104,10 +119,10 @@ func (h privateProjectsHub) writerAt(t *testing.T, name, url string) *envoybus.P
 	return h.writerOn(t, name, url, clocktest.WithNow(clock.Real(), h.clock.Now))
 }
 
-func (h privateProjectsHub) writerOn(t *testing.T, name, url string, timers clock.Clock) *envoybus.PrivateProjects {
+func (h privateProjectsHub) writerOn(t *testing.T, name, url string, timers clock.Clock, options ...bus.ConnectOption) *envoybus.PrivateProjects {
 	t.Helper()
 	writer, err := envoybus.ConnectPrivateProjectsWith(name, []string{url}, func(string) (string, bool) { return "", false },
-		natscred.Credential{Seed: h.seed, SeedVariable: natscred.NkeySeedEnvVar, SeedSet: true}, bus.WithClock(timers))
+		natscred.Credential{Seed: h.seed, SeedVariable: natscred.NkeySeedEnvVar, SeedSet: true}, append(options, bus.WithClock(timers))...)
 	require.NoError(t, err)
 	t.Cleanup(writer.Close)
 	testwait.Eventually(t, "the "+name+" writer's connection", writer.Connected)
@@ -657,7 +672,9 @@ func TestASlowWriterCannotUndoANewerKey(t *testing.T) {
 	}
 }
 
-func TestASyncUsesItsListedDeleteMarkerWithoutReadingItAgain(t *testing.T) {
+// TestASyncWritesOverADeletionThatItListed: the writer may read no stored message once it listed the bucket. It
+// makes the project private again all the same, with the deletion's revision from the listing.
+func TestASyncWritesOverADeletionThatItListed(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
 	_, err := hub.bucket(t).Put("XX", []byte("1 committed"))
@@ -665,13 +682,21 @@ func TestASyncUsesItsListedDeleteMarkerWithoutReadingItAgain(t *testing.T) {
 	require.NoError(t, hub.bucket(t).Delete("XX"))
 	grant := dispatchGrant(true)
 	grant.Publish.Deny = append(grant.Publish.Deny, "$JS.API.STREAM.MSG.GET.KV_"+bus.PrivateProjectsBucket)
-	hub.server.Regrant(t, testnats.GrantedUser{Public: hub.public, Grant: grant})
+	writer := hub.writer(t, "writer")
 	stands := database{"XX": at(5, preparing)}
-	synced, err := hub.writer(t, "writer").Sync(testnats.Context(t), stands.read, stands.prepare)
-	require.True(t, synced.Compared)
-	require.Equal(t, []string{"XX"}, hub.keys(t))
+	var prepared []envoybus.MissingProject
+	synced, err := writer.Sync(testnats.Context(t), func(ctx context.Context, named map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
+		hub.server.Regrant(t, testnats.GrantedUser{Public: hub.public, Grant: grant})
+		return stands.read(ctx, named)
+	}, func(ctx context.Context, missing []envoybus.MissingProject) (map[string]envoybus.ProjectPrivacy, error) {
+		prepared = append(prepared, missing...)
+		return database{"XX": at(6, preparing)}.prepare(ctx, missing)
+	})
 	require.NoError(t, err)
-	require.Equal(t, []string{"XX"}, synced.Put, "the marker from the list needs no message get")
+	require.True(t, synced.Compared)
+	require.Equal(t, []envoybus.MissingProject{{Project: "XX", Revision: 5, State: preparing}}, prepared, "the listed deletion is newer than the switch, so the switch is prepared again")
+	require.Equal(t, []string{"XX"}, synced.Put)
+	require.Equal(t, "6 preparing", hub.value(t, "XX"))
 }
 
 func TestASyncWhoseReadOfTheDatabaseFailsChangesNoKey(t *testing.T) {
@@ -788,6 +813,169 @@ func TestARefusedWritersBackoffIsAMinute(t *testing.T) {
 	require.ErrorIs(t, err, bus.ErrCopiedBucketGrantBackoff, "a Sync inside the backoff asked the server")
 	require.True(t, strings.Contains(err.Error(), "asks again in 1m0s") || strings.Contains(err.Error(), "asks again in 59s"),
 		"the backoff left after a refusal is not a minute: %v", err)
+}
+
+func TestAnUnreadPrivateProjectsListingChangesNoMetadata(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"private value", "public deletion marker", "completion marker"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			hub := startPrivateProjectsHub(t, true)
+			stands := database{"PRIV": at(1, committed)}
+			setup := hub.writer(t, "setup")
+			requireSync(t, setup, envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, stands)
+			key, want := "PRIV", "1 committed"
+			if kind == "public deletion marker" {
+				stands["PRIV"] = at(2, cancelled)
+				requireSync(t, setup, envoybus.PrivateProjectsSync{Deleted: []string{"PRIV"}}, stands)
+				want = ""
+			} else if kind == "completion marker" {
+				key = bus.PrivateProjectsSyncedKey
+			}
+			before, err := hub.admin.StreamInfo("KV_" + bus.PrivateProjectsBucket)
+			require.NoError(t, err)
+			message, err := hub.admin.GetLastMsg("KV_"+bus.PrivateProjectsBucket, testnats.KVSubject(bus.PrivateProjectsBucket, key))
+			require.NoError(t, err, "control: the stream holds the unread subject, including a public project's deletion marker")
+			unread := bustest.StartUnreadableCopies(t, hub.server.URL(), bus.PrivateProjectsBucket)
+			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, key), -1)
+			writer := hub.writerAt(t, "reader", unread.URL())
+			reads := 0
+			read := func(ctx context.Context, named map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
+				reads++
+				return stands.read(ctx, named)
+			}
+			for pass := range 2 {
+				synced, err := writer.Sync(testnats.Context(t), read)
+				require.ErrorIs(t, err, bus.ErrUnreadableSubject, "pass %d", pass+1)
+				var named *bus.UnreadKeysError
+				require.ErrorAs(t, err, &named)
+				require.Equal(t, []string{key}, named.Keys)
+				require.Equal(t, envoybus.PrivateProjectsSync{}, synced)
+				require.Zero(t, reads, "an incomplete listing must not consult the database")
+				after, err := hub.admin.StreamInfo("KV_" + bus.PrivateProjectsBucket)
+				require.NoError(t, err)
+				require.Equal(t, before.State.LastSeq, after.State.LastSeq, "neither a project nor completion marker may be written")
+				stored, err := hub.admin.GetLastMsg("KV_"+bus.PrivateProjectsBucket, testnats.KVSubject(bus.PrivateProjectsBucket, key))
+				require.NoError(t, err)
+				require.Equal(t, message, stored)
+				require.Equal(t, want, hub.value(t, "PRIV"))
+			}
+			unread.Heal()
+			requireSync(t, writer, envoybus.PrivateProjectsSync{}, stands)
+			require.Equal(t, want, hub.value(t, "PRIV"), "healing must not change the project's privacy")
+			after, err := hub.admin.StreamInfo("KV_" + bus.PrivateProjectsBucket)
+			require.NoError(t, err)
+			require.Equal(t, before.State.LastSeq, after.State.LastSeq)
+		})
+	}
+}
+
+// TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread: the leader cannot read one entry, and
+// another copy of the stream can. The listing is whole, so a pass writes what changed. A project that was
+// deleted there stays public until it is made private again, over the deletion that the leader cannot read.
+func TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, key string
+		deleted   bool
+	}{
+		{"a private value", "PRIV", false},
+		{"an old deletion", "PRIV", true},
+		{"the completion marker", bus.PrivateProjectsSyncedKey, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hub := startPrivateProjectsHub(t, true)
+			stands := database{"PRIV": at(1, committed)}
+			setup := hub.writer(t, "setup")
+			requireSync(t, setup, envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, stands)
+			want := "1 committed"
+			if row.deleted {
+				stands["PRIV"], want = at(2, cancelled), ""
+				requireSync(t, setup, envoybus.PrivateProjectsSync{Deleted: []string{"PRIV"}}, stands)
+			}
+			unread := bustest.StartUnreadableKeys(t, hub.server.URL(), bus.PrivateProjectsBucket)
+			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, row.key), -1)
+			if row.key == bus.PrivateProjectsSyncedKey {
+				unread.Fail(bustest.SequenceRead, "", -1)
+			}
+			logs := &logtest.Buffer{}
+			writer := hub.writerOn(t, "reader", unread.URL(), clocktest.WithNow(clock.Real(), hub.clock.Now), bus.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
+			stands["NEXT"] = at(1, committed)
+			requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"NEXT"}}, stands)
+			require.Equal(t, "1 committed", hub.value(t, "NEXT"))
+			require.Equal(t, want, hub.value(t, "PRIV"), "the entry that the leader cannot read keeps its state")
+			stands["PRIV"] = at(3, committed)
+			requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, stands)
+			require.Equal(t, "3 committed", hub.value(t, "PRIV"))
+			said := logs.String()
+			require.Equal(t, 1, strings.Count(said, "another copy of the stream gave them"), "the WARN of two listings:\n%s", said)
+			require.Contains(t, said, fmt.Sprintf(`"keys":[%q]`, row.key))
+		})
+	}
+}
+
+// TestARefusedWriteOverAnEntryThatOnlyACopyGaveIsAnError: a server that cannot read a key's newest message
+// refuses a write over it with "wrong last sequence: 0", each time. The redirected write gets that answer from
+// the server itself, which judges it by a key that was never held.
+func TestARefusedWriteOverAnEntryThatOnlyACopyGaveIsAnError(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		key           string
+		put, putAfter []string
+	}{
+		{"PRIV", []string{"ZED"}, []string{"PRIV"}},
+		{bus.PrivateProjectsSyncedKey, []string{"PRIV", "ZED"}, nil},
+	} {
+		t.Run(row.key, func(t *testing.T) {
+			t.Parallel()
+			hub := startPrivateProjectsHub(t, true)
+			stands := database{"PRIV": at(1, committed), "ZED": at(1, committed)}
+			requireSync(t, hub.writer(t, "setup"), envoybus.PrivateProjectsSync{Put: []string{"PRIV", "ZED"}}, stands)
+			marker, subject := hub.marked(t), testnats.KVSubject(bus.PrivateProjectsBucket, row.key)
+			writes := testnats.StartUnansweredRelayOn(t, hub.server.URL(), subject)
+			unread := bustest.StartUnreadableKeys(t, writes.URL(), bus.PrivateProjectsBucket)
+			unread.Fail(bustest.LastRead, subject, -1)
+			if row.key == bus.PrivateProjectsSyncedKey {
+				unread.Fail(bustest.SequenceRead, "", -1)
+			}
+			writer := hub.writerAt(t, "reader", unread.URL())
+			writes.Misdirect(0, 1, testnats.KVSubject(bus.PrivateProjectsBucket, "NEVER"))
+			stands["PRIV"], stands["ZED"] = at(2, committed), at(2, committed)
+			synced, _, err := syncReading(t, writer, always(stands))
+			require.ErrorContains(t, err, " "+row.key+" in KV bucket")
+			require.ErrorContains(t, err, "wrong last sequence: 0")
+			require.False(t, synced.Again, "the refusal passes for another writer's entry, so the pass runs again at once")
+			require.Equal(t, row.put, synced.Put, "the refused key keeps another project's entry from being written")
+			require.Equal(t, marker, hub.marked(t), "the list is marked complete without the refused write")
+			unread.Heal()
+			requireSync(t, writer, envoybus.PrivateProjectsSync{Put: row.putAfter}, stands)
+			require.Greater(t, hub.marked(t), marker)
+		})
+	}
+}
+
+// TestAProjectIsMadePrivateAgainBesideAServerThatKnowsNoLeader: the project was private and is public, so its
+// deletion stands in the bucket, right before the completion marker. The state that the member answers with
+// ends before both. The listing read the deletion, and the write that makes the project private again needs no
+// other read.
+func TestAProjectIsMadePrivateAgainBesideAServerThatKnowsNoLeader(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	grant := dispatchGrant(true)
+	grant.Publish.Allow = append(grant.Publish.Allow, "test.leaderless.>")
+	hub.server.Regrant(t, testnats.GrantedUser{Public: hub.public, Grant: grant})
+	member := testnats.StartLeaderlessMemberAs(t, hub.server.AdminURL, hub.server.URL(), "KV_"+bus.PrivateProjectsBucket)
+	member.Answers(testnats.AnswersNever, testnats.AnswersNever)
+	writer := hub.writerAt(t, "beside", member.URL())
+	member.Answers(testnats.AnswersFirst, testnats.AnswersFirst)
+	stands := database{"PRIV": at(1, committed)}
+	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, stands)
+	stands["PRIV"] = at(2, cancelled)
+	requireSync(t, writer, envoybus.PrivateProjectsSync{Deleted: []string{"PRIV"}}, stands)
+	stands["PRIV"] = at(3, committed)
+	requireSync(t, writer, envoybus.PrivateProjectsSync{Put: []string{"PRIV"}}, stands)
+	require.Equal(t, "3 committed", hub.value(t, "PRIV"))
 }
 
 // The private-projects writer presents the credential its caller read and reads none of the four

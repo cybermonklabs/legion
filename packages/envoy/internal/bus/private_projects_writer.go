@@ -12,7 +12,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -20,7 +19,9 @@ import (
 
 const PrivateProjectsSyncedKey = "synced"
 
-// PrivateProjectsListedFor is the longest a Sync trusts an unchanged remembered list.
+// PrivateProjectsListedFor is how long a Sync or listener trusts a complete list while its stream
+// reads as unmoved. NATS can lose readable bytes without changing that state, so another full list
+// must renew freshness. It stays below privateprojects.Interval so each timed writer pass lists in full.
 const PrivateProjectsListedFor = 3 * time.Second
 
 const privateProjectsWriteWait = 2 * time.Second
@@ -33,6 +34,7 @@ type PrivateProjects struct {
 	mu     privateProjectsGate
 	kv     KeyValue
 	listed *privateProjectsListed
+	copies CopyNote
 }
 
 type privateProjectsListed struct {
@@ -118,7 +120,11 @@ func (p *PrivateProjects) Close() { p.client.Close() }
 // Sync compares entries before reading the database, prepares lost switches before writes,
 // and writes only at the stored revisions it read. All key writes share two seconds:
 // 2 + 5 + 2 stays inside the ten-second repair bound, and two seconds plus the lock wait
-// stays inside the five-second startup wait. Unfinished key writes continue immediately.
+// stays inside the five-second startup wait. Both hold where the stream's leader gives every key
+// that it lists: a list that needs another copy takes longer. Unfinished key writes continue
+// immediately. A completion marker that only another copy gives counts as missing. A refused
+// revision of a key that only another copy gave is an error and no race: a server that cannot
+// read the key's newest message can refuse every write over it.
 // A failed preparation holds back its own project's key and the list's marker alone: Sync
 // returns its error with Compared set and with every other project's result.
 func (p *PrivateProjects) Sync(ctx context.Context, read ReadPrivacy, prepare ...PreparePrivacy) (PrivateProjectsSync, error) {
@@ -153,8 +159,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare Pr
 			pass.readFailed = true
 			return pass, err
 		}
-		state, err := p.kv.ReadStreamState(ctx)
-		eventline.APIError("PrivateProjects.sync", "STREAM.INFO", err)
+		state, err := p.kv.ReadLeadersState(ctx)
 		if err != nil {
 			return pass, err
 		}
@@ -270,7 +275,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare Pr
 				delete(pass.Entries, project)
 			}
 		}
-		if IsCASConflict(err) {
+		if standing.raced(project, err) {
 			pass.Again, complete = true, false
 			delete(pass.Entries, project)
 			continue
@@ -298,7 +303,7 @@ func (p *PrivateProjects) sync(ctx context.Context, read ReadPrivacy, prepare Pr
 	if !standing.marked || len(pass.Put) > 0 || len(pass.Deleted) > 0 {
 		beginWrites()
 		if _, err := p.kv.UpdateWithin(writeCtx, PrivateProjectsSyncedKey, []byte(p.client.ownClock().Now().UTC().Format(time.RFC3339Nano)), standing.marker); err != nil {
-			if IsCASConflict(err) {
+			if standing.raced(PrivateProjectsSyncedKey, err) {
 				pass.Compared, pass.Again = false, true
 				return pass, nil
 			}
@@ -376,6 +381,11 @@ type privateProjectsStanding struct {
 	marker    uint64
 	confirmed string
 	state     StreamState
+	fromCopy  []string
+}
+
+func (s privateProjectsStanding) raced(key string, err error) bool {
+	return IsCASConflict(err) && !slices.Contains(s.fromCopy, key)
 }
 
 func (s privateProjectsStanding) named() map[string]int64 {
@@ -401,18 +411,19 @@ func (s privateProjectsStanding) compared() []string {
 
 func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pass *privateProjectsPass) (privateProjectsStanding, error) {
 	for {
-		listed, held, err := p.kv.ListedEntries(ctx, ">")
+		listed, err := p.kv.HeldEntries(ctx, ">")
 		if err != nil {
 			return privateProjectsStanding{}, fmt.Errorf("list KV bucket %s: %w", PrivateProjectsBucket, err)
 		}
-		standing := privateProjectsStanding{keys: make(map[string]projectKey, len(held)), state: listed}
+		p.copies.Listed(p.client.log(), PrivateProjectsBucket, listed)
+		standing := privateProjectsStanding{keys: make(map[string]projectKey, len(listed.Entries)+len(listed.Deleted)), state: listed.State, fromCopy: listed.FromCopy}
 		changed := false
-		for _, entry := range held {
+		for _, entry := range slices.Concat(listed.Entries, slices.Collect(maps.Values(listed.Deleted))) {
 			switch {
 			case entry.Key() == PrivateProjectsSyncedKey:
 				standing.marker = entry.Revision()
-				if entry.Operation() == nats.KeyValuePut {
-					block, err := p.client.StoredHeaderBlock(ctx, listed.Name, entry.Revision())
+				if entry.Operation() == nats.KeyValuePut && !slices.Contains(listed.FromCopy, PrivateProjectsSyncedKey) {
+					block, err := p.client.StoredHeaderBlock(ctx, listed.State.Name, entry.Revision())
 					if errors.Is(err, ErrNoMessage) {
 						changed = true
 						continue
@@ -437,12 +448,11 @@ func (p *PrivateProjects) listStanding(ctx context.Context, read ReadPrivacy, pa
 			pass.readFailed = true
 			return privateProjectsStanding{}, err
 		}
-		after, err := p.kv.ReadStreamState(ctx)
-		eventline.APIError("PrivateProjects.listStanding", "STREAM.INFO", err)
+		after, err := p.kv.ReadLeadersState(ctx)
 		if err != nil {
 			return privateProjectsStanding{}, err
 		}
-		if after.Unchanged(listed) {
+		if after.Unchanged(listed.State) {
 			return standing, nil
 		}
 	}
@@ -457,8 +467,7 @@ func (p *PrivateProjects) Confirm(ctx context.Context, project, storeID string, 
 	if p.kv.Conn() == nil || p.kv.Conn() != p.client.ConnectedConn() {
 		return false, ErrReconnecting
 	}
-	before, err := p.kv.ReadStreamState(ctx)
-	eventline.APIError("PrivateProjects.Confirm", "STREAM.INFO", err)
+	before, err := p.kv.ReadLeadersState(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -472,8 +481,7 @@ func (p *PrivateProjects) Confirm(ctx context.Context, project, storeID string, 
 	if err != nil {
 		return false, err
 	}
-	after, err := p.kv.ReadStreamState(ctx)
-	eventline.APIError("PrivateProjects.Confirm", "STREAM.INFO", err)
+	after, err := p.kv.ReadLeadersState(ctx)
 	if err != nil {
 		return false, err
 	}

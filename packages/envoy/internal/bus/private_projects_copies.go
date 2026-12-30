@@ -43,7 +43,7 @@ func readPrivateProjectsCopies(reply []byte) (PrivateProjectsCopies, error) {
 	if led.Error != nil {
 		return PrivateProjectsCopies{}, led.Error
 	}
-	if err := answeredByLeader(led.Cluster); err != nil {
+	if err := answeredByLeader(led.Cluster, led.Config.Replicas); err != nil {
 		return PrivateProjectsCopies{}, err
 	}
 	return PrivateProjectsCopies{Leader: led.leader(), Behind: copiesBehind(&info, info.Config.Replicas)}, nil
