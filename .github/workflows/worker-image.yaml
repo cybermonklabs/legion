@@ -405,12 +405,51 @@ jobs:
         with:
           name: codex-cipher-notes
           path: ${{ runner.temp }}/notes/codex-cipher-notes
+      - id: pi_cipher_names
+        if: ${{ !cancelled() && steps.pi_cipher_package.outcome == 'success' }}
+        uses: ./.github/actions/private-names-packed-plugin
+        with:
+          package: pi-cipher
+          directory: ${{ runner.temp }}/packages/pi-cipher-tarball
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - id: pi_cipher_notes_names
+        if: ${{ !cancelled() && steps.download_pi_cipher_notes.outcome == 'success' }}
+        uses: ./.github/actions/private-names-release-notes
+        with:
+          artifact: pi-cipher-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - id: claude_code_cipher_names
+        if: ${{ !cancelled() && steps.claude_code_cipher_package.outcome == 'success' }}
+        uses: ./.github/actions/private-names-packed-plugin
+        with:
+          package: claude-code-cipher
+          directory: ${{ runner.temp }}/packages/claude-code-cipher-tarball
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - id: claude_code_cipher_notes_names
+        if: ${{ !cancelled() && steps.download_claude_code_cipher_notes.outcome == 'success' }}
+        uses: ./.github/actions/private-names-release-notes
+        with:
+          artifact: claude-code-cipher-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - id: codex_cipher_names
+        if: ${{ !cancelled() && steps.codex_cipher_package.outcome == 'success' }}
+        uses: ./.github/actions/private-names-packed-plugin
+        with:
+          package: codex-cipher
+          directory: ${{ runner.temp }}/packages/codex-cipher-tarball
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - id: codex_cipher_notes_names
+        if: ${{ !cancelled() && steps.download_codex_cipher_notes.outcome == 'success' }}
+        uses: ./.github/actions/private-names-release-notes
+        with:
+          artifact: codex-cipher-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
       - name: Publish Pi Cipher
         id: pi_cipher
         if: >-
           !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.pi_cipher == 'true' &&
-          steps.npm.outcome == 'success' && steps.pi_cipher_package.outcome == 'success' &&
-          (fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_cipher.notes != 'true' || steps.download_pi_cipher_notes.outcome == 'success')
+          steps.npm.outcome == 'success' && steps.pi_cipher_names.outcome == 'success' &&
+          (fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_cipher.notes != 'true' || steps.pi_cipher_notes_names.outcome == 'success')
         env: *release_token
         run: |
           exists=$("$GITHUB_WORKSPACE/.github/scripts/release-npm-package-exists.sh" @sjawhar/pi-cipher)
@@ -427,8 +466,8 @@ jobs:
         id: claude_code_cipher
         if: >-
           !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.claude_code_cipher == 'true' &&
-          steps.npm.outcome == 'success' && steps.claude_code_cipher_package.outcome == 'success' &&
-          (fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_code_cipher.notes != 'true' || steps.download_claude_code_cipher_notes.outcome == 'success')
+          steps.npm.outcome == 'success' && steps.claude_code_cipher_names.outcome == 'success' &&
+          (fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_code_cipher.notes != 'true' || steps.claude_code_cipher_notes_names.outcome == 'success')
         env: *release_token
         run: |
           exists=$("$GITHUB_WORKSPACE/.github/scripts/release-npm-package-exists.sh" @sjawhar/claude-code-cipher)
@@ -445,8 +484,8 @@ jobs:
         id: codex_cipher
         if: >-
           !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.codex_cipher == 'true' &&
-          steps.npm.outcome == 'success' && steps.codex_cipher_package.outcome == 'success' &&
-          (fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).codex_cipher.notes != 'true' || steps.download_codex_cipher_notes.outcome == 'success')
+          steps.npm.outcome == 'success' && steps.codex_cipher_names.outcome == 'success' &&
+          (fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).codex_cipher.notes != 'true' || steps.codex_cipher_notes_names.outcome == 'success')
         env: *release_token
         run: |
           exists=$("$GITHUB_WORKSPACE/.github/scripts/release-npm-package-exists.sh" @sjawhar/codex-cipher)
@@ -471,12 +510,38 @@ jobs:
         with:
           name: codex-dispatch-notes
           path: ${{ runner.temp }}/notes/codex-dispatch-notes
+      - id: claude_code_dispatch_names
+        if: ${{ !cancelled() && steps.claude_code_dispatch_package.outcome == 'success' }}
+        uses: ./.github/actions/private-names-packed-plugin
+        with:
+          package: claude-code-dispatch
+          directory: ${{ runner.temp }}/packages/claude-code-dispatch-tarball
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - id: claude_code_dispatch_notes_names
+        if: ${{ !cancelled() && steps.download_claude_code_dispatch_notes.outcome == 'success' }}
+        uses: ./.github/actions/private-names-release-notes
+        with:
+          artifact: claude-code-dispatch-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - id: codex_dispatch_names
+        if: ${{ !cancelled() && steps.codex_dispatch_package.outcome == 'success' }}
+        uses: ./.github/actions/private-names-packed-plugin
+        with:
+          package: codex-dispatch
+          directory: ${{ runner.temp }}/packages/codex-dispatch-tarball
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - id: codex_dispatch_notes_names
+        if: ${{ !cancelled() && steps.download_codex_dispatch_notes.outcome == 'success' }}
+        uses: ./.github/actions/private-names-release-notes
+        with:
+          artifact: codex-dispatch-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
       - name: Publish Claude Code Dispatch
         id: claude_code_dispatch
         if: >-
           !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.claude_code_dispatch == 'true' &&
-          steps.npm.outcome == 'success' && steps.claude_code_dispatch_package.outcome == 'success' &&
-          (fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_code_dispatch.notes != 'true' || steps.download_claude_code_dispatch_notes.outcome == 'success')
+          steps.npm.outcome == 'success' && steps.claude_code_dispatch_names.outcome == 'success' &&
+          (fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_code_dispatch.notes != 'true' || steps.claude_code_dispatch_notes_names.outcome == 'success')
         env: *release_token
         run: |
           exists=$("$GITHUB_WORKSPACE/.github/scripts/release-npm-package-exists.sh" @sjawhar/claude-code-dispatch)
@@ -493,8 +558,8 @@ jobs:
         id: codex_dispatch
         if: >-
           !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.codex_dispatch == 'true' &&
-          steps.npm.outcome == 'success' && steps.codex_dispatch_package.outcome == 'success' &&
-          (fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).codex_dispatch.notes != 'true' || steps.download_codex_dispatch_notes.outcome == 'success')
+          steps.npm.outcome == 'success' && steps.codex_dispatch_names.outcome == 'success' &&
+          (fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).codex_dispatch.notes != 'true' || steps.codex_dispatch_notes_names.outcome == 'success')
         env: *release_token
         run: |
           exists=$("$GITHUB_WORKSPACE/.github/scripts/release-npm-package-exists.sh" @sjawhar/codex-dispatch)

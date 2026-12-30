@@ -37,7 +37,8 @@ inputs:
     description: >-
       The package whose tarball is checked: claude-envoy, the Claude Code plugin's
       sjawhar-claude-envoy tarball, whose dist/ and legion/ are checked but for the community
-      skills the description names, or codex-envoy, pi-legion or pi-dispatch, whose
+      skills the description names, or codex-envoy, pi-legion, pi-dispatch, pi-cipher,
+      claude-code-cipher, codex-cipher, claude-code-dispatch or codex-dispatch, whose
       sjawhar-<package> tarball is checked in full.
     required: false
     default: claude-envoy
@@ -98,7 +99,12 @@ runs:
           codex-envoy) path=packages/claude-envoy members=(package) left_out=() ;;
           pi-legion) path=packages/pi-legion members=(package) left_out=() ;;
           pi-dispatch) path=plugins/pi-dispatch members=(package) left_out=() ;;
-          *) echo "::error::give the action package claude-envoy, codex-envoy, pi-legion or pi-dispatch: it was given '$PACKAGE'"; exit 1 ;;
+          pi-cipher) path=plugins/pi-cipher members=(package) left_out=() ;;
+          claude-code-cipher) path=plugins/claude-code-cipher members=(package) left_out=() ;;
+          codex-cipher) path=plugins/codex-cipher members=(package) left_out=() ;;
+          claude-code-dispatch) path=packages/claude-code-dispatch members=(package) left_out=() ;;
+          codex-dispatch) path=plugins/codex-dispatch members=(package) left_out=() ;;
+          *) echo "::error::private-names-packed-plugin: unknown package '$PACKAGE'"; exit 1 ;;
         esac
         case ${ARTIFACT:+artifact}${DIRECTORY:+directory} in
           artifact) source_dir=$RUNNER_TEMP/private-names-packed-plugin/$PACKAGE/artifact source_name="the $ARTIFACT artifact" ;;
