@@ -76,7 +76,7 @@ func TestOnlyASureJudgmentRefusesAClaim(t *testing.T) {
 		choice  string
 		sure    float64
 		refused bool
-	}{{claimOther, 0.96, true}, {claimOther, 0.75, true}, {claimOther, 0.72, false}, {"unclear", 0.99, false}, {"same", 0.99, false}} {
+	}{{claimOther, 0.96, true}, {claimOther, 0.85, true}, {claimOther, 0.83, false}, {"unclear", 0.99, false}, {"same", 0.99, false}} {
 		run := &fakeRun{picks: map[string]string{claimAsk: c.choice}, sure: c.sure}
 		a := newAnswer(run, Request{Words: "how many sailings does FERRY-7 have", Now: noon})
 		a.facts = []string{"FERRY-7 has 3 sailings a day."}

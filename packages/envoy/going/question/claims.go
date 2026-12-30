@@ -15,7 +15,7 @@ import (
 const (
 	claimAsk      = "numbers"
 	claimOther    = "other"
-	claimSure     = 0.75
+	claimSure     = 0.85
 	claimsAsked   = 32
 	passagesHeld  = 12
 	passageChars  = 600
@@ -49,7 +49,7 @@ var claimJudgments = map[string]string{
 // else. The number itself is in some item, which check has made sure of; only the decision model
 // can tell what the number counts there. It judges each claim alone, since claims in one call
 // change each other's judgment. Only a sure judgment refuses one: true sentences that also give
-// facts the passages leave out were judged to be for something else with up to 0.72.
+// facts the passages leave out were judged to be for something else with up to 0.83.
 func (a *answer) unsupported(ctx context.Context, text string) (string, error) {
 	claims := a.claims(text)
 	for _, said := range claims[:min(len(claims), claimsAsked)] {
