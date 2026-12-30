@@ -304,6 +304,23 @@ test("Enter on a row's tick follows the same rule: it brings in rows until every
   }
 });
 
+test("a row 2 px taller than the room above the foot still counts as seen whole, so Enter reaches the approval", async () => {
+  const bar = openBar();
+  const place = placePlan([140, 140, 140], 198);
+  try {
+    await planSeen(bar, rowsOf(3));
+    for (let press = 0; press < 6 && enterHint() !== "Enter to approve"; press += 1) {
+      box().focus();
+      await enter(bar);
+      await tick(600, 100);
+    }
+    expect(enterHint()).toBe("Enter to approve");
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
 function approveControl(): HTMLElement {
   return screen.getByRole("button", { name: /^Approve \d+ change/u });
 }
@@ -683,6 +700,8 @@ test("while a read of the plan is still out, Enter and Approve approve nothing a
     bar.readHold.current = slow.promise;
     await give(bar, "run-1", "row", { plan: 1, row: 0 });
     expect(enterHint()).toBeUndefined();
+    expect(runView().textContent).toContain("Dispatch is reading the plan again.");
+    expect(runView().textContent).not.toContain("Read the plan first.");
     await tryToApprove(bar);
     expect(writes(bar, "PUT", REVIEW)).toEqual([]);
     bar.readHold.current = undefined;

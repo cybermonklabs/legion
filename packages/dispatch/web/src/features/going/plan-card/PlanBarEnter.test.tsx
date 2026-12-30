@@ -6,6 +6,7 @@ import { api } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { recordRecent } from "../../search/recents";
 import { searchAnswer } from "../../search/search-fixture";
+import { panelState, resetPanel } from "../panel/panel-store";
 import {
   ASKED,
   ASKER,
@@ -167,6 +168,24 @@ test("Enter on the hit of a plain search opens it while Dispatch has not said wh
   }
 });
 
+test("Enter on a hit picked with the arrows opens it at once, also when the words look like a request", async () => {
+  const capability = heldCapability();
+  const bar = openBar({ capabilityAfter: capability.gate, hits: [astrolabe] });
+  try {
+    await typeWords(bar, "list builds");
+    await flush();
+    await bar.user.keyboard("{ArrowDown}");
+    await flush();
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(bar.onClose).toHaveBeenCalled();
+    expect(started(bar)).toEqual([]);
+  } finally {
+    capability.answer();
+    bar.restore();
+  }
+});
+
 test("a kept Enter in a bar that cannot change things opens the highlighted hit", async () => {
   const capability = heldCapability();
   const bar = openBar({ canChange: false, capabilityAfter: capability.gate, hits: [astrolabe] });
@@ -195,9 +214,15 @@ test("a question whose Ask row comes after its hits is the row Enter asks", asyn
     expect(box()).toHaveAttribute("aria-activedescendant", ASK_ROW);
     await bar.user.keyboard("{Enter}");
     await flush();
-    expect(started(bar)).toEqual([expect.objectContaining({ line: "ask" })]);
+    expect(started(bar)).toEqual([]);
+    expect(panelState().taking).toMatchObject({
+      kind: "ask",
+      line: "ask",
+      words: "what is left of the astrolabe history",
+    });
   } finally {
     capability.answer();
+    resetPanel();
     bar.restore();
   }
 });

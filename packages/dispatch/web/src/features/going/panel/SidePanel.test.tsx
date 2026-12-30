@@ -48,6 +48,23 @@ test("a question given to the panel runs once as an Ask and shows the conversati
   }
 });
 
+test("a second question given to the panel while it shows the first opens the second's run", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await askAtTheSide("what is open on DEMO-2");
+    expect(runsStarted(shell)).toEqual([
+      { context: CONTEXT, line: "ask", words: ASKED },
+      { context: CONTEXT, line: "ask", words: "what is open on DEMO-2" },
+    ]);
+    expect(panel().querySelector("h2")?.textContent).toBe("what is open on DEMO-2");
+    expect(panel().textContent).not.toContain("Two are open.");
+  } finally {
+    shell.restore();
+  }
+});
+
 test("the panel shows the answer with a link to the item it used", async () => {
   const shell = openShell();
   try {

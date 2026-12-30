@@ -106,6 +106,7 @@ function renderBar(
     asks_waiting: 0,
     by_type: {},
     needs_you: count,
+    plans_waiting: 0,
     threads_unread: count,
   });
   const tree = (narrowed: InboxFilters | undefined): ReactNode => (

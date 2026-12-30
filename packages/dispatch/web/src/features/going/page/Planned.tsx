@@ -64,6 +64,7 @@ function ChangesOf({ plan, row }: { readonly plan: ChangePlan; readonly row: Pla
   return (
     <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
       {lines.map((change, at) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a row's change lines are drawn once from the plan and never reorder
         <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1" key={at}>
           {change === undefined ? <Parts parts={view.sentence} /> : <ChangeLine change={change} />}
         </span>
@@ -179,6 +180,7 @@ function DiffRows({ lines }: { readonly lines: readonly DiffLine[] }): ReactNode
   return lines.map((line, at) => (
     <span
       className={`block font-mono ${line.kind === "added" ? diffAddedText : line.kind === "removed" ? diffRemovedText : textMutedOnSurfaceMuted}`}
+      // biome-ignore lint/suspicious/noArrayIndexKey: diff lines are drawn once from the edit and never reorder
       key={at}
     >
       {line.text}

@@ -58,6 +58,7 @@ function renderShellAt(width: number): void {
         asks_waiting: 3,
         by_type: { approval: 1, decision: 1, question: 1, thread: 2 },
         needs_you: 5,
+        plans_waiting: 0,
         threads_unread: 2,
       },
       items: [],

@@ -375,7 +375,7 @@ function seen(marks: Marks | undefined): boolean {
 const WHOLE: Marks = { bottom: true, top: true };
 
 function fitsIn(place: PlanView, at: DOMRect): boolean {
-  return at.bottom - at.top <= place.bottom - place.top + 2;
+  return at.bottom - at.top <= place.bottom - place.top + 1;
 }
 
 interface Looked {
@@ -465,6 +465,7 @@ export function restingModel(
     phase: live.phase,
     plan,
     readable: live.readable,
+    reading: live.reading,
     reject: live.reject,
     answer: local.answer,
     blocks: local.blocks,
@@ -946,12 +947,15 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const toOpen = askedOpen === undefined ? undefined : mine.find((kept) => kept.id === askedOpen);
   const openWanted = useRef<StoredRun | undefined>(undefined);
   openWanted.current = toOpen !== undefined && toOpen.id !== id ? toOpen : undefined;
+  const openNow = useRef(open);
+  openNow.current = open;
+  const wantedOpen = openWanted.current?.id;
   useEffect(() => {
     const wanted = openWanted.current;
-    if (wanted === undefined) return;
+    if (wantedOpen === undefined || wanted === undefined) return;
     forgetOpenAsk();
-    open(wanted);
-  }, [askedOpen]);
+    openNow.current(wanted);
+  }, [wantedOpen]);
 
   const words = input.words;
   const step = (line: RunLine): StepRow | undefined =>
@@ -1055,6 +1059,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           continues: run?.continues ?? undefined,
           said: run === undefined ? [] : [run.words],
         });
+  const above = shown.earlier.filter((one) => !runIsGone(one));
   const heard = heardOf(
     facts,
     {
@@ -1063,7 +1068,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       waits:
         ticket.sent === undefined && ticket.waits !== undefined ? askedOf(ticket.waits) : undefined,
     },
-    shown.earlier
+    above
   );
   const { said } = heard;
   const everyTurn = said.length > 1 ? said.join("\n") : (run?.words ?? ticket.words);
@@ -1150,7 +1155,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const shownPhase: RunPhase =
     shown.stopped || startFailed !== undefined || gone ? "failure" : phase;
   const notKept = notKeptWords(live.notKept);
-  const lostWords = notCarriedWords(heard.notCarried, heard.lostAbove, shown.earlier.length);
+  const lostWords = notCarriedWords(heard.notCarried, heard.lostAbove, above.length);
   const carried =
     lostWords === undefined
       ? notKept
@@ -1195,6 +1200,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     phase: shownPhase,
     plan,
     readable: live.readable && planReady({ ...stateOf("all", drawn), busy: false }),
+    reading: live.reading,
     reject,
     answer: local.answer,
     blocks: local.blocks,
@@ -1210,7 +1216,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     words: said[0] ?? asked,
     worked: run?.used.working_ms,
   };
-  const earlier = shown.earlier.map((one, at) => (
+  const earlier = above.map((one, at) => (
     <EarlierTurn
       id={one}
       key={one}
@@ -1220,7 +1226,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         heardOf(
           facts,
           { asked: facts.runs.get(one) ?? { at: 0, continues: undefined, said: [] }, id: one },
-          shown.earlier.slice(0, at)
+          above.slice(0, at)
         ).said
       }
       toBox={toBox}
@@ -1249,12 +1255,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
               context: shown.context,
               id,
               login,
-              turns,
               typed: ticket.typed,
             };
             setShown(undefined);
             setDraft("");
-            return { ...given, draft, turns };
+            return { ...given, draft, facts: cardNow.current.facts };
           },
     kept: undefined,
     lead: undefined,
