@@ -168,10 +168,6 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 	pod.outsideWorkerMissing = true
 	call(http.StatusConflict)
 	pod.outsideWorkerMissing = false
-	var reservations int
-	if err := r.st.Pool().QueryRow(ctx, `select count(*) from task_take_requests where issue = $1 and task_key = $2`, source, key).Scan(&reservations); err != nil || reservations != 0 {
-		t.Fatalf("refused work reserved %d source takes, error %v", reservations, err)
-	}
 	if githubReads.Load() != 0 {
 		t.Fatal("a task with an unavailable role, model, tool or worker slot reached the repository credential read")
 	}
@@ -184,6 +180,10 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 	call(http.StatusConflict)
 	githubStatus.Store(http.StatusServiceUnavailable)
 	call(http.StatusServiceUnavailable)
+	var reservations int
+	if err := r.st.Pool().QueryRow(ctx, `select count(*) from task_take_requests where issue = $1 and task_key = $2`, source, key).Scan(&reservations); err != nil || reservations != 0 {
+		t.Fatalf("refused work reserved %d source takes, error %v", reservations, err)
+	}
 	if githubReads.Load() != 3 || takes.Load() != 0 || slices.ContainsFunc(rt.Calls(), func(call fake.Call) bool {
 		return call.Method == "Spawn" || call.Method == "Resume"
 	}) {
