@@ -386,6 +386,9 @@ impl Watched {
             (None, Some(thread)) => thread.join().unwrap_or((125, false)),
             (None, None) => (child::wait(self.process.pid), false),
         };
+        // Each of these waited for the first process. What it started went to this process then, and `kill` finds that
+        // among the processes of the work.
+        self.process.waited();
         if lives_on {
             self.world.blind("a process of the work was still running at its end".to_owned());
         }
