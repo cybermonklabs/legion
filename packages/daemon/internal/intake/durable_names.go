@@ -292,7 +292,7 @@ func (d *durableNames) recordLastFloor(ctx context.Context, logical, current str
 }
 
 func (d *durableNames) info(ctx context.Context, logical string) (*jetstream.ConsumerInfo, error) {
-	sel, err := d.names.Select(ctx, logical, nil)
+	sel, err := d.names.Select(ctx, logical)
 	d.closeRetired(logical, sel.Record.Current, sel.Record.Retired)
 	switch {
 	case err != nil:
