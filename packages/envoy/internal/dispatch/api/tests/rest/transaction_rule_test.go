@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -540,12 +541,12 @@ func isCommitQuery(body []byte) bool {
 // A failure is answered 503 only where the request's own transaction bound (boundedTransaction)
 // ended it. TRANSACTION_TIMEOUT is a statement the bound stopped before its COMMIT: by the
 // context's deadline, by Postgres's own limits the bound set (query_canceled for statement_timeout,
-// lock_not_available for lock_timeout, and transaction_timeout's FATAL, 25P04, at a statement or
-// at the COMMIT), or a COMMIT the bound ended before it was sent, the end of a commit step that ran
-// before it (store.BeforeCommitError) among them. TRANSACTION_OUTCOME_UNKNOWN is a COMMIT that was
-// sent and whose answer the bound cut off (commitUnderBound). A deadline of another's, a limit of a
-// request with no bound, and an error of the request's own once the bound has passed, keep the 500
-// every failed statement answers.
+// read before the bound's deadline or after it, lock_not_available for lock_timeout, and
+// transaction_timeout's FATAL, 25P04, at a statement or at the COMMIT), or a COMMIT the bound
+// ended before it was sent, the end of a commit step that ran before it (store.BeforeCommitError)
+// among them. TRANSACTION_OUTCOME_UNKNOWN is a COMMIT that was sent and whose answer the bound cut
+// off (commitUnderBound). A deadline of another's, a limit of a request with no bound, and an error
+// of the request's own once the bound has passed, keep the 500 every failed statement answers.
 func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T) {
 	t.Parallel()
 	past := time.Now().Add(-time.Second)
@@ -571,6 +572,8 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"Postgres's statement_timeout under the bound", underWay, &pgconn.PgError{Code: "57014"},
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
+		{"Postgres's statement_timeout read once the bound's deadline passed", bound, &pgconn.PgError{Code: "57014"},
+			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"Postgres's lock_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: "55P03"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"Postgres's transaction_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: "25P04", Severity: "FATAL"}),
@@ -578,6 +581,9 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 		{"a COMMIT whose answer the bound cut off", bound, commit(bound, fmt.Errorf("commit: %w", context.DeadlineExceeded)),
 			http.StatusServiceUnavailable, "TRANSACTION_OUTCOME_UNKNOWN"},
 		{"a COMMIT the bound ended before it was sent", bound, commit(bound, unsentStatement{context.DeadlineExceeded}),
+			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
+		{"a COMMIT rolled back before send at the bound", bound,
+			commit(bound, &store.CommitNotSentError{Err: context.DeadlineExceeded}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a commit step the bound ended before the COMMIT was sent", bound,
 			commit(bound, &store.BeforeCommitError{Err: fmt.Errorf("mark an idempotency key committed: %w", context.DeadlineExceeded)}),
@@ -599,6 +605,50 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 		if refusal := apitest.DecodeBody[apitest.RefusedWrite](t, response); response.Code != row.status || refusal.Code != row.code {
 			t.Errorf("%s: status=%d body=%s, want %d %s", row.name, response.Code, response.Body.String(), row.status, row.code)
 		}
+	}
+}
+
+func TestAClientEndedBeforeCommitLeavesNoUnknownOutcome(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(context.Background(), `create table unsent_commit_probe (id int)`); err != nil {
+		t.Fatalf("create the probe table: %v", err)
+	}
+	written, resume := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-resume:
+		default:
+			close(resume)
+		}
+	}()
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(context.Background())
+		if _, err := tx.Exec(ctx, `insert into unsent_commit_probe values (1)`); err != nil {
+			return err
+		}
+		close(written)
+		<-resume
+		return core.CommitMarkingUnknown(ctx, tx)
+	})
+	testwait.Receive(t, "the request's final write to finish before COMMIT", written)
+	request.End()
+	close(resume)
+	err := request.Answer(t, "the request whose client ended before COMMIT")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("commit = %v, want the original cancellation", err)
+	}
+	var unknown *core.CommitUnknownErrorForTest
+	if errors.As(err, &unknown) {
+		t.Fatalf("the API marked a rolled-back COMMIT that was never sent as unknown: %v", err)
+	}
+	var rows int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from unsent_commit_probe`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("probe rows = %d (%v), want none after the rollback", rows, err)
 	}
 }
 
