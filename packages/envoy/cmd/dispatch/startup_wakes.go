@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 func (state *startupState) configureWakes() {
@@ -99,6 +100,7 @@ func (state *startupState) configureWakes() {
 	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
 	announcerAnnouncedWake := wakeFor(jobStartupAnnouncer, startup.AnnouncedChannel)
 	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel)
+	upkeepWake := wakeFor(jobSearchUpkeep, upkeep.Channel)
 	state.wakes = startupWakes{
 		ciServing:              wakeFor(jobCIReconcile, cievents.ServingChannel),
 		embeddings:             embeddingsWake,
@@ -132,5 +134,6 @@ func (state *startupState) configureWakes() {
 		privateProjects:        privateProjectsWake,
 		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
+		upkeep:                 upkeepWake,
 	}
 }

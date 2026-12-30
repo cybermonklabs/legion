@@ -154,6 +154,7 @@ go_test(
         "nats_hold_test.go",
         "oauth_login_test.go",
         "oauth_routes_test.go",
+        "one_json_value_test.go",
         "ordinary_grade_reads_test.go",
         "ordinary_grade_resume_test.go",
         "ordinary_grade_transport_test.go",
