@@ -70,7 +70,15 @@ read -r -d '' RECALL_READY_SH <<'SH' || true
 slept=0 start=$(date +%s)
 sql=$(
   cat <<'SQL'
-select 'fill', coalesce(bool_and(done), false)::text, null, null, null from public.search_items_fill
+do $fill$
+begin
+  perform set_config('recall.fill', 'true', true);
+  if to_regclass('public.search_items_fill') is not null then
+    perform set_config('recall.fill', (select coalesce(bool_and(done), false)::text from public.search_items_fill), true);
+  end if;
+end
+$fill$;
+select 'fill', current_setting('recall.fill'), null, null, null
 union all
 select 'key', r.relname::text, x.relname::text, k.n, pg_get_indexdef(i.indexrelid, k.n, true)
 from pg_index i
