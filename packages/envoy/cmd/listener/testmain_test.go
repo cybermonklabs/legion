@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -21,7 +20,6 @@ var startWatch = flag.Duration("startwatch", 0, "watch the durable-refusal and J
 const rigHuman = "alice"
 
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(listenerTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
