@@ -378,6 +378,7 @@ go_test(
         "named_issuers_test.go",
         "nats_hold_reader_test.go",
         "nats_hold_test.go",
+        "nats_narrowing_test.go",
         "natscallout_generation_multiprocess_test.go",
         "natscallout_issuers_test.go",
         "natscallout_login_test.go",
@@ -571,6 +572,7 @@ go_test(
         "@rules_go//go/platform:aix": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -587,6 +589,7 @@ go_test(
         "@rules_go//go/platform:android": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -603,6 +606,7 @@ go_test(
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -619,6 +623,7 @@ go_test(
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -635,6 +640,7 @@ go_test(
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -651,6 +657,7 @@ go_test(
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -667,6 +674,7 @@ go_test(
         "@rules_go//go/platform:ios": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -683,6 +691,7 @@ go_test(
         "@rules_go//go/platform:linux": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -699,6 +708,7 @@ go_test(
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -715,6 +725,7 @@ go_test(
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",
@@ -731,6 +742,7 @@ go_test(
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/cipheraddr",
             "//packages/envoy/hosttool",
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/sessionlist",

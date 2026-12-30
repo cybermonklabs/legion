@@ -1,0 +1,14 @@
+# nats-proof-counts-by-the-release-too: a difference does not count where the server runs another release in the second reading.
+# package: ./natsproof/
+# must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/on_a_server_of_two_releases
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -189,7 +189,7 @@
+ 		names[name] = true
+ 	}
+ 	for _, name := range slices.Sorted(maps.Keys(names)) {
+-		at := accountOn{server.Name, name}
++		at := accountOn{versioned(server), name}
+ 		add := func(kind, text string) {
+ 			r.found = append(r.found, difference{place: place{at, kind}, label: versioned(server), text: text})
+ 		}
