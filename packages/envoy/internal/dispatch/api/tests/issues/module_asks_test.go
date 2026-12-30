@@ -19,3 +19,20 @@ var _ = issueKeyPathRowsByModule.Add("issueKeyPathRowsByModule", map[string][]is
 		issueKeyPathRow("POST /api/v2/_test/issues/{key}/ask-repair", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(testserver.TourPerson("alice"), issueKeyPath, issueKeyFixedBody(nil))),
 	},
 })
+
+var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]issueKeyRow{
+	"asks": {
+		issueKeyAnswered("POST /api/v2/issues/{key}/asks", "under", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+			setting(map[string]any{"under": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v2/artifacts/{id}/asks", "under", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
+			setting(map[string]any{"under": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v2/issues/{key}/asks", "responds_to", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+			setting(map[string]any{"responds_to": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v2/artifacts/{id}/asks", "responds_to", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
+			setting(map[string]any{"responds_to": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v2/issues/{key}/asks", "after", http.StatusBadRequest, "INVALID_ASK", fromStep("", pathIssueProject),
+			setting(map[string]any{"after": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v2/artifacts/{id}/asks", "after", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
+			setting(map[string]any{"after": "dispatch://$"})),
+	},
+})

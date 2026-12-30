@@ -30,3 +30,20 @@ var _ = issueKeyPathRowsByModule.Add("issueKeyPathRowsByModule", map[string][]is
 		}),
 	},
 })
+
+var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]issueKeyRow{
+	"posts": {
+		issueKeyAnswered("POST /api/v2/issues/{key}/comments", "under", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+			setting(map[string]any{"under": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v2/artifacts/{id}/comments", "under", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
+			setting(map[string]any{"under": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v2/issues/{key}/comments", "responds_to", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+			setting(map[string]any{"responds_to": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v2/artifacts/{id}/comments", "responds_to", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
+			setting(map[string]any{"responds_to": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v2/issues/{key}/comments", "after", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", pathIssueProject),
+			setting(map[string]any{"after": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v2/artifacts/{id}/comments", "after", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
+			setting(map[string]any{"after": "dispatch://$"})),
+	},
+})

@@ -628,6 +628,30 @@ func issueKeyBodyRows() []issueKeyRow {
 			setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
 		issueKeyAnswered("POST /api/v1/issues/{key}/results/dry-run", "screenshots[]", http.StatusOK, "", fromStep("", pathIssueProject),
 			setting(map[string]any{"screenshots": []any{"dispatch://$/artifact/shot-png"}})),
+		issueKeyAnswered("POST /api/v1/issues/{key}/asks", "under", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+			setting(map[string]any{"under": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v1/issues/{key}/comments", "under", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+			setting(map[string]any{"under": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v1/artifacts/{id}/asks", "under", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
+			setting(map[string]any{"under": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v1/artifacts/{id}/comments", "under", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
+			setting(map[string]any{"under": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v1/issues/{key}/asks", "responds_to", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+			setting(map[string]any{"responds_to": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v1/issues/{key}/comments", "responds_to", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+			setting(map[string]any{"responds_to": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v1/artifacts/{id}/asks", "responds_to", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
+			setting(map[string]any{"responds_to": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v1/artifacts/{id}/comments", "responds_to", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
+			setting(map[string]any{"responds_to": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v1/issues/{key}/asks", "after", http.StatusBadRequest, "INVALID_ASK", fromStep("", pathIssueProject),
+			setting(map[string]any{"after": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v1/issues/{key}/comments", "after", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", pathIssueProject),
+			setting(map[string]any{"after": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v1/artifacts/{id}/asks", "after", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
+			setting(map[string]any{"after": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v1/artifacts/{id}/comments", "after", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
+			setting(map[string]any{"after": "dispatch://$"})),
 	)
 	rows = append(rows,
 		issueKeyRefused("POST /api/v1/projects/{key}/related", "exclude_issue", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", fromStep("", pathProject), setting(map[string]any{"exclude_issue": "$"})),
@@ -918,6 +942,7 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 		name    string
 		repeats int
 		writes  []string
+		before  func(*testing.T)
 		send    func(*testing.T)
 		want    []string
 	}{
@@ -928,6 +953,12 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 				t.Fatalf("read %s: status=%d body=%s", issue.Key, read.Code, read.Body.String())
 			}
 		}},
+		{name: "a drain of the search queue row that a write before the window left",
+			before: plant(`insert into search_items_queue (kind, item_id) values ('issue', $1)`, issue.Key),
+			send: func(t *testing.T) {
+				t.Helper()
+				apitest.DrainSearchItems(t, context.Background(), database)
+			}},
 		{name: "a written row without the key", send: plant(`insert into refs (from_kind, from_id, to_kind, to_id)
 			values ('plant', gen_random_uuid()::text, 'issue', 'NONE-1')`), want: []string{"changed table refs"}},
 		{name: "a claim token outside the tables it writes", send: event(claim), want: []string{"changed table events", "events.payload = "}},
@@ -957,6 +988,9 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 	} {
 		t.Run(window.name, func(t *testing.T) {
 			for range max(window.repeats, 1) {
+				if window.before != nil {
+					window.before(t)
+				}
 				opened := openKeyWindow(t, key, window.writes, tour.Served)
 				window.send(t)
 				found, _ := opened.Problems(t, nil, "", "")
@@ -981,13 +1015,11 @@ func openKeyWindow(t *testing.T, key string, writes []string, served *api.Server
 	for _, server := range window.servers {
 		testserver.AwaitBackgroundWrites(t, server)
 	}
-	// A request that checks for near copies drains the search items queue first, so an item that an
-	// earlier case queued would count as a write of this one.
-	apitest.DrainSearchItems(t, t.Context(), window.database)
 	window.hold = apitest.HoldKeyOwner(t, window.database, key)
 	if queued := window.drain(t); queued != "" {
 		t.Fatalf("before the window opened, %s", queued)
 	}
+	apitest.DrainSearchItems(t, context.Background(), window.database)
 	window.before = readWindowState(t, window.database)
 	window.named = window.key.Values(t, window.database, writes)
 	return window

@@ -68,6 +68,7 @@ go_test(
         "module_projects_test.go",
         "module_search_test.go",
         "no_reach_test.go",
+        "openapi_closed_sets_test.go",
         "openapi_layer_codes_test.go",
         "openapi_problems_test.go",
         "openapi_serve_test.go",

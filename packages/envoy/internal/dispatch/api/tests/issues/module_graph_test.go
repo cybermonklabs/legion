@@ -25,5 +25,15 @@ var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]is
 			issueKeyOnly(map[string]any{"ops": []any{map[string]any{
 				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",
 			}}})),
+		issueKeyAnswered("POST /api/v2/issues/{key}/node-operations", "ops[].after", http.StatusBadRequest, "NODE_NEEDS_SOURCE", fromStep("", pathIssueProject),
+			issueKeyOnly(map[string]any{"ops": []any{map[string]any{
+				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",
+				"after": "dispatch://$/message/5d0c8a3e-9b1f-4e7a-8c2d-6f3a1b9e7d40",
+			}}})),
+		issueKeyAnswered("POST /api/v2/issues/{key}/node-operations", "ops[].informed_by[]", http.StatusBadRequest, "NODE_NEEDS_SOURCE", fromStep("", pathIssueProject),
+			issueKeyOnly(map[string]any{"ops": []any{map[string]any{
+				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",
+				"informed_by": []any{"dispatch://$/message/5d0c8a3e-9b1f-4e7a-8c2d-6f3a1b9e7d40"},
+			}}})),
 	},
 })

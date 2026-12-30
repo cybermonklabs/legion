@@ -3,6 +3,9 @@
 package issues_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -354,4 +357,67 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		})
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
+	t.Run("workflow_question_trees", func(t *testing.T) {
+		requireWorkflowQuestionTrees(t, world)
+	})
+}
+
+func requireWorkflowQuestionTrees(t *testing.T, world *testserver.DriveWorld) {
+	t.Helper()
+	target := world.Fill(t, "/api/v2/issues/$workflowIssue/workflow")
+	read := func(trees bool) map[string]any {
+		t.Helper()
+		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, apitest.DrivePerson)
+		if trees {
+			request.Header.Set(texttrees.Header, "1")
+		}
+		response := apitest.WantStatus(t, fmt.Sprintf("GET %s (trees=%t)", target, trees), world.Rig.Serve(request), http.StatusOK)
+		return apitest.DecodeBody[map[string]any](t, response)
+	}
+	plain, shaped := read(false), read(true)
+	const question = "Which **branch** should ship?"
+	want := apitest.SameShape(t, json.RawMessage(`{
+		"type": "doc",
+		"content": [{"type": "paragraph", "content": [
+			{"type": "text", "text": "Which "},
+			{"type": "text", "text": "branch", "marks": [{"type": "strong", "attrs": {"marker": "*"}}]},
+			{"type": "text", "text": " should ship?"}
+		]}]
+	}`))
+	for _, variant := range []struct {
+		name  string
+		steps []string
+		wait  bool
+	}{
+		{"people_ask", []string{"people", "asks", apitest.ListStep}, false},
+		{"scoped_issue_ask", []string{"asks", apitest.ListStep}, true},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			path := strings.Join(variant.steps, ".")
+			ask := func(answer map[string]any) map[string]any {
+				t.Helper()
+				var matches []map[string]any
+				apitest.EachPlace(answer, variant.steps, 0, nil, nil, func(_, _ map[string]any, value any) {
+					row, _ := value.(map[string]any)
+					if apitest.MemberString(row, "question") == question {
+						matches = append(matches, row)
+					}
+				})
+				if len(matches) != 1 {
+					t.Fatalf("%s contains %d asks with question %q, want one", path, len(matches), question)
+				}
+				return matches[0]
+			}
+			plainAsk, shapedAsk := ask(plain), ask(shaped)
+			if _, held := plainAsk["question_tree"]; held {
+				t.Errorf("%s.question_tree is present without Dispatch-Trees: 1", path)
+			}
+			if got := apitest.MustEncode(t, shapedAsk["question_tree"]); !bytes.Equal(got, want) {
+				t.Errorf("%s.question_tree = %s, want %s", path, got, want)
+			}
+			if wait, held := shapedAsk["wait"]; held != variant.wait || variant.wait && wait == nil {
+				t.Errorf("%s.wait = %v (present: %t), want a declared wait only on the scoped issue ask", path, wait, held)
+			}
+		})
+	}
 }

@@ -89,6 +89,7 @@ routes.CreateAskInput actor.owner none
 routes.CreateAskInput actor.project none
 routes.CreateAskInput actor.proven none
 routes.CreateAskInput actor.service none
+routes.CreateAskInput after issue
 routes.CreateAskInput anchor.artifact none
 routes.CreateAskInput anchor.mark_id none
 routes.CreateAskInput anchor.occurrence none
@@ -100,6 +101,8 @@ routes.CreateAskInput options[].description none
 routes.CreateAskInput options[].id none
 routes.CreateAskInput options[].label none
 routes.CreateAskInput question none
+routes.CreateAskInput responds_to issue
+routes.CreateAskInput under issue
 routes.CreateAskInput urgency none
 routes.DeclineAskInput actor.act.agent none
 routes.DeclineAskInput actor.act.run none

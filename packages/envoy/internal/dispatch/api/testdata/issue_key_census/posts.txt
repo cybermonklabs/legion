@@ -82,6 +82,7 @@ core.CommentInput actor.owner none
 core.CommentInput actor.project none
 core.CommentInput actor.proven none
 core.CommentInput actor.service none
+core.CommentInput after issue
 core.CommentInput anchor.artifact none
 core.CommentInput anchor.mark_id none
 core.CommentInput anchor.occurrence none
@@ -94,8 +95,10 @@ core.CommentInput occurrence none
 core.CommentInput quote none
 core.CommentInput reply_to none
 core.CommentInput reply_to_block none
+core.CommentInput responds_to issue
 core.CommentInput suggestion.replace_with none
 core.CommentInput turn none
+core.CommentInput under issue
 core.CommentInput visibility none
 api.commentReplyInput actor.act.agent none
 api.commentReplyInput actor.act.run none
