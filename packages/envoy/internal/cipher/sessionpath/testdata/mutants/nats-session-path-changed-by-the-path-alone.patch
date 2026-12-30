@@ -3,12 +3,15 @@
 # must fail: TestTheChangedSessionsComeInPagesWithTheirNewestChange
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -312,7 +312,7 @@
+@@ -498,8 +498,9 @@
+ 		if _, err := tx.Exec(ctx, `lock table `+changes+` in share mode`); err != nil {
  			return false, fmt.Errorf("sessionpath: wait for open changes: %w", err)
  		}
- 		rows, err := tx.Query(ctx, `with changed as (
--				select distinct c.session from `+changes+` c where c.at >= $1 and c.session > $2 order by c.session limit $3
+-		rows, err := tx.Query(ctx, `with recent as materialized (select c.session from `+changes+` c where c.at >= $1),
+-			changed as (select distinct recent.session from recent where recent.session > $2 order by recent.session limit $3)
++		rows, err := tx.Query(ctx, `with changed as (
 +				select p.session from `+s.table("session_paths")+` p where p.path = 'native' and p.set_at >= $1 and p.session > $2 order by p.session limit $3
- 			)
++			)
  			select changed.session, coalesce(p.path, ''), `+changeColumns+`
  			from changed
+ 			cross join lateral (select * from `+changes+` c where c.session = changed.session order by c.place desc limit 1) c
