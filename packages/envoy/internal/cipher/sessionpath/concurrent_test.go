@@ -71,6 +71,7 @@ type outcome struct {
 	changed  Changed
 	change   *ChangeRefused
 	page     []SessionChange
+	state    State
 	err      error
 }
 
@@ -87,6 +88,7 @@ func startLogin(t *testing.T, s Store, session string, told Path) (<-chan outcom
 
 func startChange(t *testing.T, s Store, rules Rules, r ChangeRequest, stopAt string) (<-chan outcome, *gate, uint32) {
 	t.Helper()
+	r = asRead(t, s, r)
 	mine, g, pid := oneConnection(t, s, stopAt)
 	done := make(chan outcome, 1)
 	go func() {
@@ -153,7 +155,7 @@ func TestTwoFirstConnectionsToldDifferentPathsStoreOne(t *testing.T) {
 func TestTheSameRequestTwoTimesAtOnceMakesOneChange(t *testing.T) {
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
-	request := change("example-session", 1, Legacy, Native)
+	request := asRead(t, s, change("example-session", 1, Legacy, Native))
 	first, g, firstPID := startChange(t, s, offered, request, beforeItsCommit)
 	testwait.Receive(t, "the first request to come to its commit", g.entered)
 	second, _, secondPID := startChange(t, s, offered, request, "")
@@ -324,6 +326,100 @@ func TestALoginWaitsForAChangeThatIsNotCommitted(t *testing.T) {
 			}
 			connect(t, s, "example-session", row.to)
 		})
+	}
+}
+
+func TestALoginUnderWayBringsNoOlderLinkBack(t *testing.T) {
+	const session = "example-session"
+	for name, row := range map[string]struct {
+		away      string
+		meanwhile func(t *testing.T, s Store, read *gate, login <-chan outcome, loginPID uint32, newLink ChangeRequest)
+	}{
+		"the-path-lapses-before-its-note": {"30 days", func(t *testing.T, s Store, read *gate, _ <-chan outcome, _ uint32, newLink ChangeRequest) {
+			away(t, s, session, "32 days")
+			refuseExactly(t, s, offered, newLink, RefusedNoPath)
+			read.open()
+		}},
+		"the-path-lapses-while-its-note-waits": {"30 days 23:59:56", func(t *testing.T, s Store, read *gate, login <-chan outcome, loginPID uint32, newLink ChangeRequest) {
+			changing, locked, changePID := startChange(t, s, offered, newLink, afterItsTime)
+			testwait.Receive(t, "the change to take its time", locked.entered)
+			read.open()
+			waitsBehind(t, s, "the login's note", login, loginPID, changePID)
+			lapsed := func() (is, holds bool) {
+				scan(t, s, &is, `select used_at <= clock_timestamp() - interval '31 days' from session_paths where session = $1`, session)
+				return is, is
+			}
+			if before, _ := lapsed(); before {
+				t.Fatal("the path lapsed before the login's note waited, so this run shows nothing")
+			}
+			testwait.UntilBeforeAnswer(t, "the path to lapse", "the change", changing, lapsed)
+			locked.open()
+			if got := testwait.Receive(t, "the change", changing); got.err != nil || got.change == nil || got.change.Code != RefusedNoPath {
+				t.Fatalf("the request for a new link = %+v, refused %+v, %v; want no_path", got.changed, got.change, got.err)
+			}
+		}},
+		"a-new-link-while-its-note-waits": {"30 days", func(t *testing.T, s Store, read *gate, login <-chan outcome, loginPID uint32, newLink ChangeRequest) {
+			changing, made, changePID := startChange(t, s, offered, newLink, beforeItsCommit)
+			testwait.Receive(t, "the change to come to its commit", made.entered)
+			read.open()
+			waitsBehind(t, s, "the login's note", login, loginPID, changePID)
+			made.open()
+			if got := testwait.Receive(t, "the change", changing); got.err != nil || got.change != nil {
+				t.Fatalf("the request for a new link = refused %+v, %v; want it made", got.change, got.err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fixture(t)
+			older := connect(t, s, session, Legacy).Link
+			mine, read, pid := oneConnection(t, s, afterItsFirstRead)
+			away(t, s, session, row.away)
+			login := make(chan outcome, 1)
+			go func() {
+				admitted, refused, err := mine.Admit(t.Context(), offered, Login{Session: session, Holder: owner, Told: Told{Path: Legacy}, Programs: both})
+				login <- outcome{admitted: admitted, login: refused, err: err}
+			}()
+			testwait.Receive(t, "the login to read its path", read.entered)
+			row.meanwhile(t, s, read, login, pid, forANewLink(session, Legacy, older))
+			got := testwait.Receive(t, "the login", login)
+			if got.err != nil || got.login != nil || got.admitted.Path != Legacy || got.admitted.Link == older {
+				t.Fatalf("the login = %+v, refused %+v, %v; want legacy with another link than %s", got.admitted, got.login, got.err, older)
+			}
+			late := change(session, 1, Legacy, Native)
+			late.After = older
+			requireOtherLink(t, refuseChange(t, s, offered, late, RefusedOtherPath))
+			present := change(session, 2, Legacy, Native)
+			present.After = got.admitted.Link
+			move(t, s, offered, present)
+		})
+	}
+}
+
+func TestAReadWaitsForALoginThatRenewsThePath(t *testing.T) {
+	const session = "example-session"
+	s := fixture(t)
+	link := connect(t, s, session, Legacy).Link
+	away(t, s, session, "32 days")
+	login, err := s.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = login.Rollback(context.Background()) }()
+	if _, err := login.Exec(t.Context(), `update session_paths set used_at = clock_timestamp() where session = $1`, session); err != nil {
+		t.Fatal(err)
+	}
+	mine, _, pid := oneConnection(t, s, "")
+	asked := make(chan outcome, 1)
+	go func() {
+		state, err := mine.Read(t.Context(), session)
+		asked <- outcome{state: state, err: err}
+	}()
+	waitsBehind(t, s, "the read", asked, pid, login.Conn().PgConn().PID())
+	if err := login.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the read", asked); got.err != nil || got.state.Path != string(Legacy) || got.state.Link != link {
+		t.Fatalf("Read beside a login that renews the path = %+v, %v; want legacy with the link %s", got.state, got.err, link)
 	}
 }
 
