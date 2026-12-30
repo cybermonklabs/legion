@@ -157,6 +157,10 @@ func textSource(kind, table, column string) treeSource {
 		key: `stored.id`, after: `stored.id > $2::uuid`, scan: scanText}
 }
 
+func (s treeSource) taken() string {
+	return s.written + ` < $1 and ` + s.written + ` >= $1 - interval '` + fillWindow + `' and ` + s.take
+}
+
 func withTreeStatements(sources []treeSource) []treeSource {
 	for at := range sources {
 		source := &sources[at]
@@ -164,7 +168,7 @@ func withTreeStatements(sources []treeSource) []treeSource {
 		if source.pair {
 			limit = "$4"
 		}
-		taken := source.written + ` < $1 and ` + source.written + ` >= $1 - interval '` + fillWindow + `' and ` + source.take
+		taken := source.taken()
 		read := `select ` + source.row
 		for _, text := range source.texts {
 			read += `, case when ` + taken + ` then ` + text + ` end`
