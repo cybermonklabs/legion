@@ -202,17 +202,11 @@ func NewKeyedAnswerForTest(f KeyedAnswerFieldsForTest) *KeyedAnswer {
 	return &KeyedAnswer{Request: f.Request, W: f.W}
 }
 
-func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
-	return NewPage[T](items, total, query)
-}
-
 const NotCIResultRoleForTest = notCIResultRole
 
 var PastAnswerServeForTest = (*PastAnswer).Serve
 
 const PersonMarksLockNamespaceForTest = personMarksLockNamespace
-
-var PersonNodeTitleTreesForTest = PersonNodeTitleTrees
 
 var PreparedArtifactUploadForTest = preparedArtifactUpload
 
