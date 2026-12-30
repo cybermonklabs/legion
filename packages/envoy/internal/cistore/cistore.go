@@ -1893,13 +1893,19 @@ func (s *Store) foldCheckRun(st *State, observation contracts.CIObservation) (ch
 		return st.noteDroppedRun(observation), DecisionRepeat
 	}
 	defer func() {
-		if changed && s.reconcileAppRuns(st, key, current) {
+		if !changed {
+			return
+		}
+		decided := st.verificationDecisions(key)
+		if s.reconcileAppRuns(st, key, current) {
 			st.LastEventAt = s.clock.Now().UnixMilli()
 			rearm(st)
 			st.SettledHash = ""
 			if decision == DecisionRepeat {
 				decision = DecisionTransition
 			}
+		} else if st.SettledEmitted && !maps.Equal(decided, st.verificationDecisions(key)) {
+			rearm(st)
 		}
 	}()
 	next := Check{
@@ -3022,9 +3028,10 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // (ClaimStillHeld's read), whose Generation is the claim's. A verified claim establishes SettledHash.
 // A no-request publication preserves only an existing SettledHash equal to its claim's Hash.
 // Every other publication clears it. A marked run that re-arms (ownMark.rearms), the merge window's
-// or Dispatch verification's, that arrived after the authorization read moved no generation, so the
-// mark re-arms the record to include that run in another settlement. Only an already-verified
-// snapshot can settle again without a verify request.
+// or Dispatch verification's, or a completed Dispatch verification decision a listed App's run
+// publishes by App (State.ChecksByApp), that arrived after the authorization read moved no
+// generation, so the mark re-arms the record to include that run in another settlement. Only an
+// already-verified snapshot can settle again without a verify request.
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	generation := published.Generation
 	if published.Claim == nil || published.Claim.Generation != generation {
@@ -3060,6 +3067,16 @@ func sameRearmingRuns(a, b State) bool {
 	}
 	for name, check := range b.Checks {
 		if check.own().rearms() && a.Checks[name] != check {
+			return false
+		}
+	}
+	for name := range a.ChecksByApp {
+		if !maps.Equal(a.verificationDecisions(name), b.verificationDecisions(name)) {
+			return false
+		}
+	}
+	for name := range b.ChecksByApp {
+		if !maps.Equal(a.verificationDecisions(name), b.verificationDecisions(name)) {
 			return false
 		}
 	}
@@ -3112,14 +3129,16 @@ func hasCheckRunID(st State) bool {
 }
 
 func terminal(st State) bool {
-	if len(st.Checks) == 0 {
-		return false
-	}
+	counted := false
 	for _, check := range st.Checks {
+		if check.own() == markVerification {
+			continue
+		}
+		counted = true
 		switch classify(check) {
 		case catRunning, catQueued:
 			return false
 		}
 	}
-	return true
+	return counted
 }

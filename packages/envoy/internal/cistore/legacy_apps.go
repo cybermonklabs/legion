@@ -24,6 +24,16 @@ func (c Check) appRun() AppRun {
 	return AppRun{CheckRunID: c.CheckRunID, Status: c.Status, Conclusion: c.Conclusion, ObservedAt: c.ObservedAt, Verification: c.own() == markVerification}
 }
 
+func (s *State) verificationDecisions(name string) map[string]AppRun {
+	decisions := map[string]AppRun{}
+	for app, run := range s.ChecksByApp[name] {
+		if run.Verification && run.Status == "completed" {
+			decisions[app] = AppRun{CheckRunID: run.CheckRunID, Conclusion: run.Conclusion}
+		}
+	}
+	return decisions
+}
+
 func appRunTakes(next, current AppRun) bool {
 	if next.CheckRunID != current.CheckRunID {
 		return next.CheckRunID > current.CheckRunID
