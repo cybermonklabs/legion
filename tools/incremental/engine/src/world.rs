@@ -1528,7 +1528,7 @@ impl World {
     /// is in, or goes through, another place that is foreseen, which this can't tell.
     pub fn foresee(&self, at: &Path, unit: &str, entries: Vec<(PathBuf, Entry)>) -> bool {
         let (Some(parent), Some(name)) = (at.parent(), at.file_name()) else { return false };
-        let Reach::Disk(parent) = self.reach(parent, true) else { return false };
+        let (Reach::Disk(parent) | Reach::Out(parent)) = self.reach(parent, true) else { return false };
         let at = parent.join(name);
         if self.foreseen.borrow().root(&at).is_some() || self.foreseen.borrow().above(&at).next().is_some() {
             return false;
@@ -1729,6 +1729,8 @@ impl World {
         let unit = || foreseen.unit_of(&reach).map(str::to_owned);
         match &reach {
             Reach::Untold => Overlay::Untold(None),
+            // The same question about where the path leads: the one asked goes through a place that is not there yet.
+            Reach::Out(at) => about(question, at).map_or(Overlay::Untold(None), Overlay::Again),
             Reach::Below(root, names) => match foreseen.answer_below(question, root, names) {
                 Answered::Is(answer) => Overlay::Is(answer),
                 Answered::Untold => Overlay::Untold(unit()),
@@ -1852,19 +1854,34 @@ impl World {
     }
 
     /// Where a path leads once the outputs that are foreseen to be put back are there, with a link at its end followed
-    /// where `follow` says so. Each link on the way is read as the disk has it now.
+    /// where `follow` says so. Each link on the way is read as the disk has it now. A `..` inside such an output goes up as
+    /// the kernel goes: out of a directory, which at the place of the output leaves it ([`Reach::Out`]: the disk is asked
+    /// where the path then leads); at what is no directory there, the path ends where [`Foreseen::answer_below`] ends it, as
+    /// the kernel stops at the first part that is not there.
     fn reach(&self, path: &Path, follow: bool) -> Reach {
         let foreseen = self.foreseen.borrow();
         let mut rest: std::collections::VecDeque<OsString> = parts(path).collect();
         let (mut at, mut inside, mut links) = (PathBuf::from("/"), None::<(PathBuf, Vec<Vec<u8>>)>, LINKS);
+        // Whether the path went up out of a place that is foreseen: the kernel finds its end only once that place is there.
+        let mut left = false;
         while let Some(part) = rest.pop_front() {
             if part == "/" {
                 (at, inside) = (PathBuf::from("/"), None);
                 continue;
             }
             if part == ".." {
-                if inside.is_some() {
-                    return Reach::Untold;
+                if let Some((root, names)) = &mut inside {
+                    // Nothing, a file or a link: the kernel goes no further up than that, or follows the link first.
+                    if !matches!(foreseen.entry(&at), Some(Entry::Tree(..))) {
+                        let mut names = std::mem::take(names);
+                        names.push(part.into_vec());
+                        names.extend(rest.drain(..).map(OsString::into_vec));
+                        return Reach::Below(root.clone(), names);
+                    }
+                    // Out of the place itself, to what lies above it: the disk, or another place.
+                    if names.pop().is_none() {
+                        (inside, left) = (None, true);
+                    }
                 }
                 at.pop();
                 continue;
@@ -1893,11 +1910,13 @@ impl World {
                 }
                 Ok(_) => at = next,
                 // Nothing that is put back can be below what is not there.
+                Err(_) if left => return Reach::Out(next),
                 Err(_) => return Reach::Disk(next),
             }
         }
         match inside {
             Some((root, names)) => Reach::Below(root, names),
+            None if left => Reach::Out(at),
             None => Reach::Disk(at),
         }
     }

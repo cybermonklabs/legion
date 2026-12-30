@@ -99,6 +99,33 @@ fn a_unit_behind_a_restore_that_takes_a_file_away_waits_in_the_status() {
     assert_eq!(names(&scratch.path("out")), ["a.txt"]);
 }
 
+/// `make` writes the directory `out`, with the link `out/l` to `../src`, and `use` read `out/l/../a.txt`. Where the run puts
+/// `out` back, what lies below a link that it puts back can not be told before it is back, also with a `..` after the link:
+/// the status says that `use` waits for `make`.
+#[test]
+fn a_unit_that_reads_up_through_a_link_that_the_run_puts_back_waits_for_its_unit_in_the_status() {
+    let scratch = Scratch::new();
+    let run = |name: &str| match name {
+        "make" => {
+            let _ = fs::remove_dir_all(scratch.path("out"));
+            scratch.write("out/f.txt", "f");
+            symlink("../src", scratch.path("out/l")).unwrap();
+            with_path(done(name, Vec::new()), "tree", "out")
+        }
+        _ => done(name, vec![Asked::Alone(file("out/l/../a.txt"))]),
+    };
+    let mut plugin = Closures::new(vec![unit("make"), needs("use", &["make"])], |_, asked| yes(asked), run);
+    scratch.write("src/s.txt", "s");
+    scratch.write("a.txt", "a");
+    runs_then_keeps(&scratch, &mut plugin);
+    fs::remove_dir_all(scratch.path("out")).unwrap();
+    let said = now(&scratch, &mut plugin);
+    assert!(matches!(said["make"], Now::Restores(..)), "{said:?}");
+    assert!(matches!(&said["use"], Now::Waits(need) if need == "make"), "{said:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!((&ends["make"], &ends["use"]), (&RESTORED, &KEPT));
+}
+
 /// `make` copies `in` to `made.txt`, and `use` writes what it read of that file, with its code, to `use.txt`.
 fn copy_and_reader<'a>(scratch: &'a Scratch, code: &'a std::cell::Cell<&'a str>) -> Closures<'a> {
     let run = move |name: &str| match name {

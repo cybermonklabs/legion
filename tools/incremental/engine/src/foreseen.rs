@@ -76,9 +76,13 @@ pub enum Reach {
     /// To a place where no output that is put back is on the way: the disk has the answer, but where an output is put back
     /// below it ([`Foreseen::above`]).
     Disk(PathBuf),
-    /// Into an output that is put back: its place, and the names below it.
+    /// Into an output that is put back: its place, and the names below it. Where a `..` comes at what is no directory there,
+    /// the names go on with it and with the rest of the path: they lead to nothing, or through a link.
     Below(PathBuf, Vec<Vec<u8>>),
-    /// Nobody can tell before the outputs are back, as where a path goes up again below such a place.
+    /// Out of a place that is foreseen, by a `..` at its root, on to this path, which is in no such place: the same question
+    /// about this path has the answer, and not the one asked, which goes through that place before it is there.
+    Out(PathBuf),
+    /// Nobody can tell before the outputs are back, as where a path goes on through more links than the kernel follows.
     Untold,
 }
 
@@ -164,7 +168,7 @@ impl Foreseen {
     pub fn unit_of(&self, reach: &Reach) -> Option<&str> {
         match reach {
             Reach::Below(root, _) => self.root(root),
-            Reach::Disk(at) => self.above(at).next().map(|(_, unit, _)| unit),
+            Reach::Disk(at) | Reach::Out(at) => self.above(at).next().map(|(_, unit, _)| unit),
             Reach::Untold => None,
         }
     }
@@ -174,7 +178,7 @@ impl Foreseen {
     pub fn unit_besides_start(&self, reach: &Reach) -> Option<&str> {
         let mut units: Box<dyn Iterator<Item = &str>> = match reach {
             Reach::Below(root, _) => Box::new(self.root(root).into_iter()),
-            Reach::Disk(at) => Box::new(self.above(at).map(|(_, unit, _)| unit)),
+            Reach::Disk(at) | Reach::Out(at) => Box::new(self.above(at).map(|(_, unit, _)| unit)),
             Reach::Untold => Box::new(self.roots.values().map(String::as_str)),
         };
         units.find(|unit| *unit != START)
