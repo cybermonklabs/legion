@@ -424,7 +424,7 @@ func (w *TaskWorkflow) personClosedPlanless() bool {
 
 func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWorkflow, task PlanTask) ([]TaskDependencyResult, bool, error) {
 	current, ready, err := r.issueInputs(ctx, workflow)
-	if err == nil && !ready && (task.Role == "planner" || task.Type == "planning") && !task.ProducesWork() {
+	if err == nil && !ready && (task.Role == "planner" || task.Type == "planning") {
 		current, ready, err = r.planningInputs(ctx, workflow)
 	}
 	if err != nil || !ready {
