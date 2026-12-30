@@ -897,7 +897,7 @@ async function pressAreas(
         return { first: 0, second: 0, both: 0, depth: 0, where: "no parts" };
       const style = document.createElement("style");
       style.textContent =
-        "[data-card-head-line] [data-probe-wide][data-probe-wide]::before { content: '' !important; position: absolute !important; top: -60px !important; right: -60px !important; bottom: -60px !important; left: -60px !important; width: auto !important; height: auto !important; min-width: 0 !important; min-height: 0 !important; translate: none !important; transform: none !important; } [data-probe-bare]::before { content: none !important; } [data-probe-nudge] { translate: -1px -1px !important; }";
+        "@layer theme { [data-probe-wide]::before { content: '' !important; position: absolute !important; top: -60px !important; right: -60px !important; bottom: -60px !important; left: -60px !important; width: auto !important; height: auto !important; min-width: 0 !important; min-height: 0 !important; translate: none !important; transform: none !important; } [data-probe-bare]::before { content: none !important; } [data-probe-nudge] { translate: -1px -1px !important; } }";
       document.head.append(style);
       if (probe.probe === "widen") a.setAttribute("data-probe-wide", "");
       if (probe.probe === "nudge") b.setAttribute("data-probe-nudge", "");
