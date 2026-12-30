@@ -309,6 +309,8 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   A message that also waits for something else, such as the retry of a failed delivery, can take longer.
   A role message that a client publishes straight onto NATS has no such bound: the role lane has a connection of its own, so the cut pod goes on taking messages that it cannot forward, and each waits until the main connection is back, or is lost.
   One sent through a ready pod's `POST /v1/messages/publish` does not use the role lane.
+
+- **A cut holder after its release.**
   No standby takes the lease while its own receive connection is down - not an absent record, not a released one, not an expired one - so the cut pod does not take back what it just released;
   it stands by again, and may take the lease, once the connection is up.
   A holder whose renewals have lapsed still renews while its connection has been down less than those 3 s, and so resumes its own record; at 3 s it releases the record instead.
@@ -572,6 +574,8 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
   another pod that reaches the same pair takes the attempt over once it is 35 s old, or sooner as a former holder's, and handles it again, so the same refusal or give-up is reported again under the same id ("Delivery exceptions" below).
   An ask on the durable lane holds its message: while the ledger cannot answer, the message is NAKed and retried every 30 s (`durableRetryDelay`).
   The relay of a session's own consumer asks it for nothing ("When a session can see a message twice" below).
+
+- **Delivery ledger skips, take-overs and an unreadable ledger.**
   A pod skips a pair as `listener attempt-dedupe skip` only for an attempt it holds itself:
   one whose forward may still be running (less than 35 s old and not settled), or one a delivery kept (`dedupe.Ledger.Keep`:
   a give-up, a fanout refusal) for 5 minutes.
