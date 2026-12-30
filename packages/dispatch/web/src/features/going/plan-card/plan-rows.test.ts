@@ -52,7 +52,7 @@ test("a parent row reads as a move, and a new issue of an earlier row shows its 
   expect(shown(moved, [{ ...filed, created: "DEMO-41", state: "done" }, moved]).changes).toEqual([
     "Parent: “Footnotes in documents” DEMO-1 → “Parse footnotes” DEMO-41",
   ]);
-  expect(shown(moved, [filed, moved], { 0: "Parse the footnotes" }).changes).toEqual([
+  expect(shown(moved, [filed, moved], { 0: { title: "Parse the footnotes" } }).changes).toEqual([
     "Parent: “Footnotes in documents” DEMO-1 → “Parse the footnotes” (new)",
   ]);
 });
@@ -181,7 +181,7 @@ test("a new issue row names its project and parent, keeps its title to edit, and
   expect(partsText(waiting.view.newIssue?.parent ?? [])).toBe("“Footnotes in documents” DEMO-1");
   expect(waiting.changes).toEqual([]);
   expect(waiting.chips).toEqual(["Labels: parser", "Priority: P1"]);
-  expect(shown(filed, [filed], { 0: "Parse the footnotes" }).view.newIssue?.title).toBe(
+  expect(shown(filed, [filed], { 0: { title: "Parse the footnotes" } }).view.newIssue?.title).toBe(
     "Parse the footnotes"
   );
   expect(shown({ ...filed, created: "DEMO-41", state: "done" }).sentence).toBe(
@@ -274,7 +274,7 @@ test("words to post read as a sentence, with the words in full and a question an
     label: "The comment",
     text: "The drag handle should stay visible.",
   });
-  expect(shown(comment, [comment], { 0: "Keep the handle." }).view.body?.text).toBe(
+  expect(shown(comment, [comment], { 0: { body: "Keep the handle." } }).view.body?.text).toBe(
     "Keep the handle."
   );
   const reply = planRow(0, {
