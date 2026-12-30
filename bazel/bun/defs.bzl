@@ -11,8 +11,8 @@ bun_test: one `bun test` run of a workspace package (or of one test directory ou
   (bazel/sh/defs.bzl): it runs the runner under with-tools.sh (bazel/tools/defs.bzl), which
   loads them into the test's Docker first.
 bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
-  as `bun run <script>` or as its own command, named after the step. It is no test run, so
-  bazel/test-inventory.sh counts as run only the test files its command names, not its data.
+  as `bun run <script>` or as its own command, named after the step. It is no test run: where its
+  command runs Bun, bazel/test-inventory.sh counts as run only the test files the command names.
 bun_build: a package script that writes a directory (a web app's bundle), as a build action whose
   output is that directory, so the targets that read it hold its bytes and the remote cache holds
   the build.
