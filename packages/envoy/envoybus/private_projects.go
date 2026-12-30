@@ -76,11 +76,10 @@ type PrivateProjectsSync struct {
 	MissingRows  map[string]int64
 }
 
-func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential) (*PrivateProjects, error) {
-	return connectPrivateProjects(name, urls, environment, credential)
-}
-
-func connectPrivateProjects(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, options ...bus.ConnectOption) (*PrivateProjects, error) {
+// ConnectPrivateProjects connects in the background. It still tries each server once before it
+// returns, and a server that does not answer holds it for the connect timeout. An option of
+// bus.StartTries changes that.
+func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential, options ...bus.ConnectOption) (*PrivateProjects, error) {
 	option, err := bus.WithProcessCredential(credential)
 	if err != nil {
 		return nil, err
