@@ -101,39 +101,40 @@ type holderWrite struct {
 }
 
 func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, write func(pgx.Tx) (holderWrite, error)) error {
-	tx, err := deps.Store.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if mine, err := holdsPublisherHold(ctx, tx, instance); err != nil {
-		return err
-	} else if !mine {
-		return errNotTheHolder
-	}
-	if deps.holdRead != nil {
-		deps.holdRead()
-	}
-	written, err := write(tx)
-	if err != nil {
-		return err
-	}
-	keepHold := func(ctx context.Context, tx pgx.Tx) error {
-		if mine, err := lockPublisherHold(ctx, tx, instance); err != nil {
+	var written holderWrite
+	err := deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "role-copies",
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if mine, err := holdsPublisherHold(ctx, tx, instance); err != nil {
+				return err
+			} else if !mine {
+				return errNotTheHolder
+			}
+			if deps.holdRead != nil {
+				deps.holdRead()
+			}
+			var err error
+			written, err = write(tx)
 			return err
-		} else if !mine {
-			return errNotTheHolder
-		}
-		if deps.holdLocked != nil {
-			deps.holdLocked()
-		}
-		return nil
-	}
-	if written.commitComment != nil {
-		err = written.commitComment(ctx, keepHold)
-	} else if err = keepHold(ctx, tx); err == nil {
-		err = tx.Commit(ctx)
-	}
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			keepHold := func(ctx context.Context, tx pgx.Tx) error {
+				if mine, err := lockPublisherHold(ctx, tx, instance); err != nil {
+					return err
+				} else if !mine {
+					return errNotTheHolder
+				}
+				if deps.holdLocked != nil {
+					deps.holdLocked()
+				}
+				return nil
+			}
+			if written.commitComment != nil {
+				return written.commitComment(ctx, keepHold)
+			}
+			return keepHold(ctx, tx)
+		},
+	})
 	if err != nil {
 		return err
 	}

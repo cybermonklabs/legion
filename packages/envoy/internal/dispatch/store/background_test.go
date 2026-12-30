@@ -1,0 +1,799 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
+)
+
+var quickTurns = TurnLimits{
+	Wait: 10 * time.Second, Requests: 32, Places: 8,
+	GiveWay: 300 * time.Millisecond, Round: 600 * time.Millisecond, Partial: 200 * time.Millisecond, Hold: 5 * time.Second,
+}
+
+func lockAtMost(owners []Owner) func(context.Context, pgx.Tx, int) error {
+	return func(ctx context.Context, tx pgx.Tx, most int) error {
+		if most > 0 && most < len(owners) {
+			return LockOwners(ctx, tx, owners[:most]...)
+		}
+		return LockOwners(ctx, tx, owners...)
+	}
+}
+
+var errStepWork = errors.New("the step's own work failed")
+
+func noWork(context.Context, pgx.Tx) error { return nil }
+
+func (p *turnProcess) startStep(ctx context.Context, step BackgroundStep) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- p.pool.InBackground(ctx, step) }()
+	return done
+}
+
+func (p *turnProcess) writesWhere(is func(write *turn) bool) int {
+	p.pool.turns.mu.Lock()
+	defer p.pool.turns.mu.Unlock()
+	writes := map[*turn]bool{}
+	for _, turns := range p.pool.turns.byLock {
+		for _, turn := range turns {
+			if turn.request != nil && is(turn) {
+				writes[turn] = true
+			}
+		}
+	}
+	return len(writes)
+}
+
+func requireStep(t *testing.T, what string, done <-chan error) {
+	t.Helper()
+	if err := testwait.Receive(t, what+" to end", done); err != nil {
+		t.Errorf("%s: %v", what, err)
+	}
+}
+
+func (p *turnProcess) hasStepWithNumber() bool {
+	p.pool.turns.mu.Lock()
+	defer p.pool.turns.mu.Unlock()
+	for _, turns := range p.pool.turns.byLock {
+		for _, turn := range turns {
+			if turn.request == nil && turn.number != stepWithoutNumber && turn.state != turnWorking {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestAStepThatTheCountsCannotNameIsRefused(t *testing.T) {
+	t.Parallel()
+	process := newTurnProcess(t, openTestStore(t), "step-unnamed", quickTurns)
+	err := process.pool.InBackground(turnBackground(t), BackgroundStep{
+		Name: "no-such-step",
+		Opening: func(context.Context, pgx.Tx, int) error {
+			t.Error("the opening of a step without a known name ran")
+			return nil
+		},
+		Work: noWork,
+	})
+	if err == nil || !strings.Contains(err.Error(), "no-such-step") {
+		t.Errorf("a step without a known name got %v, want an error that names it", err)
+	}
+}
+
+func TestAStepGivesWayToEachWriteAndThenKeepsItsPlace(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := quickTurns
+	limits.GiveWay, limits.Round = time.Second, 2*time.Second
+	process := newTurnProcess(t, database, "step-gives-way", limits)
+	holder := process.begin(turnRequestContext(t), "the holder", issues[0])
+	step := process.startStep(turnBackground(t), BackgroundStep{Name: "role-copies", Opening: lockAtMost(issues), Work: noWork})
+	process.awaitCounts("the step in memory", turnCounts{inMemory: 1, working: 1})
+	early := process.start(turnRequestContext(t), "a write that comes after the step", lockEach(issues[0]))
+	process.awaitCounts("the write behind the holder too", turnCounts{inMemory: 2, working: 1})
+	requireTurnCommit(t, holder)
+	passed := process.granted(early, "the write that comes after the step")
+	testwait.Eventually(t, "the step to take its place", process.hasStepWithNumber)
+	late := process.start(turnRequestContext(t), "a write behind the step's place", lockEach(issues[0]))
+	process.awaitCounts("the last write behind the step", turnCounts{inMemory: 2, working: 1})
+	requireTurnCommit(t, passed)
+	requireStep(t, "the step", step)
+	requireTurnCommit(t, process.granted(late, "the write behind the step's place"))
+	process.requireNobodyLeft()
+}
+
+func TestAStepOfManyOwnersEndsWhileRequestsKeepComing(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		opening func(owners []Owner) func(context.Context, pgx.Tx, int) error
+	}{
+		{"with fewer owners, down to the busy one", lockAtMost},
+		{"with all its owners each time", func(owners []Owner) func(context.Context, pgx.Tx, int) error {
+			return func(ctx context.Context, tx pgx.Tx, _ int) error { return LockOwners(ctx, tx, owners...) }
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			const owners = 50
+			database, issues := openTestStore(t), turnIssues(owners)
+			process := newTurnProcess(t, database, "step-many", quickTurns)
+			release := holdOutside(t, database, issues[0])
+			ctx, stop := context.WithCancel(turnBackground(t))
+			defer stop()
+			var stored atomic.Int64
+			var writers sync.WaitGroup
+			for index := range 6 {
+				writers.Go(func() {
+					own := poolguard.ForConcurrentWorker(ctx)
+					for at := index; ctx.Err() == nil; at += 6 {
+						tx, err := process.pool.BeginInTurn(WithTurnRequest(own), lockEach(issues[1+at%(owners-1)]))
+						if err == nil {
+							err = tx.Commit(context.Background())
+						}
+						if err != nil && ctx.Err() == nil {
+							t.Errorf("a request to a free issue: %v", err)
+							return
+						}
+						stored.Add(1)
+					}
+				})
+			}
+			lock := test.opening(issues)
+			asked := make(chan int, 10_000)
+			done := process.startStep(turnBackground(t), BackgroundStep{
+				Name: "deploy-fan-out",
+				Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
+					asked <- most
+					return lock(ctx, tx, most)
+				},
+				Work: noWork,
+			})
+			before := owners
+			for before > 1 {
+				most := testwait.Receive(t, "the step to ask for one owner in the end", asked)
+				if most != 0 && most != before && most != max(1, before/2) {
+					t.Fatalf("the step may lock %d owners after %d, want half as many", most, before)
+				}
+				if most != 0 {
+					before = most
+				}
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("the step ended while one of its owners was busy: %v", err)
+			default:
+			}
+			since := stored.Load()
+			testwait.Eventually(t, "requests to be stored beside the step", func() bool { return stored.Load() > since+60 })
+			release()
+			requireStep(t, "the step of 50 issues", done)
+			stop()
+			testwait.Returns(t, "the requests to end", writers.Wait)
+			process.requireNobodyLeft()
+		})
+	}
+}
+
+func TestAStepOfTwoLocksThatNeedsBothGetsThemWhileWritesKeepComing(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "step-both", quickTurns)
+	ctx, stop := context.WithCancel(turnBackground(t))
+	defer stop()
+	var writers sync.WaitGroup
+	for range 3 {
+		writers.Go(func() {
+			own := poolguard.ForConcurrentWorker(ctx)
+			for ctx.Err() == nil {
+				tx, err := process.pool.BeginInTurn(own, lockEach(issues[0]))
+				if err != nil {
+					if ctx.Err() == nil {
+						t.Errorf("a write: %v", err)
+					}
+					return
+				}
+				if _, err := tx.Exec(context.Background(), `select pg_sleep(0.05)`); err != nil {
+					t.Errorf("an edit: %v", err)
+				}
+				_ = tx.Commit(context.Background())
+			}
+		})
+	}
+	pull := AdvisoryLock{Key: "hashtext('pull-request:' || $1)", Arg: "7002"}
+	releasePull := holdAdvisoryOutside(t, database, pull)
+	done := process.startStep(turnBackground(t), BackgroundStep{
+		Name: "pull-request-heads",
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if err := LockAdvisory(ctx, tx, pull); err != nil {
+				return err
+			}
+			return LockOwner(ctx, tx, issues[0])
+		},
+		Work: noWork,
+	})
+	testwait.Eventually(t, "the step to take its place", process.hasStepWithNumber)
+	releasePull()
+	requireStep(t, "the step of a pull request and its issue", done)
+	stop()
+	testwait.Returns(t, "the writes to end", writers.Wait)
+	process.requireNobodyLeft()
+}
+
+func TestAStepThatWaitsWithSomeOfItsLocksGivesThemBack(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := quickTurns
+	limits.Round = time.Hour
+	process := newTurnProcess(t, database, "step-partial", limits)
+	other := newTurnProcess(t, database, "step-partial-other", limits)
+	pull := AdvisoryLock{Key: "hashtext('pull-request:' || $1)", Arg: "7002"}
+	release := holdOutside(t, database, issues...)
+	done := process.startStep(turnBackground(t), BackgroundStep{
+		Name: "pull-request-heads", GiveWay: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if err := LockAdvisory(ctx, tx, pull); err != nil {
+				return err
+			}
+			return LockOwner(ctx, tx, issues[0])
+		},
+		Work: noWork,
+	})
+	process.awaitCounts("the step in line for the busy issue, with the pull request's lock", turnCounts{inLine: 1})
+	free := other.start(turnBackground(t), "a write that needs the pull request's lock alone", func(ctx context.Context, tx pgx.Tx) error {
+		return LockAdvisory(ctx, tx, pull)
+	})
+	requireTurnCommit(t, other.granted(free, "a write that needs the pull request's lock alone"))
+	release()
+	requireStep(t, "the step of a pull request and its issue", done)
+	process.requireNobodyLeft()
+}
+
+type stepSight struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (s *stepSight) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.note(data.Args)
+	return ctx
+}
+
+func (*stepSight) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (s *stepSight) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		s.note(queued.Arguments)
+	}
+	return ctx
+}
+
+func (*stepSight) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*stepSight) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (s *stepSight) note(args []any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sent = append(s.sent, fmt.Sprint(args...))
+}
+
+func (s *stepSight) triesBefore(mark string, wanted, held Owner) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tries := 0
+	for _, args := range s.sent[slices.Index(s.sent, mark):] {
+		switch {
+		case !strings.Contains(args, wanted.LockKey()):
+		case !strings.Contains(args, held.LockKey()):
+			return tries
+		default:
+			tries++
+		}
+	}
+	return tries
+}
+
+func (s *stepSight) timesAsked(mark string, owners ...Owner) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	asked := 0
+	for _, args := range s.sent[slices.Index(s.sent, mark):] {
+		if !slices.ContainsFunc(owners, func(owner Owner) bool { return !strings.Contains(args, owner.LockKey()) }) {
+			asked++
+		}
+	}
+	return asked
+}
+
+func TestAStepThatGivesItsLocksBackLetsEachWaitingWriteGoFirst(t *testing.T) {
+	t.Parallel()
+	limits := quickTurns
+	limits.GiveWay = -1
+	oneRound := limits
+	oneRound.Round = time.Hour
+	withAll := func(owners []Owner) func(context.Context, pgx.Tx, int) error {
+		return func(ctx context.Context, tx pgx.Tx, _ int) error { return LockOwners(ctx, tx, owners...) }
+	}
+	for _, test := range []struct {
+		name    string
+		limits  TurnLimits
+		opening func([]Owner) func(context.Context, pgx.Tx, int) error
+	}{
+		{"in one round", oneRound, withAll},
+		{"in rounds of fewer owners", limits, lockAtMost},
+		{"in rounds of all its owners", limits, withAll},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database, issues := openTestStore(t), turnIssues(4)
+			held, free, queued := issues[0], issues[1], issues[2]
+			sight := &stepSight{}
+			process := newTracedTurnProcess(t, database, "step-yields", test.limits, sight)
+			other := newTurnProcess(t, database, "step-yields-other", test.limits)
+			release := holdOutside(t, database, held)
+			done := process.startStep(turnBackground(t), BackgroundStep{Name: "deploy-fan-out", Opening: test.opening(issues), Work: noWork})
+			process.awaitCounts("the step in line for the held issue", turnCounts{inLine: 1})
+			for at := range 6 {
+				there := other.start(turnRequestContext(t), "a write of another process", lockEach(queued))
+				here := process.start(turnRequestContext(t), "a write of the step's process", lockEach(free))
+				testwait.Eventually(t, "the write to wait behind the step or to have its turn", func() bool {
+					counts := process.counts()
+					return counts.working == 1 || counts.inMemory+counts.inLine == 2
+				})
+				mark := fmt.Sprintf("write %d waits", at)
+				sight.note([]any{mark})
+				requireTurnCommit(t, process.granted(here, "a write of the step's process while the held issue is busy"))
+				requireTurnCommit(t, other.granted(there, "a write of another process while the held issue is busy"))
+				if tries := sight.triesBefore(mark, free, held); tries > 1 {
+					t.Errorf("write %d: the step took its issue %d more times before it, want once at most", at, tries)
+				}
+			}
+			release()
+			requireStep(t, "the step", done)
+			process.requireNobodyLeft()
+		})
+	}
+}
+
+func TestAStepKeepsItsPlaceBeforeAWriteThatNeedsTheHeldIssueToo(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(2)
+	held, free := issues[0], issues[1]
+	limits := quickTurns
+	limits.GiveWay, limits.Round = -1, time.Hour
+	sight := &stepSight{}
+	process := newTracedTurnProcess(t, database, "step-place", limits, sight)
+	release := holdOutside(t, database, held)
+	turns := make(chan string, 2)
+	done := process.startStep(turnBackground(t), BackgroundStep{
+		Name:    "deploy-fan-out",
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error { return LockOwners(ctx, tx, issues...) },
+		Work:    func(context.Context, pgx.Tx) error { turns <- "the step"; return nil },
+	})
+	process.awaitCounts("the step in line for the held issue", turnCounts{inLine: 1})
+	granted := make(chan turnWriteResult, 1)
+	behind := process.start(turnRequestContext(t), "a write that needs the held issue too", lockEach(free, held))
+	go func() {
+		got := <-behind
+		turns <- "the write"
+		granted <- got
+	}()
+	testwait.Eventually(t, "the write to wait for both issues", func() bool {
+		return process.writesWhere(func(write *turn) bool { return len(write.known) == 2 }) == 1
+	})
+	const mark = "the write waits"
+	sight.note([]any{mark})
+	testwait.Eventually(t, "the step to give its locks back while the write waits, or the write to stand in line", func() bool {
+		return sight.timesAsked(mark, free, held) >= 6 || process.writesWhere(func(write *turn) bool { return write.state == turnInLine }) > 0
+	})
+	release()
+	if first := testwait.Receive(t, "the first turn after the held issue is free", turns); first != "the step" {
+		t.Errorf("%s had the first turn, want the step, which came first", first)
+	}
+	requireTurnCommit(t, process.granted(granted, "the write that needs the held issue too"))
+	requireStep(t, "the step", done)
+	process.requireNobodyLeft()
+}
+
+func TestAStepBehindAWriteOfItsProcessHoldsUpNoOtherWrite(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := quickTurns
+	limits.GiveWay = -1
+	process := newTurnProcess(t, database, "step-behind", limits)
+	holder := process.begin(turnRequestContext(t), "the write that keeps the issue", issues[0])
+	pull := AdvisoryLock{Key: "hashtext('pull-request:' || $1)", Arg: "7002"}
+	asked := make(chan int, 1000)
+	done := process.startStep(turnBackground(t), BackgroundStep{
+		Name: "pull-request-heads",
+		Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
+			asked <- most
+			if err := LockAdvisory(ctx, tx, pull); err != nil {
+				return err
+			}
+			return LockOwner(ctx, tx, issues[0])
+		},
+		Work: noWork,
+	})
+	for testwait.Receive(t, "the step to have one owner left", asked) != 1 {
+	}
+	process.awaitCounts("the step in memory", turnCounts{inMemory: 1, working: 1})
+	for range 2 {
+		free := process.start(turnBackground(t), "a write that needs the pull request's lock alone", func(ctx context.Context, tx pgx.Tx) error {
+			return LockAdvisory(ctx, tx, pull)
+		})
+		requireTurnCommit(t, process.granted(free, "a write that needs the pull request's lock alone"))
+	}
+	requireTurnCommit(t, holder)
+	requireStep(t, "the step of a pull request and its issue", done)
+	process.requireNobodyLeft()
+}
+
+func TestAStepWaitsForTheDeliveryEvidenceOnlyWhileACheckedAdmissionHoldsIt(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "step-evidence", quickTurns)
+	step := BackgroundStep{
+		Name: "pull-request-heads", GiveWay: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if err := LockDeliveryEvidence(ctx, tx); err != nil {
+				return err
+			}
+			return LockOwner(ctx, tx, issues[0])
+		},
+		Work: noWork,
+	}
+	releaseWrite := holdLockedOutside(t, database, LockDeliveryEvidence)
+	requireStep(t, "a step beside another write of the evidence", process.startStep(turnBackground(t), step))
+	releaseWrite()
+
+	releaseAdmission := holdLockedOutside(t, database, LockDeliveryEvidenceForAdmission)
+	done := process.startStep(turnBackground(t), step)
+	process.awaitCounts("the step in line behind the checked admission", turnCounts{inLine: 1})
+	releaseAdmission()
+	requireStep(t, "the step after the checked admission", done)
+	process.requireNobodyLeft()
+}
+
+func holdAdvisoryOutside(t *testing.T, database *Store, lock AdvisoryLock) (release func()) {
+	t.Helper()
+	return holdLockedOutside(t, database, func(ctx context.Context, tx pgx.Tx) error { return LockAdvisory(ctx, tx, lock) })
+}
+
+func holdLockedOutside(t *testing.T, database *Store, lock func(context.Context, pgx.Tx) error) (release func()) {
+	t.Helper()
+	tx, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("open the other process's transaction: %v", err)
+	}
+	release = sync.OnceFunc(func() { _ = tx.Rollback(context.Background()) })
+	t.Cleanup(release)
+	if err := lock(context.Background(), tx); err != nil {
+		t.Fatalf("lock in the other process: %v", err)
+	}
+	return release
+}
+
+func TestAStepStandsInLineForItsFirstLocksInTheOrderInWhichItAsks(t *testing.T) {
+	t.Parallel()
+	const pulls, bases = "hashtext('pull-request:' || $1)", "hashtext('base:' || $1)"
+	database := openTestStore(t)
+	limits := quickTurns
+	limits.Round, limits.Partial = time.Hour, time.Hour
+	process := newTurnProcess(t, database, "step-order", limits)
+	other := newTurnProcess(t, database, "step-order-other", limits)
+	releaseLast := holdAdvisoryOutside(t, database, AdvisoryLock{Key: bases, Arg: "main"})
+	done := process.startStep(turnBackground(t), BackgroundStep{
+		Name: "pull-request-heads", GiveWay: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if err := LockAdvisories(ctx, tx, pulls, []string{"3", "1", "2", "2"}); err != nil {
+				return err
+			}
+			return LockAdvisory(ctx, tx, AdvisoryLock{Key: bases, Arg: "main"})
+		},
+		Work: noWork,
+	})
+	process.awaitCounts("the step in line for its last lock", turnCounts{inLine: 1})
+	for _, number := range []string{"1", "2", "3"} {
+		testwait.Eventually(t, "the step to hold pull request "+number+" while it waits", func() bool {
+			tx, err := other.pool.Begin(turnBackground(t))
+			if err != nil {
+				t.Fatalf("open a transaction: %v", err)
+			}
+			defer tx.Rollback(context.Background())
+			var free bool
+			if err := tx.QueryRow(context.Background(), `select pg_try_advisory_xact_lock(hashtext('pull-request:' || $1))`, number).Scan(&free); err != nil {
+				t.Fatalf("try the lock of pull request %s: %v", number, err)
+			}
+			return !free
+		})
+	}
+	releaseLast()
+	requireStep(t, "the step of three pull requests and their base", done)
+	process.requireNobodyLeft()
+}
+
+type stepStore struct {
+	database *Store
+	process  *turnProcess
+	registry *metrics.Registry
+	issue    Owner
+}
+
+func newStepStore(t *testing.T, name string) stepStore {
+	t.Helper()
+	database := openTestStore(t)
+	if _, err := database.Pool.Exec(context.Background(), `create table step_rows (what text)`); err != nil {
+		t.Fatalf("make the step's table: %v", err)
+	}
+	s := stepStore{database: database, process: newTurnProcess(t, database, name, quickTurns), registry: metrics.New(), issue: IssueOwner("TRN-1")}
+	s.process.pool.RegisterTurnMetrics(s.registry)
+	return s
+}
+
+func (s stepStore) step(what string, hold time.Duration, work func(context.Context, pgx.Tx) error) BackgroundStep {
+	return BackgroundStep{
+		Name: "stored-attribution", Subject: what, Hold: hold, Opening: lockAtMost([]Owner{s.issue}),
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `insert into step_rows (what) values ($1)`, what); err != nil {
+				return err
+			}
+			return work(ctx, tx)
+		},
+	}
+}
+
+func (s stepStore) stored(t *testing.T, what string) int {
+	t.Helper()
+	var rows int
+	if err := s.database.Pool.QueryRow(context.Background(), `select count(*) from step_rows where what = $1`, what).Scan(&rows); err != nil {
+		t.Fatalf("count the rows of %s: %v", what, err)
+	}
+	return rows
+}
+
+const notRead = -1
+
+func (s stepStore) requireCounts(t *testing.T, ended, again, passed int) {
+	t.Helper()
+	for name, want := range map[string]int{"holds_ended_total": ended, "holds_ended_again_total": again, "holds_passed_total": passed} {
+		if want == notRead {
+			continue
+		}
+		metric := "envoy_dispatch_background_" + name
+		line := fmt.Sprintf("%s{step=\"stored-attribution\"} %d\n", metric, want)
+		if served := string(s.registry.Text(metric)); !strings.Contains(served, line) {
+			t.Errorf("the metrics lack %q:\n%s", line, served)
+		}
+	}
+}
+
+func untilItsLimit(ctx context.Context, _ pgx.Tx) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestAStepThatKeepsItsLocksTooLongEndsAndSavesNothing(t *testing.T) {
+	t.Parallel()
+	s := newStepStore(t, "step-hold")
+	s.requireCounts(t, 0, 0, 0)
+	for try := range 3 {
+		err := s.process.pool.InBackground(turnBackground(t), s.step("held", 50*time.Millisecond, untilItsLimit))
+		var ended *HoldEndedError
+		if !errors.As(err, &ended) || ended.Subject != "held" {
+			t.Fatalf("try %d of a step past its limit: %v, want a HoldEndedError", try, err)
+		}
+	}
+	s.requireCounts(t, 3, 1, 0)
+	if err := s.process.pool.InBackground(turnBackground(t), s.step("held", time.Minute, noWork)); err != nil {
+		t.Fatalf("the step with more time: %v", err)
+	}
+	if rows := s.stored(t, "held"); rows != 1 {
+		t.Errorf("three ends at the limit and one good run stored %d rows, want 1", rows)
+	}
+	_ = s.process.pool.InBackground(turnBackground(t), s.step("held", 50*time.Millisecond, untilItsLimit))
+	s.requireCounts(t, 4, 1, 0)
+	for what, end := range map[string]func(pgx.Tx) error{
+		"late":            func(pgx.Tx) error { return nil },
+		"commits it late": func(tx pgx.Tx) error { return tx.Commit(context.Background()) },
+	} {
+		late := s.step(what, 50*time.Millisecond, func(ctx context.Context, tx pgx.Tx) error {
+			<-ctx.Done()
+			return end(tx)
+		})
+		var ended *HoldEndedError
+		if err := s.process.pool.InBackground(turnBackground(t), late); !errors.As(err, &ended) || s.stored(t, what) != 0 {
+			t.Errorf("%s, a step whose work ends after its limit: %v with %d rows, want a HoldEndedError and none", what, err, s.stored(t, what))
+		}
+	}
+	s.process.requireNobodyLeft()
+}
+
+func TestAStepThatLiftedItsLimitGoesOnAndOneThatCameTooLateDoesNot(t *testing.T) {
+	t.Parallel()
+	s := newStepStore(t, "step-lift")
+	s.process.pool.turns.limits.Hold = 100 * time.Millisecond
+	sleeps := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select pg_sleep(0.2)`)
+		return err
+	}
+	lifts := s.step("lifts", 0, func(ctx context.Context, tx pgx.Tx) error {
+		if err := LiftHold(tx); err != nil {
+			return err
+		}
+		return sleeps(ctx, tx)
+	})
+	if err := s.process.pool.InBackground(turnBackground(t), lifts); err != nil {
+		t.Errorf("a step that lifted its limit: %v", err)
+	}
+	if rows := s.stored(t, "lifts"); rows != 1 {
+		t.Errorf("a step that lifted its limit stored %d rows, want 1", rows)
+	}
+	s.requireCounts(t, 0, 0, 1)
+
+	changed := false
+	tooLate := s.step("too late", 0, func(ctx context.Context, tx pgx.Tx) error {
+		<-ctx.Done()
+		if err := LiftHold(tx); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	})
+	var ended *HoldEndedError
+	if err := s.process.pool.InBackground(turnBackground(t), tooLate); !errors.As(err, &ended) {
+		t.Errorf("a step that states no limit and lifts the usual one too late: %v, want a HoldEndedError", err)
+	}
+	if changed {
+		t.Error("LiftHold answered nil after the limit had ended the step")
+	}
+	s.requireCounts(t, 1, 0, notRead)
+
+	s = newStepStore(t, "step-longer")
+	s.process.pool.turns.limits.Hold = 100 * time.Millisecond
+	for what, hold := range map[string]time.Duration{"longer": time.Minute, "without a limit": -1} {
+		if err := s.process.pool.InBackground(turnBackground(t), s.step(what, hold, sleeps)); err != nil || s.stored(t, what) != 1 {
+			t.Errorf("a step with a limit of %s: %v with %d rows, want it stored", hold, err, s.stored(t, what))
+		}
+	}
+	s.requireCounts(t, 0, 0, 2)
+	if err := s.process.pool.InBackground(turnBackground(t), s.step("longer", 300*time.Millisecond, untilItsLimit)); !errors.As(err, &ended) {
+		t.Errorf("a step past its own longer limit: %v, want a HoldEndedError", err)
+	}
+	s.requireCounts(t, 1, 0, 3)
+	s.process.requireNobodyLeft()
+}
+
+func TestTheWorkOfAStepLeavesTimeForItsCommit(t *testing.T) {
+	t.Parallel()
+	for hold, want := range map[time.Duration]time.Duration{
+		time.Second: 900 * time.Millisecond, 5 * time.Second: 4500 * time.Millisecond, time.Minute: 59500 * time.Millisecond,
+	} {
+		if got := workTime(hold); got != want {
+			t.Errorf("a step that may hold its locks for %s works for %s, want %s", hold, got, want)
+		}
+	}
+}
+
+func TestAStepWaitsWithSomeOfItsLocksForHalfOfItsHoldAtMost(t *testing.T) {
+	t.Parallel()
+	for hold, want := range map[time.Duration]time.Duration{
+		0: defaultTurnLimits.Hold / 2, 2 * time.Second: time.Second, time.Minute: defaultTurnLimits.Partial, -1: defaultTurnLimits.Partial,
+	} {
+		w := &turnWriter{
+			queue: &turnQueue{}, turn: &turn{known: map[turnLock]turnMode{{owner: IssueOwner("TRN-1")}: turnExclusive, {owner: IssueOwner("TRN-2")}: turnExclusive}}, limits: defaultTurnLimits,
+			step: &stepWait{step: BackgroundStep{Hold: hold}, tries: time.Now()},
+		}
+		if got, limited := w.partialLeft(2); got != want || !limited {
+			t.Errorf("a step that may hold its locks for %s waits with some of them for %s (limited: %t), want %s", hold, got, limited, want)
+		}
+	}
+}
+
+func TestAStepThatLocksNothingRunsWithoutBeingStopped(t *testing.T) {
+	t.Parallel()
+	s := newStepStore(t, "step-no-lock")
+	step := s.step("no lock", 0, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select pg_sleep(0.2)`)
+		return err
+	})
+	s.process.pool.turns.limits.Hold = 100 * time.Millisecond
+	step.Opening = func(context.Context, pgx.Tx, int) error { return nil }
+	if err := s.process.pool.InBackground(turnBackground(t), step); err != nil || s.stored(t, "no lock") != 1 {
+		t.Errorf("a step that locks nothing: %v with %d rows, want it stored", err, s.stored(t, "no lock"))
+	}
+	s.requireCounts(t, 0, 0, 0)
+	s.process.requireNobodyLeft()
+}
+
+func TestASubjectThatNeverSucceedsIsForgottenAfterAnHour(t *testing.T) {
+	t.Parallel()
+	s := newStepStore(t, "step-forgets")
+	queue := s.process.pool.turns
+	end := func(what string) {
+		t.Helper()
+		var ended *HoldEndedError
+		if err := s.process.pool.InBackground(turnBackground(t), s.step(what, 50*time.Millisecond, untilItsLimit)); !errors.As(err, &ended) {
+			t.Fatalf("the step of %s: %v, want a HoldEndedError", what, err)
+		}
+	}
+	end("removed")
+	queue.mu.Lock()
+	for key, ends := range queue.holdsEnded {
+		ends.last = ends.last.Add(-2 * holdEndsKept)
+		queue.holdsEnded[key] = ends
+	}
+	queue.mu.Unlock()
+	end("another")
+	queue.mu.Lock()
+	defer queue.mu.Unlock()
+	if len(queue.holdsEnded) != 1 {
+		t.Errorf("%d subjects are kept after one was left alone for two hours, want the other alone: %v", len(queue.holdsEnded), queue.holdsEnded)
+	}
+}
+
+func TestAStepMayCommitItselfAndGoOn(t *testing.T) {
+	t.Parallel()
+	s := newStepStore(t, "step-commits")
+	const hold = 100 * time.Millisecond
+	step := s.step("commits", hold, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the publish after the commit was stopped: %w", context.Cause(ctx))
+		case <-time.After(2 * hold):
+			return nil
+		}
+	})
+	if err := s.process.pool.InBackground(turnBackground(t), step); err != nil {
+		t.Errorf("a step that commits itself: %v", err)
+	}
+	if rows := s.stored(t, "commits"); rows != 1 {
+		t.Errorf("a step that commits itself stored %d rows, want 1", rows)
+	}
+	failed := s.step("fails", hold, func(context.Context, pgx.Tx) error { return errStepWork })
+	if err := s.process.pool.InBackground(turnBackground(t), failed); !errors.Is(err, errStepWork) || s.stored(t, "fails") != 0 {
+		t.Errorf("a step whose work fails: %v with %d rows, want its own error and none", err, s.stored(t, "fails"))
+	}
+	s.requireCounts(t, 0, 0, 0)
+	s.process.requireNobodyLeft()
+}
+
+func TestAStepOutsideThePlacesTakesNone(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(9)
+	process := newTurnProcess(t, database, "step-outside", quickTurns)
+	release := holdOutside(t, database, issues...)
+	var writers []<-chan turnWriteResult
+	for _, issue := range issues[:quickTurns.Places] {
+		writers = append(writers, process.start(turnRequestContext(t), "a write to "+issue.Key, lockEach(issue)))
+	}
+	process.awaitCounts("each place taken", turnCounts{inLine: quickTurns.Places})
+	inside := BackgroundStep{Name: "role-copies", GiveWay: -1, Opening: lockAtMost(issues[quickTurns.Places:]), Work: noWork}
+	outside := inside
+	outside.OutsidePlaces = true
+	waits := process.startStep(turnBackground(t), outside)
+	process.awaitCounts("the step outside the places at its lock", turnCounts{inLine: quickTurns.Places + 1})
+	second := process.startStep(turnBackground(t), inside)
+	testwait.Eventually(t, "the other step to wait in memory", func() bool { return process.counts().inMemory == 1 })
+	release()
+	commitEach(t, process, writers)
+	requireStep(t, "the step outside the places", waits)
+	requireStep(t, "the other step", second)
+	process.requireNobodyLeft()
+}
