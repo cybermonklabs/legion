@@ -49,7 +49,7 @@ var (
 	SlowWriteCutOff = hookBoth("SLOW_WRITE_CUT_OFF", http.StatusServiceUnavailable, "A write the slow-write test hook delayed ended before the delay did: the handler never ran, and nothing is written.")
 	TestHookFailed  = hookBoth("TEST_HOOK_FAILED", http.StatusInternalServerError, "A test hook failed: a document test hook's failure, or a call to every process of the server that one of them could not read or answer.")
 	TestHooksOff    = hookBoth("TEST_HOOKS_OFF", http.StatusNotFound, "The server's document service runs without its test hooks, or the server holds no switches of the safe delete.")
-	WaitInput       = hookBoth("WAIT_INPUT", http.StatusBadRequest, "A pause test hook's wait is not a positive Go duration, such as 10s.")
+	WaitInput       = hookBoth("WAIT_INPUT", http.StatusBadRequest, "")
 )
 
 // TestHookTimeout is a test hook call whose time ran out, or whose caller canceled it after the
