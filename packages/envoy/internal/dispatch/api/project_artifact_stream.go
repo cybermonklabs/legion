@@ -43,17 +43,14 @@ type projectArtifactStream struct {
 }
 
 func (s *server) streamProjectArtifacts(w http.ResponseWriter, r *http.Request, query, project string) {
-	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(r.Context()), DefaultIssueStreamBound)
+	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(r.Context()), s.issueStreamBound())
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	stream := projectArtifactStream{
 		ctx: ctx, w: w, controller: http.NewResponseController(w),
 		line: accesslog.StartStream(r.Context()), nextObject: '[',
 	}
-	stream.line.Deadline(deadline)
-	if err := stream.controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		s.Log().Warn("dispatch: set the write deadline for a project artifact listing", "error", err)
-	}
+	setListStreamDeadline(stream.controller, stream.line, deadline)
 	stream.body = bufio.NewWriterSize(&stream, projectArtifactBuffer)
 	err := s.readProjectArtifactStream(&stream, query, project, texttrees.Wanted(r))
 	if err == nil {
@@ -100,7 +97,7 @@ func (s *server) readProjectArtifactStream(stream *projectArtifactStream, query,
 		       set_config('idle_in_transaction_session_timeout', $2, true),
 		       set_config('cursor_tuple_fraction', '1', true)`,
 		fmt.Sprintf("%dms", wholeMilliseconds(defaultIssueStreamStatementTimeout)),
-		fmt.Sprintf("%dms", wholeMilliseconds(DefaultIssueStreamBound)))
+		fmt.Sprintf("%dms", wholeMilliseconds(s.issueStreamBound())))
 	store.QueueExec(batch, "declare the project artifact cursor",
 		"declare "+projectArtifactCursor+" no scroll cursor for "+query, project)
 	blockSize := projectArtifactFirstBlock

@@ -1471,20 +1471,17 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // read that meets the end of the stream), or reset the stream, or a deadline set on the connection
 // ran out. A client that gives up waiting - a page at its own deadline, a proxy at its timeout -
 // closes the same way, so a 499 says the client left, and its line's elapsed_ms says how long it
-// waited. One Dispatch route leaves a deadline set on its connection while its handler works: api's
-// streamed issue listing (GET /api/v1/issues), whose bound is its connection's write deadline and
-// which records that deadline on its line (Stream.Deadline). A cancel at or after it is the
-// server's timeout: MarkClosedByClient reports false, and the stream's line, of an early end,
-// reads stream_end=timeout and aborted=true, a fault and never a 499; only a cancel before it is
-// the client's close. No other route leaves a deadline set on its connection past the end of the
-// body while its handler works (api's readFor), and Dispatch shuts down without closing a
+// waited. Streamed listings set one deadline for reading and writing and record that same deadline
+// on the log line (Stream.Deadline). A cancel at or after it is the server's timeout:
+// MarkClosedByClient reports false, and the line of an early end reads stream_end=timeout and
+// aborted=true. A cancel before it is the client's close. Dispatch shuts down without closing a
 // connection under a request (cmd/dispatch's shutdown). A cancel that Dispatch makes - a handler's
 // own context, the server's lifetime - leaves it live. w is the writer a handler was given: the
 // walk follows each layer's Unwrap, as http.ResponseController does. A Part answers for the
 // request it is a part of and marks nothing: the request's own handler marks it, on its goroutine,
 // once its parts are done. A writer this package did not wrap, or one that hides what it wraps
-// (api.keyedAnswer, whose answer a key keeps), reports false. A route that ends the body it has
-// begun when its client closes (api's streamed issue listing) panics with http.ErrAbortHandler
+// (api.keyedAnswer, whose answer a key keeps), reports false. A streamed listing that ends the
+// body it has begun when its client closes panics with http.ErrAbortHandler
 // after it marks the request closed, so net/http drops the connection and a client that only
 // half-closed does not read the cut body as whole; the line of a marked request reads 499 and
 // never aborted.

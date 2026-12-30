@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -336,11 +337,10 @@ func (w *pausingProjectArtifactFlush) FlushError() error {
 	}
 }
 
-//nolint:paralleltest // it captures the default access logger.
-func TestABrokenProjectArtifactStreamCutsItsHTTPBodyAndReleasesItsConnection(t *testing.T) {
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	apitest.CreateInteractionIssue(t, handler, "ACUT", "Project artifact stream", "# Spec\n")
-	document := testserver.CreateProjectDocument(t, handler, "ACUT", "Long history", "# First revision\n")
+func seedProjectArtifactStreamHistory(t *testing.T, handler http.Handler, database *store.Store, project string) {
+	t.Helper()
+	apitest.CreateInteractionIssue(t, handler, project, "Project artifact stream", "# Spec\n")
+	document := testserver.CreateProjectDocument(t, handler, project, "Long history", "# First revision\n")
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
 		select a.id, n, repeat('Edition ', 64) || n, jsonb_build_array(a.created_by), a.created_at
@@ -348,6 +348,12 @@ func TestABrokenProjectArtifactStreamCutsItsHTTPBodyAndReleasesItsConnection(t *
 	`, document.ID); err != nil {
 		t.Fatalf("seed the project document history: %v", err)
 	}
+}
+
+//nolint:paralleltest // it captures the default access logger.
+func TestABrokenProjectArtifactStreamCutsItsHTTPBodyAndReleasesItsConnection(t *testing.T) {
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	seedProjectArtifactStreamHistory(t, handler, database, "ACUT")
 	requireStreamPoolClean(t, database, 0)
 	logged := apitest.CaptureLog(t)
 	flushed, resume := make(chan struct{}), make(chan struct{})
