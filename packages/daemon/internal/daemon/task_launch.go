@@ -645,6 +645,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
 		}
 	}
+	resumeImported := false
+	if !outside && c.State == supervise.StateQueued && !running && launch.Session != "" &&
+		launch.Session == c.Session && launch.ProcessLocator == nil {
+		resumeImported, err = w.bootStore.HasInterruptedImportedTaskProcess(ctx, launch)
+		if err != nil {
+			return err
+		}
+		if resumeImported {
+			binding.Session = c.Session
+		}
+	}
 	if outsideTask && binding.Session == "" && (launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero()) {
 		return nil
 	}
@@ -654,8 +665,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if recoverNotice != nil && replaceSession != "" {
 		return nil
 	}
-	awaitingProcessSession := launch.ProcessGeneration != 0 ||
-		replaceSession == "" && !restartReview && c.Locator != nil && c.ProcessEndedAt().IsZero()
+	awaitingProcessSession := !resumeImported && (launch.ProcessGeneration != 0 ||
+		replaceSession == "" && !restartReview && c.Locator != nil && c.ProcessEndedAt().IsZero())
 	if binding.Session == "" && awaitingProcessSession && confirmedReportRoute {
 		return nil
 	}
@@ -685,7 +696,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID,
 		Task: renderTaskLaunchBrief(snapshot, attempt, launch, confirmed, sup.deps.CommentReviews), PlanTask: slot.Key,
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
-	if binding.Session != "" {
+	if binding.Session != "" && !resumeImported {
 		if issue != snapshot.Issue {
 			if tracker, ok := sup.deps.Runtime.(runtime.TaskScopeTracker); ok {
 				if err := tracker.TrackTaskScope(ctx, *c.Locator, c.Generation); err != nil {

@@ -63,9 +63,9 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 		where i.issue = $1 and i.imported_at is not null and (a->>'current')::boolean and a->>'role' = 'reviewer'`, r.key); !slices.Equal(got, []string{want}) {
 		t.Fatalf("at %s the import of %s holds the current reviewer attempts %q, want the run the uncounted start opened, %s", mark, r.key, got, want)
 	}
-	if got := textRows(t, pool, `select concat_ws(' ', attempt::text, session, process_generation::text) from task_agent_launches
+	if got := textRows(t, pool, `select concat_ws(' ', attempt::text, session, launch::text) from task_agent_launches
 		where issue = $1 and claim_token = $2`, r.key, string(token)); !slices.Equal(got, []string{want + " " + recorded + " 1"}) {
-		t.Fatalf("at %s the task custody of %s is %q, want attempt %s in the recorded session %s at generation 1", mark, token, got, want, recorded)
+		t.Fatalf("at %s the task custody of %s is %q, want attempt %s with launch 1 in session %s", mark, token, got, want, recorded)
 	}
 	if got := textRows(t, pool, `select concat_ws(' ', (attempt).starts::text, run, claim, record->>'id', entry::text) from step_starts
 		where issue = $1 and task = $2 and kind = 'step' and (attempt).place = $3`, r.key, r.left.task, r.left.place); !slices.Equal(got, []string{
@@ -86,6 +86,16 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 
 func TestAWorkerResumedDuringUpgradeStillOwesItsImportedTask(t *testing.T) {
 	t.Parallel()
+	checkResumedWorkerOwesImportedTask(t, false)
+}
+
+func TestAWorkerResumesItsTaskAfterAnEarlierBootImportedIt(t *testing.T) {
+	t.Parallel()
+	checkResumedWorkerOwesImportedTask(t, true)
+}
+
+func checkResumedWorkerOwesImportedTask(t *testing.T, importBeforeBoot bool) {
+	t.Helper()
 	left := leftIssue{source: record.PlanSourceOwner, task: "a", steps: []string{"implementer", "reviewer"}, place: 1}
 	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
 	ctx, pool := t.Context(), r.st.Pool()
@@ -97,6 +107,13 @@ func TestAWorkerResumedDuringUpgradeStillOwesItsImportedTask(t *testing.T) {
 	}
 	attempt := workflow.StepID(r.key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}, 0)
 
+	if importBeforeBoot {
+		w := &workflowRuntime{pool: pool, bootStore: r.st, dispatch: typedPlanDispatchClient(t, r.cfg), outbox: &outbox{},
+			engine: new(workflow.Engine), dispatchProject: r.cfg.Project, log: quietLogger()}
+		if err := w.prepareTaskWorkflow(ctx, r.key); err != nil {
+			t.Fatalf("commit the workflow import before a restart: %v", err)
+		}
+	}
 	r.boot()
 	worker := r.meet(role)
 	r.resumedInItsSession(role)
@@ -119,9 +136,11 @@ func TestAWorkerResumedDuringUpgradeStillOwesItsImportedTask(t *testing.T) {
 		launches, err := r.st.TaskClaimLaunches(ctx, token)
 		t.Fatalf("the resumed worker's owed work = %d %+v, want %s. Saved launches: %+v (%v)", status, got, want, launches, err)
 	}
+	t.Logf("the resumed worker owes %s", got.WorkID)
 
 	previous, err := store.TaskWaitLaunches(ctx, pool, token, 1, worker.session)
 	if err != nil || len(previous) != 0 {
 		t.Fatalf("the predecessor process can still read task custody after the resume: %+v, %v", previous, err)
 	}
+	t.Log("the predecessor process generation holds no task custody")
 }

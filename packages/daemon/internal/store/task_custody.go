@@ -708,6 +708,40 @@ func (s *Store) RecordTaskSession(ctx context.Context, saved SavedTaskLaunch, se
 	})
 }
 
+// An imported launch can hold a session even though the predecessor never recorded
+// a process for its last start. Keep the Dispatch launch when that session resumes.
+const interruptedImportedTaskProcess = `
+	l.session <> '' and l.process_locator is null and l.ended_at is null
+	and exists (
+		select 1 from (
+			select i.legacy, a.attempt
+			from task_workflow_imports i
+			cross join lateral jsonb_array_elements(nullif(i.payload->'attempts', 'null'::jsonb)) a(attempt)
+			where i.issue = l.issue and i.imported_at is not null
+			union all
+			select c.legacy, c.request->'attempt'
+			from task_workflow_continuations c
+			where c.issue = l.issue and c.run = l.attempt and c.receipt is not null
+		) imported
+		where imported.attempt @> jsonb_build_object('id', l.attempt, 'team_run', l.team_run, 'current', true,
+			'launches', jsonb_build_array(jsonb_build_object('number', l.launch, 'binding_id', l.binding_id,
+				'session', l.session, 'retired', false)))
+		and imported.legacy->'claims' @> jsonb_build_array(jsonb_build_object(
+			'token', l.claim_token, 'session', l.session, 'generation', l.launch,
+			'state', 'launching', 'locator', null::jsonb)))`
+
+func (s *Store) HasInterruptedImportedTaskProcess(ctx context.Context, saved SavedTaskLaunch) (bool, error) {
+	return ReadOnly(ctx, s.pool, "read the imported launch's interrupted process", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var interrupted bool
+		err := tx.QueryRow(ctx, `select exists (
+			select 1 from task_agent_launches l
+			where l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid
+			  and l.claim_token = $5 and l.team_run = $6::uuid and `+interruptedImportedTaskProcess+`)`,
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Claim, saved.TeamRun).Scan(&interrupted)
+		return interrupted, err
+	})
+}
+
 func (s *Store) BindTaskProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return s.bindTaskProcess(ctx, saved, generation, nil)
 }
@@ -737,7 +771,9 @@ func (s *Store) bindTaskProcess(ctx context.Context, saved SavedTaskLaunch, gene
 			    and exists (select 1 from slots where issue = i.key)))
 			  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid
 			  and l.task_key = $6 and l.team_run = $7::uuid and l.claim_token = $8
-			  and l.ended_at is null and l.process_generation in (0, $5)
+			  and l.ended_at is null and (l.process_generation in (0, $5)
+			    or (l.issue = team.issue and l.process_generation < $5 and c.session = l.session
+			      and c.process_ended_generation is distinct from c.generation and `+interruptedImportedTaskProcess+`))
 			  and ($9::jsonb is null or l.process_locator is null or l.process_locator = $9::jsonb)
 			  and not exists (select 1 from task_agent_launches held where held.claim_token = l.claim_token
 			    and held.binding_id <> l.binding_id and held.ended_at is null and held.process_generation > 0
