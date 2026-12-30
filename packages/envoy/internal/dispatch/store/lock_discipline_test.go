@@ -105,6 +105,18 @@ func migrationKeyHeld(t *testing.T, store *Store) bool {
 	return held
 }
 
+// A runner in awaitOwnerLockGateDrain holds the migration key and pauses on the store's clock.
+func migrationKeyHolderDrains(t *testing.T, store *Store) bool {
+	t.Helper()
+	var drains bool
+	if err := store.Pool.QueryRow(context.Background(), `select exists (select 1 from pg_stat_activity
+		where state = 'idle in transaction' and query = $2 and pid in (select pid `+migrationKeyRows+` and granted))`,
+		migrationLockKey, ownerLockGateCallersQuery).Scan(&drains); err != nil {
+		t.Fatalf("read whether the migration key's holder waits for older transactions: %v", err)
+	}
+	return drains
+}
+
 func awaitTheMigrationKeyFree(t *testing.T, store *Store) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("no session of this database to hold the migration key %d", migrationLockKey), func() (string, bool) {
@@ -149,7 +161,7 @@ type keyRunner struct {
 func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *clocktest.Fake, what string, runners []keyRunner) {
 	t.Helper()
 	returned := make([]bool, len(runners))
-	testwait.Until(t, what+", the test moving the store's clock past each pause a runner arms between two tries for the migration key while no session holds the key", func() (string, bool) {
+	testwait.Until(t, what+", the test moving the store's clock past each pause a runner arms while no session holds the migration key or its holder waits for older transactions", func() (string, bool) {
 		var left []string
 		for i, runner := range runners {
 			if returned[i] {
@@ -168,7 +180,7 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 		if len(left) == 0 {
 			return "every runner returned", true
 		}
-		if migrationKeyHeld(t, store) {
+		if migrationKeyHeld(t, store) && !migrationKeyHolderDrains(t, store) {
 			return fmt.Sprintf("not returned: %s; a session holds the key; armed on the store's clock: %v", strings.Join(left, ", "), fake.Armed()), false
 		}
 		armed, _ := fake.SetWhen(func(now time.Time, pending []time.Time) (time.Time, bool) {
@@ -177,7 +189,7 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 			}
 			return pending[0], pending[0].Sub(now) <= KeyPollMaxPause
 		})
-		return fmt.Sprintf("not returned: %s; no session holds the key; armed on the store's clock: %v", strings.Join(left, ", "), armed), false
+		return fmt.Sprintf("not returned: %s; only the clock wakes a runner; armed on the store's clock: %v", strings.Join(left, ", "), armed), false
 	})
 }
 
