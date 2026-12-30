@@ -6,6 +6,8 @@ on:
 
 permissions:
   contents: read
+  # ci.yaml signs in to the build service with an OIDC token (bazel/remote/README.md).
+  id-token: write
 
 jobs:
   larger:
@@ -14,3 +16,5 @@ jobs:
     uses: ./.github/workflows/ci.yaml
     with:
       selection: larger
+    # BUILD_SERVICE is the one secret ci.yaml reads.
+    secrets: inherit
