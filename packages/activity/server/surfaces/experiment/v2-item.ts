@@ -180,6 +180,7 @@ export interface ItemFacts {
    * The answer sends milliseconds; this stays out of it.
    */
   durationsNs?: ComparisonDurationsNs;
+  notices?: Notices;
 }
 
 const topSessions = 8;
@@ -275,9 +276,24 @@ function totalOf(read: SessionsRead, rows: readonly SessionRow[]): Item["total"]
   };
 }
 
+/**
+ * The words of a source the read could not prove complete, for the member of the total or the
+ * cost that the source feeds. The member keeps its number, as the page shows it beside the same
+ * words; these reasons are not bound to a null.
+ */
+export interface Notices {
+  sessions?: string;
+  hours?: string;
+  tools?: string;
+  usd?: string;
+}
+
+const noted = (own: string | null, notice: string | undefined) =>
+  notice === undefined ? own : own === null ? notice : `${own} ${notice}`;
+
 /** The item answer of `facts`; `sessions` is present with `include=sessions` alone. */
 export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): Item {
-  const { read, cost, others, delivered, window } = facts;
+  const { read, cost, others, delivered, window, notices = {} } = facts;
   const rows = "reason" in read ? [] : read.sessions.map((session) => sessionRow(session, window));
   const total = totalOf(read, rows);
   const roles: RoleRow[] =
@@ -313,12 +329,17 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
     experiment: facts.experiment,
     label: facts.label,
     window: windowText(window),
-    total,
+    total: {
+      ...total,
+      sessions_unknown: noted(total.sessions_unknown, notices.sessions),
+      hours_unknown: noted(total.hours_unknown, notices.hours),
+      tools_unknown: noted(total.tools_unknown, notices.tools),
+    },
     roles,
     ...(include.includes("sessions") && { sessions: rows }),
     cost: {
       usd: usd.value,
-      usd_unknown: usd.reason,
+      usd_unknown: noted(usd.reason, notices.usd),
       ...(cost.calls.reason === null
         ? {
             model_calls: cost.calls.model_calls,

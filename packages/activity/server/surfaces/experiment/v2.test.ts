@@ -1367,3 +1367,92 @@ test("each route's document states how finely it reads a time, and the compariso
     "from and to must name whole milliseconds: a comparison cuts each selection into 4 exact periods",
   ]);
 });
+
+/** One measured session with an hour of work, tool time and cost, its calls read through the day. */
+function measuredDay() {
+  const model = experimentModel();
+  model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+  prepared(model, experimentSurface, "g", day.to);
+  model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+  workHour(model, measured, day.from + hour);
+  toolHour(model, measured, day.from + hour);
+  costHour(model, measured, day.from + hour, 0.5);
+  return model;
+}
+
+const idItem = "/api/v2/activity/experiments/forest-exp-a";
+const cutLimit =
+  "Tool time may include writes after the cut. This affects totals by class and role, session tool times, model cost coverage, and cost per delivered proof.";
+
+test("the item notes the tool-day cut limit in the page's words, and has no reason where no source is short", async () => {
+  using model = measuredDay();
+  const served = await get(model, idItem, window);
+  expect(served.status).toBe(200);
+  expect(served.body.notes).toContain(cutLimit);
+  expect(served.body.notes.filter((note: string) => note === cutLimit)).toHaveLength(1);
+  const { total, cost } = served.body;
+  expect([
+    total.sessions_unknown,
+    total.hours_unknown,
+    total.tools_unknown,
+    cost.usd_unknown,
+  ]).toEqual([null, null, null, null]);
+});
+
+test.each([
+  ["transcripts.sessions", "sessions_unknown"],
+  ["events.session_batches", "sessions_unknown"],
+  ["transcripts.messages", "hours_unknown"],
+  ["events.tool_call_days", "tools_unknown"],
+  ["transcripts.usage", "usd_unknown"],
+  ["events.dispatch_events", "notes"],
+  ["events.graded_runs", null],
+])(
+  "a replica notice of %p reaches %p in the collection's words, and the number stays",
+  async (source, member) => {
+    using model = measuredDay();
+    model.db.run(
+      "INSERT INTO coverage VALUES (?, NULL, NULL, 'unknown', 'Replica status unavailable. Results may be incomplete.', NULL)",
+      [source]
+    );
+    const served = await get(model, idItem, window);
+    expect(served.status).toBe(200);
+    const words = `${source}. Replica status unavailable. Results may be incomplete.`;
+    const { total, cost, notes } = served.body;
+    const reasons = {
+      sessions_unknown: total.sessions_unknown,
+      hours_unknown: total.hours_unknown,
+      tools_unknown: total.tools_unknown,
+      usd_unknown: cost.usd_unknown,
+      notes: notes.includes(words) ? words : null,
+    };
+    expect(reasons).toEqual({
+      sessions_unknown: null,
+      hours_unknown: null,
+      tools_unknown: null,
+      usd_unknown: null,
+      notes: null,
+      ...(member === null ? {} : { [member]: words }),
+    });
+    // The session's span covers the day, so it publishes 24 hour rows.
+    expect([total.sessions, total.hours, total.tools.length, cost.usd]).toEqual([1, 24, 1, 0.5]);
+  }
+);
+
+test.each([
+  ["Twelve sessions wait for the next refresh.", "Twelve sessions wait for the next refresh."],
+  [null, "New sessions are being added to this data set."],
+])(
+  "new sessions being added (%p) reach sessions_unknown beside the count",
+  async (detail, words) => {
+    using model = measuredDay();
+    model.db.run(
+      "INSERT INTO coverage VALUES ('sessions being added', NULL, NULL, 'partial', ?, NULL)",
+      [detail]
+    );
+    const served = await get(model, idItem, window);
+    expect([served.status, served.body.total.sessions, served.body.total.sessions_unknown]).toEqual(
+      [200, 1, words]
+    );
+  }
+);

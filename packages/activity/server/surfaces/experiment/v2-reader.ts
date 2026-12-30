@@ -1,5 +1,10 @@
 import type { Database } from "bun:sqlite";
-import { experimentLabelKey, type Selection } from "../../../shared/contract";
+import {
+  experimentLabelKey,
+  replicaStatusUnavailable,
+  type Selection,
+  sessionsBeingAddedSource,
+} from "../../../shared/contract";
 import { labelExperimentId } from "../../../shared/experiment-label";
 import { nanosPerMs } from "../../../shared/experiment-window";
 import { type TimeParts, timePartOf } from "../../../shared/timeline";
@@ -17,10 +22,10 @@ import { ProblemError } from "../../problem";
 import { type Bindings, experimentScopeSql, iso, withSelection } from "../../selection";
 import type { ExactWindow } from "../../v2-query";
 import { costRowsSql, toolRowsSql } from "./call-window";
-import type { Experiment, ExperimentList } from "./contract";
+import { type Experiment, type ExperimentList, toolDaySource } from "./contract";
 import { readExperiment, readExperimentList, readMissingCallGaps, readWorkGaps } from "./read";
 import { hourMs } from "./storage";
-import type { CallFacts, ItemFacts, SessionFacts, SplitFacts, ToolFacts } from "./v2-item";
+import type { CallFacts, ItemFacts, Notices, SessionFacts, SplitFacts, ToolFacts } from "./v2-item";
 import { exactMs, type Known, partNames, windowText } from "./v2-item";
 import { type ExperimentRead, withExperimentSelection } from "./window";
 
@@ -761,6 +766,51 @@ function requireExperiment(db: Database, experiment: string) {
 }
 
 /**
+ * The member of the item that each replica-checked source feeds. A notice of another source
+ * becomes a note, except the grade runs', which the grades carry.
+ */
+const replicaMember: Record<string, keyof Notices> = {
+  "transcripts.sessions": "sessions",
+  "transcripts.loads": "sessions",
+  "transcripts.load_starts": "sessions",
+  "events.session_batches": "sessions",
+  "transcripts.messages": "hours",
+  "transcripts.resets": "hours",
+  "transcripts.tool_calls": "hours",
+  "transcripts.usage": "usd",
+  "events.tool_call_days": "tools",
+};
+
+/**
+ * The page's coverage lines the item has no receipt for, in the page's own words: a replica
+ * notice reaches the reason of the member its source feeds (as the collection words it), new
+ * sessions being added reach `sessions_unknown`, and the tool-day cut limit is a note beside the
+ * reader's own notes, which already hold a supplied hold reason.
+ */
+function coverageNotices(
+  coverage: Experiment["receipt"]["coverage"],
+  readerNotes: readonly string[]
+): { notices: Notices; notes: string[] } {
+  const notices: Notices = {};
+  const notes = [...readerNotes];
+  const add = (member: keyof Notices, words: string) => {
+    notices[member] = notices[member] === undefined ? words : `${notices[member]} ${words}`;
+  };
+  for (const { source, state, detail } of coverage) {
+    if (state === "unknown" && detail === replicaStatusUnavailable) {
+      const member = replicaMember[source];
+      const words = `${source}. ${replicaStatusUnavailable}`;
+      if (member !== undefined) add(member, words);
+      else if (source !== "events.graded_runs") notes.push(words);
+    } else if (source === sessionsBeingAddedSource)
+      add("sessions", detail ?? "New sessions are being added to this data set.");
+    else if (source === toolDaySource && detail !== null && !notes.includes(detail))
+      notes.push(detail);
+  }
+  return { notices, notes };
+}
+
+/**
  * The experiment reader's numbers for one experiment, as the item mapper takes them: the label's
  * project and experiment ID, or the ID alone for the top-level item, over the exact window. The
  * one place where the item routes read the read model.
@@ -928,7 +978,7 @@ export function readItemFromExperimentReader(
           grades: timedSource(sources.grades.observedAt, null, gradesReason),
           record: timedSource(null, null, recordReason),
         },
-        notes: item.notes,
+        ...coverageNotices(item.receipt.coverage, item.notes),
       };
     },
     (coverage) => {
