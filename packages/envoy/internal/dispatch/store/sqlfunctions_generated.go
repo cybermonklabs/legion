@@ -227,8 +227,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"user_threads_comment":                                 {},
 	"user_threads_message":                                 {},
 	"user_threads_record":                                  {},
-	"workflow_step_group_changed":                          {},
-	"workflow_step_order_changed":                          {},
 	"workflow_sync_step":                                   {},
 	"workflow_sync_step_link":                              {},
 	"workflow_sync_step_node":                              {},
