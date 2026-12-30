@@ -30,8 +30,6 @@ export const DEFAULT_LIST_WIDTH = 520;
 export const LIST_MIN_WIDTH = 320;
 export const PANE_MIN_WIDTH = 480;
 
-/** The narrowest list whose bar holds Previous item and Next item beside a Search box that shows
- *  its whole word while every filter is on. */
 export const BAR_STEPS_LIST_WIDTH = 420;
 
 /**
