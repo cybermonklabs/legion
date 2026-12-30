@@ -63,8 +63,12 @@ type checkStatesSettler struct {
 }
 
 func readReviewCIEvidence(ctx context.Context, q store.Queryer, repo, head string) (workflowstore.ReviewCIEvidence, error) {
-	held, err := cievents.ReadEvidence(ctx, q, repo, head)
-	return workflowstore.ReviewCIEvidence(held), err
+	runs, err := cievents.ReadEvidence(ctx, q, repo, head)
+	if err != nil {
+		return workflowstore.ReviewCIEvidence{}, err
+	}
+	statuses, err := cievents.ReadEvidence(ctx, q, repo, head)
+	return workflowstore.ReviewCIEvidence{Known: statuses.Known, Runs: runs.Runs, Statuses: statuses.Statuses}, err
 }
 
 type refusedIssues struct {
