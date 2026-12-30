@@ -128,9 +128,10 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 }
 
 type commentThreadOptions struct {
-	trees         bool
-	v2            bool
-	includeBlocks bool
+	trees              bool
+	v2                 bool
+	includeBlocks      bool
+	suggestionDecision *suggestionDecisionRead
 }
 
 func commentNotFoundV2(id string) error {
@@ -174,6 +175,9 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 			}
 			return reply(index - 1)
 		}, opts.trees)
+		if opts.suggestionDecision != nil {
+			queueSuggestionDecision(&second, ctx, comments[0], opts.suggestionDecision)
+		}
 		return send(&second).Close()
 	}
 	pool := s.Deps.Store.Pool

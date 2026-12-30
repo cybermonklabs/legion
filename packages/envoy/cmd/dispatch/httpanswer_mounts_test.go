@@ -104,7 +104,7 @@ func TestHTTPAnswerCutsRegisteredRoutesAndDashboard(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps := built.APIDeps()
-	deps.Identity = wholeAnswerIdentity{login: strings.Repeat("x", 8<<20)}
+	deps.Identity = wholeAnswerIdentity{login: strings.Repeat("x", 512<<10)}
 	logged := &logtest.Buffer{}
 	deps.Logger = slog.New(slog.NewTextHandler(logged, nil))
 	deps.Store = nil
@@ -118,7 +118,7 @@ func TestHTTPAnswerCutsRegisteredRoutesAndDashboard(t *testing.T) {
 		})
 	}
 	dist := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dist, "large.bin"), bytes.Repeat([]byte("x"), 8<<20), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dist, "large.bin"), bytes.Repeat([]byte("x"), 512<<10), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dist, "index.html"), []byte("<html><head></head><body>dashboard</body></html>"), 0o600); err != nil {

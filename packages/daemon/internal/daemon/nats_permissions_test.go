@@ -116,15 +116,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 			t.Fatalf("flush the role-lane exception: %v", err)
 		}
 
-		var got []byte
-		testwait.Eventually(t, "the daemon receiving the role-lane exception", func() bool {
-			select {
-			case got = <-exception:
-				return true
-			default:
-				return false
-			}
-		})
+		got := testwait.Receive(t, "the daemon receiving the role-lane exception", exception)
 		if string(got) != "retry this notice" {
 			t.Fatalf("role-lane exception = %q, want %q", got, "retry this notice")
 		}
