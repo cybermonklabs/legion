@@ -18,8 +18,6 @@ go_test(
         "delegation_policy_test.go",
         "delegation_replay_test.go",
         "design_gate_changes_test.go",
-        "gate_carried_head_crossing_test.go",
-        "gate_carried_head_order_test.go",
         "handoff_bodies_test.go",
         "handoffs_test.go",
         "head_lock_outage_crossing_test.go",

@@ -288,45 +288,6 @@ func TestACopiedEventThatNamesNoRepositoryIsForAReaderOfEveryProjectAlone(t *tes
 	}
 }
 
-func TestAnAnonymousViewerReadsACopiedEventOnlyWithBothKeys(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	viewer := RowSecurityViewer{Projects: "'{VISA}'::text[]", Open: "false", Parties: "'{}'::text[]", Anonymous: true}
-	const rows = `(select name, type, '{"repo":"acme/free"}'::jsonb as payload, 'VISA' as subject_project, null::text as owner, null::text[] as parties,
-			targets::text[] as target_project_keys, false as target_owner_required, '{}'::text[] as target_parties, required as source_rule_required, unread as words_unread
-		from (values
-			('claimed', 'deploy.written', '{VISA}', false, false),
-			('hidden', 'deploy.written', '{HIDE}', false, false),
-			('null source rule', 'deploy.written', '{VISA}', null::boolean, false),
-			('null words', 'deploy.written', '{VISA}', false, null::boolean),
-			('ordinary', 'issue.updated', '{}', null, null),
-			('source rule', 'deploy.written', '{VISA}', true, false)
-		) kept(name, type, targets, required, unread)) t`
-	rule, err := RowSecurityPredicate(RowSecurityClasses, "events", "t", viewer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(rule, "public.") {
-		t.Errorf("the rule of an event calls a function that an anonymous viewer may not run: %s", rule)
-	}
-	nullPasses := strings.NewReplacer(`"source_rule_required" is false`, `"source_rule_required" is not true`, `"words_unread" is false`, `"words_unread" is not true`).Replace(rule)
-	for _, read := range []struct {
-		what, rule string
-		want       []string
-	}{
-		{"by its rule", rule, []string{"claimed", "ordinary"}},
-		{"where a null key passes", nullPasses, []string{"claimed", "null source rule", "null words", "ordinary"}},
-	} {
-		var got []string
-		if err := database.Pool.QueryRow(t.Context(), `select array(select t.name from `+rows+` where `+read.rule+` order by t.name)`).Scan(&got); err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(got, read.want) {
-			t.Errorf("%s an anonymous viewer reads %q, want %q", read.what, got, read.want)
-		}
-	}
-}
-
 type copiedStatements struct {
 	pgx.Tx
 	sent []copiedStatement
@@ -459,7 +420,7 @@ func TestTheRowsThatTakeAnEventsTargetsKeepNoMarkerOfTheirOwn(t *testing.T) {
 	if !slices.Contains(marked["events"], EveryProjectTarget) {
 		t.Error("an event that copies a pull request with unread claims does not keep its '*'")
 	}
-	otherSources := map[string][]string{"outbox_role_copy_expiries": nil, "word_questions": nil}
+	otherSources := map[string][]string{"outbox_role_copy_expiries": nil, "word_questions": {"definitions"}}
 	for name, table := range RowSecurityClasses {
 		if name == "events" || !slices.ContainsFunc(table.edges(), func(edge RowSecurityParent) bool { return edge.Table == "events" && edge.Second }) {
 			continue

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -63,10 +64,10 @@ func TestAnUpsertTakesTheKeysOfTheStoredRow(t *testing.T) {
 			t.Errorf("%s is Upserted and this test has no row of it", name)
 			continue
 		}
-		unique := readNames(t, database.Pool, `select (select string_agg(a.attname, ',' order by k.place) from unnest(i.indkey) with ordinality k(attnum, place)
-			join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum) from pg_index i where i.indisunique and i.indrelid = '`+name+`'::regclass`)
+		unique := readNames(t, database.Pool, `select distinct (select string_agg(regexp_replace(pg_get_indexdef(i.indexrelid, place, true), '^lower\((\w+)\)$', '\1'), ',' order by place)
+			from generate_series(1, i.indnkeyatts) place) from pg_index i where i.indisunique and i.indrelid = '`+name+`'::regclass`)
 		if !slices.Equal(unique, []string{strings.Join(table.Upserted, ",")}) {
-			t.Errorf("the unique keys of %s are %q, want its primary key %q alone, or an insert could meet another row", name, unique, table.Upserted)
+			t.Errorf("the unique keys of %s are %q, want its primary key %q, in any spelling of the repository, or an insert could meet another row", name, unique, table.Upserted)
 		}
 		changeRow(t, database, `create trigger zzz_keep_proposed before insert on `+name+` for each row execute function keep_proposed()`)
 		const marked = "{MARK}"
@@ -122,6 +123,13 @@ func TestAnUpsertTakesTheKeysOfTheStoredRow(t *testing.T) {
 	}
 }
 
+func ownTitle(t *testing.T, tx pgx.Tx, repo string, number int, issue string) {
+	t.Helper()
+	ownerExec(t, tx, `update delivery_pull_requests set attribution_title_keys = array['`+issue+`'] where repo = '`+repo+`' and number = `+strconv.Itoa(number))
+	ownerExec(t, tx, `update pull_request_items set own_inputs = jsonb_set(own_inputs, '{inputs,TitleKeys}', '["`+issue+`"]') where repo = '`+repo+`' and number = `+strconv.Itoa(number))
+	ownerExec(t, tx, `select public.refresh_pull_request_item_claims('`+repo+`', `+strconv.Itoa(number)+`)`)
+}
+
 // TestAnUpsertBesideTheDeleteOfItsRowWorksTheKeysOut: the delete and a move of the pull request commit while the insert
 // waits. The control takes the lock out of the stamp, and the new row then holds the keys of the deleted one.
 func TestAnUpsertBesideTheDeleteOfItsRowWorksTheKeysOut(t *testing.T) {
@@ -143,7 +151,12 @@ func TestAnUpsertBesideTheDeleteOfItsRowWorksTheKeysOut(t *testing.T) {
 	} {
 		changeRow(t, database, control.function)
 		changeRow(t, database, `delete from pull_request_window_facts where `+row.where)
-		changeRow(t, database, `update delivery_pull_requests set attribution_title_keys = '{HIDE-1}' where repo = 'acme/free' and number = 11`)
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			ownTitle(t, tx, "acme/free", 11, "HIDE-1")
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		settleItems(t, database)
 		changeRow(t, database, row.insert+"do nothing")
 		begin := func() pgx.Tx {
@@ -156,7 +169,7 @@ func TestAnUpsertBesideTheDeleteOfItsRowWorksTheKeysOut(t *testing.T) {
 		}
 		deleting, inserting := begin(), begin()
 		ownerExec(t, deleting, `delete from pull_request_window_facts where `+row.where)
-		ownerExec(t, deleting, `update delivery_pull_requests set attribution_title_keys = '{VISA-1}' where repo = 'acme/free' and number = 11`)
+		ownTitle(t, deleting, "acme/free", 11, "VISA-1")
 		ownerExec(t, deleting, `select public.settle_pull_request_item_claim_marks('acme/free', 11)`)
 		inserted := make(chan error, 1)
 		go func() {

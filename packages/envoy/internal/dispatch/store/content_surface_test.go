@@ -830,20 +830,6 @@ func contentSeedOverrides(table string) map[string]string {
 		"check_states":                {"check_artifact_id": artifact},
 		"check_state_sets":            {"check_artifact_id": artifact},
 		"push_waits":                  {"ask_id": ask},
-
-		"workflow_task_slots":                {"issue_key": issue},
-		"workflow_task_attempts":             {"issue_key": issue},
-		"workflow_task_attempt_inputs":       {"issue_key": issue},
-		"workflow_task_take_requests":        {"issue_key": issue},
-		"workflow_task_failure_rounds":       {"issue_key": issue},
-		"workflow_task_ci_failures":          {"issue_key": issue},
-		"workflow_task_defects":              {"issue_key": issue},
-		"workflow_task_imports":              {"issue_key": issue},
-		"workflow_task_import_continuations": {"issue_key": issue},
-		"workflow_task_waits":                {"issue_key": issue},
-		"workflow_people_waits":              {"issue_key": issue},
-		"workflow_run_report_refusals":       {"issue_key": issue},
-		"workflow_plan_cancellation_answers": {"plan_id": "(select id from workflow_nodes where kind = 'plan' order by id limit 1)"},
 	}
 	row := overrides[table]
 	if row == nil {

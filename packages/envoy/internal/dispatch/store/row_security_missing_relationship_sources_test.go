@@ -89,7 +89,8 @@ func unstoredRelationshipSources() []unstoredSource {
 	add("priority_tuples", "source node", columnValues{"from_kind": "priority", "from_id": "late-priority", "kind": "title", "to_kind": "value", "to_id": "Words"}, priority)
 	add("priority_tuples", "target issue", columnValues{"from_kind": "issue", "from_id": "KXA-1", "kind": "advances", "to_kind": "issue", "to_id": unstoredIssue},
 		tableRow{"issues", unstoredItems["issues"]}).reason = "the priority writer reads the issue before appending a relation; its current advances target is a priority, not an issue"
-	add("priority_tuples", "target node", columnValues{"from_kind": "issue", "from_id": "KXA-1", "kind": "advances", "to_kind": "priority", "to_id": "late-priority"}, priority)
+	add("priority_tuples", "target node", columnValues{"from_kind": "issue", "from_id": "KXA-1", "kind": "advances", "to_kind": "priority", "to_id": "late-priority"}, priority).reason =
+		"an advances writer reads the priority before appending its tuple"
 	placement := add("workflow_nodes", "its issue placement", node("step", "late-step"), tableRow{"workflow_tuples", columnValues{
 		"from_kind": "step", "from_id": "late-step", "kind": "part_of", "to_kind": "issue", "to_id": "KXB-1", "who": personOf(), "source_event": 0,
 	}})

@@ -15,11 +15,6 @@ func TestTheInstalledStampOfEventsHoldsEveryStagesRule(t *testing.T) {
 		want, without               string
 	}{
 		{
-			name: "a notice of an undelivered message takes the project of its source", source: "events", kind: "role.undelivered",
-			payload: `jsonb_build_object('role', 'keeper', 'event_id', (select id from events where issue_key = 'STAMPB-1'))`,
-			want:    "{STAMPB} f {}", without: "{} f {}",
-		},
-		{
 			name: "the state of an unknown agent belongs to nobody", source: "agent_sessions", kind: "user_agent_state.updated",
 			payload: `jsonb_build_object('session_id', 'never-recorded')`,
 			want:    "{} t {}", without: "{} f {}",

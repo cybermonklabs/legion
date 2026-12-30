@@ -42,7 +42,6 @@ var statementOrders = map[string][]string{
 	"user_agent_reply_read":       {"reply_id"},
 	"user_agent_thread_dismissed": {"message_id"},
 	"user_threads":                {"thread_id"},
-	"workflow_task_carried_heads": {"issue_key, repository, pull_request, base_ref, head_sha, receipt_id, base_sha"},
 }
 
 // TestARestampTakesRowsInTheOrderOfTheServersStatements: a table whose rows a statement of the server locks in an order,
@@ -96,7 +95,7 @@ func TestAKeyMoveTakesRowsInTheirKeyOrder(t *testing.T) {
 		{"embeddings", "id", `insert into embeddings (kind, id, text_snapshot, content_hash) values ('document_block', $1, 'a window', 'hash')`, moveDocument},
 	}
 	for name, class := range RowSecurityClasses {
-		if class.OrdersRestamp && commitRowOrders[name] == [2]string{} && name != "workflow_task_carried_heads" && !slices.ContainsFunc(restamped, func(rows restampedRows) bool { return rows.table == name }) {
+		if class.OrdersRestamp && commitRowOrders[name] == [2]string{} && !slices.ContainsFunc(restamped, func(rows restampedRows) bool { return rows.table == name }) {
 			t.Errorf("%s has OrdersRestamp, and no test moves an item or stores a head with rows there", name)
 		}
 	}
@@ -107,11 +106,6 @@ func TestAKeyMoveTakesRowsInTheirKeyOrder(t *testing.T) {
 				proveRestampOrder(t, rows, ordered)
 			})
 		}
-	}
-	for _, ordered := range []bool{true, false} {
-		t.Run(fmt.Sprintf("workflow_task_carried_heads ordered=%t", ordered), func(t *testing.T) {
-			proveTaskWorkflowRestampOrder(t, ordered)
-		})
 	}
 }
 

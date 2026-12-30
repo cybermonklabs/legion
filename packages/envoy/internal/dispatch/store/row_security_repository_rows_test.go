@@ -26,7 +26,7 @@ func repositoryRowRelations(t *testing.T) []string {
 	t.Helper()
 	names := slices.DeleteFunc(relationshipSurfaceRelations(t), func(name string) bool { return !RowSecurityClasses[name].sourceRuled() })
 	for name, table := range RowSecurityClasses {
-		if hasRepositoryParent(table) != slices.Contains(names, name) {
+		if slices.Contains(table.Parents, repositoryOf) != slices.Contains(names, name) {
 			t.Fatalf("%s holds rows of a repository and the source rule=%t, want both or neither", name, table.sourceRuled())
 		}
 	}
@@ -46,7 +46,6 @@ func repositoryRowsKeyCase(t *testing.T) rowSecurityKeyCase {
 			fillRowSecurityKeyCaseTables(t, database, repositoryRowsInSourceOrder(t)...)
 		},
 		Move: func(t *testing.T, database *Store) {
-			changeRow(t, database, `delete from workflow_task_pull_requests where repo = 'acme/widgets' and number = 1 and issue_key = 'KEYCASE-1'`)
 			changeRow(t, database, `update delivery_pull_requests set `+wordsNamingNothing+` where repo = 'acme/widgets' and number = 1`)
 			changeRow(t, database, `update delivery_pull_requests set issue_key = 'KEYCASE-2', attribution_title_keys = '{KEYCASE-2}' where repo = 'acme/widgets' and number = 1`)
 			changeRow(t, database, `update pull_request_heads set issue_key = 'KEYCASE-2' where repo = 'acme/widgets' and number = 1`)
@@ -103,7 +102,7 @@ func repositoryRowsKeyCase(t *testing.T) rowSecurityKeyCase {
 func repositoryRowsInSourceOrder(t *testing.T) []string {
 	t.Helper()
 	tables := []string{"pull_request_heads", "delivery_pull_requests", "ci_workflow_runs", "delivery_runs", "merge_window_merge_groups", "merge_bot_stagings"}
-	for _, table := range slices.DeleteFunc(repositoryRowRelations(t), func(name string) bool { return slices.Contains(taskWorkflowTables, name) }) {
+	for _, table := range repositoryRowRelations(t) {
 		if !slices.Contains(tables, table) {
 			tables = append(tables, table)
 		}
@@ -231,7 +230,7 @@ func TestARowFollowsWhatItNamesAlsoWhereThatIsStoredLater(t *testing.T) {
 	for _, late := range []struct{ name, row, source, table string }{
 		{
 			"the pull request's run",
-			`insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled) values ('acme/free', 7, 1, 'none', now(), 'unknown', '{}', '{}', false)`,
+			`insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled) values ('acme/free', 7, 1, repeat('0', 40), now(), 'unknown', '{}', '{}', false)`,
 			`insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, url) values ('Acme/Free', 7, 'pr_checks', 11, 'none', now(), now(), 'https://github.com/acme/free/actions/runs/7')`,
 			`merge_bot_run_causes`,
 		},
@@ -417,51 +416,6 @@ func TestTheRepositoryListsReadNoNamingRowWhileTheyHideNothing(t *testing.T) {
 	}
 }
 
-func TestAnAnonymousViewerReadsOnlyAClaimedReadPullRequestsRow(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	viewer := RowSecurityViewer{Projects: "'{VISA}'::text[]", Open: "false", Parties: "'{}'::text[]", Anonymous: true}
-	const rows = `(values
-		('claimed', 'acme/free', '{VISA}'::text[], false, '{}'::text[], false, false),
-		('hidden', 'acme/free', '{HIDE}', false, '{}', false, false),
-		('source rule', 'acme/free', '{VISA}', false, '{}', true, false),
-		('null source rule', 'acme/free', '{VISA}', false, '{}', null::boolean, false),
-		('null words', 'acme/free', '{VISA}', false, '{}', false, null::boolean),
-		('no repository', null, '{VISA}', false, '{}', true, true),
-		('no repository and no target', null, '{}', false, '{}', true, true)
-	) t (name, repo, target_project_keys, target_owner_required, target_parties, source_rule_required, words_unread)`
-	for _, read := range []struct {
-		what, table string
-		change      func(string) string
-		want        []string
-	}{
-		{"a review", "pull_request_reviews", nil, []string{"claimed"}},
-		{"a review where a null flag passes", "pull_request_reviews", func(predicate string) string {
-			return strings.NewReplacer(`"source_rule_required" is false`, `"source_rule_required" is not true`, `"words_unread" is false`, `"words_unread" is not true`).Replace(predicate)
-		}, []string{"claimed", "null source rule", "null words"}},
-		{"a delivery change", "delivery_changes", nil, []string{"claimed", "no repository"}},
-		{"a repository", "merge_window_repositories", nil, nil},
-	} {
-		predicate, err := RowSecurityPredicate(RowSecurityClasses, read.table, "t", viewer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(predicate, "public.") {
-			t.Errorf("the rule of %s calls a function that an anonymous viewer may not run: %s", read.table, predicate)
-		}
-		if read.change != nil {
-			predicate = read.change(predicate)
-		}
-		var got []string
-		if err := database.Pool.QueryRow(t.Context(), `select array(select t.name from `+rows+` where `+predicate+` order by t.name)`).Scan(&got); err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(got, read.want) {
-			t.Errorf("an anonymous viewer reads %q of %s, want %q", got, read.what, read.want)
-		}
-	}
-}
-
 var repositoryAlone = regexp.MustCompile(`^\(*(?:lower\()?repo\)? = `)
 
 func unsearchedRepositoryRows(t *testing.T, plan json.RawMessage, alias string) []string {
@@ -519,11 +473,7 @@ const longRepositoryHistory = `set local session_replication_role = replica;
 		select 'acme/free', gen_random_uuid(), gen_random_uuid(), 'b', jsonb_build_array(jsonb_build_object('number', n)), '[]', to_hex(n), now()
 		from generate_series(1000, 1999) n;
 	insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
-		select 'acme/free', to_hex(n), 'refs/heads/gh-readonly-queue/main/pr-' || n || '-base', 'base' from generate_series(1000, 1999) n;
-	insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
-		select 'acme/free', n, 'VISA-1', 'task/' || n from generate_series(1000, 1999) n;
-	insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha)
-		select 'VISA-1', md5(n::text)::uuid, 'acme/free', n, 'main', repeat('b', 40), lpad(to_hex(n), 40, '0') from generate_series(1000, 1999) n`
+		select 'acme/free', to_hex(n), 'refs/heads/gh-readonly-queue/main/pr-' || n || '-base', 'base' from generate_series(1000, 1999) n`
 
 func TestAChangedPullRequestSearchesForItsRowsOfALongHistory(t *testing.T) {
 	t.Parallel()
@@ -536,10 +486,6 @@ func TestAChangedPullRequestSearchesForItsRowsOfALongHistory(t *testing.T) {
 	}
 	indexed := map[string]bool{}
 	for _, index := range repositoryRowIndexes {
-		indexed[index.table] = true
-		changeRow(t, database, "analyze public."+index.table)
-	}
-	for _, index := range taskWorkflowIndexes {
 		indexed[index.table] = true
 		changeRow(t, database, "analyze public."+index.table)
 	}

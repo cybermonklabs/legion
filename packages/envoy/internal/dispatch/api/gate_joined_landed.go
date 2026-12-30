@@ -142,21 +142,14 @@ func endChangedPlanApprovals(ctx context.Context, tx pgx.Tx, issue string, previ
 			join workflow_task_attempts a on a.id = r.run_id and a.issue_key = c.issue_key
 			where c.issue_key = $1 and c.joined_scopes is not null and not c.joined_withdrawn
 			  and c.landed_sha is null and a.task_key = any($2::text[])
-		), held as materialized (
-			select c.*, e.observed_merge
-			from workflow_task_carried_heads c
-			join ended e on (e.repository, e.pull_request, e.base_ref, e.base_sha, e.head_sha) =
-				(c.repository, c.pull_request, c.base_ref, c.base_sha, c.head_sha)
-			where c.issue_key = $1 and c.landed_sha is null and not c.joined_withdrawn
-			order by c.issue_key, c.repository, c.pull_request, c.base_ref, c.head_sha, c.receipt_id, c.base_sha
-			for no key update of c
 		)
 		update workflow_task_carried_heads c
 		set joined_withdrawn = true,
-		    joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp(), h.observed_merge)
-		from held h
-		where (c.issue_key, c.repository, c.pull_request, c.base_ref, c.head_sha, c.receipt_id, c.base_sha) =
-		      (h.issue_key, h.repository, h.pull_request, h.base_ref, h.head_sha, h.receipt_id, h.base_sha)`, issue, changed, delivery.FinalizedEventType)
+		    joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp(), e.observed_merge)
+		from ended e
+		where c.issue_key = $1 and c.landed_sha is null and not c.joined_withdrawn
+		  and (e.repository, e.pull_request, e.base_ref, e.base_sha, e.head_sha) =
+		      (c.repository, c.pull_request, c.base_ref, c.base_sha, c.head_sha)`, issue, changed, delivery.FinalizedEventType)
 	return err
 }
 
@@ -276,22 +269,14 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 		return tx.Commit(ctx)
 	}
 	changed, err := tx.Exec(ctx, `
-		with held as materialized (
-			select c.* from workflow_task_carried_heads c
-			where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4
-			  and c.head_sha = $5 and c.base_sha = $6 and c.receipt_id = any($8::text[]::uuid[])
-			  and c.landed_sha is distinct from $7
-			  and exists (select from pull_request_heads h where h.repo = $2 and h.number = $3
-			    and h.issue_key = $1 and h.attribution_complete and h.state = 'merged'
-			    and h.base_ref = $4 and h.head_sha = $5 and h.merge_commit_sha = $7 and h.head_ref = $9
-			    and joined_merge_time_upper_bound(h.merged_at) = $10)
-			order by c.issue_key, c.repository, c.pull_request, c.base_ref, c.head_sha, c.receipt_id, c.base_sha
-			for no key update of c
-		)
 		update workflow_task_carried_heads c set landed_sha = $7
-		from held h
-		where (c.issue_key, c.repository, c.pull_request, c.base_ref, c.head_sha, c.receipt_id, c.base_sha) =
-		      (h.issue_key, h.repository, h.pull_request, h.base_ref, h.head_sha, h.receipt_id, h.base_sha)`,
+		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4
+		  and c.head_sha = $5 and c.base_sha = $6 and c.receipt_id = any($8::text[]::uuid[])
+		  and c.landed_sha is distinct from $7
+		  and exists (select from pull_request_heads h where h.repo = $2 and h.number = $3
+		    and h.issue_key = $1 and h.attribution_complete and h.state = 'merged'
+		    and h.base_ref = $4 and h.head_sha = $5 and h.merge_commit_sha = $7 and h.head_ref = $9
+		    and joined_merge_time_upper_bound(h.merged_at) = $10)`,
 		prior.Issue, current.Repository, current.Number, current.Base, current.Head, selected.Base, current.Merge,
 		selected.Receipts, selected.Branch, selected.MergeUpper)
 	if err != nil {
@@ -305,23 +290,15 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 
 func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, base string, source *workflowstore.TaskAttempt) error {
 	changed, err := tx.Exec(ctx, `
-		with held as materialized (
-			select c.* from workflow_task_carried_heads c
-			where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3
-			  and c.base_ref = $4 and c.head_sha = $5 and c.base_sha = $6
-			  and not c.joined_withdrawn and c.landed_sha is null
-			  and exists (select from workflow_task_carried_heads source
-			      where (source.issue_key, source.repository, source.pull_request, source.base_ref, source.head_sha, source.base_sha) =
-			            (c.issue_key, c.repository, c.pull_request, c.base_ref, c.head_sha, c.base_sha)
-			        and source.receipt_id = $7::uuid and source.joined_scopes is not null)
-			order by c.issue_key, c.repository, c.pull_request, c.base_ref, c.head_sha, c.receipt_id, c.base_sha
-			for no key update of c
-		)
 		update workflow_task_carried_heads c
 		set joined_withdrawn = true, joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
-		from held h
-		where (c.issue_key, c.repository, c.pull_request, c.base_ref, c.head_sha, c.receipt_id, c.base_sha) =
-		      (h.issue_key, h.repository, h.pull_request, h.base_ref, h.head_sha, h.receipt_id, h.base_sha)`,
+		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3
+		  and c.base_ref = $4 and c.head_sha = $5 and c.base_sha = $6
+		  and not c.joined_withdrawn and c.landed_sha is null
+		  and exists (select from workflow_task_carried_heads source
+		      where (source.issue_key, source.repository, source.pull_request, source.base_ref, source.head_sha, source.base_sha) =
+		            (c.issue_key, c.repository, c.pull_request, c.base_ref, c.head_sha, c.base_sha)
+		        and source.receipt_id = $7::uuid and source.joined_scopes is not null)`,
 		held.Issue, pull.Repository, pull.Number, pull.Base, pull.Head, base, source.Report.ID)
 	if err != nil {
 		return err

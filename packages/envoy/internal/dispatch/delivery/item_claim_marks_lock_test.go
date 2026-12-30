@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -50,7 +51,8 @@ func TestARemovalLocksTheKeysThatItLeavesBeforeAnAddress(t *testing.T) {
 	storetest.WaitForLockWaiters(t, holder, 1)
 	var early int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from pg_locks where locktype = 'advisory' and granted and mode = 'ShareLock'
-		and classid = $1 and database = (select oid from pg_database where datname = current_database())`, store.ValueLockNamespace).Scan(&early); err != nil {
+		and classid = $1 and database = (select oid from pg_database where datname = current_database())
+		and objid::bigint <> `+store.ValueLockKey("pull_request_items", "$2::text")+`::bigint & 4294967295`, store.ValueLockNamespace, fmt.Sprintf("%s#%d", repo, number)).Scan(&early); err != nil {
 		t.Fatal(err)
 	}
 	if early != 0 {

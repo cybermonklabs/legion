@@ -7,7 +7,7 @@ import (
 const issueRowsStay = "No request changes an issue's project, so a row below an issue keeps the project it was written with."
 
 func issueListAndRunKeyCases(*testing.T, *Store) []rowSecurityKeyCase {
-	return append([]rowSecurityKeyCase{
+	return []rowSecurityKeyCase{
 		{
 			Name:              "issue-lists",
 			Tables:            []string{"issue_folds", "issue_last_event", "issues_never_appended"},
@@ -70,7 +70,7 @@ func issueListAndRunKeyCases(*testing.T, *Store) []rowSecurityKeyCase {
 				requireIssuesKeyed(t, database, "workflow_run_launch_seals", "issue_key", [2]string{"KEYCASE-1", "KEYCASE-2"})
 			},
 		},
-	}, taskWorkflowKeyCases()...)
+	}
 }
 
 func appendListedIssueEvents(t *testing.T, database *Store, keys ...string) {

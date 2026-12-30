@@ -46,6 +46,11 @@ var judgedEdges = []judgedEdge{
 		why:      "the server makes the row from an item that it has read, and the item gives the row the keys that its node holds",
 	},
 	{
+		children: []string{"search_coverage_issues"},
+		parents:  []string{"issues"},
+		why:      "the refresh of an issue's coverage deletes the row of an issue that is absent",
+	},
+	{
 		children: []string{"embedding_window_states", "embeddings"},
 		parents:  []string{"issues"},
 		why:      "the server makes an issue's copy from the stored issue",

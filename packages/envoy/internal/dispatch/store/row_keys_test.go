@@ -106,13 +106,13 @@ func TestTheKeyOfEveryTableCanBeReadFromItsParents(t *testing.T) {
 	catalog := readCatalogRelations(t, database)
 	for _, name := range slices.Sorted(maps.Keys(classes)) {
 		table := classes[name]
-		if !table.Keyed() || table.View || table.PartitionOf != "" || len(table.Parents) == 0 && table.Owner == "" {
+		if !table.Keyed() || table.View || table.PartitionOf != "" || len(table.Parents) == 0 && table.Owner == "" || table.Surface != "" && !table.Activated {
 			continue
 		}
 		for _, column := range targetsLeftOut(table, catalog[name].Columns) {
 			t.Errorf("%s is registered unkeyed, so its keys leave out the %s it stores", name, column)
 		}
-		if !table.TargetOnly && (table.Surface == "" || table.Activated) && !table.Unkeyed {
+		if !table.TargetOnly && !table.Unkeyed {
 			metadata := rowSecurityMetadataOf(t, name)
 			stored, expected := make([]string, len(metadata.Columns)), make([]string, len(metadata.Columns))
 			for index, column := range metadata.Columns {

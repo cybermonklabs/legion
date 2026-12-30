@@ -19,7 +19,7 @@ const longPullRequestHistory = `
 	insert into pull_request_heads (repo, number, head_sha, head_ref, state, attribution_source, read_via)
 		select 'acme/free', n, to_hex(n), 'work', 'open', 'none', null from generate_series(1000, 2999) n
 		union all select 'acme/mirror', n, to_hex(n + 20000), 'work', 'open', 'none', 'acme/free' from generate_series(1000, 2999) n
-		union all values ('Acme/Free', 1000, 'spelled', 'work', 'open', 'none', null), ('acme/source', 7, 'through', 'work', 'open', 'none', 'acme/free'),
+		union all values ('Acme/Free', 3000, 'spelled', 'work', 'open', 'none', null), ('acme/source', 7, 'through', 'work', 'open', 'none', 'acme/free'),
 			('acme/decoy', 8, 'decoy', 'work', 'open', 'none', 'acme/free'), ('acme/apart', 8, 'apart', 'work', 'open', 'none', null);
 	insert into pull_request_former_heads (repo, number, head_sha)
 		select 'acme/free', n, to_hex(n + 10000) from generate_series(1000, 2999) n
@@ -27,7 +27,7 @@ const longPullRequestHistory = `
 	insert into delivery_pull_requests (repo, number, title, url, author, created_at)
 		select 'acme/free', n, 'work', 'pull', 'octocat', now() from generate_series(1000, 2999) n union all values ('Acme/Free', 1000, 'work', 'pull', 'octocat', now());
 	insert into pull_request_items (repo, number) select 'acme/free', n from generate_series(1000, 2999) n;
-	insert into pull_request_items (repo, number) values ('acme/free', 1), ('acme/free', 999999999), ('acme/free', 1000000000), ('acme/free', 2147483647);
+	insert into pull_request_items (repo, number) values ('acme/free', 1), ('acme/free', 3000), ('acme/free', 999999999), ('acme/free', 1000000000), ('acme/free', 2147483647);
 	insert into pull_request_item_heads (repo, number, head_sha, read_via)
 		select lower(h.repo), h.number, h.head_sha, coalesce(h.read_via, '') from pull_request_heads h
 		union select lower(f.repo), f.number, f.head_sha, coalesce(h.read_via, '') from pull_request_former_heads f join pull_request_heads h on h.repo = f.repo and h.number = f.number;

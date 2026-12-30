@@ -66,7 +66,7 @@ func generatedStatements(t *testing.T) []string {
 		}
 		texts = append(texts, text)
 	}
-	names, joined, err := registryObjects()
+	names, joined, err := joinedObjects(repositoryEventRegistry)
 	if err != nil {
 		t.Fatal(err)
 	}

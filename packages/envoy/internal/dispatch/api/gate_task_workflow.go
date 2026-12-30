@@ -339,7 +339,6 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
 			select e.issue_key, e.receipt_id, e.repository, e.pull_request, e.base_ref, e.merge_commit_sha, e.head_sha
 			from eligible e
 			where (select count(*) from eligible) = cardinality($2::text[])
-			order by e.issue_key, e.repository, e.pull_request, e.base_ref, e.head_sha, e.receipt_id, e.merge_commit_sha
 			on conflict (issue_key, repository, pull_request, base_ref, head_sha, receipt_id, base_sha) do nothing
 			returning receipt_id
 		)
@@ -414,7 +413,6 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 			select e.issue_key, e.receipt_id, e.repository, e.pull_request, e.base_ref, $5, e.head_sha,
 			       case when e.receipt_id::text = $8 then $9::jsonb end from eligible e
 			where (select count(*) from eligible) = cardinality($2::text[])
-			order by e.issue_key, e.repository, e.pull_request, e.base_ref, e.head_sha, e.receipt_id
 			on conflict (issue_key, repository, pull_request, base_ref, head_sha, receipt_id, base_sha)
 			do update set joined_withdrawn = false,
 			              joined_scopes = coalesce(excluded.joined_scopes, workflow_task_carried_heads.joined_scopes)

@@ -141,7 +141,11 @@ func workOfFirstKeys(t *testing.T, database *Store, columns map[string]string) k
 	var work keyWork
 	work.ran = functionsRunBy(t, database, func(counted *Store) error {
 		for _, table := range slices.Sorted(maps.Keys(columns)) {
-			_, keys := rowSecurityStoredProtection(t, database, table)
+			class := RowSecurityClasses[table]
+			keys := []string{class.TargetColumn()}
+			if !class.TargetOnly || class.sourceRuled() {
+				_, keys = rowSecurityStoredProtection(t, database, table)
+			}
 			unkeyed := make([]string, len(keys))
 			for i, key := range keys {
 				unkeyed[i] = pgx.Identifier{key}.Sanitize() + " = null"

@@ -56,6 +56,11 @@ func smallTableIndexes() []tableIndex {
 	return indexes
 }
 
+const stagingIndexHeader = `-- The table holds less than 16 MB in production, so this file holds up its writers for a moment only, and its readers too,
+-- since drop index stops both. A concurrent build waits for every older transaction of the database.
+set local lock_timeout = '500ms';
+`
+
 const smallTableIndexHeader = `-- The table holds less than 16 MB in production, so this build holds up its writers for a moment only. A concurrent
 -- build waits for every older transaction of the database.
 set local lock_timeout = '500ms';
@@ -72,7 +77,7 @@ func SmallTableIndexMigrations() []RowSecurityMigration {
 			file = &RowSecurityMigration{Name: name, Up: smallTableIndexHeader, Down: "set local lock_timeout = '500ms';\n"}
 			files[name] = file
 			if index.table == "merge_bot_stagings" {
-				file.Up += stagingKeysOfNumbers
+				file.Up = stagingIndexHeader + stagingKeysOfNumbers
 				file.Down = stagingKeysRestored + file.Down + stagingKeysOfHeads
 			}
 		}
