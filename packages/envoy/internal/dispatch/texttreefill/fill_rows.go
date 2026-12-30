@@ -43,7 +43,7 @@ func FillRows(ctx context.Context, pool *store.Pool, kind, where string, args ..
 	}
 	source := treeSources[index]
 	columns := strings.Join(append([]string{source.row}, source.texts...), ", ")
-	rows, err := pool.Query(ctx, `select `+columns+` from `+source.from+` where `+source.walk+` and `+source.take+` and (`+where+`)`,
+	rows, err := pool.Query(ctx, `select `+columns+` from `+source.from+` where `+source.walk+` and `+source.taken()+` and (`+where+`)`,
 		append([]any{time.Now()}, args...)...)
 	if err != nil {
 		return 0, fmt.Errorf("read the stored texts of %q: %w", kind, err)
