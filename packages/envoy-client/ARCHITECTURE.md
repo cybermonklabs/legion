@@ -54,6 +54,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   One caller asks the store for all of them, so the store is not asked once per message.
   A call that the store leaves open for more than a few seconds counts as no answer too, so a lock that another process keeps, or a sync that hangs, holds the session and is told like a refusal.
   The agent is told after a minute without an answer, and that minute starts again at each answer, so a call from before an answer never tells again of an outage that is over.
+  The time that a host's records were silent counts from the question, not from the refusal, and calls that overlap count once (`createStoreSilence`).
   A row that changed or is gone is an answer of the store, so it holds only its own message.
 
 - One function, `hostRecord` (`src/host/records.ts`), makes each record of a host.

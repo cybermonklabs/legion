@@ -1379,6 +1379,7 @@ async function takenOnClock(
     readonly firstUpgradedAt?: number
     readonly accepts?: () => void | Promise<void>
     readonly silentFrom?: "taken" | "queued" | "started"
+    readonly refusalMs?: number
     readonly inPane?: boolean
     readonly showing?: Promise<void>
     readonly command?: () => Promise<string>
@@ -1391,6 +1392,7 @@ async function takenOnClock(
   const refused = Promise.withResolvers<void>()
   const store = { isSilent: false, refused: refused.promise }
   let refusedCommandSave = false
+  let refusalMs = options.refusalMs ?? 0
   const savesCommand = (state: "queued" | "started"): void => {
     if (refusedCommandSave || options.silentFrom !== state) return
     refusedCommandSave = true
@@ -1398,6 +1400,8 @@ async function takenOnClock(
   }
   const answers = async <Answer>(call: () => Promise<Answer>) => {
     if (!store.isSilent) return await call()
+    clock.at += refusalMs
+    refusalMs = 0
     return { kind: "unavailable", reason: "the store is down" } as const
   }
   const runtime = createClaudeRecordRuntime({
@@ -1512,19 +1516,22 @@ const RUN: { ran: string[]; told: DeliveryReplyArgs[] } = {
 const MINUTE = 60_000
 
 test.each([
-  ["queued", MINUTE - 1, "runs", RUN],
-  ["queued", MINUTE, "does not run, and its person is told so once", NOT_RUN],
-  ["started", MINUTE - 1, "runs", RUN],
+  ["queued", 0, MINUTE - 1, "runs", RUN],
+  ["queued", 0, MINUTE, "does not run, and its person is told so once", NOT_RUN],
+  ["queued", 4_000, MINUTE - 4_001, "runs", RUN],
+  ["queued", 4_000, MINUTE - 4_000, "does not run, and its person is told so once", NOT_RUN],
+  ["started", 0, MINUTE - 1, "runs", RUN],
   [
     "started",
+    0,
     MINUTE,
     "does not run, and its person is told that its result is not known",
     NOT_KNOWN,
   ],
 ] as const)(
-  "a command that the store does not save as %s for %d ms %s",
-  async (silentFrom, silentMs, _, expected) => {
-    const { clock, store, ran, told, send } = await takenOnClock({ silentFrom })
+  "a command that the store does not save as %s, with a refusal after %d ms and %d ms more, %s",
+  async (silentFrom, refusalMs, silentMs, _, expected) => {
+    const { clock, store, ran, told, send } = await takenOnClock({ silentFrom, refusalMs })
     const sent = send()
     await store.refused
     clock.at += silentMs

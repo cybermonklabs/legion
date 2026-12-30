@@ -65,6 +65,7 @@ export type DeliveryCoordinator<Outcome> = {
   takeBack(work: DeliveryWork<unknown>): boolean;
 };
 export interface StoreHoldOptions {
+  readonly now?: () => number;
   readonly awaitRetry: (reason: string) => Promise<void>;
   readonly refused?: (answer: Unavailable, askedAt: number) => void;
   readonly answered?: () => void;
@@ -75,6 +76,11 @@ export interface StoreHold {
     question: () => Promise<Answer | Unavailable>,
     until: <T>(work: Promise<T>) => Promise<T>
   ): Promise<Answer>;
+}
+export interface StoreSilence {
+  refused(askedAt: number): number;
+  answered(): void;
+  msSince(since: number): number;
 }
 export type DeliveryCoordinatorOptions<Records extends HostRecords> = {
   readonly records: Records;
@@ -90,7 +96,37 @@ function isUnavailable(answer: { readonly kind: string }): answer is Unavailable
 
 const SILENCE_MS = 5_000;
 
+export function createStoreSilence(now: () => number = Date.now): StoreSilence {
+  const ended: { readonly from: number; readonly until: number }[] = [];
+  let from: number | undefined;
+  return {
+    refused(askedAt) {
+      let start = Math.min(from ?? askedAt, askedAt);
+      for (
+        let previous = ended.at(-1);
+        previous !== undefined && previous.until >= start;
+        previous = ended.at(-1)
+      ) {
+        start = Math.min(start, previous.from);
+        ended.pop();
+      }
+      from = start;
+      return start;
+    },
+    answered() {
+      if (from !== undefined) ended.push({ from, until: now() });
+      from = undefined;
+    },
+    msSince: (since) =>
+      ended.reduce(
+        (total, period) => total + Math.max(0, period.until - Math.max(since, period.from)),
+        0
+      ) + (from === undefined ? 0 : Math.max(0, now() - Math.max(since, from))),
+  };
+}
+
 export function createStoreHold(options: StoreHoldOptions): StoreHold {
+  const { now = Date.now } = options;
   let waiting = false;
   let asking: Promise<void> | undefined;
   const lead = (): (() => void) => {
@@ -129,7 +165,7 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
             while (asking !== undefined) await until(asking);
             if (waiting) leave = lead();
           }
-          const askedAt = Date.now();
+          const askedAt = now();
           const answer = await answered(question(), askedAt);
           if (!isUnavailable(answer)) {
             if (leave !== undefined) {

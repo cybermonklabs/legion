@@ -11,6 +11,7 @@ import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/i
 import {
   createDeliveryCoordinator,
   createStoreHold,
+  createStoreSilence,
   type DeliveryRequest,
 } from "@legion/envoy-client/host/record-delivery";
 import type {
@@ -156,30 +157,13 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     }
     await pause(STORE_RETRY_MS);
   };
-  const silentPeriods: { readonly from: number; readonly until: number }[] = [];
-  let silentFrom: number | undefined;
-  const silentMs = (since: number): number =>
-    silentPeriods.reduce(
-      (total, { from, until }) => total + Math.max(0, until - Math.max(since, from)),
-      0
-    ) + (silentFrom === undefined ? 0 : Math.max(0, Date.now() - Math.max(since, silentFrom)));
+  const silence = createStoreSilence();
   const hold = createStoreHold({
     awaitRetry: waitOut,
-    refused: (answer, askedAt) => {
-      silentFrom = Math.min(silentFrom ?? askedAt, askedAt);
-      for (
-        let previous = silentPeriods.at(-1);
-        previous !== undefined && previous.until >= silentFrom;
-        previous = silentPeriods.at(-1)
-      ) {
-        silentFrom = Math.min(silentFrom, previous.from);
-        silentPeriods.pop();
-      }
-      options.outage.refused(answer, RECORDS_PLACE, silentFrom);
-    },
+    refused: (answer, askedAt) =>
+      options.outage.refused(answer, RECORDS_PLACE, silence.refused(askedAt)),
     answered: () => {
-      if (silentFrom !== undefined) silentPeriods.push({ from: silentFrom, until: Date.now() });
-      silentFrom = undefined;
+      silence.answered();
       options.outage.answered();
     },
   });
@@ -290,7 +274,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     save,
     complete,
     answering: () => !hold.waiting(),
-    silentMs,
+    silentMs: silence.msSince,
     untilAnswering,
     deliver(request) {
       const closing =

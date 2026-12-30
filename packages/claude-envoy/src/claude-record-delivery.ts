@@ -36,6 +36,7 @@ import {
 import {
   createDeliveryCoordinator,
   createStoreHold,
+  createStoreSilence,
   type StoreHold,
   type StoreHoldOptions,
 } from "@legion/envoy-client/host/record-delivery"
@@ -202,7 +203,7 @@ export interface ClaudeRecordRuntime {
   ): Promise<DurableEffect>
   isHeld(identity: HandledIdentity): Promise<boolean>
   stopBegins(): void
-  silentMs(): number
+  silentMs(since: number): number
   stoppedAt(): number | undefined
   carried(identity: HandledIdentity): void
   wasCarried(identity: HandledIdentity): boolean
@@ -377,18 +378,16 @@ export function createClaudeRecordRuntime(
     await delay(options.storeRetryMs ?? STORE_RETRY_MS, undefined, { signal })
   }
 
-  let endedSilenceMs = 0
-  let silentAt: number | undefined
-  const silentMs = (): number => endedSilenceMs + (silentAt === undefined ? 0 : now() - silentAt)
+  const silence = createStoreSilence(now)
   const hold = createStoreHold({
+    now,
     awaitRetry: outageWait,
     refused(answer, askedAt) {
-      silentAt ??= now()
+      silence.refused(askedAt)
       options.refused?.(answer, askedAt)
     },
     answered() {
-      endedSilenceMs = silentMs()
-      silentAt = undefined
+      silence.answered()
       options.answered?.()
     },
   })
@@ -599,7 +598,7 @@ export function createClaudeRecordRuntime(
       stoppedAt = now() - (options.clockOffset?.() ?? 0)
     },
     stoppedAt: () => stoppedAt,
-    silentMs,
+    silentMs: silence.msSince,
     async isHeld(identity) {
       const { findHeldRow } = store
       return (

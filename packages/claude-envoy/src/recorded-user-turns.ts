@@ -184,9 +184,9 @@ export function createRecordedUserTurns<Effort>(
       const words = wordsKey(identity)
       const takenAt = key === undefined ? undefined : view.attempts.get(key)?.payload.acceptedAt
       const waitedMs = takenAt === undefined ? 0 : runtime.now() - takenAt
-      const silentBefore = runtime.silentMs()
+      const silentSince = runtime.now()
       const isLate = (): boolean =>
-        waitedMs + runtime.silentMs() - silentBefore >= COMMAND_START_LIMIT_MS
+        waitedMs + runtime.silentMs(silentSince) >= COMMAND_START_LIMIT_MS
       const recoverCommand = (): PreparedRecordedTurn | undefined => {
         const decision = decideCommand(view, identity, authoritativeCreatedAt)
         if (decision.kind === "launch") return undefined
