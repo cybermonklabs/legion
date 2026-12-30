@@ -468,3 +468,56 @@ func TestPublicSnippetUsesTheSameColdInstallationReadsDuringRevocationCutoffOuta
 	restore()
 	acknowledged()
 }
+
+func TestPublicSnippetKeepsColdAppReadsWhenACutoffOutageInterruptsRefresh(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	rig.Connect(t, "alice", 10)
+	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+
+	apitest.SeedExec(t, rig.database, "expired access with another process holding the refresh", `
+		update github_connections set access_expires_at = clock_timestamp() - interval '1 second',
+			refresh_claimant = '00000000-0000-0000-0000-000000000001',
+			refresh_claim_until = clock_timestamp() + interval '2 minutes'
+		where subject = 'alice'`)
+	ctx := testwait.Context(t)
+	observer, err := rig.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Release()
+	lookups, mints := rig.github.installationLookups.Load(), rig.github.installationMints.Load()
+	total, graphQL := rig.github.totalRequests.Load(), rig.github.Count()
+
+	response := httptest.NewRecorder()
+	request := apitest.NewDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "cold.go", 10, 12), nil, "alice")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rig.handlers[1].ServeHTTP(response, request.WithContext(ctx))
+	}()
+	testwait.Eventually(t, "the cold snippet to wait for the held refresh", func() bool {
+		var waiting bool
+		if err := observer.QueryRow(ctx, `select exists (
+			select from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()
+			and position($1 in query) > 0
+		)`, "coalesce(refresh_claim_until > clock_timestamp(), false)").Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	restore, acknowledged, _ := deliverSnippetRevocationDuringCutoffOutage(t, rig, snippetRevocationEnvelope(t))
+	testwait.Receive(t, "the cold snippet after the refresh is blocked by revocation", done)
+	restore()
+	acknowledged()
+
+	if got := rig.github.totalRequests.Load() - total; got != 3 {
+		t.Errorf("the interrupted refresh made %d GitHub HTTP requests, want three App requests", got)
+	}
+	if lookupCount, mintCount, queryCount := rig.github.installationLookups.Load()-lookups, rig.github.installationMints.Load()-mints, rig.github.Count()-graphQL; lookupCount != 1 || mintCount != 1 || queryCount != 1 {
+		t.Errorf("the interrupted refresh made %d lookups, %d mints and %d GraphQL requests, want one of each", lookupCount, mintCount, queryCount)
+	}
+	answer, _ = snippetAnswer(t, response)
+	requireLines(t, answer, snippetCommit, 10, 12)
+}
