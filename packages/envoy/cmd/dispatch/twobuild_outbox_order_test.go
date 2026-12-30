@@ -18,7 +18,6 @@ import (
 // the incoming build also has a write waiting before the outgoing publisher is told to stop.
 func TestOneIssuesCommentsAreStoredOnceInOrderThroughARollAndItsRollback(t *testing.T) {
 	t.Parallel()
-	const tookHold = `msg="dispatch outbox: took the publisher hold"`
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	conn := testnats.Connect(t, builds.nats)
@@ -28,7 +27,7 @@ func TestOneIssuesCommentsAreStoredOnceInOrderThroughARollAndItsRollback(t *test
 		t.Fatalf("open JetStream: %v", err)
 	}
 	previous := builds.startPrevious(t, nil)
-	previous.WaitForOutput(t, tookHold)
+	previous.awaitLoggedLine(t, outboxHoldTookLine)
 	current := builds.startCurrent(t, nil)
 	project := uniqueProjectKey(t, "ORD")
 	previous.createProject(t, project, "One issue across a roll")
@@ -87,7 +86,7 @@ func TestOneIssuesCommentsAreStoredOnceInOrderThroughARollAndItsRollback(t *test
 		}
 		receive(answer)
 		from.WaitExit(t, "SIGTERM")
-		to.WaitForOutput(t, tookHold)
+		to.awaitLoggedLine(t, outboxHoldTookLine)
 		written++
 		commentEvent(t, builds, to, issue, fmt.Sprintf("Comment %d.", written))
 		waitForEveryEventPublished(t, builds.database)
