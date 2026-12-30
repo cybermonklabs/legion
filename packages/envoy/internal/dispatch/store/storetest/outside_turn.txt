@@ -25,6 +25,7 @@ internal/dispatch/api.(*server).joinExistingOutage
 internal/dispatch/api.(*server).keepUnchangedGoingUndo
 internal/dispatch/api.(*server).markInboxReadThreads
 internal/dispatch/api.(*server).mutateTaskGraph
+internal/dispatch/api.(*server).mutateTeamTask
 internal/dispatch/api.(*server).openArtifactWrite
 internal/dispatch/api.(*server).patchProjectV2
 internal/dispatch/api.(*server).planStatusChangeUnderLocks
