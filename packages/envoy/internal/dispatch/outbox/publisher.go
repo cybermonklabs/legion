@@ -2315,7 +2315,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		if !event.Notify {
 			break
 		}
-		for _, author := range changedNodeAuthors(event.Payload) {
+		for _, author := range changedNodeAuthors(event) {
 			consider(author)
 		}
 	case "artifact.human_edited":
@@ -2694,13 +2694,9 @@ func followerSession(event model.Event) string {
 	}
 }
 
-func changedNodeAuthors(payload any) []string {
-	encoded, err := json.Marshal(payload)
+func changedNodeAuthors(event model.Event) []string {
+	changed, err := model.NodeChanged.Payload(event)
 	if err != nil {
-		return nil
-	}
-	var changed model.NodeChangedEventPayload
-	if json.Unmarshal(encoded, &changed) != nil {
 		return nil
 	}
 	var sessions []string

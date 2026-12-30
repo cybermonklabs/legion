@@ -97,5 +97,8 @@ type DecisionKeptEventPayload struct {
 // DecisionKept binds decision.kept writers and readers to its payload type.
 var DecisionKept = declareEventPayload[DecisionKeptEventPayload]("decision.kept")
 
+// NodeChanged binds node.changed writers and readers to its payload type.
+var NodeChanged = declareEventPayload[NodeChangedEventPayload](NodeChangedEventType)
+
 // ControllerFeed binds controller.feed writers and readers to its payload type.
 var ControllerFeed = declareEventPayload[ControllerFeedEventPayload](ControllerFeedEventType)

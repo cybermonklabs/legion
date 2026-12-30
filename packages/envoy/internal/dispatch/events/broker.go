@@ -466,7 +466,8 @@ func Quiet(e model.Event) bool {
 			return true
 		}
 	case model.NodeChangedEventType:
-		return !nodeChangedByPerson(e.Payload)
+		changed, err := model.NodeChanged.Payload(e)
+		return err == nil && !changed.ByPerson
 	case "artifact.version":
 		added, err := model.ArtifactVersion.Payload(e)
 		return err == nil && !added.Version.Named
@@ -493,20 +494,6 @@ func targetedMessage(payload any) bool {
 		return message.Target != nil
 	case model.UndecodedEventPayload:
 		return model.StoredPayloadString(message, "target") != ""
-	default:
-		return false
-	}
-}
-
-func nodeChangedByPerson(payload any) bool {
-	switch changed := payload.(type) {
-	case model.NodeChangedEventPayload:
-		return changed.ByPerson
-	case *model.NodeChangedEventPayload:
-		return changed != nil && changed.ByPerson
-	case map[string]any:
-		byPerson, _ := changed["by_person"].(bool)
-		return byPerson
 	default:
 		return false
 	}

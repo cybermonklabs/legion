@@ -477,12 +477,8 @@ func TestAnOpenPagesNodeChangedCarriesNoWordsFieldsOrAuthors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the payload: %v", err)
 	}
-	var asRead any
-	if err := json.Unmarshal(stored, &asRead); err != nil {
-		t.Fatalf("decode the payload: %v", err)
-	}
 	issue := "TREE-1"
-	for name, payload := range map[string]any{"as written": full, "as read back": asRead} {
+	for name, payload := range map[string]any{"as written": full, "as read back": json.RawMessage(stored)} {
 		encoded, err := core.EncodeLiveEventForTest(model.Event{ID: 7, IssueKey: &issue, Type: model.NodeChangedEventType, Actor: model.BrowserActor("alice"), Payload: payload})
 		if err != nil {
 			t.Fatalf("%s: encode the page's event: %v", name, err)

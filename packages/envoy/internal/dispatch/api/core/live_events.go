@@ -23,7 +23,7 @@ func EncodeLiveEvent(event model.Event) ([]byte, error) {
 	}
 	event.Payload = payload
 	if event.Type == model.NodeChangedEventType {
-		page, err := nodeChangedOnPage(event.Payload)
+		page, err := nodeChangedOnPage(event)
 		if err != nil {
 			return nil, err
 		}
@@ -33,16 +33,16 @@ func EncodeLiveEvent(event model.Event) ([]byte, error) {
 	return json.Marshal(event)
 }
 
-func nodeChangedOnPage(payload any) (model.NodeChangedPagePayload, error) {
-	changed, held := payload.(model.NodeChangedEventPayload)
-	if !held {
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			return model.NodeChangedPagePayload{}, fmt.Errorf("encode a node.changed payload: %w", err)
-		}
-		if err := json.Unmarshal(encoded, &changed); err != nil {
+func nodeChangedOnPage(event model.Event) (model.NodeChangedPagePayload, error) {
+	if stored, raw := event.Payload.(json.RawMessage); raw {
+		var err error
+		if event.Payload, err = model.DecodeEventPayload(event.Type, stored); err != nil {
 			return model.NodeChangedPagePayload{}, fmt.Errorf("decode a node.changed payload: %w", err)
 		}
+	}
+	changed, err := model.NodeChanged.Payload(event)
+	if err != nil {
+		return model.NodeChangedPagePayload{}, err
 	}
 	return changed.Page(), nil
 }
