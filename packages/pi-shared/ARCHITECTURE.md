@@ -105,6 +105,17 @@ This file owns the interface between those two plugins and the rules both follow
 - The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.
 
 - The claim boot takes the session's Envoy name at its first turn, or at a bound if no turn comes: the listener hands a role's kept lane over the moment the role is claimed, so a claim before the daemon's task would let that lane take the first turn, and a session given no task would stay unaddressable without the bound.
+  A claim is the session's registration at the listener and then the role itself.
+  It is made again (`claimRoleAgainOnBusy`) after 1, 2, 4, 8 and 16 s and then every 30 s, until it lands or the session stops, for each failure that an outage gives: a connection that was refused or reset, an answer that did not come in time, a 503, and a session with no relay subject yet.
+  Oh My Pi registers again at each try, and Claude Code and Codex register only until the listener has accepted a registration of the session.
+  Any other answer ends the claim, since the listener judged it, but after a 408 or a 5xx other than 503 `setRole` first asks again itself for up to 30 s.
+  A credential that the secrets broker refuses ends the claim too, whatever the tries before it met.
+  The failure can be the cause of another error, and the plugin that reads it is not the one that made it, so `claimAgainReason` reads the causes by error name, and a failure that has a cause is judged by that cause.
+  Each try after the first asks for the role only if no other session holds it (`/v1/roles/set-if-holder`), so a session that comes back from an outage leaves the role with a session that took it meanwhile.
+  Two repeats inside `setRole` ask outright instead, and can take it: those after a first claim that the listener answered with `role_claim_not_written`, for up to 30 s, and each one after a 405 from an older listener, which has no conditional route.
+  A claim names as replaced only the session that the daemon gives, because the listener hands that session's messages over with the role.
+  So where a repeat finds the role still with an earlier session of the same process, a controller that a person started asks again within its five tries, until Oh My Pi has given that role back.
+  A claim that a person typed stops after five tries and shows its failure.
 
 - The phase reminder stays quiet while the same confirmed wait stands and the session has had no ordinary news for it.
   The daemon's owed answer normally establishes that wait.
