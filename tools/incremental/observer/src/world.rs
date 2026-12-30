@@ -249,8 +249,12 @@ impl World {
         self.state().spans.gap(SHARED, "recorder", b"", what);
     }
 
+    /// Notes what was not seen of a call that is still held. The end of its process cuts such a call off. The kernel never makes
+    /// it, so it asks nothing, and by then the kernel has taken from the thread what the recorder looks at.
     fn gap(&self, tid: i32, kind: &'static str, what: String) {
-        self.gap_at(tid, kind, b"", what);
+        if !mem::is_ending(tid) {
+            self.gap_at(tid, kind, b"", what);
+        }
     }
 
     /// Notes what was not seen of a path.
@@ -1110,14 +1114,15 @@ impl World {
             Ok(Some(_)) => "another unit of this process started it, and what it holds is in no record".to_owned(),
             Err(why) => why,
         };
-        state.spans.gap(target, "network", b"", format!("{}: {why}", self.named_peer(&peer)));
+        drop(state);
+        self.gap(call.tid, "network", format!("{}: {why}", self.named_peer(&peer)));
     }
 
     /// The recorder could not read the call's memory. EFAULT is the call's own fault: the kernel refuses it too, so the
     /// call asked nothing. Nor did that of a thread that has died since or is ending, for which the kernel can give any other
     /// error too.
     fn unread(&self, call: &Call, error: i32) {
-        if error != EFAULT && error != ESRCH && !mem::is_ending(call.tid) {
+        if error != EFAULT && error != ESRCH {
             let what = format!("error {error} at a read of a process's memory, at call {}", call.nr);
             self.gap(call.tid, "process", what);
         }
@@ -1243,7 +1248,8 @@ impl World {
     /// A signal can end a call of this process before the recorder has taken it, and nothing makes it again. Such a call says
     /// what it never says when nobody watches.
     pub fn is_unguarded(&self, tid: i32) {
-        self.gap(tid, "signal", "one can end a call of a process that the recorder may not trace".to_owned());
+        // Also where the thread is ending by now: this can have been before.
+        self.gap_at(tid, "signal", b"", "one can end a call of a process that the recorder may not trace");
     }
 
     fn read(&self, call: &Call) {
@@ -2471,10 +2477,10 @@ const KNOWN_DEVICES: &[&[u8]] = &[
     b"/dev/random",
 ];
 
-/// Whether a thread that makes a call has the network that the recorder has. The kernel does not make the call of one that has
-/// ended since, so nothing rests on that.
+/// Whether a thread that makes a call has the network that the recorder has. The kernel does not make the call of one that is
+/// ending, so nothing rests on that.
 fn has_ours(tid: i32) -> Result<bool, i32> {
-    mem::shares_our_network(tid).or_else(|error| if mem::is_dead(tid) { Ok(false) } else { Err(error) })
+    mem::shares_our_network(tid).or_else(|error| if mem::is_ending(tid) { Ok(false) } else { Err(error) })
 }
 
 /// Whether the machine does not have this address, or the thread is in a network of its own.

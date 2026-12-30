@@ -1136,6 +1136,18 @@ pub fn main() {
             println!("{:?}", std::os::unix::net::UnixStream::connect(path).map(drop));
         },
         "bind" => println!("{:?}", std::net::TcpListener::bind(s(1)).map(drop)),
+        // Many threads still call its own server, which is closed, when the process ends.
+        "ends-calling" => {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = server.local_addr().unwrap();
+            println!("{:?}", std::net::TcpStream::connect(at).map(drop));
+            drop(server);
+            for _ in 0..16 {
+                std::thread::spawn(move || while std::net::TcpStream::connect(at).is_err() {});
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::process::exit(0);
+        }
         // One server after the other on one port, while a signal comes all the time.
         "bind-often" => unsafe {
             extern "C" fn nothing(_: i32) {}

@@ -99,8 +99,7 @@ fn a_table_that_can_lack_somebody_is_no_answer() {
 #[test]
 fn whoever_keeps_an_address_from_the_work_is_a_gap() {
     let scratch = Scratch::new("sockets-kept");
-    let one = free().port();
-    let (tcp, other) = (TcpListener::bind("127.0.0.1:0").unwrap(), TcpListener::bind(("127.0.0.2", one)).unwrap());
+    let (tcp, other) = (TcpListener::bind("127.0.0.1:0").unwrap(), TcpListener::bind("127.0.0.2:0").unwrap());
     // The kernel lists none of these three: one that has a port and does not listen, an open connection, and a server whose
     // connection ended a moment ago. The last one keeps the port from whoever does not say that it may be used again.
     let (_, silent) = silent(false);
@@ -147,13 +146,14 @@ fn an_address_that_nobody_keeps_from_the_work_is_no_gap() {
     // `0.0.0.0` is each address of IPv4 and none of IPv6.
     let stranger = TcpListener::bind("0.0.0.0:0").unwrap();
     let port = stranger.local_addr().unwrap().port();
-    let one = free().port();
-    let _other = TcpListener::bind(("127.0.0.2", one)).unwrap();
+    let other = TcpListener::bind("127.0.0.2:0").unwrap();
+    // The same port at an address that no other test has.
+    let one = other.local_addr().unwrap().port();
     // The standard library says that the port may be used again.
     let ended = ended();
     for words in [
         format!("bind [::1]:{port}"),
-        format!("bind 127.0.0.1:{one}"),
+        format!("bind 127.0.0.3:{one}"),
         format!("bind {ended}"),
         format!("bind-shared {}", free().port()),
     ] {
@@ -290,10 +290,26 @@ fn ended() -> std::net::SocketAddr {
     })
 }
 
+/// The end of a process cuts off the calls that the recorder holds. The kernel never makes them, so they ask nothing, whatever
+/// the recorder could still see of their threads.
+#[test]
+fn a_call_that_the_end_of_the_work_cuts_off_asks_nothing() {
+    let _alone = LISTS.lock().unwrap_or_else(|held| held.into_inner());
+    let scratch = Scratch::new("sockets-cut-off");
+    for way in ways() {
+        for round in 0..8 {
+            let (said, gaps) = odd_by(way, &scratch, "ends-calling", None);
+            assert_eq!((said.trim(), gaps), ("Ok(())", Vec::new()), "round {round}, by {way:?}");
+        }
+    }
+}
+
 /// Whoever is there when the recorder looks can come after its look and go before the next one. What the work was told
 /// stands in the record all the same.
 #[test]
 fn a_stranger_who_comes_and_goes_is_a_gap_just_where_the_work_met_him() {
+    // His coming and going changes the list of who listens, for the other tests too.
+    let _alone = LISTS.lock().unwrap_or_else(|held| held.into_inner());
     let scratch = Scratch::new("sockets-flicker");
     let at = free();
     let is_over = AtomicBool::new(false);
