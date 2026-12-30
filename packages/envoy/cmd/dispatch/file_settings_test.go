@@ -6,15 +6,20 @@ import (
 	"log/slog"
 	"maps"
 	"math/big"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -461,6 +466,11 @@ func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
 			}
 		})
 
+		github.Record(githubtest.Attempt{GUID: "guid-failed", Event: "check_run", Payload: []byte(`{}`)},
+			"completed", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
+		var logged cmdtest.LockedBuffer
+		logtest.SetDefault(t, logging.NewCloudHandler(&logged))
+
 		type result struct {
 			code   int
 			stdout string
@@ -478,6 +488,13 @@ func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
 		}
 		if res.code != 0 {
 			t.Fatalf("redeliver-webhooks over FIFO: exit %d, stdout %q, stderr %q; want 0", res.code, res.stdout, res.stderr)
+		}
+		const redelivered = "webhook redelivered"
+		if !strings.Contains(res.stdout, "redeliver-webhooks: since=") || strings.Contains(res.stdout, redelivered) {
+			t.Errorf("redeliver-webhooks' stdout is %q, want its report and no log line", res.stdout)
+		}
+		if !slices.ContainsFunc(dispatchlog.ServerLines(logged.String()), func(line dispatchlog.Line) bool { return line.Message == redelivered }) {
+			t.Errorf("the log holds no %q line:\n%s", redelivered, logged.String())
 		}
 	})
 }
