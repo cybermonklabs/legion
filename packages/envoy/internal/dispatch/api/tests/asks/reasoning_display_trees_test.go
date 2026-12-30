@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -61,7 +62,7 @@ func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 		apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 	}
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITree(t, apptest.RenderedOpenAPI)
 	document, _ := node.(map[string]any)
 	for _, text := range asked {
 		apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/lenses", "lenses.0.risks.0."+text.Field+"_tree")
@@ -104,7 +105,7 @@ func TestALensesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	requireListTrees(t, "GET "+target, read, "lenses.0.findings.", findingTexts(slices.Concat(findings, added)...))
 	apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITree(t, apptest.RenderedOpenAPI)
 	document, _ := node.(map[string]any)
 	for _, path := range []string{"lenses.0.verdict_tree", "lenses.0.kind.words_tree", "lenses.0.findings.0.text_tree"} {
 		apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/lenses", path)
@@ -197,7 +198,7 @@ func TestAConstraintsTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	apitest.RequireTextTrees(t, "GET "+target, listed, "constraints.1.", measurement, fieldsOf(standard))
 	apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITree(t, apptest.RenderedOpenAPI)
 	document, _ := node.(map[string]any)
 	for _, text := range slices.Concat(standard, measurement) {
 		apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/issues/{key}/constraints", "constraints.0."+text.Field+"_tree")

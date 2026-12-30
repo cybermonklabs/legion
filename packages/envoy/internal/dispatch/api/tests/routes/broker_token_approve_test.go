@@ -3,12 +3,6 @@
 package routes_test
 
 import (
-	"net/http"
-	"net/http/httptest"
-	"slices"
-	"strings"
-	"testing"
-
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -16,8 +10,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
 )
 
 var credentialCreationRows = map[string][]string{
@@ -33,7 +33,7 @@ var credentialCreationRows = map[string][]string{
 }
 
 func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *testing.T, routes []core.ApiRouteForTest) {
-	broker, rig := testserver.NewCredentialRelayRig(t)
+	broker, rig := testserver.NewCredentialRelayRigServing(t, callerfixture.RegisterGitHubRoutes)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "confirmed-box-with-approve"
 	rig.Broker.Says(token, apitest.SignInApproveAnswer(caller.Jkt))
