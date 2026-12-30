@@ -185,7 +185,7 @@ pub fn may(path: &[u8], what: &str) -> Got {
 fn is_one_user() -> bool {
     static IS_ONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
         let (user, group) = unsafe { (getuid(), getgid()) };
-        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let status = crate::mem::text_of("/proc/self/status").unwrap_or_default();
         let may = status.lines().find_map(|line| line.strip_prefix("CapEff:"));
         let has_none = may.is_some_and(|may| may.trim().bytes().all(|digit| digit == b'0'));
         (user, group) == unsafe { (geteuid(), getegid()) } && (user == 0 || has_none)
@@ -679,7 +679,7 @@ pub fn host(what: &str) -> Got {
                 let mut groups = [0 as gid_t; 256];
                 let count = getgroups(groups.len() as c_int, groups.as_mut_ptr()).max(0) as usize;
                 // From the kernel's own text: `umask` would set it for a moment, and for every thread of the client.
-                let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+                let Ok(status) = crate::mem::text_of("/proc/self/status") else { return Got::Unknown };
                 let field = |name: &str| {
                     let value = status.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
                     value.map_or_else(|| "not told".to_owned(), |value| value.trim().to_owned())
@@ -753,6 +753,19 @@ pub(crate) mod tests {
     thread_local! {
         /// Whether the kernel tells this thread nothing about who writes to a file, as of a file of another user.
         pub static NOBODY_TELLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// As the kernel cuts the name `abcdefghijklmn\u{e9}`, where the program that uses the recorder has it.
+    #[test]
+    fn a_name_that_is_no_text_hides_nothing_of_who_the_work_runs_as() {
+        let own = std::fs::read("/proc/self/comm").unwrap();
+        let before = host("identity");
+        let half = b"abcdefghijklmn\xc3";
+        std::fs::write("/proc/self/comm", half).unwrap();
+        let (named, now) = (std::fs::read("/proc/self/comm").unwrap(), host("identity"));
+        std::fs::write("/proc/self/comm", own.trim_ascii_end()).unwrap();
+        assert_eq!(named.trim_ascii_end(), half);
+        assert_eq!(now, before);
     }
 
     #[test]
