@@ -91,6 +91,7 @@ const (
 // It refuses an fn that leaves a savepoint of tx.Begin open: a later rollback to it would bring the owner's role back. It
 // does not see a savepoint that fn sets in SQL.
 func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) error) error {
+	usedRule(ctx, tx, rule, ownerFrames())
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
 	}
@@ -263,6 +264,7 @@ type OwnerReadProvider interface {
 
 // AsOwnerIn provides owner-authorized reads on a pool or in the supplied transaction's snapshot.
 func AsOwnerIn(ctx context.Context, q Queryer, rule OwnerRule, fn func(Queryer) error) error {
+	usedRule(ctx, q, rule, ownerFrames())
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
 	}
@@ -289,6 +291,7 @@ func AsOwnerIn(ctx context.Context, q Queryer, rule OwnerRule, fn func(Queryer) 
 // caller sends on tx with other reads, so the change of role costs no round trip. A read that fails aborts tx, and
 // the rollback gives the role back.
 func QueueReadAsOwner(ctx context.Context, tx pgx.Tx, b *pgx.Batch, rule OwnerRule, queue func(b *pgx.Batch)) error {
+	usedRule(ctx, tx, rule, ownerFrames())
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
 	}
@@ -382,6 +385,7 @@ type ownerSwitches struct{ to, back int }
 // QueueAsOwner confines a write phase's derived effects to a declared owner operation.
 // It returns no protected row to the request's caller.
 func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
+	b.used = append(b.used, usedAt{rule, ownerFrames()})
 	b.ownerRules = append(b.ownerRules, rule)
 	b.queueAsOwner(rule, queue)
 }
@@ -390,6 +394,7 @@ func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 // one of those, which its route has declared, rule needs no declaration of its own. Any other operation around it
 // gives it none.
 func QueueAsOwnerWithin(b *WriteBatch, rule OwnerRule, outer []OwnerRule, queue func(*WriteBatch)) {
+	b.used = append(b.used, usedAt{rule, ownerFrames()})
 	switch {
 	case !b.asOwner:
 		b.nestedRules = append(b.nestedRules, nestedRule{rule: rule, outer: outer})

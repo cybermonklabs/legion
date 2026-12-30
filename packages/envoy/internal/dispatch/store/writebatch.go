@@ -15,11 +15,17 @@ type WriteBatch struct {
 	last   []*lastStatement
 	run    string
 
+	used        []usedAt
 	ownerRules  []OwnerRule
 	nestedRules []nestedRule
 	owner       OwnerRule
 	switches    []ownerSwitches
 	asOwner     bool
+}
+
+type usedAt struct {
+	rule   OwnerRule
+	frames string
 }
 
 type lastStatement struct {
@@ -167,6 +173,10 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	queued, builds, rules, switches := b.batch.QueuedQueries, b.builds, b.ownerRules, b.switches
 	nested := b.nestedRules
 	b.batch, b.builds, b.ownerRules, b.nestedRules, b.switches = pgx.Batch{}, nil, nil, nil, nil
+	for _, at := range b.used {
+		usedRule(ctx, tx, at.rule, at.frames)
+	}
+	b.used = nil
 	for _, rule := range rules {
 		if err := checkOwnerRule(ctx, rule); err != nil {
 			return err
