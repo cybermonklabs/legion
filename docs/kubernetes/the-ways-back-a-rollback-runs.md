@@ -29,7 +29,7 @@ The ways back run newest first, whatever the version: in the reverse of the orde
 `Migrate` applies the migrations a store lacks in version order, each in a transaction of its own (`internal/store/store.go`), so this order takes the store back the way it came, and two migrations recorded at one moment come off the higher version first.
 
 **Reaching the database.**
-Every `psql` and `pg_dump` on this page takes a database URL with no password in it, `<postgres_url>`, and reads the password from a file, never from an argument, since every process on the machine can read another's arguments.
+Every `psql` and `pg_dump` on this page takes a database URL with no password in it, `<postgres_url>`, and reads the password from a file, never from an argument, since another process on the machine may read them.
 `<postgres_url>` is the daemon's `postgres_dsn` with its password and any `default_query_exec_mode` parameter taken out: `postgres://<user>@<host>:<port>/<database>?sslmode=...`.
 If the DSN carries any other parameter than `sslmode` and `default_query_exec_mode`, stop and ask the Legion owner before running a command of this page.
 `<pgpass file>` is a file of mode `0600` holding one line, `<host>:<port>:<database>:<user>:<password>`, which libpq reads when `PGPASSFILE` names it (https://www.postgresql.org/docs/current/libpq-pgpass.html).
