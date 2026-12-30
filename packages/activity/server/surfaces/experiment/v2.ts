@@ -18,7 +18,6 @@ import {
   readCollectionFromExperimentReader,
   readItemFromExperimentReader,
   readPeriodItems,
-  requireProjects,
 } from "./v2-reader";
 
 /** The comparison answer as the shared schema publishes it. */
@@ -161,7 +160,6 @@ export function routes({ model }: { model: ReadModel }) {
       schema: experimentCollectionSchema,
       handle({ params, query }) {
         const key = projectKey(params.key);
-        requireProjects(model, [key]);
         const { window, ...list } = readCollectionFromExperimentReader(
           model,
           key,
@@ -181,7 +179,6 @@ export function routes({ model }: { model: ReadModel }) {
       handle({ params, query }) {
         const project = projectKey(params.key);
         const experiment = experimentOfLabel(params.label);
-        requireProjects(model, [project]);
         const facts = readItemFromExperimentReader(model, {
           project,
           experiment,
@@ -259,10 +256,6 @@ export function routes({ model }: { model: ReadModel }) {
               "change_at compares one experiment before and after its change: compare_experiment must be the baseline's experiment"
             );
         }
-        requireProjects(
-          model,
-          [baseline.project, compared.project].flatMap((project) => project ?? [])
-        );
         const whole = (window: ExactWindow, keys: string) => {
           if (window.fromNs % nanosPerMs !== 0n || window.toNs % nanosPerMs !== 0n)
             throw new ProblemError(

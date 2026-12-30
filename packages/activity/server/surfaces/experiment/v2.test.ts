@@ -30,7 +30,11 @@ import {
 import { experimentSurface } from "./storage";
 import { comparisonReader } from "./v2";
 import { type Known, perProof, publishedHours, sentUsd } from "./v2-item";
-import { readItemFromExperimentReader, readPeriodItems } from "./v2-reader";
+import {
+  readCollectionFromExperimentReader,
+  readItemFromExperimentReader,
+  readPeriodItems,
+} from "./v2-reader";
 
 const caller = { "Tailscale-User-Login": "operator@example.com" };
 const window = { from: "2026-12-26T00:00:00Z", to: "2026-12-27T00:00:00Z" };
@@ -1712,4 +1716,60 @@ test("a label with no tie in the window is not listed: this model knows a label 
   ]);
   const after = await get(model, collectionPath, window);
   expect([after.body.total, after.body.items]).toEqual([before.body.total, before.body.items]);
+});
+
+test("a project the store shows is found though no issue of it is in the model; a project with no evidence is PROJECT_NOT_FOUND", async () => {
+  using model = experimentModel();
+  withProject(model);
+  model.db.run("INSERT INTO visible_projects VALUES ('OTHER', 'OTHER-1')");
+  const shown = await get(model, "/api/v2/projects/OTHER/activity/experiments", window);
+  expect([shown.status, shown.body.items, shown.body.total]).toEqual([200, [], 0]);
+  const label = await get(
+    model,
+    "/api/v2/projects/OTHER/activity/experiments/experiment%3Aexp-a",
+    window
+  );
+  expect([label.status, label.body.code]).toEqual([404, "NOT_FOUND"]);
+  // The control: a key with neither a shown project nor an issue.
+  for (const path of [
+    "/api/v2/projects/NOPE/activity/experiments",
+    "/api/v2/projects/NOPE/activity/experiments/experiment%3Aexp-a",
+  ]) {
+    const missing = await get(model, path, window);
+    expect([path, missing.status, missing.body.code]).toEqual([path, 404, "PROJECT_NOT_FOUND"]);
+  }
+});
+
+test("the reader seam refuses an unknown project itself, over a covered window and one outside the model", async () => {
+  using model = experimentModel();
+  withProject(model);
+  const page = { limit: 50, offset: 0 };
+  for (const [from, to] of [
+    [window.from, window.to],
+    [outside.from, outside.to],
+  ] as const) {
+    const exact = decoded(from, to);
+    expect(() => readCollectionFromExperimentReader(model, "NOPE", exact, page)).toThrow(
+      expect.objectContaining({ code: "PROJECT_NOT_FOUND" })
+    );
+    expect(() =>
+      readItemFromExperimentReader(model, {
+        project: "NOPE",
+        experiment: "forest-exp-a",
+        label: "experiment:forest-exp-a",
+        window: exact,
+      })
+    ).toThrow(expect.objectContaining({ code: "PROJECT_NOT_FOUND" }));
+    // The control: the same reads of the project that exists are answered.
+    expect(readCollectionFromExperimentReader(model, "ACME", exact, page).items).toBeArray();
+  }
+  for (const path of [collectionPath, itemPath.replace("ACME", "NOPE")]) {
+    const refused = await get(model, path.replace("ACME", "NOPE"), outside);
+    expect([path, refused.status, refused.body.code]).toEqual([path, 404, "PROJECT_NOT_FOUND"]);
+  }
+  const compared = await get(model, comparisonPath, {
+    ...comparison,
+    compare_experiment: "NOPE/experiment:forest-exp-a",
+  });
+  expect([compared.status, compared.body.code]).toEqual([404, "PROJECT_NOT_FOUND"]);
 });

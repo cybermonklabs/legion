@@ -19,7 +19,7 @@ import {
 import { sessionSpans } from "../../model/session-spans";
 import { readWorkNs, type WorkNs, workSumsCurrentSql } from "../../model/work-sums";
 import { ProblemError } from "../../problem";
-import { type Bindings, experimentScopeSql, iso, withSelection } from "../../selection";
+import { type Bindings, experimentScopeSql, iso } from "../../selection";
 import type { ExactWindow } from "../../v2-query";
 import { costRowsSql, toolRowsSql } from "./call-window";
 import { type Experiment, type ExperimentList, toolDaySource } from "./contract";
@@ -38,27 +38,31 @@ import { type ExperimentRead, type ExperimentSelection, withExperimentSelection 
  */
 
 /**
- * Refuses each project key that no issue of the current generation has. The check runs inside a
- * selection, so a model with no generation refuses first with MODEL_BUILDING or MODEL_UNAVAILABLE:
- * its empty `issues` table is no evidence that a project is absent. The check reads no row of the
- * window, and the rolling 24 hours end at the model's cut, so they never fall outside it.
+ * Refuses a project key that the data set holds no evidence of. Dispatch's own project visibility
+ * is a label route's access check (API design, "The experiment read"); here the store's is: the
+ * projects whose Dispatch rows the store showed at the generation's reads (`visible_projects`,
+ * each with a public issue life, whatever the window), and the projects of the kept issues, which
+ * a writer from before that table leaves as the only evidence. A project with no issue in the
+ * window is therefore still found.
  */
-export function requireProjects(model: ReadModel, keys: readonly string[]) {
-  withSelection(model, { scope: { kind: "all" }, window: { hours: 24 } }, () => {
-    const found = model.db.query<{ found: 1 }, [string]>(
-      "SELECT 1 AS found FROM issues WHERE project = ?1 LIMIT 1"
-    );
-    for (const key of keys)
-      if (found.get(key) === null)
-        throw new ProblemError("PROJECT_NOT_FOUND", `No project has the key ${key}.`);
-  });
+function requireProject(db: Database, project: string) {
+  const found = db
+    .query<{ found: 1 }, [string]>(
+      `SELECT 1 AS found FROM visible_projects WHERE project = ?1
+       UNION ALL SELECT 1 FROM issues WHERE project = ?1 LIMIT 1`
+    )
+    .get(project);
+  if (found === null)
+    throw new ProblemError("PROJECT_NOT_FOUND", `No project has the key ${project}.`);
 }
 
 /**
  * Reads `selection` with `read`; for a window wholly outside the read model, answers `uncovered`
  * with the reader's own coverage text instead. The selection refuses that window with 416
  * `window_unavailable`, which has no v2 code, and these routes answer it at 200 with reasons, as
- * Dispatch does (API design v80, "The collection's answer").
+ * Dispatch does (API design v80, "The collection's answer"). The refusal comes after the selection
+ * found a data set, so a model with none still refuses with MODEL_BUILDING or MODEL_UNAVAILABLE
+ * before `uncovered` reads a row of it.
  */
 function withCoveredSelection<T>(
   model: ReadModel,
@@ -70,7 +74,7 @@ function withCoveredSelection<T>(
     return withExperimentSelection(model, selection, read);
   } catch (error) {
     if (!(error instanceof HttpError && error.code === "window_unavailable")) throw error;
-    return uncovered(error.message);
+    return model.db.transaction(() => uncovered(error.message))();
   }
 }
 
@@ -128,6 +132,7 @@ export function readCollectionFromExperimentReader(
     model,
     { scope: { kind: "project", project }, window: windowText(window) },
     (read): CollectionFacts => {
+      requireProject(model.db, project);
       const admitted = admittedWindow(window, read);
       let list: ExperimentList;
       try {
@@ -172,13 +177,16 @@ export function readCollectionFromExperimentReader(
       };
     },
     // Nothing of the window is admitted, so the answer names the window the caller asked for.
-    (coverage): CollectionFacts => ({
-      items: [],
-      total: null,
-      total_unknown: { reason: "window_not_covered" as const, detail: coverage },
-      ...page,
-      window,
-    })
+    (coverage): CollectionFacts => {
+      requireProject(model.db, project);
+      return {
+        items: [],
+        total: null,
+        total_unknown: { reason: "window_not_covered" as const, detail: coverage },
+        ...page,
+        window,
+      };
+    }
   );
 }
 
@@ -862,6 +870,7 @@ export function readItemFromExperimentReader(
     model,
     { scope, window: windowText(selection.window) },
     (read): ItemFacts => {
+      if (selection.project !== null) requireProject(model.db, selection.project);
       const window = admittedWindow(selection.window, read);
       const item = readExperiment(model.db, read, { project }, options);
       const sessions = readSessions(model.db, read, member, item, window);
@@ -1005,6 +1014,7 @@ export function readItemFromExperimentReader(
       };
     },
     (coverage) => {
+      if (selection.project !== null) requireProject(model.db, selection.project);
       requireExperiment(model.db, member);
       return uncoveredItem(selection, coverage);
     }
