@@ -216,7 +216,7 @@ func TestABatchThatComputesPastTheIdleLimitOfATransactionStoresItsVersion(t *tes
 					limits = append(limits, statement.SQL)
 				}
 			}
-			if want := []string{store.AllowIdleSetting(row.limit)}; !slices.Equal(slices.Compact(limits), want) {
+			if want := []string{store.AllowIdleSetting(row.limit)}; !slices.Equal(slices.Compact(slices.Clone(limits)), want) {
 				t.Errorf("the pass let its batches sit idle by %q, want each by %q", limits, want)
 			}
 			for _, document := range []string{slow, later} {

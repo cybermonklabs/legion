@@ -2006,6 +2006,8 @@ of 128 versions), so a server that takes over after another dies starts from wha
   ```
 
   Only the rows up to the schema version that the running build reads are owed to it.
+  Each server writes that version to `server_processes.schema_version`.
+  The `schema_version` of `/healthz` is another number: the newest applied migration.
 
   The repair logs
   `dispatch: no stored document version owes its task run starts` once none is owed, and a process
