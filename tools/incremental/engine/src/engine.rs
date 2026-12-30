@@ -951,7 +951,9 @@ impl<'a> Engine<'a> {
         let mut left = Vec::new();
         // Each unit with a note that is so shares it with most others.
         let mut is_so: Set<NoteNo> = Set::default();
-        let is_told = |unit: &str| self.told_old.contains(unit) || self.later.contains_key(unit);
+        // A unit whose record this run took back gets its line from `later` ([`Engine::note_struck`]), after this.
+        let is_told =
+            |unit: &str| self.told_old.contains(unit) || self.later.contains_key(unit) || self.struck.contains(unit);
         for (unit, held) in self.held.iter().filter(|(unit, _)| !is_told(unit)) {
             let ran = self.ran_in_this(unit);
             let ended = ran.as_ref().map(|(by, _)| held.at.as_of(u64::try_from(by.as_nanos()).ok()?));
