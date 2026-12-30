@@ -75,7 +75,7 @@ export function reviewOf(plan: ChangePlan, ticks: Ticks, edits: RowEdits): PlanR
     plan: plan.plan,
     rows: reviewRows(plan.rows ?? []).map((row) => {
       const tick = isTicked(ticks, row.row);
-      const values = tick ? editedArguments(row, edits[row.row]) : undefined;
+      const values = tick ? editedArguments(row, {}) : undefined;
       return values === undefined ? { row: row.row, tick } : { row: row.row, tick, values };
     }),
     version: plan.version,
