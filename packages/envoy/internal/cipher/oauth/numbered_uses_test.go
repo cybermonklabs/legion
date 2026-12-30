@@ -564,9 +564,10 @@ func TestANewUseAfterAFailedMessageWaitsForTheNextInterval(t *testing.T) {
 	defer cancel()
 	done := make(chan struct{})
 	go func() { defer close(done); f.provider.RunSessionUses(ctx) }()
+	interval := clk.Now().Add(5 * time.Second)
 	onlyTheTimersWait := func(what string) {
 		t.Helper()
-		due := []time.Time{clk.Now().Add(time.Second), clk.Now().Add(5 * time.Second)}
+		due := []time.Time{clk.Now().Add(time.Second), interval}
 		clk.AwaitArmedWhere(t, what, func(armed []time.Time) bool { return slices.EqualFunc(armed, due, time.Time.Equal) })
 	}
 	onlyTheTimersWait("the first message to fail")
@@ -574,9 +575,12 @@ func TestANewUseAfterAFailedMessageWaitsForTheNextInterval(t *testing.T) {
 	if status, body := f.podAsks(t, account, "off-pod", "off-session"); status != http.StatusOK {
 		t.Fatalf("a credential with the rules off = %d %v", status, body)
 	}
-	for range 2 {
-		clk.Advance(5 * time.Second)
-		onlyTheTimersWait("the next message to fail")
+	for range 10 {
+		clk.Advance(time.Second)
+		if clk.Now().Equal(interval) {
+			interval = interval.Add(5 * time.Second)
+		}
+		onlyTheTimersWait("each message to fail")
 	}
 	if sent := len(h.messages()); sent != 3 {
 		t.Errorf("a start and two intervals sent %d messages, want 3", sent)
