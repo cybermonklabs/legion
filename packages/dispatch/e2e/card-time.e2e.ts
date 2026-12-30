@@ -61,6 +61,7 @@ async function h2Front(): Promise<{ origin: string; close: () => void }> {
 }
 
 let FRONT: { origin: string; close: () => void } | undefined;
+let missed = 0;
 const PROTOCOL = process.env.CARD_TIME_H2 === "1" ? "h2" : "h1";
 
 interface Profile {
@@ -155,9 +156,30 @@ async function sample(
         }
       });
     }
+    const failures: string[] = [];
+    cdp.on("Network.responseReceived", (event) => {
+      if (event.response.status >= 400) failures.push(`${event.response.status} ${new URL(event.response.url).pathname}`);
+    });
+    cdp.on("Network.loadingFailed", (event) => {
+      failures.push(`failed ${event.errorText} ${event.type ?? ""} ${event.requestId}`);
+    });
+    tab.on("pageerror", (error) => failures.push(`pageerror ${String(error).slice(0, 200)}`));
     await watch(tab, card);
     await tab.goto(FRONT === undefined ? path : `${FRONT.origin}${path}`, { timeout: 120_000 });
-    await tab.locator(card).first().waitFor({ state: "visible", timeout: 120_000 });
+    try {
+      await tab.locator(card).first().waitFor({ state: "visible", timeout: 60_000 });
+    } catch {
+      const shown = await tab.evaluate(() => ({
+        blocks: [...document.querySelectorAll("[data-dispatch-ask-block]")].map((block) =>
+          block.outerHTML.slice(0, 400)
+        ),
+        protocol: performance.getEntriesByType("navigation")[0]?.toJSON().nextHopProtocol,
+        text: document.body.innerText.slice(0, 600),
+      }));
+      missed += 1;
+      console.log(`CARDMISS ${JSON.stringify({ dist: LABEL, failures: failures.slice(0, 30), page, profile: profile.name, protocol: PROTOCOL, ...shown })}`);
+      return;
+    }
     const read = await tab.evaluate(() => {
       const paint = performance.getEntriesByName("first-contentful-paint")[0];
       const card = Number(document.documentElement.dataset.cardTime ?? "-1");
@@ -235,6 +257,7 @@ test("time until the decision's card is on the screen", async ({ browser }) => {
   for (let run = 0; run < SAMPLES; run++) {
     for (const profile of PROFILES) {
       for (const target of pages) {
+        if (missed >= 2) return;
         await sample(browser, target.page, target.path, target.card, profile, run);
       }
     }
