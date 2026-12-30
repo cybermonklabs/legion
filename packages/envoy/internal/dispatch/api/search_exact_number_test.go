@@ -955,7 +955,7 @@ func TestExactNumberProjectionUsesTheSearchesRemainingBound(t *testing.T) {
 	}{
 		{"time remains", time.Minute, 0, false},
 		{"already expired", 0, 0, true},
-		{"the fields consume the remaining time", 5 * time.Second, time.Second, true},
+		{"the fields consume the remaining time", 2 * time.Second, time.Second, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(start)
@@ -971,8 +971,8 @@ func TestExactNumberProjectionUsesTheSearchesRemainingBound(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, errSearchTimedOut) {
-				t.Fatalf("projection error = %v, want the ordinary search timeout", err)
+			if !errors.Is(err, errSearchOutOfTime) {
+				t.Fatalf("projection error = %v, want the search out of time", err)
 			}
 			if len(projected.kinds) != 0 || len(projected.ids) != 0 || len(projected.texts) != 0 {
 				t.Fatalf("timed-out projection = %+v, want no partial classification", projected)

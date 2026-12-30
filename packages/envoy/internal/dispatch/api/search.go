@@ -739,10 +739,12 @@ const searchClientConnectionCheckInterval = time.Second
 var searchClientConnectionCheck = `set local client_connection_check_interval = '` + searchClientConnectionCheckInterval.String() + `'`
 
 func searchStatementEnded(err error) bool {
-	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
+	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) || errors.Is(err, errSearchOutOfTime)
 }
 
 var errSearchTimedOut = errors.New("the search statement ran past its statement_timeout")
+
+var errSearchOutOfTime = errors.New("the search's time ran out between two of its statements")
 
 const searchTimeoutMessage = "the search did not finish within its %s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound"
 
@@ -755,21 +757,43 @@ func (e *endedSearchStatement) Error() string { return e.err.Error() }
 func (e *endedSearchStatement) Unwrap() error { return e.err }
 
 func searchEndedAt(err error, bound time.Duration) error {
-	if !searchStatementEnded(err) && !errors.Is(err, errSearchTimedOut) {
+	if !searchStatementEnded(err) {
 		return err
 	}
 	return &endedSearchStatement{bound: bound, err: err}
 }
 
 func searchFailed(ctx context.Context, err error) error {
-	switch store.ReadCancellation(ctx, err) {
-	case store.TimedOut:
-		return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
-	case store.CallerLeft:
+	switch {
+	case !searchStatementEnded(err):
+		return err
+	case ctx.Err() != nil:
 		return fmt.Errorf("dispatch search: %w: %w", ctx.Err(), err)
 	default:
+		return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
+	}
+}
+
+func searchWithinBound(ctx context.Context, parameters searchParameters, deadline time.Time) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if !parameters.boundClock().Now().Before(deadline) {
+		return errSearchOutOfTime
+	}
+	return nil
+}
+
+func setSearchRemainingBound(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time, statementLimit time.Duration) error {
+	if err := searchWithinBound(ctx, parameters, deadline); err != nil {
+		return err
+	}
+	left := deadline.Sub(parameters.boundClock().Now())
+	if statementLimit > 0 {
+		left = min(left, statementLimit)
+	}
+	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(left))
+	return err
 }
 
 func (s *server) searchSpan(ctx context.Context) time.Duration {
@@ -1740,7 +1764,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	bound := time.Until(deadline)
 	shape := logMeaningStatementEnded(ctx, parameters, err)
 	if bound < time.Millisecond {
-		return displaymodel.SearchResponse{}, cmp.Or(ctx.Err(), err)
+		return displaymodel.SearchResponse{}, err
 	}
 	if parameters.logKey != "" {
 		accesslog.NoteSearchFallback(ctx, searchFallbackKeyword)
@@ -1756,7 +1780,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", fallbackErr, "search_key", parameters.logKey, "search_shape", shape)
 	}
 	if fallbackErr != nil || len(response.Results) == 0 {
-		return displaymodel.SearchResponse{}, cmp.Or(ctx.Err(), err)
+		return displaymodel.SearchResponse{}, err
 	}
 	response.Degraded = contracts.SearchDegradedMeaningTimeout
 	response.TookMS = time.Since(started).Milliseconds()
@@ -1820,7 +1844,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	shape := logMeaningStatementEnded(ctx, parameters, err)
 	startKeyword()
 	if cancelKeyword == nil {
-		return displaymodel.SearchResponse{}, cmp.Or(ctx.Err(), err)
+		return displaymodel.SearchResponse{}, err
 	}
 	defer cancelKeyword()
 	if parameters.logKey != "" {
@@ -1836,7 +1860,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", keyword.err, "search_key", parameters.logKey, "search_shape", shape)
 	}
 	if keyword.err != nil || len(keyword.response.Results) == 0 {
-		return displaymodel.SearchResponse{}, cmp.Or(ctx.Err(), err)
+		return displaymodel.SearchResponse{}, err
 	}
 	keyword.response.Degraded = contracts.SearchDegradedMeaningTimeout
 	keyword.response.TookMS = clock.Now().Sub(started).Milliseconds()

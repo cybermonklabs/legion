@@ -723,6 +723,67 @@ func TestASearchWhoseCallerEndsBeforeItsKeywordFallbackCanStartIsNotATimeout(t *
 	}
 }
 
+func TestASearchOutOfTimeWhoseClientLeavesDuringItsRollbackIsNotATimeout(t *testing.T) {
+	t.Parallel()
+	const bound = time.Hour
+	fake := clocktest.New(time.Now())
+	w := newHedgeWorldOn(t, 0, fake)
+	endSearchStatementsAt(t, w.served, bound)
+	keywordsAlone := func(number string) url.Values { return url.Values{"q": {number}, "keywords_only": {"true"}} }
+	for _, row := range []struct {
+		name, lastRead string
+		query          url.Values
+		leaves         bool
+		status         string
+		httpStatus     int
+	}{
+		{"an exact issue key whose client leaves", searchKeyProjectReadableSQL, issuesAlone(w.issue), true,
+			searchOutcomeCanceled, accesslog.StatusClientClosed},
+		{"an exact issue key whose client stays", searchKeyProjectReadableSQL, issuesAlone(strings.ToLower(w.issue)), false,
+			searchOutcomeTimedOut, http.StatusServiceUnavailable},
+		{"a number by keywords alone whose client leaves", searchExactNumberSourcesSQL(), keywordsAlone("47011001801"), true,
+			searchOutcomeCanceled, accesslog.StatusClientClosed},
+		{"a number by keywords alone whose client stays", searchExactNumberSourcesSQL(), keywordsAlone("47011001802"), false,
+			searchOutcomeTimedOut, http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx, leave := context.WithCancel(t.Context())
+			testcleanup.Add(t, leave)
+			lastRead := w.trace.holdStart(t, row.lastRead)
+			rollback := w.trace.holdRollbackAfter(t, row.lastRead)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				answer := httptest.NewRecorder()
+				w.handler.ServeHTTP(answer, aliceSearch(ctx, "/api/v1/search/results", row.query.Encode()))
+				answered <- answer
+			}()
+			testwait.Receive(t, "the search to reach the read its time runs out in", lastRead.reached())
+			fake.Advance(bound)
+			lastRead.release()
+			testwait.Receive(t, "the search out of time to roll back", rollback.reached())
+			if row.leaves {
+				leave()
+			}
+			rollback.release()
+			answer := testwait.Receive(t, "the search out of time to answer", answered)
+			w.served.detached.Wait()
+			if !row.leaves {
+				requireSearchTimedOut(t, answer, bound, w.issue)
+			} else if answer.Code == http.StatusServiceUnavailable || strings.Contains(answer.Body.String(), "SEARCH_TIMEOUT") {
+				t.Errorf("the search whose client left during its rollback answered %d %s, want no 503 SEARCH_TIMEOUT", answer.Code, answer.Body)
+			}
+			record := oneSearchRecord(t, w.database, "words = $1", row.query.Get("q"))
+			written := 0
+			if record.HTTPStatus != nil {
+				written = *record.HTTPStatus
+			}
+			if record.Status != row.status || written != row.httpStatus {
+				t.Errorf("the search records %s and the HTTP status %d, want %s and %d", record.Status, written, row.status, row.httpStatus)
+			}
+		})
+	}
+}
+
 type leaveKey struct{}
 
 type leaveAsTheStatementEnds struct {
@@ -2233,8 +2294,8 @@ func (b *observedSearchBounds) require(t *testing.T, wants map[string]time.Durat
 	for _, read := range seen {
 		counts[read.statement]++
 		want, expected := wants[read.statement]
-		if !expected || read.err != nil || read.bound <= 0 || read.bound > want {
-			t.Errorf("%s ran with PostgreSQL statement_timeout %s (%v), want a positive bound of at most %s",
+		if !expected || read.err != nil || read.bound != want {
+			t.Errorf("%s ran with PostgreSQL statement_timeout %s (%v), want %s",
 				read.statement, read.bound, read.err, want)
 		}
 	}

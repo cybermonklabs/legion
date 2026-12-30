@@ -422,12 +422,12 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 	t.Parallel()
 	const whole = time.Hour
 	for _, row := range []struct {
-		name          string
-		left, passed  time.Duration
-		project, page time.Duration
+		name                 string
+		left, access, passed time.Duration
+		project, page        time.Duration
 	}{
-		{"the deadline is sooner", 5 * time.Minute, 3 * time.Minute, 5 * time.Minute, 2 * time.Minute},
-		{"the statement bound is sooner", 2 * time.Hour, 20 * time.Minute, time.Hour, 40 * time.Minute},
+		{"the deadline is sooner", 5 * time.Minute, time.Minute, 2 * time.Minute, 4 * time.Minute, 2 * time.Minute},
+		{"the statement bound is sooner", 2 * time.Hour, 10 * time.Minute, 10 * time.Minute, 50 * time.Minute, 40 * time.Minute},
 	} {
 		for _, name := range []string{"current text", "past text"} {
 			t.Run(row.name+"/"+name, func(t *testing.T) {
@@ -437,9 +437,10 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 					"KBND", "Harbour crane inspection", "")
 				endSearchStatementsAt(t, w.served, whole)
 				drainSearchItems(t, t.Context(), w.database)
-				ctx := withHeldViewer(t.Context(), everyProjectViewer)
+				alice := model.BrowserActor("alice")
+				ctx := withRequestViewer(t.Context(), alice)
 				parameters := searchParameters{text: w.issue, kinds: searchIssuesAlone, limit: searchDefaultLimit,
-					viewer: everyProjectViewer, who: model.BrowserActor("alice"), clock: fake, deadline: fake.Now().Add(row.left)}
+					viewer: everyProjectViewer, who: alice, clock: fake, deadline: fake.Now().Add(row.left)}
 				projectStatement := searchKeyProjectReadableSQL
 				if name == "past text" {
 					cut := w.cut(t)
@@ -465,6 +466,7 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 				}
 				trace.observe(projectStatement, "project access")
 				trace.observe(pageStatement, "key page")
+				accessHeld := trace.holdStart(t, access.VisibleProjectsSQL)
 				projectHeld := trace.holdStart(t, projectStatement)
 				type searchAnswer struct {
 					response displaymodel.SearchResponse
@@ -475,6 +477,9 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 					response, err := w.served.runSearch(ctx, directSearchOrigin(), parameters)
 					answered <- searchAnswer{response: response, err: err}
 				}()
+				testwait.Receive(t, "the exact key's read of what its caller sees to start", accessHeld.reached())
+				fake.Advance(row.access)
+				accessHeld.release()
 				testwait.Receive(t, "the exact key's project read to start", projectHeld.reached())
 				fake.Advance(row.passed)
 				projectHeld.release()

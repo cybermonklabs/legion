@@ -70,6 +70,9 @@ func (s *server) readIssueKey(ctx context.Context, parameters searchParameters, 
 	for index, key := range keys {
 		projects[index], _, _ = strings.Cut(key, "-")
 	}
+	if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
+		return displaymodel.SearchResponse{}, false, err
+	}
 	var readable bool
 	if err := tx.QueryRow(ctx, searchKeyProjectReadableSQL, projects, access.VisibilityArgument(parameters.viewer)).Scan(&readable); err != nil || !readable {
 		return displaymodel.SearchResponse{}, false, err

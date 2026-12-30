@@ -81,21 +81,8 @@ func readSearchExactNumberSources(ctx context.Context, tx pgx.Tx, parameters sea
 	return sources, nil
 }
 
-func searchWithinBound(ctx context.Context, parameters searchParameters, deadline time.Time) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if !parameters.boundClock().Now().Before(deadline) {
-		return errSearchTimedOut
-	}
-	return nil
-}
-
 func projectSearchExactNumberSources(ctx context.Context, parameters searchParameters, deadline time.Time, sources []searchExactNumberSource) (searchExactNumberProjection, error) {
 	var projection searchExactNumberProjection
-	if err := searchWithinBound(ctx, parameters, deadline); err != nil {
-		return projection, err
-	}
 	for _, source := range sources {
 		for _, field := range source.fields {
 			if err := searchWithinBound(ctx, parameters, deadline); err != nil {
@@ -105,16 +92,10 @@ func projectSearchExactNumberSources(ctx context.Context, parameters searchParam
 			if err != nil {
 				return searchExactNumberProjection{}, fmt.Errorf("project exact-number %s %s: %w", source.kind, source.id, err)
 			}
-			if err := searchWithinBound(ctx, parameters, deadline); err != nil {
-				return searchExactNumberProjection{}, err
-			}
 			projection.kinds = append(projection.kinds, source.kind)
 			projection.ids = append(projection.ids, source.id)
 			projection.texts = append(projection.texts, projected)
 		}
-	}
-	if err := searchWithinBound(ctx, parameters, deadline); err != nil {
-		return searchExactNumberProjection{}, err
 	}
 	return projection, nil
 }
@@ -147,18 +128,6 @@ func readSearchExactNumberCandidates(ctx context.Context, tx pgx.Tx, statement s
 		return searchExactNumberCandidates{}, fmt.Errorf("read exact-number candidates: %w", err)
 	}
 	return candidates, nil
-}
-
-func setSearchRemainingBound(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time, statementLimit time.Duration) error {
-	if err := searchWithinBound(ctx, parameters, deadline); err != nil {
-		return err
-	}
-	left := deadline.Sub(parameters.boundClock().Now())
-	if statementLimit > 0 {
-		left = min(left, statementLimit)
-	}
-	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(left))
-	return err
 }
 
 func querySearchPage(ctx context.Context, tx pgx.Tx, parameters searchParameters, read searchBM25Read, statement string, arguments []any, statementLimit time.Duration) (pgx.Rows, error) {

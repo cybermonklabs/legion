@@ -1343,11 +1343,11 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 		{"an answer", live, bounded, nil, searchOutcomeOK},
 		{"an answer as its bound ended", live, ended, nil, searchOutcomeOK},
 		{"its statement_timeout", live, bounded, statementEnded, searchOutcomeTimedOut},
-		{"its projected text consumed the bound", live, bounded, fmt.Errorf("project exact-number text: %w", errSearchTimedOut), searchOutcomeTimedOut},
+		{"its projected text consumed the bound", live, bounded, fmt.Errorf("project exact-number text: %w", errSearchOutOfTime), searchOutcomeTimedOut},
 		{"its bound's deadline", live, ended, context.DeadlineExceeded, searchOutcomeTimedOut},
 		{"the search's client gone", cancelled, bounded, context.Canceled, searchOutcomeCanceled},
 		{"a " + pgerrcode.QueryCanceled + " after the search's client went", cancelled, bounded, statementEnded, searchOutcomeCanceled},
-		{"a projection timeout after the search's client went", cancelled, bounded, errSearchTimedOut, searchOutcomeCanceled},
+		{"a projection timeout after the search's client went", cancelled, bounded, errSearchOutOfTime, searchOutcomeCanceled},
 		{"the answer run's deadline", func() context.Context { return ended(context.Background()) }, bounded, context.DeadlineExceeded, searchOutcomeCanceled},
 		{"a statement that failed", live, bounded, errors.New(`relation "messages" does not exist`), searchOutcomeFailed},
 	} {
