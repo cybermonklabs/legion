@@ -162,3 +162,21 @@ test("a message or a post edits its words, which it cannot send empty", () => {
   expect(editHeld(message, { body: " " })).toBe("A message needs words.");
   expect(editedArguments(message, { body: " Put it first. " })).toEqual({ body: "Put it first." });
 });
+
+test("a label named twice is added once, as the server adds it", () => {
+  expect(editedArguments(labelled, { labels_add: "compass, compass" })).toEqual({
+    labels_add: ["compass"],
+  });
+  expect(shownAfter(labelled, { labels_add: "compass, compass" }).labels).toEqual([
+    "rota",
+    "compass",
+  ]);
+  expect(editedArguments(labelled, { labels_add: "sextant, sextant" })).toBeUndefined();
+});
+
+test("labels to add cannot be emptied, because a row that adds nothing changes nothing", () => {
+  expect(rowEditors(labelled, {})[0]?.clearable).toBe(false);
+  expect(editHeld(labelled, { labels_add: "" })).toBe("Name a label to add.");
+  expect(editHeld(labelled, { labels_add: " , " })).toBe("Name a label to add.");
+  expect(editedArguments(labelled, { labels_add: "" })).toBeUndefined();
+});
