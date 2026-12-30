@@ -3,12 +3,12 @@
 # must fail: TestAMigrationThatIsCutIsMadeWholeByTheNext
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -81,7 +81,7 @@
- // migrations until the server has ended the first one's connection: at the latest idleInTransaction after
- // the last statement that came over it.
+@@ -82,7 +82,7 @@
+ // made whole or not at all, and none holds up a sign-in at another copy for longer than its own query
+ // takes. Where another copy has made one first, Migrate goes on with the next.
  func (d *Database) Migrate(ctx context.Context) error {
--	if err := d.store.MigrateSet(ctx, Migrations()); err != nil {
-+	if err := d.store.MigrateSet(context.WithoutCancel(ctx), Migrations()); err != nil {
+-	if err := d.store.MigrateSet(ctx, d.migrations); err != nil {
++	if err := d.store.MigrateSet(context.WithoutCancel(ctx), d.migrations); err != nil {
  		return fmt.Errorf("migrate the tables of the NATS login: %w", err)
  	}
  	return nil

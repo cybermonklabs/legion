@@ -1,0 +1,14 @@
+# nats-session-path-login-record-that-writes-no-row-passes: a change whose record writes no row is committed, and the next start makes it again.
+# package: ./internal/pgmigrate/
+# must fail: TestAMigrationInOneQueryIsMadeWholeOrLeavesNoLock/its_record_writes_no_row
+--- a/packages/envoy/internal/pgmigrate/onequery.go
++++ b/packages/envoy/internal/pgmigrate/onequery.go
+@@ -115,7 +115,7 @@
+ begin
+ 	insert into %s (version, name, checksum, applied_checksum) values (%d, %s, %s, %s);
+ 	get diagnostics wrote = row_count;
+-	if wrote <> 1 then
++	if wrote > 1 then
+ 		raise exception 'the insert of the migration''s record wrote %% rows, want 1: a trigger or rule on that table kept the row out', wrote;
+ 	end if;
+ end
