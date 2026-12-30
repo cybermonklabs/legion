@@ -588,8 +588,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	carried := l.secrets[dispatchTokenKey] != ""
-	loc.GitHubRoleSessions = r.githubRoleSessions(l.enrolls(r))
-	if err := r.recordAddresses(starting, s, launcherOf(l.slot()), spec.Generation, l.enrolls(r), carried, spec.RoleProfile()); err != nil {
+	loc.GitHubRoleSessions = l.githubRoleSessions(r)
+	if err := r.recordAddresses(starting, s, launcherOf(l.slot()), spec.Generation, l.enrolls(r), loc.GitHubRoleSessions, carried, spec.RoleProfile()); err != nil {
 		return fail("record the addresses its generation is handed", err)
 	}
 	if err := r.releaseHolds("launch " + string(spec.Claim) + ": start its role"); err != nil {

@@ -207,3 +207,36 @@ func TestAnUnknownAgentConversationUsesTheMissingSessionRestart(t *testing.T) {
 		t.Fatalf("resume after an unknown conversation = %v, want ErrSessionFileMissing so supervision starts a new session", err)
 	}
 }
+
+func TestARunOfTheNewWayKeepsTheOwnerCredentialRouteWhereCipherRoleSessionsAreOn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		program string
+		want    bool
+	}{
+		{name: "an agent program", program: shimwire.AgentProgramClaudeCode, want: false},
+		{name: "the worker shim", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, func(g *rig, o *Options) {
+				g.agentPrograms = []string{shimwire.AgentProgramClaudeCode}
+				o.Pod.ServiceAccount = "fixture-worker"
+				o.AgentSecrets = &AgentSecrets{URL: testBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, GitHubRoleSessions: true}
+				o.AgentRuns = &tellingAgentRuns{}
+			})
+			spec := agentOrderSpec(t)
+			spec.AgentProgram = tc.program
+			loc := g.spawn(spec)
+			if loc.GitHubRoleSessions != tc.want {
+				t.Errorf("the locator's Cipher role route is %t, want %t", loc.GitHubRoleSessions, tc.want)
+			}
+			slot, _ := spec.Claim.Slot()
+			recorded, err := g.sandbox(loc.Sandbox.Name).recordedGitHubRoleSessions(launcherOf(slot), spec.Generation)
+			if err != nil || recorded != tc.want {
+				t.Errorf("the Sandbox records the Cipher role route %t (%v), want %t, so the daemon reads the same route after a restart", recorded, err, tc.want)
+			}
+		})
+	}
+}

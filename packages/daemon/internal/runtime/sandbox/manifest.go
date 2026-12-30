@@ -385,6 +385,12 @@ func (r *Runtime) githubRoleSessions(enrolled bool) bool {
 	return enrolled && r.agentSecrets != nil && r.agentSecrets.GitHubRoleSessions
 }
 
+// An agent program runs under the launcher with no worker shim, so nothing can take its Cipher
+// role step; its generation keeps the owner credential route.
+func (l launch) githubRoleSessions(r *Runtime) bool {
+	return l.spec.AgentProgram == "" && r.githubRoleSessions(l.enrolls(r))
+}
+
 func (r *Runtime) exchangeIn() bool {
 	return r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != ""
 }

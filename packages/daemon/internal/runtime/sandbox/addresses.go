@@ -76,8 +76,8 @@ func addressDigest(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (r *Runtime) launchRecord(role claim.Role, generation uint64, enrolled, dispatchToken bool, profile string) (string, error) {
-	record := addressRecord{Generation: generation, DispatchToken: &dispatchToken, GitHubRoleSessions: r.githubRoleSessions(enrolled)}
+func (r *Runtime) launchRecord(role claim.Role, generation uint64, enrolled, roleSessions, dispatchToken bool, profile string) (string, error) {
+	record := addressRecord{Generation: generation, DispatchToken: &dispatchToken, GitHubRoleSessions: roleSessions}
 	for _, a := range r.environmentAddresses(role, enrolled) {
 		if a.name == runtime.RoleProfileVariable {
 			a.value = profile
@@ -103,8 +103,8 @@ func (s *sandbox) recordedGitHubRoleSessions(role claim.Role, generation uint64)
 	return record.Generation == generation && record.GitHubRoleSessions, nil
 }
 
-func (r *Runtime) recordAddresses(ctx context.Context, s *sandbox, role claim.Role, generation uint64, enrolled, dispatchToken bool, profile string) error {
-	record, err := r.launchRecord(role, generation, enrolled, dispatchToken, profile)
+func (r *Runtime) recordAddresses(ctx context.Context, s *sandbox, role claim.Role, generation uint64, enrolled, roleSessions, dispatchToken bool, profile string) error {
+	record, err := r.launchRecord(role, generation, enrolled, roleSessions, dispatchToken, profile)
 	if err != nil {
 		return err
 	}
