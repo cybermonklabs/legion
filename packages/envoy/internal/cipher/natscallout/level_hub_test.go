@@ -92,12 +92,13 @@ func TestLoginLevelLoopReadsTheHubsRefusals(t *testing.T) {
 	require.Equal(t, []int{1}, accepted())
 
 	require.NoError(t, server.Reload(t, accepting(2)))
-	require.NoError(t, conn.ForceReconnect())
-	testwait.Until(t, "the service to connect again", func() (uint64, bool) {
-		testwait.Receive(t, "a change of the connection", hub.Changed())
-		epoch, connected, _ := hub.Connection()
-		return epoch, connected && epoch > 0
+	again, hears := make(chan struct{}, 1), conn.ReconnectHandler()
+	conn.SetReconnectHandler(func(conn *nats.Conn) {
+		hears(conn)
+		signal(again)
 	})
+	require.NoError(t, conn.ForceReconnect())
+	testwait.Receive(t, "the service to hear that it is connected again", again)
 	require.Equal(t, []int{2}, accepted(), "after a reconnect to a hub that accepts another level")
 }
 
