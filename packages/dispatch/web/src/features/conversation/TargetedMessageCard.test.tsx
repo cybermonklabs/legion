@@ -256,7 +256,6 @@ test("an accepted attempt stored as failed reads out its failure, and promises n
       {
         ...messageDeliveryFields(),
         accepted_as: "user_turn",
-        accepted_at: "2026-10-12T01:00:05Z",
         attempt: 1,
         created_at: "2026-10-12T01:00:00Z",
         delivery: "steer",

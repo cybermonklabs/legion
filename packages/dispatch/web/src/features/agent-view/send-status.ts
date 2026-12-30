@@ -35,11 +35,13 @@ function latestAttempt(source: AgentComment, sessionId: string): CommentDelivery
       .filter((tried) => tried.session_id === sessionId || tried.target === `session:${sessionId}`)
       .map((tried) => tried.target)
   );
-  return attempts.findLast(
-    (tried) =>
-      tried.session_id === sessionId ||
-      ((tried.session_id ?? "") === "" && (targets.size === 0 || targets.has(tried.target)))
-  );
+  return attempts
+    .filter(
+      (tried) =>
+        tried.session_id === sessionId ||
+        ((tried.session_id ?? "") === "" && (targets.size === 0 || targets.has(tried.target)))
+    )
+    .at(-1);
 }
 
 export function queuedLineEnd(source: AgentComment, sessionId: string): number | undefined {
