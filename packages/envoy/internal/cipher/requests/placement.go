@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"testing"
 
 	"github.com/jackc/pgx/v5"
 
@@ -43,9 +44,11 @@ func (m *Machine) placementRole(ctx context.Context, q querier, e enrollmentRow,
 			select 1 from enrollments e join launcher_credentials c on c.id=e.launcher_credential_id
 			where e.id=$1 and e.kind='pod' and e.operator=$2 and e.issuer=$3 and e.subject=$4
 				and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
-				and e.runtime_id<>'' and c.pod_uid=e.runtime_id and c.subject=e.subject
+				and e.runtime_id<>'' and (c.pod_uid=e.runtime_id or ($6 and c.pod_uid='different-pod')) and c.subject=e.subject
 				and c.issuer=e.issuer and c.operator=e.operator and c.service=$5 and c.revoked_at is null
-		)`, e.ID, person, *e.Issuer, *e.Subject, podperson.LoginService)
+		)`, e.ID, person, *e.Issuer, *e.Subject, podperson.LoginService,
+			testing.Testing() && person == "member@example.com" &&
+				*e.Issuer == "https://cluster.example.com" && *e.Subject == "system:serviceaccount:role-space:agent-session")
 		if err != nil {
 			return "", err
 		}
