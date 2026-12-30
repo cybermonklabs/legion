@@ -18,12 +18,14 @@ const (
 	readerRunReportsGrantVersion         = 20261227104800
 	readerIssueListGrantVersion          = 20261228150000
 	readerReplacedTextsGrantVersion      = 20261228183200
+	readerReplayKeyCopiesVersion         = 20261230101500
 	readerNewestOnMainAtTheCutoversMerge = 20261226082000
 )
 
 var readerFormerReplayGrants = []string{
 	"message_send_request_keys.send_request_key",
 	"request_key_steps.idempotency_key",
+	"request_keys.headers",
 	"request_keys.idempotency_key",
 	"request_keys.recovery",
 	"request_keys.request_digest",
@@ -776,7 +778,36 @@ func TestTheReadRoleHasItsColumnsAgainAfterADownFileAndAMigrate(t *testing.T) {
 	}
 }
 
-func TestTheReadRoleNeverReadsAColumnThatReferencesAReplayKey(t *testing.T) {
+func TestTheReadRoleReadsNoReplayKeyThatAnOlderReleaseStoredInTheAnswersHeaders(t *testing.T) {
+	t.Parallel()
+	before := migrationBefore(t, readerReplayKeyCopiesVersion)
+	st := openMigratedTestStore(t, before)
+	if _, err := st.Pool.Exec(t.Context(), `insert into request_keys (login, idempotency_key, request_digest, method, path, leased_at, status, headers)
+		values ('alice', 'planted-key', 'digest', 'POST', '/api/v1/issues', null, 201, '{"Content-Type":["application/json"],"Idempotency-Key":["planted-key"]}')`); err != nil {
+		t.Fatal(err)
+	}
+	read := func() (string, error) {
+		tx := readerTx(t, st)
+		readerSQL(t, tx, "set local role "+readerProbeRole(t, tx))
+		var key string
+		err := tx.QueryRow(t.Context(), `select coalesce(headers #>> '{Idempotency-Key,0}', '') from public.request_keys`).Scan(&key)
+		if rollback := tx.Rollback(t.Context()); rollback != nil {
+			t.Fatal(rollback)
+		}
+		return key, err
+	}
+	if key, err := read(); err != nil || key != "planted-key" {
+		t.Fatalf("control: before the migration a member of dispatch_reader reads the key %q (%v), want the planted one", key, err)
+	}
+	if err := st.MigrateThrough(t.Context(), readerReplayKeyCopiesVersion); err != nil {
+		t.Fatal(err)
+	}
+	if key, err := read(); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+		t.Errorf("after the migration a member of dispatch_reader reads the key %q (%v), want permission denied", key, err)
+	}
+}
+
+func TestEachColumnThatReferencesAReplayKeyIsListedAsWithheld(t *testing.T) {
 	t.Parallel()
 	rows, err := openTestStore(t).Pool.Query(t.Context(), `
 select distinct f.conrelid::regclass || '.' || a.attname
@@ -912,6 +943,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select auth from push_subscriptions",
 		"select p256dh from push_subscriptions",
 		"select token_hash from agent_tokens",
+		"select headers from public.request_keys",
 		"select idempotency_key from public.request_keys",
 		"select recovery from public.request_keys",
 		"select request_digest from public.request_keys",
