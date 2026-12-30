@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -854,6 +855,78 @@ func TestTaskCutoverImportKeepsATaskBoundToAChildOfTheIssue(t *testing.T) {
 // issue selects the same qualified need through the plan route after the prerequisite's result
 // stands, and the import sends the twin's resolved need and the inputs Dispatch computed for it.
 func TestTaskCutoverImportKeepsTheDependencyInputsDispatchComputes(t *testing.T) {
+	tour, waiting, computed := computedQualifiedNeed(t)
+	issue := tour.Issue(t)
+	consumer := testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+	importID, planID := uuid.NewString(), uuid.NewString()
+	body := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{
+			"id": planID, "source": "default", "generation": 2,
+			"tasks": []map[string]any{{"id": "waiting", "role": "implementer", "merges": false,
+				"needs": *waiting.Needs, "qualified_needs": waiting.QualifiedNeeds, "dependency_inputs": computed}},
+		},
+		"attempts": []map[string]any{},
+	}
+	apitest.CheckImportReceipt(t, consumer.Call(t, http.MethodPut, "/workflow/import", consumer.Daemon, body), importID, planID, 1)
+}
+
+// An import whose task holds dependency inputs other than the ones Dispatch computes for it is
+// stored, with the attempt that holds the task, but that attempt cannot launch: the workflow reads
+// it as not ready to launch, and its first launch is refused 409 RUN_REPORT_CONFLICT with no launch
+// written. Control: the same import with the inputs Dispatch computes launches.
+func TestTaskCutoverImportedAttemptWithOtherDependencyInputsDoesNotLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stale bool
+	}{
+		{name: "an input at another revision", stale: true},
+		{name: "control: the inputs Dispatch computes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tour, waiting, computed := computedQualifiedNeed(t)
+			inputs := slices.Clone(computed)
+			if tc.stale {
+				inputs[0].Revision = strings.Repeat("a", 40)
+			}
+			issue := tour.Issue(t)
+			consumer := testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+			importID, planID, team, attempt := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+			body := map[string]any{
+				"import_id": importID,
+				"plan": map[string]any{
+					"id": planID, "source": "default", "generation": 2,
+					"tasks": []map[string]any{{"id": "waiting", "role": "implementer", "merges": false,
+						"needs": *waiting.Needs, "qualified_needs": waiting.QualifiedNeeds, "dependency_inputs": inputs}},
+				},
+				"attempts": []map[string]any{{"id": attempt, "task": "waiting", "team_run": team, "current": true}},
+			}
+			apitest.CheckImportReceipt(t, consumer.Call(t, http.MethodPut, "/workflow/import", consumer.Daemon, body), importID, planID, 1)
+			stored := apitest.TaskAttemptIn(t, *testserver.ReadDependencyWorkflow(t, consumer).TaskWorkflow, attempt)
+			if !reflect.DeepEqual(stored.Definition.DependencyInputs, inputs) {
+				t.Fatalf("premise: the imported attempt holds inputs %+v, want the %+v the import sent", stored.Definition.DependencyInputs, inputs)
+			}
+			consumer.RequireLaunchReady(t, attempt, !tc.stale)
+			worker := consumer.Worker(t, "session-imported-waiting")
+			launch := consumer.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, consumer.Daemon, map[string]any{
+				"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(), "readiness_revision": consumer.LaunchRevision(t, attempt),
+			})
+			if !tc.stale {
+				apitest.WantStatus(t, "launch the imported attempt that holds the computed inputs", launch, http.StatusOK)
+				return
+			}
+			apitest.RequireRefused(t, launch, http.StatusConflict, "RUN_REPORT_CONFLICT")
+			var launches int
+			if err := tour.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2::uuid`,
+				issue.Key, attempt).Scan(&launches); err != nil || launches != 0 {
+				t.Fatalf("the refused launch left %d launches of %s (%v), want none", launches, attempt, err)
+			}
+		})
+	}
+}
+
+func computedQualifiedNeed(t *testing.T) (*testserver.RouteTour, workflowstore.PlanTask, []report.TaskDependencyResult) {
+	t.Helper()
 	apitest.UseQualifiedPlanWriter(t)
 	tour := testserver.NewRouteTour(t)
 	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
@@ -878,27 +951,11 @@ func TestTaskCutoverImportKeepsTheDependencyInputsDispatchComputes(t *testing.T)
 	if err != nil || selected == nil {
 		t.Fatalf("read the twin's selected plan: %+v, %v", selected, err)
 	}
-	var waiting *workflowstore.PlanTask
-	for i := range selected.Tasks {
-		if selected.Tasks[i].ID == "waiting" {
-			waiting = &selected.Tasks[i]
+	for _, task := range selected.Tasks {
+		if task.ID == "waiting" && task.Needs != nil && len(task.QualifiedNeeds) == 1 {
+			return tour, task, computed.DependencyInputs
 		}
 	}
-	if waiting == nil || waiting.Needs == nil || len(waiting.QualifiedNeeds) != 1 {
-		t.Fatalf("premise: the twin's selected task is %+v, want one resolved qualified need", waiting)
-	}
-
-	issue := tour.Issue(t)
-	consumer := testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
-	importID, planID := uuid.NewString(), uuid.NewString()
-	body := map[string]any{
-		"import_id": importID,
-		"plan": map[string]any{
-			"id": planID, "source": "default", "generation": 2,
-			"tasks": []map[string]any{{"id": "waiting", "role": "implementer", "merges": false,
-				"needs": *waiting.Needs, "qualified_needs": waiting.QualifiedNeeds, "dependency_inputs": computed.DependencyInputs}},
-		},
-		"attempts": []map[string]any{},
-	}
-	apitest.CheckImportReceipt(t, consumer.Call(t, http.MethodPut, "/workflow/import", consumer.Daemon, body), importID, planID, 1)
+	t.Fatalf("premise: the twin's selected plan %+v has no task waiting with one resolved qualified need", selected.Tasks)
+	return nil, workflowstore.PlanTask{}, nil
 }
