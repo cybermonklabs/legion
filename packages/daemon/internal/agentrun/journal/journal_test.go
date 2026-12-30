@@ -230,14 +230,16 @@ func TestAHeldJobStaysUntilItIsReleasedOrTheConversationChanges(t *testing.T) {
 	r.must(r.Runs([]Held{first}))
 	third.Name = strings.Repeat("é", 200)
 	r.reopen()
-	want("after a reopen", second, third, first)
+	want("after a reopen", first, second, third)
 	first.State = HeldEnded
 	r.must(r.Hold(first))
+	// A turn can end between the end of a job and the new list of those that run.
+	r.must(r.Runs([]Held{{ID: "job:call_1", Name: "command `make`", State: HeldRuns}}))
 	r.must(r.Runs(nil))
-	want("after a job that ran has ended", second, third, first)
+	want("after a job that ran has ended", first, second, third)
 	r.must(r.Hold(second))
 	r.Held()[0] = Held{ID: "changed"}
-	want("after a change of an answer", second, third, first)
+	want("after a change of an answer", first, second, third)
 	r.must(r.Release("job:call_1", "job:call_3"))
 	r.reopen()
 	want("after a release", second)

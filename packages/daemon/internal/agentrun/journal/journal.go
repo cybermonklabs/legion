@@ -364,19 +364,27 @@ func (j *Journal) Hold(jobs ...Held) error {
 	})
 }
 
-// Runs records that these jobs run on, and that no other one does.
+// Runs records that these jobs run on, and that no other one does. A job whose end Hold recorded does not
+// run, also when the caller's list is older than that end.
 func (j *Journal) Runs(jobs []Held) error {
 	return j.change(func(s *state, _ time.Time) error {
-		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool { return held.State == HeldRuns })
-		s.hold(jobs)
+		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool {
+			return held.State == HeldRuns && !slices.ContainsFunc(jobs, held.is)
+		})
+		s.hold(slices.DeleteFunc(slices.Clone(jobs), func(job Held) bool {
+			i := slices.IndexFunc(s.Held, job.is)
+			return i >= 0 && s.Held[i].State != HeldRuns
+		}))
 		return nil
 	})
 }
 
+func (h Held) is(other Held) bool { return h.ID == other.ID }
+
 func (s *state) hold(jobs []Held) {
 	for _, job := range jobs {
 		job.Name = short(job.Name)
-		if i := slices.IndexFunc(s.Held, func(held Held) bool { return held.ID == job.ID }); i >= 0 {
+		if i := slices.IndexFunc(s.Held, job.is); i >= 0 {
 			s.Held[i] = job
 		} else {
 			s.Held = append(s.Held, job)
