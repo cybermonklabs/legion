@@ -62,7 +62,7 @@ def hold(selection, held):
     tests = ', '.join(sorted({bound_test(label) for label in bound}))
     print(f'::warning::Not judged: needs the build service: {len(bound)} shards of {tests}. One GitHub runner '
           f'cannot run them before the limit of "Build and test"; Main cache runs them after the merge. '
-          f'{Path(held).name} in this job\'s bazel-bep artifact lists them.')
+          f'{Path(held).name} in this job\'s bazel-bep-larger artifact lists them.')
 
 
 def main():

@@ -50,7 +50,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The job checks out the merge in `.worktrees/source` so the base's Bazel query ignores the second checkout.
   It refuses the run if the base or the merge tracks `.worktrees`.
   GitHub reports merge conflicts and does not start this job until they are resolved.
-  Bazel-diff selects the affected targets for `Main cache` and the merge bot.
+
+- Bazel-diff selects the affected targets for `Main cache` and the merge bot.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
   The full suite checks these cases after each merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.

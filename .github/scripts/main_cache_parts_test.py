@@ -4,6 +4,7 @@ import json
 import os
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -186,6 +187,17 @@ class MainGroupsTest(unittest.TestCase):
             self.assertEqual(sorted(others), (parts / 'daemon.txt').read_text().split())
             for index, name in enumerate(names):
                 self.assertEqual(sorted(shards)[index::8], (parts / f'{name}.txt').read_text().split())
+
+    def test_build_parts_keeps_the_runner_bound_shards_in_one_part(self):
+        test = '//packages/daemon/internal/daemon:daemon_test'
+        shards = [test] + [f'{test}_shard_{n}' for n in range(2, 113)]
+        with tempfile.TemporaryDirectory() as directory:
+            selection = Path(directory, 'selection')
+            selection.write_text(''.join(f'{label}\n' for label in reversed(shards + ['//packages/daemon/cmd/legion:legion_test'])))
+            ran = subprocess.run([sys.executable, '-I', str(SCRIPT), 'build-parts', str(selection), str(Path(directory, 'parts'))],
+                                 capture_output=True, text=True, check=True)
+            self.assertEqual(['daemon', 'runner-bound-1'], json.loads(ran.stdout))
+            self.assertEqual(sorted(shards), Path(directory, 'parts/runner-bound-1.txt').read_text().split())
 
     def test_a_full_selection_names_the_runner_bound_shards_of_their_package(self):
         package = '//packages/daemon/internal/daemon:'

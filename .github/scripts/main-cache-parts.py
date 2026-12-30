@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Divide main-cache.yaml's one selection of targets among the machines that build it.
 
-Usage: main-cache-parts.py divide SELECTION DIRECTORY
+Usage: main-cache-parts.py divide|build-parts SELECTION DIRECTORY
 
 SELECTION holds one target label a line, or the one line //... for every target. The script writes
 DIRECTORY/<part>.txt for each part that has a target and prints those parts as a JSON list, which
@@ -11,7 +11,9 @@ Expand the browser suite e2e_all before dividing targets: it includes those same
 The agent-session tests share a job with their control inventory.
 The runner-bound tests of .github/scripts/ci-larger-parts.py, the shards that one runner cannot finish,
 go to the parts runner-bound-1 to runner-bound-K, dealt as its hosted_parts() deals them. Those jobs
-test every size of test; the others run only the small tests.
+test every size of test; the others run only the small tests. build-parts, for disk-cache.yaml,
+which builds the parts one after another on one machine and runs no test, puts them all in
+runner-bound-1 instead, so that it builds their test binary once.
 A target below no named directory belongs to `rest`, so a new package needs no edit here.
 It fails, and prints no list, unless the files hold each selected target exactly once.
 
@@ -148,14 +150,15 @@ def check(selected, directory):
         sys.exit('\n'.join(f'::error::{directory}: {problem}' for problem in sorted(problems)))
 
 
-def divide(selection, directory):
+def divide(selection, directory, split_bound=True):
     parts = {}
     selected = targets(selection)
     bound = {label for label in selected if LARGER['bound_test'](label)}
     for label in selected:
         if label not in bound:
             parts.setdefault(part_of(label), []).append(label)
-    for number, labels in enumerate(LARGER['hosted_parts'](bound), 1):
+    bound_parts = LARGER['hosted_parts'](bound) if split_bound else [sorted(bound)] if bound else []
+    for number, labels in enumerate(bound_parts, 1):
         parts[f'{BOUND}-{number}'] = labels
     directory.mkdir()
     for part, labels in (parts or {REST: []}).items():
@@ -166,6 +169,6 @@ def divide(selection, directory):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 4 or sys.argv[1] != 'divide':
+    if len(sys.argv) != 4 or sys.argv[1] not in ('divide', 'build-parts'):
         sys.exit(__doc__)
-    divide(Path(sys.argv[2]), Path(sys.argv[3]))
+    divide(Path(sys.argv[2]), Path(sys.argv[3]), split_bound=sys.argv[1] == 'divide')

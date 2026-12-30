@@ -75,7 +75,7 @@ class HoldTest(unittest.TestCase):
         self.assertEqual(''.join(f'{label}\n' for label in labels if label in DAEMON), self.held.read_text())
         self.assertTrue(printed.startswith(WARNING), printed)
         self.assertIn('Main cache runs them after the merge', printed)
-        self.assertIn("not-judged.txt in this job's bazel-bep artifact", printed)
+        self.assertIn("not-judged.txt in this job's bazel-bep-larger artifact", printed)
 
     def test_a_selection_of_runner_bound_shards_alone_becomes_empty(self):
         self.hold(['@@' + TEST, f'{TEST}_shard_7'])
