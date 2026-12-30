@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The secrets broker refuses an enrollment that states a session name Envoy cannot address, such
+  as one holding a `.`, with `400 SESSION_INVALID`. The broker sends the receipt for a request to
+  the session its enrollment records, through Envoy, and Envoy refuses to send to such a name, so
+  that session got no receipt. A name with no `.` that the broker took before, it still takes.
+time: 2026-12-30T04:19:48Z

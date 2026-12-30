@@ -304,6 +304,29 @@ func TestAnEnrolmentStatingAnUnusableSessionNameIsRefused(t *testing.T) {
 	}
 }
 
+// The broker sends a request's receipt to the session its enrollment records, through Envoy, and
+// Envoy sends to no session whose name holds a '.' (natsgrant.SessionToken, the rule the listener
+// holds a send's target to). An enrolment stating such a name would record a session that gets no
+// receipt, so it is refused, and the refusal says why; a name Envoy can address still enrolls.
+func TestAnEnrolmentStatingASessionNameEnvoyCannotAddressIsRefused(t *testing.T) {
+	r := newPodPersonRig(t)
+	ctx := context.Background()
+	box := mintCredential(t, r.svc, str(adaPerson), nil, "devbox")
+	for _, name := range []string{"a.b", "ada.devbox", "ada-devbox."} {
+		enr, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str(name)})
+		if !errors.Is(err, ErrSessionInvalid) || !strings.Contains(err.Error(), "a name Envoy can address") {
+			t.Errorf("Create(ada's box, stating %q) = enrollment %s, %v; want ErrSessionInvalid saying the name must be one Envoy can address", name, enr.ID, err)
+		}
+	}
+	enr, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str("ada-devbox")})
+	if err != nil {
+		t.Fatalf("Create(ada's box, stating ada-devbox) = %v, want it enrolled", err)
+	}
+	if got := r.sessionOf(t, enr.ID); got != "ada-devbox" {
+		t.Fatalf("ada's box enrolled under session %q, want ada-devbox", got)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestPeoplesPodsOfOneAccountAreSessionsOfTheirUIDs(t *testing.T) {
 	r := newPodPersonRig(t)

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 var (
@@ -43,7 +44,7 @@ var (
 	ErrPodTokenRequired       = errors.New("a pod enrollment's renewal must carry its projected token")
 	ErrPodSelfEnrollOnly      = errors.New("a pod's own machine login enrols that pod alone")
 	ErrPodSelfEnrollNoSession = errors.New("a pod enrolling itself states no session name")
-	ErrSessionInvalid         = errors.New("an enrolment's session name must be usable as a session: " + exchange.SessionRule)
+	ErrSessionInvalid         = errors.New("an enrolment's session name must be usable as a session: " + exchange.SessionRule + "; it must also be a name Envoy can address, with no '.', since the broker sends that session its receipts through Envoy")
 	ErrSessionReserved        = errors.New("a session name opening " + oauthwire.PersonPodSessionPrefix + " is the broker's name for a person's pod, which no enrolment states for itself")
 	ErrPodNotLaunched         = errors.New("this machine login does not launch the pods of that service account")
 	ErrMachineLoginEnded      = errors.New("the machine login that enrolled this session has ended")
@@ -386,7 +387,10 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	if in.SessionID != nil && exchange.PersonPodNamed(*in.SessionID) {
 		return Enrollment{}, ErrSessionReserved
 	}
-	if in.SessionID != nil && *in.SessionID != "" && !exchange.ValidSession(*in.SessionID) {
+	// The broker sends the receipt for a request to the session its enrollment records, through
+	// Envoy, so that name must be one Envoy sends to: natsgrant.SessionToken, the rule the listener
+	// holds a send's target to. A name with a '.' passes the exchange's rule and not that one.
+	if in.SessionID != nil && *in.SessionID != "" && (!exchange.ValidSession(*in.SessionID) || !natsgrant.SessionToken(*in.SessionID)) {
 		return Enrollment{}, ErrSessionInvalid
 	}
 	if in.Operator != nil && (cred.Operator == nil || record.CanonicalLogin(*in.Operator) != *cred.Operator) {
