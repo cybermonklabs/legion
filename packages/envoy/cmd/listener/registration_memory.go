@@ -4,6 +4,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -33,6 +34,7 @@ const (
 	causeFormerHolderUnnarrowed
 	causeLeftOutTopic
 	causeInterestRowHeld
+	causeTrustEnded
 )
 
 type causeReach uint8
@@ -57,7 +59,7 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "requestPrincipal, registeringProjects, brokerCaller, session.Admission.Holds", reaches: reachDecision},
 	{cause: causeAdmissionMoved, what: "the admission does not hold, or the known record's leader no longer stands at the admission's revision: another principal's admission and its clear among them",
 		arises: "session.KnownSessions.AdmitRegistration and LeaderHoldsAdmission, read last", reaches: reachDecision},
-	{cause: causeNothingKept, what: "nothing kept: a first registration, a listener restart, a mark, a 503 after registrationPlanAttempts, any answer but 200",
+	{cause: causeNothingKept, what: "nothing kept: a first registration, a listener restart, the first registration whose consumer this process does not know to be its own create, a mark, a 503 after registrationPlanAttempts, any answer but 200",
 		arises: "the listener's own memory of the session", reaches: reachLocal},
 	{cause: causeEntryWrittenByAnother, what: "the entry written by another writer: a role claim's PutClearingGap, an edge renewal, a gap mark set or cleared, a delete or a reap on any listener, a lapse",
 		arises: "session.SessionRegistry's other writes and deletes", reaches: reachRevision},
@@ -95,6 +97,8 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "storedRowFilter, skipLeftOutInterest, carriedFor", reaches: reachRevision | reachDecision},
 	{cause: causeInterestRowHeld, what: "a rebuild of the session's consumer filter held over an interest row the bucket lost or this build cannot decode",
 		arises: "any listener's held rebuild (holdForMissingRow), which marks the session and asks for the entry's rewrite (filterUnconfirmed, sessionRewrites)", reaches: reachLocal | reachRevision},
+	{cause: causeTrustEnded, what: "a kept registration as old as registrationTrustedFor allows its session, once the hub answers the reads that a full registration needs: a filter update that got no answer, on this listener or another, can change the consumer's filter late and move no revision",
+		arises: "the listener's clock (keptRegistration.trusted) and the hub's answer (hubAnswers)", reaches: reachDecision},
 }
 
 type subscribeFieldClass int
@@ -152,6 +156,20 @@ type keptRegistration struct {
 	machineID   string
 	registered  registeredSession
 	uncaptured  map[string]struct{}
+	fullAt      time.Time
+}
+
+const (
+	registrationTrust       = 15 * time.Minute
+	registrationTrustSpread = 5 * time.Minute
+)
+
+func registrationTrustedFor(sessionID string) time.Duration {
+	return registrationTrust - sweepPhase(sessionID, registrationTrustSpread)
+}
+
+func (k *keptRegistration) trusted(now time.Time) bool {
+	return now.Sub(k.fullAt) < registrationTrustedFor(k.body.SessionID)
 }
 
 type registrationState struct {
@@ -162,6 +180,7 @@ type registrationState struct {
 type registrationMemory struct {
 	mu       sync.Mutex
 	sessions map[string]registrationState
+	met      map[string]struct{}
 }
 
 var registrationGeneration atomic.Uint64
@@ -190,6 +209,27 @@ func (m *registrationMemory) mark(sessionID string) {
 	m.mu.Unlock()
 }
 
+func (m *registrationMemory) meet(sessionID string, generation uint64, made bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessions[sessionID].generation != generation {
+		return false
+	}
+	if m.met == nil {
+		m.met = make(map[string]struct{})
+	}
+	_, before := m.met[sessionID]
+	m.met[sessionID] = struct{}{}
+	return before || made
+}
+
+func (m *registrationMemory) forget(sessionID string) {
+	m.mu.Lock()
+	delete(m.sessions, sessionID)
+	delete(m.met, sessionID)
+	m.mu.Unlock()
+}
+
 func (m *registrationMemory) forgetGeneration(sessionID string, generation uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -201,6 +241,7 @@ func (m *registrationMemory) forgetGeneration(sessionID string, generation uint6
 func (m *registrationMemory) clear() {
 	m.mu.Lock()
 	clear(m.sessions)
+	clear(m.met)
 	m.mu.Unlock()
 }
 

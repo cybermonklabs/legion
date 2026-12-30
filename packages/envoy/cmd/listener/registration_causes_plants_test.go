@@ -54,6 +54,7 @@ var causeRows = map[registrationCause]causeRow{
 	causeFormerHolderUnnarrowed:    {"FormerHolderUnnarrowed", plantFormerHolderUnnarrowed},
 	causeLeftOutTopic:              {"LeftOutTopic", plantLeftOutTopic},
 	causeInterestRowHeld:           {"InterestRowHeld", plantInterestRowHeld},
+	causeTrustEnded:                {"TrustEnded", plantTrustEnded},
 }
 
 const (
@@ -229,14 +230,10 @@ func plantNothingKept(t *testing.T) {
 		causeWant{path: causeFull, status: http.StatusConflict, reason: string(refusedNotRequested)})
 	c.fullThenUnchanged(t, s, "a refused registration, which kept nothing")
 
-	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
-	next := newCauseRig(t, c.url, false, causeRigConfig{})
-	c.a.relays.setOwned(false)
-	c.wire.syncRig(t, c.a.sessionConsumerRig)
-	next.relays.setOwned(true)
-	c.wire.awaitPull(t, s.consumer, from)
-	c.a = next
-	c.fullThenUnchanged(t, s, "a restart of the listener")
+	c.handOver(t, s, newCauseRig(t, c.url, false, causeRigConfig{}))
+	c.register(t, s, "the first registration after a restart of the listener, which finds the consumer there", wantFullPath)
+	c.fullThenUnchanged(t, s, "the first registration after a restart of the listener")
+	c.register(t, s, "the second heartbeat on the unchanged path after a restart of the listener", wantUnchangedPath)
 }
 
 func plantEntryWrittenByAnother(t *testing.T) {
@@ -317,6 +314,23 @@ func plantInterestRowHeld(t *testing.T) {
 	hold(b, "a second listener")
 	c.fullThenUnchanged(t, s, "a rebuild held over a missing interest row on a second listener")
 	requireRowStored("a second listener")
+}
+
+func plantTrustEnded(t *testing.T) {
+	c := newCauseCase(t, causeRigConfig{})
+	moment := c.trustClock()
+	s := newCauseSession(t, "trust", "notifications.team.causes")
+	c.keep(t, s)
+	trusted := registrationTrustedFor(s.id)
+	if trusted <= 10*time.Minute || trusted > 15*time.Minute {
+		t.Errorf("a kept registration of %s is trusted for %s, want more than 10 minutes and at most 15", s.id, trusted)
+	}
+	for _, registration := range []string{"the first kept registration", "the full registration after it"} {
+		moment.Advance(trusted - time.Nanosecond)
+		c.register(t, s, "the last heartbeat that trusts "+registration, wantUnchangedPath)
+		moment.Advance(time.Nanosecond)
+		c.fullThenUnchanged(t, s, "the end of the trust in "+registration)
+	}
 }
 
 func plantKnownRecordNotStored(t *testing.T) {

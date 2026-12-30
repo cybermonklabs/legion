@@ -59,7 +59,7 @@ start() {
   port=$((port + 1))
   mkdir -p -- "$work/$name/tmp" "$work/$name/outputs"
   env PATH="$work/bin:$PATH" ON_DISK="$work/$name/tmp" WHERE="$work/$name/where" TEST_SIZE="${size:-small}" \
-    TOTAL_MIB="${total:-1000}" PORT=$port PG_SHM="$in_memory" PG_SHM_MIB="$mib" \
+    TOTAL_MIB="${total:-1000}" PORT=$port PG_SHM="$in_memory" PG_SHM_MIB="$mib" PG_SHM_MEDIUM_MIB="${medium:-}" \
     PG_SERVER=server RUNFILES_DIR="$work" \
     TEST_TMPDIR="$own" TEST_UNDECLARED_OUTPUTS_DIR="$work/$name/outputs" \
     "$launcher" -c max_connections=9 2>"$work/$name/stderr" &
@@ -94,6 +94,15 @@ check "a test directory in memory keeps the server's files" "$(is "$directory" "
 
 size=medium start larger-test 1
 check "a larger test's server keeps its files in the test's directory" "$(is "$directory" "$work/larger-test/tmp")"
+check "and says that its server names no medium_shm_mib" "$(is "$(grep -c 'names no medium_shm_mib' "$work/larger-test/stderr")" 1)"
+size=medium medium=30 start medium-test 1
+check "a medium test's server that names medium_shm_mib keeps its files in memory, in a directory that names that reservation" "$(within "$directory" 30)"
+kill -TERM "$launched"
+wait "$launched" || true
+size=medium medium=2000 start medium-no-room 1
+check "without room for its medium reservation, it keeps them in the test's directory" "$(is "$directory" "$work/medium-no-room/tmp")"
+size=large medium=30 start large-test 1
+check "a large test's server keeps its files in the test's directory" "$(is "$directory" "$work/large-test/tmp")"
 
 GROW_MIB=20 start past-its-room 12
 past=$launched
