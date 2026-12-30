@@ -1933,40 +1933,72 @@ func TestTheV2AgentsPageTakesNoSessionsFromTheStoredAnswer(t *testing.T) {
 
 func TestAnAgentsPageThatJoinsAnEarlyFetchTakesNoSessionsFromTheStoredAnswer(t *testing.T) {
 	t.Parallel()
-	listenerURL, calls, release := apitest.HeldRosterListener(t)
-	sent := &storetest.SentStatements{}
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Store: storetest.SentStore(t, storetest.Open(t), sent), EnvoyURL: listenerURL, Clock: clocktest.Held(),
-	})
-	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = aheadTTL
-	seedStoredAnswer(t, served, withinTheLead)
-	setLastFetch(served, aheadFetch)
-	page := func() *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents", nil, "alice")
-	}
-	requireAgentsPage(t, page(), "within the lead", "ses-old")
-	apitest.AwaitCalls(t, calls, 1)
-	testserver.ExpireStoredRoster(t, served)
-	before := len(sent.Statements())
-	joined := make(chan *httptest.ResponseRecorder, 1)
-	go func() { joined <- page() }()
-	awaitRosterWaits(t, served, calls, 1)
-	release()
-	requireAgentsPage(t, testwait.Receive(t, "the page that joined the early fetch to answer", joined), "past the early fetch", "ses-sre")
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("the listener saw %d calls, want the early fetch's 1", got)
-	}
-	reads := 0
-	for _, statement := range sent.Statements()[before:] {
-		if strings.Contains(statement.SQL, "route_roster") && !strings.Contains(statement.SQL, "insert into route_roster") {
-			reads++
-			if strings.Contains(statement.SQL, "sessions") {
-				t.Errorf("the page took the stored answer's sessions: %s", statement.SQL)
+	for _, row := range []struct {
+		name       string
+		fails      bool
+		calls      int32
+		statements []string
+	}{
+		{
+			name: "the early fetch answers", calls: 1,
+			statements: []string{core.RouteRosterStateQueryForTest, core.StoreRouteRosterQueryForTest},
+		},
+		{
+			name: "the early fetch fails and the page's own answers", fails: true, calls: 2,
+			statements: []string{
+				core.RouteRosterStateQueryForTest, core.RouteRosterStateQueryForTest,
+				core.RouteRosterStateQueryForTest, core.StoreRouteRosterQueryForTest,
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			gate := make(chan struct{})
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/sessions" {
+					http.NotFound(w, r)
+					return
+				}
+				if calls.Add(1) == 1 {
+					<-gate
+					if row.fails {
+						http.Error(w, "listener restarting", http.StatusServiceUnavailable)
+						return
+					}
+				}
+				_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
+			}))
+			var once sync.Once
+			release := func() { once.Do(func() { close(gate) }) }
+			testcleanup.Add(t, listener.Close)
+			testcleanup.Add(t, release)
+			sent := &storetest.SentStatements{}
+			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+				Store: storetest.SentStore(t, storetest.Open(t), sent), EnvoyURL: listener.URL, Clock: clocktest.Held(),
+			})
+			served.Rosters.Ttl = aheadTTL
+			seedStoredAnswer(t, served, withinTheLead)
+			setLastFetch(served, aheadFetch)
+			page := func() *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents", nil, "alice")
 			}
-		}
-	}
-	if reads != 1 {
-		t.Errorf("the page read the stored answer %d times, want 1, before it joined the fetch whose answer it takes", reads)
+			requireAgentsPage(t, page(), "within the lead", "ses-old")
+			apitest.AwaitCalls(t, &calls, 1)
+			testserver.ExpireStoredRoster(t, served)
+			before := sent.StatementCount()
+			joined := make(chan *httptest.ResponseRecorder, 1)
+			go func() { joined <- page() }()
+			awaitRosterWaits(t, served, &calls, 1)
+			release()
+			requireAgentsPage(t, testwait.Receive(t, "the page that joined the early fetch to answer", joined), "past the early fetch", "ses-sre")
+			if got := calls.Load(); got != row.calls {
+				t.Fatalf("the listener saw %d calls, want %d", got, row.calls)
+			}
+			if got := rosterStatementsSince(sent, before); !slices.Equal(got, row.statements) {
+				t.Errorf("the page that joined the early fetch and the fetches it waited on sent %q, want %q: no read of the stored answer's sessions", got, row.statements)
+			}
+		})
 	}
 }
 

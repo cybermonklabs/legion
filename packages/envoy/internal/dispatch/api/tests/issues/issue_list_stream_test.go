@@ -2706,7 +2706,7 @@ func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
 			t.Fatalf("seed stale route_roster: %v", err)
 		}
 		core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Lock()
-		core.RosterCacheBuiltForTest(api.ServerRostersForTest(served)).Sent = time.Time{}
+		(*core.RosterCacheBuiltSentForTest(api.ServerRostersForTest(served))) = time.Time{}
 		core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Unlock()
 	}
 
@@ -3241,7 +3241,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 				roster.Down.Store(tc.listenerDown)
 				testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
 				core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Lock()
-				core.RosterCacheBuiltForTest(api.ServerRostersForTest(served)).Sent = time.Time{}
+				(*core.RosterCacheBuiltSentForTest(api.ServerRostersForTest(served))) = time.Time{}
 				core.RosterCacheMuForTest(api.ServerRostersForTest(served)).Unlock()
 				if _, err := database.Pool.Exec(t.Context(), `delete from route_roster`); err != nil {
 					t.Fatalf("clear route_roster: %v", err)

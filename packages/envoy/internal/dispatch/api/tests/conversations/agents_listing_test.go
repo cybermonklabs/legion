@@ -54,7 +54,7 @@ func TestAgentsListWritesWhatWriteJSONWroteForItsRowsOnEveryRoster(t *testing.T)
 	holdAgentActivity(t, database, second)
 	requireAgentsListAnswered(t, list(), agentsListBeforeTheListing(core.RouteRosterSessionsForTest(&fetched), second), "the listener's answer, listed again")
 
-	sent := fetched.Sent
+	sent := fetched.SentAt()
 	for _, row := range []struct {
 		what       string
 		sessions   []envoy.Session
@@ -76,8 +76,8 @@ func TestAgentsListWritesWhatWriteJSONWroteForItsRowsOnEveryRoster(t *testing.T)
 			}
 			sent = sent.Add(time.Second)
 			core.ServerStoreRouteRosterForTest(served.Server, t.Context(), sent, roster)
-			if kept := builtRouteRoster(served); !kept.Sent.Equal(sent) {
-				t.Fatalf("%s: the server holds the roster sent at %s, want the one stored at %s", what, kept.Sent, sent)
+			if kept := builtRouteRoster(served); !kept.SentAt().Equal(sent) {
+				t.Fatalf("%s: the server holds the roster sent at %s, want the one stored at %s", what, kept.SentAt(), sent)
 			}
 			fractions := map[int]bool{}
 			for index, kept := range []map[string]api.AgentActivityForTest{first, second} {

@@ -1482,9 +1482,9 @@ const threadSightMarks = 10000
 // TestTheV2MarksPageListsAndCountsOnlyTheThreadsItsCallerSees: three people each hold a mark on the
 // same 10,000 threads, half of them in a private project, and one message mark. One is on that
 // project's access list, one is not, and one is a restricted member who sees no project. Every page
-// lists the threads its caller sees and no other, its total counts them alone, and it reads at most
-// its page of rows of user_threads on both plans, so neither the count nor the walk past the
-// threads it leaves out fetches a row.
+// lists the threads its caller sees and no other, its total counts them alone, and on a vacuumed
+// table it reads at most its page of rows of user_threads on both plans, so neither the count nor
+// the walk past the threads it leaves out fetches a row there.
 func TestTheV2MarksPageListsAndCountsOnlyTheThreadsItsCallerSees(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
