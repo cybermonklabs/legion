@@ -10,7 +10,6 @@ import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import {
   type FetchStatus,
   hashKey,
-  type InfiniteData,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
@@ -28,7 +27,21 @@ import {
   useState,
 } from "react";
 
-import { api } from "../../api/client";
+import {
+  discardIssueListDetails,
+  isIssueListRefusal,
+  ISSUE_LIST_PAGE_LIMIT,
+  issueListCanRetry,
+  issueListsKey,
+  issueRanksKey,
+  type IssuesPage,
+  type IssuesPages,
+  type ListKey,
+  type ListPosition,
+  nextIssueListPosition,
+  nextIssuesOffset,
+  readIssuesPage,
+} from "../../api/issue-list";
 import { whoAmIQuery } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
 import {
@@ -67,7 +80,7 @@ import { IssuesAcrossControls } from "./IssuesAcrossControls";
 import { useIssuesAcrossPreview } from "./IssuesAcrossPreference";
 import { acrossParams, type IssuesAcrossParams, useIssuesAcrossAddress } from "./issues-across-address";
 import { type IssueRanks, useIssuesAcrossRank } from "./issues-across-rank";
-import { type IssuesPage, type ListKey, type ListPosition, listIssues, listMoveCache } from "./list-move-cache";
+import { listIssues, listMoveCache } from "./list-move-cache";
 import {
   INITIAL_PAGING,
   type ListQueryStatus,
@@ -79,7 +92,6 @@ import {
 import { RankedIssueRow } from "./RankedIssueRow";
 import { useIssuePageRefresh } from "./useIssuePageRefresh";
 
-const PAGE_SIZE = 100;
 const NEAR_END_ROWS = 20;
 const COLUMNS = [
   "status", "key", "title", "project", "priority", "labels", "claim", "created",
@@ -109,21 +121,6 @@ const NO_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_MOVES: ReadonlySet<string> = new Set();
 const RankContext = createContext<IssueRanks | undefined>(undefined);
 const ignoreTableChange = () => {};
-
-function nextIssuesOffset(page: IssuesPage): number | undefined {
-  if (page.next_cursor === null) return undefined;
-  const shown = (page.items ?? []).length;
-  const next = page.offset + shown;
-  return shown === 0 || page.total === null || next >= page.total ? undefined : next;
-}
-
-function nextPosition(page: IssuesPage): ListPosition | undefined {
-  const offset = nextIssuesOffset(page);
-  if (offset === undefined || page.next_cursor === undefined || page.next_cursor === null) {
-    return offset;
-  }
-  return { offset, cursor: page.next_cursor };
-}
 
 function IssueRankMark({ issueKey }: { issueKey: string }): ReactNode {
   const rank = useContext(RankContext);
@@ -170,7 +167,7 @@ function IssuesAcrossTable({
     layout.responsive.compact,
     ignoreTableChange,
     COLUMN_LAYOUT,
-    {}
+    { firstTitleElementTiming: "issues-list-first-row" }
   );
   const columns = useMemo(
     () =>
@@ -409,35 +406,41 @@ function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
   const openOnly = params.open === true;
   const listKey = useMemo<ListKey>(() => {
     if (openOnly && params.sort === "rank" && Object.keys(params).length === 2) {
-      return ["issues-across", viewer, "open-rank"];
+      return [...issueListsKey, viewer, "open-rank"];
     }
-    return ["issues-across", viewer, JSON.stringify(params), params.pinned ? "pinned" : "filtered"];
+    return [...issueListsKey, viewer, JSON.stringify(params), params.pinned ? "pinned" : "filtered"];
   }, [openOnly, params, viewer]);
   const client = useQueryClient();
   useEffect(
     () => () => {
       client.removeQueries({ queryKey: listKey, exact: true });
-      client.removeQueries({ queryKey: ["issues-across-rank", viewer], type: "inactive" });
+      client.removeQueries({ queryKey: [...issueRanksKey, viewer], type: "inactive" });
     },
     [client, listKey, viewer]
   );
   const issues = useInfiniteQuery<
     IssuesPage,
     Error,
-    InfiniteData<IssuesPage, ListPosition>,
+    IssuesPages,
     ListKey,
     ListPosition
   >({
-    getNextPageParam: nextPosition,
-    initialPageParam: 0 as ListPosition,
+    getNextPageParam: nextIssueListPosition,
+    initialPageParam: 0,
     queryKey: listKey,
-    queryFn: async ({ pageParam }) => {
-      const position = typeof pageParam === "number" ? { offset: pageParam } : { cursor: pageParam.cursor };
-      const page = await api.get("/api/v2/issues", {}, { limit: PAGE_SIZE, ...position, ...params });
-      // The paging reducer tracks local row positions; a keyset response has no server offset.
-      return typeof pageParam === "number" ? page : { ...page, offset: pageParam.offset };
+    queryFn: async ({ pageParam, signal }) => {
+      try {
+        return await readIssuesPage(ISSUE_LIST_PAGE_LIMIT, pageParam, params, signal);
+      } catch (error) {
+        if (!signal.aborted && isIssueListRefusal(error)) {
+          client.getQueryCache().find({ queryKey: listKey, exact: true })?.setState({ data: undefined });
+          discardIssueListDetails(client, viewer);
+        }
+        throw error;
+      }
     },
     refetchOnWindowFocus: false,
+    retry: (count, error) => issueListCanRetry(client, listKey, count, error),
     staleTime: 0,
   });
   useIssuePageRefresh(client, listKey, issues.data);
@@ -445,7 +448,7 @@ function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
   const { fetchNextPage } = issues;
   const loadMore = useCallback(() => fetchNextPage({ cancelRefetch: false }), [fetchNextPage]);
   const listNow = useCallback(() => {
-    const pages = client.getQueryData<InfiniteData<IssuesPage, ListPosition>>(listKey)?.pages ?? [];
+    const pages = client.getQueryData<IssuesPages>(listKey)?.pages ?? [];
     const last = pages.at(-1);
     const keys = new Set<string>();
     for (const page of pages) {

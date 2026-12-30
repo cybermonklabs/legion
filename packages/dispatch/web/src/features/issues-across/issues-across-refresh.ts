@@ -1,11 +1,8 @@
-import { hashKey, type InfiniteData, type Query, type QueryClient } from "@tanstack/react-query";
-import type { Json200, Op } from "../../api/paths";
+import { hashKey, type Query, type QueryClient } from "@tanstack/react-query";
+import { issueListsKey, issuePageReadsKey, type IssuesPages } from "../../api/issue-list";
 import { owesRefresh, type RefreshTarget, refreshQueries } from "../../api/query-refresh";
 import { deliveryRankTarget, pageRankKey } from "./issues-across-rank";
 
-type IssuesPage = Json200<Op<"/api/v2/issues", "get">>;
-type IssuesPages = InfiniteData<IssuesPage, number>;
-const listQueryPrefix = ["issues-across"] as const;
 const rankWaitingForList = new WeakSet<Query>();
 
 interface IssueListEvent {
@@ -19,7 +16,7 @@ interface IssueListEvent {
 
 export function issuesAcrossListTarget(key: string, changesList = false): RefreshTarget {
   return {
-    queryKey: listQueryPrefix,
+    queryKey: issueListsKey,
     when: (data, query) =>
       query.queryKey[3] !== undefined ||
       changesList ||
@@ -96,7 +93,7 @@ export function issuesAcrossTargets({
           item.items?.some((issue) => issue.key === key)
         );
         if (page === undefined) return false;
-        const queryKey = ["issues-page-live", list.queryKey[1], page.offset];
+        const queryKey = [...issuePageReadsKey, list.queryKey[1], page.offset];
         if (client.getQueryCache().findAll({ queryKey, type: "active" }).length === 0) return true;
         refreshQueries(client, [{ queryKey }]);
         return false;
@@ -119,7 +116,7 @@ export function issuesAcrossTargets({
         if (rankTarget.when?.(data, rank, client) !== true) return false;
         const list = client?.getQueryCache().find({
           exact: false,
-          queryKey: listQueryPrefix,
+          queryKey: issueListsKey,
           predicate: (query) => query.isActive(),
         });
         if (client === undefined || list === undefined) return true;

@@ -1,12 +1,7 @@
-import type { InfiniteData, QueryClient } from "@tanstack/react-query";
-import type { Json200, Op } from "../../api/paths";
+import type { Query, QueryClient } from "@tanstack/react-query";
+import type { IssuesPage, IssuesPages, ListKey } from "../../api/issue-list";
 
-export type IssuesPage = Json200<Op<"/api/v2/issues", "get">>;
 export type ListIssue = NonNullable<IssuesPage["items"]>[number];
-export type ListPosition = number | { offset: number; cursor: string };
-type ListData = InfiniteData<IssuesPage, ListPosition>;
-
-export type ListKey = readonly ["issues-across", string, string, ("filtered" | "pinned")?];
 
 export function listIssues(pages: readonly IssuesPage[]): ListIssue[] {
   const byKey = new Map<string, ListIssue>();
@@ -17,25 +12,49 @@ export function listIssues(pages: readonly IssuesPage[]): ListIssue[] {
 }
 
 export function listMoveCache(client: QueryClient, queryKey: ListKey) {
-  const original = client.getQueryCache().find({ queryKey, exact: true });
+  const cache = client.getQueryCache();
+  let original: Query | undefined;
+  let placed: IssuesPages | undefined;
   return {
     queryKey,
-    read: () => client.getQueryData<ListData>(queryKey),
-    rows: (snapshot: ListData) => listIssues(snapshot.pages),
-    place: (snapshot: ListData, rows: readonly ListIssue[]) => {
+    read: () => client.getQueryData<IssuesPages>(queryKey),
+    rows: (snapshot: IssuesPages) => listIssues(snapshot.pages),
+    place: (snapshot: IssuesPages, rows: readonly ListIssue[]) => {
+      original = cache.find({ queryKey, exact: true });
       const replacements = new Map(listIssues(snapshot.pages).map(({ key }, i) => [key, rows[i]]));
-      const pages = snapshot.pages.map((page) =>
-        page.items
-          ? { ...page, items: page.items.map((issue) => replacements.get(issue.key) ?? issue) }
-          : page
-      );
-      client.setQueryData(queryKey, { ...snapshot, pages });
+      const pages = snapshot.pages.map((page) => {
+        const items = page.items?.map((issue) => replacements.get(issue.key) ?? issue);
+        return items?.some((item, index) => item !== page.items?.[index])
+          ? { ...page, items }
+          : page;
+      });
+      placed = client.setQueryData<IssuesPages>(queryKey, { ...snapshot, pages });
     },
-    restore: (snapshot: ListData) => {
-      // A refusal can arrive after the reader left or a different login opened this page.
-      if (original !== undefined && client.getQueryCache().get(original.queryHash) === original) {
-        client.setQueryData(queryKey, snapshot);
+    restore: (snapshot: IssuesPages) => {
+      const current = client.getQueryData<IssuesPages>(queryKey);
+      if (
+        original === undefined ||
+        placed === undefined ||
+        current === undefined ||
+        cache.get(original.queryHash) !== original
+      ) {
+        return;
       }
+
+      const optimisticPages = placed.pages;
+      const changed = snapshot.pages.flatMap((page, index) =>
+        page === optimisticPages[index] ? [] : [{ page, index }]
+      );
+      if (
+        changed.length === 0 ||
+        changed.some(({ index }) => current.pages[index] !== optimisticPages[index])
+      ) {
+        return;
+      }
+
+      const pages = current.pages.slice();
+      for (const { page, index } of changed) pages[index] = page;
+      client.setQueryData(queryKey, { ...current, pages });
     },
   };
 }

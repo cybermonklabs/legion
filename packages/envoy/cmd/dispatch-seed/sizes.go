@@ -1,10 +1,49 @@
 package main
 
 import (
+	"flag"
+	"fmt"
 	"math"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+type sizeCounts struct {
+	Projects int
+	Issues   int
+}
+
+const (
+	defaultIssueCount = 20_000
+	maxSeedProjects   = 999_999
+	maxSeedIssues     = defaultIssueCount * int(maxScale)
+)
+
+func addSizeFlags(flags *flag.FlagSet) *sizeCounts {
+	counts := new(sizeCounts)
+	flags.IntVar(&counts.Projects, "projects", 0, "exact project count, 1 to 999999; default 10")
+	flags.IntVar(&counts.Issues, "issues", 0, "exact issue count, 1 to 20000000; default 20000 times scale")
+	return counts
+}
+
+func (counts sizeCounts) refusal(flags *flag.FlagSet) error {
+	var err error
+	flags.Visit(func(f *flag.Flag) {
+		var count, most int
+		switch f.Name {
+		case "projects":
+			count, most = counts.Projects, maxSeedProjects
+		case "issues":
+			count, most = counts.Issues, maxSeedIssues
+		default:
+			return
+		}
+		if err == nil && (count < 1 || count > most) {
+			err = fmt.Errorf("--%s must be 1 to %d, not %d", f.Name, most, count)
+		}
+	})
+	return err
+}
 
 type sizes struct {
 	Scale float64
@@ -71,12 +110,16 @@ const (
 )
 
 func newSizes(scale float64) sizes {
+	return newSizesWithCounts(scale, sizeCounts{})
+}
+
+func newSizesWithCounts(scale float64, counts sizeCounts) sizes {
 	at := func(full int) int { return scaled(full, scale) }
 	s := sizes{
 		Scale:                scale,
 		Projects:             10,
 		BigProjectIssues:     at(8_000),
-		Issues:               at(20_000),
+		Issues:               at(defaultIssueCount),
 		BlockedBy:            at(19_800),
 		HubLinks:             99,
 		Documents:            at(40_000),
@@ -109,6 +152,16 @@ func newSizes(scale float64) sizes {
 		LegionAdmissionBlocks: at(1_200),
 		LegionStrayFilings:    at(1_000),
 	}
+	if counts.Projects != 0 {
+		s.Projects = counts.Projects
+	}
+	if counts.Issues != 0 {
+		s.Issues = counts.Issues
+		s.BigProjectIssues = max(1, s.Issues*2/5)
+	}
+	if s.Projects == 1 {
+		s.BigProjectIssues = s.Issues
+	}
 	if s.Documents < s.Issues {
 		s.Documents = s.Issues
 	}
@@ -124,9 +177,7 @@ func newSizes(scale float64) sizes {
 	if least := s.ManyVersionDocuments*versionsPerManyVersionDocument + (s.Documents - s.ManyVersionDocuments); s.Versions < least {
 		s.Versions = least
 	}
-	if room := s.BigProjectIssues - 1; room < s.HubLinks {
-		s.HubLinks = max(room, 1)
-	}
+	s.HubLinks = min(s.HubLinks, s.BigProjectIssues-1)
 	if s.BlockedBy < s.HubLinks {
 		s.BlockedBy = s.HubLinks
 	}

@@ -5,13 +5,16 @@ import {
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
+import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { answerRequests } from "../../__tests__/network";
+import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { liveSocketFor } from "../../api/live-socket";
 import { whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent, IssueSummary } from "../../api/types";
@@ -67,7 +70,8 @@ function renderPage(
     }),
   holdReread?: Promise<void>,
   failRead?: (offset: number) => boolean,
-  onRead?: (search: string) => void
+  onRead?: (search: string) => void,
+  listReply?: (params: URLSearchParams) => Response
 ) {
   const reads: string[] = [];
   const rankReads: string[][] = [];
@@ -77,6 +81,7 @@ function renderPage(
       reads.push(query.search);
       onRead?.(query.search);
       if (reads.length > 1) await holdReread;
+      if (listReply !== undefined) return listReply(query.searchParams);
       const offset = Number(query.searchParams.get("offset"));
       if (failRead?.(offset) === true) {
         return Response.json({ code: "INTERNAL", error: "Read failed" }, { status: 500 });
@@ -124,6 +129,284 @@ function issueWrite(type: IssueWrite["type"], payload: IssueWrite["payload"]): I
     type,
   };
 }
+
+test("an access change clears displayed rows and rank while an older list answer is still out", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  const hidden = issue("AA-2");
+  const visible = issue("BB-1");
+  const { client, rankReads } = renderPage([hidden, visible], (keys) =>
+    Response.json({
+      order: keys.map((key) => ({
+        done_boundary: [],
+        inherits: key === "BB-1" && keys.includes("AA-2"),
+        issue: key,
+        rank_chain: [],
+        rank_inputs: keys.includes("AA-2") ? ["AA-2"] : [],
+        rank_source: keys.includes("AA-2") ? "AA-2" : undefined,
+      })),
+      read_at: hidden.updated_at,
+      stack_lending: [],
+    })
+  );
+  expect(await screen.findByText(/^Ranked by/)).toBeVisible();
+  expect(screen.getByRole("row", { name: "AA-2 Work AA-2" })).toBeVisible();
+
+  const old = Promise.withResolvers<void>();
+  const newRead = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  answerRequests(
+    http.get("/api/v2/issues", async ({ request }) => {
+      requests.push(new URL(request.url).search);
+      const former = requests.length === 1;
+      await (former ? old.promise : newRead.promise);
+      const items = former ? [hidden, visible] : [visible];
+      return Response.json({ items, limit: 100, offset: 0, total: items.length });
+    })
+  );
+  const sockets = installFakeLiveSockets();
+  const feed = renderHook(() => useEventFeed(), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  try {
+    const socket = sockets.latest();
+    act(() => socket.open());
+    const { sub } = socket.subscribed("events");
+    act(() => socket.receive({ type: "events_start", sub, since: "0", replay_complete: true }));
+    act(() => {
+      void client.refetchQueries({ queryKey: ["issues-across"] });
+    });
+    await waitFor(() => expect(requests).toHaveLength(1));
+    await act(async () => {
+      socket.receive({
+        type: "event",
+        sub,
+        id: "3",
+        event: {
+          actor: { kind: "user", id: "alice" },
+          created_at: hidden.updated_at,
+          id: 3,
+          issue_key: null,
+          notify: false,
+          payload: { change: "person_removed", project: "AA", visibility: "private" },
+          project: "AA",
+          seq: 3,
+          type: "project.access_changed",
+        },
+      });
+    });
+    expect(screen.queryByRole("table", { name: "Issues across projects" })).toBeNull();
+    expect(screen.queryByText(/^Ranked by/)).toBeNull();
+    await act(async () => old.resolve());
+    await waitFor(() =>
+      expect(requests).toEqual([
+        "?limit=100&offset=0&open=true&sort=rank",
+        "?limit=100&offset=0&open=true&sort=rank",
+      ])
+    );
+    expect(screen.queryByText("Work AA-2")).toBeNull();
+    expect(screen.queryByText(/^Ranked by/)).toBeNull();
+    await act(async () => newRead.resolve());
+    expect(await screen.findByRole("row", { name: "BB-1 Work BB-1" })).toBeVisible();
+    await waitFor(() => expect(rankReads).toEqual([["AA-2", "BB-1"], ["BB-1"]]));
+    expect(screen.queryByText("Work AA-2")).toBeNull();
+    expect(screen.queryByText(/^Ranked by/)).toBeNull();
+  } finally {
+    feed.unmount();
+    liveSocketFor(client).close();
+    sockets.restore();
+    old.resolve();
+    newRead.resolve();
+  }
+});
+
+test.each([
+  {
+    type: "project.access_changed",
+    project: "AA",
+    payload: { change: "person_removed", project: "AA", visibility: "private" },
+  },
+  { type: "access_group.changed", payload: { change: "updated", name: "archive-readers" } },
+] as const)("the project filter clears an old project name on $type before its replacement read answers", async (change) => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  const project = (key: string, name: string) => ({
+    key,
+    name,
+    created_at: issue(`${key}-1`).created_at,
+    gated_steps: [],
+    open_asks: 0,
+    proven_sessions: false,
+  });
+  const lost = project("AA", "Private archive");
+  const visible = project("BB", "Beta");
+  const old = Promise.withResolvers<void>();
+  const fresh = Promise.withResolvers<void>();
+  let reads = 0;
+  answerRequests(
+    http.get("/api/v1/projects", async () => {
+      reads += 1;
+      if (reads === 1) return Response.json([lost, visible]);
+      if (reads === 2) {
+        await old.promise;
+        return Response.json([lost, visible]);
+      }
+      await fresh.promise;
+      return Response.json([visible]);
+    })
+  );
+  const { client } = renderPage();
+  const sockets = installFakeLiveSockets();
+  const feed = renderHook(() => useEventFeed(), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  try {
+    const socket = sockets.latest();
+    act(() => socket.open());
+    const { sub } = socket.subscribed("events");
+    act(() => socket.receive({ type: "events_start", sub, since: "0", replay_complete: true }));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    const filter = within(await screen.findByRole("dialog", { name: "Filter" }));
+    await user.click(filter.getByRole("button", { name: "Project" }));
+    expect(await screen.findByRole("option", { name: "AA · Private archive" })).toBeVisible();
+
+    act(() => {
+      void client.refetchQueries({ queryKey: ["projects"], exact: true });
+    });
+    await waitFor(() => expect(reads).toBe(2));
+    await act(async () => {
+      socket.receive({
+        type: "event",
+        sub,
+        id: "3",
+        event: {
+          actor: { kind: "user", id: "alice" },
+          created_at: lost.created_at,
+          id: 3,
+          issue_key: null,
+          notify: false,
+          seq: 3,
+          ...change,
+        },
+      });
+    });
+    expect(screen.queryByRole("option", { name: "AA · Private archive" })).toBeNull();
+    expect(client.getQueryData(["projects"])).toBeUndefined();
+    await act(async () => old.resolve());
+    await waitFor(() => expect(reads).toBe(3));
+    expect(screen.queryByRole("option", { name: "AA · Private archive" })).toBeNull();
+    await act(async () => fresh.resolve());
+    expect(await screen.findByRole("option", { name: "BB · Beta" })).toBeVisible();
+    expect(screen.queryByRole("option", { name: "AA · Private archive" })).toBeNull();
+  } finally {
+    feed.unmount();
+    liveSocketFor(client).close();
+    sockets.restore();
+    old.resolve();
+    fresh.resolve();
+  }
+});
+
+test.each([403, 404, 503])(
+  "a %i list refresh refusal replaces previously visible rows and restarts at the first page on Retry",
+  async (status) => {
+    window.localStorage.setItem(PREVIEW_KEY, "on");
+    const before = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
+    const after = Array.from({ length: 101 }, (_, index) => issue(`BB-${index + 1}`));
+    const { client } = renderPage(before);
+    expect(await screen.findByRole("row", { name: "AA-1 Work AA-1" })).toBeVisible();
+    expect((await screen.findAllByText("Own delivery rank")).length).toBeGreaterThan(0);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Show more" }));
+    expect(await screen.findByText("101 open issues in board order.")).toBeVisible();
+    const requests: string[] = [];
+    answerRequests(
+      http.get("/api/v2/issues", ({ request }) => {
+        const search = new URL(request.url).searchParams;
+        requests.push(search.toString());
+        const offset = Number(search.get("offset"));
+        return requests.length === 1
+          ? Response.json({ code: "TEST_REFUSAL", error: "Read refused" }, { status })
+          : Response.json({
+              items: after.slice(offset, offset + 100),
+              limit: 100,
+              offset,
+              total: after.length,
+            });
+      })
+    );
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["issues-across"] });
+    });
+    expect(screen.queryByRole("table", { name: "Issues across projects" })).toBeNull();
+    expect(screen.queryByText("Own delivery rank")).toBeNull();
+    const failed = await screen.findByText("Could not load open issues.");
+    expect(failed).toBeVisible();
+    await userEvent.setup().click(screen.getByRole("button", { name: /^Retry$/ }));
+    expect(await screen.findByRole("row", { name: "BB-1 Work BB-1" })).toBeVisible();
+    expect(screen.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+    expect(requests).toEqual([
+      "limit=100&offset=0&open=true&sort=rank",
+      "limit=100&offset=0&open=true&sort=rank",
+    ]);
+  }
+);
+
+test("a refusal from a targeted cursor page refresh clears the displayed list", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  const first = Array.from({ length: 100 }, (_, index) => issue(`AA-${index + 1}`));
+  const tail = issue("BB-1");
+  const reads: (string | null)[] = [];
+  const { client } = renderPage(first, undefined, undefined, undefined, undefined, (params) => {
+    const cursor = params.get("cursor");
+    reads.push(cursor);
+    if (reads.length === 3) {
+      return Response.json({ code: "TEST_REFUSAL", error: "Read refused" }, { status: 503 });
+    }
+    return Response.json({
+      items: cursor === null ? first : [tail],
+      limit: 100,
+      offset: 0,
+      total: 101,
+      next_cursor: cursor === null ? "next-page" : null,
+    });
+  });
+  expect(await screen.findByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Show more" }));
+  expect(await screen.findByText("101 open issues in board order.")).toBeVisible();
+  await act(async () => {
+    refreshQueries(
+      client,
+      eventRefreshTargets(
+        issueWrite("issue.updated", {
+          ...tail,
+          ancestors: [],
+          changed: ["title"],
+          external_links: [],
+          number: 1,
+          project: "BB",
+        }),
+        "alice"
+      )
+    );
+  });
+  await waitFor(() => {
+    expect(reads).toEqual([null, "next-page", "next-page"]);
+    expect(client.isFetching()).toBe(0);
+  });
+  expect(screen.queryByRole("table", { name: "Issues across projects" })).toBeNull();
+  expect(screen.getByText("Could not load open issues.")).toBeVisible();
+});
+
+test("only the canonical title of the first listed issue carries the scale timing marker", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  renderPage();
+  const first = await screen.findByRole("link", { name: "BB-1 Work BB-1" });
+  const second = await screen.findByRole("link", { name: "AA-2 Work AA-2" });
+  const title = within(first).getByText("Work BB-1");
+  expect(title.tagName).toBe("SPAN");
+  expect(title).toHaveAttribute("elementtiming", "issues-list-first-row");
+  expect(within(second).getByText("Work AA-2")).not.toHaveAttribute("elementtiming");
+  expect(document.querySelectorAll('[elementtiming="issues-list-first-row"]')).toHaveLength(1);
+});
 
 test("the order of the rows follows board rank, not the keys sorted for the rank read", async () => {
   window.localStorage.setItem(PREVIEW_KEY, "on");

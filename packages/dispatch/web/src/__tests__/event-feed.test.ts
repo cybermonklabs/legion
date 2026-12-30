@@ -2352,16 +2352,30 @@ test("a priority.updated of a deleted priority refreshes a listing's first page 
 });
 
 test.each(["project.access_changed", "access_group.changed"] as const)(
-  "%s refreshes the cross-project list and its explanations together",
+  "%s schedules a new cross-project list read before reading new explanations",
   (kind) => {
     const client = new QueryClient();
     const list = ["issues-across", "alice", "open-rank"];
     const rank = ["issues-across-rank", "alice", ["PROJ-1"]];
+    const page = ["issues-page-live", "alice", 0, 0];
+    const projects = projectsQuery().queryKey;
     client.setQueryData(list, { pages: [{ items: [{ key: "PROJ-1" }] }] });
     client.setQueryData(rank, { order: [{ issue: "PROJ-1" }] });
+    client.setQueryData(page, { items: [{ key: "PROJ-1" }] });
+    client.setQueryData(projects, [{
+      created_at: eventsByType[kind].created_at,
+      gated_steps: [],
+      key: "PROJ",
+      name: "Project",
+      open_asks: 0,
+      proven_sessions: false,
+    }]);
     refreshQueries(client, eventRefreshTargets(eventsByType[kind], "alice"));
     expect(client.getQueryState(list)?.isInvalidated).toBe(true);
-    expect(client.getQueryState(rank)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(rank)?.isInvalidated).toBe(false);
+    expect(client.getQueryState(page)?.isInvalidated).toBe(false);
+    expect(client.getQueryState(projects)?.isInvalidated).toBe(true);
+    client.clear();
   }
 );
 
@@ -2391,8 +2405,8 @@ test.each(["merge_bot.group_recorded", "merge_window.stack_lending_changed"] as 
   }
 );
 
-test("an access_group.changed refreshes none of this page's reads and needs no owner", () => {
-  expect(refreshedReads(eventsByType["access_group.changed"])).toEqual([]);
+test("an access group change refreshes the project choices without a project owner in the event", () => {
+  expect(refreshedReads(eventsByType["access_group.changed"])).toEqual(["projects"]);
 });
 
 test("a github_repository.invalidated refreshes no reads and needs no artifact", () => {

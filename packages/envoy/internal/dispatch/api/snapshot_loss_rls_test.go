@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -181,6 +183,7 @@ func TestIssueListsStartAgainWithTheGrantsOfTheirSnapshot(t *testing.T) {
 	for _, path := range []string{
 		"/api/v2/issues", "/api/v2/issues?project=PUB", "/api/v2/issues?roots=true", "/api/v2/issues?priority=1", "/api/v2/issues?advances=none",
 		"/api/v2/issues?key=" + child.Key, "/api/v2/projects/PUB/issues",
+		"/api/v2/issues?sort=rank", "/api/v2/projects/PUB/issues?sort=rank",
 	} {
 		listed := decodeBody[page[displaymodel.IssueSummary]](t, afterTheLoss(path))
 		requireChild(path, listed.Items, listed.Total)
@@ -193,11 +196,155 @@ func TestIssueListsStartAgainWithTheGrantsOfTheirSnapshot(t *testing.T) {
 	if len(later) != 1 || later[0].Key != child.Key {
 		t.Errorf("%s answers %s, want the change of %s, which stands behind one that the caller lost", changed, jsonOf(later), child.Key)
 	}
-	seedExec(t, database, "make PRIV public again", `update projects set visibility = 'public' where key = 'PRIV'`)
-	hook.ran.Store(false)
-	hook.armed.Store(true)
-	if gone := issueWriteRequest(t, mounted, "bob", http.MethodGet, "/api/v2/projects/PRIV/issues", nil); gone.Code != http.StatusNotFound || !hook.ran.Load() {
-		t.Errorf("the list of a project lost during its read answers %d %s, want 404", gone.Code, cutBody(gone.Body.String()))
+	for _, path := range []string{"/api/v2/projects/PRIV/issues", "/api/v2/projects/PRIV/issues?sort=rank"} {
+		seedExec(t, database, "make PRIV public again", `update projects set visibility = 'public' where key = 'PRIV'`)
+		hook.ran.Store(false)
+		hook.armed.Store(true)
+		gone := issueWriteRequest(t, mounted, "bob", http.MethodGet, path, nil)
+		if code, _ := refusalOf(t, gone); gone.Code != http.StatusNotFound || code != "PROJECT_NOT_FOUND" || !hook.ran.Load() {
+			t.Errorf("%s lost its project during its read and answered %d %s, want 404 PROJECT_NOT_FOUND", path, gone.Code, cutBody(gone.Body.String()))
+		}
+	}
+}
+
+type snapshotIssueListPage struct {
+	Items      []issueListItemV2 `json:"items"`
+	Total      *int              `json:"total"`
+	NextCursor *string           `json:"next_cursor"`
+	Limit      int               `json:"limit"`
+	Offset     int               `json:"offset"`
+}
+
+func (p snapshotIssueListPage) keys() []string {
+	keys := make([]string, len(p.Items))
+	for i, item := range p.Items {
+		keys[i] = item.Key
+	}
+	return keys
+}
+
+func TestIssueListReferenceUsesTheGrantsOfItsSnapshot(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssueWriteProjects(t, database)
+	seedIssueWriteRow(t, database, "PUB-1", "", "triage", "A", nil)
+	seedIssueWriteRow(t, database, "PUB-2", "", "triage", "C", nil)
+	seedIssueWriteRow(t, database, "PRIV-1", "", "triage", "B", nil)
+	seedExec(t, database, "make PRIV private to alice",
+		`update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
+	hook := &afterTheViewerRead{}
+	mounted := newRLSServer(t, database, true, testServerOptions{tracer: hook})
+	send := func(path string) snapshotIssueListPage {
+		t.Helper()
+		response := issueWriteRequest(t, mounted, "bob", http.MethodGet, path, nil)
+		requireTaken(t, path, response, http.StatusOK)
+		return decodeBody[snapshotIssueListPage](t, response)
+	}
+	hook.act = func() {
+		if _, err := database.Pool.Exec(t.Context(), `update projects set owner = 'bob' where key = 'PRIV'`); err != nil {
+			t.Error(err)
+		}
+	}
+	first := send("/api/v2/issues?sort=rank&limit=1")
+	if len(first.Items) != 1 || first.Items[0].Key != "PUB-1" || first.NextCursor == nil {
+		t.Fatalf("control: the list cannot continue from PUB-1: %s", jsonOf(first))
+	}
+	for _, path := range []string{"/api/v2/issues?ref=PRIV-1&offset=0", "/api/v2/issues?ref=PRIV-1&sort=rank&cursor=" + *first.NextCursor} {
+		seedExec(t, database, "make PRIV private to alice again",
+			`update projects set owner = 'alice' where key = 'PRIV'`)
+		without := send(path)
+		if without.Total == nil || *without.Total != 0 || len(without.Items) != 0 {
+			t.Fatalf("control: %s before the grant returned %s, want zero matching issues", path, jsonOf(without))
+		}
+		hook.ran.Store(false)
+		hook.armed.Store(true)
+		answer := send(path)
+		if !hook.ran.Load() {
+			t.Fatalf("%s read no grants, so it gained access to PRIV at no point during the read", path)
+		}
+		if answer.Total == nil || *answer.Total != 1 || len(answer.Items) != 1 || answer.Items[0].Key != "PRIV-1" {
+			t.Errorf("%s after the grant returned %s, want total 1 and PRIV-1", path, jsonOf(answer))
+		}
+	}
+}
+
+func TestIssueListStepsUseTheAnsweringSnapshot(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssueWriteProjects(t, database)
+	seedIssueWriteRow(t, database, "PUB-1", "", "triage", "A", nil)
+	seedIssueWriteRow(t, database, "PRIV-1", "", "triage", "C", new(1))
+	seedIssueWriteRow(t, database, "PUB-2", "PRIV-1", "triage", "B", nil)
+	mounted := newRLSServer(t, database, true, testServerOptions{})
+	run := startRun(t, mounted.handler, "PUB", "PUB-2", "a", "implementer", 1, 1, stepStart)
+
+	send := func(path string, observe func(context.Context, store.RequestViewerStateForTest)) snapshotIssueListPage {
+		t.Helper()
+		request := withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), "bob")
+		if observe != nil {
+			request = request.WithContext(store.WithRequestViewerObserverForTest(request.Context(), observe))
+		}
+		response := mounted.serve(t, request)
+		requireTaken(t, path, response, http.StatusOK)
+		return decodeBody[snapshotIssueListPage](t, response)
+	}
+	for _, base := range []string{"/api/v2/issues", "/api/v2/projects/PUB/issues"} {
+		for _, cursor := range []bool{false, true} {
+			path := base + "?limit=1&offset=1&include=steps"
+			seedExec(t, database, "restore the visible parent and original run",
+				`update projects set visibility = 'public' where key = 'PRIV'`)
+			seedExec(t, database, "clear the report", `update workflow_nodes set attributes = attributes - 'report' where id = $1`, run)
+			if cursor {
+				first := send(base+"?sort=rank&limit=1", nil)
+				if len(first.Items) != 1 || first.Items[0].Key != "PUB-1" || first.NextCursor == nil {
+					t.Fatalf("control: %s cannot continue from PUB-1: %s", base, jsonOf(first))
+				}
+				path = base + "?sort=rank&limit=1&include=steps&cursor=" + *first.NextCursor
+			}
+			cut := false
+			const later = "Report written after the page snapshot"
+			answer := send(path, func(_ context.Context, snapshot store.RequestViewerStateForTest) {
+				if cut || !strings.HasPrefix(snapshot.SQL, "begin isolation level repeatable read") {
+					return
+				}
+				cut = true
+				if _, err := database.Pool.Exec(t.Context(), `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`); err != nil {
+					t.Error(err)
+				}
+				if _, err := database.Pool.Exec(t.Context(), `update workflow_nodes set attributes = jsonb_set(attributes, '{report}', to_jsonb($2::text)) where id = $1`, run, later); err != nil {
+					t.Error(err)
+				}
+			})
+			if !cut {
+				t.Fatalf("%s opened no answering snapshot", path)
+			}
+			requireRun := func(page snapshotIssueListPage, total int) model.StepRecord {
+				t.Helper()
+				if page.Total == nil || *page.Total != total || len(page.Items) != 1 || page.Items[0].Key != "PUB-2" {
+					t.Fatalf("%s answered %s, want total %d and PUB-2", path, jsonOf(page), total)
+				}
+				row := page.Items[0]
+				if row.ResolvedPriority == nil || *row.ResolvedPriority != 1 || row.StepCount == nil || *row.StepCount != 1 ||
+					row.Steps == nil || len(*row.Steps) != 1 || (*row.Steps)[0].ID != run {
+					t.Fatalf("%s answered %s, want PUB-2 with inherited priority 1 and its one run %s", path, jsonOf(row), run)
+				}
+				return (*row.Steps)[0]
+			}
+			total := 2
+			if base == "/api/v2/issues" {
+				total = 3
+			}
+			if report := requireRun(answer, total).Report; report != nil {
+				t.Errorf("%s returned %q for the run in its page snapshot, want no report", path, *report)
+			}
+			if parent := answer.Items[0].Parent; parent == nil || *parent != "PRIV-1" {
+				t.Errorf("%s did not return the parent PRIV-1 that the answering snapshot still admitted: %s", path, jsonOf(answer))
+			}
+			fresh := send(path, nil)
+			if report := requireRun(fresh, 2).Report; report == nil || *report != later || fresh.Items[0].Parent != nil || fresh.Items[0].PriorityFrom != nil {
+				t.Errorf("control: %s after the write and revocation returned %s, want the new report with both parent and priority source hidden", path, jsonOf(fresh))
+			}
+		}
 	}
 }
 

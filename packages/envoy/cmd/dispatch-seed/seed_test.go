@@ -99,6 +99,35 @@ const pairScale = 0.001
 
 const oldSchemaScale = 0.001
 
+func TestSeedOneIssue(t *testing.T) {
+	t.Parallel()
+	for _, projects := range []string{"1", "3"} {
+		t.Run(projects+" projects", func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			database := storetest.Open(t)
+			var stderr bytes.Buffer
+			code := run(ctx, []string{
+				"--database-url", databaseURLOf(t, database),
+				"--scale=0.001", "--issues=1", "--projects=" + projects, "--no-migrate",
+			}, seedOutputFile(t, 1), &stderr)
+			if code != 0 {
+				t.Fatalf("seed one issue: exit %d: %s", code, &stderr)
+			}
+			var issues, links int
+			err := database.Pool.QueryRow(ctx, `
+				select (select count(*) from issues), (select count(*) from issue_links)
+			`).Scan(&issues, &links)
+			if err != nil {
+				t.Fatalf("read the one-issue seed: %v", err)
+			}
+			if issues != 1 || links != 0 {
+				t.Fatalf("seed wrote %d issues and %d links, want 1 issue and 0 links", issues, links)
+			}
+		})
+	}
+}
+
 const dropBeforeSearchTable = `
 	drop table search_items_bm25_terms, search_items_bm25_terms_fill;
 	drop function search_items_bm25_terms_write, search_items_bm25_terms_of, search_items_bm25_min_bytes,

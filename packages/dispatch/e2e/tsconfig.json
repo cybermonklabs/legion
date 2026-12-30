@@ -6,7 +6,7 @@
     "rootDir": ".",
     "outDir": "../.tsbuild/e2e"
   },
-  "include": ["**/*.ts", "**/*.tsx"],
+  "include": ["**/*.ts", "**/*.tsx", "planted-faults/issues-list-speed/expected.json"],
   "references": [
     { "path": "../web/tsconfig.app.json" },
     { "path": "../web/tsconfig.test.json" },

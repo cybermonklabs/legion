@@ -30,8 +30,8 @@ function isSecondPage(response: Response): boolean {
   );
 }
 
-// SLOW(>=2s): seeds 101 issues, loads both pages, and waits for the live reread.
-test("editing an issue on page two rereads only that page and updates the row", async ({
+// SLOW(>=2s): seeds 101 issues, loads both pages, and waits for two live writes.
+test("a page-two edit rereads that page and closing its issue removes the row", async ({
   page,
 }) => {
   await createProject({ key: "AA", name: "Alpha" });
@@ -75,6 +75,33 @@ test("editing an issue on page two rereads only that page and updates the row", 
   ]);
   await expect(row).toHaveAccessibleName(`${last.key} Title changed on page two`);
   expect(listOffsets(traffic)).toEqual(["next"]);
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+
+  await expectQueriesSettled(page, traffic, () =>
+    expect(row).toHaveAccessibleName(`${last.key} Title changed on page two`)
+  );
+  traffic.reset();
+  const firstPage = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      response.request().method() === "GET" &&
+      url.pathname === "/api/v2/issues" &&
+      url.searchParams.get("offset") === "0"
+    );
+  });
+  const closed = await patchIssue(last.key, { status: "done" });
+  expect(closed.status).toBe("done");
+  const [afterClose] = await Promise.all([firstPage, expect(row).toHaveCount(0)]);
+  expect(afterClose.status()).toBe(200);
+  const answer = await afterClose.json();
+  expect(answer.total).toBe(100);
+  expect(answer.items).toHaveLength(100);
+  expect(answer.items).not.toContainEqual(expect.objectContaining({ key: last.key }));
+  await expectQueriesSettled(page, traffic, async () => {
+    await expect(page.getByText("100 open issues in board order.", { exact: true })).toBeVisible();
+    await expect(row).toHaveCount(0);
+  });
+  expect(listOffsets(traffic)).toEqual(["0"]);
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
 });
 

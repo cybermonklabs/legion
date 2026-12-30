@@ -69,6 +69,7 @@ type Policy struct {
 	Deadline                Deadline
 	StatusChangeForm        bool
 	AnswersLatency          bool
+	TestServerTiming        bool
 	RefusesCut              bool
 	RefusesClosedOwner      bool
 	AbsentFields            []asof.AbsentField
@@ -136,7 +137,8 @@ func (row routeRow) policy() Policy {
 		List: row.List, Refusals: row.Refusals, CLI: row.CLI, NoCommand: row.NoCommand,
 		DataChecks: row.DataChecks, Freshness: row.Freshness, Deadline: row.Deadline,
 		StatusChangeForm: row.StatusChangeForm, AnswersLatency: row.AnswersLatency,
-		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
+		TestServerTiming: row.TestServerTiming,
+		RefusesCut:       row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
 		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
 		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
 		OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
@@ -187,7 +189,8 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, NoSession: p.NoSession, Resumes: p.Resumes,
 		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
-		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
+		TestServerTiming: p.TestServerTiming,
+		RefusesCut:       p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
 		Judge: p.Judge, PublisherReads: p.PublisherReads, DeploysScope: p.DeploysScope,
 		OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
 	}

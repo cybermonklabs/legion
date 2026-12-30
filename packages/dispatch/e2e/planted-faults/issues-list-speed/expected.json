@@ -1,0 +1,12 @@
+{
+  "a-whole-list": {"suite":"base", "grep":"control \\(a\\): every issue read before the first draw", "rows":4, "red":["first row Element Timing p75", "work comparison"]},
+  "b-server": {"suite":"base", "grep":"control \\(b\\): server fault on each measured deep page", "rows":2, "red":["server p95"]},
+  "b-browser": {"suite":"base", "grep":"control \\(b\\): browser fault on each measured deep page", "rows":2, "red":["browser p95"]},
+  "c-validator": {"suite":"base", "grep":"control \\(c\\): stored validators", "rows":2, "red":["every read is a 200 with its body"]},
+  "d-no-element-timing": {"suite":"base", "grep":"control \\(d\\): a load with no Element Timing", "rows":2, "red":["loads with no Element Timing"]},
+  "e-head": {"suite":"base", "grep":"control \\(e\\): the head paints a held view", "rows":2, "red":[]},
+  "e-late-view": {"suite":"base", "grep":"control \\(e\\): a view drawn only once its read answers", "rows":2, "red":["change of view p75"]},
+  "a-subtree-server": {"suite":"tree", "grep":"c-fast-tree control \\(a\\): subtree server", "rows":2, "red":["list server p95"]},
+  "b-all-loaded-keys": {"suite":"tree", "grep":"c-fast-tree control \\(b\\): all loaded keys", "rows":4, "red":["a rank request names at most one page"]},
+  "c-rank-blocks-first-row": {"suite":"tree", "grep":"c-fast-tree control \\(c\\): rank blocks first row", "rows":4, "red":["first row Element Timing p75"]}
+}

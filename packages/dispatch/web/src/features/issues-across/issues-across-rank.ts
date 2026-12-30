@@ -1,15 +1,13 @@
 import { queryOptions, type UseQueryResult, useQueries } from "@tanstack/react-query";
 import { api } from "../../api/client";
+import { issueRanksKey, type IssuesPage } from "../../api/issue-list";
 import type { Json200, Op } from "../../api/paths";
 import type { RefreshTarget } from "../../api/query-refresh";
 
-type IssuesPage = Json200<Op<"/api/v2/issues", "get">>;
 type RankAnswer = Json200<Op<"/api/v2/delivery-rank", "post">>;
 type RankPage = Extract<RankAnswer, { order: unknown }>;
 
-const rankQueryPrefix = ["issues-across-rank"] as const;
-
-export type RankKey = readonly [...typeof rankQueryPrefix, string, readonly string[]];
+export type RankKey = readonly [...typeof issueRanksKey, string, readonly string[]];
 
 export type RankExplanation = RankPage["order"][number];
 export type RankStackLoan = RankPage["stack_lending"][number];
@@ -37,9 +35,12 @@ function rankByIssue(reads: readonly UseQueryResult<RankAnswer>[]): IssueRanks {
   return { entries, loans };
 }
 
-export function pageRankKey(viewer: string, { items }: IssuesPage): RankKey | undefined {
+export function pageRankKey(
+  viewer: string,
+  { items }: { readonly items?: readonly Pick<NonNullable<IssuesPage["items"]>[number], "key">[] | null }
+): RankKey | undefined {
   if (!items?.length) return undefined;
-  return [...rankQueryPrefix, viewer, items.map(({ key }) => key).sort()];
+  return [...issueRanksKey, viewer, items.map(({ key }) => key).sort()];
 }
 
 export function useIssuesAcrossRank(viewer: string, pages: readonly IssuesPage[]) {
@@ -64,7 +65,7 @@ export function useIssuesAcrossRank(viewer: string, pages: readonly IssuesPage[]
 
 export function deliveryRankTarget(key: string, blockers: readonly string[]): RefreshTarget {
   return {
-    queryKey: rankQueryPrefix,
+    queryKey: issueRanksKey,
     when: (data) => {
       const answer = data as RankAnswer | undefined;
       if (answer === undefined || !("order" in answer)) return false;

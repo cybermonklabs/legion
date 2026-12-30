@@ -268,6 +268,7 @@ type routeRow struct {
 	DocumentOwner         documentOwnerKind
 	StatusChangeForm      bool
 	AnswersLatency        bool
+	TestServerTiming      bool
 	RefusesCut            bool
 	AbsentFields          []asof.AbsentField
 	Freshness             Freshness

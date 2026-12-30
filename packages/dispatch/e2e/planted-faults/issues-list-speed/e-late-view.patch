@@ -1,0 +1,14 @@
+--- a/packages/dispatch/web/src/features/issues-across/IssuesAcrossPage.tsx
++++ b/packages/dispatch/web/src/features/issues-across/IssuesAcrossPage.tsx
+@@ -491,7 +491,10 @@
+       <header className="mb-3 flex min-h-12 items-center">
+         <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>Issues</h1>
+       </header>
+-      <IssuesAcrossControls address={address} change={changeAddress} />
++      <IssuesAcrossControls
++        address={address.view === "triage" && total === undefined ? { ...address, view: "all" } : address}
++        change={changeAddress}
++      />
+       {issues.isError && total === undefined ? (
+         <QueryError
+           error={issues.error}

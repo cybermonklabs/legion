@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/issues-across/IssuesAcrossPage.tsx
++++ b/packages/dispatch/web/src/features/issues-across/IssuesAcrossPage.tsx
+@@ -499,7 +499,7 @@
+           onRetry={() => void issues.refetch()}
+           retrying={issues.isFetching}
+         />
+-      ) : total === undefined ? (
++      ) : total === undefined || (rows.length > 0 && rank.entries.size === 0) ? (
+         <LoadingSkeleton label={openOnly ? "Loading open issues" : "Loading issues"} />
+       ) : (
+         <RankContext.Provider value={rank}>

@@ -5,7 +5,7 @@ import { http } from "msw";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError } from "../../api/client";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
-import { DispatchQueryClient } from "../../api/query-client";
+import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type { IssueSummary } from "../../api/types";
 import { renderApp } from "../../app-sign-out-fixture";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -186,6 +186,44 @@ test("a pre-signal success queued for React cannot release Bob's hold", async ()
     tab.close();
     app.teardown();
     notifyManager.setScheduler((notify) => notify());
+  }
+});
+
+test("Back to a browser-restored page verifies the current login before drawing its old list", async () => {
+  let login = "alice";
+  let identities = 0;
+  const drawnWhenAsked: boolean[] = [];
+  const held = Promise.withResolvers<void>();
+  const readers = issueReads(() => login);
+  const app = renderApp({
+    at: "/issues",
+    queryClient: new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } }),
+    whoAmI: async () => {
+      identities += 1;
+      if (identities > 1) {
+        drawnWhenAsked.push(screen.queryByRole("table", { name: "Issues across projects" }) !== null);
+        await held.promise;
+      }
+      return named(login);
+    },
+  });
+  try {
+    expect(await screen.findByText(title("alice"))).toBeVisible();
+    expect(identities).toBe(1);
+    login = "bob";
+    act(() => {
+      window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+    });
+    expect(screen.queryByRole("table", { name: "Issues across projects" })).toBeNull();
+    expect(identities).toBe(2);
+    expect(drawnWhenAsked).toEqual([false]);
+    expect(readers).toEqual(["alice"]);
+    await act(async () => held.resolve());
+    expect(await screen.findByText(title("bob"))).toBeVisible();
+    expect(readers).toEqual(["alice", "bob"]);
+  } finally {
+    held.resolve();
+    app.teardown();
   }
 });
 

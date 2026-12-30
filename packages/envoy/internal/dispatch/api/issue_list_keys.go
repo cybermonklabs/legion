@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // Unsorted callers keep their existing envelope. A sorted terminal page sends
@@ -40,7 +41,7 @@ func (s *server) issueOrderFilled(ctx context.Context) bool {
 
 // Use the same viewer-bound predicates for the full count and the keyset window.
 // Hydrate only those keys through the canonical V2 reader, in the same snapshot.
-func (s *server) answerOrderedIssues(w http.ResponseWriter, r *http.Request, f issueFiltersV2, args []any, login string, sorted, steps bool, roster *routeRoster, set v2IssueFilterSet, anchor string, keySet []string) {
+func (s *server) answerOrderedIssues(w http.ResponseWriter, r *http.Request, f issueFiltersV2, args []any, login string, sorted, steps bool, roster *routeRoster, set v2IssueFilterSet, anchor string, keySet []string, ref *string) {
 	var err error
 	keys := issuelist.Keys{
 		Group: f.Group, Descending: f.Sort.Descending, BoardFilters: f.BoardFilters,
@@ -74,8 +75,9 @@ func (s *server) answerOrderedIssues(w http.ResponseWriter, r *http.Request, f i
 		filters += ` and d.depth > 0`
 		path = "d.path"
 	}
+	keyArgument := len(args)
 	if set.Key {
-		filters += ` and i.key=any(` + bind(keySet) + `::text[])`
+		filters += ` and i.key=any(` + bind(nil) + `::text[])`
 	}
 	if keys.Assignee != "" {
 		assignee := login
@@ -155,18 +157,21 @@ func (s *server) answerOrderedIssues(w http.ResponseWriter, r *http.Request, f i
 	if sorted {
 		continuation = &issueListContinuation{}
 	}
-	err = s.inPlainReadSnapshot(r.Context(), func(tx pgx.Tx) error {
-		ctx, snapshot, err := snapshotViewerOf(r.Context(), tx)
-		if err != nil {
-			return err
+	err = withIssueListSnapshot(r, s.inPlainReadSnapshot, func(ctx context.Context, tx pgx.Tx, snapshot model.Viewer) error {
+		if set.Key {
+			named, err := issueListKeysOn(ctx, tx, keySet, ref)
+			if err != nil {
+				return err
+			}
+			if len(named) == 0 {
+				continuation = nil
+				return nil
+			}
+			args[keyArgument] = named
 		}
-		if project := r.PathValue("key"); project != "" && !viewerReads(snapshot, project) {
-			return errProjectNotFound()
-		}
-		r = r.WithContext(ctx)
 		viewer := access.VisibilityArgument(snapshot)
-		args[18] = viewer
-		set.HidesRows = viewerHidesRows(ctx)
+		args[issueListViewerIndex] = viewer
+		set.HidesRows = !access.SeesEveryRow(snapshot)
 		terms = append(terms, issuePriorityFilterTermsV2Of(set))
 		if f.Roots && access.SeesEveryRow(snapshot) {
 			// With no hidden projects a visible root is precisely a physical root.
@@ -235,7 +240,7 @@ func (s *server) answerOrderedIssues(w http.ResponseWriter, r *http.Request, f i
 				items[i].AncestorPath = &paths[i]
 			}
 		}
-		return nil
+		return addListedIssueSteps(ctx, tx, items, steps)
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -247,7 +252,7 @@ func (s *server) answerOrderedIssues(w http.ResponseWriter, r *http.Request, f i
 	}
 	page := newIssueListPageV2(items, total, f.pageQuery)
 	page.issueListContinuation = continuation
-	s.writeIssueListPageV2(w, r, page, steps)
+	s.writeIssueListPageV2(w, r, page)
 }
 
 const walkedOrderPriority = `coalesce(i.priority, (select priority from dispatch_issue_inherited_values(array[i.key], ` + asof.CutArgument + `)), 4)`

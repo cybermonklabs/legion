@@ -1,6 +1,7 @@
 /** @stack real The Issues page reads every project's open issues from Dispatch in board order. */
 import { createIssue, createProject, patchIssue } from "./api";
 import { expect, type Page, test } from "./test";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 
 async function turnOnIssuesAcross(page: Page): Promise<void> {
   await page.goto("/settings");
@@ -18,6 +19,48 @@ function issueReads(page: Page): URL[] {
   });
   return reads;
 }
+
+// SLOW(>=2s): compares a cold direct visit with Preview off and a real list load after enabling it.
+test("Preview off keeps the Issues list and its code out of a direct visit", async ({ page }) => {
+  await createProject({ key: "AA", name: "Alpha" });
+  const issue = await createIssue({ project: "AA", title: "Prepare a field guide" });
+  const reads = issueReads(page);
+  const traffic = watchApiRequests(page);
+  const issuesChunks: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.resourceType() === "script" && path.startsWith("/assets/IssuesAcrossPage-")) {
+      issuesChunks.push(path);
+    }
+  });
+
+  await page.goto("/issues");
+  await expectQueriesSettled(page, traffic, async () => {
+    await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+    await expect(
+      page.getByRole("navigation", { name: "Navigation" }).getByRole("link", { name: /^Issues\b/ })
+    ).toHaveCount(0);
+  });
+  await page.getByRole("link", { name: "Back to inbox" }).click();
+  await expect(page.getByRole("heading", { name: "Inbox", level: 1 })).toBeVisible();
+  await page.getByRole("navigation", { name: "Navigation" })
+    .getByRole("link", { name: "Settings", exact: true }).click();
+  const preview = page.getByRole("checkbox", { name: "Issues across projects", exact: true });
+  await expectQueriesSettled(page, traffic, () => expect(preview).not.toBeChecked());
+  expect(reads).toEqual([]);
+  expect(traffic.requests.filter(({ route }) => route === "/api/v2/delivery-rank")).toEqual([]);
+  expect(issuesChunks).toEqual([]);
+
+  await preview.check();
+  await page.getByRole("navigation", { name: "Navigation" })
+    .getByRole("link", { name: /^Issues\b/ }).click();
+  await expectQueriesSettled(page, traffic, async () => {
+    await expect(page.getByRole("row", { name: `${issue.key} Prepare a field guide` })).toBeVisible();
+  });
+  expect(reads.map((url) => url.searchParams.get("offset"))).toEqual(["0"]);
+
+  expect(issuesChunks).toHaveLength(1);
+});
 
 // SLOW(>=2s): it seeds two projects and three issues, then signs in, sets the preview and opens two pages.
 test("the Issues page lists open issues across projects in board order and opens one", async ({

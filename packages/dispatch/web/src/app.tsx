@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   createRoutesFromElements,
   Link,
@@ -1327,14 +1328,21 @@ export function AuthGate(): ReactNode {
   }, [known, login, queryClient]);
   useEffect(() => {
     const writes = writesOf(queryClient);
-    return signIns.listen({
+    const revalidate = () => {
+      flushSync(() => setAskedAfterAnswer(identityAnswers.current));
+      void askSignInAgain(queryClient);
+    };
+    const restored = (event: PageTransitionEvent) => {
+      if (event.persisted) revalidate();
+    };
+    window.addEventListener("pageshow", restored);
+    const stop = signIns.listen({
       changed: (announced) => {
-        // A tab announcing the reader already drawn changes nothing drawn: the shell and the words
-        // typed in it stay, and Dispatch still asks who is signed in.
-        if (announced === undefined || announced !== drawnFor.current) {
-          setAskedAfterAnswer(identityAnswers.current);
+        if (announced !== undefined && announced === drawnFor.current) {
+          void askSignInAgain(queryClient);
+        } else {
+          revalidate();
         }
-        void askSignInAgain(queryClient);
       },
       holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
       signedOut: (signedOut) => {
@@ -1345,6 +1353,10 @@ export function AuthGate(): ReactNode {
       stillSignedIn: (still) => writes.release(still),
       unsent: (of) => unsentChanges(writes.rows(), of),
     });
+    return () => {
+      window.removeEventListener("pageshow", restored);
+      stop();
+    };
   }, [queryClient]);
 
   if (whoAmI.isPending) {

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -28,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -523,7 +523,7 @@ type retractResultStateInput struct {
 }
 
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
-	_, viewer, ok := s.actingViewer(w, r)
+	_, _, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -532,16 +532,16 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	for _, project := range query.Project {
 		projects = append(projects, strings.TrimSpace(project))
 	}
-	var refKeys []string
 	if query.Ref != nil {
-		named, err := s.issueRefKeys(r.Context(), *query.Ref)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		ref := strings.TrimSpace(*query.Ref)
+		if !text.IsIssueKey(ref) {
+			if _, _, err := externalRef(ref); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
-		refKeys = named
 	}
-	s.answerIssueListV2(w, r, viewer, projects, refKeys, query.issueFiltersV2)
+	s.answerIssueListV2(w, r, projects, query.Ref, query.issueFiltersV2)
 }
 
 func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
@@ -550,14 +550,14 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if !viewer.All && !slices.Contains(viewer.Sees, key) {
+	if !viewerReads(viewer, key) {
 		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
-	s.answerIssueListV2(w, r, viewer, []string{key}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2)
+	s.answerIssueListV2(w, r, []string{key}, nil, v2Query[projectIssuesV2Query](r).issueFiltersV2)
 }
 
-func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, refKeys []string, filters issueFiltersV2) {
+func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, projects []string, ref *string, filters issueFiltersV2) {
 	q, fits := filters.Text()
 	if !fits {
 		writeError(w, r, apicode.InvalidQuery, "q must be at most 200 characters")
@@ -651,35 +651,19 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	open := filters.Open || routeStatus != ""
 	statuses := parseStatusFilter(filters.Status)
 	parent := strings.TrimSpace(filters.Parent)
-	viewerArg := access.VisibilityArgument(viewer)
-
-	filterSet := v2IssueFilterSet{HidesRows: viewerHidesRows(r.Context())}
+	filterSet := v2IssueFilterSet{Key: filters.Key != nil || ref != nil, ChangedAfter: filters.ChangedAfter != nil}
 	anchor := ""
 	if filters.Ancestor != nil {
 		filterSet.Ancestor = true
 		anchor = strings.TrimSpace(*filters.Ancestor)
 	}
 	var keySet []string
-	switch {
-	case filters.Key != nil && refKeys != nil:
-		filterSet.Key = true
-		keySet = intersectKeySlices(dedupeTrimmedKeys(filters.Key), refKeys)
-	case filters.Key != nil:
-		filterSet.Key = true
+	if filters.Key != nil {
 		keySet = dedupeTrimmedKeys(filters.Key)
-	case refKeys != nil:
-		filterSet.Key = true
-		keySet = refKeys
 	}
-	filterSet.ChangedAfter = filters.ChangedAfter != nil
-	if filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
+	if filterSet.Key && len(keySet) == 0 && ref == nil && !filterSet.ChangedAfter {
 		WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.pageQuery))
 		return
-	}
-	noProjectSeen := false
-	if filterSet.ChangedAfter && len(projects) > 0 && !viewer.All {
-		projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) })
-		noProjectSeen = len(projects) == 0
 	}
 	common := []any{
 		projects, statuses, parent,
@@ -689,19 +673,19 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		advances, noAdvances, anyAdvances,
 		filters.Moved, filters.Own, labelsFrom, labelsTo,
 		store.MicrosecondCeiling(filters.UpdatedTo),
-		viewerArg,
+		nil,
 		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed,
 	}
 	if !filterSet.ChangedAfter && (sorted || ordered) {
-		s.answerOrderedIssues(w, r, filters, common, login, sorted, steps, claimRoster, filterSet, anchor, keySet)
+		s.answerOrderedIssues(w, r, filters, common, login, sorted, steps, claimRoster, filterSet, anchor, keySet, ref)
 		return
 	}
 	if filterSet.hasFilter() {
 		read := v2IssueListRead{
 			filters: filterSet, order: order, common: common,
-			anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
+			anchor: anchor, keys: keySet, ref: ref, projects: projects,
 			moved: filters.Moved, pinned: filters.Pinned, login: login,
-			routeStatus: routeStatus, page: filters.pageQuery, noProjectSeen: noProjectSeen,
+			routeStatus: routeStatus, page: filters.pageQuery,
 			known: claimRoster,
 		}
 		if filterSet.ChangedAfter {
@@ -711,11 +695,6 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		read.steps = steps
 		s.answerFilteredIssueListV2(w, r, read)
 		return
-	}
-
-	if len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
-		projects = slices.Clone(viewer.Sees)
-		common[0] = projects
 	}
 
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
@@ -730,10 +709,10 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	counted := plainPage && parent == "" && (walkCounted || !index && q == "") && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
 	read := v2PlainRead{
 		texts: v2IssueListTextKey{
-			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1, HidesRows: filterSet.HidesRows && !index && !stored}, order: order, pinned: filters.Pinned, index: index, board: index && board,
-			stored: stored, drops: drops, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
+			order: order, pinned: filters.Pinned, index: index, board: index && board,
+			stored: stored, drops: drops, counted: counted,
 		},
-		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
+		common: common, projects: projects, statuses: statuses,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,
 		listed: claimRoster, steps: steps,
 	}

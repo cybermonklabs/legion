@@ -1,6 +1,7 @@
 /** @stack real The Issues page holds to the signed-in reader across a same-browser account change. */
 import { createIssue, createProject, sessionCookie } from "./api";
 import { expect, type Page, test } from "./test";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 
 async function turnOnIssuesAcross(page: Page): Promise<void> {
   await page.goto("/settings");
@@ -128,11 +129,11 @@ test("returning to the Issues page reads one page, however deep the reader scrol
   for (let batch = 0; batch < 10; batch++) {
     await Promise.all(
       Array.from({ length: 10 }, (_, index) =>
-        createIssue({ project: "AA", title: `Ranked issue ${batch * 10 + index + 1}` })
+        createIssue({ project: "AA", title: `Returnfixture${batch * 10 + index + 1}` })
       )
     );
   }
-  await createIssue({ project: "AA", title: "Last ranked issue" });
+  const tail = await createIssue({ project: "AA", title: "Last ranked issue" });
   await turnOnIssuesAcross(page);
   const reads: string[] = [];
   page.on("request", (request) => {
@@ -141,28 +142,30 @@ test("returning to the Issues page reads one page, however deep the reader scrol
       reads.push(url.searchParams.has("cursor") ? "next" : (url.searchParams.get("offset") ?? ""));
     }
   });
+  const traffic = watchApiRequests(page);
+  const firstPage = page.getByText("Showing 100 of 101 open issues in board order.", { exact: true });
+  const twoPages = page.getByText("101 open issues in board order.", { exact: true });
+  const lastRow = page.locator(`[data-issue-row="${tail.key}"]`);
   await page.goto("/issues");
-  await expect(page.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
-  await page.getByRole("button", { name: "Show more" }).click();
-  await expect(page.getByText("101 open issues in board order.", { exact: true })).toBeVisible();
+  await expectQueriesSettled(page, traffic, () => expect(firstPage).toBeVisible());
+  await page.getByRole("button", { name: "Show more", exact: true }).click();
+  await expectQueriesSettled(page, traffic, () => expect(twoPages).toBeVisible());
   expect(reads).toEqual(["0", "next"]);
 
   reads.length = 0;
   await page.getByRole("link", { name: /^Priorities/ }).click();
-  // The reader has left only once the page they asked for is drawn: a reader who turns back inside
-  // the same frame never left, and keeps what they had. The address and the rail's selected entry
-  // change with the URL alone, before the page's code arrives, so only the heading proves the leave.
+  // The rail updates before the destination renders, so its selected entry alone does not prove the reader left.
   await expect(page).toHaveURL(/\/priorities$/);
   await expect(prioritiesEntry(page)).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { name: "Priorities", level: 1 })).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(/\/issues$/);
-  await expect(page.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+  await expectQueriesSettled(page, traffic, () => expect(firstPage).toBeVisible());
+  await expect(lastRow).toHaveCount(0);
   expect(reads).toEqual(["0"]);
 
-  // The same holds for the reader who walks back in through the rail.
-  await page.getByRole("button", { name: "Show more" }).click();
-  await expect(page.getByText("101 open issues in board order.", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Show more", exact: true }).click();
+  await expectQueriesSettled(page, traffic, () => expect(twoPages).toBeVisible());
   reads.length = 0;
   await page.getByRole("link", { name: /^Priorities/ }).click();
   await expect(prioritiesEntry(page)).toHaveAttribute("aria-current", "page");
@@ -172,6 +175,15 @@ test("returning to the Issues page reads one page, however deep the reader scrol
     .getByRole("link", { name: /^Issues\b/ })
     .click();
   await expect(page).toHaveURL(/\/issues$/);
-  await expect(page.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+  await expectQueriesSettled(page, traffic, () => expect(firstPage).toBeVisible());
+  await expect(lastRow).toHaveCount(0);
+  expect(reads).toEqual(["0"]);
+
+  await page.getByRole("button", { name: "Show more", exact: true }).click();
+  await expectQueriesSettled(page, traffic, () => expect(twoPages).toBeVisible());
+  reads.length = 0;
+  await page.reload();
+  await expectQueriesSettled(page, traffic, () => expect(firstPage).toBeVisible());
+  await expect(lastRow).toHaveCount(0);
   expect(reads).toEqual(["0"]);
 });

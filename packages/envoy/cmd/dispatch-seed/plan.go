@@ -176,10 +176,12 @@ func (p *seedPlan) expertPressPrivateProjects() []projectPlan {
 	return p.projects[len(p.projects)-2:]
 }
 
+const fillerSessionPrefix = "seed-session-"
+
 func (p *seedPlan) planSessions() {
 	p.sessions = make([]string, p.sizes.Sessions)
 	for index := range p.sessions {
-		p.sessions[index] = fmt.Sprintf("seed-session-%05d", index+1)
+		p.sessions[index] = fmt.Sprintf("%s%05d", fillerSessionPrefix, index+1)
 	}
 }
 

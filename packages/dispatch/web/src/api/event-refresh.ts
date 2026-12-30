@@ -12,6 +12,7 @@ import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
+import { discardIssueListData, isIssueListAccessChange, issueListsKey } from "./issue-list";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
@@ -61,6 +62,28 @@ const pinnedKey = ["issues", "pinned"] as const;
 const ASK_COUNTS: RefreshTarget = { queryKey: myAsksKey };
 
 const INBOX_AND_ASK_COUNTS: readonly RefreshTarget[] = [{ queryKey: inboxKey }, ASK_COUNTS];
+
+const ISSUE_LIST_ACCESS_READS: readonly {
+  readonly target: RefreshTarget;
+  readonly discard?: (client: QueryClient) => void;
+}[] = [
+  { target: { queryKey: issueListsKey }, discard: discardIssueListData },
+  { target: { exact: true, queryKey: projectsKey } },
+];
+
+export function discardIssueListAccessReads(
+  client: QueryClient,
+  cause: EventType | "incomplete-replay"
+): void {
+  if (cause !== "incomplete-replay" && !isIssueListAccessChange(cause)) return;
+  for (const { target, discard } of ISSUE_LIST_ACCESS_READS) {
+    if (discard !== undefined) {
+      discard(client);
+    } else {
+      for (const query of client.getQueryCache().findAll(target)) query.reset();
+    }
+  }
+}
 
 const STORED_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -1282,7 +1305,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (changed === undefined || changed.includes("pinned")) {
       targets.push(
         { exact: true, queryKey: pinnedKey },
-        { queryKey: ["issues-across"], when: (_, query) => query.queryKey[3] === "pinned" }
+        { queryKey: issueListsKey, when: (_, query) => query.queryKey[3] === "pinned" }
       );
     }
     if (changed?.includes("snoozed") === true) {
@@ -1307,11 +1330,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
   }
-  if (event.type === "project.access_changed" || event.type === "access_group.changed") {
-    const targets: RefreshTarget[] = [
-      { queryKey: ["issues-across"] },
-      { queryKey: ["issues-across-rank"] },
-    ];
+  if (isIssueListAccessChange(event.type)) {
+    const targets = ISSUE_LIST_ACCESS_READS.map(({ target }) => target);
     if (event.type === "project.access_changed") {
       const project = payloadString(event, "project") ?? event.project;
       if (project !== undefined) {

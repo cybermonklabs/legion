@@ -69,7 +69,8 @@ const inPicks: FilterFn<Item> = (row, id, value: string[]) =>
 const renderings = (
   userState: UserState | undefined,
   onMark: (key: string) => void,
-  wrapTitles: boolean
+  wrapTitles: boolean,
+  firstTitleElementTiming: string | undefined
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
@@ -149,7 +150,7 @@ const renderings = (
   title: {
     header: "Title",
     accessorFn: (item) => item.issue.title,
-    cell: ({ row }) => (
+    cell: ({ row, table }) => (
       <div className="min-w-0 space-y-1">
         <Link
           aria-label={`${row.original.issue.key} ${row.original.issue.title}`}
@@ -161,6 +162,13 @@ const renderings = (
           <span
             className={`${wrapTitles ? "line-clamp-8" : "line-clamp-2"} min-w-0 flex-1 break-words ${textPrimaryOnCanvas}`}
             title={wrapTitles ? row.original.issue.title : undefined}
+            {...{
+              elementtiming:
+                firstTitleElementTiming !== undefined &&
+                row === table.getRowModel().rows.find((candidate) => !candidate.getIsGrouped())
+                  ? firstTitleElementTiming
+                  : undefined,
+            }}
           >
             {row.original.issue.title}
           </span>
@@ -431,15 +439,17 @@ export function useIssueTableColumns(
   onMark: (key: string) => void,
   layout: LayoutColumns,
   {
+    firstTitleElementTiming,
     priorityTitles,
     wrapTitles = false,
   }: {
+    readonly firstTitleElementTiming?: string;
     readonly priorityTitles?: ReadonlyMap<string, string>;
     readonly wrapTitles?: boolean;
   }
 ): ColumnDef<Item>[] {
   return useMemo<ColumnDef<Item>[]>(() => {
-    const rendering = renderings(userState, onMark, wrapTitles);
+    const rendering = renderings(userState, onMark, wrapTitles, firstTitleElementTiming);
     const places = new Map([...(priorityTitles?.keys() ?? [])].map((id, at) => [id, at + 1]));
     const priorityOf: PriorityOf = (id) => ({
       place: places.get(id),
@@ -484,5 +494,5 @@ export function useIssueTableColumns(
     );
     const after = registered.findIndex(({ id }) => id === "title") + 1;
     return [...registered.slice(0, after), ...listing, ...registered.slice(after)];
-  }, [userState, compact, onMark, layout, priorityTitles, wrapTitles]);
+  }, [userState, compact, onMark, layout, priorityTitles, wrapTitles, firstTitleElementTiming]);
 }

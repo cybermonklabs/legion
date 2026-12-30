@@ -913,6 +913,98 @@ test("a whoami 401 drops every other read the page holds", async () => {
   }
 });
 
+test("switching accounts clears the previous account's cached and in-flight reads before mounting the shell", async () => {
+  const matchMedia = spyOn(window, "matchMedia").mockImplementation(
+    (media) =>
+      ({
+        addEventListener: () => {},
+        matches: false,
+        media,
+        removeEventListener: () => {},
+      }) as unknown as MediaQueryList
+  );
+  const alice = { event_head: "0", kind: "user", login: "alice" } as const;
+  const bob = { ...alice, login: "bob" };
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue(alice);
+  const project = {
+    created_at: "2026-09-10T00:00:00Z",
+    key: "ALICE",
+    name: "Alice's private project",
+    open_asks: 0,
+    gated_steps: [],
+    proven_sessions: false,
+  };
+  const bobProjects = Promise.withResolvers<(typeof project)[]>();
+  const listProjects = spyOn(api, "listProjects").mockReturnValue(bobProjects.promise);
+  const reads = [
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "listIssues").mockResolvedValue([]),
+  ];
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  queryClient.setQueryData(["projects"], [project]);
+  const view = render(
+    <MemoryRouter initialEntries={["/"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const late = Promise.withResolvers<string[]>();
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    expect(await screen.findByText(project.name)).toBeVisible();
+    const lateKey = ["issues", "project", "ALICE"];
+    let requestSignal: AbortSignal | undefined;
+    const read = queryClient
+      .fetchQuery({
+        queryKey: lateKey,
+        queryFn: ({ signal }) => {
+          requestSignal = signal;
+          return late.promise;
+        },
+      })
+      .catch(() => undefined);
+    expect(requestSignal?.aborted).toBe(false);
+
+    whoAmI.mockResolvedValue(bob);
+    await act(() => queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+    await screen.findByText(wholeText("Signed in as bob"));
+    await act(async () => {
+      late.resolve(["Alice's private issue"]);
+      await read;
+    });
+    expect({
+      cachedLateRead: queryClient.getQueryData(lateKey),
+      cachedProjects: queryClient.getQueryData(["projects"]),
+      oldProjectVisible: screen.queryByText(project.name) !== null,
+      previousReadAborted: requestSignal?.aborted,
+      projectRequests: listProjects.mock.calls.length,
+    }).toEqual({
+      cachedLateRead: undefined,
+      cachedProjects: undefined,
+      oldProjectVisible: false,
+      previousReadAborted: true,
+      projectRequests: 1,
+    });
+
+    await act(async () => {
+      bobProjects.resolve([{ ...project, key: "BOB", name: "Bob's private project" }]);
+    });
+    expect(await screen.findByText("Bob's private project")).toBeVisible();
+  } finally {
+    view.unmount();
+    liveSocketFor(queryClient).close();
+    matchMedia.mockRestore();
+    queryClient.clear();
+    whoAmI.mockRestore();
+    listProjects.mockRestore();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
 test("a page identity change at an unchanged location leaves the focus on the body, while navigation focuses main", async () => {
   const user = userEvent.setup();
   const storageKey = userPreferenceStorageKey("alice", "issue.page");

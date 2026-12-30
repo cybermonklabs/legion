@@ -36,7 +36,8 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true, "NoSession": true,
 		"Resumes": true, "AnswerHoldsSecret": true, "DocumentOwner": true, "StatusChangeForm": true,
 		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true, "OwnerRules": true,
-		"Deadline": true, "Version": true, "ResultsScope": true,
+		"TestServerTiming": true,
+		"Deadline":         true, "Version": true, "ResultsScope": true,
 		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
 		"OwnProjectOnly": true, "CacheControl": true,
 	}
