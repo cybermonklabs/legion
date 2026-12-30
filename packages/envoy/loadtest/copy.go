@@ -59,6 +59,7 @@ type copyRecord struct {
 	Kinds             []copyKindCount       `json:"kinds"`
 	Census            copyCensus            `json:"census"`
 	PrivateProjects   []string              `json:"private_projects"`
+	RoomlessDocuments int                   `json:"documents_without_room"`
 	Probe             copyProbe             `json:"probe"`
 	Largest           copyLargest           `json:"largest"`
 	ProjectSpans      []copyProjectSpan     `json:"project_spans"`

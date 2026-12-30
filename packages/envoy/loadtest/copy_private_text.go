@@ -532,9 +532,8 @@ func copyRepositoryImage(seed uint64, repo string, attempt int) string {
 func scrubPrivateRepositories(ctx context.Context, database *store.Store, privateProjects []string, seedBase uint64, checkpoint *copyScrubCheckpoint) ([]copyRename, error) {
 	const stage = "repositories"
 	var saved struct {
-		Repos  []string `json:"repos"`
-		Names  []string `json:"names"`
-		Reseed []string `json:"reseed"`
+		Repos []string `json:"repos"`
+		Names []string `json:"names"`
 	}
 	renamesOf := func() []copyRename {
 		renames := make([]copyRename, len(saved.Repos))
@@ -549,7 +548,7 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 		if len(saved.Repos) != len(saved.Names) {
 			return nil, fmt.Errorf("the saved repository stage names %d private repositories and %d made-up names", len(saved.Repos), len(saved.Names))
 		}
-		return renamesOf(), reseedDocuments(ctx, database, saved.Reseed)
+		return renamesOf(), nil
 	}
 	pool := database.Pool
 	rows, err := pool.Query(ctx, privateRepositoriesSQL(), privateProjects)
@@ -605,18 +604,16 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	reseed, err := renameWholeNames(ctx, tx, byTable, renames, copyRepoNameForm)
-	if err != nil {
+	if err := renameWholeNames(ctx, tx, byTable, renames, copyRepoNameForm); err != nil {
 		return nil, err
 	}
 	if err := blankUnnamedRepoValues(ctx, tx, privateProjects); err != nil {
 		return nil, err
 	}
-	saved.Reseed = reseed
 	if err := checkpoint.commitStage(ctx, tx, stage, saved); err != nil {
 		return nil, err
 	}
-	return renames, reseedDocuments(ctx, database, reseed)
+	return renames, nil
 }
 
 func blankUnnamedRepoValues(ctx context.Context, tx pgx.Tx, privateProjects []string) error {

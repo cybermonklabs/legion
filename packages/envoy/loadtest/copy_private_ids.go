@@ -525,7 +525,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	}
 	x.keepRoles(roleIDs)
 	documentMaps := copyVersionMaps{ids: x, repos: repos, keys: keyRenames, seed: seed, branches: newCopyBranchMap(publicBranches)}
-	reseed, err := documentMaps.rewrite(ctx, pool, tx, documents, privateProjects)
+	roomless, err := documentMaps.rewrite(ctx, database, tx, documents, privateProjects)
 	if err != nil {
 		return nil, err
 	}
@@ -538,11 +538,9 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 	for range 2 {
-		docs, err := renameWholeNames(ctx, tx, byTable, keyRenames, copyKeyNameForm)
-		if err != nil {
+		if err := renameWholeNames(ctx, tx, byTable, keyRenames, copyKeyNameForm); err != nil {
 			return nil, fmt.Errorf("rename the private projects' keys: %w", err)
 		}
-		reseed = append(reseed, docs...)
 		if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
 			return nil, err
 		}
@@ -550,8 +548,6 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			return nil, err
 		}
 	}
-	slices.Sort(reseed)
-	reseed = slices.Compact(reseed)
 	if err := restore(); err != nil {
 		return nil, err
 	}
@@ -577,16 +573,16 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	for i, r := range keyRenames {
 		renamed[i] = r.new
 	}
-	if err := checkpoint.saveTx(ctx, tx, x, privateProjects, renamed, reseed); err != nil {
+	if err := checkpoint.saveTx(ctx, tx, x, privateProjects, renamed, roomless); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return x, finishRenamedPrivateIDs(ctx, database, renamed, reseed)
+	return x, finishRenamedPrivateIDs(ctx, database, renamed)
 }
 
-func finishRenamedPrivateIDs(ctx context.Context, database *store.Store, renamed, reseed []string) error {
+func finishRenamedPrivateIDs(ctx context.Context, database *store.Store, renamed []string) error {
 	if len(renamed) > 0 {
 		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 			return fmt.Errorf("make the meaning vector partitions of the renamed keys: %w", err)
@@ -602,7 +598,7 @@ func finishRenamedPrivateIDs(ctx context.Context, database *store.Store, renamed
 			return fmt.Errorf("no meaning vector partition was made for the renamed keys %v", missing)
 		}
 	}
-	return reseedDocuments(ctx, database, reseed)
+	return nil
 }
 
 func (x *copyPrivateIDs) imageCandidate(word string, attempt uint64) string {

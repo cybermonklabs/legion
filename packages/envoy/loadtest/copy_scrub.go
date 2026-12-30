@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -430,10 +432,6 @@ func finishPrivateData(ctx context.Context, database *store.Store, renamed []str
 
 	if err := scrubPrivateEmbeddings(ctx, database.Pool, renamed, seedBase); err != nil {
 		return fmt.Errorf("scrub private embeddings: %w", err)
-	}
-
-	if err := reseedPrivateDocuments(ctx, database, renamed); err != nil {
-		return fmt.Errorf("reseed private document rooms: %w", err)
 	}
 
 	if err := truncateNonKeptTables(ctx, database.Pool); err != nil {
@@ -1153,42 +1151,6 @@ func recomputePrivateSearchTextVersions(ctx context.Context, pool *store.Pool, p
 	return err
 }
 
-func reseedPrivateDocuments(ctx context.Context, database *store.Store, privateProjects []string) error {
-	rows, err := database.Pool.Query(ctx, `
-		select a.id::text
-		from artifacts a
-		left join issues i on i.key = a.issue_key
-		where a.kind = 'doc'
-		  and (
-			coalesce(a.project_key, i.project_key) = any($1::text[])
-			or exists (select 1 from graph_nodes gn where gn.kind = 'artifact' and gn.id = a.ref_key and gn.visibility = 'author')
-			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = a.issue_key and gn.visibility = 'author')
-		  )
-		order by a.id
-	`, privateProjects)
-	if err != nil {
-		return fmt.Errorf("list private documents to reseed: %w", err)
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("list private documents to reseed: %w", err)
-	}
-	return reseedDocuments(ctx, database, ids)
-}
-
-func reseedOneDocumentRoom(ctx context.Context, pool *store.Pool, persist *docs.PgVersioned, artifactID string, seedUpdate []byte) error {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-
-	if err := reseedOneDocumentRoomTx(ctx, tx, persist, artifactID, seedUpdate); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
 func sendCopyBatch(ctx context.Context, tx pgx.Tx, b *pgx.Batch) error {
 	br := tx.SendBatch(ctx, b)
 	var err error
@@ -1205,7 +1167,81 @@ func sendCopyBatch(ctx context.Context, tx pgx.Tx, b *pgx.Batch) error {
 
 var copyDocumentRoomTables = []string{"doc_updates", "doc_snapshots", "doc_checkpoints"}
 
-func reseedOneDocumentRoomTx(ctx context.Context, tx pgx.Tx, persist *docs.PgVersioned, artifactID string, seedUpdate []byte) error {
+// copyRooms makes again the room of each document whose texts the scrub replaces, in the
+// transaction that replaces them. Made after that commit, a room that the new text refuses would
+// stop the copy, and each resume of it, at a document whose own text is gone.
+type copyRooms struct {
+	persist   copyHeldRooms
+	documents map[string]bool
+	roomless  int
+}
+
+func readCopyRooms(ctx context.Context, database *store.Store, tx pgx.Tx, artifacts []string) (*copyRooms, error) {
+	if _, err := tx.Exec(ctx, `lock table doc_updates in share row exclusive mode`); err != nil {
+		return nil, fmt.Errorf("hold the documents' rooms: %w", err)
+	}
+	rows, err := tx.Query(ctx, `select id::text from artifacts where kind = 'doc' and id = any($1::uuid[])`, artifacts)
+	if err != nil {
+		return nil, fmt.Errorf("read which rewritten artifacts are documents: %w", err)
+	}
+	rooms := &copyRooms{persist: copyHeldRooms{docs.NewPgVersioned(database)}, documents: map[string]bool{}}
+	var document string
+	if _, err := pgx.ForEachRow(rows, []any{&document}, func() error {
+		rooms.documents[document] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read which rewritten artifacts are documents: %w", err)
+	}
+	return rooms, nil
+}
+
+// remake replaces the room of document with one made from copied, the text the scrub gives newest,
+// its newest version. A document whose newest version cannot be read, or whose own text makes no
+// room either, is left without one and counted: its old room holds what the scrub replaces, and to
+// stop there would stop every copy. A refusal of the scrub's text alone ends the transaction; it is
+// named by its class, since the reader's own error can quote the text.
+func (r *copyRooms) remake(ctx context.Context, tx pgx.Tx, document string, newest versions.ChainVersion, copied string) error {
+	if !r.documents[document] {
+		return nil
+	}
+	var seed []byte
+	if newest.Err == nil {
+		var refusal error
+		if seed, refusal = docs.CopySeedUpdate(copied); refusal != nil {
+			if _, err := docs.CopySeedUpdate(newest.Text); err == nil {
+				return fmt.Errorf("version %d of document %s: a room is made from its text, and none from the text the scrub gives it: %s",
+					newest.Number, document, cmp.Or(docs.RefusalClass(refusal), "the block reader refuses it"))
+			}
+		}
+	}
+	if seed == nil {
+		r.roomless++
+	}
+	if err := reseedOneDocumentRoomTx(ctx, tx, r.persist, document, seed); err != nil {
+		return fmt.Errorf("make the room of document %s: %w", document, err)
+	}
+	return nil
+}
+
+type copyRoomAppender interface {
+	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
+}
+
+// copyHeldRooms appends under the lock on doc_updates that readCopyRooms takes. The lock that
+// PgVersioned.AppendUpdateTx takes for each room lasts to the end of its transaction, and the
+// scrub's one transaction makes a room of each private document, which can be more locks than
+// Postgres's lock table has places for.
+type copyHeldRooms struct{ persist *docs.PgVersioned }
+
+func (h copyHeldRooms) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error) {
+	version, _, err := h.persist.AppendRoomUpdatesTx(ctx, tx, room, nil, []docs.BrowserUpdate{{Update: update, ContentChanged: contentChanged}})
+	return version, err
+}
+
+// reseedOneDocumentRoomTx replaces the rows of a document's room with the one update seedUpdate. A
+// nil seedUpdate leaves the document without a room, and its newest version written at no update,
+// so that each update a server appends later counts as unsaved.
+func reseedOneDocumentRoomTx(ctx context.Context, tx pgx.Tx, persist copyRoomAppender, artifactID string, seedUpdate []byte) error {
 	deletes := &pgx.Batch{}
 	for _, table := range append(slices.Clone(copyDocumentRoomTables), "doc_settlements_pending") {
 		deletes.Queue(`delete from `+quoteIdent(table)+` where artifact_id = $1`, artifactID)
@@ -1213,9 +1249,12 @@ func reseedOneDocumentRoomTx(ctx context.Context, tx pgx.Tx, persist *docs.PgVer
 	if err := sendCopyBatch(ctx, tx, deletes); err != nil {
 		return err
 	}
-	ver, err := persist.AppendUpdateTx(ctx, tx, artifactID, seedUpdate, true)
-	if err != nil {
-		return err
+	var written persistence.Version
+	if seedUpdate != nil {
+		var err error
+		if written, err = persist.AppendUpdateTx(ctx, tx, artifactID, seedUpdate, true); err != nil {
+			return err
+		}
 	}
 	after := &pgx.Batch{}
 	after.Queue(`
@@ -1223,7 +1262,7 @@ func reseedOneDocumentRoomTx(ctx context.Context, tx pgx.Tx, persist *docs.PgVer
 		set doc_update_version = $2
 		where artifact_id = $1
 		  and number = (select max(number) from artifact_versions where artifact_id = $1)
-	`, artifactID, int64(ver))
+	`, artifactID, int64(written))
 	after.Queue(`delete from doc_settlements_pending where artifact_id = $1`, artifactID)
 	return sendCopyBatch(ctx, tx, after)
 }

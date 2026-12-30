@@ -264,24 +264,28 @@ func (m copyVersionMaps) publicDocuments(ctx context.Context, tx pgx.Tx, private
 	return documents, nil
 }
 
-func (m copyVersionMaps) rewrite(ctx context.Context, pool *store.Pool, tx pgx.Tx, private, privateProjects []string) ([]string, error) {
+func (m copyVersionMaps) rewrite(ctx context.Context, database *store.Store, tx pgx.Tx, private, privateProjects []string) (int, error) {
+	public, err := m.publicDocuments(ctx, tx, privateProjects)
+	if err != nil {
+		return 0, err
+	}
+	rooms, err := readCopyRooms(ctx, database, tx, slices.Concat(private, public))
+	if err != nil {
+		return 0, err
+	}
 	var reviews []copyReviewSum
 	for _, document := range private {
-		_, held, err := m.rewriteDocument(ctx, pool, tx, document, true)
+		_, held, err := m.rewriteDocument(ctx, database.Pool, tx, document, true, rooms)
 		if err != nil {
-			return nil, err
+			return 0, err
 		}
 		reviews = append(reviews, held...)
 	}
-	public, err := m.publicDocuments(ctx, tx, privateProjects)
-	if err != nil {
-		return nil, err
-	}
 	var moved []string
 	for _, document := range public {
-		changed, held, err := m.rewriteDocument(ctx, pool, tx, document, false)
+		changed, held, err := m.rewriteDocument(ctx, database.Pool, tx, document, false, rooms)
 		if err != nil {
-			return nil, err
+			return 0, err
 		}
 		reviews = append(reviews, held...)
 		if changed {
@@ -289,22 +293,17 @@ func (m copyVersionMaps) rewrite(ctx context.Context, pool *store.Pool, tx pgx.T
 		}
 	}
 	if err := writeReviewSums(ctx, tx, reviews); err != nil {
-		return nil, err
+		return 0, err
 	}
-	if len(moved) == 0 {
-		return nil, nil
+	if len(moved) > 0 {
+		if err := rebuildDeltaSearch(ctx, tx, "t.artifact_id = any($1::uuid[])", moved); err != nil {
+			return 0, fmt.Errorf("public documents: %w", err)
+		}
 	}
-	if err := rebuildDeltaSearch(ctx, tx, "t.artifact_id = any($1::uuid[])", moved); err != nil {
-		return nil, fmt.Errorf("public documents: %w", err)
-	}
-	rows, err := tx.Query(ctx, `select id::text from artifacts where kind = 'doc' and id = any($1::uuid[]) order by 1`, moved)
-	if err != nil {
-		return nil, fmt.Errorf("read the kinds of the rewritten public documents: %w", err)
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	return rooms.roomless, nil
 }
 
-func (m copyVersionMaps) rewriteDocument(ctx context.Context, pool *store.Pool, tx pgx.Tx, document string, private bool) (bool, []copyReviewSum, error) {
+func (m copyVersionMaps) rewriteDocument(ctx context.Context, pool *store.Pool, tx pgx.Tx, document string, private bool, rooms *copyRooms) (bool, []copyReviewSum, error) {
 	chain, err := versions.ReadChain(ctx, pool, document)
 	if err != nil {
 		return false, nil, err
@@ -332,7 +331,15 @@ func (m copyVersionMaps) rewriteDocument(ctx context.Context, pool *store.Pool, 
 		return false, nil, fmt.Errorf("rewrite the versions of document %s: %w", document, err)
 	}
 	changed, reviews, err := history.rewrite(ctx, tx)
-	return moved || changed, reviews, err
+	changed = changed || moved
+	if err != nil || !private && !changed {
+		return changed, reviews, err
+	}
+	var newest versions.ChainVersion
+	if len(chain) > 0 {
+		newest = chain[len(chain)-1]
+	}
+	return changed, reviews, rooms.remake(ctx, tx, document, newest, texts[newest.Number])
 }
 
 type copyPart struct {
