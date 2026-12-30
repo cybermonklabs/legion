@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
 
@@ -88,7 +89,7 @@ func (s *Service) writeRecord(ctx context.Context) (outcome string, err error) {
 	s.countDropped(p)
 	ctx, cancel := clock.WithShownTimeout(s.clock, ctx, storeTimeout)
 	defer cancel()
-	last, err := presence.LastServiceRecord(ctx, p.store.Conn)
+	last, err := presence.LastServiceRecord(ctx, p.store.Conn, native.ReadServiceKey)
 	if err != nil {
 		return recordFailed, err
 	}
@@ -99,7 +100,7 @@ func (s *Service) writeRecord(ctx context.Context) (outcome string, err error) {
 	if err := s.takesHeartbeats(ctx); err != nil {
 		return recordHeldBack, err
 	}
-	switch _, err := presence.WriteServiceRecord(ctx, p.store.Conn, last); {
+	switch _, err := presence.WriteServiceRecord(ctx, p.store.Conn, native.ReadServiceKey, last); {
 	case errors.Is(err, jetstream.ErrKeyRevisionMismatch):
 		return recordOtherFaster, nil
 	case err != nil:
