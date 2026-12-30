@@ -37,12 +37,14 @@ type defaultBranches struct {
 }
 
 type defaultBranchRead struct {
-	repository ghbranch.Repository
-	at         time.Time
-	recheckAt  time.Time
-	holdUntil  time.Time
-	event      repositoryCacheEvent
-	err        error
+	repository    ghbranch.Repository
+	at            time.Time
+	recheckAt     time.Time
+	holdUntil     time.Time
+	event         repositoryCacheEvent
+	err           error
+	due           bool
+	shortIdentity bool
 }
 
 type defaultBranchEventKey struct {
@@ -71,7 +73,7 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 	key := strings.ToLower(repo.String())
 	d.mu.Lock()
 	now := d.now()
-	if kept, ok := d.read[key]; ok && (now.Before(cmp.Or(kept.recheckAt, kept.at.Add(d.ttl))) || now.Before(kept.holdUntil)) {
+	if kept, ok := d.read[key]; ok && (now.Before(kept.holdUntil) || !kept.due && now.Before(cmp.Or(kept.recheckAt, kept.at.Add(d.ttl)))) {
 		d.mu.Unlock()
 		return kept.repository, kept.err
 	}
@@ -97,14 +99,14 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 		delete(d.pending, key)
 		if err == nil && !waiting.invalidatedIDs[repository.ID] {
 			d.remember(key, repository, waiting.started, kept.holdUntil)
-		} else if event := d.eventFor(key, kept.repository); err != nil && ctx.Err() == nil && event.expected != "" {
+		} else if event := d.eventFor(key, kept.repository); ctx.Err() == nil && event.expected != "" && (limited || repositoryCacheTransient(err)) {
 			retried := kept.event == event && !kept.recheckAt.IsZero()
 			now := d.now()
-			kept.at, kept.event, kept.err = now, event, err
+			kept.event, kept.err, kept.due = event, err, false
 			kept.recheckAt = event.recheckAt(waiting.started, now, "", retried, true)
 			if kept.recheckAt.IsZero() {
 				kept.event = event.settled()
-				event.reportUnresolved(d.log, key, kept.repository.DefaultBranch, "", now.Add(d.ttl))
+				event.reportUnresolved(d.log, key, kept.repository.DefaultBranch, "", kept.at.Add(d.ttl))
 			}
 			if limited && kept.repository.Name.IsZero() && now.Add(hold).After(kept.holdUntil) {
 				kept.holdUntil = now.Add(hold)
@@ -112,8 +114,6 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 			if !kept.repository.Name.IsZero() && !limited {
 				kept.err = nil
 				repository, err = kept.repository, nil
-			} else if kept.repository.Name.IsZero() && kept.recheckAt.IsZero() {
-				kept.at = time.Time{}
 			}
 			d.read[key] = kept
 		}
@@ -151,7 +151,8 @@ func (d *defaultBranches) Fresh(ctx context.Context, repo ghrepo.Repository) (gh
 	d.mu.Lock()
 	kept := d.read[key]
 	event := d.eventFor(key, kept.repository)
-	if event.expected != "" && (kept.event != event || kept.at.IsZero() || !kept.recheckAt.IsZero()) {
+	if kept.shortIdentity && d.now().Before(kept.recheckAt) ||
+		event.expected != "" && (kept.event != event || kept.due || kept.at.IsZero() || !kept.recheckAt.IsZero()) {
 		d.mu.Unlock()
 		return d.Named(ctx, repo)
 	}
@@ -178,15 +179,25 @@ func (d *defaultBranches) remember(key string, repository ghbranch.Repository, s
 	before := d.read[key]
 	event := d.eventFor(key, repository)
 	answer := repository.DefaultBranch
-	matches := answer == event.expected && repository.ID == event.repositoryID && strings.EqualFold(repository.Name.String(), event.repository)
-	waitsForNotice := !matches && event.previous != "" && answer == event.previous
+	identityMismatch := event.expected != "" && (repository.ID != event.repositoryID || !strings.EqualFold(repository.Name.String(), event.repository))
+	waitsForNotice := identityMismatch || answer != event.expected && event.previous != "" && answer == event.previous
 	retried := before.event == event && !before.recheckAt.IsZero()
 	kept := defaultBranchRead{repository: repository, at: now, holdUntil: holdUntil, event: event}
 	kept.recheckAt = event.recheckAt(started, now, answer, retried, waitsForNotice)
 	if kept.recheckAt.IsZero() {
 		kept.event = event.settled()
+		if identityMismatch {
+			kept.shortIdentity = true
+			kept.recheckAt = event.until
+			if !now.Before(kept.recheckAt) {
+				kept.recheckAt = now.Add(repositoryCacheRecheckWait)
+			}
+			if ordinary := now.Add(d.ttl); ordinary.Before(kept.recheckAt) {
+				kept.recheckAt = ordinary
+			}
+		}
 		if retried && event.expected != "" && waitsForNotice {
-			event.reportUnresolved(d.log, key, repository.DefaultBranch, answer, now.Add(d.ttl))
+			event.reportUnresolved(d.log, key, repository.DefaultBranch, answer, cmp.Or(kept.recheckAt, now.Add(d.ttl)))
 		}
 	}
 	d.read[key] = kept
@@ -214,7 +225,8 @@ func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64, event re
 	key := strings.ToLower(repo.String())
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if event.sequence <= d.events[defaultBranchEventKey{id: id}].sequence {
+	prior := d.events[defaultBranchEventKey{id: id}]
+	if event.sequence <= prior.sequence {
 		return
 	}
 	now := d.now()
@@ -224,7 +236,7 @@ func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64, event re
 	delete(d.pending, key)
 	for name, kept := range d.read {
 		if name == key || strings.EqualFold(kept.repository.Name.String(), key) || id != 0 && kept.repository.ID == id {
-			if kept.at.IsZero() || !kept.recheckAt.IsZero() {
+			if kept.due || kept.at.IsZero() || !kept.recheckAt.IsZero() {
 				uncertain = true
 			} else {
 				branch := kept.repository.DefaultBranch
@@ -238,6 +250,7 @@ func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64, event re
 		}
 	}
 	event.until = now.Add(repositoryCacheEventWindow)
+	event = event.withPending(prior, now)
 	if !uncertain && event.previous == "" {
 		event.previous = previous
 	}
@@ -247,7 +260,8 @@ func (d *defaultBranches) invalidate(repo ghrepo.Repository, id uint64, event re
 			d.events[eventKey] = event
 		}
 		if kept, ok := d.read[name]; ok && event.sequence > kept.event.sequence {
-			kept.at, kept.recheckAt, kept.err = time.Time{}, time.Time{}, nil
+			kept.due, kept.recheckAt, kept.err = true, time.Time{}, nil
+			kept.shortIdentity = false
 			kept.event = event
 			d.read[name] = kept
 		}

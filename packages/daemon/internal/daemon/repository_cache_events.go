@@ -2,17 +2,24 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"net"
+	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 )
 
 const (
-	repositoryCacheEventWindow = 30 * time.Second
-	repositoryCacheRecheckWait = 3 * time.Second
+	repositoryCacheEventWindow  = 30 * time.Second
+	repositoryCacheRecheckWait  = 3 * time.Second
+	repositoryCachePendingLimit = 32
 )
 
 type repositoryCacheEvent struct {
@@ -21,10 +28,59 @@ type repositoryCacheEvent struct {
 	previous, expected string
 	repository         string
 	repositoryID       uint64
+	pending            *repositoryCacheTransitions
+}
+
+type repositoryCacheTransition struct{ before, after string }
+
+type repositoryCacheTransitions struct{ steps []repositoryCacheTransition }
+
+func (event repositoryCacheEvent) withPending(prior repositoryCacheEvent, now time.Time) repositoryCacheEvent {
+	if event.expected == "" {
+		return event
+	}
+	incoming := repositoryCacheTransition{before: event.previous, after: event.expected}
+	var steps []repositoryCacheTransition
+	if prior.pending != nil && now.Before(prior.until) && prior.repositoryID == event.repositoryID &&
+		strings.EqualFold(prior.repository, event.repository) {
+		older := prior.pending.steps
+		steps = slices.Clone(older[max(0, len(older)-repositoryCachePendingLimit+1):])
+	}
+	steps = append(steps, incoming)
+	event.pending = &repositoryCacheTransitions{steps: steps}
+	if len(steps) == 1 {
+		return event
+	}
+	successors := make(map[string]repositoryCacheTransition, len(steps))
+	for _, step := range steps {
+		if step.before != "" && step.before != step.after {
+			successors[step.before] = step
+		}
+	}
+	tip := incoming
+	for range steps {
+		next, ok := successors[tip.after]
+		if !ok {
+			event.previous, event.expected = tip.before, tip.after
+			return event
+		}
+		tip = next
+	}
+	// A cycle can follow a force-push or another change back to an earlier value.
+	return event
+}
+
+func repositoryCacheTransient(err error) bool {
+	var answer *githubrest.Answer
+	if errors.As(err, &answer) {
+		return answer.Status >= http.StatusInternalServerError
+	}
+	var networkError net.Error
+	return errors.As(err, &networkError)
 }
 
 func (event repositoryCacheEvent) settled() repositoryCacheEvent {
-	event.expected, event.until = "", time.Time{}
+	event.expected, event.until, event.pending = "", time.Time{}, nil
 	return event
 }
 
