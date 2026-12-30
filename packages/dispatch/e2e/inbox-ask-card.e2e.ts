@@ -883,11 +883,22 @@ test("an approval card offers the same actions at 1280, 1024 and 1023 px", async
   for (const width of [1280, 1024, 1023]) {
     const card = await openCard(page, width, id);
     await expect(card.locator("[data-approval-request-approve]")).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    const footLine = card.locator("[data-held-foot] [data-foot-line]");
+    if ((await footLine.getAttribute("aria-expanded")) === "true") await footLine.click();
+    await expect(footLine, "the conversation closed at every width").toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
     named[width] = (
       await card
         .locator("[data-ask-card-head] button, [data-held-foot] button")
         .evaluateAll((all) =>
-          all.map((one) => one.getAttribute("aria-label") ?? one.textContent?.trim() ?? "")
+          all.map((one) =>
+            one.hasAttribute("data-foot-line")
+              ? "the conversation's line"
+              : (one.getAttribute("aria-label") ?? one.textContent?.trim() ?? "")
+          )
         )
     ).sort();
   }
