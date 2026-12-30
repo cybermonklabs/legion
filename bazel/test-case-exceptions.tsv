@@ -10147,7 +10147,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_9","go",["TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestRetirePlainRefreshTokensStopsAtItsPassBound"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_8","go",["TestRetirePlainRefreshTokensStopsAtItsPassBound"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestRunSubcommandRefusesAnUnknownSubcommand"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_13","go",["TestRunSubcommandRefusesAnUnknownSubcommand"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_13","go",["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestSIGTERMWithAnEditorConnectedSettlesItsDocumentBeforeExit"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_21","go",["TestSIGTERMWithAnEditorConnectedSettlesItsDocumentBeforeExit"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_22","go",["TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestServedAndFormerAddressesAreRefusedAtBoot"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_12","go",["TestServedAndFormerAddressesAreRefusedAtBoot"]]
@@ -10338,6 +10337,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestTwoConcurrentRowDeletionsMatchTheEarlierBuild"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_waiting_write_stop_test	go	["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"]]
 //packages/envoy/cmd/dispatch:issue_create_clients_test	go	["TestIssueCreateClientsLive"]	180	-
 //packages/envoy/cmd/dispatch:issue_create_receiver_test	go	["TestIssueCreateReceiverLive"]	180	-
 //packages/envoy/cmd/event-jobs:event_jobs_code_survival_containers_test	go	["TestCodeSurvivalLive"]	120	-
