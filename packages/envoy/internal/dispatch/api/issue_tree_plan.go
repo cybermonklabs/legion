@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *server) writeIssuePlan(w http.ResponseWriter, r *http.Request, key string, source *issuetree.StoreSource, query treeQuery) {
@@ -24,7 +25,7 @@ func (s *server) writeIssuePlan(w http.ResponseWriter, r *http.Request, key stri
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, query treeQuery) (displaymodel.IssueTreeRead, error) {

@@ -18,13 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const readCheckHook = "/api/v1/_test/read-check/{kind}/{id}"
 
 func readCheckPaths(kind, id string) []string {
 	v1 := strings.NewReplacer("{kind}", kind, "{id}", id).Replace(readCheckHook)
-	return []string{v1, core.TestHookV2PatternForTest(v1)}
+	return []string{v1, routing.TestHookV2Pattern(v1)}
 }
 
 type readCheckCaller struct {
@@ -132,7 +133,7 @@ func TestTheReadCheckHookIsMountedOnlyUnderTestHooksAndNamedInNoRefusal(t *testi
 			t.Errorf("without the test hooks, GET %s answered %d %s, want 404", path, response.Code, response.Body.String())
 		}
 	}
-	hooked := []string{http.MethodGet + " " + readCheckHook, http.MethodGet + " " + core.TestHookV2PatternForTest(readCheckHook)}
+	hooked := []string{http.MethodGet + " " + readCheckHook, http.MethodGet + " " + routing.TestHookV2Pattern(readCheckHook)}
 	without, with := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})))
 	for _, name := range hooked {
 		if slices.ContainsFunc(without, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == name }) {

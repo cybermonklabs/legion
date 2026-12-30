@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/node-operations", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/node-operations", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Write the issue's requirement and check nodes, the spec its conversation produces: {actor?, ops}, " +
 			"1 to 100 ops applied in order in one transaction, so a refused op writes nothing. An op is " +
 			"create {kind: requirement|check, text, under, serves, fields}, text {node, text}, set {node, fields and/or serves}, " +
@@ -42,16 +43,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"restored, in one write. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
 			"in order, as the store holds the node after the last op. No event is appended and no delivery is sent.",
 		Handler:  (&server{Server: s}).writeNodeOperations,
-		Resource: "node-operations", Kind: core.KindCollectionForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: nodeOperationsInput{}},
+		Resource: "node-operations", Kind: routing.KindCollection,
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: nodeOperationsInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: nodeOperationsWritten{},
-			Refusals: []core.RouteAnswer{
+			Refusals: []routing.StatusBody{
 				{Status: http.StatusConflict, Body: core.NodeChangedBody{}},
 				{Status: http.StatusConflict, Body: core.RequirementHasChecksBody{}},
 			},
 		},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal,
 			{Condition: apicode.NodeOperationInvalid, Code: apicode.NodeOperationInput},
@@ -126,5 +127,5 @@ func (s *server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 	for index, node := range written {
 		answer.Nodes[index] = nodeOperationWritten{Address: node.Address(), State: node.State, Revision: node.Revision}
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

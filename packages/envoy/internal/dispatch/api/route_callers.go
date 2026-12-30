@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func outsideServiceList(services core.ServiceList, refuses core.CallerRefusal) core.CallerRefusal {
@@ -18,38 +19,38 @@ func outsideServiceList(services core.ServiceList, refuses core.CallerRefusal) c
 
 // callerKindName is the kind's name as its facts state it, and a numbered name for a kind whose
 // facts state none.
-func callerKindName(kind core.CallerKind) string {
+func callerKindName(kind routing.CallerKind) string {
 	if name := core.CallerKindFactsOf(kind).Name; name != "" {
 		return name
 	}
 	return "callerKind(" + strconv.Itoa(int(kind)) + ")"
 }
 
-func callerRuleAuth(rule core.Caller) string {
+func callerRuleAuth(rule routing.Caller) string {
 	return core.CallerKindFactsOf(rule.Kind).Auth
 }
 
-func callerRuleScopes(rule core.Caller) core.Scopes {
+func callerRuleScopes(rule routing.Caller) routing.Scopes {
 	return core.CallerKindFactsOf(rule.Kind).Scopes
 }
 
-func callerRuleAlternative(rule core.Caller) core.ScopeRule {
+func callerRuleAlternative(rule routing.Caller) routing.ScopeRule {
 	return core.CallerKindFactsOf(rule.Kind).Alternative
 }
 
 func callerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []string {
 	var refused []string
-	refuse := func(name string, rule core.CallerRule) {
+	refuse := func(name string, rule routing.Caller) {
 		facts := core.CallerKindFactsOf(rule.Kind)
 		kind := callerKindName(rule.Kind)
 		switch lack := facts.Lacks(); {
-		case rule.Kind == core.CallerUndeclaredForAPI:
+		case rule.Kind == routing.CallerUndeclared:
 			refused = append(refused, name+": states no caller rule (Caller)")
 		case facts.Name == "":
 			refused = append(refused, name+": its caller rule is "+kind+", which is no kind route_callers.go declares")
 		case lack != "":
 			refused = append(refused, name+": its caller rule is "+kind+", whose kind "+lack)
-		case rule.Kind == core.CallerBearerForAPI:
+		case rule.Kind == routing.CallerBearer:
 			if _, known := core.BearerRefusalMessage(rule.Refusal); !known {
 				refused = append(refused, name+": its caller rule is callerBearer and names no Refusal, or one no bearer route gives "+
 					"(bearerRefusalMessage), the code the route answers a person at a browser with")
@@ -75,7 +76,7 @@ func callerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []stri
 		switch {
 		case facts.SocketGate != nil:
 			refused = append(refused, name+": its caller rule is "+kind+", a socket's rule, whose gate no row of the table mounts")
-		case facts.Path != "" && !core.PatternNames(route.Pattern, facts.Path):
+		case facts.Path != "" && !routing.PatternNames(route.Pattern, facts.Path):
 			refused = append(refused, name+": its caller rule is "+kind+", whose gate reads {"+facts.Path+"}, and its path names none")
 		case facts.NoCredential && (route.Method != http.MethodGet || len(route.Authorities) > 0 || core.KeyedMethod(route) || route.IDs != nil && core.Resolves(*route.IDs)):
 			refused = append(refused, name+": its caller rule is "+kind+", which admits no credential, and it writes, states an authority rule, "+
@@ -109,7 +110,7 @@ func (s *server) gateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 		}
 		next(w, r)
 	})
-	if route.Sight == core.SightProjectSettingsForAPI {
+	if route.Sight == routing.SightProjectSettings {
 		admitted = s.HoldOpenViewer(projectSettingsRefusal, admitted)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +130,7 @@ func (s *server) gateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 const projectSettingsRefusal = "limited members cannot change project settings"
 
 func callerScopesRefusal(actor model.Actor, facts core.CallerKindFacts) error {
-	if facts.Alternative == core.ControllerRuleForAPI && provesControllerSession(actor) {
+	if facts.Alternative == routing.ControllerRule && provesControllerSession(actor) {
 		return nil
 	}
 	return core.RouteScopeRefusal(actor.Credential, facts.Scopes)

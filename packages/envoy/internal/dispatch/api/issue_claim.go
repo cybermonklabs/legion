@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -216,7 +217,7 @@ func (s *server) claimCycle(
 		s.Publish(r.Context(), applied.event)
 	}
 	core.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &applied.issue)
-	core.WriteJSON(w, http.StatusOK, core.ClaimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
+	routing.WriteJSON(w, http.StatusOK, core.ClaimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
 }
 
 type claimIssueInput struct {
@@ -287,7 +288,7 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
 	code, status := core.RefusalPair(r, apicode.ClaimContended)
-	core.WriteJSON(w, status, core.IssueClaimedError{
+	routing.WriteJSON(w, status, core.IssueClaimedError{
 		Claim: current,
 		Code:  code,
 		Error: message,

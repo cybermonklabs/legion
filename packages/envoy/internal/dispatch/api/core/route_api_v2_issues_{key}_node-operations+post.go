@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type NodeChangedBody struct {
@@ -24,10 +25,10 @@ func writeNodeRefusal(w http.ResponseWriter, r *http.Request, refusal *conversat
 	switch refusal.Code {
 	case apicode.NodeChanged:
 		code, status := RefusalPair(r, refusal.Code)
-		WriteJSON(w, status, NodeChangedBody{Code: code, Error: refusal.Detail, Node: refusal.Node, CurrentRevision: refusal.CurrentRevision})
+		routing.WriteJSON(w, status, NodeChangedBody{Code: code, Error: refusal.Detail, Node: refusal.Node, CurrentRevision: refusal.CurrentRevision})
 	case apicode.RequirementHasChecks:
 		code, status := RefusalPair(r, refusal.Code)
-		WriteJSON(w, status, RequirementHasChecksBody{Code: code, Error: refusal.Detail, Checks: refusal.Checks})
+		routing.WriteJSON(w, status, RequirementHasChecksBody{Code: code, Error: refusal.Detail, Checks: refusal.Checks})
 	default:
 		WriteError(w, r, refusal.Code, refusal.Detail)
 	}

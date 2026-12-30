@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -190,7 +191,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		Words: words, Inputs: inputs, State: core.DefinitionDefining, Definitions: []reviewer.Definition{},
 		Agent: agent, Calls: []core.ReviewerCall{}, CreatedAt: created,
 	}
-	core.WriteJSON(w, http.StatusCreated, read)
+	routing.WriteJSON(w, http.StatusCreated, read)
 	s.Detached.Go(func() {
 		s.runDefinition(definitionRun{id: id, person: person.ID, attempt: 1, started: started, words: words, model: chosen}, &record, caller)
 	})
@@ -722,7 +723,7 @@ func (s *server) getDefinition(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
@@ -767,7 +768,7 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
 }
 
 func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, input messageReplyInput) bool {
@@ -800,14 +801,14 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		core.WriteError(w, r, apicode.ReplyForbidden, notTheWriter)
 		return true
 	case answer != "":
-		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentAnswered, Body: answer})
+		routing.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentAnswered, Body: answer})
 		return true
 	case !open:
 		core.WriteError(w, r, apicode.DefinitionAnswerLate,
 			"the side question's wait has ended: a definition takes the agent's answer for "+core.SideQuestionWait.String())
 		return true
 	case input.Body == nil:
-		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentWaiting})
+		routing.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentWaiting})
 		return true
 	}
 	tx, err := s.Begin(ctx)
@@ -836,7 +837,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		s.WriteHandlerError(w, r, err)
 		return true
 	}
-	core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentAnswered, Body: kept})
+	routing.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentAnswered, Body: kept})
 	return true
 }
 
@@ -857,6 +858,6 @@ func (s *server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, fmt.Errorf("read the kept answer to definition %s's side question: %w", id, err))
 		return true
 	}
-	core.WriteJSON(w, status, kept)
+	routing.WriteJSON(w, status, kept)
 	return true
 }

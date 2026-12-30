@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *server) mayQueueForUnknownSession(
@@ -165,5 +166,5 @@ func (s *server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
 			Urgency:        envelope.Urgency,
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, queuedMessages{Queued: queued})
+	routing.WriteJSON(w, http.StatusOK, queuedMessages{Queued: queued})
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type callerWrite func(t *testing.T, tour *testserver.RouteTour) callerSend
@@ -39,7 +40,7 @@ func callerWrites() map[string]callerRequest {
 	}
 	hook := func(mount string, write func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend) {
 		method, pattern, _ := strings.Cut(mount, " ")
-		for _, at := range []string{pattern, core.TestHookV2PatternForTest(pattern)} {
+		for _, at := range []string{pattern, routing.TestHookV2Pattern(pattern)} {
 			add(method+" "+at, func(t *testing.T, tour *testserver.RouteTour) callerSend { return write(t, tour, at) })
 		}
 	}

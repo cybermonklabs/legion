@@ -12,13 +12,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -86,7 +86,7 @@ func TestLiveSocketCookieBuildCutover(t *testing.T) {
 			if response.StatusCode != row.wantStatus {
 				t.Fatalf("the upgrade answered HTTP %d, want %d %s", response.StatusCode, row.wantStatus, row.wantCode)
 			}
-			var refusal core.ErrorBodyForTest
+			var refusal routing.ErrorBody
 			if err := json.NewDecoder(response.Body).Decode(&refusal); err != nil {
 				t.Fatalf("decode the upgrade's HTTP refusal: %v", err)
 			}

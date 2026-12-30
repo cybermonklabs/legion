@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -56,7 +57,7 @@ func NewKeyedRigWith(t *testing.T, options TestServerOptions, pattern string, an
 
 func (rig *KeyedRig) V2Writes(write http.HandlerFunc) http.Handler {
 	route := api.MountRowForTest(core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/test/{thing}/writes", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Versions: core.OnlyV2ForTest,
+		Method: http.MethodPost, Pattern: "/test/{thing}/writes", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 	})[0]
 	gated := api.ServerGateCallerScopesForTest(rig.Server, route, api.ServerKeyedWritesForTest(rig.Server, route, write))
 	mux := http.NewServeMux()
@@ -66,7 +67,7 @@ func (rig *KeyedRig) V2Writes(write http.HandlerFunc) http.Handler {
 }
 
 func KeyedRigRoute(pattern string) core.RouteDeclForTest {
-	route := core.RouteDeclForTest{Method: http.MethodPost, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}}
+	route := core.RouteDeclForTest{Method: http.MethodPost, Pattern: pattern, Caller: routing.Caller{Kind: routing.CallerSignedIn}}
 	if declared, held := core.DeclaredRouteForTest(http.MethodPost + " " + pattern); held {
 		route.BodyLimit, route.Reread = declared.BodyLimit, declared.Reread
 		route.AnswerHoldsSecret, route.RefusesClosedOwner = declared.AnswerHoldsSecret, declared.RefusesClosedOwner
@@ -85,7 +86,7 @@ func (rig *KeyedRig) Rows(t *testing.T) int {
 }
 
 func AnswerRun(run int32, w http.ResponseWriter, _ *http.Request) {
-	core.WriteJSON(w, http.StatusCreated, map[string]int32{"run": run})
+	routing.WriteJSON(w, http.StatusCreated, map[string]int32{"run": run})
 }
 
 func RefusalOf(t *testing.T, response *httptest.ResponseRecorder) (code, text string) {
@@ -112,16 +113,16 @@ func (rig *KeyedRig) Writes(t *testing.T) []int32 {
 
 func UnionProbe(route core.ApiRouteForTest, extra map[string]any) (body, member, arm string, union bool) {
 	switch route.Body.Kind {
-	case core.BodyStateUnionForTest:
+	case routing.BodyStateUnion:
 		member = "state"
-	case core.BodyKindUnionForTest:
+	case routing.BodyKindUnion:
 		member = "kind"
 	default:
 		return "", "", "", false
 	}
 	gated := map[string]bool{}
 	for _, rule := range route.Authorities {
-		if rule.Where.In == core.PartBodyForTest && rule.Where.Name == member {
+		if rule.Where.In == routing.PartBody && rule.Where.Name == member {
 			gated[rule.Value] = true
 		}
 	}
@@ -159,7 +160,7 @@ func RequestDigestOf(t *testing.T, request *http.Request, pattern string) string
 	if declaration, declared := core.DeclaredRouteForTest(request.Method + " " + pattern); declared {
 		limit = core.RouteDeclBodyLimitForTest(declaration).Bytes
 	}
-	api.WriteRequestFieldsForTest(digest, request, request.Method, pattern, core.PatternWildcards(pattern))
+	api.WriteRequestFieldsForTest(digest, request, request.Method, pattern, routing.PatternWildcards(pattern))
 	body, err := api.ReadKeyedBodyForTest(request.Body, digest, request.Header.Get("Content-Type"), limit)
 	defer core.KeyedBodyCloseForTest(body)
 	if err != nil {

@@ -32,8 +32,6 @@ type AskKitFieldsForTest struct {
 
 var BeginSuggestionPageForTest = beginSuggestionPage
 
-type BodyKindForTest = bodyKind
-
 var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
 var BoundedTransactionForTest = boundedTransaction
@@ -222,8 +220,6 @@ const ReasonInputRefusedForTest = reasonInputRefused
 const ReasonTargetNotReadableForTest = reasonTargetNotReadable
 
 var ReceiptErrorForTest = receiptError
-
-type RequestPartForTest = requestPart
 
 var RouteFromPolicyForTest = routeFromPolicy
 

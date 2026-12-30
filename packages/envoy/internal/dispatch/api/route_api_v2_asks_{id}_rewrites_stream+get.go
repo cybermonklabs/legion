@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "The draft of the ask's Rewrite as the model writes it, as server-sent events to the person who " +
 			"pressed: an `event: draft` frame whose `data:` is {\"body\": the question so far} each time the draft " +
@@ -20,13 +21,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with no run in progress answers one end frame. It reads as the ask reads: an ask of a project the caller " +
 			"does not read answers as one that does not exist, 404 NOT_FOUND.",
 		Handler:  func(w http.ResponseWriter, r *http.Request) { (&server{Server: s}).askRoutes().StreamRewrite(w, r) },
-		Resource: "stream", Kind: core.KindStreamForAPI,
+		Resource: "stream", Kind: routing.KindStream,
 		Shape: core.RouteShape{
 			Status:             http.StatusOK,
 			Opaque:             "the draft is a text/event-stream of event:/data: frames, not one JSON body",
 			OpaqueContentTypes: []string{"text/event-stream"},
 		},
-		IDs:      &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
+		IDs:      &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

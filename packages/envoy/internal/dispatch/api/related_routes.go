@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -99,7 +100,7 @@ func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request c
 		Trees:         texttrees.Wanted(r),
 		Viewer:        fixedRelatedViewer(viewer),
 	})
-	core.WriteJSON(w, http.StatusOK, suggestions)
+	routing.WriteJSON(w, http.StatusOK, suggestions)
 }
 
 func (s *server) requireProjectIssue(r *http.Request, project, key string) error {
@@ -190,5 +191,5 @@ func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, report)
+	routing.WriteJSON(w, http.StatusOK, report)
 }

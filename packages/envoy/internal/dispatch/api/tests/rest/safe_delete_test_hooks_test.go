@@ -19,13 +19,13 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,7 +51,7 @@ func safeDeleteHookRequests(document, issue string) []safeDeleteHookRequest {
 		{http.MethodPost, "/api/v1/issues/" + issue + "/_test/events", map[string]any{"type": "artifact.removed", "payload": map[string]any{}}},
 	} {
 		path, query, _ := strings.Cut(hook.path, "?")
-		v2 := core.TestHookV2PatternForTest(path)
+		v2 := routing.TestHookV2Pattern(path)
 		if query != "" {
 			v2 += "?" + query
 		}
@@ -109,7 +109,7 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 			}
 			continue
 		}
-		for _, path := range []string{"/api/v1/artifacts/_test/safe-delete", core.TestHookV2PatternForTest("/api/v1/artifacts/_test/safe-delete")} {
+		for _, path := range []string{"/api/v1/artifacts/_test/safe-delete", routing.TestHookV2Pattern("/api/v1/artifacts/_test/safe-delete")} {
 			set := apitest.DispatchRequest(t, handler, http.MethodPut, path,
 				map[string]any{"capability_check_off": true, "generation_check_off": true, "store_delay_ms": 250}, "alice")
 			if set.Code != http.StatusNoContent {
@@ -250,7 +250,7 @@ func TestTheDeleteMarkHookRaisesTheCount(t *testing.T) {
 		return apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]string{"action": action}, "alice")
 	}
 	v1 := "/api/v1/artifacts/" + document.ID + "/_test/delete-mark"
-	v2 := core.TestHookV2PatternForTest("/api/v1/artifacts/{id}/_test/delete-mark")
+	v2 := routing.TestHookV2Pattern("/api/v1/artifacts/{id}/_test/delete-mark")
 	v2 = strings.Replace(v2, "{id}", document.ID, 1)
 	readStatus := func() int {
 		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID, nil, "alice").Code
@@ -343,7 +343,7 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 	issue := apitest.CreateArtifactIssue(t, handler)
 	before := safeDeleteHookEventCount(t, database, issue.Key)
 	v1 := "/api/v1/issues/" + issue.Key + "/_test/events"
-	v2 := strings.Replace(core.TestHookV2PatternForTest("/api/v1/issues/{key}/_test/events"), "{key}", issue.Key, 1)
+	v2 := strings.Replace(routing.TestHookV2Pattern("/api/v1/issues/{key}/_test/events"), "{key}", issue.Key, 1)
 	for _, call := range []struct {
 		path, eventType string
 	}{

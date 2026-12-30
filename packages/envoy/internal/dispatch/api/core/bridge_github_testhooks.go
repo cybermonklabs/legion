@@ -37,5 +37,3 @@ func GitHubSnippetFilesNowForTest(v *GitHubSnippetFiles) *func() time.Time { ret
 func GitHubSnippetFilesUndrawableForTest(v *GitHubSnippetFiles) *bytelru.Cache[string, string] {
 	return v.undrawable
 }
-
-const MaxListLimitForTest = MaxListLimitForAPI

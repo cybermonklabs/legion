@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -72,5 +73,5 @@ func (s *Server) githubAccount(w http.ResponseWriter, r *http.Request, disconnec
 			status.GitHubUserID, status.GitHubLogin = &id, &connection.Login
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, status)
+	routing.WriteJSON(w, http.StatusOK, status)
 }

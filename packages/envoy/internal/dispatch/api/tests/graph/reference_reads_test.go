@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -146,7 +147,7 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 	}
 	for index, read := range refused {
 		member := answer.Items[index+1]
-		var body core.ErrorBodyForTest
+		var body routing.ErrorBody
 		if err := json.Unmarshal(member.Body, &body); err != nil {
 			t.Fatalf("%q answered no error body: %s", read, member.Body)
 		}
@@ -156,7 +157,7 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 	}
 
 	if none := testserver.ListRead(t, handler, "/api/v1/reference-reads", apitest.ListReadOptions{}); none.Code != http.StatusBadRequest ||
-		apitest.DecodeBody[core.ErrorBodyForTest](t, none).Code != "INVALID_QUERY" {
+		apitest.DecodeBody[routing.ErrorBody](t, none).Code != "INVALID_QUERY" {
 		t.Errorf("a read of no record answered status=%d body=%s, want 400 INVALID_QUERY", none.Code, none.Body.String())
 	}
 	past := make([]string, core.ReferenceTargetsMaxForTest+1)
@@ -164,7 +165,7 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 		past[index] = summary
 	}
 	if over := testserver.ListRead(t, handler, apitest.ReferenceReadsOf("v1", past...), apitest.ListReadOptions{}); over.Code != http.StatusBadRequest ||
-		apitest.DecodeBody[core.ErrorBodyForTest](t, over).Code != "CAP_EXCEEDED" {
+		apitest.DecodeBody[routing.ErrorBody](t, over).Code != "CAP_EXCEEDED" {
 		t.Errorf("%d reads answered status=%d body=%s, want 400 CAP_EXCEEDED", len(past), over.Code, over.Body.String())
 	}
 }
@@ -225,7 +226,7 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 	})
 	(*api.ServerReferenceReadsForTest(s)) = mux
 	row := testserver.MadeUpRow()
-	row.Query, row.List = api.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
+	row.Query, row.List = api.ReferenceReadsQueryForTest{}, routing.ListBounds{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
 	route := testserver.MadeUpV2Route(row)
 	handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 		decoded, err := api.DecodeV2RequestForTest(r, route)
@@ -365,7 +366,7 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 		})
 		(*api.ServerReferenceReadsForTest(s)) = mux
 		row := testserver.MadeUpRow()
-		row.Query, row.List = api.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
+		row.Query, row.List = api.ReferenceReadsQueryForTest{}, routing.ListBounds{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
 		route := testserver.MadeUpV2Route(row)
 		handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 			decoded, err := api.DecodeV2RequestForTest(r, route)
@@ -462,7 +463,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	})
 	(*api.ServerReferenceReadsForTest(s)) = mux
 	row := testserver.MadeUpRow()
-	row.Query, row.List = api.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
+	row.Query, row.List = api.ReferenceReadsQueryForTest{}, routing.ListBounds{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
 	route := testserver.MadeUpV2Route(row)
 	handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-of-the-reads")

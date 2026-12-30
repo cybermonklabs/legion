@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type DocumentPlace struct {
@@ -87,14 +88,14 @@ func (rig *PrivateDocumentRig) Place(t *testing.T, project string) DocumentPlace
 }
 
 // gate holds each such route on that row (sightPath), or the document check does (withinSeenDocument).
-func DocumentPathOf(route core.ApiRouteForTest) core.ProjectPathForTest {
+func DocumentPathOf(route core.ApiRouteForTest) routing.ProjectPath {
 	switch of := api.DocumentRowOfForTest(route); {
-	case of == core.ProjectPathArtifactForTest:
+	case of == routing.ProjectPathArtifact:
 		return of
 	case api.HoldsSegmentsForTest(route.Pattern, "/issues/{key}/artifacts"):
-		return core.ProjectPathIssueForTest
+		return routing.ProjectPathIssue
 	case api.HoldsSegmentsForTest(route.Pattern, "/projects/{key}/artifacts"):
-		return core.ProjectPathProjectForTest
+		return routing.ProjectPathProject
 	default:
 		return of
 	}
@@ -107,7 +108,7 @@ func NamesADocument(route core.ApiRouteForTest) bool {
 }
 
 func TargetWildcard(route core.ApiRouteForTest) string {
-	if of := DocumentPathOf(route); of == core.ProjectPathIssueForTest || of == core.ProjectPathProjectForTest {
+	if of := DocumentPathOf(route); of == routing.ProjectPathIssue || of == routing.ProjectPathProject {
 		return "key"
 	}
 	return "id"

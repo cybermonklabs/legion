@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -558,9 +559,9 @@ func listStatementAnswer(t *testing.T, s *api.ServerForTest, statement string, a
 		if nextAfter && api.IssuePageOffsetForTest(page)+len(issues) < total && len(issues) > 0 {
 			answer.NextAfter = api.PriorityPageCursorOfForTest(issues[len(issues)-1])
 		}
-		core.WriteJSON(response, http.StatusOK, answer)
+		routing.WriteJSON(response, http.StatusOK, answer)
 	} else {
-		core.WriteJSON(response, http.StatusOK, issues)
+		routing.WriteJSON(response, http.StatusOK, issues)
 	}
 	answer := listAnswer{body: response.Body.Bytes(), total: total}
 	for _, issue := range issues {
