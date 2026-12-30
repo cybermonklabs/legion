@@ -93,6 +93,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 	for _, issue := range cases {
 		run(issue.name, func(t *testing.T) {
 			ending := strings.TrimPrefix(issue.name, standing+"-")
+			rig.reportTask(t, issue)
 			checkerWaitStanding(t, rig, issue, standing)
 			first := checkerWaitOpen(t, rig, issue, 1)
 			var second record.ProductionCheck

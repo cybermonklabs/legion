@@ -38,6 +38,7 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 		return claimHeldIn(registered, supervise.StateIdle, rig.api.stored(token)) && rig.tookItsDelivery()(registered) &&
 			registered.PluginContract == api.DaemonAPIVersion()
 	})
+	rig.reportTask(t, issue)
 
 	older := api.DaemonAPIVersion() - 1
 	if !rig.kube.madeByAnOlderDaemon(issue.pod, moveOlderImage) || !rig.kube.recordMakerContract(issue.pod, older) {

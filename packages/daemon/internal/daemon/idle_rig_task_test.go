@@ -40,6 +40,7 @@ type idleRigTaskWork struct {
 	attempts map[string]string
 	slots    map[string]idleRigTaskSlot
 	takes    map[string]idleRigTaskTake
+	reports  map[string]report.Receipt
 }
 
 type idleRigTaskGiven struct {
@@ -58,7 +59,7 @@ func newIdleRigTaskWork(r *idleWakeRig) *idleRigTaskWork {
 	r.t.Helper()
 	work := &idleRigTaskWork{rig: r, t: r.t, fail: r.t.Errorf, project: r.cfg.Project, held: map[string][]idleRigTaskGiven{}, runs: map[string]string{}, folds: map[string]int{},
 		launches: map[string][]dispatch.WorkflowLaunch{}, attempts: map[string]string{}, slots: map[string]idleRigTaskSlot{},
-		takes: map[string]idleRigTaskTake{}}
+		takes: map[string]idleRigTaskTake{}, reports: map[string]report.Receipt{}}
 	front := httptest.NewServer(http.HandlerFunc(work.serve))
 	r.t.Cleanup(front.Close)
 	r.cfg.DispatchURL = front.URL
@@ -504,13 +505,13 @@ func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnaps
 		for _, earlier := range task.earlier {
 			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: earlier, Task: task.key,
 				TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.project,
-				PlanID: plan.ID, Launches: slices.Clone(w.launches[key+"/"+earlier])})
+				PlanID: plan.ID, Launches: slices.Clone(w.launches[key+"/"+earlier]), Report: w.receiptOf(key, earlier)})
 		}
 		folded = append(folded, task.earlier...)
 		if task.attempt != "" {
 			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
 				TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.project,
-				PlanID: plan.ID, Current: true, Launches: slices.Clone(w.launches[key+"/"+task.attempt])})
+				PlanID: plan.ID, Current: true, Launches: slices.Clone(w.launches[key+"/"+task.attempt]), Report: w.receiptOf(key, task.attempt)})
 			folded = append(folded, task.attempt)
 		}
 	}
