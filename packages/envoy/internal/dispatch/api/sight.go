@@ -125,6 +125,14 @@ func (s *server) holdToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 				return
 			}
 			refusal, err := sightRowRefusal(r.Context(), s.Deps.Store.Pool, route, r, caller, viewer)
+			if refusal != nil {
+				received, admitted, readErr := s.admitReceiver(r, route)
+				if admitted {
+					next(w, received)
+					return
+				}
+				err = readErr
+			}
 			if err == nil {
 				err = refusal
 			}
