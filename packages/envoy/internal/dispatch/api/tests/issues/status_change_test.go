@@ -1791,6 +1791,13 @@ func newRepeatRig(t *testing.T) repeatRig {
 	return repeatRig{statusChangeRig: rig, clock: fake}
 }
 
+func (rig repeatRig) requireAskResolvedOnce(t *testing.T, issue string) {
+	t.Helper()
+	if resolved := apitest.IssueEventCount(t, rig.Database, issue, "ask.resolved"); resolved != 1 {
+		t.Errorf("%s holds %d ask.resolved events, want one for the ask that its close withdrew", issue, resolved)
+	}
+}
+
 func issueLastSeqs(t *testing.T, database *store.Store, keys ...string) map[string]int {
 	t.Helper()
 	seq := make(map[string]int, len(keys))
@@ -2150,6 +2157,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			t.Error("the repeat of the finished call is not marked replayed")
 		}
 		apitest.RequireEachClosedOnce(t, rig.Database, named)
+		rig.requireAskResolvedOnce(t, named)
 	})
 
 	t.Run("a marked point with no answer is answered from the point after another writer's write", func(t *testing.T) {
@@ -2277,6 +2285,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 					t.Errorf("the stopped run went on and answered %d %s, want 409", stopped.Code, stopped.Body.String())
 				}
 				apitest.RequireEachClosedOnce(t, rig.Database, named, child)
+				rig.requireAskResolvedOnce(t, named)
 			})
 		}
 	})

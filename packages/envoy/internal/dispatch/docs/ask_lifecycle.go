@@ -493,49 +493,35 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 	}
 	deadline := s.clock.Now().Add(s.issueSettleBudget)
 	var failures []error
-	for last := ""; ; {
-		var room string
-		if err := s.withinSettleAttempts(ctx, deadline, func() (err error) {
-			room, err = s.nextOwingRoom(ctx, issueKey, rooms, last)
-			return err
-		}); err != nil {
-			return errors.Join(append(failures, err)...)
+	for room := s.nextOwingRoom(ctx, issueKey, rooms, ""); room != ""; room = s.nextOwingRoom(ctx, issueKey, rooms, room) {
+		var err error
+		for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || s.clock.Now().Before(deadline)); attempt++ {
+			if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
+				break
+			}
+			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts {
+				break
+			}
+			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
 		}
-		if room == "" {
-			return errors.Join(failures...)
-		}
-		last = room
-		if err := s.withinSettleAttempts(ctx, deadline, func() error { return s.settleOwedNow(ctx, room, deadline) }); err != nil {
+		if err != nil {
 			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", LoggedError(err))
 			failures = append(failures, fmt.Errorf("settle document %s: %w", room, err))
 		}
 	}
+	return errors.Join(failures...)
 }
 
-func (s *Service) withinSettleAttempts(ctx context.Context, deadline time.Time, try func() error) error {
-	var err error
-	for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || s.clock.Now().Before(deadline)); attempt++ {
-		if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
-			break
-		}
-		if err = try(); err == nil || attempt == issueSettleAttempts {
-			break
-		}
-		_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
-	}
-	return err
-}
-
-func (s *Service) nextOwingRoom(ctx context.Context, issueKey string, rooms []string, last string) (string, error) {
+func (s *Service) nextOwingRoom(ctx context.Context, issueKey string, rooms []string, last string) string {
 	owing, err := listDocuments(ctx, s.store.Pool, owingIssueRooms, issueKey, s.appendingRooms(rooms))
 	if err != nil {
-		return "", err
+		s.log().Warn("dispatch: find the next document of an issue that owes work", "issue", issueKey, "after", last, "error", LoggedError(err))
+		owing = rooms
 	}
-	next := slices.IndexFunc(owing, func(room string) bool { return room > last })
-	if next < 0 {
-		return "", nil
+	if next := slices.IndexFunc(owing, func(room string) bool { return room > last }); next >= 0 {
+		return owing[next]
 	}
-	return owing[next], nil
+	return ""
 }
 
 func (s *Service) appendingRooms(rooms []string) []string {

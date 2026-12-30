@@ -895,6 +895,9 @@ func TestIssueStateCloseDefersARealUnloadableDocument(t *testing.T) {
 	if corrupted := testserver.MakeDocumentUnloadable(t, fixture, document); corrupted != 1 {
 		t.Fatalf("the uploaded document holds %d updates, want one genuinely corrupted update", corrupted)
 	}
+	if _, err := fixture.Database.Pool.Exec(context.Background(), `insert into doc_settlements_pending (artifact_id) values ($1)`, document); err != nil {
+		t.Fatalf("mark the unreadable document as one that owes a settlement: %v", err)
+	}
 	answer := requireIssueStateAnswer(t, apitest.DispatchRequest(t, fixture.Handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
 		map[string]any{"state": "done", "reason": "The unreadable document stays as it is."}, "alice"), issue.Key, "done")
 	if len(answer.Changed) != 1 {
@@ -902,6 +905,7 @@ func TestIssueStateCloseDefersARealUnloadableDocument(t *testing.T) {
 	}
 	testserver.RequireWithdrawn(t, fixture.Handler, issue.Key, ask, model.Actor{Kind: "user", ID: "alice", Proven: true})
 	requireIssueStateReason(t, fixture.Database, issue.Key, "The unreadable document stays as it is.", "alice")
+	apitest.AwaitOwedSettlement(t, fixture.Database, document)
 }
 
 func TestIssueStateCloseWithdrawsPendingBlocksFromAnotherProcess(t *testing.T) {

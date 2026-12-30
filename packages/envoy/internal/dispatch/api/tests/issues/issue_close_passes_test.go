@@ -459,6 +459,7 @@ func (r *closeRig) close(t *testing.T, route closeRoute, cases []string) {
 
 func (r *closeRig) requireNoWorkLeft(t *testing.T) {
 	t.Helper()
+	apitest.AwaitOwedSettlement(t, r.database, r.cases[copyDuringClose])
 	apitest.SettleIssue(t, r.closing, r.issue)
 	if wrote := r.judge(t, true); len(wrote) != 0 {
 		t.Errorf("a pass over every document of the closed issue wrote into %v, want none", wrote)

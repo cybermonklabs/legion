@@ -220,27 +220,53 @@ func TestSettlingAnIssuesDocumentsReachesACopyThatItsSettlementMarks(t *testing.
 	requireOwes(t, service, copyBefore, true)
 }
 
-func TestSettlingAnIssuesDocumentsAsksAgainAfterAFailedQuery(t *testing.T) {
+func TestSettlingAnIssuesDocumentsGoesOnPastOneThatFails(t *testing.T) {
 	t.Parallel()
-	var failed atomic.Bool
+	service := newIssuePassService(t, nil)
+	documents := createIssueDocuments(t, service, 2)
+	stuck, asking := documents[0], documents[1]
+	seedServiceText(t, service, stuck, "Context.\n")
+	seedServiceText(t, service, asking, "Context.\n\n"+freshBlock)
+	stopSettlementShort(service, stuck, func() bool { return true })
+	if err := service.SettleIssueDocuments(context.Background(), "DOC-1"); err == nil {
+		t.Fatal("settling an issue answered no error for a document that never settles")
+	}
+	requireOwes(t, service, stuck, true)
+	requireOwes(t, service, asking, false)
+	if ask := blockAskOn(t, service, asking, "fresh"); ask.State != "open" {
+		t.Fatalf("the question of the document after the failed one is %s, want open", ask.State)
+	}
+}
+
+func TestSettlingAnIssuesDocumentsGoesOnWhereEveryQueryForTheNextOneFails(t *testing.T) {
+	t.Parallel()
+	var failing atomic.Bool
+	var failed atomic.Int32
 	service := newIssuePassService(t, &queryHook{matches: listsOwedWork, start: func(ctx context.Context) context.Context {
-		if !failed.CompareAndSwap(false, true) {
+		if !failing.Load() {
 			return ctx
 		}
+		failed.Add(1)
 		cancelled, cancel := context.WithCancel(ctx)
 		cancel()
 		return cancelled
 	}})
-	document := createIssueDocuments(t, service, 1)[0]
-	seedServiceText(t, service, document, "Context.\n\n"+freshBlock)
+	documents := createIssueDocuments(t, service, 3)
+	seedServiceText(t, service, documents[0], "Context.\n")
+	seedSettled(t, service, "Context.\n", documents[1])
+	seedServiceText(t, service, documents[2], "Context.\n\n"+freshBlock)
+	failing.Store(true)
 	if err := service.SettleIssueDocuments(context.Background(), "DOC-1"); err != nil {
 		t.Fatal(err)
 	}
-	if !failed.Load() {
+	if failed.Load() == 0 {
 		t.Fatal("no query for the documents that owe work ran")
 	}
-	if ask := blockAskOn(t, service, document, "fresh"); ask.State != "open" {
-		t.Fatalf("the question behind the failed query is %s, want open", ask.State)
+	for _, document := range documents {
+		requireOwes(t, service, document, false)
+	}
+	if ask := blockAskOn(t, service, documents[2], "fresh"); ask.State != "open" {
+		t.Fatalf("the question behind the failed queries is %s, want open", ask.State)
 	}
 }
 
