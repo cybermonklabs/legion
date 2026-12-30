@@ -1085,6 +1085,7 @@ test("a node.changed reads as one sentence: its act, its kind and its first word
   expect(eventDescription(nodeChangedEvent([{ act: "moved", address: checkAddress }]))).toEqual([
     "Moved a check",
   ]);
+  expect(activityDescription(nodeChangedEvent([]))).toEqual(["changed no requirement or check"]);
 });
 
 test("a node.changed that moved a question or a post says who moved which, as the tree names them, with its first words", () => {
