@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -24,7 +24,7 @@ func TestASignIn500UsesTheRequestErrorWriter(t *testing.T) {
 	logtest.SetDefault(t, slog.NewTextHandler(direct, nil))
 	request := devSignInRequest(t, devSignInOrigin+"/auth/_dev/signin")
 	request = request.WithContext(errorlines.WithLogger(request.Context(), slog.New(slog.NewTextHandler(queued, nil))))
-	router := newRouter(&AppContext{Sessions: failedSessionStore{}, apiDeps: api.Deps{}})
+	router := newRouter(&AppContext{Sessions: failedSessionStore{}, apiDeps: core.Deps{}})
 	response := httptest.NewRecorder()
 	if router.issueSession(response, request, "alice@example.com", "", "") || response.Code != 500 {
 		t.Fatalf("the failed session answered %d, want 500", response.Code)
