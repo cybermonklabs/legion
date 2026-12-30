@@ -165,13 +165,19 @@ func startRig(t *testing.T, text string) *rig {
 	r := &rig{censusKey: census, ready: ready, servers: []string{"n1", "n2", "n3"}, proofs: &proofs{data: map[string]string{"other": "kept"}}}
 	r.file = named(t, configMap, r.withUsers(t, text))
 	r.cluster = testnats.StartClusterConfigWithSeed(t, 3, string(r.file), readySeed)
-	pair, err := nkeys.FromSeed([]byte(censusSeed))
-	require.NoError(t, err)
-	r.census, err = nats.Connect(r.cluster.Servers[0].URL(), nats.Nkey(census, pair.Sign), nats.CustomInboxPrefix(natsgrant.HoldCensusInbox),
-		nats.MaxReconnects(-1), nats.ReconnectWait(20*time.Millisecond), nats.Timeout(10*time.Second))
-	require.NoError(t, err)
-	t.Cleanup(r.census.Close)
+	r.census = r.connect(t, census, censusSeed, nats.CustomInboxPrefix(natsgrant.HoldCensusInbox))
 	return r
+}
+
+func (r *rig) connect(t *testing.T, user, seed string, options ...nats.Option) *nats.Conn {
+	t.Helper()
+	pair, err := nkeys.FromSeed([]byte(seed))
+	require.NoError(t, err)
+	conn, err := nats.Connect(r.cluster.Servers[0].URL(), append(options, nats.Nkey(user, pair.Sign),
+		nats.MaxReconnects(-1), nats.ReconnectWait(20*time.Millisecond), nats.Timeout(10*time.Second))...)
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	return conn
 }
 
 func list(subjects []string) string {

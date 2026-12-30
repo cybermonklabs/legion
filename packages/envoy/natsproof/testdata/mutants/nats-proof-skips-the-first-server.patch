@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -177,7 +177,7 @@
+@@ -181,7 +181,7 @@
  	if !found.complete() {
  		return found
  	}

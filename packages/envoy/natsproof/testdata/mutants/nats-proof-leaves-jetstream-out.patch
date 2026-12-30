@@ -3,12 +3,12 @@
 # must fail: TestLiveAccountsThatOneServerRunsOtherwiseAreFound/mappings_and_JetStream
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -75,7 +75,7 @@
+@@ -79,7 +79,7 @@
  		}
  	}
  	info.Exports, info.Imports, info.Mappings = nil, nil, nil
 -	info.AccountName, info.LastUpdate = "", time.Time{}
 +	info.AccountName, info.LastUpdate, info.JetStream = "", time.Time{}, false
- 	info.LeafCnt, info.ClientCnt, info.SubCnt, info.Sublist, info.Responses = 0, 0, 0, nil, nil
- 	rest, err := json.Marshal(info)
+ 	info.LeafCnt, info.ClientCnt, info.SubCnt, info.Sublist = 0, 0, 0, nil
+ 	rest, err := json.Marshal(info.AccountInfo)
  	if err != nil {

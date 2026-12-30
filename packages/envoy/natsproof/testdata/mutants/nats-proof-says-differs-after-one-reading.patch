@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsThatDifferAreReadOnceMore
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -130,7 +130,7 @@
+@@ -134,7 +134,7 @@
  	differing := slices.Concat(f.otherFile, byServer(again))
  	uncompared := slices.Concat(f.missing, f.unknown)
  	if len(once) > 0 {

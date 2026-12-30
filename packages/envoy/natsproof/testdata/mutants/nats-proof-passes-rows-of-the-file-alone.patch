@@ -4,7 +4,7 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -215,7 +215,6 @@
+@@ -219,7 +219,6 @@
  		got, onServer := live[name]
  		switch {
  		case !onServer:
@@ -12,7 +12,7 @@
  		case !inFile:
  			add(name, "account", fmt.Sprintf("has the account %q, which the file does not declare", name))
  		default:
-@@ -235,7 +234,7 @@
+@@ -239,7 +238,7 @@
  	maps.Copy(rows, got)
  	for r := range rows {
  		c := counts[r.kind]

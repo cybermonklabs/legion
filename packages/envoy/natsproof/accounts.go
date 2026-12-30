@@ -38,7 +38,11 @@ func accountsOf(raw map[string]json.RawMessage) (map[string]account, error) {
 func accountOf(name string, raw json.RawMessage) (account, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	var info natsserver.AccountInfo
+	// nats-server writes the type of an open answer as a number, which its own type of an import refuses.
+	var info struct {
+		natsserver.AccountInfo
+		Responses json.RawMessage `json:"responses"`
+	}
 	if err := decoder.Decode(&info); err != nil {
 		if field, unknown := strings.CutPrefix(err.Error(), "json: unknown field "); unknown {
 			return nil, fmt.Errorf("its answer holds the field %s, which nats-server %s does not write: another run does not help, and this release has to learn the field first", field, natsserver.VERSION)
@@ -76,8 +80,8 @@ func accountOf(name string, raw json.RawMessage) (account, error) {
 	}
 	info.Exports, info.Imports, info.Mappings = nil, nil, nil
 	info.AccountName, info.LastUpdate = "", time.Time{}
-	info.LeafCnt, info.ClientCnt, info.SubCnt, info.Sublist, info.Responses = 0, 0, 0, nil, nil
-	rest, err := json.Marshal(info)
+	info.LeafCnt, info.ClientCnt, info.SubCnt, info.Sublist = 0, 0, 0, nil
+	rest, err := json.Marshal(info.AccountInfo)
 	if err != nil {
 		return nil, errors.New("its answer cannot be written again")
 	}

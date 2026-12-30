@@ -4,7 +4,7 @@
 # must fail: TestLiveAccountsOfAReaderWithOtherServersAreNotCompared/one_left_out
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -116,7 +116,7 @@
+@@ -120,7 +120,7 @@
  	accounts                    []difference
  }
  

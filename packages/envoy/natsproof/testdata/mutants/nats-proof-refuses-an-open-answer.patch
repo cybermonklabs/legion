@@ -1,0 +1,13 @@
+# nats-proof-refuses-an-open-answer: a request that is not answered yet is read as nats-server types it, which its own answer does not fit.
+# package: ./natsproof/
+# must fail: TestLiveAccountsThatHoldAnOpenAnswerAreProved
+--- a/packages/envoy/natsproof/accounts.go
++++ b/packages/envoy/natsproof/accounts.go
+@@ -41,7 +41,6 @@
+ 	// nats-server writes the type of an open answer as a number, which its own type of an import refuses.
+ 	var info struct {
+ 		natsserver.AccountInfo
+-		Responses json.RawMessage `json:"responses"`
+ 	}
+ 	if err := decoder.Decode(&info); err != nil {
+ 		if field, unknown := strings.CutPrefix(err.Error(), "json: unknown field "); unknown {

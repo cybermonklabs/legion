@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/on_a_server_of_two_releases
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -95,7 +95,7 @@
+@@ -99,7 +99,7 @@
  
  func (d difference) shownBy(earlier []difference) bool {
  	return slices.ContainsFunc(earlier, func(e difference) bool {

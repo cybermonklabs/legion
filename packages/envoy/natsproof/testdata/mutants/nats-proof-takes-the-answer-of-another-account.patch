@@ -3,7 +3,7 @@
 # must fail: TestLiveAccountsWithAnUnknownFieldAreNotCompared/of_another_name
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -45,7 +45,7 @@
+@@ -49,7 +49,7 @@
  		}
  		return nil, fmt.Errorf("its answer is not one that nats-server %s writes, so another run does not help", natsserver.VERSION)
  	}

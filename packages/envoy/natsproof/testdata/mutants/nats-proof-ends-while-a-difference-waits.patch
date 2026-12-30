@@ -4,7 +4,7 @@
 # must fail: TestLiveAccountsDifferWhereTwoReadingsShowTheSame/beside_an_unknown_field
 --- a/packages/envoy/natsproof/accounts.go
 +++ b/packages/envoy/natsproof/accounts.go
-@@ -132,7 +132,7 @@
+@@ -136,7 +136,7 @@
  	if len(once) > 0 {
  		uncompared = append(uncompared, "no second reading shows again that "+strings.Join(byServer(once), "; "))
  	}

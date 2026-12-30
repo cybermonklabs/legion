@@ -233,7 +233,8 @@ func TestLiveAccountsHoldTheEntriesOfTheServerItselfInTheirExactForm(t *testing.
 	require.ErrorContains(t, err, `"n3" (nats-server 1.2.3) in the account "EXAMPLE_C" lacks 1 service import of the file, has 1`)
 }
 
-// The form of an answer says nothing: a reader of the monitoring port gets it with line breaks.
+// The form of an answer says nothing: a reader of the monitoring port gets it with line breaks. Nor does
+// the count of the leaf nodes, which a hub with a link to another one has.
 func TestLiveAccountsAreComparedByTheirValues(t *testing.T) {
 	t.Parallel()
 	hub, _ := answeringHub(t, openFile(t), func(_ int, servers []natscensus.ServerAccounts) {
@@ -241,6 +242,7 @@ func TestLiveAccountsAreComparedByTheirValues(t *testing.T) {
 			var indented bytes.Buffer
 			require.NoError(t, json.Indent(&indented, raw, "", "  "))
 			servers[1].Accounts[name] = indented.Bytes()
+			servers[2].Accounts[name] = changedOnce(t, servers[2].Accounts[name], `"leafnode_connections":0`, `"leafnode_connections":2`)
 		}
 	})
 	_, err := natsproof.Compare(testwait.Context(t), hub)

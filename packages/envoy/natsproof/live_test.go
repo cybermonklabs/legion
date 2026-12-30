@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscensus"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -57,6 +58,40 @@ func TestLiveAccountsAreProvedInEachLayout(t *testing.T) {
 			startRig(t, text).requireProved(t)
 		})
 	}
+}
+
+// A hub in use has requests that cross into another account and are not answered yet. A server keeps an
+// entry for each in the account that has to answer, which the hub's file does not hold.
+func TestLiveAccountsThatHoldAnOpenAnswerAreProved(t *testing.T) {
+	t.Parallel()
+	const subject = "example.project-7.one"
+	text := openText(t)
+	users, seeds := map[string]string{}, map[string]string{}
+	for _, account := range []string{"EXAMPLE_A", "EXAMPLE_B"} {
+		seeds[account], users[account] = testnats.User(t)
+		text = replacedOnce(t, text, "  "+account+" {\n", fmt.Sprintf("  %s {\n    users: [\n      {\"nkey\": %q}\n    ]\n", account, users[account]))
+		text = replacedOnce(t, text, "auth_users: [", fmt.Sprintf("auth_users: [%q, ", users[account]))
+	}
+	r := startRig(t, text)
+	ctx := testwait.Context(t)
+	responds := r.connect(t, users["EXAMPLE_A"], seeds["EXAMPLE_A"])
+	requests, err := responds.SubscribeSync(subject)
+	require.NoError(t, err)
+	require.NoError(t, responds.FlushWithContext(ctx))
+	asks := r.connect(t, users["EXAMPLE_B"], seeds["EXAMPLE_B"])
+	inbox := asks.NewRespInbox()
+	answers, err := asks.SubscribeSync(inbox)
+	require.NoError(t, err)
+	require.NoError(t, asks.PublishRequest(subject, inbox, nil))
+	request, err := requests.NextMsgWithContext(ctx)
+	require.NoError(t, err)
+	servers, err := r.read(ctx)
+	require.NoError(t, err)
+	require.Contains(t, string(servers[0].Accounts["EXAMPLE_A"]), `"responses":`)
+	r.requireProved(t)
+	require.NoError(t, request.Respond([]byte("an answer")))
+	_, err = answers.NextMsgWithContext(ctx)
+	require.NoError(t, err)
 }
 
 func edited(from, to string) func(t *testing.T, text string) string {
