@@ -13,11 +13,12 @@ import (
 )
 
 type catalogFacts struct {
-	extensions map[string]string
-	invalid    []string
-	sequences  map[string]string
-	settings   map[string]string
-	indexes    map[string][]string
+	extensions    map[string]string
+	invalid       []string
+	sequences     map[string]string
+	settings      map[string]string
+	versionRights map[string]string
+	indexes       map[string][]string
 }
 
 type indexOrder bool
@@ -33,7 +34,7 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 		return catalogFacts{}, err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	facts := catalogFacts{extensions: map[string]string{}, sequences: map[string]string{}, settings: map[string]string{}, indexes: map[string][]string{}}
+	facts := catalogFacts{extensions: map[string]string{}, sequences: map[string]string{}, settings: map[string]string{}, versionRights: map[string]string{}, indexes: map[string][]string{}}
 	pairs := func(query string, into map[string]string) error {
 		rows, err := conn.Query(ctx, query)
 		if err != nil {
@@ -55,6 +56,18 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	if err := pairs(`select case when s.setrole = 0 then 'every role' else pg_get_userbyid(s.setrole)::text end, s.setconfig::text
 		from pg_db_role_setting s join pg_database d on d.oid = s.setdatabase where d.datname = current_database()`, facts.settings); err != nil {
 		return catalogFacts{}, fmt.Errorf("read the settings of the database's roles: %w", err)
+	}
+	if err := pairs(`select 'schema_migrations' || o.part || ' of ' || case when x.grantee = 0 then 'PUBLIC' else pg_get_userbyid(x.grantee)::text end,
+			string_agg(x.privilege_type || case when x.is_grantable then ' WITH GRANT OPTION' else '' end, ', ' order by x.privilege_type, x.is_grantable)
+		from (
+			select '' as part, coalesce(c.relacl, acldefault('r', c.relowner)) as acl from pg_class c where c.oid = 'public.schema_migrations'::regclass
+			union all
+			select '(' || quote_ident(a.attname) || ')', a.attacl from pg_attribute a
+				where a.attrelid = 'public.schema_migrations'::regclass and a.attnum > 0 and not a.attisdropped
+		) o cross join lateral aclexplode(o.acl) x
+		where o.part = '' or x.privilege_type <> 'SELECT' or pg_get_userbyid(x.grantee) <> 'dispatch_reader'
+		group by o.part, x.grantee`, facts.versionRights); err != nil {
+		return catalogFacts{}, fmt.Errorf("read the rights on schema_migrations: %w", err)
 	}
 	rows, err := conn.Query(ctx, "select indexrelid::regclass::text from pg_index where not indisvalid or not indisready order by 1")
 	if err != nil {
@@ -127,6 +140,7 @@ func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string, order ind
 	differ("extensions", "extension", fa.extensions, fb.extensions)
 	differ("sequences", "sequence", fa.sequences, fb.sequences)
 	differ("settings", "the settings in the database of", fa.settings, fb.settings)
+	differ("version rights", "the rights on", fa.versionRights, fb.versionRights)
 	indexesOf, what := func(names []string) string { return strings.Join(names, ", ") }, "the indexes, in the order of their OIDs, of"
 	if order == asASet {
 		indexesOf, what = func(names []string) string { return strings.Join(slices.Sorted(slices.Values(names)), ", ") }, "the indexes of"

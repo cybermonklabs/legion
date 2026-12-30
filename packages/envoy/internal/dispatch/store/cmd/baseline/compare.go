@@ -123,6 +123,7 @@ func catalogChecks(compare, use func() ([]finding, error)) []step {
 		}},
 		{"sequences", func() ([]finding, error) { return of("sequences"), nil }},
 		{"settings", func() ([]finding, error) { return of("settings"), nil }},
+		{"version rights", func() ([]finding, error) { return of("version rights"), nil }},
 	}
 }
 

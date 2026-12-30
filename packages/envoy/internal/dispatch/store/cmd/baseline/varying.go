@@ -274,10 +274,37 @@ var guards = []guard{
 		role: "dispatch_reader",
 	},
 	{file: "20261224052013_dispatch_reader_columns.up.sql", statements: []string{"revoke all on all tables", "revoke all on all sequences"}},
+	{
+		file: "20261225163000_request_roles.up.sql",
+		statements: []string{
+			"do $$\nbegin\n  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_app')",
+			"do $$\nbegin\n  if not pg_catalog.pg_has_role(current_user, 'dispatch_app', 'SET')",
+			"grant select, insert, update, delete on all tables",
+			"grant usage, select, update on all sequences",
+		},
+		role: "dispatch_app",
+	},
+	{
+		file:       "20261225163000_request_roles.up.sql",
+		statements: []string{"do $$\nbegin\n  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_row_limited')"},
+		role:       "dispatch_row_limited",
+	},
+	{
+		file: "20261225163000_request_roles.up.sql",
+		statements: []string{
+			"alter default privileges in schema public grant select, insert, update, delete on tables",
+			"alter default privileges in schema public grant usage, select, update on sequences",
+		},
+	},
+	{
+		file:       "20261225194952_issue_inheritance_function.up.sql",
+		statements: []string{"revoke execute on function public.dispatch_issue_inheritance(text[], timestamptz) from dispatch_app"},
+	},
 }
 
 var dumpedBlocks = []guard{
 	{file: "20261228210345_dispatch_reader_task_workflow_columns.up.sql", statements: []string{"do $$"}},
+	{file: "20261229060001_check_scope_trigger_owners.up.sql", statements: []string{"do $bindings$"}},
 }
 
 func roleMakers(source []pgmigrate.Migration, cut int, declared []guard) (makers, rest []guard, roles []string) {
@@ -367,7 +394,7 @@ func carried(statement *pg_query.Node) bool {
 		*pg_query.Node_CreateSeqStmt, *pg_query.Node_ViewStmt, *pg_query.Node_CreateFunctionStmt, *pg_query.Node_AlterFunctionStmt,
 		*pg_query.Node_CreateTrigStmt, *pg_query.Node_CreateExtensionStmt, *pg_query.Node_DropStmt, *pg_query.Node_InsertStmt,
 		*pg_query.Node_UpdateStmt, *pg_query.Node_DeleteStmt, *pg_query.Node_SelectStmt, *pg_query.Node_LockStmt,
-		*pg_query.Node_VariableSetStmt, *pg_query.Node_TransactionStmt, *pg_query.Node_DoStmt:
+		*pg_query.Node_VariableSetStmt, *pg_query.Node_TransactionStmt, *pg_query.Node_DoStmt, *pg_query.Node_CreatePolicyStmt:
 		return true
 	case *pg_query.Node_RenameStmt:
 		return slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_INDEX,
@@ -381,8 +408,8 @@ func carried(statement *pg_query.Node) bool {
 		return !slices.ContainsFunc(s.GrantStmt.Grantees, func(grantee *pg_query.Node) bool {
 			role := grantee.GetRoleSpec().GetRoletype()
 			if s.GrantStmt.IsGrant {
-				return role != pg_query.RoleSpecType_ROLESPEC_CSTRING ||
-					s.GrantStmt.Objtype != pg_query.ObjectType_OBJECT_TABLE && s.GrantStmt.Objtype != pg_query.ObjectType_OBJECT_SCHEMA
+				return role != pg_query.RoleSpecType_ROLESPEC_CSTRING || !slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_TABLE,
+					pg_query.ObjectType_OBJECT_SCHEMA, pg_query.ObjectType_OBJECT_FUNCTION}, s.GrantStmt.Objtype)
 			}
 			return role != pg_query.RoleSpecType_ROLESPEC_PUBLIC || s.GrantStmt.Objtype != pg_query.ObjectType_OBJECT_FUNCTION
 		})

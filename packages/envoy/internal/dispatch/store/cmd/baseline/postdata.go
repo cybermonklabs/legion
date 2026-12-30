@@ -24,7 +24,7 @@ func dumpPostData(ctx context.Context, databaseURL string, recompute []string) (
 	archive := filepath.Join(scratch, "post-data.dump")
 	if _, err := dbcompare.Client(ctx, dbcompare.Command{
 		Program: "pg_dump", Shown: "--section=post-data --format=custom of the database", DatabaseURL: databaseURL,
-		Args: append(slices.Clone(dumpFlags), "--section=post-data", "--format=custom", "--file="+archive),
+		Args: append(slices.Clone(dumpFlags), "--section=post-data", "--no-privileges", "--format=custom", "--file="+archive),
 	}); err != nil {
 		return "", err
 	}

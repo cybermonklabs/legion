@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -189,6 +190,9 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 		return "", err
 	}
 	if err := refuseWhatNoBaselineCarries(ctx, first.URL(), public, roles); err != nil {
+		return "", err
+	}
+	if err := refuseUndeclaredDefaults(ctx, in.server, first.URL(), slices.Concat(making, guarded)); err != nil {
 		return "", err
 	}
 	updates, err := recomputeVarying(ctx, first.URL(), varying, found)
@@ -458,15 +462,17 @@ var rightsNoBaselineCarries = `with o as (
 	union
 	select 'the rights of ' || m.owner::regrole::text || ', the owner of ' || m.name || ', are not the default: ' || m.acl::text from made m
 		where array(select x.privilege_type || x.is_grantable from aclexplode(m.acl) x where x.grantee = m.owner order by 1)
-			<> array(select x.privilege_type || x.is_grantable from aclexplode(acldefault(m.kind, m.owner)) x where x.grantee = m.owner order by 1)`
+			<> array(select x.privilege_type || x.is_grantable from aclexplode(acldefault(m.kind, m.owner)) x where x.grantee = m.owner order by 1)
+	union
+	select pg_describe_object('pg_policy'::regclass, p.oid, 0) || ' names the role ' || pg_get_userbyid(r.oid)
+		from pg_policy p cross join lateral unnest(p.polroles) r (oid)
+		where r.oid <> 0 and pg_get_userbyid(r.oid) <> all (coalesce($1::text[], '{}'))`
 
 var whatTheDumpDrops = []string{
 	`select 'comment on ' || pg_describe_object(d.classoid, d.objoid, d.objsubid)
 		from pg_description d cross join lateral pg_identify_object(d.classoid, d.objoid, d.objsubid) i
 		where d.classoid <> 'pg_extension'::regclass and ` +
 		madeObjects("d.classoid", "d.objoid", "coalesce(i.schema, case when d.classoid = 'pg_namespace'::regclass then i.name end, '')"),
-	`select 'default privileges for ' || d.defaclrole::regrole::text || coalesce(' in schema ' || d.defaclnamespace::regnamespace::text, '') || ': ' || d.defaclacl::text
-		from pg_default_acl d`,
 	`select 'rights on the database: ' || d.datacl::text from pg_database d where d.datname = current_database() and d.datacl is not null`,
 	`select 'owner of ' || pg_describe_object('pg_class'::regclass, c.oid, 0) || ' is ' || c.relowner::regrole::text || ', not ' || current_user
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -519,6 +525,45 @@ func refuseWhatNoBaselineCarries(ctx context.Context, databaseURL string, before
 	}
 	if len(refused) > 0 {
 		return fmt.Errorf("the replay made what no baseline carries, and no proof would find: %s", strings.Join(refused, "; "))
+	}
+	return nil
+}
+
+var defaultPrivileges = regexp.MustCompile(`(?i)^alter\s+default\s+privileges\b`)
+
+func refuseUndeclaredDefaults(ctx context.Context, server, databaseURL string, repeated []string) error {
+	scratch, err := testdb.CreateScratch(ctx, server, "template0", "baseline_cut")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = scratch.Drop(ctx, server) }()
+	read := func(databaseURL string, before ...string) (string, error) {
+		conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		for _, statement := range before {
+			if _, err := conn.Exec(ctx, statement); err != nil {
+				return "", fmt.Errorf("%s: %w", statement, err)
+			}
+		}
+		var given string
+		err = conn.QueryRow(ctx, `select coalesce(string_agg(g.line, '; ' order by g.line), 'none') from (
+			select 'for ' || d.defaclrole::regrole::text || coalesce(' in schema ' || nullif(d.defaclnamespace, 0)::regnamespace::text, '')
+				|| ' on objects of type ' || d.defaclobjtype::text || ': ' || d.defaclacl::text as line from pg_default_acl d) g`).Scan(&given)
+		return given, err
+	}
+	declared, err := read(scratch.URL(), slices.DeleteFunc(slices.Clone(repeated), func(statement string) bool { return !defaultPrivileges.MatchString(statement) })...)
+	if err != nil {
+		return fmt.Errorf("read the default privileges that the declared statements give: %w", err)
+	}
+	replayed, err := read(databaseURL)
+	if err != nil {
+		return fmt.Errorf("read the default privileges of the replay: %w", err)
+	}
+	if replayed != declared {
+		return fmt.Errorf("the replay's default privileges are not the ones that the statements in guards give, and the baseline carries only those: the replay has %s; the statements give %s", replayed, declared)
 	}
 	return nil
 }
