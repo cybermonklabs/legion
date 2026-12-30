@@ -4,14 +4,17 @@ import { z } from "zod";
 import { experimentItemSchema } from "../../../shared/experiment-api";
 import { nanosPerMs } from "../../../shared/experiment-window";
 import { workTimeClassification } from "../../../shared/timeline";
-import { type Design, design as shippedDesign } from "../../compare/method";
+import { type Design, quartersOf, design as shippedDesign } from "../../compare/method";
 import { type ReadItem, readComparison } from "../../compare/read";
 import { createHandler, HttpError } from "../../http";
 import type { Model } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
 import { withSelection } from "../../selection";
+import type { StoreReader } from "../../sources/store";
+import { readyReplicaProjection } from "../../sources/store.fixture";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { exactWindow } from "../../v2-query";
+import { toolDaySource } from "./contract";
 import { routes } from "./index";
 import { mergeFactsSurface } from "./merges";
 import {
@@ -36,10 +39,17 @@ import { experimentSurface } from "./storage";
 import { comparisonReader } from "./v2";
 import { type Known, perProof, publishedHours, sentUsd } from "./v2-item";
 import {
+  proveItemTools,
   readCollectionFromExperimentReader,
   readItemFromExperimentReader,
   readPeriodItems,
 } from "./v2-reader";
+import {
+  saveToolCut,
+  verifiedComparisonReader,
+  verifiedRoutes,
+  verifyingStore,
+} from "./v2-tools.fixture";
 
 const caller = { "Tailscale-User-Login": "operator@example.com" };
 const window = { from: "2026-12-26T00:00:00Z", to: "2026-12-27T00:00:00Z" };
@@ -112,11 +122,16 @@ function labelTies(
   );
 }
 
-async function get(model: Model, path: string, query: Record<string, string | string[]> = {}) {
+async function get(
+  model: Model,
+  path: string,
+  query: Record<string, string | string[]> = {},
+  store: StoreReader = verifyingStore
+) {
   const url = new URL(path, "http://activity.test");
   for (const [key, values] of Object.entries(query))
     for (const value of [values].flat()) url.searchParams.append(key, value);
-  const response = await createHandler(routes({ model } as unknown as SurfaceDependencies))(
+  const response = await createHandler(verifiedRoutes(model, store))(
     new Request(url, { headers: caller })
   );
   return { status: response.status, body: await response.json() };
@@ -279,7 +294,7 @@ test("the collection pages past its items at each offset of Dispatch's signed 64
   for (const offset of ["9007199254740992", "9223372036854775807"]) {
     const url = new URL(collectionPath, "http://activity.test");
     url.search = new URLSearchParams({ ...window, offset }).toString();
-    const response = await createHandler(routes({ model } as unknown as SurfaceDependencies))(
+    const response = await createHandler(verifiedRoutes(model))(
       new Request(url, { headers: caller })
     );
     const text = await response.text();
@@ -1068,10 +1083,12 @@ test("work, states and tool time keep each nanosecond a window bound cuts, in th
     workTimeClassification.classifierVersion,
     hour,
   ]);
+  // Each slice has its hour row, as the refresh saves them: the store's check of the saved tool
+  // time treats a slice without one as unverified.
   db.run(
     `INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls)
-     VALUES (?, ?, ?, 'first', 1000, 1)`,
-    [...measured, day.from]
+     VALUES (?, ?, ?, 'first', 1000, 1), (?, ?, ?, 'last', 1, 1)`,
+    [...measured, day.from, ...measured, day.from + hour]
   );
   db.run(
     "INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'first', '[[0,1000,1]]'), (?, ?, ?, 'last', '[[0,1,1]]')",
@@ -1126,7 +1143,7 @@ test("a tool time past 2^33 ms goes out as the exact decimal of its nanoseconds,
     to: "2026-12-26T01:00:00Z",
     include: "sessions",
   }).toString();
-  const response = await createHandler(routes({ model } as unknown as SurfaceDependencies))(
+  const response = await createHandler(verifiedRoutes(model))(
     new Request(url, { headers: caller })
   );
   const text = await response.text();
@@ -1196,7 +1213,7 @@ const windowOf = (fromNs: bigint, toNs: bigint) => ({
   to: Number(toNs / nanosPerMs),
 });
 
-test("a period read in one pass with its window holds the numbers of that period read alone", () => {
+test("a period read in one pass with its window holds the numbers of that period read alone", async () => {
   using model = crossingModel();
   const length = crossingWindow.toNs - crossingWindow.fromNs;
   // The quarters of `quartersOf`, as nanoseconds: 6 hours less an eighth of a millisecond each,
@@ -1219,12 +1236,16 @@ test("a period read in one pass with its window holds the numbers of that period
     label: null,
     window: windowOf(crossingWindow.fromNs, crossingWindow.toNs),
   };
-  const onePass = readPeriodItems(model, selection, quarters);
-  expect(onePass.window).toEqual(readItemFromExperimentReader(model, selection, { issues: true }));
+  saveToolCut(model.db);
+  const tools = await proveItemTools(model, verifyingStore, selection, AbortSignal.timeout(5_000));
+  const onePass = readPeriodItems(model, selection, quarters, tools);
+  expect(onePass.window).toEqual(
+    readItemFromExperimentReader(model, selection, tools, { issues: true })
+  );
   for (const [k, quarter] of quarters.entries())
     expect([k, onePass.periods[k]]).toEqual([
       k,
-      readItemFromExperimentReader(model, { ...selection, window: quarter }),
+      readItemFromExperimentReader(model, { ...selection, window: quarter }, tools),
     ]);
   // The periods must differ from each other and from the whole window, or equality proves nothing.
   const work = [onePass.window, ...onePass.periods].map((facts) =>
@@ -1374,7 +1395,9 @@ test("a zero-cost period makes the spread unknown while both whole proof rates a
 
 test("the native comparison reader carries known nanosecond counts for its window and periods", async () => {
   using model = provedComparisonModel({ baseline: 20, compared: 20 });
-  const read = comparisonReader(model as unknown as Parameters<typeof comparisonReader>[0]);
+  const read = verifiedComparisonReader(
+    model as unknown as Parameters<typeof verifiedComparisonReader>[0]
+  );
   for (const [from, to, expectedMs] of [
     [day.from, day.from + 4 * hour, 14_400_000],
     [day.from + hour, day.from + 2 * hour, 3_600_000],
@@ -1395,6 +1418,86 @@ test("the native comparison reader carries known nanosecond counts for its windo
     expect(item.total.tools[0]?.work_ms).toBeNull();
     expect(item.durationsNs?.toolWork).toBeUndefined();
   }
+});
+
+const toolProofReason =
+  "Tool time and model cost are unknown because the store could not verify the saved tool observation.";
+
+test("the comparison checks each selection's saved tool time once over its whole window, and a failed check hides the tool time and cost of the window and of every period", async () => {
+  using model = provedComparisonModel({ baseline: 20, compared: 20 });
+  saveToolCut(model.db);
+  const { toolCut } = model.db
+    .query<{ toolCut: number }, []>("SELECT tool_cut AS toolCut FROM experiment_read_window")
+    .get() ?? { toolCut: Number.NaN };
+  // The compared selection's last hour holds tool time saved at an older observation, which a
+  // privacy fence in the store can remove; its other hours hold the newest observation.
+  const older = toolCut - 1;
+  model.db.run("UPDATE experiment_tool_hours SET observed_at = ? WHERE hour = ?", [
+    older,
+    day.from + 7 * hour,
+  ]);
+  const checks: number[] = [];
+  let fenced: number | null = null;
+  const store: StoreReader = async function* (sql, params, decode) {
+    if (sql.includes("FROM events.activity_replica_status_v1"))
+      yield decode(readyReplicaProjection);
+    else if (sql.startsWith("/* experiment:tool-cut */")) {
+      checks.push(Number(params.observed));
+      if (params.observed === fenced) throw new Error("The tool observation is no longer visible.");
+      yield decode({ rows: 0 });
+    } else throw new Error(`Unexpected store read: ${sql.slice(0, 60)}`);
+  };
+  // The comparison asks for each selection's whole window, then for its 4 periods.
+  const compare = async () => {
+    const read = comparisonReader(model, store, AbortSignal.timeout(5_000));
+    const items = [];
+    for (const from of [day.from, day.from + 4 * hour]) {
+      const to = from + 4 * hour;
+      items.push(await read(comparedLabel, from, to));
+      for (const [a, b] of quartersOf(from, to)) items.push(await read(comparedLabel, a, b));
+    }
+    return items.map(({ cost, total }) => [cost.usd, cost.usd_unknown, total.tools_unknown]);
+  };
+  const known = (usd: number) => [usd, null, null];
+  const hidden = [null, toolProofReason, toolProofReason];
+  expect(await compare()).toEqual([
+    ...[known(2), known(0.5), known(0.5), known(0.5), known(0.5)],
+    ...[known(2), known(0.5), known(0.5), known(0.5), known(0.5)],
+  ]);
+  // One check for each selection, of each observation its whole window holds.
+  expect(checks).toEqual([toolCut, toolCut, older]);
+  checks.length = 0;
+  fenced = older;
+  // The fence takes the compared selection's host out of the check, so no period of it shows tool
+  // time or cost, though only its last hour held the fenced observation.
+  expect(await compare()).toEqual([
+    ...[known(2), known(0.5), known(0.5), known(0.5), known(0.5)],
+    ...[hidden, hidden, hidden, hidden, hidden],
+  ]);
+  expect(checks).toEqual([toolCut, toolCut, older]);
+  // Through the route, the measures that take the cost carry the check's reason, word for word.
+  const served = await get(model, comparisonPath, { ...adjacent, change_at: changeAt }, store);
+  expect(served.status).toBe(200);
+  expect(measureOf(served.body, "proofs_per_dollar").compared_reason).toBe(toolProofReason);
+});
+
+test("while the store's session-change status is not ready it cannot verify the saved tool time, so the item's tool time and cost are unknown, as on the v1 page", async () => {
+  using model = provedMeasuredDay();
+  const ready = await get(model, idItem, window);
+  expect([ready.status, ready.body.total.tools_unknown, ready.body.cost.usd]).toEqual([
+    200,
+    null,
+    0.5,
+  ]);
+  const unready: StoreReader = async function* (sql, params, decode, signal) {
+    if (sql.includes("FROM events.activity_replica_status_v1"))
+      yield decode({ ...readyReplicaProjection, session_changes: "unknown" });
+    else yield* verifyingStore(sql, params, decode, signal);
+  };
+  const served = await get(model, idItem, window, unready);
+  expect(served.status).toBe(200);
+  expect(served.body.total).toMatchObject({ tools: [], tools_unknown: toolProofReason });
+  expect(served.body.cost).toMatchObject({ usd: null, usd_unknown: toolProofReason });
 });
 
 test("the shipped fit for the four-hour before-and-after work share gives its measured rates, and its own reason as the verdict's", async () => {
@@ -1545,7 +1648,9 @@ const withIssues = (
   before: readonly { numerator: number; denominator: number }[],
   after: readonly { numerator: number; denominator: number }[]
 ): ReadItem => {
-  const reader = comparisonReader(model as unknown as Parameters<typeof comparisonReader>[0]);
+  const reader = verifiedComparisonReader(
+    model as unknown as Parameters<typeof verifiedComparisonReader>[0]
+  );
   return async (ref, from, to) => ({
     ...(await reader(ref, from, to)),
     issues: { "part_share:work": from < Date.parse(changeAt) ? before : after },
@@ -1602,7 +1707,7 @@ test("a share whose issue difference passes the threshold is real, and one that 
     0,
   ]);
   // The same reader, whose model holds no session split, reaches neither verdict.
-  const alone = await sampled(comparisonReader(model as never));
+  const alone = await sampled(verifiedComparisonReader(model as never));
   const blocked = alone.measures.find((entry) => entry.measure === "part_share:work");
   expect([blocked?.verdict, blocked?.reason]).toEqual([
     "not_verifiable",
@@ -1808,12 +1913,17 @@ const idItem = "/api/v2/activity/experiments/forest-exp-a";
 const cutLimit =
   "Tool time may include writes after the cut. This affects totals by class and role, session tool times, model cost coverage, and cost per delivered proof.";
 
-test("the item notes the tool-day cut limit in the page's words, and has no reason where no source is short", async () => {
+test("the item's verified tool time has no tool-day cut-limit note, and no reason where no source is short", async () => {
   using model = provedMeasuredDay();
   const served = await get(model, idItem, window);
   expect(served.status).toBe(200);
-  expect(served.body.notes).toContain(cutLimit);
-  expect(served.body.notes.filter((note: string) => note === cutLimit)).toHaveLength(1);
+  // The store verified the saved tool time at its cut (#16939), so it holds no write after the cut.
+  expect(served.body.total.tools).not.toEqual([]);
+  expect(served.body.notes).not.toContain(cutLimit);
+  // The control: the page's reader without the store's check still words the limit so.
+  expect(readExperimentItem(model).receipt.coverage).toContainEqual(
+    expect.objectContaining({ source: toolDaySource, detail: cutLimit })
+  );
   const { total, cost } = served.body;
   expect([
     total.sessions_unknown,
@@ -2568,12 +2678,16 @@ test("the reader seam refuses an unknown project itself, over a covered window a
       expect.objectContaining({ code: "PROJECT_NOT_FOUND" })
     );
     expect(() =>
-      readItemFromExperimentReader(model, {
-        project: "NOPE",
-        experiment: "forest-exp-a",
-        label: "experiment:forest-exp-a",
-        window: exact,
-      })
+      readItemFromExperimentReader(
+        model,
+        {
+          project: "NOPE",
+          experiment: "forest-exp-a",
+          label: "experiment:forest-exp-a",
+          window: exact,
+        },
+        null
+      )
     ).toThrow(expect.objectContaining({ code: "PROJECT_NOT_FOUND" }));
     // The control: the same reads of the project that exists are answered.
     expect(readCollectionFromExperimentReader(model, "ACME", exact, page).items).toBeArray();

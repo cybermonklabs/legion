@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
 import { createHandler } from "../../http";
 import type { Model } from "../../model";
-import type { SurfaceDependencies } from "../../surface-modules";
-import { routes } from "./index";
 import { costHour, day, experimentModel, hour, prepared, publishMessages } from "./read.fixture";
 import { experimentSurface } from "./storage";
+import { verifiedRoutes } from "./v2-tools.fixture";
 
 const caller = { "Tailscale-User-Login": "operator@example.com" };
 const item = "/api/v2/activity/experiments/forest-exp-a";
@@ -24,7 +23,7 @@ function callFreeMembers() {
 }
 
 async function sessionCosts(model: Model) {
-  const handle = createHandler(routes({ model } as unknown as SurfaceDependencies));
+  const handle = createHandler(verifiedRoutes(model));
   const url = new URL(item, "http://activity.test");
   for (const [key, value] of Object.entries(window)) url.searchParams.append(key, value);
   const response = await handle(new Request(url, { headers: caller }));

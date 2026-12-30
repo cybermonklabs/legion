@@ -38,6 +38,9 @@ import {
   workHour,
 } from "./read.fixture";
 import { experimentSurface } from "./storage";
+import { proveItemTools } from "./v2-reader";
+import { verifiedToolsOf } from "./v2-tool-cuts";
+import { verifyingStore } from "./v2-tools.fixture";
 import { withExperimentSelection } from "./window";
 
 /*
@@ -117,6 +120,45 @@ const item = async (
       (read) => readExperiment(model.db, read, { project: fixtureProject })
     )
   );
+/**
+ * `item` after the store's check of the saved tool time (`proveItemTools`), which the v2 item
+ * routes run before each read (#16939): only the hosts the check verified show tool time and cost.
+ */
+const checkedItem = async (
+  model: Model,
+  window: { from: string; to: string },
+  experiment = "forest-exp-a"
+): Promise<Answered<Experiment>> => {
+  const [fromNs, toNs] = [utcNanos(window.from), utcNanos(window.to)];
+  if (typeof fromNs === "string" || typeof toNs === "string")
+    throw new Error(`${window.from} to ${window.to} is not a window`);
+  const ns = BigInt(1_000_000);
+  const tools = await proveItemTools(
+    model,
+    verifyingStore,
+    {
+      project: null,
+      experiment,
+      label: null,
+      window: { fromNs, toNs, from: Number(fromNs / ns), to: Number(toNs / ns) },
+    },
+    AbortSignal.timeout(5_000)
+  );
+  return answered(() =>
+    withExperimentSelection(
+      model,
+      { scope: experimentScopeOf([experiment]), window: exact(window) },
+      (read) =>
+        readExperiment(
+          model.db,
+          read,
+          { project: fixtureProject },
+          {},
+          verifiedToolsOf(model.db, read, tools)
+        )
+    )
+  );
+};
 const list = async (
   model: Model,
   query: { from: string; to: string; limit?: string; offset?: string; project?: string }
@@ -328,14 +370,21 @@ describe("the Experiment readers' windows", () => {
     costHour(model, measured, day.from, 7);
     toolHour(model, measured, day.from);
     const to = "2026-12-26T01:00:00.000Z";
-    const whole = await item(model, { from: "2026-12-26T00:00:00.000Z", to });
-    const trimmed = await item(model, { from: "2026-12-26T00:00:00.000000001Z", to });
+    const whole = await checkedItem(model, { from: "2026-12-26T00:00:00.000Z", to });
+    const trimmed = await checkedItem(model, { from: "2026-12-26T00:00:00.000000001Z", to });
     expect([
       whole.status,
       whole.body.tools.state,
       trimmed.status,
       trimmed.body.tools.state,
     ]).toEqual([200, "notRead", 200, "notRead"]);
+    expect(whole.body.tools).toMatchObject({
+      reason:
+        "Tool time and model cost are unknown because the store could not verify the saved tool observation.",
+    });
+    // The control: the reader without the store's check shows the cached hour.
+    const unchecked = await item(model, { from: "2026-12-26T00:00:00.000Z", to });
+    expect(unchecked.body.tools.state).toBe("costed");
   });
 
   test("narrowing the window preserves the original work states and tool classes", async () => {

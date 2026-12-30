@@ -4,8 +4,6 @@ import type { experimentItemSchema } from "../../../shared/experiment-api";
 import { createHandler } from "../../http";
 import { proveMembership } from "../../membership-coverage.fixture";
 import type { Model } from "../../model";
-import type { SurfaceDependencies } from "../../surface-modules";
-import { routes } from "./index";
 import { mergeFactsSurface } from "./merges";
 import {
   costHour,
@@ -20,7 +18,7 @@ import {
   workHour,
 } from "./read.fixture";
 import { experimentSurface } from "./storage";
-import { comparisonReader } from "./v2";
+import { verifiedComparisonReader, verifiedRoutes } from "./v2-tools.fixture";
 
 /*
  * Each figure that sums, counts or ranks an experiment's sessions is null with one reason until
@@ -83,7 +81,7 @@ function oneSession() {
 async function get(model: Model, path: string, query: Record<string, string>) {
   const url = new URL(path, "http://activity.test");
   for (const [key, value] of Object.entries(query)) url.searchParams.append(key, value);
-  const response = await createHandler(routes({ model } as unknown as SurfaceDependencies))(
+  const response = await createHandler(verifiedRoutes(model))(
     new Request(url, { headers: { "Tailscale-User-Login": "operator@example.com" } })
   );
   expect(response.status).toBe(200);
@@ -362,7 +360,7 @@ test("while membership is not proved, each tool class of the session rows keeps 
 test("while membership is not proved, the window's issue samples of each part carry the reason; proved, they carry another", async () => {
   using model = oneSession();
   const read = (into: Model) =>
-    comparisonReader(into as never)(label, day.from, day.from + 4 * hour);
+    verifiedComparisonReader(into as never)(label, day.from, day.from + 4 * hour);
   const unproved = await read(model);
   expect(unproved.issues?.["part_share:work"]).toEqual({ reason: notProved });
   proveMembership(model);

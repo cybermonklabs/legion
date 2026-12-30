@@ -27,6 +27,7 @@ import { waitMembers } from "../../model/time-split";
 import { readWorkNs, type WorkNs, workSumsCurrentSql } from "../../model/work-sums";
 import { ProblemError } from "../../problem";
 import { type Bindings, experimentScopeSql, iso, workNotMeasuredSql } from "../../selection";
+import type { StoreReader } from "../../sources/store";
 import type { ExactWindow } from "../../v2-query";
 import { costRowsSql, modelCallRowsSql, type Scope, toolRowsSql } from "./call-window";
 import { type Experiment, type ExperimentList, toolDaySource } from "./contract";
@@ -71,6 +72,7 @@ import {
   publishedHours,
   windowText,
 } from "./v2-item";
+import { proveSavedTools, savedToolCuts, type ToolProof, verifiedToolsOf } from "./v2-tool-cuts";
 import { type ExperimentRead, type ExperimentSelection, withExperimentSelection } from "./window";
 
 /*
@@ -1361,10 +1363,58 @@ function coverageNotices(
   return { notices, notes };
 }
 
+/** The v2 item's selection: a project's label, or the top-level experiment ID. */
+export type ItemSelection = {
+  project: string | null;
+  experiment: string;
+  label: string | null;
+  window: ExactWindow;
+};
+
+// A project's label holds the membership rows of `<KEY>/experiment:<id>`, and the top-level ID
+// those of the ID itself; a launch of one ID and a project's label of it are different members
+// of the same experiment. The page's selection splits them the same way (`experimentScopeOf`),
+// so the page's reader and this item hold the same sessions.
+function itemScope({ project, experiment, label }: ItemSelection): Selection["scope"] {
+  return project !== null && label !== null
+    ? { kind: "label", project, label }
+    : { kind: "experiments", ids: [experiment] };
+}
+
+/**
+ * Asks the store about the saved tool time that the item of `selection` would show
+ * (`proveSavedTools`), before the read: the v1 Experiment route's check (#16939). A publication
+ * during the store's answer makes the proof another generation's, so the check runs again once;
+ * a read that still finds another generation shows its tool time and cost as unknown. A window
+ * outside the read model has no saved tool time to check (null).
+ */
+export async function proveItemTools(
+  model: ReadModel,
+  store: StoreReader,
+  selection: ItemSelection,
+  signal: AbortSignal
+): Promise<ToolProof | null> {
+  let proof: ToolProof | null = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const saved = withCoveredSelection(
+      model,
+      { scope: itemScope(selection), window: windowText(selection.window) },
+      (read) => ({ generation: read.receipt.generation, cuts: savedToolCuts(model.db, read) }),
+      () => null
+    );
+    if (saved === null) return null;
+    proof = await proveSavedTools(store, saved.generation, saved.cuts, signal);
+    if (model.current()?.id === proof.generation) break;
+  }
+  return proof;
+}
+
 /**
  * The experiment reader's numbers for one experiment, as the item mapper takes them: the label's
  * project and experiment ID, or the ID alone for the top-level item, over the exact window. The
  * one place where the item routes read the read model.
+ * `tools` is the store's check of the saved tool time (`proveItemTools`); only the hosts it
+ * verified show tool time and cost (`verifiedToolsOf`).
  * `sessions: "prepared"` reads a population a caller built for a window holding this one
  * (`readPeriodItems`); only a caller that knows the population is this selection's may give it.
  * `issues: true` adds the window's issue contributions, read from the same population and data set
@@ -1372,23 +1422,12 @@ function coverageNotices(
  */
 export function readItemFromExperimentReader(
   model: ReadModel,
-  selection: {
-    project: string | null;
-    experiment: string;
-    label: string | null;
-    window: ExactWindow;
-  },
+  selection: ItemSelection,
+  tools: ToolProof | null,
   options: { sessions?: "prepared"; issues?: true } = {}
 ): ItemFacts {
-  const { experiment, label } = selection;
-  // A project's label holds the membership rows of `<KEY>/experiment:<id>`, and the top-level ID
-  // those of the ID itself; a launch of one ID and a project's label of it are different members
-  // of the same experiment. The page's selection splits them the same way (`experimentScopeOf`),
-  // so the page's reader and this item hold the same sessions.
-  const scope: Selection["scope"] =
-    selection.project !== null && label !== null
-      ? { kind: "label", project: selection.project, label }
-      : { kind: "experiments", ids: [experiment] };
+  const { experiment } = selection;
+  const scope = itemScope(selection);
   const member =
     scope.kind === "label" ? experimentLabelKey(scope.project, scope.label) : experiment;
   const project = selection.project ?? (process.env.ACTIVITY_EXPERIMENT_PROJECT || undefined);
@@ -1398,7 +1437,13 @@ export function readItemFromExperimentReader(
     (read): ItemFacts => {
       if (selection.project !== null) requireProject(model.db, selection.project);
       const window = admittedWindow(selection.window, read);
-      const item = readExperiment(model.db, read, { project }, options);
+      const item = readExperiment(
+        model.db,
+        read,
+        { project },
+        options,
+        verifiedToolsOf(model.db, read, tools)
+      );
       const sessions = readSessions(model.db, read, member, item, window);
       const unmapped =
         sessions.length === 0 && item.total.sessions === 0
@@ -1633,19 +1678,16 @@ export function readItemFromExperimentReader(
  *
  * A period that the whole window does not hold, or a whole window that read no sessions, reads its
  * own population: the numbers are the period's either way. The whole window alone carries its
- * issue contributions, read before a period reads its population.
+ * issue contributions, read before a period reads its population. The store's check of the whole
+ * window's saved tool time (`tools`) serves each period, whose saved rows are the window's.
  */
 export function readPeriodItems(
   model: ReadModel,
-  selection: {
-    project: string | null;
-    experiment: string;
-    label: string | null;
-    window: ExactWindow;
-  },
-  periods: readonly ExactWindow[]
+  selection: ItemSelection,
+  periods: readonly ExactWindow[],
+  tools: ToolProof | null
 ): { window: ItemFacts; periods: ItemFacts[] } {
-  const window = readItemFromExperimentReader(model, selection, { issues: true });
+  const window = readItemFromExperimentReader(model, selection, tools, { issues: true });
   const read = "reason" in window.read ? null : selection.window;
   return {
     window,
@@ -1653,6 +1695,7 @@ export function readPeriodItems(
       readItemFromExperimentReader(
         model,
         { ...selection, window: period },
+        tools,
         read !== null && period.fromNs >= read.fromNs && period.toNs <= read.toNs
           ? { sessions: "prepared" }
           : {}

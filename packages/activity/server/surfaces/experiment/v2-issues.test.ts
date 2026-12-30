@@ -6,10 +6,7 @@ import { createHandler } from "../../http";
 import { type Model, openModel } from "../../model";
 import { createSources } from "../../sources";
 import { storeAnswer, withReplicaFixture } from "../../sources/store.fixture";
-import type { SurfaceDependencies } from "../../surface-modules";
-import { routes } from "./index";
 import { day, hour } from "./read.fixture";
-import { comparisonReader } from "./v2";
 import {
   type IssueHour,
   type IssueSession,
@@ -19,6 +16,7 @@ import {
   publishSplit,
   splitStore,
 } from "./v2-issues.fixture";
+import { verifiedComparisonReader, verifiedRoutes } from "./v2-tools.fixture";
 
 const label = "ACME/experiment:forest-exp-a";
 const c = (numerator: number, denominator: number): IssueContribution => ({
@@ -89,7 +87,7 @@ test("a whole window's issue contributions equal the calibration study's on the 
       `INSERT INTO experiment_issue_time VALUES ('box-2', 'sess-d', ?, 'ACME-9', 'claim', '["ACME-9"]', ${hour})`,
       [at]
     );
-  const item = await comparisonReader(model as never)(label, day.from, day.from + 4 * hour);
+  const item = await verifiedComparisonReader(model as never)(label, day.from, day.from + 4 * hour);
   const issues = item.issues ?? {};
   expect(Object.fromEntries(Object.keys(study).map((name) => [name, issues[name]]))).toEqual(study);
   // The parts that session hours do not split keep the item reader's reason, word for word.
@@ -157,7 +155,7 @@ async function comparison(model: Model, form: Form = "before_after", experiment 
     ...(form === "before_after" ? { change_at: "2026-12-26T04:00:00Z" } : {}),
   }))
     url.searchParams.set(key, value);
-  const response = await createHandler(routes({ model } as unknown as SurfaceDependencies))(
+  const response = await createHandler(verifiedRoutes(model))(
     new Request(url, { headers: { "Tailscale-User-Login": "operator@example.com" } })
   );
   expect(response.status).toBe(200);
@@ -316,7 +314,11 @@ test("a role or tool class that only the other selection lists has the study's z
   // The study run on the parity data set with the roles implementer, planner and reviewer and the
   // class build, which no session of the set has: its output for the two, as it printed them.
   using model = await provedIssueModel(paritySessions, parityHours);
-  const { issues } = await comparisonReader(model as never)(label, day.from, day.from + 4 * hour);
+  const { issues } = await verifiedComparisonReader(model as never)(
+    label,
+    day.from,
+    day.from + 4 * hour
+  );
   expect(absentShareSample(issues, "role_share:planner", null)).toEqual([
     c(0, 6000000),
     c(0, 2744444.4444444445),
@@ -379,7 +381,11 @@ test("a window whose split is not read, or does not fall on whole hours, gives e
     "UPDATE experiment_issue_time_sessions SET read_to = ? WHERE session_id = 'sess-c'",
     [day.from + 3 * hour]
   );
-  const unread = await comparisonReader(model as never)(label, day.from, day.from + 4 * hour);
+  const unread = await verifiedComparisonReader(model as never)(
+    label,
+    day.from,
+    day.from + 4 * hour
+  );
   expect(unread.issues?.["part_share:work"]).toEqual({
     reason: "the session split of the hour from 2026-12-26T03:00:00.000Z is not read yet",
   });
@@ -389,7 +395,7 @@ test("a window whose split is not read, or does not fall on whole hours, gives e
     [day.from + 30 * 60_000, day.from + 4 * hour],
     [day.from, day.from + 4 * hour + 30 * 60_000],
   ] as const) {
-    const offHour = await comparisonReader(model as never)(label, from, to);
+    const offHour = await verifiedComparisonReader(model as never)(label, from, to);
     expect([from, to, offHour.issues?.["part_share:waiting"]]).toEqual([
       from,
       to,
@@ -415,7 +421,7 @@ test("a split row of a shape the calibration's rule does not read, and a window 
       ],
     },
   ]);
-  const read = await comparisonReader(odd as never)(label, day.from, day.from + 4 * hour);
+  const read = await verifiedComparisonReader(odd as never)(label, day.from, day.from + 4 * hour);
   expect(read.issues?.["part_share:work"]).toEqual({
     reason:
       "The session split holds a row the calibration's rule does not read: attribution shared, no issue key.",
@@ -425,7 +431,11 @@ test("a split row of a shape the calibration's rule does not read, and a window 
     paritySessions,
     parityHours.map((entry) => ({ ...entry, rows: [] }))
   );
-  const none = await comparisonReader(unmapped as never)(label, day.from, day.from + 4 * hour);
+  const none = await verifiedComparisonReader(unmapped as never)(
+    label,
+    day.from,
+    day.from + 4 * hour
+  );
   expect(none.issues?.["role_share:implementer"]).toEqual({
     reason: "Issue mapping is unavailable for this experiment.",
   });
@@ -463,7 +473,7 @@ const text = (value: unknown) =>
 
 test("time the split gives to another project's issue is no issue's time: the labelled issue's sample is pinned, and no answer names the other key", async () => {
   using split = await provedHalfSplit(["OTHER-7", "claim", ["OTHER-7"]]);
-  const item = await comparisonReader(split as never)(label, day.from, day.from + 4 * hour);
+  const item = await verifiedComparisonReader(split as never)(label, day.from, day.from + 4 * hour);
   // ACME-1 holds half of each of route-1's hours: half its work (2.4 h) over half its open time
   // (14.4 h); ACME-2 holds route-2's whole hours.
   expect(item.issues?.["part_share:work"]).toEqual([
@@ -490,7 +500,7 @@ test("a split row of another project's issue in a shape the calibration's rule d
   const answer = await withQualifyingFit(() => comparison(split));
   expect(text(answer)).not.toContain("OTHER-7");
   using own = await provedHalfSplit(["ACME-1", "guessed", ["ACME-1"]]);
-  const item = await comparisonReader(own as never)(label, day.from, day.from + 4 * hour);
+  const item = await verifiedComparisonReader(own as never)(label, day.from, day.from + 4 * hour);
   expect(item.issues?.["part_share:work"]).toEqual({
     reason:
       "The session split holds a row the calibration's rule does not read: attribution guessed, an issue key.",
@@ -499,7 +509,7 @@ test("a split row of another project's issue in a shape the calibration's rule d
 
 test("an issue of the label's project without the label is no issue's time, no answer names it, and ties of an older data set are not read", async () => {
   using split = await provedHalfSplit(["ACME-9", "claim", ["ACME-9"]], ["ACME-9"]);
-  const item = await comparisonReader(split as never)(label, day.from, day.from + 4 * hour);
+  const item = await verifiedComparisonReader(split as never)(label, day.from, day.from + 4 * hour);
   expect(item.issues?.["part_share:work"]).toEqual([
     c(1_200_000, 7_200_000),
     c(3_600_000, 14_400_000),
@@ -509,7 +519,11 @@ test("an issue of the label's project without the label is no issue's time, no a
   expect(text(answer)).not.toContain("ACME-9");
   // A held session's label row from an older data set leaves the ties unstamped.
   split.db.run("UPDATE generation SET experiment_label_ties_generation_id = NULL");
-  const older = await comparisonReader(split as never)(label, day.from, day.from + 4 * hour);
+  const older = await verifiedComparisonReader(split as never)(
+    label,
+    day.from,
+    day.from + 4 * hour
+  );
   expect(older.issues?.["part_share:work"]).toEqual({
     reason: "the label's issue ties are not of this data set yet",
   });
@@ -533,7 +547,7 @@ async function withProject<T>(project: string | undefined, read: () => Promise<T
 test("the top-level ID takes the configured project's issues while the data set shows it, and otherwise names why without the project", async () => {
   const id = "forest-exp-a";
   const read = (model: Model) =>
-    comparisonReader(model as never)(id, day.from, day.from + 4 * hour);
+    verifiedComparisonReader(model as never)(id, day.from, day.from + 4 * hour);
   using project = await provedHalfSplit(["ACME-9", "claim", ["ACME-9"]], ["ACME-9"]);
   using other = await provedHalfSplit(["OTHER-7", "claim", ["OTHER-7"]]);
   for (const model of [project, other])
@@ -573,7 +587,7 @@ test("the top-level ID takes the configured project's issues while the data set 
 test("a session with a public and a hidden claim keeps its public issue's time, and no answer names or counts the hidden issue", async () => {
   // The store's row of the two claims at once is shared time: no issue's time.
   using mixed = await provedHalfSplit(["", "shared", ["ACME-1", "HIDDEN-3"]]);
-  const item = await comparisonReader(mixed as never)(label, day.from, day.from + 4 * hour);
+  const item = await verifiedComparisonReader(mixed as never)(label, day.from, day.from + 4 * hour);
   expect(item.issues?.["part_share:work"]).toEqual([
     c(1_200_000, 7_200_000),
     c(3_600_000, 14_400_000),
@@ -630,7 +644,7 @@ test("through the route, a split the store gives no coverage receipt for is not 
 
 test("a shared row that names an issue key is still no issue's time", async () => {
   using keyed = await provedHalfSplit(["ACME-1", "shared", ["ACME-1", "ACME-2"]]);
-  const item = await comparisonReader(keyed as never)(label, day.from, day.from + 4 * hour);
+  const item = await verifiedComparisonReader(keyed as never)(label, day.from, day.from + 4 * hour);
   // As with the same time on no issue: ACME-1 keeps only its claimed half of route-1's hours.
   expect(item.issues?.["part_share:work"]).toEqual([
     c(1_200_000, 7_200_000),
@@ -650,7 +664,7 @@ test("the 1 ms a session's end leaves unsplit is no issue's time, not UNKNOWN ti
       })
     )
   );
-  const item = await comparisonReader(ended as never)(
+  const item = await verifiedComparisonReader(ended as never)(
     label,
     day.from + 4 * hour,
     day.from + 8 * hour
@@ -662,7 +676,7 @@ test("the 1 ms a session's end leaves unsplit is no issue's time, not UNKNOWN ti
 test("a part the item read gives with a reason keeps that reason in the samples, word for word", async () => {
   using model = await provedIssueModel(paritySessions, parityHours);
   model.db.run("INSERT INTO uncounted_work VALUES ('box-1', 'sess-a', 'recovery_unavailable')");
-  const item = await comparisonReader(model as never)(label, day.from, day.from + 4 * hour);
+  const item = await verifiedComparisonReader(model as never)(label, day.from, day.from + 4 * hour);
   const reason = { reason: "the work recovery read failed for 1 session" };
   expect([
     item.issues?.["part_share:work"],

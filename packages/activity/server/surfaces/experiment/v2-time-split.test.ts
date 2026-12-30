@@ -21,8 +21,6 @@ import {
 } from "../../sources/cut-guard";
 import type { StoreReader } from "../../sources/store";
 import { issueStates, type StateChangeRow } from "../../sources/time-split-reads";
-import type { SurfaceDependencies } from "../../surface-modules";
-import { routes } from "./index";
 import { mergeFactsSurface } from "./merges";
 import {
   costHour,
@@ -37,8 +35,8 @@ import {
 import { experimentSurface } from "./storage";
 import { experimentTimeSplitRefresh } from "./time-split-refresh";
 import { experimentTimeSplitSurface, storedSession, writeStoredSession } from "./time-split-store";
-import { comparisonReader } from "./v2";
 import { partNames } from "./v2-item";
+import { verifiedComparisonReader, verifiedRoutes } from "./v2-tools.fixture";
 
 const caller = { "Tailscale-User-Login": "operator@example.com" };
 const item = "/api/v2/activity/experiments/forest-exp-a";
@@ -67,7 +65,7 @@ const interval = (state: string, from: number, to: number): StateInterval => ({
 async function get(model: Model, path: string, query: Record<string, string>) {
   const url = new URL(path, "http://activity.test");
   for (const [key, value] of Object.entries(query)) url.searchParams.append(key, value);
-  const response = await createHandler(routes({ model } as unknown as SurfaceDependencies))(
+  const response = await createHandler(verifiedRoutes(model))(
     new Request(url, { headers: caller })
   );
   return { status: response.status, body: await response.json() };
@@ -763,7 +761,9 @@ test("a tool share turns unknown, with the reason, when the compared selection's
 
 test("the native comparison reader carries T1's model parts and tool work in nanoseconds", async () => {
   using model = provedComparisonModel();
-  const read = comparisonReader(model as unknown as Parameters<typeof comparisonReader>[0]);
+  const read = verifiedComparisonReader(
+    model as unknown as Parameters<typeof verifiedComparisonReader>[0]
+  );
   const window = await read("forest-exp-a", day.from, day.from + 4 * hour);
   const ns = (minutes: number) => BigInt(minutes * minute) * nsPerMs;
   expect([
@@ -861,7 +861,9 @@ test("until the store shows whether its records of asks and lost time are comple
     } else
       expect([part, share?.baseline_reason, share?.compared_reason]).toEqual([part, null, null]);
   }
-  const read = comparisonReader(model as unknown as Parameters<typeof comparisonReader>[0]);
+  const read = verifiedComparisonReader(
+    model as unknown as Parameters<typeof verifiedComparisonReader>[0]
+  );
   const { issues } = await read("forest-exp-a", day.from, day.from + 4 * hour);
   for (const part of laneFed)
     expect([part, issues?.[`part_share:${part}`]]).toEqual([part, { reason: lanesUnready }]);

@@ -3,9 +3,7 @@ import { createHandler } from "../../http";
 import { type Model, surfaceStepBudgetMs } from "../../model";
 import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { createReader, type StoreReader } from "../../sources/store";
-import type { SurfaceDependencies } from "../../surface-modules";
 import type { Experiment } from "./contract";
-import { routes } from "./index";
 import { readExperiment } from "./read";
 import {
   at,
@@ -18,6 +16,7 @@ import {
   workHour,
 } from "./read.fixture";
 import { refresh, toolHoursSql } from "./storage";
+import { verifiedRoutes } from "./v2-tools.fixture";
 import { withExperimentSelection } from "./window";
 
 const clickhouse = process.env.ACTIVITY_TEST_CLICKHOUSE_URL;
@@ -306,7 +305,7 @@ describe.skipIf(!clickhouse)("Experiment exact call windows on ClickHouse", () =
       ('box-1', 'no-coverage', '2026-12-27 01:59:59.900', 1, 1, 'c.jsonl', 4, 'r4'),
       ('box-1', 'no-coverage', '2026-12-27 02:00:00.100', 2, 1, 'c.jsonl', 5, 'r4')`);
     await publish(model);
-    const handler = createHandler(routes({ model } as unknown as SurfaceDependencies));
+    const handler = createHandler(verifiedRoutes(model));
     const calls = async (from: string, to: string) => {
       const url = new URL("http://activity.test/api/v2/activity/experiments/forest-exp-a");
       for (const [key, value] of Object.entries({ from, to, include: "sessions" }))

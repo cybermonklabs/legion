@@ -1,11 +1,9 @@
 import { expect, test } from "bun:test";
 import { createHandler } from "../../http";
 import type { Model } from "../../model";
-import type { SurfaceDependencies } from "../../surface-modules";
-import { routes } from "./index";
 import { day, hour } from "./read.fixture";
-import { comparisonReader } from "./v2";
 import { parityHours, paritySessions, provedIssueModel } from "./v2-issues.fixture";
+import { verifiedComparisonReader, verifiedRoutes } from "./v2-tools.fixture";
 
 const label = "ACME/experiment:forest-exp-a";
 const uncertified =
@@ -28,7 +26,7 @@ async function item(model: Model) {
     include: "sessions",
   }))
     url.searchParams.set(key, value);
-  const response = await createHandler(routes({ model } as unknown as SurfaceDependencies))(
+  const response = await createHandler(verifiedRoutes(model))(
     new Request(url, { headers: { "Tailscale-User-Login": "operator@example.com" } })
   );
   expect(response.status).toBe(200);
@@ -75,8 +73,9 @@ test("a member whose work no certification covers, and that is not listed as unm
       total: shown(body.total),
     };
     const session = body.sessions.find(({ session_id }) => session_id === "sess-a");
-    const samples = (await comparisonReader(model as never)(label, day.from, day.from + 4 * hour))
-      .issues;
+    const samples = (
+      await verifiedComparisonReader(model as never)(label, day.from, day.from + 4 * hour)
+    ).issues;
     expect([name, figures]).toEqual([name, expected]);
     if (name === "sess-a with no certification") {
       expect(session === undefined ? "absent" : work(session)).toBe(uncertified);

@@ -558,7 +558,7 @@ test.each(["before", "after", "after, then committed"] as const)(
   }
 );
 
-test("Experiment withholds saved tool slices and derived cost after a privacy fence", async () => {
+test("the v2 item withholds saved tool slices and derived cost after a privacy fence", async () => {
   const model = openModel(":memory:", [...experimentMigrations, ...pullsMigrations]);
   const sources = sourcesFor([member]);
   const fixture = storeFor([]);
@@ -566,7 +566,8 @@ test("Experiment withholds saved tool slices and derived cost after a privacy fe
   const observedCuts: number[] = [];
   let fenced: number | null = null;
   let changeSavedCut = false;
-  let advanceGeneration = false;
+  let advances = 0;
+  let published = 0;
   let toolReads = 0;
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
@@ -588,9 +589,18 @@ test("Experiment withholds saved tool slices and derived cost after a privacy fe
           changeSavedCut = false;
           model.db.run("UPDATE experiment_tool_hours SET observed_at = ?", [older]);
         }
-        if (advanceGeneration) {
-          advanceGeneration = false;
-          model.db.run("UPDATE generation SET id = 'new-generation'");
+        // A publication during the store's answer, once per check at its first observation: a
+        // core refresh that leaves the Experiment surface's saved rows as they are.
+        if (advances > 0 && observed === cut.observedAt) {
+          advances -= 1;
+          published += 1;
+          await model.refresh(
+            sources,
+            { ...cut, observedAt: cut.observedAt + published },
+            AbortSignal.timeout(5_000),
+            []
+          );
+          proveMembership(model);
         }
         return storeAnswer('{"rows":0}', { headers });
       }
@@ -608,50 +618,52 @@ test("Experiment withholds saved tool slices and derived cost after a privacy fe
   const store = createReader({ TRANSCRIPT_STORE_URL: upstream.url.href });
   const handle = createHandler(experimentRoutes({ model, store }));
   const request = (from: number, to: number) => {
-    const query = new URLSearchParams({
-      experiment: member.experimentId,
+    const window = new URLSearchParams({
       from: new Date(from).toISOString(),
       to: new Date(to).toISOString(),
     });
     return handle(
-      new Request(`http://localhost/api/experiment?${query}`, {
+      new Request(`http://localhost/api/v2/activity/experiments/${member.experimentId}?${window}`, {
         headers: { [callerHeader]: "fixture@example.test" },
       })
     );
   };
+  // Each refresh writes the coverage again, so each read proves membership after it.
   const read = async (from = cut.from, to = cut.to) => {
+    proveMembership(model);
     const response = await request(from, to);
     expect(response.status).toBe(200);
-    return experimentSchema.parse(await response.json());
+    return experimentItemSchema.parse(await response.json());
   };
   try {
     await model.refresh(sources, cut, AbortSignal.timeout(5_000), refresh(store));
     const whole = await read();
-    expect(whole.tools).toMatchObject({
-      state: "costed",
-      classes: [{ class: "git", ms: 1500, calls: 1, byRole: { unknown: 1500 } }],
+    expect(whole.total).toMatchObject({
+      tools: [{ class: "git", ms: 1500, starts: 1 }],
+      tools_unknown: null,
     });
-    expect(whole.cost?.usd).toBe(2.75);
-    expect((await read(cut.from + 1000, cut.from + 1200)).tools).toMatchObject({
-      state: "costed",
-      classes: [{ class: "git", ms: 200, calls: 0, byRole: { unknown: 200 } }],
+    expect(whole.roles).toMatchObject([{ tools: [{ class: "git", ms: 1500, starts: 1 }] }]);
+    expect(whole.cost).toMatchObject({ usd: 2.75, usd_unknown: null });
+    expect((await read(cut.from + 1000, cut.from + 1200)).total).toMatchObject({
+      tools: [{ class: "git", ms: 200, starts: 0 }],
+      tools_unknown: null,
     });
-    expect((await read(cut.from + 1500, cut.from + 1501)).tools).toMatchObject({
-      state: "costed",
-      classes: [],
+    expect((await read(cut.from + 1500, cut.from + 1501)).total).toMatchObject({
+      tools: [],
+      tools_unknown: null,
     });
     expect(toolReads).toBe(1);
 
+    const unverified = expect.stringContaining("could not verify the saved tool observation");
     const hidden = async () => {
       const page = await read();
-      expect(page.tools).toMatchObject({
-        state: "notRead",
-        reason: expect.stringContaining("could not verify the saved tool observation"),
-      });
-      expect(page.cost).toBeNull();
-      expect(page.perProof.usd).toBeNull();
-      expect(page.roles.flatMap(({ top }) => top.flatMap(({ tools }) => tools))).toEqual([]);
-      expect(page.others).toBeNull();
+      expect(page.total).toMatchObject({ tools: [], tools_unknown: unverified });
+      expect(page.cost).toMatchObject({ usd: null, usd_unknown: unverified });
+      expect(page.per_proof.usd).toBeNull();
+      expect(
+        page.roles.flatMap(({ tools, top }) => [...tools, ...top.flatMap((row) => row.tools)])
+      ).toEqual([]);
+      expect(page.others).toMatchObject({ hosts: [], sessions: null, usd: null, tools: [] });
     };
     model.db.run("UPDATE experiment_read_window SET tool_cut = NULL");
     await hidden();
@@ -671,12 +683,19 @@ test("Experiment withholds saved tool slices and derived cost after a privacy fe
     ).toEqual([{ class: "git", ms: 1500, observed_at: older }]);
     fenced = null;
     observedCuts.length = 0;
-    expect((await read()).tools).toEqual(whole.tools);
+    expect((await read()).total.tools).toEqual(whole.total.tools);
     expect(observedCuts).toEqual([cut.observedAt, older]);
-    advanceGeneration = true;
-    const response = await request(cut.from, cut.to);
-    expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ error: { code: "stale_generation" } });
+    // The v2 routes take no generation pin, so none can answer STALE_GENERATION as the v1 route
+    // did: a publication during the check makes the route check again once, and a second one
+    // leaves the tool time and cost unknown with the check's reason.
+    observedCuts.length = 0;
+    advances = 1;
+    expect((await read()).total.tools).toEqual(whole.total.tools);
+    expect(observedCuts).toEqual([cut.observedAt, older, cut.observedAt, older]);
+    observedCuts.length = 0;
+    advances = 2;
+    await hidden();
+    expect(observedCuts).toEqual([cut.observedAt, older, cut.observedAt, older]);
   } finally {
     model.close();
     await upstream.stop(true);
@@ -773,20 +792,24 @@ test.skipIf(!nativeToolCut)(
     const handle = createHandler(experimentRoutes({ model, store }), {
       deadlineMs: 40_000,
     });
+    // Each refresh writes the coverage again, so each read proves membership after it.
     const read = async (from = cut.from, to = cut.to) => {
-      const query = new URLSearchParams({
-        experiment: member.experimentId,
+      proveMembership(model);
+      const window = new URLSearchParams({
         from: new Date(from).toISOString(),
         to: new Date(to).toISOString(),
       });
       const response = await handle(
-        new Request(`http://localhost/api/experiment?${query}`, {
-          headers: { [callerHeader]: "fixture@example.test" },
-        })
+        new Request(
+          `http://localhost/api/v2/activity/experiments/${member.experimentId}?${window}`,
+          { headers: { [callerHeader]: "fixture@example.test" } }
+        )
       );
       expect(response.status).toBe(200);
-      return experimentSchema.parse(await response.json());
+      return experimentItemSchema.parse(await response.json());
     };
+    const topTools = (page: { roles: { top: { tools: unknown[] }[] }[] }) =>
+      page.roles.flatMap(({ top }) => top.flatMap(({ tools }) => tools));
     try {
       await model.refresh(sources, range, AbortSignal.timeout(15_000));
       const history = model.db.query("SELECT class, ms FROM experiment_tool_hours WHERE hour = ?");
@@ -794,26 +817,25 @@ test.skipIf(!nativeToolCut)(
       await model.fillHistory(Date.now() + 15_000, AbortSignal.timeout(15_000));
       expect(history.all(historyHour)).toContainEqual({ class: "github", ms: 1000 });
       const before = await read();
-      expect(before.tools).toMatchObject({
-        state: "costed",
-        classes: [{ class: "git", ms: 1500, calls: 1, byRole: { unknown: 1500 } }],
+      expect(before.total).toMatchObject({
+        tools: [{ class: "git", ms: 1500, starts: 1 }],
+        tools_unknown: null,
       });
-      expect(before.others?.tools).toContainEqual({ class: "lean build", ms: 2000 });
-      expect(before.roles.flatMap(({ top }) => top.flatMap(({ tools }) => tools))).toContainEqual({
-        class: "git",
-        ms: 1500,
-      });
+      expect(before.others.tools).toContainEqual(
+        expect.objectContaining({ class: "lean build", ms: 2000 })
+      );
+      expect(topTools(before)).toContainEqual(expect.objectContaining({ class: "git", ms: 1500 }));
       const start = Date.parse("2026-12-27T06:12:00Z");
       const end = start + 1500;
-      expect((await read(start - 1, start + 1)).tools).toMatchObject({
-        state: "costed",
-        classes: [{ class: "git", ms: 1, calls: 1 }],
+      expect((await read(start - 1, start + 1)).total).toMatchObject({
+        tools: [{ class: "git", ms: 1, starts: 1 }],
+        tools_unknown: null,
       });
-      expect((await read(end - 1, end + 1)).tools).toMatchObject({
-        state: "costed",
-        classes: [{ class: "git", ms: 1, calls: 0 }],
+      expect((await read(end - 1, end + 1)).total).toMatchObject({
+        tools: [{ class: "git", ms: 1, starts: 0 }],
+        tools_unknown: null,
       });
-      expect((await read(end, end + 1)).tools).toMatchObject({ state: "costed", classes: [] });
+      expect((await read(end, end + 1)).total).toMatchObject({ tools: [], tools_unknown: null });
 
       const next = { ...range, observedAt: observedAt + 1 };
       runFixture("--lag-only", "start");
@@ -823,18 +845,22 @@ test.skipIf(!nativeToolCut)(
           observedAt,
           reason: expect.stringContaining("replication is behind for experiment_tool_days_at_cut"),
         });
-        expect((await read()).tools).toEqual(before.tools);
+        expect((await read()).total.tools).toEqual(before.total.tools);
       } finally {
         runFixture("--lag-only", "stop");
       }
       armFence = true;
-      expect((await read(start - 1, start + 1)).tools).toMatchObject({ state: "notRead" });
+      const unverified = expect.stringContaining("could not verify the saved tool observation");
+      expect((await read(start - 1, start + 1)).total).toMatchObject({
+        tools: [],
+        tools_unknown: unverified,
+      });
       expect(deniedProof).toBe(true);
       const page = await read();
-      expect(page.tools).toMatchObject({ state: "notRead" });
-      expect(page.cost).toBeNull();
-      expect(page.others).toBeNull();
-      expect(page.roles.flatMap(({ top }) => top.flatMap(({ tools }) => tools))).toEqual([]);
+      expect(page.total).toMatchObject({ tools: [], tools_unknown: unverified });
+      expect(page.cost).toMatchObject({ usd: null, usd_unknown: unverified });
+      expect(page.others).toMatchObject({ hosts: [], sessions: null, usd: null, tools: [] });
+      expect(topTools(page)).toEqual([]);
       expect(history.all(call.hour)).toContainEqual({ class: "git", ms: 1500 });
       await model.refresh(sources, next, AbortSignal.timeout(15_000));
       expect(surfacePreparation(model.db, "experiment")?.observedAt).toBe(observedAt);

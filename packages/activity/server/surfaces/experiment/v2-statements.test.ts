@@ -3,10 +3,9 @@ import { expect, test } from "bun:test";
 import { createHandler } from "../../http";
 import type { Model } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
-import type { SurfaceDependencies } from "../../surface-modules";
-import { routes } from "./index";
 import { costHour, day, experimentModel, hour, prepared, toolHour, workHour } from "./read.fixture";
 import { experimentSurface } from "./storage";
+import { verifiedRoutes } from "./v2-tools.fixture";
 
 const caller = { "Tailscale-User-Login": "operator@example.com" };
 const item = "/api/v2/activity/experiments/forest-exp-a";
@@ -82,7 +81,7 @@ async function statementsDuring(db: Database, read: () => Promise<unknown>) {
 }
 
 async function itemStatements(model: Model) {
-  const handle = createHandler(routes({ model } as unknown as SurfaceDependencies));
+  const handle = createHandler(verifiedRoutes(model));
   const url = new URL(item, "http://activity.test");
   for (const [key, value] of Object.entries(window)) url.searchParams.append(key, value);
   let status = 0;
@@ -96,9 +95,10 @@ test("an item read sends the same statements for 20 sessions as for 2", async ()
   using two = membersModel(2);
   using twenty = membersModel(20);
   // The comparison reads ten items, so a statement per session would make it grow with the
-  // experiment until it misses the route's deadline.
+  // experiment until it misses the route's deadline. The store's check of the saved tool time
+  // (`proveItemTools`, then `verifiedToolsOf` in the read) adds its statements once per read.
   expect([await itemStatements(two), await itemStatements(twenty)]).toEqual([
-    { status: 200, statements: 96 },
-    { status: 200, statements: 96 },
+    { status: 200, statements: 111 },
+    { status: 200, statements: 111 },
   ]);
 });
