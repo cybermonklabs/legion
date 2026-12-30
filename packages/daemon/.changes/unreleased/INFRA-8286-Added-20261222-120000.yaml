@@ -12,7 +12,7 @@ body: |-
   grace after a SIGTERM that began its stop, counted from the signal's arrival, and for at most 5
   seconds from the start of any other stop, a SIGINT's or a failure's among them, which a later
   SIGTERM can only shorten. `packages/envoy/docs/queries/` holds the measurement's query files that
-  read the lines, and `schemas.md` there says how to run them.
+  read the lines.
 time: 2026-12-22T12:00:00Z
 custom:
     Issue: INFRA-8286
