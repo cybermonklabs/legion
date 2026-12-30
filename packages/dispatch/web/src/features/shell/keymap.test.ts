@@ -1234,6 +1234,62 @@ test("keyTokens formats each step of a chord as plain strings with modifier and 
 
 const FIXED_PRESS = /^(?:Shift\+)?(?:[0-9]|Enter|Escape|Tab|Space|Arrow(?:Down|Left|Right|Up))$/;
 
+const ONE_LETTER = /^[^\s0-9]$/;
+
+const EVENT_NAME = /^(?:e|event|\w*Event)$/;
+
+const FIELD_OWN_LETTERS: readonly string[] = [
+  `${join("features", "issue-page", "node-caret.ts")} a`,
+  `${join("features", "issue-page", "node-caret.ts")} A`,
+];
+
+function changeableKey(text: string): boolean {
+  return text.trim() !== "" && text.trim().split(/\s+/).some((press) => !FIXED_PRESS.test(press));
+}
+
+function writtenTexts(node: ts.Expression | undefined): string[] {
+  if (node === undefined) return [];
+  if (ts.isStringLiteralLike(node)) return [node.text];
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isJsxExpression(node)) {
+    return writtenTexts(node.expression);
+  }
+  if (ts.isConditionalExpression(node)) {
+    return [...writtenTexts(node.whenTrue), ...writtenTexts(node.whenFalse)];
+  }
+  return [];
+}
+
+function readsPressedKey(node: ts.Expression, source: ts.SourceFile): boolean {
+  if (ts.isParenthesizedExpression(node)) return readsPressedKey(node.expression, source);
+  if (ts.isPropertyAccessExpression(node)) {
+    const owner = ts.isPropertyAccessExpression(node.expression)
+      ? node.expression.name.text
+      : node.expression.getText(source);
+    return node.name.text === "key" && EVENT_NAME.test(owner);
+  }
+  return (
+    ts.isCallExpression(node) &&
+    node.arguments.some((argument) => ts.isIdentifier(argument) && EVENT_NAME.test(argument.text))
+  );
+}
+
+function pressedKeyNames(source: ts.SourceFile): Set<string> {
+  const names = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer !== undefined &&
+      readsPressedKey(node.initializer, source)
+    ) {
+      names.add(node.name.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return names;
+}
+
 function propertyNamed(
   object: ts.ObjectLiteralExpression,
   name: string
@@ -1254,7 +1310,7 @@ function writtenKeys(property: ts.ObjectLiteralElementLike | undefined): string[
   return [];
 }
 
-test("Settings offers exactly the actions that bindings name, and no binding keeps a key a person could change outside them", () => {
+test("Settings offers exactly the actions that bindings name, and no binding, key hint or test of the pressed key keeps a key a person could change outside them", () => {
   const settings = render(
     createElement(MemoryRouter, null, createElement(KeyboardShortcutsSection))
   );
@@ -1267,6 +1323,8 @@ test("Settings offers exactly the actions that bindings name, and no binding kee
   const root = join(import.meta.dir, "..", "..");
   const named = new Set<string>();
   const ownKeys: string[] = [];
+  const lettersOutside: string[] = [];
+  const fieldLettersSeen = new Set<string>();
   let bindings = 0;
   for (const entry of readdirSync(root, { recursive: true })) {
     const file = String(entry);
@@ -1280,7 +1338,50 @@ test("Settings offers exactly the actions that bindings name, and no binding kee
       true,
       file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
     );
+    const pressed = pressedKeyNames(source);
+    const isPressedKey = (node: ts.Expression) =>
+      ts.isIdentifier(node)
+        ? pressed.has(node.text)
+        : !ts.isCallExpression(node) && readsPressedKey(node, source);
+    const lineOf = (node: ts.Node) =>
+      source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+    const report = (node: ts.Node, kind: string, key: string) => {
+      if (FIELD_OWN_LETTERS.includes(`${file} ${key}`)) fieldLettersSeen.add(`${file} ${key}`);
+      else lettersOutside.push(`${file}:${lineOf(node)} ${kind} ${key}`);
+    };
     const visit = (node: ts.Node): void => {
+      const property =
+        (ts.isPropertyAssignment(node) || ts.isJsxAttribute(node)) && ts.isIdentifier(node.name)
+          ? node.name.text
+          : undefined;
+      if (property === "hotkey" || property === "hint") {
+        const value = (node as ts.PropertyAssignment | ts.JsxAttribute).initializer;
+        for (const key of writtenTexts(value as ts.Expression | undefined)) {
+          if (changeableKey(key)) report(node, property, key);
+        }
+      }
+      if (
+        ts.isBinaryExpression(node) &&
+        (node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+          node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken)
+      ) {
+        for (const [one, two] of [
+          [node.left, node.right],
+          [node.right, node.left],
+        ] as const) {
+          if (ts.isStringLiteralLike(two) && ONE_LETTER.test(two.text) && isPressedKey(one)) {
+            report(node, "pressed key", two.text);
+          }
+        }
+      }
+      if (
+        ts.isCaseClause(node) &&
+        ts.isStringLiteralLike(node.expression) &&
+        ONE_LETTER.test(node.expression.text) &&
+        isPressedKey(node.parent.parent.expression)
+      ) {
+        report(node, "pressed key", node.expression.text);
+      }
       if (
         ts.isPropertyAssignment(node) &&
         ts.isIdentifier(node.name) &&
@@ -1295,15 +1396,9 @@ test("Settings offers exactly the actions that bindings name, and no binding kee
       }
       if (ts.isObjectLiteralExpression(node) && propertyNamed(node, "effect") !== undefined) {
         bindings += 1;
-        const changeable = writtenKeys(propertyNamed(node, "keys")).filter((key) =>
-          key
-            .trim()
-            .split(/\s+/)
-            .some((press) => !FIXED_PRESS.test(press))
-        );
+        const changeable = writtenKeys(propertyNamed(node, "keys")).filter(changeableKey);
         if (changeable.length > 0) {
-          const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
-          ownKeys.push(`${file}:${line} ${changeable.join(", ")}`);
+          ownKeys.push(`${file}:${lineOf(node)} ${changeable.join(", ")}`);
         }
       }
       ts.forEachChild(node, visit);
@@ -1320,4 +1415,12 @@ test("Settings offers exactly the actions that bindings name, and no binding kee
     "actions bindings name that Settings does not offer"
   ).toEqual([]);
   expect(ownKeys, "bindings with a key a person could change that name no action").toEqual([]);
+  expect(
+    [...fieldLettersSeen].sort(),
+    "the scan sees a text field's own letters, read from the pressed key"
+  ).toEqual([...FIELD_OWN_LETTERS].sort());
+  expect(
+    lettersOutside,
+    "a key a person could change, written in a hotkey, a hint or a test of the pressed key"
+  ).toEqual([]);
 });
