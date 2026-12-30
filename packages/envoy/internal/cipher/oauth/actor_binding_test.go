@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
@@ -438,15 +440,11 @@ func pilotHasFixedHold(t *testing.T, f *signInFixture, when string) {
 	}
 }
 
-// TestTheSweepKeepsAHoldRegisteredWhileItWaits waits until the sweep tries to delete a claim
-// while the transaction that makes it permanent still holds its lock.
-func TestTheSweepKeepsAHoldRegisteredWhileItWaits(t *testing.T) {
+func TestTheSweepKeepsAHoldThatIsBeingRegistered(t *testing.T) {
 	t.Parallel()
 	f := pilotFixtureWith(t, func(*oauth.Config) {}, []kubernetes.AccountEntry{{Account: otherAccount, Project: project, Person: person}})
 	ctx := t.Context()
 	f.registers(t, otherAccount, "other-pod", pilotSession)
-	// Finish the provider's one-time reservation pass before the race, so no subsequent
-	// exchange can restore the hold the sweep is supposed to leave in place.
 	key := newKey(t)
 	status, body := f.exchange(t, exchangeForm("unregistered", oauthwire.SubjectTokenTypePaneSession, "unregistered-pane"), key)
 	expectTrade(t, "unregistered pane", status, body, http.StatusBadRequest, "invalid_grant", "")
@@ -463,19 +461,24 @@ func TestTheSweepKeepsAHoldRegisteredWhileItWaits(t *testing.T) {
 	if _, err := f.provider.RegisterActorBinding(oauthstore.WithTx(ctx, tx), registrar, pilotBinding(t, key, 1)); err != nil {
 		t.Fatal(err)
 	}
-	swept := make(chan error, 1)
-	go func() { swept <- f.store.Sweep(ctx) }()
-	testwait.UntilBeforeAnswer(t, "the sweep waits on the registration's lock", "the sweep", swept, func() ([]int32, bool) {
-		waiting := storetest.LockWaitersBehind(t, f.pool, tx.Conn().PgConn().PID())
-		return waiting, len(waiting) > 0
-	})
+	impatient := f.pool.Config()
+	impatient.ConnConfig.RuntimeParams["lock_timeout"] = "1s"
+	other, err := pgxpool.NewWithConfig(ctx, impatient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := oauthstore.New(other).Sweep(ctx); err != nil {
+		t.Fatalf("the sweep while the registration is open: %v", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-swept; err != nil {
+	pilotHasFixedHold(t, f, "after the sweep during the registration")
+	if err := f.store.Sweep(ctx); err != nil {
 		t.Fatal(err)
 	}
-	pilotHasFixedHold(t, f, "after the sweep")
+	pilotHasFixedHold(t, f, "after the next sweep")
 	form := exchangeForm(f.podTokenOf(t, otherAccount, "other-pod"), oauthwire.SubjectTokenTypeKubernetes, pilotSession)
 	if status, body := f.exchange(t, form, newKey(t)); status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
 		t.Errorf("another account's trade after the sweep = %d %v; want 400 invalid_grant and no access token", status, body)
