@@ -142,6 +142,38 @@ test("a changed answer keeps the rows written under it after the first answer: t
   });
 });
 
+test("a first answer's time that is not a time leaves the rows placed by the answer's own time", () => {
+  const question = treeNode({
+    id: IDS.q1,
+    kind: "ask",
+    made_at: "2026-12-20T10:00:00Z",
+    text: "Which order?",
+  });
+  for (const first_at of ["", "soon"]) {
+    const asked = answered(question, { at: "2026-12-20T12:00:00Z", first_at });
+    const before = treeNode(
+      {
+        id: IDS.r1,
+        kind: "requirement",
+        made_at: "2026-12-20T11:30:00Z",
+        state: "settled",
+        text: "Writes keep their order.",
+      },
+      asked
+    );
+    const after = treeNode(
+      { id: IDS.reply2, kind: "comment", made_at: "2026-12-20T12:30:00Z", text: "Agreed." },
+      asked
+    );
+    const tree = assembleTree([asked, before, after]);
+    expect(tree.rows.get(R1)?.parent, `first_at "${first_at}": the row made before`).toBe(Q1);
+    expect(
+      tree.rows.get(rowIdOf("comment", IDS.reply2))?.parent,
+      `first_at "${first_at}": the row made after`
+    ).toBe(ANSWER);
+  }
+});
+
 test("a node whose parent the read does not hold stands at the root", () => {
   const stray = treeNode({ id: "c-stray", kind: "comment", text: "A reply to a thread left out." });
   const tree = assembleTree([
