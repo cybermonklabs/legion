@@ -58,6 +58,110 @@ func TestACIPublishNoStreamTookDuringALeaderChangeIsSentAgainAndStored(t *testin
 	}
 }
 
+func TestCICopyFencesReserveDistinctMarkersAndReuseThem(t *testing.T) {
+	t.Parallel()
+	client, _ := countedClient(t)
+	js := client.JS()
+	info, err := js.AddStream(&nats.StreamConfig{
+		Name: ciCopyStream, Subjects: []string{topology.CICopiesSubjects}, Storage: nats.MemoryStorage,
+	})
+	if err != nil {
+		t.Fatalf("make CI copy stream: %v", err)
+	}
+	epoch := StreamEpoch(info.Created)
+	ctx, stop := context.WithCancel(rowWait(t))
+	defer stop()
+
+	publisher := &ciCopyReservationPublisher{
+		JetStreamContext: js,
+		held:             make(chan chan struct{}, 1),
+		stop:             ctx.Done(),
+	}
+	client.mu.Lock()
+	client.js = publisher
+	client.mu.Unlock()
+	publish := func(name string) error {
+		item := ciTestEnvelope
+		item.Topic = ciCopyReservationTestPrefix + name
+		sequence, err := client.PublishCICopyWithin(ctx, item, name, epoch, nil)
+		if err == nil && sequence == 0 {
+			return fmt.Errorf("the copy was acknowledged without a sequence")
+		}
+		return err
+	}
+	for _, wave := range []string{"first", "second"} {
+		finished := make(chan error, 1)
+		go func() { finished <- publish("held." + wave) }()
+		release := testwait.Receive(t, "the "+wave+" copy to reserve a comparison subject", publisher.held)
+		if err := publish("overlapping." + wave); err != nil {
+			t.Errorf("the %s overlapping copy while its peer held a reservation: %v", wave, err)
+		}
+		close(release)
+		if err := testwait.Receive(t, "the "+wave+" held copy to finish", finished); err != nil {
+			t.Fatalf("the %s held copy: %v", wave, err)
+		}
+	}
+	if got := publisher.conflicts; got != 0 {
+		t.Errorf("the overlapping copies reused a reserved comparison subject %d times, want 0", got)
+	}
+	info, err = js.StreamInfo(ciCopyStream)
+	if err != nil {
+		t.Fatalf("read CI copy stream: %v", err)
+	}
+	if got := info.State.Msgs; got != 6 {
+		t.Errorf("the copy stream contains %d messages, want 4 copies and only 2 markers", got)
+	}
+}
+
+const ciCopyReservationTestPrefix = "envoy.ci.copies.reservations."
+
+type ciCopyReservationPublisher struct {
+	nats.JetStreamContext
+	mu        sync.Mutex
+	reserved  string
+	conflicts int
+	held      chan chan struct{}
+	stop      <-chan struct{}
+}
+
+func (p *ciCopyReservationPublisher) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	if !strings.HasPrefix(msg.Subject, ciCopyReservationTestPrefix) {
+		return p.JetStreamContext.PublishMsg(msg, opts...)
+	}
+	marker := msg.Header.Get("Nats-Expected-Last-Subject-Sequence-Subject")
+	if marker == "" || msg.Header.Get(nats.ExpectedLastSubjSeqHdr) == "" {
+		return nil, fmt.Errorf("copy %s has no comparison subject or sequence", msg.Subject)
+	}
+
+	p.mu.Lock()
+	if marker == p.reserved {
+		p.conflicts++
+		p.mu.Unlock()
+		return nil, &nats.APIError{
+			Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant,
+			Description: "last sequence by subject mismatch",
+		}
+	}
+	if !strings.HasPrefix(msg.Subject, ciCopyReservationTestPrefix+"held.") {
+		p.mu.Unlock()
+		return p.JetStreamContext.PublishMsg(msg, opts...)
+	}
+	p.reserved = marker
+	p.mu.Unlock()
+
+	release := make(chan struct{})
+	p.held <- release
+	select {
+	case <-release:
+	case <-p.stop:
+		return nil, context.Canceled
+	}
+	p.mu.Lock()
+	p.reserved = ""
+	p.mu.Unlock()
+	return p.JetStreamContext.PublishMsg(msg, opts...)
+}
+
 type endedBounds struct {
 	mu    sync.Mutex
 	asked []time.Duration

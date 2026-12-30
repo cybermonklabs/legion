@@ -144,6 +144,16 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 				select 1 from ci_receipt_uncovered u where
 					(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
 					(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid))
+				-- A rolling upgrade can still need this answer to settle its sibling.
+				and (d.answered_status_created_at is null or not exists (
+					select 1 from ci_receipt_debts sibling
+					join ci_receipt_uncovered u using (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid)
+					where sibling.delivery_guid = d.delivery_guid and sibling.stream_epoch <> d.stream_epoch
+						and sibling.kind = 'status'
+						and (sibling.repo, sibling.head_sha, sibling.kind, sibling.object_id, sibling.context, sibling.attempt) =
+							(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt)
+						and (d.answered_status_created_at, d.answered_status_id) >=
+							(sibling.status_created_at, coalesce(sibling.status_id, 0))))
 		)
 		select count(*) from removed`, before, receiptBefore).Scan(&pruned); err != nil {
 		return 0, err

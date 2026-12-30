@@ -6,12 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 )
 
 func StreamConfig() nats.StreamConfig {
@@ -29,6 +35,155 @@ type NotificationStreamState struct {
 }
 
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
+
+const ciCopyStream = cievidence.CopiesStream
+
+func (c *Client) requestStoreStep(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, PublishBound)
+	defer cancel()
+	return c.requestRead(ctx, subject, data, PublishBound/2)
+}
+
+var errCICopyUnfenced = errors.New("a CI copy is published only fenced to an epoch of the copy stream, and none was given")
+
+// PublishCICopyWithin stores item on the CI copy stream under privateKey's message id, fenced to the
+// copy stream's incarnation epoch (StreamEpoch of its creation time): the stream refuses the copy
+// once it was deleted and made again after epoch. An epoch of 0 or less names no incarnation, so
+// the copy is refused with an error and nothing is sent. published is told of the stored copy as
+// PublishStoredEachWithin tells it. The fence's sequence check is on a marker subject that the
+// copy's store does not move, so a send whose acknowledgement was lost with the connection is sent
+// once more inside PublishBound, and the stream answers that send for a copy it already holds as a
+// duplicate of that copy's sequence.
+func (c *Client) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, privateKey string, epoch int64, published func(string, bool, bool, int)) (uint64, error) {
+	if epoch <= 0 {
+		return 0, fmt.Errorf("bus: publish %s on %s: %w", item.Topic, ciCopyStream, errCICopyUnfenced)
+	}
+	ack, err := c.publishFencedCICopy(ctx, item, ForwardMsgID(privateKey, item.Topic), epoch)
+	return toldStored(item.Topic, ack, err, published)
+}
+
+func ciCopyFenced(header nats.Header) bool {
+	return strings.HasPrefix(header.Get(jetstream.ExpectedLastSubjSeqSubjHeader), cievidence.CopiesFenceSubjectPrefix)
+}
+
+type ciCopyFence struct {
+	epoch int64
+	mu    sync.Mutex
+	idle  []ciCopyFenceMarker
+}
+
+type ciCopyFenceMarker struct {
+	subject  string
+	sequence uint64
+}
+
+func (f *ciCopyFence) take() ciCopyFenceMarker {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	last := len(f.idle) - 1
+	if last < 0 {
+		return ciCopyFenceMarker{}
+	}
+	marker := f.idle[last]
+	f.idle[last] = ciCopyFenceMarker{}
+	f.idle = f.idle[:last]
+	return marker
+}
+
+func (f *ciCopyFence) put(marker ciCopyFenceMarker) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.idle = append(f.idle, marker)
+}
+
+func (c *Client) checkoutCICopyFence(ctx context.Context, epoch int64, refresh bool) (*ciCopyFence, ciCopyFenceMarker, error) {
+	pool := c.ciCopyFence.Load()
+	if !refresh && pool != nil && pool.epoch == epoch {
+		if marker := pool.take(); marker.sequence != 0 {
+			return pool, marker, nil
+		}
+	}
+	marker, err := c.newCICopyFenceMarker(ctx, epoch)
+	if err != nil {
+		return nil, ciCopyFenceMarker{}, err
+	}
+	if pool == nil || pool.epoch != epoch {
+		next := &ciCopyFence{epoch: epoch}
+		if c.ciCopyFence.CompareAndSwap(pool, next) {
+			pool = next
+		} else {
+			pool = c.ciCopyFence.Load()
+		}
+	}
+	return pool, marker, nil
+}
+
+func (c *Client) newCICopyFenceMarker(ctx context.Context, epoch int64) (ciCopyFenceMarker, error) {
+	key := id.New()
+	subject := cievidence.CopiesFenceSubjectPrefix + key
+	seq, err := c.PublishStoredOnceWithin(ctx, contracts.Envelope{
+		EventID: key, Source: "envoy", SourceEventID: key, Topic: subject, Payload: "{}",
+	}, ciCopyStream)
+	if err != nil {
+		return ciCopyFenceMarker{}, err
+	}
+	data, err := json.Marshal(nats.StreamInfoRequest{SubjectsFilter: subject})
+	if err != nil {
+		return ciCopyFenceMarker{}, err
+	}
+	reply, err := c.requestStoreStep(ctx, "$JS.API.STREAM.INFO."+ciCopyStream, data)
+	if err != nil {
+		return ciCopyFenceMarker{}, err
+	}
+	var info nats.StreamInfo
+	if err := json.Unmarshal(reply.Data, &info); err != nil {
+		return ciCopyFenceMarker{}, err
+	}
+	if StreamEpoch(info.Created) != epoch || info.State.Subjects[subject] != 1 {
+		return ciCopyFenceMarker{}, fmt.Errorf("CI copy stream did not confirm a write fence in epoch %d", epoch)
+	}
+	return ciCopyFenceMarker{subject: subject, sequence: seq}, nil
+}
+
+func (c *Client) publishFencedCICopy(ctx context.Context, item contracts.Envelope, msgID string, epoch int64) (StoredAck, error) {
+	// The sequence check uses a subject observed in this stream, so the publish
+	// can omit Nats-Expected-Stream and fit within the original relay limit.
+	header := nats.Header{}
+	for attempt := 0; ; attempt++ {
+		pool, marker, err := c.checkoutCICopyFence(ctx, epoch, attempt > 0)
+		if err != nil {
+			return StoredAck{}, err
+		}
+		header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(marker.sequence, 10))
+		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, marker.subject)
+		ack, err := c.publishAckOnAs(ctx, item.Topic, item, true, header, msgID)
+		if ciCopyFenceErrorCode(err) == jetstream.JSErrCodeStreamWrongLastSequenceConstant {
+			if pause := c.ownClock().Sleep(ctx, time.Millisecond); pause != nil {
+				return StoredAck{}, err
+			}
+			ack, err = c.publishAckOnAs(ctx, item.Topic, item, true, header, msgID)
+		}
+		switch ciCopyFenceErrorCode(err) {
+		case jetstream.JSErrCodeStreamWrongLastSequence, jetstream.JSErrCodeStreamWrongLastSequenceConstant:
+		default:
+			if pool.epoch == epoch && !errors.Is(err, ErrUnacknowledged) {
+				pool.put(marker)
+			}
+			return ack, err
+		}
+		if attempt > 0 {
+			return StoredAck{}, err
+		}
+	}
+}
+
+func ciCopyFenceErrorCode(err error) jetstream.ErrorCode {
+	var apiErr *nats.APIError
+	if errors.As(err, &apiErr) {
+		return jetstream.ErrorCode(apiErr.ErrorCode)
+	}
+	return 0
+}
 
 // StreamEpochFromLeader asks the leader of stream for its epoch, StreamEpoch of its creation
 // time, or 0 where the stream does not exist. A replica that is behind can still hold a stream
@@ -56,6 +211,7 @@ func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) 
 func streamEpochAnswer(stream string, data []byte) (int64, error) {
 	var answer struct {
 		Created time.Time              `json:"created"`
+		Config  jetstream.StreamConfig `json:"config"`
 		Cluster *jetstream.ClusterInfo `json:"cluster"`
 		Error   *jetstream.APIError    `json:"error"`
 	}
@@ -65,7 +221,7 @@ func streamEpochAnswer(stream string, data []byte) (int64, error) {
 	if answer.Error != nil {
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, answer.Error)
 	}
-	if err := answeredByLeader(answer.Cluster); err != nil {
+	if err := answeredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
 	}
 	if epoch := StreamEpoch(answer.Created); epoch > 0 {
@@ -105,7 +261,20 @@ func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStream
 // that the topology Job or envoy-infra buckets create makes answers MissingStore's error, which names
 // that maker; the session listener's stream keeps the server's answer.
 func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationStreamState, error) {
-	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+stream, nil)
+	return c.ciStreamInfo(ctx, stream, c.requestConfirmed)
+}
+
+// CIStreamInfoWithin reads stream's state as CIStreamInfo does, as one step of a store whose later
+// steps need the time that it leaves: it waits for the stream's answer at most PublishBound, on the
+// clock of a stored publish's bound, and sends its STREAM.INFO once more where half of that passes
+// with no answer. So a server that never answers holds the read no longer than an unanswered stored
+// publish.
+func (c *Client) CIStreamInfoWithin(ctx context.Context, stream string) (NotificationStreamState, error) {
+	return c.ciStreamInfo(ctx, stream, c.requestStoreStep)
+}
+
+func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(context.Context, string, []byte) (*nats.Msg, error)) (NotificationStreamState, error) {
+	reply, err := request(ctx, "$JS.API.STREAM.INFO."+stream, nil)
 	if err != nil {
 		return NotificationStreamState{}, err
 	}

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -150,29 +149,40 @@ func TestARenamedRepositorysBodyCopyGoesOnlyToItsCurrentName(t *testing.T) {
 func TestTheBodyCopyIsItsDeliverysLastRecordWithOrWithoutTheCICopies(t *testing.T) {
 	t.Parallel()
 	body := githubFixtureBody(t, "pull-request-dequeued.json")
+	const prSubject = "notifications.github.example-org.example-repo.pr.42"
 	const bodySubject = "notifications.github.example-org.example-repo.body"
+	const receiptSubject = "envoy.ci.receipts.example-org.example-repo.pull_request.dequeued"
+	const copySubject = "envoy.ci.copies.example-org.example-repo.pull_request.dequeued"
+	const referenceSubject = "notifications.github.example-org.example-repo.ci.pull_request.dequeued"
+	const sessionReceiptSubject = "notifications.github.example-org.example-repo.ci.receipt"
 	for _, row := range []struct {
 		name    string
 		options []GitHubOption
-		records int
+		topics  []string
 	}{
-		{"CI copies off", nil, 2},
-		{"CI copies on, with a session that follows the CI subject", []GitHubOption{withFixtureCICopies(), WithCISessionFollowers(alwaysFollowCI)}, 6},
+		{"CI copies off", nil, []string{prSubject, bodySubject}},
+		{"CI copies on, with a session that follows the CI subject",
+			[]GitHubOption{withFixtureCICopies(), WithCISessionFollowers(alwaysFollowCI)},
+			[]string{receiptSubject, copySubject, receiptSubject, prSubject, referenceSubject, sessionReceiptSubject, bodySubject}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			publisher := &mockPublisher{}
+			publisher := &receiptOrderPublisher{}
 			handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 				append([]GitHubOption{WithBodies(true)}, row.options...)...)
-			if rec := serveSigned(handler, "pull_request", uuid.NewString(), body, "", ""); rec.Code != http.StatusOK {
+			delivery := uuid.NewString()
+			if rec := serveSigned(handler, "pull_request", delivery, body, "", ""); rec.Code != http.StatusOK {
 				t.Fatalf("HTTP %d %q, want 200", rec.Code, rec.Body.String())
 			}
-			var topics []string
-			for _, item := range publisher.published {
-				topics = append(topics, item.Topic)
-			}
-			if len(topics) != row.records || topics[len(topics)-1] != bodySubject || slices.Index(topics, bodySubject) != len(topics)-1 {
-				t.Fatalf("the delivery's records, in order: %q; want %d, the body copy on %s last and once", topics, row.records, bodySubject)
+			requireWebhookTopics(t, publisher.published, row.topics)
+			if len(row.options) != 0 {
+				requireFixtureCopyReceipts(t, publisher.published[:3], contracts.GitHubCIReceipt{
+					Repository:   contracts.GitHubCIReceiptRepository{FullName: "example-org/example-repo"},
+					HeadSHA:      "2222222222222222222222222222222222222222",
+					Kind:         "pull_request",
+					ObjectID:     42,
+					DeliveryGUID: delivery,
+				})
 			}
 		})
 	}

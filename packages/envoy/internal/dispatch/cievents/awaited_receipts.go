@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -33,9 +32,11 @@ with judged as materialized (
 					and prior.claimed_through > 0 and prior.claimed_through >= r.raw_seq)
 		else
 			not exists (select 1 from ci_event_parked k where k.delivery = r.delivery_guid and k.kind = r.kind)
-			and not exists (select 1 from ci_event_parked k where k.stream_epoch = r.stream_epoch and k.stream_seq = r.raw_seq)
+			and not exists (select 1 from ci_event_parked k
+				where k.stream_epoch = r.stream_epoch and k.stream_seq = ci_receipt_exact_copy_seq(r.copy_seq, r.raw_seq))
 			and (r.received_at > now() - $4::interval or r.raw_stream = $1
-				and (p.stream_epoch is null or r.stream_epoch > p.stream_epoch or r.raw_seq > p.last_applied_seq))
+				and (p.stream_epoch is null or r.stream_epoch > p.stream_epoch
+					or coalesce(ci_receipt_exact_copy_seq(r.copy_seq, r.raw_seq), r.raw_seq) > p.last_applied_seq))
 		end
 		or exists (select 1 from ci_event_parked k
 			where k.delivery = r.delivery_guid and k.kind = r.kind and k.reason = 'lock_conflict')
@@ -45,7 +46,7 @@ with judged as materialized (
 	left join lateral (
 		select bool_or(case when r.raw_stream = $1 then l.request_phase else l.phase end in ('waiting', 'ready')) as repairable
 		from ci_loss_recovery l
-		where l.stream_epoch = r.stream_epoch and r.raw_seq between l.first_seq and l.last_seq
+		where l.stream_epoch = r.stream_epoch and ci_receipt_exact_copy_seq(r.copy_seq, r.raw_seq) between l.first_seq and l.last_seq
 			and (r.raw_stream <> $1 or (l.request_retained_through >= l.last_seq and l.request_earliest_at is not null))
 	) lost on true
 )

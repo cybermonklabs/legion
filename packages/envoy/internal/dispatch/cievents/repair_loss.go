@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -286,13 +285,14 @@ func (s *RepairStep) captureRecordedPurges(ctx context.Context, stream bus.Notif
 
 const rangeReceipts = `with page as materialized (
 	select r.* from ci_receipt_debts r
-	where r.stream_epoch = $1 and r.raw_seq between $2 and $3 and r.raw_stream = $8
+	where r.stream_epoch = $1 and ci_receipt_exact_copy_seq(r.copy_seq, r.raw_seq) between $2 and $3 and r.raw_seq <= $3
+		and r.raw_stream = $8
 		and r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked
 		and (r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid) > ($4, $5, $6)
 	order by r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid limit $7
 )
 select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_epoch, p.raw_seq, p.delivery_guid,
-	coalesce(p.receipt_seq,0), p.status_created_at, p.status_id, not exists (select 1 from ci_receipt_uncovered u where
+	coalesce(p.receipt_seq,0), ci_receipt_exact_copy_seq(p.copy_seq, p.raw_seq), p.status_created_at, p.status_id, not exists (select 1 from ci_receipt_uncovered u where
 		(u.repo,u.head_sha,u.kind,u.object_id,u.context,u.attempt,u.stream_epoch,u.delivery_guid) =
 		(p.repo,p.head_sha,p.kind,p.object_id,p.context,p.attempt,p.stream_epoch,p.delivery_guid))
 	or exists (select 1 from ci_event_parked x where x.delivery = p.delivery_guid and x.kind = p.kind and x.reason in ('no_handler', 'lock_conflict'))
@@ -308,7 +308,7 @@ from page p order by p.raw_seq, coalesce(p.receipt_seq,0), p.delivery_guid`
 func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, after lossPosition, limit int) ([]lossReceipt, error) {
 	return collect(ctx, s.Pool, rangeReceipts, func(r *lossReceipt) []any {
 		return []any{&r.object.Repo, &r.object.HeadSHA, &r.object.Kind, &r.object.ID, &r.object.Name, &r.object.Attempt,
-			&r.epoch, &r.rawSeq, &r.delivery, &r.receiptSeq, &r.statusCreated, &r.statusID, &r.skippable}
+			&r.epoch, &r.rawSeq, &r.delivery, &r.receiptSeq, &r.copySeq, &r.statusCreated, &r.statusID, &r.skippable}
 	}, epoch, first, last, after.raw, after.receipt, after.guid, limit, s.Publisher.CopyStream())
 }
 
@@ -625,7 +625,8 @@ func (s *RepairStep) advanceCopyProof(ctx context.Context, c lossCursor, stream 
 		`l.phase='ready' and l.earliest_at=$2 and l.receipt_covered_epoch=$3
 			and (l.after_raw,l.after_receipt,l.after_guid)=(0,0,'')
 			and not exists (select 1 from ci_receipt_debts d where d.stream_epoch=l.stream_epoch and d.raw_stream=$4
-				and d.raw_seq between l.first_seq and l.last_seq and d.raw_seq > d.claimed_through
+				and ci_receipt_exact_copy_seq(d.copy_seq, d.raw_seq) between l.first_seq and l.last_seq
+				and d.raw_seq <= l.last_seq and d.raw_seq > d.claimed_through
 				and d.raw_seq > d.answered_through and not d.recovery_checked)`,
 		c.id, c.earliest, receipts.stream.Epoch, s.Publisher.CopyStream())
 	return err
@@ -654,7 +655,7 @@ func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stre
 		next = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
 	} else if pass.unknownConstrained && c.after != (lossPosition{}) && ctx.Err() == nil {
 		err = s.Pool.QueryRow(ctx, `select exists (select 1 from ci_receipt_debts
-			where stream_epoch=$1 and raw_stream=$2 and raw_seq between $3 and $4
+			where stream_epoch=$1 and raw_stream=$2 and ci_receipt_exact_copy_seq(copy_seq, raw_seq) between $3 and $4
 				and raw_seq > claimed_through and raw_seq > answered_through and not recovery_checked
 				and (raw_seq,coalesce(receipt_seq,0),delivery_guid) <= ($5,$6,$7))`,
 			c.epoch, s.Publisher.CopyStream(), int64(stream.FirstSeq), through,

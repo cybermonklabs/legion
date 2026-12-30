@@ -116,13 +116,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		return
 	}
 	actor := caller.Actor
-	var pool Queryer
-	if s.Deps.Store != nil {
-		pool = s.Deps.Store.Pool
-	}
-	create, err := s.readIssueCreate(r.Context(), pool, caller, input, outage != nil, func(field string, values ...string) {
-		apiform.WarnLoneCR(r.Context(), field, values...)
-	})
+	create, err := s.readIssueCreate(r.Context(), s.Database(), caller, input, outage != nil, apiform.LoneCRWarner(r.Context()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -191,11 +185,12 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		if len(outcome.Refuse) > 0 {
 			if s.recordNearCopyRefusal(r.Context(), nearCopyRecord, outcome.Check) {
 				accesslog.NoteCreateSteps(r.Context(), nearCopyStep, relatedRefused)
-				code, status := RefusalPair(r, apicode.PossibleDuplicate)
-				WriteJSON(w, status, IssueDuplicateError{
-					Candidates: outcome.Refuse,
-					Code:       code,
-					Error:      PossibleDuplicateText(outcome.Refuse[0]),
+				WriteBody(w, r, apicode.PossibleDuplicate, 0, func(name string) any {
+					return IssueDuplicateError{
+						Candidates: outcome.Refuse,
+						Code:       name,
+						Error:      PossibleDuplicateText(outcome.Refuse[0]),
+					}
 				})
 				return
 			}
