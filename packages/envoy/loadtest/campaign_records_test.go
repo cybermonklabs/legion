@@ -102,6 +102,79 @@ func TestCampaignTakenUpFromItsRecordsAfterALostPodLosesNoRunAndMakesNoneTwice(t
 	}
 }
 
+type stoppedPlanTools struct {
+	*fakeCampaignTools
+	stopAt, plans int
+}
+
+func (s *stoppedPlanTools) Loadgen(ctx context.Context, args []string) (int, error) {
+	if args[0] == "campaign-plan" {
+		if s.plans++; s.plans == s.stopAt {
+			return 0, errFakeCampaignCrash
+		}
+	}
+	return s.fakeCampaignTools.Loadgen(ctx, args)
+}
+
+// The run that goes alone is the campaign's first money on a run, and nobody is asked again before it is
+// made. So a campaign that loses its pod at any moment of that wave, and is taken up, makes the run once
+// with every step it was planned with, neither none nor a second.
+func TestCampaignLostInTheWaveOfTheRunThatGoesAloneMakesItOnce(t *testing.T) {
+	t.Parallel()
+	start := func(tc *testCampaign) []string { return append(slices.Clone(tc.start), "-first-alone", "prod-32") }
+	made := func(tc *testCampaign) (names []string, args []string) {
+		for _, name := range tc.cluster.creates {
+			if j := tc.cluster.jobs[name]; j.role == campaignRoleShape {
+				names, args = append(names, name), j.args
+			}
+		}
+		return names, args
+	}
+	whole := newTestCampaign(t, nil)
+	var exit exitStatusError
+	if err := whole.run(start(whole)...); !errors.As(err, &exit) || exit.status != campaignExitWaits {
+		t.Fatalf("the campaign that lost nothing ended with %v, want its wait for -first-passed; it printed:\n%s", err, &whole.out)
+	}
+	_, planned := made(whole)
+	if argAfter(planned, "--headroom") == "" {
+		t.Fatalf("the run that goes alone was planned with no headroom step, so its loss would not show: %v", planned)
+	}
+	for _, c := range []struct {
+		name   string
+		stopAt int
+		loseAt func(j *campaignJob, before bool) bool
+	}{
+		{name: "before the dump's plan is kept", stopAt: 1},
+		{name: "between the dump's plan and the wave", stopAt: 2},
+		{name: "before the run's Job is made", loseAt: func(j *campaignJob, before bool) bool { return j.Role == campaignRoleShape && before }},
+		{name: "after the run's Job is made, before the state says so", loseAt: func(j *campaignJob, before bool) bool { return j.Role == campaignRoleShape && !before }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, nil)
+			tc.cluster.loseAt = c.loseAt
+			tools := &stoppedPlanTools{fakeCampaignTools: tc.tools, stopAt: c.stopAt}
+			if err := tc.runOn(tc.cluster, tools, start(tc)...); !errors.Is(err, errFakeCampaignCrash) {
+				t.Fatalf("the first run ended with %v, want the pod lost; it printed:\n%s", err, &tc.out)
+			}
+			tc.losePod()
+			for range 2 {
+				var exit exitStatusError
+				if err := tc.runOn(tc.cluster, tools, tc.resume()...); !errors.As(err, &exit) || exit.status != campaignExitWaits {
+					t.Fatalf("taken up, the campaign ended with %v, want its wait for -first-passed; it printed:\n%s", err, &tc.out)
+				}
+			}
+			names, args := made(tc)
+			if len(names) != 1 || argAfter(args, "--headroom") != argAfter(planned, "--headroom") {
+				t.Fatalf("taken up twice, the campaign made the runs %v with the headroom steps %q, want one run with %q", names, argAfter(args, "--headroom"), argAfter(planned, "--headroom"))
+			}
+			if j := jobOfName(tc.stateNow(), names[0]); j.Shape != "prod-32" || !j.Judged {
+				t.Errorf("the run made is %+v, want prod-32's, followed to its verdict", j)
+			}
+		})
+	}
+}
+
 func TestCampaignLossTestFailsWithoutTheOffPodWrite(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, nil)
