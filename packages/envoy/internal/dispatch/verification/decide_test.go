@@ -276,6 +276,50 @@ func TestDecideComparesALegacyAttestationsSourceHead(t *testing.T) {
 	wantMissing(t, decide(t, r, headA), "attestation: task base: step 2 of task base has no attestation record at aaaaaaaaaa")
 }
 
+// TestDecideComparesANamedAttestationsReadHeadWithThePRsHead compares a record that names the pull
+// request by its read_head: one whose read_head is the head counts, at read_head, though its
+// source_head is a commit of another repository; one whose source_head is the head while its
+// read_head is not counts for nothing.
+func TestDecideComparesANamedAttestationsReadHeadWithThePRsHead(t *testing.T) {
+	t.Parallel()
+	r := legionReader()
+	d := decide(t, r, headA)
+	wantMissing(t, d)
+	for _, record := range d.Counted {
+		if record.Kind == KindAttestation && record.Commit != headA {
+			t.Fatalf("Decide counted %+v at %s, want read_head %s", record, record.Commit, headA)
+		}
+	}
+	r.attestations[0].SourceHead, r.attestations[0].ReadHead = headA, other
+	wantMissing(t, decide(t, r, headA), "attestation: task impl: step 2 of task impl has no attestation record at aaaaaaaaaa")
+}
+
+// TestDecideListsAMissingNamedAttestationBesideAMissingAcceptance needs base's attestation for impl's
+// pull request: base's own step record names another pull request, base's attester wrote only a
+// record that names none, and no acceptance names the pull request. Both are missing, so neither
+// hides the other.
+func TestDecideListsAMissingNamedAttestationBesideAMissingAcceptance(t *testing.T) {
+	t.Parallel()
+	r := legionReader()
+	r.steps[2].PullRequest = &workflowstore.StepPullRequest{Repo: repo, Number: number + 1}
+	r.attestations[1].PullRequest, r.attestations[1].SourceHead = nil, headA
+	r.acceptance = nil
+	wantMissing(t, decide(t, r, headA),
+		"attestation: task base: step 2 of task base has no attestation record at aaaaaaaaaa",
+		"acceptance: no acceptance names #7")
+}
+
+// TestDecideCountsALegacyAttestationWhoseStepNamesNoPRForNothing: a record that names no pull
+// request counts only for the pull request its task's own step record names, so where base's step
+// record names none, base's record counts for no pull request.
+func TestDecideCountsALegacyAttestationWhoseStepNamesNoPRForNothing(t *testing.T) {
+	t.Parallel()
+	r := legionReader()
+	r.steps[2].PullRequest = nil
+	r.attestations[1].PullRequest, r.attestations[1].SourceHead = nil, headA
+	wantMissing(t, decide(t, r, headA), "attestation: task base: step 2 of task base has no attestation record at aaaaaaaaaa")
+}
+
 func TestDecideRefusesAMissingAcceptance(t *testing.T) {
 	t.Parallel()
 	r := legionReader()
