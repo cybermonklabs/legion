@@ -362,11 +362,12 @@ func TestForgetDropsACommentListBegunBeforeIt(t *testing.T) {
 	}
 }
 
-// A list read that read its basis (the first statement its ETag and its answer come from) before
-// the forget hook, and takes the list answers' generation after it, keeps no answer: after a
-// restore the same basis can come again with other rows behind it. Each of the five list reads that
-// keep an answer runs the hook when its basis statement has ended, before the read goes on. The
-// read after the hook builds its answer again, and that answer is kept.
+// A list read takes the list answers' generation, then reads its basis (the first statement its
+// ETag and its answer come from). When the forget hook runs after that basis read, the read's
+// answer names the generation from before the hook, so no answer is kept: after a restore the same
+// basis can come again with other rows behind it. Each of the five list reads that keep an answer
+// runs the hook when its basis statement has ended, before the read goes on. The read after the
+// hook builds its answer again, and that answer is kept.
 func TestForgetDropsAListAnswerWhoseBasisWasReadBeforeIt(t *testing.T) {
 	t.Parallel()
 	// The event feeds' basis is the issue's last event (issueEventBasis). The comment lists' basis is
