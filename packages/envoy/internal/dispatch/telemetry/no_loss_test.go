@@ -76,6 +76,9 @@ func twoReplicaStore(t *testing.T, ownDDLWait bool) *telemetrytest.Store {
 	options.Replicas = 2
 	options.OwnDDLWait = ownDDLWait
 	store := telemetrytest.Start(t, options)
+	if ownDDLWait {
+		store.QueryOn(t, store.Servers()[1], telemetrytest.Admin, "DETACH DATABASE events")
+	}
 	store.Migrate(t)
 	if !reaches(store, telemetrytest.TypedTables["legion_state_events"].Lane) {
 		t.Fatalf("the listener's stream does not capture %s, so no message of the run reaches events.legion_state_events", noLossSubject)
