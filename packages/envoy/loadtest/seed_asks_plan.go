@@ -17,6 +17,8 @@ const (
 	seedDismissBatch = 500
 	seedAnswerOption = "Continue"
 
+	// askQuestionUnits is the most UTF-16 code units an ask's create takes for its question
+	// (maxAskInputUnits of the API).
 	askQuestionUnits = 1000
 )
 
