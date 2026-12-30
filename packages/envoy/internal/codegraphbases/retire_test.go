@@ -221,8 +221,9 @@ func TestRetireIndexKeepsUnreadableChangedFileOnDirectAndPendingChecks(t *testin
 		t.Fatal(err)
 	}
 	assertLegacyIndex(t, index, true)
-	if strings.Count(log.String(), "unreadable indexed.go") != 2 || strings.Count(log.String(), "UNKNOWN") != 2 {
-		t.Fatalf("both locked content checks must report unreadable indexed.go, got %s", log.String())
+	if text := log.String(); strings.Count(text, "could not read its paths (count=1 sha256=") != 2 ||
+		strings.Count(text, "UNKNOWN") != 2 || strings.Contains(text, "indexed.go") {
+		t.Fatalf("both locked checks should summarize the unreadable file: %s", text)
 	}
 }
 
@@ -1537,8 +1538,8 @@ func TestRetirementCompletesAReleasedCancellation(t *testing.T) {
 				t.Fatalf("interrupt after durable release at %s cut: %v", name, err)
 			}
 			assertLegacyIndex(t, index, true)
-			for _, entry := range legacyIndexNames {
-				lifecycleExists(t, filepath.Join(index, retirementLink(entry)), name == "marker-present")
+			for _, link := range []string{".codegraph.db.retiring", ".codegraph.db.retiring-wal", ".codegraph.db.retiring-shm"} {
+				lifecycleExists(t, filepath.Join(index, link), name == "marker-present")
 			}
 			before, err := os.ReadFile(pending)
 			if err != nil {
@@ -1575,8 +1576,8 @@ func TestRetirementCompletesAReleasedCancellation(t *testing.T) {
 			lifecycleExists(t, db, true)
 			lifecycleExists(t, db+"-shm", true)
 			lifecycleExists(t, db+"-wal", true)
-			for _, entry := range legacyIndexNames {
-				lifecycleExists(t, filepath.Join(index, retirementLink(entry)), false)
+			for _, link := range []string{".codegraph.db.retiring", ".codegraph.db.retiring-wal", ".codegraph.db.retiring-shm"} {
+				lifecycleExists(t, filepath.Join(index, link), false)
 			}
 			if name == "missing-proof" {
 				after, err := os.ReadFile(pending)
@@ -1634,7 +1635,7 @@ func TestRetirementDoesNotReleaseADisplacedRestoredSidecar(t *testing.T) {
 		t.Fatalf("displaced sidecar authorized release: receipt %q, read %v, log %q", body, err, log.String())
 	}
 	lifecycleExists(t, filepath.Join(index, retirementMarker), true)
-	lifecycleExists(t, filepath.Join(index, retirementLink(legacyDatabase+"-wal")), true)
+	lifecycleExists(t, filepath.Join(index, ".codegraph.db.retiring-wal"), true)
 }
 
 func TestRetirementResumesMarkedRollbackAfterMainRelink(t *testing.T) {
@@ -1774,8 +1775,8 @@ func TestRetirementDoesNotPublishSidecarsWhenTheMainNameIsOccupied(t *testing.T)
 		t.Fatalf("rollback touched the replacement main: %q, %v", got, err)
 	}
 	lifecycleExists(t, db+"-wal", false)
-	for _, filename := range legacyIndexNames {
-		lifecycleExists(t, filepath.Join(index, retirementLink(filename)), true)
+	for _, link := range []string{".codegraph.db.retiring", ".codegraph.db.retiring-wal", ".codegraph.db.retiring-shm"} {
+		lifecycleExists(t, filepath.Join(index, link), true)
 	}
 	lifecycleExists(t, filepath.Join(index, retirementMarker), true)
 	if after, err := os.ReadFile(pending); err != nil || !bytes.Equal(before, after) {
@@ -3630,7 +3631,7 @@ func TestR175BusyReceiptWithoutRecordCannotAcknowledgeRetirement(t *testing.T) {
 			}
 			saved, err := readJSONFile[pendingIndexDeletion](pending)
 			if err != nil || len(saved.RetryTargets) != 1 || len(saved.Removals) != 0 ||
-				saved.Deadline.Sub(saved.EligibleAt) != retirementDeadline {
+				saved.Deadline.Sub(saved.EligibleAt) != time.Hour {
 				t.Fatalf("released receipt lock did not allow the original durable retry: %+v, %v", saved, err)
 			}
 			assertLegacyIndex(t, original, true)

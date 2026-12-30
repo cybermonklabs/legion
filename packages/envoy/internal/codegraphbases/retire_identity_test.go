@@ -2,6 +2,7 @@ package codegraphbases
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -51,8 +52,10 @@ func TestR135RetirementRefusesVisibleDirectoryTokenCopy(t *testing.T) {
 	assertLegacyIndex(t, index, true)
 	assertLegacyIndex(t, copyPath, true)
 	message := diagnostic.String() + fmt.Sprint(err)
-	if !strings.Contains(message, index) || !strings.Contains(message, copyPath) {
-		t.Fatalf("copy refusal did not name both paths: %s", message)
+	digest := sha256.Sum256([]byte(index + "\x00" + copyPath + "\x00"))
+	if !strings.Contains(message, fmt.Sprintf("duplicate directory token at two directories (count=2 sha256=%x)", digest)) ||
+		strings.Contains(message, copyPath) {
+		t.Fatalf("copy refusal did not summarize the two directories: %s", message)
 	}
 }
 
@@ -149,7 +152,12 @@ printf '{"indexPath":"%s/.codegraph","mode":"shared","state":"ready","contentChe
 				assertLegacyIndex(t, filepath.Join(to, ".codegraph"), false)
 			}
 			message := diagnostic.String() + fmt.Sprint(retireErr)
-			if mode != "symlink alias" && (!strings.Contains(message, from) || !strings.Contains(message, to)) {
+			if mode == "copy with original present" {
+				digest := sha256.Sum256([]byte(to + "\x00" + from + "\x00"))
+				if !strings.Contains(message, fmt.Sprintf("count=2 sha256=%x", digest)) {
+					t.Fatalf("the duplicate checkout diagnostic did not summarize the pair: %s", message)
+				}
+			} else if mode != "symlink alias" && (!strings.Contains(message, from) || !strings.Contains(message, to)) {
 				t.Fatalf("diagnostic for %s did not name both paths: %s", mode, message)
 			}
 		})

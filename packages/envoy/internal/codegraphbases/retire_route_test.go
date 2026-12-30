@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"golang.org/x/sys/unix"
 )
 
@@ -56,13 +58,15 @@ func retirementRouteFixture(t *testing.T, check, extra string) (Consumer, string
 	t.Setenv("ROUTE_EXTRA", extra)
 	c.CodeGraph = lifecycleCLI(t, `
 if [ "$*" = 'status --json' ] && [ "$PWD" = "$LIFECYCLE_CHECKOUT" ]; then
-	printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+	if [ -n "${ROUTE_STATUS_STDERR:-}" ]; then printf '%s\n' "$ROUTE_STATUS_STDERR" >&2; fi
+	printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "${ROUTE_PREFLIGHT_INDEX:-$LIFECYCLE_INDEX_PATH}"
 	exit 0
 fi
 [ "$*" = 'retirement-verifier --native-root-fd 3' ] || exit 12
 while IFS= read -r request; do
 	printf '%s\n' "$request" >> "$ROUTE_EVIDENCE/requests"
-	printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"%s"%s}\n' "$LIFECYCLE_INDEX_PATH" "$ROUTE_CHECK" "$ROUTE_EXTRA"
+	if [ -n "${ROUTE_VERIFIER_STDERR:-}" ]; then printf '%s\n' "$ROUTE_VERIFIER_STDERR" >&2; fi
+	printf '{"indexPath":"%s","mode":"%s","state":"%s","contentCheck":"%s"%s}\n' "${ROUTE_VERIFIED_INDEX:-$LIFECYCLE_INDEX_PATH}" "${ROUTE_MODE:-shared}" "${ROUTE_STATE:-ready}" "$ROUTE_CHECK" "$ROUTE_EXTRA"
 done
 `)
 	log, err := os.Create(filepath.Join(evidence, "owner.log"))
@@ -173,6 +177,242 @@ func retirementRouteRetire(t *testing.T, c Consumer, checkout string) {
 	}
 }
 
+func TestRetirementRouteSingleReaderMismatchRequiresAReadyOverlay(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, state string
+		pending           bool
+	}{
+		{name: "ready", mode: "shared", state: "ready"},
+		{name: "missing", mode: "shared", state: "missing", pending: true},
+		{name: "local", mode: "local", state: "ready", pending: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, checkout, index, evidence := retirementRouteFixture(t, "mismatch", "")
+			t.Setenv("ROUTE_MODE", tc.mode)
+			t.Setenv("ROUTE_STATE", tc.state)
+			pending := retirePendingFile(c, checkout)
+			if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			lifecycleExists(t, pending, true)
+			retirementRouteRetire(t, c, checkout)
+			assertLegacyIndex(t, index, true)
+			if got := len(retirementRouteRequests(t, evidence)); got != 1 {
+				t.Fatalf("locked verifier requests = %d, want 1", got)
+			}
+			lifecycleExists(t, pending, tc.pending)
+			if tc.pending {
+				t.Setenv("ROUTE_CHECK", "match")
+				t.Setenv("ROUTE_MODE", "shared")
+				t.Setenv("ROUTE_STATE", "ready")
+				retirementRouteRetire(t, c, checkout)
+				assertLegacyIndex(t, index, false)
+				lifecycleExists(t, pending, false)
+			}
+		})
+	}
+}
+
+func TestRetirementRoutePublishesLiteralWireFields(t *testing.T) {
+	const publication = `{"baseGeneration":"0f8fad5b-d9cb-469f-a165-70867728950e","overlayRevision":7,"overlayDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","scopeDigest":"3ea1704f850d38db2a13c3c87cec2a402f4e0454375d83465e57a5846a67e9f9"}`
+	c, checkout, index, evidence, _ := retirementRouteWithNative(t, "match", `,"publication":`+publication, nil)
+	retirementRouteRetire(t, c, checkout)
+	lines := retirementRouteRequestLines(t, evidence)
+	if len(lines) != 1 {
+		t.Fatalf("sandbox requests = %d, want one", len(lines))
+	}
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(lines[0]), &request); err != nil {
+		t.Fatal(err)
+	}
+	var got, want map[string]any
+	if err := json.Unmarshal(request["publication"], &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(publication), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("sandbox request publication = %s, want %s", request["publication"], publication)
+	}
+	assertLegacyIndex(t, index, false)
+}
+
+func TestRetirementRouteKeepsPrivateReaderDataOutOfOwnerLog(t *testing.T) {
+	const source = "private-retirement-source-5714.go"
+	for _, name := range []string{
+		"malformed-record", "invalid-manifest-path", "early-native-final", "native-unreadable",
+		"sandbox-unreadable", "sandbox-contract-fault", "native-final-contract-fault", "subprocess-stderr",
+		"bad-reply-path", "malformed-reply", "incomplete-publication", "unknown-verdict", "source-as-index",
+		"source-as-scoped-index",
+	} {
+		t.Run(name, func(t *testing.T) {
+			check := "match"
+			extra := retirementRoutePublicationJSON(t, retirementRoutePublication(7, retirementRouteScope))
+			switch name {
+			case "sandbox-unreadable":
+				extra += `,"unreadable":["` + source + `"]`
+			case "sandbox-contract-fault":
+				check = "sandbox-required"
+				extra += `,"sandboxOnly":["` + source + `"]`
+			case "malformed-reply":
+				extra += `,"` + source + `":true,"` + source + `":false`
+			case "unknown-verdict":
+				check = source
+			case "subprocess-stderr":
+				check = "unknown"
+				t.Setenv("ROUTE_STATUS_STDERR", source+" in status stderr")
+				t.Setenv("ROUTE_VERIFIER_STDERR", source+" in verifier stderr")
+			}
+			c, checkout, index, evidence, _ := retirementRouteWithNative(t, check, extra, func(first, final *retirementStatus) {
+				switch name {
+				case "malformed-record":
+					first.Records = []json.RawMessage{json.RawMessage(`{"path":["` + source + `"]}`)}
+				case "invalid-manifest-path":
+					first.Records = []json.RawMessage{json.RawMessage(`{"path":"../` + source + `"}`)}
+				case "early-native-final":
+					first.ContentCheck = "match"
+					first.SandboxOnly = []string{source}
+				case "incomplete-publication":
+					first.Publication.OverlayDigest = source
+				case "native-unreadable":
+					first.Unreadable = []string{source}
+				case "native-final-contract-fault":
+					final.ContentCheck = "sandbox-required"
+					final.SandboxOnly = []string{source}
+				}
+			})
+			lifecycleWrite(t, filepath.Join(checkout, source), "private content")
+			switch name {
+			case "bad-reply-path":
+				t.Setenv("ROUTE_VERIFIED_INDEX", filepath.Join(checkout, "unexpected", source))
+			case "source-as-index":
+				t.Setenv("ROUTE_PREFLIGHT_INDEX", filepath.Join(checkout, source))
+			case "source-as-scoped-index":
+				canonical := filepath.Join(checkout, ".codegraph")
+				if err := os.Rename(index, canonical); err != nil {
+					t.Fatal(err)
+				}
+				index = canonical
+				t.Setenv("LIFECYCLE_INDEX_PATH", index)
+				t.Setenv("ROUTE_PREFLIGHT_INDEX", filepath.Join(checkout, source))
+				pool := verifierPool{ctx: t.Context(), consumer: c}
+				defer pool.close()
+				c.retirementNative = nil
+				c.retirementVerifier = pool.verify
+			}
+			err := c.RetireIndex(t.Context(), checkout)
+			if name == "malformed-reply" {
+				if !errors.Is(err, ErrObjectIntegrity) {
+					t.Fatalf("malformed reply error = %v, want an integrity error", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			assertLegacyIndex(t, index, true)
+			if name == "source-as-scoped-index" {
+				requests := retirementRouteRequests(t, evidence)
+				if len(requests) != 1 || requests[0].Directory != source {
+					t.Fatalf("expected one locked verification request scoped by the preflight reply, got %+v", requests)
+				}
+			}
+			log := retirementRouteLog(t, evidence)
+			if err != nil {
+				log += err.Error()
+			}
+			if strings.Contains(log, source) {
+				t.Errorf("owner log exposed a source path: %s", log)
+			}
+
+			if name == "subprocess-stderr" {
+				if lines := strings.Count(log, "stderr bytes="); lines != 2 {
+					t.Errorf("expected diagnostics from both child processes: %s", log)
+				}
+			} else if !strings.Contains(log, "count=") && !strings.Contains(log, "bytes=") {
+				t.Errorf("owner log lacks the count of the offending input: %s", log)
+			}
+			if !strings.Contains(log, "sha256=") {
+				t.Errorf("owner log lacks a digest: %s", log)
+			}
+		})
+	}
+}
+
+func TestRetirementRouteCollectionDoesNotExposeChildOutput(t *testing.T) {
+	const source = "private-base-gc-source-5714.go"
+	engine := strings.Repeat("a", 64)
+	c := Consumer{Root: t.TempDir(), CodeGraph: lifecycleCLI(t, `
+[ "$*" = 'base gc --repo forge.example/team/project' ] || exit 12
+printf '%s\n' "$GC_PRIVATE_SOURCE"
+exit 27
+`)}
+	t.Setenv("GC_PRIVATE_SOURCE", source)
+	lifecycleWrite(t, filepath.Join(c.Root, engine, "forge.example/team/project", "bases", lifecycleGeneration, "lease"), "")
+	err := c.GC(t.Context(), engine)
+	if err == nil || !strings.Contains(err.Error(), "exit status 27") {
+		t.Fatalf("GC error = %v, want the base collector's exit status", err)
+	}
+	if message := err.Error(); strings.Contains(message, source) || !strings.Contains(message, "bytes=") || !strings.Contains(message, "sha256=") {
+		t.Fatalf("GC error should summarize child output: %s", message)
+	}
+}
+
+func TestRetirementRouteDoesNotExposeAnUnownedAliasTarget(t *testing.T) {
+	c, checkout, index, evidence := retirementRouteFixture(t, "match", "")
+	const source = "private-alias-target-5714"
+	dir := filepath.Join(checkout, "subdirectory")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, source)
+	if err := os.Rename(index, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, index); err != nil {
+		t.Fatal(err)
+	}
+	retirementRouteRetire(t, c, checkout)
+	assertLegacyIndex(t, target, true)
+	log := retirementRouteLog(t, evidence)
+	if strings.Contains(log, source) || !strings.Contains(log, "index alias") || !strings.Contains(log, "sha256=") {
+		t.Fatalf("owner log should summarize the unowned alias target: %s", log)
+	}
+}
+
+func TestRetirementRouteDoesNotExposeSavedReaderData(t *testing.T) {
+	const source = "private-saved-record-source-5714.go"
+	for _, name := range []string{"token-missing", "token-present", "malformed-attempt"} {
+		t.Run(name, func(t *testing.T) {
+			c, checkout, index, evidence := retirementRouteFixture(t, "unknown", "")
+			pending := retirePendingFile(c, checkout)
+			var err error
+			switch name {
+			case "token-missing", "token-present":
+				if name == "token-present" {
+					lifecycleWrite(t, filepath.Join(checkout, ".codegraph-directory-id"), "0123456789abcdef0123456789abcdef")
+				}
+				lifecycleWrite(t, pending, `{"verificationCheckpoint":{"first":{"records":[{"`+source+`":1,"`+source+`":2}]}}}`)
+				err = c.RetireIndex(t.Context(), checkout)
+			case "malformed-attempt":
+				if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+					t.Fatal(err)
+				}
+				lifecycleWrite(t, pending+".attempt", `"`+source+`"`)
+				err = c.retryPendingRetirements(t.Context())
+			}
+			assertLegacyIndex(t, index, true)
+			lifecycleExists(t, pending, true)
+			if !errors.Is(err, errRetirementUnknown) {
+				t.Fatalf("saved input error = %v, want UNKNOWN", err)
+			}
+			diagnostic := retirementRouteLog(t, evidence) + err.Error()
+			if strings.Contains(diagnostic, source) || !strings.Contains(diagnostic, "bytes=") || !strings.Contains(diagnostic, "sha256=") {
+				t.Fatalf("owner log should summarize the saved input: %s", diagnostic)
+			}
+		})
+	}
+}
+
 // retirementRouteKept asserts an UNKNOWN outcome: the index stays, the
 // deletion stays pending, and no native final pass ran.
 func retirementRouteKept(t *testing.T, c Consumer, checkout, index, evidence string, native *retirementRouteNative, want string) {
@@ -204,10 +444,10 @@ func TestRetirementRouteSendsOnlySandboxOnlyPathsToTheSandbox(t *testing.T) {
 			t.Fatalf("native request %s (%v) does not carry the empty role mount list", body, err)
 		}
 	}
-	if first.Route != retirementRouteNativeRunc || first.FinalPass || len(first.Paths) != 0 || len(first.Records) != 0 {
+	if first.Route != "native-runc" || first.FinalPass || len(first.Paths) != 0 || len(first.Records) != 0 {
 		t.Fatalf("native first-pass request = %+v, want a native-runc first pass over the whole scope", first)
 	}
-	if final.Route != retirementRouteNativeRunc || !final.FinalPass || final.Directory != first.Directory || len(final.Paths) != 0 ||
+	if final.Route != "native-runc" || !final.FinalPass || final.Directory != first.Directory || len(final.Paths) != 0 ||
 		len(final.Records) != 1 || string(final.Records[0]) != retirementRouteRecord || final.Publication == nil || *final.Publication != *publication {
 		t.Fatalf("native final-pass request = %+v, want the first pass's records and publication", final)
 	}
@@ -216,7 +456,7 @@ func TestRetirementRouteSendsOnlySandboxOnlyPathsToTheSandbox(t *testing.T) {
 		t.Fatalf("in-sandbox requests = %+v, want exactly one", requests)
 	}
 	got := requests[0]
-	if got.Route != retirementRouteSandbox || !slices.Equal(got.Paths, []string{retirementRouteSandboxPath}) ||
+	if got.Route != "sandbox" || !slices.Equal(got.Paths, []string{retirementRouteSandboxPath}) ||
 		got.Checkout != checkout || got.Directory != first.Directory || got.Cursor != "" || got.FinalPass || len(got.Records) != 0 ||
 		got.Publication == nil || *got.Publication != *publication {
 		t.Fatalf("in-sandbox request = %+v, want route sandbox with paths [%s] and the native publication", got, retirementRouteSandboxPath)
@@ -268,10 +508,6 @@ func retirementRouteMismatchLogged(t *testing.T, evidence string) {
 	}
 }
 
-// Amendment 189c item 2 and spec v20g line 668: a combined MISMATCH that
-// cancels a partial retirement (the original files already linked aside)
-// first restores and verifies the original file set, -wal included, and only
-// then clears the pending record.
 func TestRetirementRouteMismatchCancelsAPartialRetirement(t *testing.T) {
 	for _, tc := range []struct{ name, final, sandbox string }{
 		{name: "native-mismatch", final: "mismatch", sandbox: "match"},
@@ -290,23 +526,29 @@ func TestRetirementRouteMismatchCancelsAPartialRetirement(t *testing.T) {
 				originals[suffix] = info
 			}
 			pending := retirePendingFile(c, checkout)
-			aliased := func() bool {
-				body, err := os.ReadFile(pending)
-				return err == nil && strings.Contains(string(body), `"aliased":true`)
-			}
 			first, stop := context.WithCancel(t.Context())
 			defer stop()
-			if err := c.RetireIndex(cancelOnRetirementState{first, stop, aliased}, checkout); !errors.Is(err, context.Canceled) {
-				t.Fatalf("interruption after the original files were linked aside: %v", err)
+			cut := cancelAfterLegacyDatabaseUnlink{Context: first, cancel: stop, database: db, wal: true}
+			if err := c.RetireIndex(cut, checkout); !errors.Is(err, context.Canceled) {
+				t.Fatalf("interruption after unlinking the database and WAL: %v", err)
 			}
-			if !aliased() {
-				t.Fatalf("the first attempt left no partial retirement to cancel")
+			lifecycleExists(t, db, false)
+			lifecycleExists(t, db+"-wal", false)
+			lifecycleExists(t, pending, true)
+			lifecycleExists(t, filepath.Join(index, "codegraph.db.retirement"), true)
+			walLink, err := os.Stat(filepath.Join(index, ".codegraph.db.retiring-wal"))
+			if err != nil || !os.SameFile(originals["-wal"], walLink) {
+				t.Fatalf("recovery link did not retain the original WAL: %v", err)
 			}
+			before := len(retirementRouteRequests(t, evidence))
 			t.Setenv("ROUTE_CHECK", tc.sandbox)
 			native.mu.Lock()
 			native.final.ContentCheck = tc.final
 			native.mu.Unlock()
-			retirementRouteRetire(t, c, checkout)
+			c.retirementClock = clocktest.New(time.Now())
+			if err := c.retryPendingRetirements(t.Context()); err != nil {
+				t.Fatal(err)
+			}
 			assertLegacyIndex(t, index, true)
 			for suffix, original := range originals {
 				info, err := os.Stat(db + suffix)
@@ -316,27 +558,47 @@ func TestRetirementRouteMismatchCancelsAPartialRetirement(t *testing.T) {
 			}
 			lifecycleExists(t, filepath.Join(index, retirementMarker), false)
 			lifecycleExists(t, pending, false)
+			if after := len(retirementRouteRequests(t, evidence)); after != before+1 {
+				t.Fatalf("sandbox requests after rollback = %d, want one new verification after %d requests", after, before)
+			}
 			retirementRouteMismatchLogged(t, evidence)
 		})
 	}
 }
 
-// Ruling 189 item 4 and ruling 164: an UNKNOWN from the in-sandbox reader is
-// UNKNOWN, whatever the native reader says, and no native final pass runs.
 func TestRetirementRouteSandboxUnknownIsUnknown(t *testing.T) {
 	publication := retirementRoutePublicationJSON(t, retirementRoutePublication(7, retirementRouteScope))
-	for _, tc := range []struct{ name, check, extra string }{
+	for _, tc := range []struct {
+		name, check, extra string
+		checkpoint         bool
+	}{
 		{name: "unknown", check: "unknown", extra: publication},
 		{name: "unreadable", check: "match", extra: publication + `,"unreadable":["` + retirementRouteSandboxPath + `"]`},
-		{name: "time-cap", check: "pending", extra: publication + `,"verificationCheckpoint":{"cursor":"1","checkedFiles":1,"reason":"time-cap"}`},
-		{name: "time-cap-unknown", check: "unknown", extra: publication + `,"verificationCheckpoint":{"cursor":"1","checkedFiles":1,"reason":"time-cap"}`},
+		{name: "time-cap", check: "pending", extra: publication + `,"verificationCheckpoint":{"cursor":"1","checkedFiles":1,"reason":"time-cap"}`, checkpoint: true},
+		{name: "time-cap-unknown", check: "unknown", extra: publication + `,"verificationCheckpoint":{"cursor":"1","checkedFiles":1,"reason":"time-cap"}`, checkpoint: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, checkout, index, evidence, native := retirementRouteWithNative(t, tc.check, tc.extra, nil)
 			retirementRouteRetire(t, c, checkout)
-			retirementRouteKept(t, c, checkout, index, evidence, native, "")
-			if record, err := readJSONFile[pendingIndexDeletion](retirePendingFile(c, checkout)); err != nil || record.VerificationCheckpoint != nil {
-				t.Fatalf("in-sandbox %s left checkpoint %+v (%v), want none", tc.name, record.VerificationCheckpoint, err)
+			if !tc.checkpoint {
+				retirementRouteKept(t, c, checkout, index, evidence, native, "")
+			} else {
+				assertLegacyIndex(t, index, true)
+				if len(native.sandboxAtFinal) != 0 {
+					t.Fatal("native final pass ran before the sandbox completed")
+				}
+			}
+			record, err := readJSONFile[pendingIndexDeletion](retirePendingFile(c, checkout))
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkpoint := record.VerificationCheckpoint
+			if tc.checkpoint {
+				if checkpoint == nil || checkpoint.Cursor != "1" || checkpoint.Phase != "sandbox" || checkpoint.First == nil {
+					t.Fatalf("in-sandbox time cap lost its checkpoint: %+v", checkpoint)
+				}
+			} else if checkpoint != nil {
+				t.Fatalf("in-sandbox %s left checkpoint %+v, want none", tc.name, checkpoint)
 			}
 		})
 	}
@@ -541,15 +803,10 @@ func TestRetirementRouteRefusesSandboxRequiredFromTheFinalPass(t *testing.T) {
 	}
 }
 
-// Ruling 189 items 1 and 5: the microVM owner names its route, and a
-// sandbox-required reply there is a contract fault that keeps the index, is
-// logged with its paths, counts a coverage failure and is not retried. The
-// ordinary owner names the sandbox route, which may not reply sandbox-required
-// either.
 func TestRetirementRouteSandboxRequiredOutsideTheNativeRouteIsAContractFault(t *testing.T) {
 	for _, tc := range []struct{ name, route string }{
-		{"microvm-owner", retirementRouteMicroVM},
-		{"ordinary-owner", retirementRouteSandbox},
+		{"microvm-owner", "microvm"},
+		{"ordinary-owner", "sandbox"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, checkout, index, evidence := retirementRouteFixture(t, "sandbox-required", `,"sandboxOnly":["`+retirementRouteSandboxPath+`"]`)
@@ -561,7 +818,7 @@ func TestRetirementRouteSandboxRequiredOutsideTheNativeRouteIsAContractFault(t *
 			pending := retirePendingFile(c, checkout)
 			lifecycleExists(t, pending, true)
 			var native *NativeRetirementCheckout
-			if tc.route == retirementRouteMicroVM {
+			if tc.route == "microvm" {
 				root, err := os.Open(checkout)
 				if err != nil {
 					t.Fatal(err)
@@ -588,7 +845,7 @@ func TestRetirementRouteSandboxRequiredOutsideTheNativeRouteIsAContractFault(t *
 			}
 			assertLegacyIndex(t, index, true)
 			log := retirementRouteLog(t, evidence)
-			for _, want := range []string{"contract fault", "retirement coverage failure", fmt.Sprintf("route %q", tc.route), retirementRouteSandboxPath} {
+			for _, want := range []string{"contract fault", "retirement coverage failure", fmt.Sprintf("route %q", tc.route), index} {
 				if !strings.Contains(log, want) {
 					t.Fatalf("contract fault log lacks %q: %s", want, log)
 				}
@@ -632,9 +889,9 @@ func TestRetirementRouteFollowsTheCallersView(t *testing.T) {
 		name, route, check, extra string
 		native                    bool
 	}{
-		{name: "native-view", route: retirementRouteMicroVM, check: "match", native: true},
-		{name: "gvisor-view", route: retirementRouteSandbox, check: "match"},
-		{name: "native-time-cap", route: retirementRouteMicroVM, check: "unknown", native: true,
+		{name: "native-view", route: "microvm", check: "match", native: true},
+		{name: "gvisor-view", route: "sandbox", check: "match"},
+		{name: "native-time-cap", route: "microvm", check: "unknown", native: true,
 			extra: `,"verificationCheckpoint":{"cursor":"1","checkedFiles":1,"reason":"time-cap"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

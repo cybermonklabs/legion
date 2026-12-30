@@ -190,8 +190,8 @@ func (checkpoint *retirementCheckpoint) valid() bool {
 // first pass: only the owner writes those.
 func readerCheckpointFault(status retirementStatus) error {
 	if checkpoint := status.VerificationCheckpoint; checkpoint != nil && (checkpoint.Phase != "" || checkpoint.First != nil) {
-		return fmt.Errorf("%w: contract fault: the %s reader's checkpoint names phase %q or a first pass", errRetirementUnknown,
-			status.route, checkpoint.Phase)
+		return fmt.Errorf("%w: contract fault: the %s reader's checkpoint names a phase or a first pass (phase %s, first pass present=%t)",
+			errRetirementUnknown, status.route, retirementPrivateBytes([]byte(checkpoint.Phase)), checkpoint.First != nil)
 	}
 	return nil
 }
@@ -296,7 +296,7 @@ func checkoutRetirementToken(root, pending string) (string, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		record, readErr := readJSONFile[pendingIndexDeletion](pending)
 		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-			return "", fmt.Errorf("%w: read pending retirement %q: %v", errRetirementUnknown, pending, readErr)
+			return "", fmt.Errorf("%w: read pending retirement %q: %v", errRetirementUnknown, pending, privateRetirementError(readErr))
 		}
 		if record.CheckoutToken != "" {
 			return "", fmt.Errorf("%w: checkout %q is missing its recorded directory token", errRetirementUnknown, root)
@@ -315,11 +315,11 @@ func retirementCheckoutRoot(ctx context.Context, checkout string) (string, error
 		return "", ctxErr
 	}
 	if err != nil {
-		return "", fmt.Errorf("%w: cannot resolve checkout %q: %v", errRetirementUnknown, checkout, err)
+		return "", fmt.Errorf("%w: cannot resolve checkout (%s)", errRetirementUnknown, retirementPrivateBytes([]byte(err.Error())))
 	}
 	canonical, err := filepath.EvalSymlinks(root)
 	if err != nil {
-		return "", fmt.Errorf("%w: resolve canonical checkout %q: %w", errRetirementUnknown, root, err)
+		return "", fmt.Errorf("%w: resolve canonical checkout: %w", errRetirementUnknown, privateRetirementError(err))
 	}
 	return canonical, nil
 }
@@ -329,8 +329,12 @@ func (c Consumer) retirementStatus(ctx context.Context, checkout string) (retire
 	cmd := c.command(ctx, args...)
 	cmd.Dir = checkout
 	cmd.Env = append(cmd.Environ(), "CODEGRAPH_SHARED_CONFIG="+filepath.Join(c.Root, "shared.json"))
-	cmd.Stderr = c.Log
+	var stderr retirementOutputDigest
+	cmd.Stderr = &stderr
 	body, err := cmd.Output()
+	if stderr.bytes != 0 {
+		c.log("codegraph status stderr %s", &stderr)
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return retirementStatus{}, ctxErr
 	}
@@ -355,7 +359,7 @@ func (c Consumer) verifyRetirementContent(ctx context.Context, checkout string, 
 	if target != "" {
 		name = filepath.Base(target)
 		if !validRetirementScope(name) {
-			return retirementStatus{}, fmt.Errorf("%w: cannot scope CodeGraph status to %q", errRetirementUnknown, target)
+			return retirementStatus{}, fmt.Errorf("%w: cannot scope CodeGraph status to index path (%s)", errRetirementUnknown, retirementPrivatePaths([]string{target}))
 		}
 	}
 	budget := retirementRequestBudget(ctx)
@@ -441,7 +445,7 @@ func verifyRetirementOnTwoRoutes(ctx context.Context, request retirementRequest,
 	} else {
 		first, err = native(ctx, nativeRequest, binding)
 		if err != nil {
-			return retirementStatus{}, err
+			return retirementStatus{}, privateRetirementError(err)
 		}
 		if err := checkRetirementStatus(first, request.Checkout, request.target()); err != nil {
 			return retirementStatus{}, err
@@ -452,13 +456,13 @@ func verifyRetirementOnTwoRoutes(ctx context.Context, request retirementRequest,
 		}
 		if first.ContentCheck != "sandbox-required" {
 			if len(first.SandboxOnly) != 0 {
-				return retirementStatus{}, fmt.Errorf("%w: the native reader gave %q from a final pass before the in-sandbox reader read %q",
-					errRetirementUnknown, first.ContentCheck, first.SandboxOnly)
+				return retirementStatus{}, fmt.Errorf("%w: the native reader gave a final pass before the in-sandbox reader read its paths (%s)",
+					errRetirementUnknown, retirementPrivatePaths(first.SandboxOnly))
 			}
 			return first, nil
 		}
 		if len(first.Unreadable) != 0 {
-			return retirementStatus{}, fmt.Errorf("%w: the native reader could not read %q", errRetirementUnknown, first.Unreadable)
+			return retirementStatus{}, fmt.Errorf("%w: the native reader could not read its paths (%s)", errRetirementUnknown, retirementPrivatePaths(first.Unreadable))
 		}
 		if err := checkRetirementCoverage(first.Publication, first.Records, first.SandboxOnly); err != nil {
 			return retirementStatus{}, err
@@ -513,8 +517,8 @@ func verifyRetirementOnTwoRoutes(ctx context.Context, request retirementRequest,
 		}
 		if inSandbox.ContentCheck == "pending" || inSandbox.VerificationCheckpoint != nil {
 			if !retirementTimeCap(inSandbox) {
-				return retirementStatus{}, fmt.Errorf("%w: the in-sandbox reader stopped with %q and no usable checkpoint, so the native final pass did not start",
-					errRetirementUnknown, inSandbox.ContentCheck)
+				return retirementStatus{}, fmt.Errorf("%w: the in-sandbox reader stopped with no usable checkpoint, so the native final pass did not start (%s)",
+					errRetirementUnknown, retirementPrivateBytes([]byte(inSandbox.ContentCheck)))
 			}
 			return stopAt(retirementPhaseSandbox, inSandbox), nil
 		}
@@ -534,7 +538,7 @@ func verifyRetirementOnTwoRoutes(ctx context.Context, request retirementRequest,
 	finalRequest.BudgetMS = retirementRequestBudget(ctx)
 	final, err := native(ctx, finalRequest, binding)
 	if err != nil {
-		return retirementStatus{}, err
+		return retirementStatus{}, privateRetirementError(err)
 	}
 	if err := checkRetirementStatus(final, request.Checkout, request.target()); err != nil {
 		return retirementStatus{}, err
@@ -544,16 +548,16 @@ func verifyRetirementOnTwoRoutes(ctx context.Context, request retirementRequest,
 		return retirementStatus{}, err
 	}
 	if final.ContentCheck == "sandbox-required" || len(final.SandboxOnly) != 0 {
-		return retirementStatus{}, fmt.Errorf("%w: contract fault: the native final pass replied %q naming %q",
-			errRetirementUnknown, final.ContentCheck, final.SandboxOnly)
+		return retirementStatus{}, fmt.Errorf("%w: contract fault: the native final pass delegated to the sandbox (%s)",
+			errRetirementUnknown, retirementPrivatePaths(final.SandboxOnly))
 	}
 	if err := sameReading(final); err != nil {
 		return retirementStatus{}, err
 	}
 	if final.ContentCheck == "pending" || final.VerificationCheckpoint != nil {
 		if !retirementTimeCap(final) {
-			return retirementStatus{}, fmt.Errorf("%w: the native final pass stopped with %q and no usable checkpoint",
-				errRetirementUnknown, final.ContentCheck)
+			return retirementStatus{}, fmt.Errorf("%w: the native final pass stopped with no usable checkpoint (%s)",
+				errRetirementUnknown, retirementPrivateBytes([]byte(final.ContentCheck)))
 		}
 		return stopAt(retirementPhaseNativeFinal, final), nil
 	}
@@ -564,12 +568,12 @@ func verifyRetirementOnTwoRoutes(ctx context.Context, request retirementRequest,
 // the same publication as the native first pass.
 func sameRetirementReading(first, next retirementStatus) error {
 	if first.IndexPath != next.IndexPath || first.Mode != next.Mode || first.State != next.State {
-		return fmt.Errorf("%w: the %s reader read %q (%s, %s) but the %s reader read %q (%s, %s)", errRetirementUnknown,
-			first.route, first.IndexPath, first.Mode, first.State, next.route, next.IndexPath, next.Mode, next.State)
+		return fmt.Errorf("%w: the %s and %s readers disagree on index path, mode, or state (%s)", errRetirementUnknown,
+			first.route, next.route, retirementPrivateBytes(fmt.Appendf(nil, "%q", []string{first.IndexPath, first.Mode, first.State, next.IndexPath, next.Mode, next.State})))
 	}
 	if first.Publication == nil || next.Publication == nil || *next.Publication != *first.Publication {
-		return fmt.Errorf("%w: the %s reader checked publication %+v, not the %s reader's %+v", errRetirementUnknown,
-			next.route, next.Publication, first.route, first.Publication)
+		return fmt.Errorf("%w: the %s and %s readers disagree on publication (%s)", errRetirementUnknown,
+			next.route, first.route, retirementPrivateBytes(fmt.Appendf(nil, "%+v %+v", next.Publication, first.Publication)))
 	}
 	return nil
 }
@@ -581,7 +585,7 @@ func sameRetirementReading(first, next retirementStatus) error {
 // (ruling 189 item 3).
 func checkRetirementCoverage(publication *retirementPublication, records []json.RawMessage, sandboxOnly []string) error {
 	if !publication.complete() {
-		return fmt.Errorf("%w: the native reader named no complete publication: %+v", errRetirementUnknown, publication)
+		return fmt.Errorf("%w: the native reader named no complete publication (%s)", errRetirementUnknown, retirementPrivateBytes(fmt.Appendf(nil, "%+v", publication)))
 	}
 	scope := make([]string, 0, len(records)+len(sandboxOnly))
 	for _, record := range records {
@@ -589,7 +593,7 @@ func checkRetirementCoverage(publication *retirementPublication, records []json.
 			Path string `json:"path"`
 		}
 		if err := json.Unmarshal(record, &proven); err != nil {
-			return fmt.Errorf("%w: unreadable native first-read record %s: %v", errRetirementUnknown, record, err)
+			return fmt.Errorf("%w: unreadable native first-read record count=1 %s", errRetirementUnknown, retirementPrivateBytes(record))
 		}
 		scope = append(scope, proven.Path)
 	}
@@ -597,7 +601,7 @@ func checkRetirementCoverage(publication *retirementPublication, records []json.
 	seen := make(map[string]bool, len(scope))
 	for _, name := range scope {
 		if seen[name] || !validRetirementManifestPath(name) {
-			return fmt.Errorf("%w: the native reader named %q twice or as no manifest path", errRetirementUnknown, name)
+			return fmt.Errorf("%w: the native reader named a path twice or used an invalid manifest path (%s)", errRetirementUnknown, retirementPrivatePaths([]string{name}))
 		}
 		seen[name] = true
 	}
@@ -629,7 +633,8 @@ func retirementScopeDigest(paths []string) string {
 func decodeRetirementStatus(body []byte, checkout, target string) (retirementStatus, error) {
 	var status retirementStatus
 	if err := decodeStoreRecord(body, &status); err != nil {
-		return retirementStatus{}, fmt.Errorf("read codegraph status in %q: %w", checkout, err)
+		return retirementStatus{}, fmt.Errorf("read codegraph status in %q: %w", checkout,
+			retirementPrivateError{cause: err, summary: retirementPrivateBytes(body)})
 	}
 	if err := checkRetirementStatus(status, checkout, target); err != nil {
 		return retirementStatus{}, err
@@ -639,12 +644,37 @@ func decodeRetirementStatus(body []byte, checkout, target string) (retirementSta
 
 func checkRetirementStatus(status retirementStatus, checkout, target string) error {
 	if !filepath.IsAbs(status.IndexPath) || filepath.Clean(status.IndexPath) != status.IndexPath || filepath.Dir(status.IndexPath) != checkout {
-		return fmt.Errorf("%w: unsupported index path %q", errRetirementUnknown, status.IndexPath)
+		return fmt.Errorf("%w: unsupported index path (%s)", errRetirementUnknown, retirementPrivatePaths([]string{status.IndexPath}))
 	}
 	if target != "" && !sameRetirementIndexPath(status.IndexPath, target) {
-		return fmt.Errorf("%w: scoped CodeGraph status returned %q for %q", errRetirementUnknown, status.IndexPath, target)
+		return fmt.Errorf("%w: scoped CodeGraph status returned a different index path (%s)", errRetirementUnknown, retirementPrivatePaths([]string{target, status.IndexPath}))
 	}
 	return nil
+}
+
+func retirementPrivateBytes(body []byte) string {
+	return fmt.Sprintf("bytes=%d sha256=%x", len(body), sha256.Sum256(body))
+}
+
+func retirementPrivatePaths(paths []string) string {
+	return fmt.Sprintf("count=%d sha256=%s", len(paths), retirementScopeDigest(paths))
+}
+
+type retirementPrivateError struct {
+	cause   error
+	summary string
+}
+
+func (e retirementPrivateError) Error() string {
+	return e.summary
+}
+
+func (e retirementPrivateError) Unwrap() error {
+	return e.cause
+}
+
+func privateRetirementError(err error) error {
+	return retirementPrivateError{cause: err, summary: retirementPrivateBytes([]byte(err.Error()))}
 }
 
 func (c Consumer) retireIndex(ctx context.Context, checkout, pending string, requested bool) error {
@@ -708,7 +738,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 	if dirty {
 		record = pendingIndexDeletion{Checkout: checkout, QueuedAt: time.Now()}
 	} else if err != nil {
-		return fmt.Errorf("%w: read pending retirement %q: %w", errRetirementUnknown, pending, err)
+		return fmt.Errorf("%w: read pending retirement %q: %w", errRetirementUnknown, pending, privateRetirementError(err))
 	} else if !record.validName(filepath.Base(pending)) {
 		return fmt.Errorf("%w: pending retirement %q does not match checkout %q", errRetirementUnknown, pending, checkout)
 	}
@@ -720,7 +750,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 	reportRollbacks()
 	if len(record.UnwitnessedTargets) != 0 {
 		markOpaque()
-		c.log("pending retirement %q: %v: no saved directory witness for %q", pending, errRetirementUnknown, record.UnwitnessedTargets)
+		c.log("pending retirement %q: %v: no saved directory witness (%s)", pending, errRetirementUnknown, retirementPrivatePaths(record.UnwitnessedTargets))
 	}
 	unwitnessed := !dirty && len(record.Removals) == 0 && len(record.RetryTargets) == 0
 	legacy := record.legacyCheckout()
@@ -818,7 +848,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			owner, protected := protectedTargets[spelling]
 			_, recorded := record.Removals[spelling]
 			if protected && owner != name || recorded && spelling != name {
-				return fmt.Errorf("%w: pending retirement targets overlap at %q", errRetirementUnknown, filepath.Join(checkout, spelling))
+				return fmt.Errorf("%w: pending retirement targets overlap (%s)", errRetirementUnknown, retirementPrivatePaths([]string{spelling}))
 			}
 			protectedTargets[spelling] = name
 		}
@@ -826,17 +856,17 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 	}
 	for name, removal := range record.Removals {
 		if !validRetirementEntryName(name) || removal.RequiredAlias != "" && !validRetirementEntryName(removal.RequiredAlias) {
-			return fmt.Errorf("%w: invalid pending retirement directory or alias for %q", errRetirementUnknown, name)
+			return fmt.Errorf("%w: invalid pending retirement directory or alias (%s)", errRetirementUnknown, retirementPrivatePaths([]string{name, removal.RequiredAlias}))
 		}
 		if removal.RequiredAlias != "" {
 			if err := protect(name, removal.RequiredAlias); err != nil {
 				return err
 			}
 			if !completeRetirementDirectoryIdentity(removal) {
-				return fmt.Errorf("%w: pending retirement alias %q lacks a directory witness", errRetirementUnknown, removal.RequiredAlias)
+				return fmt.Errorf("%w: pending retirement alias lacks a directory witness (%s)", errRetirementUnknown, retirementPrivatePaths([]string{removal.RequiredAlias}))
 			}
 			if owner, exists := protectedTokens[removal.DirectoryToken]; exists && owner != name {
-				return fmt.Errorf("%w: pending retirement targets share a directory token at %q", errRetirementUnknown, name)
+				return fmt.Errorf("%w: pending retirement targets share a directory token (%s)", errRetirementUnknown, retirementPrivatePaths([]string{name}))
 			}
 			protectedTokens[removal.DirectoryToken] = name
 		}
@@ -854,7 +884,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 		for removalName, removal := range record.Removals {
 			if removalName == name || removalName == retry.Alias || removal.DirectoryPath == retry.Path ||
 				slices.Contains(removal.Aliases, name) || slices.Contains(removal.Aliases, retry.Alias) {
-				return fmt.Errorf("%w: retry and removal overlap for %q", errRetirementUnknown, name)
+				return fmt.Errorf("%w: retry and removal overlap (%s)", errRetirementUnknown, retirementPrivatePaths([]string{name}))
 			}
 		}
 		return protect(name, retry.Alias)
@@ -862,7 +892,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 	for name, retry := range record.RetryTargets {
 		if !validRetirementEntryName(name) || !validRetirementEntryName(retry.Alias) || filepath.Base(retry.Path) != name ||
 			!filepath.IsAbs(retry.Path) || filepath.Clean(retry.Path) != retry.Path || retry.Identity.Inode == 0 {
-			return fmt.Errorf("%w: invalid retirement retry for %q", errRetirementUnknown, name)
+			return fmt.Errorf("%w: invalid retirement retry (%s)", errRetirementUnknown, retirementPrivatePaths([]string{name, retry.Path, retry.Alias}))
 		}
 		if err := protectRetry(name, retry); err != nil {
 			return err
@@ -1098,7 +1128,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			keep = true
 			return false
 		case err != nil:
-			failures = append(failures, fmt.Errorf("retire-index %q: %w", filepath.Join(checkout, name), err))
+			failures = append(failures, fmt.Errorf("retire-index %q: %w", checkout, err))
 			keep = true
 			return false
 		default:
@@ -1256,7 +1286,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 	case "local":
 		cancellation = fmt.Errorf("%w: index mode is %q", errRetirementIneligible, status.Mode)
 	default:
-		c.log("retire-index %q: %v: unrecognized index mode %q", checkout, errRetirementUnknown, status.Mode)
+		c.log("retire-index %q: %v: unrecognized index mode (%s)", checkout, errRetirementUnknown, retirementPrivateBytes([]byte(status.Mode)))
 		markOpaque()
 		keep = true
 		return finish()
@@ -1308,7 +1338,7 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("%w: resolve pending index directory %q: %v", errRetirementUnknown, filepath.Join(checkout, name), err)
+		return fmt.Errorf("%w: resolve pending index directory (%s): %v", errRetirementUnknown, retirementPrivatePaths([]string{filepath.Join(checkout, name)}), err)
 	}
 	canonical := filepath.Base(path)
 	for _, spelling := range [...]string{canonical, alias} {
@@ -1320,7 +1350,7 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 		}
 	}
 	if cancel && !sameRetirementIndexPath(path, status.IndexPath) {
-		return fmt.Errorf("%w: local status at %q cannot cancel pending index %q", errRetirementUnknown, status.IndexPath, path)
+		return fmt.Errorf("%w: local status cannot cancel pending index %q (%s)", errRetirementUnknown, path, retirementPrivatePaths([]string{status.IndexPath}))
 	}
 	dir, err := unix.Openat(checkoutDir, canonical, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if retrying && (errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR)) {
@@ -1363,7 +1393,7 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 			}
 			matches, err := retirementDirectoryEntryMatches(checkoutDir, spelling, directory, 0)
 			if matches || err != nil {
-				return fmt.Errorf("%w: cannot separate %q from pending retirement alias %q: %v", errRetirementUnknown, path, spelling, err)
+				return fmt.Errorf("%w: cannot separate %q from pending retirement alias (%s): %v", errRetirementUnknown, path, retirementPrivatePaths([]string{spelling}), err)
 			}
 		}
 		return nil
@@ -1934,8 +1964,8 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 		// Ruling 189 items 1 and 5: only the native runc reader may leave paths
 		// to the in-sandbox reader. Any other route that does breaks the reader
 		// contract: keep the index, count a coverage failure, and do not retry.
-		c.log("retire-index %q: retirement coverage failure: contract fault: route %q replied %q naming %q",
-			path, verified.route, verified.ContentCheck, verified.SandboxOnly)
+		c.log("retire-index %q: retirement coverage failure: contract fault: route %q delegated to the sandbox (%s)",
+			path, verified.route, retirementPrivatePaths(verified.SandboxOnly))
 		if err := cancelRemoval(); err != nil {
 			return err
 		}
@@ -1943,30 +1973,31 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 	}
 	if target != "" {
 		if verified.Mode == "local" {
-			return fmt.Errorf("%w: no shared overlay was verified at %q", errRetirementUnknown, target)
+			return fmt.Errorf("%w: no shared overlay was verified for scoped retirement of %q", errRetirementUnknown, path)
 		}
 	}
-	if verified.Mode == "local" {
+	if verified.Mode == "local" && verified.ContentCheck != "mismatch" {
 		if !sameRetirementIndexPath(path, verified.IndexPath) {
-			return fmt.Errorf("%w: local status at %q cannot cancel pending index %q", errRetirementUnknown, verified.IndexPath, path)
+			return fmt.Errorf("%w: local status cannot cancel pending index %q (%s)", errRetirementUnknown, path, retirementPrivatePaths([]string{verified.IndexPath}))
 		}
 		if err := cancelRemoval(); err != nil {
 			return err
 		}
-		return fmt.Errorf("%w: verified index at %q is local", errRetirementIneligible, verified.IndexPath)
+		return fmt.Errorf("%w: verified index at %q is local", errRetirementIneligible, path)
 	}
 	expectedPath := status.IndexPath
 	if target != "" {
 		expectedPath = target
 	}
 	if !sameRetirementIndexPath(verified.IndexPath, expectedPath) {
-		return rememberTarget(fmt.Errorf("%w: verified index path changed from %q to %q", errRetirementUnknown, expectedPath, verified.IndexPath))
+		return rememberTarget(fmt.Errorf("%w: verified index path changed during retirement of %q (%s)", errRetirementUnknown,
+			path, retirementPrivatePaths([]string{expectedPath, verified.IndexPath})))
 	}
 	if err := verifyRetirementIndexToken(checkout, path, token, directory, removal.DirectoryPath); err != nil {
 		return err
 	}
 	if len(verified.Unreadable) != 0 {
-		return rememberTarget(fmt.Errorf("%w: content verification in %q could not read %q", errRetirementUnknown, path, verified.Unreadable))
+		return rememberTarget(fmt.Errorf("%w: content verification in %q could not read its paths (%s)", errRetirementUnknown, path, retirementPrivatePaths(verified.Unreadable)))
 	}
 	// The reader's time cap: "pending" from today's S1 head, "unknown" with a
 	// checkpoint from S1's next head (ruling 189a item 1 lists four verdicts).
@@ -1978,14 +2009,15 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 		checkpoint.DirectoryToken = token
 		return &retirementVerificationYield{checkpoint: checkpoint}
 	}
-	if verified.Mode == "shared" && verified.ContentCheck == "mismatch" {
+	if verified.Mode == "shared" && verified.State == "ready" && verified.ContentCheck == "mismatch" {
 		if err := cancelRemoval(); err != nil {
 			return err
 		}
-		return fmt.Errorf("%w: shared index at %q has mode %q and content check %q", errRetirementIneligible, verified.IndexPath, verified.Mode, verified.ContentCheck)
+		return fmt.Errorf("%w: shared index at %q has content check \"mismatch\"", errRetirementIneligible, path)
 	}
 	if verified.Mode != "shared" || verified.State != "ready" || verified.ContentCheck != "match" {
-		return rememberTarget(fmt.Errorf("%w: index at %q has mode %q, state %q and content check %q", errRetirementUnknown, verified.IndexPath, verified.Mode, verified.State, verified.ContentCheck))
+		return rememberTarget(fmt.Errorf("%w: index at %q has no verified ready shared match (%s)", errRetirementUnknown, path,
+			retirementPrivateBytes(fmt.Appendf(nil, "%q", []string{verified.Mode, verified.State, verified.ContentCheck}))))
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -2050,7 +2082,7 @@ func retirementDirectoryAliases(checkoutDir int, name string, identity retiremen
 		if err := unix.Fstatat(checkoutDir, entry.Name(), &stat, 0); errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ELOOP) {
 			continue
 		} else if err != nil {
-			return nil, fmt.Errorf("%w: identify possible retirement alias %q: %v", errRetirementUnknown, entry.Name(), err)
+			return nil, fmt.Errorf("%w: identify possible retirement alias (%s): %v", errRetirementUnknown, retirementPrivatePaths([]string{entry.Name()}), err)
 		}
 		if stat.Mode&unix.S_IFMT == unix.S_IFDIR && (retirementIdentity{uint64(stat.Dev), stat.Ino}) == identity {
 			aliases = append(aliases, entry.Name())
@@ -2314,7 +2346,7 @@ func clearPublishedMarkerStages(dir int) error {
 		}
 		var stage unix.Stat_t
 		if err := unix.Fstatat(dir, entry.Name(), &stage, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			return fmt.Errorf("%w: inspect retirement marker stage %q: %v", errRetirementUnknown, entry.Name(), err)
+			return fmt.Errorf("%w: inspect possible retirement marker stage (%s): %v", errRetirementUnknown, retirementPrivatePaths([]string{entry.Name()}), err)
 		}
 		if stage.Dev == marker.Dev && stage.Ino == marker.Ino {
 			if err := unix.Unlinkat(dir, entry.Name(), 0); err != nil {
@@ -2763,12 +2795,12 @@ func (c Consumer) listPendingRetirements(dir string) ([]pendingRetirement, error
 		record, err := readJSONFile[pendingIndexDeletion](filename)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
-				failures = append(failures, fmt.Errorf("read pending retirement %q: %w", filename, err))
+				failures = append(failures, fmt.Errorf("read pending retirement %q: %w", filename, privateRetirementError(err)))
 			}
 			continue
 		}
 		if !record.validName(entry.Name()) {
-			failures = append(failures, fmt.Errorf("pending retirement %q does not match checkout %q", filename, record.Checkout))
+			failures = append(failures, fmt.Errorf("pending retirement %q does not match its checkout (%s)", filename, retirementPrivatePaths([]string{record.Checkout})))
 			continue
 		}
 		order := info.ModTime()
@@ -2903,7 +2935,7 @@ func (c Consumer) retryRetirement(ctx context.Context, queueDir int, checkout, p
 	attemptPath := pending + ".attempt"
 	last, stampReadErr := readRetirementAttempt(attemptPath)
 	if stampReadErr != nil {
-		stampReadErr = fmt.Errorf("%w: read completed attempt %q: %v", errRetirementUnknown, attemptPath, stampReadErr)
+		stampReadErr = fmt.Errorf("%w: read completed attempt %q: %v", errRetirementUnknown, attemptPath, privateRetirementError(stampReadErr))
 	}
 	if stampReadErr == nil && !last.IsZero() && !last.Before(snapshot) && !last.After(time.Now()) {
 		current, err := os.Lstat(pending)
@@ -3021,7 +3053,7 @@ func (c Consumer) checkRetirementVisibility(ctx context.Context, checkout, pendi
 		return fmt.Errorf("%w: pending receipt disappeared", errRetirementUnknown)
 	}
 	if err != nil {
-		return fmt.Errorf("%w: read pending retirement %q: %w", errRetirementUnknown, pending, err)
+		return fmt.Errorf("%w: read pending retirement %q: %w", errRetirementUnknown, pending, privateRetirementError(err))
 	}
 	if !record.validName(filepath.Base(pending)) || len(record.Removals) == 0 {
 		return fmt.Errorf("%w: no original checkout and index identities could be verified", errRetirementUnknown)
@@ -3060,13 +3092,13 @@ func (c Consumer) checkRetirementVisibility(ctx context.Context, checkout, pendi
 	var opaque error
 	for name, removal := range record.Removals {
 		if name == "." || name == ".." || filepath.Base(name) != name || name == "" {
-			return fmt.Errorf("%w: invalid pending retirement directory %q", errRetirementUnknown, name)
+			return fmt.Errorf("%w: invalid pending retirement directory (%s)", errRetirementUnknown, retirementPrivatePaths([]string{name}))
 		}
 		if _, _, err := retirementIndexPath(checkout, name, removal, !removal.legacyFormat()); err != nil {
 			if countHidden && removal.Marker != "" && retirementIndexInvisible(checkout, checkoutDir, name, removal) {
 				return nil
 			}
-			opaque = fmt.Errorf("%w: lookup pending index directory %q: %v", errRetirementUnknown, filepath.Join(checkout, name), err)
+			opaque = fmt.Errorf("%w: lookup pending index directory (%s): %v", errRetirementUnknown, retirementPrivatePaths([]string{name}), err)
 			continue
 		}
 		return nil

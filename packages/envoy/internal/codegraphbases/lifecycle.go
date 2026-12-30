@@ -338,8 +338,10 @@ func (c Consumer) gcRepoLocked(ctx context.Context, engineHash, repo string, loc
 						"CODEGRAPH_SHARED_DIR="+filepath.Join(c.Root, engine),
 						"CODEGRAPH_SHARED_CONFIG="+filepath.Join(c.Root, "shared.json"),
 						"CODEGRAPH_FETCH_LOCK_FD=3")
-					if output, cmdErr := cmd.CombinedOutput(); cmdErr != nil {
-						err = fmt.Errorf("codegraph base gc: %w: %s", cmdErr, output)
+					var output retirementOutputDigest
+					cmd.Stdout, cmd.Stderr = &output, &output
+					if cmdErr := cmd.Run(); cmdErr != nil {
+						err = fmt.Errorf("codegraph base gc: %w (output %s)", cmdErr, &output)
 					}
 				}
 			} else {

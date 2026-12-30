@@ -234,13 +234,15 @@ func matchRetirementDirectory(token string, paths []string) (observedRetirementD
 			if retirementDirectorySymlinkLoop(path, err) {
 				continue
 			}
-			return observedRetirementDirectory{}, fmt.Errorf("%w: inspect possible directory alias %q: %w", errRetirementUnknown, path, err)
+			return observedRetirementDirectory{}, fmt.Errorf("%w: inspect possible directory alias (%s): %w",
+				errRetirementUnknown, retirementPrivatePaths([]string{path}), privateRetirementError(err))
 		}
 		if observed.token != token {
 			continue
 		}
 		if match.path != "" && match.identity != observed.identity {
-			return observedRetirementDirectory{}, fmt.Errorf("%w: duplicate directory token at %q and %q", errRetirementUnknown, match.path, observed.path)
+			return observedRetirementDirectory{}, fmt.Errorf("%w: duplicate directory token at two directories (%s)",
+				errRetirementUnknown, retirementPrivatePaths([]string{match.path, observed.path}))
 		}
 		if match.path == "" {
 			match = observed
@@ -318,7 +320,7 @@ func pendingRetirementAt(queue, checkout string) (string, error) {
 			continue
 		}
 		if err != nil {
-			return "", fmt.Errorf("%w: inspect pending receipt %q: %v", errRetirementUnknown, name, err)
+			return "", fmt.Errorf("%w: inspect pending receipt %q: %v", errRetirementUnknown, name, privateRetirementError(err))
 		}
 		if record.CheckoutToken != target.token {
 			continue
@@ -436,19 +438,19 @@ func retirementGitWorktrees(ctx context.Context, common string) ([]string, error
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: enumerate Git worktrees in %q: %v", errRetirementUnknown, common, err)
+		return nil, fmt.Errorf("%w: enumerate Git worktrees (%s): %v", errRetirementUnknown, retirementPrivatePaths([]string{common}), privateRetirementError(err))
 	}
 	var paths []string
 	for _, line := range strings.Split(string(body), "\x00") {
 		if path, ok := strings.CutPrefix(line, "worktree "); ok {
 			if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-				return nil, fmt.Errorf("%w: invalid Git worktree path %q in %q", errRetirementUnknown, path, common)
+				return nil, fmt.Errorf("%w: invalid Git worktree path (%s)", errRetirementUnknown, retirementPrivatePaths([]string{path}))
 			}
 			paths = append(paths, path)
 		}
 	}
 	if len(paths) == 0 {
-		return nil, fmt.Errorf("%w: no Git worktrees returned for %q", errRetirementUnknown, common)
+		return nil, fmt.Errorf("%w: no Git worktrees returned (%s)", errRetirementUnknown, retirementPrivatePaths([]string{common}))
 	}
 	return paths, nil
 }
@@ -518,7 +520,7 @@ func retirementIndexPath(checkout, name string, removal retirementRemoval, recor
 	var mismatched string
 	for _, candidate := range names {
 		if candidate == "" || candidate == "." || candidate == ".." || filepath.Base(candidate) != candidate {
-			return "", "", fmt.Errorf("%w: invalid index alias %q", errRetirementUnknown, candidate)
+			return "", "", fmt.Errorf("%w: invalid index alias (%s)", errRetirementUnknown, retirementPrivatePaths([]string{candidate}))
 		}
 		path := filepath.Join(checkout, candidate)
 		observed, err := observeRetirementDirectory(path)
@@ -529,14 +531,15 @@ func retirementIndexPath(checkout, name string, removal retirementRemoval, recor
 			if recorded && retirementDirectorySymlinkLoop(path, err) {
 				continue
 			}
-			return "", "", err
+			return "", "", fmt.Errorf("inspect index alias (%s): %w", retirementPrivatePaths([]string{candidate}), privateRetirementError(err))
 		}
 		if recorded && observed.token != removal.DirectoryToken {
 			mismatched = path
 			continue
 		}
 		if filepath.Dir(observed.path) != checkout {
-			return "", "", fmt.Errorf("%w: index alias %q resolves outside checkout to %q", errRetirementUnknown, path, observed.path)
+			return "", "", fmt.Errorf("%w: index alias resolves outside the checkout's index directories (%s)",
+				errRetirementUnknown, retirementPrivatePaths([]string{path, observed.path}))
 		}
 		return observed.path, candidate, nil
 	}
@@ -548,7 +551,8 @@ func retirementIndexPath(checkout, name string, removal retirementRemoval, recor
 		match, err := matchRetirementDirectory(removal.DirectoryToken, candidates)
 		if err == nil {
 			if filepath.Dir(match.path) != checkout {
-				return "", "", fmt.Errorf("%w: witnessed index resolves outside checkout to %q", errRetirementUnknown, match.path)
+				return "", "", fmt.Errorf("%w: witnessed index resolves outside the checkout's index directories (%s)",
+					errRetirementUnknown, retirementPrivatePaths([]string{match.path}))
 			}
 			return match.path, filepath.Base(match.path), nil
 		}
@@ -557,7 +561,8 @@ func retirementIndexPath(checkout, name string, removal retirementRemoval, recor
 		}
 	}
 	if mismatched != "" {
-		return "", "", fmt.Errorf("%w: directory token for %q differs from the pending retirement at %q", errRetirementUnknown, mismatched, removal.DirectoryPath)
+		return "", "", fmt.Errorf("%w: directory token differs from the pending retirement (%s)",
+			errRetirementUnknown, retirementPrivatePaths([]string{mismatched, removal.DirectoryPath}))
 	}
 	return "", "", os.ErrNotExist
 }

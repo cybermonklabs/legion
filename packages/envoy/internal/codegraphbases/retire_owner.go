@@ -3,9 +3,11 @@ package codegraphbases
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"os/exec"
@@ -477,7 +479,7 @@ func retirementRoleMounts(checkout string) ([]string, error) {
 	for line := range strings.Lines(string(body)) {
 		fields := strings.Fields(line)
 		if len(fields) < 5 {
-			return nil, fmt.Errorf("%w: malformed mount view line %q", errRetirementUnknown, line)
+			return nil, fmt.Errorf("%w: malformed mount view line (%s)", errRetirementUnknown, retirementPrivateBytes([]byte(line)))
 		}
 		point, err := unescapeMountPath(fields[4])
 		if err != nil {
@@ -502,7 +504,7 @@ func unescapeMountPath(field string) (string, error) {
 		}
 		code, err := strconv.ParseUint(field[min(i+1, len(field)):min(i+4, len(field))], 8, 8)
 		if err != nil || i+4 > len(field) {
-			return "", fmt.Errorf("%w: malformed mount path %q", errRetirementUnknown, field)
+			return "", fmt.Errorf("%w: malformed mount path (%s)", errRetirementUnknown, retirementPrivatePaths([]string{field}))
 		}
 		path.WriteByte(byte(code))
 		i += 3
@@ -566,6 +568,7 @@ type verifierProcess struct {
 	input     io.WriteCloser
 	reply     io.ReadCloser
 	output    *bufio.Scanner
+	stderr    retirementOutputDigest
 }
 
 type verifierPool struct {
@@ -596,7 +599,7 @@ func (p *verifierPool) borrow(request retirementRequest, binding *retirementChec
 	}
 	if available == nil {
 		if sameCheckout == nil && replace != nil && len(p.processes) == retirementCheckoutWorkers {
-			replace.stop()
+			p.stop(replace)
 			p.processes = slices.DeleteFunc(p.processes, func(worker *verifierProcess) bool { return worker == replace })
 		}
 		if len(p.processes) < retirementCheckoutWorkers {
@@ -635,7 +638,8 @@ func (p *verifierPool) start(checkout string, binding *retirementCheckoutBinding
 	cmd.Env = append(cmd.Environ(), "CODEGRAPH_SHARED_CONFIG="+filepath.Join(p.consumer.Root, "shared.json"))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	cmd.WaitDelay = retirementReportAllowance
-	cmd.Stderr = p.consumer.Log
+	worker := &verifierProcess{checkout: checkout, root: root, identity: binding.identity, cmd: cmd}
+	cmd.Stderr = &worker.stderr
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -653,7 +657,8 @@ func (p *verifierPool) start(checkout string, binding *retirementCheckoutBinding
 	started = true
 	scanner := bufio.NewScanner(output)
 	scanner.Buffer(make([]byte, 32*1024), 4*1024*1024)
-	return &verifierProcess{checkout: checkout, root: root, identity: binding.identity, cmd: cmd, input: input, reply: output, output: scanner}, nil
+	worker.input, worker.reply, worker.output = input, output, scanner
+	return worker, nil
 }
 
 func (p *verifierPool) verify(ctx context.Context, request retirementRequest, binding *retirementCheckoutBinding) (retirementStatus, error) {
@@ -663,7 +668,7 @@ func (p *verifierPool) verify(ctx context.Context, request retirementRequest, bi
 	// The local verifier reads this process's own view: never another pod's
 	// claim, and never the sandbox route from a native owner.
 	if request.Route != retirementRouteMicroVM && (request.Route != retirementRouteSandbox || p.native != nil) {
-		return retirementStatus{}, fmt.Errorf("%w: this process's verifier cannot answer a request for route %q", errRetirementUnknown, request.Route)
+		return retirementStatus{}, fmt.Errorf("%w: this process's verifier cannot answer the requested route (%s)", errRetirementUnknown, retirementPrivateBytes([]byte(request.Route)))
 	}
 	check := func() error {
 		if p.native != nil && p.native.Path == request.Checkout {
@@ -689,7 +694,7 @@ func (p *verifierPool) verify(ctx context.Context, request retirementRequest, bi
 			worker.busy = false
 			return
 		}
-		worker.stop()
+		p.stop(worker)
 		p.processes = slices.DeleteFunc(p.processes, func(w *verifierProcess) bool { return w == worker })
 	}()
 	killed := make(chan struct{})
@@ -727,16 +732,40 @@ func (p *verifierPool) verify(ctx context.Context, request retirementRequest, bi
 
 func (p *verifierPool) close() {
 	for _, worker := range p.processes {
-		worker.stop()
+		p.stop(worker)
 	}
 }
 
-func (w *verifierProcess) stop() {
+func (p *verifierPool) stop(w *verifierProcess) {
 	_ = w.input.Close()
 	_ = w.reply.Close()
 	_ = w.cmd.Process.Kill()
 	_ = w.cmd.Wait()
 	_ = w.root.Close()
+	if w.stderr.bytes != 0 {
+		p.consumer.log("codegraph retirement-verifier stderr %s", &w.stderr)
+	}
+}
+
+type retirementOutputDigest struct {
+	hash  hash.Hash
+	bytes int64
+}
+
+func (d *retirementOutputDigest) Write(body []byte) (int, error) {
+	if d.hash == nil {
+		d.hash = sha256.New()
+	}
+	n, err := d.hash.Write(body)
+	d.bytes += int64(n)
+	return n, err
+}
+
+func (d *retirementOutputDigest) String() string {
+	if d.hash == nil {
+		return retirementPrivateBytes(nil)
+	}
+	return fmt.Sprintf("bytes=%d sha256=%x", d.bytes, d.hash.Sum(nil))
 }
 
 func validRetirementScope(name string) bool {
