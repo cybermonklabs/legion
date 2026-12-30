@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Dispatch no longer waits without end for its first read of the CI records. When the server counts
+  more records than it sends, that read gets every record and never its end. Until the next CI write,
+  the merge window could then say `Not judged: the listener's CI record revisions`, and issues were
+  not marked for new CI results. A first read that gets nothing for 8 seconds now ends, and Dispatch
+  logs one line and reads the records again after its usual wait of 1 to 30 seconds. A long read that
+  still gets records is not cut off.
+time: 2026-12-29T22:45:00Z
+custom:
+  Issue: INFRA-7052
