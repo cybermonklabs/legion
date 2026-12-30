@@ -86,8 +86,6 @@ func heldRosterServerOn(t *testing.T, options testserver.TestServerOptions) (ser
 	return served, calls, release
 }
 
-// rosterWaits counts the readers whose worker runs the fetch in flight or waits for it. A reader's own
-// goroutine can wait before its worker has joined.
 func rosterWaits(readers ...uint64) int {
 	waits := 0
 	for _, trace := range goroutinetest.Traces() {

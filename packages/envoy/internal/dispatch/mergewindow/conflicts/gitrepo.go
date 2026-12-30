@@ -136,10 +136,6 @@ type memoEntry[K comparable, V any] struct {
 	val V
 }
 
-// memoFlight is no singleflight call, since the leader computes under the locks and the slot that its
-// own goroutine holds, and a waiter leaves on its own context, or computes for itself once the
-// leader's context ended. singleflight's Do would keep each waiter until the end, and its DoChan
-// computes on a goroutine that can outlive what the leader holds.
 type memoFlight[V any] struct {
 	done chan struct{}
 	val  V

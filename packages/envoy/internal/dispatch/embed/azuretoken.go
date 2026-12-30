@@ -114,7 +114,6 @@ func (s *EntraTokenSource) held() (string, time.Duration) {
 
 func (s *EntraTokenSource) startExchange(ctx context.Context) <-chan singleflight.Result {
 	return s.exchanges.DoChan("", func() (any, error) {
-		// An exchange can end between its caller's read of the held token and this call.
 		if token, left := s.held(); left > entraRefreshMargin {
 			return token, nil
 		}

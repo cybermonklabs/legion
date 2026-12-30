@@ -267,7 +267,6 @@ func (c *GitHubSnippetFiles) Shared(
 		return GitHubSnippetFile{}, err
 	}
 	read := c.reads.DoChan(key, func() (any, error) {
-		// A read can end between its caller's look at what is kept and this call.
 		if file, held, err := look(); held {
 			return file, err
 		}

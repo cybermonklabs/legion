@@ -51,8 +51,6 @@ type cachedResponse struct {
 	stale     bool
 }
 
-// pendingResponse is no singleflight call, since a fetch marks stale the running fetches of the paths
-// that its answer outdates. singleflight shows neither the keys that run nor a call's state.
 type pendingResponse struct {
 	done   chan struct{}
 	answer proxyRead

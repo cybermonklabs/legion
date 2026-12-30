@@ -210,6 +210,14 @@ type deadlineClock interface {
 	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
 }
 
+// NewHandler serves the conflict worker's API over git repositories that it keeps in gitDir and
+// fetches from origin. A parallel of 0 is GOMAXPROCS.
+//
+// Questions that need one result at one time share its computation, by a flight of its own and not by
+// singleflight: the leader computes under the locks and the slot that its own goroutine holds, and a
+// waiter leaves on its own context, or computes for itself once the leader's context ended.
+// singleflight's Do would keep each waiter until the end, and its DoChan computes on a goroutine that
+// can outlive what the leader holds.
 func NewHandler(gitDir, origin string, parallel int) http.Handler {
 	return newHandler(gitDir, origin, parallel, false)
 }

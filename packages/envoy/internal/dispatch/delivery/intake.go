@@ -880,6 +880,9 @@ func (at commitHead) proves(list githubapp.CommitList) bool {
 // where the list proves another head or none, readAt reads the head's own commits through GitHub's
 // comparison of its base and its commit (CompareCommits), which the memo holds under that pair, so
 // two pull requests of one read whose commits are of one head and base compare once.
+//
+// Its flights are no singleflight group, which forgets a call when it ends: a caller that comes after
+// a read ended takes that read's answer, or its error.
 type CommitMessageReads struct {
 	reads    commitMessageMemo[pullRequestKey]
 	compares commitMessageMemo[comparedCommits]
@@ -895,8 +898,6 @@ type commitMessageMemo[K comparable] struct {
 	reads map[K]*commitMessageRead
 }
 
-// commitMessageRead is no singleflight call, since it keeps its answer, or its error, for the callers
-// that come after it ends. singleflight forgets a call when it ends.
 type commitMessageRead struct {
 	done chan struct{}
 	list githubapp.CommitList

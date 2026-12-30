@@ -245,7 +245,6 @@ func (c *RosterCache) keep(sent time.Time, roster RouteRoster) {
 
 func (s *Server) fetchRouteRoster(seen, now time.Time) RouteRoster {
 	fetched, _, _ := s.Rosters.fetches.Do("", func() (any, error) {
-		// A fetch can end between its caller's look at the cache and this call.
 		if built, held := s.Rosters.builtAfter(seen, now); held {
 			return built, nil
 		}
