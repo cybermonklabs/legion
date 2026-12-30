@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -165,10 +165,10 @@ func claimRead(ctx context.Context, q store.Queryer, read RunRead, outcome, code
 	return claimed, nil
 }
 
-func readRecorder(key RunKey, run oauthwire.Run) model.SpecCheckRecorder {
+func readRecorder(key RunKey, run cipheroauth.Run) model.SpecCheckRecorder {
 	return model.SpecCheckRecorder{
 		Session:   ReadSession,
-		Principal: oauthwire.ResultPrincipal(run.Repository, run.Workflow),
+		Principal: cipheroauth.ResultPrincipal(run.Repository, run.Workflow),
 		Read:      key.SpecCheckRead(),
 	}
 }
