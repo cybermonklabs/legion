@@ -305,6 +305,7 @@ test("a comment anchored in a document has one level-two heading with its subjec
     expect(pane.querySelector("[data-inbox-document-loading]")).toBeNull();
     expect(headings(), "the thread is being read").toEqual(["The retry budget"]);
 
+    await waitFor(() => expect(reads).toHaveLength(1));
     await act(async () => reads.at(-1)?.reject(new Error("the read is refused")));
     const failure = await within(pane).findByRole("alert");
     expect(headings(), "the thread's read is refused").toEqual(["The retry budget"]);
