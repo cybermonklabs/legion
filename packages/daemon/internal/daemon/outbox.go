@@ -3316,6 +3316,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				payload = started
 			}
 		}
+		establishedChildStart := found && payload.RetryFailedLaunch == nil && payload.Role == claim.RoleArchitect && payload.Claim == "" &&
+			payload.Readmission == nil && !payload.FreshSession && !payload.RuleResume &&
+			workflowStart(payload) && !claim.IsTreeRoot(issue.Key, issue.Tree) && machine.Claim().Tree == issue.Tree
+		if establishedChildStart {
+			if deferred, err := r.childStartAfterRetry(ctx, row.ID, issue, payload, machine.Claim()); deferred {
+				return err
+			}
+		}
 		recoverRetry := false
 		if payload.RetryFailedLaunch != nil {
 			if !found {
@@ -3330,16 +3338,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					return wait.Routine(wait.New("the child architect's retry has not recorded its process yet"))
 				}
 				recoverRetry = true
-			} else if retry, err := r.failedChildArchitectStart(ctx, row, issue, held, *payload.RetryFailedLaunch); err != nil || !retry {
+			} else if retry, err := r.failedChildArchitectStart(held, *payload.RetryFailedLaunch); err != nil || !retry {
 				return err
-			}
-		} else if found && row.Attempts > 0 && payload.Readmission == nil && !payload.FreshSession && !payload.RuleResume &&
-			payload.Role == claim.RoleArchitect && record.WantsChildArchitect(issue) {
-			held := machine.Claim()
-			if held.State == supervise.StateFailed && held.LastStartRow == row.ID {
-				if until, waits := supervise.LaunchRetryAt(&r.supervisor.deps, held); waits {
-					return wait.Routine(wait.Until(until, "the child architect's launch failures still fill its retry window"))
-				}
 			}
 		}
 		if finished, err := r.startOnAnotherAgentsSession(ctx, row, issue, payload, machine, found); err != nil || finished {
@@ -3352,10 +3352,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
-		// A retry keeps the architect's claim in its tree. Native task workers can
-		// legitimately run under separate tree custody while that architect works here.
+		// A same-tree child architect and its native task workers have separate custody.
 		if payload.RetryFailedLaunch == nil {
-			if err := r.stopElsewhere(ctx, issue); err != nil {
+			if err := r.stopElsewhere(ctx, issue, establishedChildStart); err != nil {
 				return err
 			}
 			if found && machine.Claim().Tree != issue.Tree {
@@ -3483,6 +3482,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		current := machine.Claim()
 		state := current.State
+		if establishedChildStart {
+			if deferred, err := r.childStartAfterRetry(ctx, row.ID, issue, payload, current); deferred {
+				return err
+			}
+		}
 		var brought error
 		releasedHold := false
 		switch {
@@ -3696,23 +3700,26 @@ func childArchitectRetryOwesProcess(held supervise.Claim, row int64, generation 
 		held.NativeTaskStartBinding == "" && held.LastStartRow == row && held.Start.Generation == generation && !held.StopHolds()
 }
 
-func (r *outbox) failedChildArchitectStart(ctx context.Context, row record.OutboxRow, issue record.Issue, held supervise.Claim, launch uint64) (bool, error) {
-	if held.State != supervise.StateFailed || held.Generation != launch || held.StopHolds() {
+// An ordinary start can still owe delivery when the architect's failure is recovered.
+func (r *outbox) childStartAfterRetry(ctx context.Context, row int64, issue record.Issue, start record.SuperviseRequest, held supervise.Claim) (bool, error) {
+	newerStart := held.LastStartRow > row && held.Locator == nil &&
+		(held.State == supervise.StateQueued || held.State == supervise.StateLaunching)
+	if held.Tree != issue.Tree || (held.State != supervise.StateFailed && !newerStart) {
 		return false, nil
 	}
-	if held.LastStartRow > 0 && held.LastStartRow < row.ID {
-		prior, err := store.ReadOnly(ctx, r.pool, "read the failed child's earlier start", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			run, err := r.records.RoleRun(ctx, tx, held.Token, issue, claim.RoleArchitect)
-			return slices.ContainsFunc(run.Queued, func(queued record.QueuedSupervise) bool {
-				return queued.ID == held.LastStartRow && queued.Request.Tree == issue.Tree && queued.Request.StartsWork()
-			}), err
-		})
-		if err != nil {
-			return false, err
-		}
-		if prior {
-			return false, wait.Routine(wait.Errorf("the child architect's retry waits for its earlier start row %d to settle", held.LastStartRow))
-		}
+	if !record.WantsChildArchitect(issue) || held.StopHolds() {
+		return true, r.owedRowDropped(ctx, issue.Key, start)
+	}
+	if start == (record.SuperviseRequest{Op: "start", Role: claim.RoleArchitect, Tree: issue.Tree,
+		Generation: start.Generation, NeedsSlot: start.NeedsSlot}) {
+		return true, nil
+	}
+	return true, wait.Routine(wait.New("the child architect's start waits for its failed claim to recover"))
+}
+
+func (r *outbox) failedChildArchitectStart(held supervise.Claim, launch uint64) (bool, error) {
+	if held.State != supervise.StateFailed || held.Generation != launch || held.StopHolds() {
+		return false, nil
 	}
 	if until, waits := supervise.LaunchRetryAt(&r.supervisor.deps, held); waits {
 		return false, wait.Routine(wait.Until(until, "the child architect's launch failures still fill its retry window"))
@@ -3827,12 +3834,12 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
 	return payload.Task == ""
 }
 
-func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
+func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue, keepsTaskTree bool) error {
 	var running []string
 	var left []string
 	for _, machine := range r.claimsOfIssue(issue.Key) {
 		tree := machine.View().Claim.Tree
-		if tree == issue.Tree {
+		if tree == issue.Tree || keepsTaskTree && tree == issue.Key {
 			continue
 		}
 		still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{})

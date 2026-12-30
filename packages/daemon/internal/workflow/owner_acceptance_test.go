@@ -312,8 +312,9 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 					starts[0].RetryFailedLaunch == nil || *starts[0].RetryFailedLaunch != uint64(n) {
 					t.Fatalf("failure %d queued the architect starts %+v, want the one plain start of LEGION-209's architect", n, starts)
 				}
-				if len(died) != 1 {
-					t.Fatalf("failure %d told the worker-died notices %+v, want one", n, died)
+				if len(died) != 1 || died[0].ChildArchitectFailure == nil ||
+					*died[0].ChildArchitectFailure != (record.ChildArchitectFailure{Generation: starts[0].Generation, Launch: uint64(n)}) {
+					t.Fatalf("failure %d told the worker-died notices %+v, want one naming the failed launch and workflow generation", n, died)
 				}
 				checkChildArchitectRetryNotice(t, "LEGION-209", []record.OutboxPayload{died[0]})
 			}

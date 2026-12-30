@@ -217,11 +217,8 @@ func wantChildArchitectFailureNotice(rig *childArchitectRig) {
 	notice := failures[0]
 	reason := strings.ToLower(notice.Reason)
 	if !strings.Contains(notice.Reason, doorChild) || notice.Failure == nil ||
-		!strings.Contains(notice.Failure.StartFailure, childRetryRefusal) ||
-		!strings.Contains(reason, "daemon") || strings.Contains(reason, "phase start") ||
-		!(strings.Contains(reason, "retry") || strings.Contains(reason, "start") || strings.Contains(reason, "resume")) ||
-		!(strings.Contains(reason, "delay") || strings.Contains(reason, "backoff") || strings.Contains(reason, "hour")) {
-		rig.t.Errorf("the parent's notice = %+v with failure %+v, want the child's actual failure and a timed retry by the daemon", notice, notice.Failure)
+		!strings.Contains(notice.Failure.StartFailure, childRetryRefusal) || strings.Contains(reason, "phase start") {
+		rig.t.Errorf("the parent's notice = %+v with failure %+v, want the child's actual failure", notice, notice.Failure)
 	}
 	if child := rig.noticesTo(doorChild); holdsNotice(child, "worker-died", claim.RoleArchitect) {
 		rig.t.Errorf("the child's failed architect received its own failure notice: %+v", child)

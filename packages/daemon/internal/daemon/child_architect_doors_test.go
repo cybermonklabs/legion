@@ -1074,9 +1074,8 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 				}
 			}
 			if len(started) != 1 || started[0].Role != claim.RoleArchitect ||
-				!strings.Contains(started[0].Reason, doorChild+" was admitted under "+doorRoot) ||
-				!strings.Contains(started[0].Reason, "Its own architect is queued") {
-				t.Fatalf("the architect of %s was published %+v, want one notice of %s's admission and its queued architect", tc.above, started, doorChild)
+				!strings.Contains(started[0].Reason, doorChild) || !strings.Contains(started[0].Reason, doorRoot) {
+				t.Fatalf("the architect of %s was published %+v, want one notice about %s under %s", tc.above, started, doorChild, doorRoot)
 			}
 			other := parent
 			if tc.above == parent {

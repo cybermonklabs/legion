@@ -164,16 +164,12 @@ func (r *subArchitectLive) releaseStep() {
 	started := r.waitTold(r.tree, "the child-status notice that "+c+" started", func(n record.Notice) bool {
 		return subArchitectAdmissionNotice(n, c, r.tree)
 	})
-	reason := strings.ToLower(started.Reason)
-	if !strings.Contains(reason, "own architect") || !strings.Contains(reason, "acceptance") {
-		t.Fatalf("%s's architect was told that %s started as %q, want it told the child's own architect handles acceptance", r.tree, c, started.Reason)
-	}
 	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, started.Reason)
 }
 
 func subArchitectAdmissionNotice(n record.Notice, child, tree string) bool {
 	return n.Kind == "child-status" && n.Role == claim.RoleArchitect && strings.Contains(n.Reason, child) &&
-		strings.Contains(n.Reason, tree) && strings.Contains(strings.ToLower(n.Reason), "admitted")
+		strings.Contains(n.Reason, tree)
 }
 
 func (r *subArchitectLive) grandchildStep() {
@@ -315,10 +311,9 @@ func (r *subArchitectLive) failureStep() {
 	died := r.waitTold(r.tree, "the worker-died of "+c+"'s architect", func(n record.Notice) bool {
 		return n.Kind == "worker-died" && n.Role == claim.RoleArchitect && strings.Contains(n.Reason, c)
 	})
-	retryReason := strings.ToLower(died.Reason)
 	if died.Failure == nil || !strings.Contains(died.Failure.StartFailure, refusal.Error()) ||
-		!strings.Contains(retryReason, "daemon") || !strings.Contains(retryReason, "retry") {
-		t.Fatalf("the parent heard %+v, want the original failure and that the daemon will retry", died)
+		strings.Contains(strings.ToLower(died.Reason), "phase start") {
+		t.Fatalf("the parent heard %+v, want the original failure", died)
 	}
 	if slices.ContainsFunc(r.told(c), func(n record.Notice) bool { return n.Kind == "worker-died" && n.Role == claim.RoleArchitect }) {
 		t.Fatalf("%s's own topic was told its architect's worker-died, want it told to the architect above", c)

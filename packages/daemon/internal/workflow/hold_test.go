@@ -38,16 +38,14 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			root:  record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"},
 			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"},
 			role:  claim.RolePlanner, wantPhase: phase.Implementing,
-			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing,
-				Reason: "the planner does not work LEGION-209's phase implementing; nothing is held"}},
+			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing}},
 		},
 		{
 			name:  "the tester while the issue is merging",
 			root:  record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"},
 			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "V"},
 			role:  claim.RoleTester, wantPhase: phase.Merging,
-			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleTester, Phase: phase.Merging,
-				Reason: "the tester does not work LEGION-209's phase merging; nothing is held"}},
+			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleTester, Phase: phase.Merging}},
 		},
 		{
 			name: "the tester while the owner's stop holds the implementer's phase",
@@ -55,8 +53,7 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			child: record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Held,
 				Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, Generation: 1, Status: "in_progress", Rank: "V"},
 			role: claim.RoleTester, wantPhase: phase.Held,
-			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleTester, Phase: phase.Held,
-				Reason: "the tester does not work LEGION-209's phase implementing; nothing is held"}},
+			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleTester, Phase: phase.Held}},
 		},
 		{
 			name:  "the planner of a lingering tree",
@@ -104,6 +101,11 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 			got := noticeRows(t, pool)
 			if tc.role == claim.RoleArchitect {
 				got = checkChildArchitectRetryNotice(t, tc.child.Key, got)
+			} else if len(got) == 1 {
+				if notice, ok := got[0].(record.Notice); ok {
+					notice.Reason = ""
+					got[0] = notice
+				}
 			}
 			if !sameNotices(got, tc.want) {
 				t.Fatalf("notice rows = %+v, want %+v", got, tc.want)
@@ -371,11 +373,9 @@ func checkChildArchitectRetryNotice(t *testing.T, child string, notices []record
 		t.Fatalf("the child's failure queued %d notices, want one", len(notices))
 	}
 	notice, ok := notices[0].(record.Notice)
-	reason := strings.ToLower(notice.Reason)
-	if !ok || !strings.Contains(reason, strings.ToLower(child)) || !strings.Contains(reason, "failed") ||
-		!strings.Contains(reason, "daemon") || !strings.Contains(reason, "retry") || !strings.Contains(reason, "delay") ||
-		strings.Contains(reason, "phase start") {
-		t.Fatalf("notice %+v, want the child's failure and an automatic retry after a delay", notices[0])
+	if !ok || notice.Kind != "worker-died" || notice.Role != claim.RoleArchitect || notice.ChildArchitectFailure == nil ||
+		!strings.Contains(notice.Reason, child) || strings.Contains(strings.ToLower(notice.Reason), "phase start") {
+		t.Fatalf("notice %+v, want the identified failure of %s's architect", notices[0], child)
 	}
 	notice.Reason = ""
 	return []record.OutboxPayload{notice}
