@@ -296,11 +296,9 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		t.Logf("observed daemon refusal: %s", daemonLine)
 		t.Logf("observed server refusal: %s", serverLine)
 	})
-	run("an old grant keeps on-demand default branch refresh", func(t *testing.T) {
-		const cacheSubject = "notifications.github.repository_cache"
-		grant := natsgrant.Daemon()
-		grant.Subscribe = slices.DeleteFunc(grant.Subscribe, func(subject string) bool { return subject == cacheSubject })
-		seed, _, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
+	run("a refused cache durable keeps on-demand default branch refresh", func(t *testing.T) {
+		const cacheCreate = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-CAPTURE-repository-cache.notifications.github.repository_cache"
+		seed, _, js, server, uri := startDaemonGrantServer(t, testnats.Release, natsgrant.Daemon(), cacheCreate)
 		createDaemonNotificationStream(t, js)
 		logs := &syncBuffer{}
 		w := grantWorkflow(t, logs)
@@ -308,13 +306,13 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		now := time.Now()
 		w.defaultBranches = newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, func() time.Time { return now })
 		if err := w.connect(t.Context(), daemonGrantConfig(uri), natsConnection{seed: seed}); err != nil {
-			t.Fatalf("connect with the old grant: %v", err)
+			t.Fatalf("connect with the cache consumer create denied: %v", err)
 		}
-		testwait.Eventually(t, "the server refusing the optional subscription", func() bool {
-			return matchingLogLine(daemonGrantServerLogs(t, server), "Subscription Violation", cacheSubject) != ""
+		testwait.Eventually(t, "the server refusing the repository cache consumer", func() bool {
+			return matchingLogLine(daemonGrantServerLogs(t, server), "Publish Violation", cacheCreate) != ""
 		})
-		testwait.Eventually(t, "the daemon noticing the refusal", func() bool {
-			return matchingLogLine(logs.String(), "level=WARN", "recheck on demand", cacheSubject) != ""
+		testwait.Eventually(t, "the daemon reporting unverified cache catch-up", func() bool {
+			return matchingLogLine(logs.String(), "level=WARN", "repository cache catch-up unverified", "open repository cache durable") != ""
 		})
 		repo := ghrepo.MustParse("acme/widgets")
 		expect := func(want string) {
@@ -669,7 +667,7 @@ func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) 
 	t.Fatalf("the server counts %d message(s) waiting for %s at the row's hang guard, want %d", waiting, name, n)
 }
 
-func startDaemonGrantServer(t *testing.T, release string, grant natsgrant.Permissions) (string, *nats.Conn, jetstream.JetStream, *testnats.ReleaseServer, string) {
+func startDaemonGrantServer(t *testing.T, release string, grant natsgrant.Permissions, publishDeny ...string) (string, *nats.Conn, jetstream.JetStream, *testnats.ReleaseServer, string) {
 	t.Helper()
 	if os.Getenv("TEST_SRCDIR") != "" {
 		binary := "TESTNATS_SERVER_" + strings.ReplaceAll(release, ".", "_")
@@ -679,17 +677,8 @@ func startDaemonGrantServer(t *testing.T, release string, grant natsgrant.Permis
 	}
 	daemonSeed, daemonPublic := testnkeys.User(t)
 	adminSeed, adminPublic := testnkeys.User(t)
-	var permissions strings.Builder
-	encoder := json.NewEncoder(&permissions)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(map[string]map[string][]string{
-		"publish":   {"allow": grant.Publish},
-		"subscribe": {"allow": grant.Subscribe},
-	}); err != nil {
-		t.Fatalf("encode the daemon permissions: %v", err)
-	}
 	server, uri := testnats.StartRelease(t, release,
-		testnats.NkeyUser{Public: daemonPublic, Permissions: strings.TrimSpace(permissions.String())},
+		testnats.NkeyUser{Public: daemonPublic, Permissions: daemonGrantPermissions(t, grant, publishDeny)},
 		testnats.NkeyUser{Public: adminPublic})
 	admin, err := natsauth.Connect([]string{uri}, adminSeed, t.Name()+" admin", nats.Timeout(5*time.Second))
 	if err != nil {
@@ -701,6 +690,24 @@ func startDaemonGrantServer(t *testing.T, release string, grant natsgrant.Permis
 		t.Fatalf("open JetStream as the admin user: %v", err)
 	}
 	return daemonSeed, admin, js, server, uri
+}
+
+func daemonGrantPermissions(t *testing.T, grant natsgrant.Permissions, publishDeny []string) string {
+	t.Helper()
+	var permissions strings.Builder
+	encoder := json.NewEncoder(&permissions)
+	encoder.SetEscapeHTML(false)
+	permissionsByAction := map[string]map[string][]string{
+		"publish":   {"allow": grant.Publish},
+		"subscribe": {"allow": grant.Subscribe},
+	}
+	if len(publishDeny) != 0 {
+		permissionsByAction["publish"]["deny"] = publishDeny
+	}
+	if err := encoder.Encode(permissionsByAction); err != nil {
+		t.Fatalf("encode the daemon permissions: %v", err)
+	}
+	return strings.TrimSpace(permissions.String())
 }
 
 func daemonGrantServerLogs(t *testing.T, server *testnats.ReleaseServer) string {

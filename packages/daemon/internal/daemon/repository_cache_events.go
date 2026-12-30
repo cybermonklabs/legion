@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
@@ -19,10 +18,25 @@ const repositoryCacheRecheckWait = 3 * time.Second
 type repositoryCacheEvent struct {
 	until    time.Time
 	previous string
+	recovery bool
 }
 
 func (event repositoryCacheEvent) needsRecheck(started time.Time, answer string) bool {
 	return started.Before(event.until) && (event.previous == "" || event.previous == answer)
+}
+
+func (event repositoryCacheEvent) schedulesRecheck(started, retryAt time.Time, answer string, checkedRecovery bool) bool {
+	return event.needsRecheck(started, answer) &&
+		(!event.recovery || !checkedRecovery && retryAt.Before(event.until))
+}
+
+type repositoryCacheRecoveryRecheck struct {
+	at    time.Time
+	until time.Time
+}
+
+func (recheck repositoryCacheRecoveryRecheck) due(now time.Time) bool {
+	return !now.Before(recheck.at) && now.Before(recheck.until)
 }
 
 func pruneRepositoryCacheEvents[Key comparable](events map[Key]repositoryCacheEvent, cutoff time.Time) {
@@ -31,20 +45,10 @@ func pruneRepositoryCacheEvents[Key comparable](events map[Key]repositoryCacheEv
 	})
 }
 
-func (w *workflowRuntime) watchRepositoryCache(conn *nats.Conn) {
-	if w.roleFiles == nil && w.defaultBranches == nil {
-		return
-	}
-	subject := listenerwire.GitHubRepositoryCacheSubject
-	if _, err := conn.Subscribe(subject, w.repositoryCacheEvent); err != nil {
-		w.log.Warn("workflow: repository cache events unavailable; recheck on demand", "subject", subject, "error", err)
-	}
-}
-
-func (w *workflowRuntime) repositoryCacheEvent(msg *nats.Msg) {
-	envelope, err := listenerwire.DecodeEnvelope(msg.Data)
-	if err != nil || envelope.Source != "github" || envelope.Topic != msg.Subject ||
-		msg.Subject != listenerwire.GitHubRepositoryCacheSubject {
+func (w *workflowRuntime) repositoryCacheEvent(subject string, data []byte, seen *repositoryCacheDeliveries, recovery bool) {
+	envelope, err := listenerwire.DecodeEnvelope(data)
+	if err != nil || envelope.Source != "github" || envelope.Topic != subject ||
+		subject != listenerwire.GitHubRepositoryCacheSubject {
 		return
 	}
 	var change listenerwire.GitHubRepositoryCacheChange
@@ -52,15 +56,15 @@ func (w *workflowRuntime) repositoryCacheEvent(msg *nats.Msg) {
 		return
 	}
 	repo, err := ghrepo.Parse("repository cache event", change.Repository)
-	if err != nil {
+	if err != nil || seen.duplicate(envelope.SourceEventID) {
 		return
 	}
 	switch {
 	case change.Branch != "" && change.RepositoryID == "" && w.roleFiles != nil:
-		w.roleFiles.invalidateHead(repo, change.Branch)
+		w.roleFiles.markHead(repo, change.Branch, recovery)
 	case change.Branch == "" && w.defaultBranches != nil:
 		if id, err := strconv.ParseUint(change.RepositoryID, 10, 64); err == nil && id != 0 {
-			w.defaultBranches.invalidate(repo, id)
+			w.defaultBranches.mark(repo, id, recovery)
 		}
 	}
 }

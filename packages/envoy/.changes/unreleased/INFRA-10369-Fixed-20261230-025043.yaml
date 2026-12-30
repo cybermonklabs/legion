@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  Envoy grants each project daemon access to a durable consumer for repository cache notices.
+time: 2026-12-30T02:50:43Z
+custom:
+  Issue: INFRA-10369

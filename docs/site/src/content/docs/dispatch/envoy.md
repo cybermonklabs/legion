@@ -71,7 +71,8 @@ notifications.github.<owner>.<repo>.body                     a pull request, rev
 
 The webhook listener also publishes on `notifications.github.repository_cache` after a branch push, repository rename or transfer, or default branch edit.
 The payload names the repository and either the exact branch that moved or the repository's GitHub ID.
-The daemon subscribes to this subject so it can recheck the affected value on demand.
+Each Legion project daemon receives this subject through a dedicated durable consumer and replays retained notices after reconnecting.
+A notice makes the affected cache entry due for a GitHub read on its next use.
 
 An agent session receives `ci`, `stream`, `readiness` and `body` topics only when its subscription
 names that kind in the kind position, the token after the repository. For example,

@@ -42,6 +42,7 @@ func TestEveryDaemonGrantRowIsAcceptedByFreshNaming(t *testing.T) {
 		"legion-go-ACME1-github", "legion-go-ACME1-wake", "legion-go-ACME1-kept", "legion-go-ACME1-private-dispatch",
 		"legion-go-ACME1-private-project", "legion-go-ACME1-private-wake",
 		"legion-go-ACME1-wake-project", "legion-go-ACME1-wake-project%2", "legion-go-acme1-answers",
+		"legion-go-ACME1-repository-cache",
 	}, names)
 }
 

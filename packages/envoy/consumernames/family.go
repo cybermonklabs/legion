@@ -83,6 +83,7 @@ const (
 	DaemonKept
 	DaemonReady
 	DaemonProject
+	DaemonRepositoryCache
 )
 
 var daemonKinds = [...]string{
@@ -98,6 +99,7 @@ var daemonKinds = [...]string{
 	DaemonKept:               "kept",
 	DaemonReady:              "ready",
 	DaemonProject:            "project",
+	DaemonRepositoryCache:    "repository-cache",
 }
 
 // DaemonConsumerName spells the fixed and logical name for a daemon intake kind.

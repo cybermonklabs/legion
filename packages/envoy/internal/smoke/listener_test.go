@@ -75,7 +75,7 @@ func TestSmoke(t *testing.T) {
 	baseURL, readImageFile, labels := startSmoke(t)
 
 	t.Run("login levels", func(t *testing.T) {
-		const released = `{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}}]}`
+		const released = `{"levels":[{"level":0,"settings":{}},{"level":1,"settings":{}},{"level":2,"settings":{}}]}`
 		offered, err := natscallout.LoginLevelsLabel()
 		if err != nil {
 			t.Fatal(err)

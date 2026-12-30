@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The daemon replays missed repository cache notices after reconnecting. If retained history is lost,
+  the affected caches refresh on use after any active GitHub rate-limit hold ends.
+time: 2026-12-30T02:50:43Z
+custom:
+  Issue: INFRA-10369
