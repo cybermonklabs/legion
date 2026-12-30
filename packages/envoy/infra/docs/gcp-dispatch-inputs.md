@@ -64,6 +64,10 @@ An empty map is the default: the component omits the variable and no repository 
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, a cap below 1, and the map with `clusterOnly`.
 A change of a cap is a change of the app's environment, so the next update rolls the app, and the window judges by the new cap from its first pass after the restart.
 
+`mergeWindowRunningHolderLimits` maps each configured repository to a duration of at least `1m`, such as `90m`. The default is empty, which disables running holders.
+A higher-ranked pull request that waits only for its current head's CI can hold lower work that would conflict with it. The limit starts at the first required check's recorded start. The bot does not take the running holder until it is ready.
+The component sets `DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS` as comma-separated `owner/name=<limit>` entries in repository name order. It rejects duplicate or unconfigured repositories and rejects the map with `clusterOnly`.
+
 `mergeWindowCIGateRepos` lists the repositories where Dispatch writes the `merge-window:held` label to match its verdict. It defaults to empty, so Dispatch writes no labels.
 The component renders the names in input order as a comma-separated `DISPATCH_MERGE_WINDOW_CI_GATE` value. Each name must be a unique member of `mergeWindowRepos`, ignoring case. The component rejects this setting with `clusterOnly`.
 Dispatch needs the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile for each listed repository at startup. If an operator removes a repository from the list, Dispatch clears the labels it last added to its open pull requests.
@@ -518,7 +522,7 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (144), among them a shared pool of 48 (`store.sharedPoolSize`), the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (52), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (143), among them a shared pool of 48 (`store.sharedPoolSize`), the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (51), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
 The delivery hub and event stream relay open their listeners only while subscribed.
 The listener and front door open none.
 With `roles`, each entry counts only its roles' pools and dedicated connections at their configured sizes.
@@ -720,10 +724,17 @@ It refuses `connectionBudget` if the sum of all role budgets and each other proc
 The refusal shows the account, naming every term, its count and its connections. It also refuses out-of-range fields, missing required budget keys, empty role names and a `previousReplicas` key that names no Deployment.
 Unset, neither variable renders and nothing is checked, and `clusterOnly` refuses it, as it refuses every input that configures Dispatch.
 
+For an apply that lowers a Deployment's possible connections, keep its `connectionBudget.roles` budget at or above the larger of its old and new demand.
+This applies to a new build, a change of `roles`, or smaller `poolSizes`.
+The component calculates per-pod demand from the new configuration.
+Old pods keep their old build, roles and pool sizes until they stop.
+Lower the budget only in a later apply, after the old pods have stopped.
+When splitting an all-role Deployment into separate API/rooms and worker Deployments, budget the old all-role pods at their old build's `dispatchConnectionsPerPod` and configured pool sizes until they stop, not at the new API pods' demand.
+
 An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
-This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 1008 in this build, the account and the `maxConnections` that covers it each grow by two `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
+This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 1001 in this build, the account and the `maxConnections` that covers it each grow by two `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
 The other Dispatch processes in this baseline are the migration runner's lock watch (1), `versions` (1) and the operator's read login (2), which are 4 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 48 (`store.sharedPoolSize`) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 58, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
@@ -748,7 +759,7 @@ connectionBudget:
   maxConnections: 900
   otherDatabases: 165
   roles:
-    server: 720 # 5 × dispatchConnectionsPerPod
+    server: 715 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: versions, count: 1, connections: 1 }
