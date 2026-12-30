@@ -123,6 +123,7 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 		"health": {serves: migrated, refusal: "Acquire from the health pool", count: func(ctx context.Context) (int, error) {
 			return pool.HealthyWithin(ctx, testwait.Margin())
 		}},
+		"background index builds":    {refusal: "Acquire from the background index builds pool", count: counting(t, pool.IndexBuilds)},
 		"GitHub bulk GraphQL":        {serves: 1, refusal: "Acquire from the GitHub bulk GraphQL pool", count: graphQL(true)},
 		"GitHub targeted GraphQL":    {serves: 1, refusal: "Acquire from the GitHub targeted GraphQL pool", count: graphQL(false)},
 		"listener: hub":              {refusal: "Dedicated", count: listener(store.ListenerApplicationPrefix + "cut")},

@@ -53,6 +53,7 @@ const (
 	githubGraphQLTargetedPool
 	documentChecksPool
 	hnswFreezeConnection
+	indexBuildsPool
 	hubListener
 	roomSyncSenderListener
 	relayListener
@@ -78,6 +79,7 @@ var poolTable = [poolKindCount]PoolRow{
 	githubGraphQLTargetedPool: {Name: "GitHub targeted GraphQL", Roles: roles.Set(roles.API | roles.Worker), Default: githubGraphQLLanePoolSize, Field: "githubGraphQLTargeted", applicationName: "dispatch-github-graphql-targeted"},
 	documentChecksPool:        {Name: "document checks", Roles: roles.All, Default: DocumentChecksPoolSize, Field: "documentChecks", applicationName: documentChecksApplicationName},
 	hnswFreezeConnection:      {Name: "HNSW freeze", Roles: roles.Set(roles.Worker), Default: HNSWFreezeConnections, Field: "hnswFreeze", applicationName: "dispatch-hnsw-freeze"},
+	indexBuildsPool:           {Name: "background index builds", Roles: roles.Set(roles.Worker), Default: IndexBuildConnections, Field: "indexBuilds", applicationName: "dispatch-background-builds"},
 	hubListener:               {Name: "listener: hub", Roles: roles.All, Default: 1, Field: "listen", applicationName: ListenerApplicationPrefix},
 	roomSyncSenderListener:    {Name: "listener: room-sync sender", Roles: roles.All, Default: 1, Field: "listen", applicationName: RoomSyncSenderApplicationPrefix},
 	relayListener:             {Name: "listener: event relay", Roles: roles.Set(roles.API), Default: 1, Field: "listen", applicationName: RelayListenerApplicationName},
@@ -94,6 +96,8 @@ func (r PoolRow) checkRoles(set roles.Set) error {
 	return nil
 }
 
+// DefaultFor is the size of the row's setting in a process of the roles that sets none: the lease
+// pool's is the lease callers the roles declare, and every other row's is its Default.
 func (r PoolRow) DefaultFor(set roles.Set) int {
 	if r.Field == "leases" {
 		return LeaseCallersFor(set)
@@ -101,11 +105,26 @@ func (r PoolRow) DefaultFor(set roles.Set) int {
 	return r.Default
 }
 
+// FloorFor is the smallest size of the row's setting that a process of the roles accepts: the
+// lease pool's is the lease callers the roles declare, the shared pool's where the roles include
+// worker is its Floor above the background index builds' pool that the setting counts there
+// (indexBuildsShare), and every other row's is its Floor.
 func (r PoolRow) FloorFor(set roles.Set) int {
 	if r.Field == "leases" {
 		return LeaseCallersFor(set)
 	}
-	return r.Floor
+	return r.Floor + r.indexBuildsShare(set)
+}
+
+// indexBuildsShare is the part of the row's setting that the background index builds' pool takes
+// (IndexBuildConnections): where the roles include worker, the shared pool's setting counts that
+// pool, which the process opens beside it, so its shared pool is the setting less those, set or
+// not, and the two hold together what the shared pool alone holds elsewhere.
+func (r PoolRow) indexBuildsShare(set roles.Set) int {
+	if r.Field == "pool" && set.Has(roles.Worker) {
+		return IndexBuildConnections
+	}
+	return 0
 }
 
 func LeaseCallersFor(set roles.Set) int {
@@ -214,7 +233,11 @@ func (s PoolSizes) Refusals(set roles.Set) []*PoolSizeError {
 			continue
 		}
 		if floor := row.FloorFor(set); *size < floor {
-			refused = append(refused, &PoolSizeError{row.Setting, fmt.Errorf("pool %s size %d is below its floor of %d", row.Name, *size, floor)})
+			reason := fmt.Sprintf("pool %s size %d is below its floor of %d", row.Name, *size, floor)
+			if share := row.indexBuildsShare(set); share != 0 {
+				reason += fmt.Sprintf(": a process whose roles include worker takes the %d connections of its background index builds out of the shared pool; raise it to %d or more, or unset it", share, floor)
+			}
+			refused = append(refused, &PoolSizeError{row.Setting, errors.New(reason)})
 		} else if *size > math.MaxInt32 {
 			refused = append(refused, &PoolSizeError{row.Setting, fmt.Errorf("pool %s size %d exceeds the maximum of %d", row.Name, *size, math.MaxInt32)})
 		}
@@ -230,13 +253,13 @@ func (s PoolSizes) effective(set roles.Set) effectivePoolSizes {
 		if set&row.Roles == 0 {
 			continue
 		}
+		size := row.DefaultFor(set)
 		if row.Configurable {
-			if size := *s.field(poolKind(kind)); size != nil {
-				sizes[kind] = *size
-				continue
+			if setting := *s.field(poolKind(kind)); setting != nil {
+				size = *setting
 			}
 		}
-		sizes[kind] = row.DefaultFor(set)
+		sizes[kind] = size - row.indexBuildsShare(set)
 	}
 	return sizes
 }
