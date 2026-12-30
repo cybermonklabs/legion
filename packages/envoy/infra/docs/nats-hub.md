@@ -2746,8 +2746,8 @@ takes the durable over within seconds of the first pod's stop (the delivery leas
 `cmd/listener/README.md`). With a listener build without the delivery lease, whose `/healthz`
 carries no `role`, the second instead waits 135 seconds to bind the durable, then exits, and is
 restarted again and again.
-The durable allows 200 deliveries of a message (`MaxDeliver`). The listener itself makes the 20th
-delivery, or a later one, the last try once its receive term is five minutes old
+The durable sets no limit on the deliveries of a message (`MaxDeliver` is -1). The listener makes the
+20th delivery, or a later one, the last try once its receive term is five minutes old
 (`cmd/listener/README.md`, "The delivery lease").
 The module's README lists the five objects the listener's name carries
 ([The session listener](../README.md#the-session-listener)).
