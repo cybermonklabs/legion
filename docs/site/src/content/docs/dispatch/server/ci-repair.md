@@ -52,11 +52,23 @@ An answer applied before the row named a version proved nothing about it, so lea
 The database moves the answer of a receipt row that names a status version only in a transaction that says it settles by the status version, which this release's settle and prune do; a Dispatch rolled back past this release leaves such a row unanswered, its context reading `ci_copy_not_applied`, until this release reads it again.
 Such a Dispatch can still claim the row, and its claim would keep the row out of every loss scan, so a claim written outside such a transaction is marked as not this release's (`claim_versioned` false), and each loss pass takes such claims back from rows that name a status version and reads them again.
 A `ci-backfill --statuses-only` answer can settle a same-second receipt when it names a sufficient status ID and its copy boundary reaches the receipt in the same copy stream incarnation.
+A read that settles a receipt records the delivery's GUID, object, and context.
+Matching receipt rows use that record across copy stream incarnations, including when GitHub redelivers after `ENVOY_CI_COPIES` is replaced.
+A status receipt stays owed until an answer proves its status version.
+A newer answer can extend that proof at the same copy boundary.
+Each row of a settled delivery keeps the answered sequence it had, so a later delivery's receipt into that incarnation takes no answer from one of them, and no other delivery reads the record.
 
 A loss range is covered once Dispatch has applied every receipt stored up to a time at or after it observed the range (phase `ready` or `finished`, with a receipt stream incarnation).
 Dispatch takes that proof only from the receipt durable `dispatch-ci-receipts` as the topology declares it, delivering every retained receipt (`DeliverAll`) with explicit acknowledgements and no delivery limit; a durable re-created with `DeliverNew`, another acknowledgement policy or a delivery limit can show a floor past receipts it never delivered or that Dispatch never applied, so no range covers until it is created as declared.
-The intake records each receipt it commits, and when the durable's acknowledgement floor passes a retained receipt it never committed, it marks the floor unproved (`ack_unproved_at`): a limit set and removed again in place leaves its moved floor behind, so no range covers until the durable is created again from the topology.
-That ledger starts where the intake's position stood when it first watched the durable, after the durable was created again, or on the first watch of this release (`ledger_from`), and the receipts below its start were never checked, so a range covers only once the receipt stream's first retained receipt is past that start: after an upgrade, create `dispatch-ci-receipts` again from the topology, or wait out the receipt stream's 72-hour retention.
+The intake records each receipt it commits and marks the acknowledgement floor unproved (`ack_unproved_at`) if it passes a receipt without a commit.
+This includes a refused receipt and a receipt that expired before the intake read it.
+Recreate the durable to start a new ledger.
+If a retained receipt would be refused again, resolve the cause or wait until it expires before you recreate the durable.
+Each proof records the stream incarnation, the durable's creation time, and the acknowledgement floor the watcher checked.
+Only commit markers from an intake that distinguishes committed receipts from refused receipts count toward that proof.
+The watcher starts a ledger at the floor it observes on first bind, after durable replacement, or when it takes over from an intake that lacks this proof (`ledger_from`).
+Coverage requires the first retained receipt to be past the start of that ledger.
+After an upgrade, recreate `dispatch-ci-receipts` from the topology or wait for the stream's 72-hour retention to advance past the start.
 Every copy the range lost was stored before that time, so its receipt was stored and applied too.
 A receipt is stored up to a minute before its copy, and each hub server's clock may be up to the 5-minute margin off the database's, so the receipt stream's clock may run ten minutes behind the copy stream's: the first proof of a range also needs `ENVOY_CI_RECEIPTS` to hold every receipt it stored from eleven minutes before the range's earliest copy, counted from the copy stream's creation for a range that starts at its first sequence; a stream that dropped a receipt stored before that time (its first retained receipt is later) leaves the range unknown, and a stream that dropped none proves it however short its age limit.
 A listener of an earlier release could store a copy and stop before its receipt, so a range covers only under the CI lane's latest activation, when that activation's generation is above the highest one at the release's migration, its control was published more than 5 minutes after that migration, and the range's earliest copy came more than 5 minutes after the activation, the margin a fact needs to count as after an activation.

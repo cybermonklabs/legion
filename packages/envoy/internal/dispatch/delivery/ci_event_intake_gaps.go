@@ -100,7 +100,8 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 	}
 	createdChanged := stored.consumerCreated != 0 && stored.consumerCreated != reading.consumerCreated
 	tooOld := reading.maxAge > 0 && !stored.behindSince.IsZero() && ruleNow.Sub(stored.behindSince) >= reading.maxAge
-	if reading.metadataOnly && reading.lastSeq <= stored.lastAppliedSeq {
+	acknowledgedSince := reading.metadataOnly && reading.ackFloor > stored.lastAppliedSeq
+	if reading.metadataOnly && (reading.lastSeq <= stored.lastAppliedSeq || acknowledgedSince) {
 		tooOld = false
 	}
 	if !createdChanged && reading.metadataOnly && reading.firstSeq > stored.lastAppliedSeq+1 {
@@ -130,6 +131,8 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 		finding.position.behindSince = now
 	} else if reading.oldestFound {
 		finding.position.behindSince = reading.oldest
+	} else if acknowledgedSince {
+		finding.position.behindSince = now
 	}
 	return finding
 }
@@ -171,30 +174,31 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 	receiptFloor := positionKey == cievidence.ReceiptsDurable
 	restart := false
 	if receiptFloor {
-		var ledgerFrom *int64
-		if stored.stored {
-			if err := tx.QueryRow(ctx, `select ledger_from from ci_event_positions where durable = $1 and worker = 0`, positionKey).Scan(&ledgerFrom); err != nil {
+		replaced := stored.stored && stored.consumerCreated != reading.consumerCreated
+		restart = finding.first || finding.recreated || replaced || reading.ackFloor < stored.lastAppliedSeq
+		if !restart {
+			if err := tx.QueryRow(ctx, `select ledger_from is null or
+				(ledger_checked_epoch, ledger_checked_consumer_created, ledger_checked_seq)
+					is distinct from (stream_epoch, consumer_created, last_applied_seq)
+				from ci_event_positions where durable = $1 and worker = 0`, positionKey).Scan(&restart); err != nil {
 				return ciGapFinding{}, nil, err
 			}
 		}
-		replaced := stored.stored && !finding.recreated && stored.consumerCreated != reading.consumerCreated
 		if replaced {
-			finding.position.lastAppliedSeq, finding.position.fetchedSeq = reading.ackFloor, reading.ackFloor
+			finding.position.fetchedSeq = reading.ackFloor
 		}
-		restart = finding.first || finding.recreated || replaced || ledgerFrom == nil
 	}
-	ackAdvance := !watchLoss && reading.ackFloor > finding.position.lastAppliedSeq
+	ackChanged := !watchLoss && (reading.ackFloor > finding.position.lastAppliedSeq ||
+		receiptFloor && restart && reading.ackFloor < finding.position.lastAppliedSeq)
 	floorUnproved := false
-	if ackAdvance && receiptFloor && !restart {
-		if from := max(finding.position.lastAppliedSeq+1, reading.firstSeq); from <= reading.ackFloor {
-			if err := tx.QueryRow(ctx, `select exists (select 1 from generate_series($2::bigint, $3::bigint) s
-				where not exists (select 1 from ci_receipt_commits c where c.stream_epoch = $1 and c.seq = s))`,
-				reading.epoch, int64(from), int64(reading.ackFloor)).Scan(&floorUnproved); err != nil {
-				return ciGapFinding{}, nil, err
-			}
+	if ackChanged && receiptFloor && !restart {
+		if err := tx.QueryRow(ctx, `select count(*) <> $3::bigint - $2::bigint + 1
+			from ci_receipt_commits where stream_epoch = $1 and seq between $2 and $3 and verified`,
+			reading.epoch, int64(stored.lastAppliedSeq+1), int64(reading.ackFloor)).Scan(&floorUnproved); err != nil {
+			return ciGapFinding{}, nil, err
 		}
 	}
-	if ackAdvance {
+	if ackChanged {
 		finding.position.lastAppliedSeq = reading.ackFloor
 		finding.position.fetchedSeq = max(finding.position.fetchedSeq, reading.ackFloor)
 		finding.position.lastAppliedPublishedAt = reading.now
@@ -264,7 +268,7 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 			where durable = $1 and worker = 0`,
 			positionKey, finding.position.epoch, int64(finding.position.fetchedSeq), int64(finding.position.lastAppliedSeq),
 			finding.position.consumerCreated, finding.position.behindSince, finding.position.lastAppliedPublishedAt, finding.recreated,
-			ackAdvance)
+			ackChanged)
 	}
 	if err != nil {
 		return ciGapFinding{}, nil, err
@@ -272,8 +276,10 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 	if receiptFloor {
 		if _, err := tx.Exec(ctx, `update ci_event_positions set
 				ledger_from = case when $2 then $4 else ledger_from end,
-				ack_unproved_at = case when $2 then null when $3 then coalesce(ack_unproved_at, clock_timestamp()) else ack_unproved_at end
-			where durable = $1 and worker = 0`, positionKey, restart, floorUnproved, int64(finding.position.lastAppliedSeq)); err != nil {
+				ack_unproved_at = case when $2 then null when $3 then coalesce(ack_unproved_at, clock_timestamp()) else ack_unproved_at end,
+				ledger_checked_epoch = $5, ledger_checked_consumer_created = $6, ledger_checked_seq = $4
+			where durable = $1 and worker = 0`, positionKey, restart, floorUnproved, int64(reading.ackFloor),
+			reading.epoch, reading.consumerCreated); err != nil {
 			return ciGapFinding{}, nil, err
 		}
 		if _, err := tx.Exec(ctx, `delete from ci_receipt_commits where stream_epoch <> $1 or seq <= $2`,

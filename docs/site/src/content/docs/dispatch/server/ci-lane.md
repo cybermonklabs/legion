@@ -190,8 +190,9 @@ When the copies are to carry every delivery again:
    A head with facts from before the activation whose status list passes 10 pages is cut on every run, so the lane cannot serve while a run lists it: until its pull request closes, or, for the last head of a merged one, 30 days after the merge.
    A lost earlier attempt of a run, or a receipt that the repair could not read, also keeps its head not whole on every run.
 
-5. Verify every Dispatch replica runs the release that supports `ci-lane serve`.
-   Verify every webhook receiver runs the listener's suite-completeness guard, `listener-ci-repairs` is bound and has folded applicable backfill answers, and every serving listener has `ENVOY_CI_VERIFY` off.
+5. Verify every Dispatch replica runs the release that records CI settlements by delivery and can prove receipt coverage.
+   Verify every webhook receiver stores the lane message and its receipt before writing the CI record, including when the record write is refused.
+   Verify every receiver runs the listener's suite-completeness guard, `listener-ci-repairs` is bound and has folded applicable backfill answers, and every serving listener has `ENVOY_CI_VERIFY` off.
    Keep verification on until the guarded listener is deployed:
    the verify loop cannot answer after the switch, and an unguarded listener can announce an incomplete head.
 
@@ -200,6 +201,38 @@ When the copies are to carry every delivery again:
    This switches the results endpoints, check-state settling, merge decisions and, for a head that the record reads whole, the dashboard's GitHub proxy to the stored evidence, and stops both legacy CI polling loops without deploying a release.
    A new activation does not inherit the switch.
    Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies, then set `ENVOY_CI_VERIFY=on` again on every serving listener.
+
+   `serve` exits 2 and leaves the current mode in place for any refusal below.
+   It exits 1 if it cannot reach the database or NATS.
+
+   - Another operation holds the lane control lock or is updating the record of receipts stored after their copies.
+     Retry after the operation finishes.
+
+   - Generation `<N>` is not the latest activation, or it has no completed full backfill.
+     Read `ci-lane status` and run the full backfill for the latest activation.
+
+   - The activation was not published more than 5 minutes after the receipt-first migration, or its generation is at or below the one recorded at migration.
+     Suspend the lane, activate it again, and run the full backfill.
+
+   - A listener stored a receipt without `receipt_first` during the activation or within 5 minutes before it.
+     Roll that listener forward, then suspend the lane.
+     Wait more than 5 minutes after the last such listener stops before you activate and run a full backfill.
+
+   - The intake has no verified position for this stream, durable, and acknowledgement floor, or the ledger has yet to reach every receipt the stream holds.
+     Wait for the new intake to catch up, and check the [CI intake](/legion/dispatch/server/ci-intake/) metrics if it does not.
+
+   - `ENVOY_CI_RECEIPTS` retains no receipt.
+     `serve` reports `UNKNOWN` until a receipt is stored and applied.
+
+   - The intake parked a receipt during or after the current activation (`ci_event_parked`).
+     Resolve the parked receipt or start a new activation and run the full backfill again.
+
+   - `dispatch-ci-receipts` differs from the durable declared by the topology, or its acknowledgement floor passed a receipt the intake never committed.
+     Recreate the durable from the topology.
+     If the stream still retains a receipt that would be refused again, resolve the cause or wait for the receipt to expire before you recreate the durable.
+
+   - The ledger starts at or after the first receipt the stream retains.
+     Recreate the durable from the topology or wait until the stream's 72-hour retention advances past the start of the ledger.
 
 ## Before the first serve
 

@@ -24,7 +24,9 @@ const (
 	laneStartCoverEffect = "ci_lane_start_cover"
 )
 
-const laneControlLock = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
+const laneControlKey = `hashtext('ci_lane_controls')`
+const laneControlLock = `select pg_advisory_xact_lock(` + laneControlKey + `)`
+const tryLaneControlLock = `select pg_try_advisory_xact_lock(` + laneControlKey + `)`
 
 func lockLaneControls(ctx context.Context, tx pgx.Tx) error {
 	return store.ExecLockWait(ctx, tx, laneControlLock)

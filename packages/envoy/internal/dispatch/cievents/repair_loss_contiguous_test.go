@@ -78,8 +78,9 @@ func TestALossRangeWaitsForARetainedCopyHandedBackBelowTheAppliedPosition(t *tes
 		state, err := client.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
 		return state, err == nil && state.AckFloorStreamSeq == receipt.StreamSeq
 	})
-	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,consumer_created,ledger_from)
-		values ($1,0,$2,$3,now(),now(),$4,0)`, cievidence.ReceiptsDurable, receiptInfo.Epoch, int64(receipt.StreamSeq), receipts.Created); err != nil {
+	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,
+		consumer_created,ledger_from,ledger_checked_epoch,ledger_checked_consumer_created,ledger_checked_seq)
+		values ($1,0,$2,$3,now(),now(),$4,0,$2,$4,$3)`, cievidence.ReceiptsDurable, receiptInfo.Epoch, int64(receipt.StreamSeq), receipts.Created); err != nil {
 		t.Fatal(err)
 	}
 	if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 8}); err != nil {

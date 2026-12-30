@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -480,24 +481,26 @@ func TestMeasuredLossesAcrossAnAppliedCopyStaySeparate(t *testing.T) {
 }
 
 // The intake's position for the receipt durable follows the broker's acknowledgement floor, and the
-// floor moves past a receipt the intake never committed when a delivery limit drops it or a durable
-// is re-created at the tail. So the intake keeps a ledger of the receipts it commits
-// (ci_receipt_commits) and the floor at which that ledger starts (ledger_from): it starts when the
-// position is first written, when the durable is created again, and on the first watch of a position
-// a build before this one wrote, with no check of the receipts below it. Each later floor that passes
-// a retained receipt with no commit marks the position unproved (ack_unproved_at) until the durable
-// is created again; a floor that passes only committed receipts, or receipts gone from the stream,
-// proves nothing wrong.
+// floor moves past a receipt the intake never committed when a delivery limit drops it, a durable
+// is re-created at the tail, or the stream drops it before the intake reads it. So the intake keeps
+// a ledger of the receipts it commits (ci_receipt_commits) and the floor at which that ledger
+// starts (ledger_from): it starts when the position is first written, when the durable is created
+// again, and on the first watch of a position a build before this one wrote, with no check of the
+// receipts below it. Each later floor that passes a receipt with no commit marks the position
+// unproved (ack_unproved_at) until the durable is created again, whether or not the stream still
+// retains that receipt: a receipt a purge or the retention removed before the intake read it is the
+// one case the ledger has to report. A floor that passes only committed receipts proves nothing
+// wrong.
 // Mutants: the floor trusted without the commits (the dropped receipt 6 leaves the floor proved;
-// fails); expired receipts counted as dropped (fails); a re-created durable keeping the mark or the
-// old ledger start (fails); a position from an earlier build checked against an empty ledger (it is
-// marked unproved; fails).
+// fails); receipts gone from the stream left out of the check (the purged receipts 9 and 10 leave
+// the floor proved; fails); a re-created durable keeping the mark or the old ledger start (fails);
+// a position from an earlier build checked against an empty ledger (it is marked unproved; fails).
 func TestAReceiptFloorPastAnUncommittedReceiptIsUnproved(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	ctx := t.Context()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	reading := ciStreamReading{epoch: 900, consumerCreated: 41, firstSeq: 1, lastSeq: 20, delivered: 2, ackFloor: 2, now: now}
+	reading := ciStreamReading{epoch: 900, consumerCreated: 41, firstSeq: 1, lastSeq: 20, ackFloor: 2, now: now, metadataOnly: true}
 	watch := func() {
 		t.Helper()
 		if _, _, err := watchCIPosition(ctx, pool, cievidence.ReceiptsDurable, func(context.Context) (ciStreamReading, error) {
@@ -508,7 +511,7 @@ func TestAReceiptFloorPastAnUncommittedReceiptIsUnproved(t *testing.T) {
 	}
 	commit := func(seqs ...int64) {
 		t.Helper()
-		if _, err := pool.Exec(ctx, `insert into ci_receipt_commits (stream_epoch, seq) select 900, unnest($1::bigint[])`, seqs); err != nil {
+		if _, err := pool.Exec(ctx, `insert into ci_receipt_commits (stream_epoch, seq, verified) select 900, unnest($1::bigint[]), true`, seqs); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -536,10 +539,13 @@ func TestAReceiptFloorPastAnUncommittedReceiptIsUnproved(t *testing.T) {
 		t.Fatalf("a floor that passed only committed receipts 3 and 4 is unproved")
 	}
 	commit(5)
+	if _, err := pool.Exec(ctx, `insert into ci_receipt_commits (stream_epoch, seq) values (900, 6)`); err != nil {
+		t.Fatal(err)
+	}
 	reading.ackFloor = 6
 	watch()
 	if unproved, _ := state(); !unproved {
-		t.Errorf("a floor that passed receipt 6, which the intake never committed, is proved")
+		t.Errorf("a floor that passed receipt 6 with only a legacy commit marker is proved")
 	}
 	reading.consumerCreated, reading.ackFloor = 42, 8
 	watch()
@@ -549,16 +555,123 @@ func TestAReceiptFloorPastAnUncommittedReceiptIsUnproved(t *testing.T) {
 	reading.firstSeq, reading.ackFloor = 11, 12
 	commit(11, 12)
 	watch()
-	if unproved, _ := state(); unproved {
-		t.Errorf("a floor that passed committed receipts 11 and 12 and receipts 9 and 10 gone from the stream is unproved")
+	if unproved, _ := state(); !unproved {
+		t.Errorf("a floor that passed receipts 9 and 10, gone from the stream with no commit of either, is proved")
 	}
-	if _, err := pool.Exec(ctx, `update ci_event_positions set ledger_from = null where durable = $1`, cievidence.ReceiptsDurable); err != nil {
+	reading.consumerCreated, reading.ackFloor = 43, 12
+	watch()
+	if unproved, from := state(); unproved || from != 12 {
+		t.Fatalf("the durable created again left unproved %t and the ledger starting at %d, want proved from its floor 12", unproved, from)
+	}
+	reading.firstSeq, reading.ackFloor = 20, 14
+	commit(13, 14)
+	watch()
+	if unproved, _ := state(); unproved {
+		t.Errorf("a floor that passed committed receipts 13 and 14, both gone from the stream, is unproved")
+	}
+	if _, err := pool.Exec(ctx, `update ci_event_positions set last_applied_seq = 15, fetched_seq = 15
+		where durable = $1 and worker = 0`, cievidence.ReceiptsDurable); err != nil {
 		t.Fatal(err)
 	}
-	reading.ackFloor = 15
+	reading.ackFloor = 16
 	watch()
-	if unproved, from := state(); unproved || from != 15 {
-		t.Errorf("the first watch of a position an earlier build wrote left unproved %t and the ledger starting at %d, want proved from the floor 15", unproved, from)
+	if unproved, from := state(); unproved || from != 16 {
+		t.Errorf("the first watch after an earlier build advanced the position left unproved %t and ledger start %d, want a restart at the observed floor 16", unproved, from)
+	}
+}
+
+func TestReceiptIntakeUpgradesOnlyAValidLegacyCommitMarker(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
+	ctx := t.Context()
+	makeDedicatedTestStream(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsSubjects)
+	makeDedicatedTestConsumer(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsSubjects)
+	stream, err := r.js.StreamInfo(cievidence.ReceiptsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := r.js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := laneReceipt("valid-with-legacy-marker", 91, 1)
+	if seq := r.publish(valid); seq != 1 {
+		t.Fatalf("the valid receipt was stored at %d, want its legacy marker's sequence 1", seq)
+	}
+	stored, err := r.js.GetMsg(cievidence.ReceiptsStream, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	result, err := cievents.ApplyAlone(ctx, tx, r.registry, cievents.Raw{
+		Stream: cievidence.ReceiptsStream, Subject: stored.Subject, Data: stored.Data,
+		StreamEpoch: stream.Created.UnixMicro(), StreamSeq: 1, PublishedAt: stored.Time,
+	})
+	if err != nil || result.Err != nil || len(result.Applied) != 1 {
+		t.Fatalf("apply the receipt before its first acknowledgement: %+v, %v", result, err)
+	}
+	if _, err := tx.Exec(ctx, `insert into ci_receipt_commits (stream_epoch, seq) values ($1, 1), ($1, 2)`,
+		stream.Created.UnixMicro()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	intake, _ := r.startLane(cievidence.ReceiptsDurable)
+	requireFloor := func(seq uint64, wantUnproved bool) {
+		t.Helper()
+		r.awaitLane(intake, seq, consumer.Created)
+		var unproved, checked bool
+		var from int64
+		if err := r.pool.QueryRow(ctx, `select ack_unproved_at is not null, ledger_from,
+			(ledger_checked_epoch, ledger_checked_consumer_created, ledger_checked_seq) is not distinct from ($2::bigint, $3::bigint, $4::bigint)
+			from ci_event_positions where durable = $1 and worker = 0`, cievidence.ReceiptsDurable, stream.Created.UnixMicro(),
+			consumer.Created.UnixMicro(), int64(seq)).Scan(&unproved, &from, &checked); err != nil {
+			t.Fatal(err)
+		}
+		if from != 0 || !checked || unproved != wantUnproved {
+			t.Fatalf("at floor %d the ledger starts at %d, checked=%t, unproved=%t, want a start at 0, checked=true, unproved=%t", seq, from, checked, unproved, wantUnproved)
+		}
+	}
+	requireFloor(1, false)
+	refused := laneReceipt("refused-with-legacy-marker", 92, 2)
+	refused.DedupeKey = valid.DedupeKey
+	if seq := r.publish(refused); seq != 2 {
+		t.Fatalf("the refused receipt was stored at %d, want its legacy marker's sequence 2", seq)
+	}
+	requireFloor(2, true)
+}
+
+func TestAReceiptFloorPastAParkedReceiptIsUnproved(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
+	makeDedicatedTestStream(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsSubjects)
+	makeDedicatedTestConsumer(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsSubjects)
+	consumer, err := r.js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := laneReceipt("undecodable-receipt", 91, 1)
+	seq := r.publishRaw(receipt.Topic, receipt.SourceEventID, []byte("{"))
+	intake, _ := r.startLane(cievidence.ReceiptsDurable)
+	r.awaitLane(intake, seq, consumer.Created)
+
+	var unproved bool
+	var reason string
+	if err := r.pool.QueryRow(t.Context(), `select p.ack_unproved_at is not null, parked.reason
+		from ci_event_positions p join ci_event_parked parked on parked.stream_epoch = p.stream_epoch and parked.stream_seq = $2
+		where p.durable = $1 and p.worker = 0`, cievidence.ReceiptsDurable, int64(seq)).Scan(&unproved, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if reason != cievents.ParkedUndecodable {
+		t.Fatalf("receipt %d was parked as %q, want %q", seq, reason, cievents.ParkedUndecodable)
+	}
+	if !unproved {
+		t.Errorf("a floor that acknowledged parked receipt %d is proved", seq)
 	}
 }
 
