@@ -53,9 +53,9 @@ selects "$(doc_of Service stub-chat)" "$(printf '  template:\n    metadata:\n   
   fail "the stand-in's certificate did not go into ConfigMap stub-chat-cert"
 dispatch=$(doc_of Deployment dispatch)
 for want in '- name: DISPATCH_COMMAND_BAR_MODEL_KIND|  value: anthropic' "- name: DISPATCH_COMMAND_BAR_MODEL_ENDPOINT|  value: https://stub-chat.$ns.svc:8444/command-bar" \
-  '- name: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT|  value: grok-4.7' '- name: DISPATCH_COMMAND_BAR_MODEL_KEY_FILE|  value: /var/run/secrets/stub-chat/token' \
-  '- name: DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE|  value: "1000000"' \
-  '- name: DISPATCH_MODEL_DEPLOYMENT_QUOTAS|  value: grok-4.7=1000000' '- name: SSL_CERT_DIR|  value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store' \
+  '- name: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT|  value: claude-opus-5-5' '- name: DISPATCH_COMMAND_BAR_MODEL_KEY_FILE|  value: /var/run/secrets/stub-chat/token' \
+  '- name: DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE|  value: "200000"' \
+  '- name: SSL_CERT_DIR|  value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store' \
   '- name: DISPATCH_REWRITE_DEFINE_MODEL_KIND|  value: anthropic' "- name: DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT|  value: https://stub-chat.$ns.svc:8444" \
   '- name: DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT|  value: claude-opus-5-5' '- name: DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE|  value: /var/run/secrets/stub-chat/token' \
   '- name: DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE|  value: "200000"'; do
@@ -64,6 +64,8 @@ for want in '- name: DISPATCH_COMMAND_BAR_MODEL_KIND|  value: anthropic' "- name
 done
 ! grep -qE 'DISPATCH_REWRITE_DEFINE_MODEL_(API_VERSION|SCOPE)' <<<"$dispatch" ||
   fail "the copy's Dispatch sets an api-version or a scope for Rewrite and Define's anthropic group, which production sets none of: $(grep -A1 DISPATCH_REWRITE_DEFINE <<<"$dispatch")"
+! grep -q -- '- name: DISPATCH_MODEL_DEPLOYMENT_QUOTAS' <<<"$dispatch" ||
+  fail "the copy's Dispatch sets a deployment's quota, which production sets none of: $(grep -A1 DISPATCH_MODEL_DEPLOYMENT_QUOTAS <<<"$dispatch")"
 ! grep -qE -- '- name: DISPATCH_(ANSWERER|CHAT_|AZURE_CHAT_)' <<<"$dispatch" ||
   fail "the copy's Dispatch sets a setting of the answerer the command bar's model group replaced, which the server reads no longer: $(grep -A1 -E 'DISPATCH_(ANSWERER|CHAT_|AZURE_CHAT_)' <<<"$dispatch")"
 { grep -A2 -- '- name: stub-chat-cert' <<<"$dispatch" | grep -q 'name: stub-chat-cert' &&

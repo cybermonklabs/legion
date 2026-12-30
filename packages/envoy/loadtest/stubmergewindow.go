@@ -147,7 +147,7 @@ func (s *stubMergeWindow) answer(r *http.Request) (int, any, int) {
 		}
 		return http.StatusOK, map[string]any{"answers": answers}, len(req.Pairs)
 	default:
-		return http.StatusNotImplemented, "the stand-in answers only the conflict and forward-merge questions; the merge bot's staging is no mode production runs", 0
+		return http.StatusNotImplemented, "the stand-in answers only the conflict and forward-merge questions; the merge bot's staging is no mode the copy runs", 0
 	}
 }
 

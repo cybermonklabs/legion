@@ -222,7 +222,8 @@ func testShapeTable() map[string]any {
 		"ladders":            map[string]any{"shared": []any{"db-custom-96-638976"}, "alone": []any{"db-custom-64-425984", "db-custom-96-638976"}},
 		"ladder_disk_limits": map[string]any{"db-custom-64-425984": withLimits(map[string]any{}), "db-custom-96-638976": withLimits(map[string]any{})},
 		"fleet": map[string]any{"name": "sized", "args": []any{"--layout", "split", "--api-replicas", "4"}, "places": 6,
-			"larger": map[string]any{"name": "larger", "args": []any{"--layout", "split", "--api-replicas", "6", "--sql-proxy-cpu", "4"}, "places": 4}},
+			"differences": []any{"a worker has more CPUs than production's"},
+			"larger":      map[string]any{"name": "larger", "args": []any{"--layout", "split", "--api-replicas", "6", "--sql-proxy-cpu", "4"}, "places": 4}},
 	}
 }
 
@@ -787,7 +788,7 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			claim = map[string]any{"basis": "hub_claim_bytes", "bytes": n, "claim_gi": 0}
 		}
 		shapeRec := map[string]any{"dispatch_env": env, "production_env": production, "hub_claim": claim,
-			"index_upkeep": map[string]any{"in_build": len(production) > 0, "rebuilder_started": len(production) > 0}}
+			"index_upkeep": map[string]any{"in_build": argAfter(a, "--run-kind") != string(shapeKindControl), "rebuilder_started": argAfter(a, "--run-kind") != string(shapeKindControl)}}
 		if j.outcome == "late-at-start" {
 			shapeRec["late"] = map[string]any{"cause": "own_steps", "at": f.clock.now(), "start_by": argAfter(a, "--start-by")}
 		}
@@ -1807,7 +1808,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-copy-time", "2h", "-clone", "10m", "-warmup", "30m", "-window", "1h", "-scope-bytes", "3.6e12", "-cold-read-rate", "2e9",
 		"-prewarm-duration", "20m", "-prewarm-at", "5m", "-harness-loadgen", filepath.Join(root, "loadgen"),
 		"-degraded-mark-evidence", file("request-lines.log", []byte(evidence)), "-rules-seed-dsn-file", file("seed.dsn", []byte("postgres://example.invalid/seed\n")),
-		"-named-changes", file("named-changes.json", []any{}), "-server-commit", testFullServerCommit, "-repo", filepath.Join(root, "repository"),
+		"-named-changes", file("named-changes.json", []any{}), "-version-pass", "off", "-server-commit", testFullServerCommit, "-repo", filepath.Join(root, "repository"),
 		"-neighbour-schema-args", file("neighbour-schema-args.json", []string{"-schema-at", testFullServerCommit}),
 		"-recall-launcher", "-recall-goarch", "amd64", "-recall-build-lock", filepath.Join(root, "build.lock"),
 		"-recall-root-issue", "EXAMPLE-1", "-issue", "EXAMPLE-2",
@@ -1993,7 +1994,7 @@ func testStoreCampaign(t *testing.T, table map[string]any) *campaign {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &campaign{table: read, st: &campaignState{Config: campaignConfig{Warmup: campaignDuration(30 * time.Minute), Window: campaignDuration(time.Hour),
+	return &campaign{table: read, st: &campaignState{Config: campaignConfig{VersionPass: "off", Warmup: campaignDuration(30 * time.Minute), Window: campaignDuration(time.Hour),
 		Headroom: []string{"1.2", "1.5"}, HeadroomDuration: campaignDuration(15 * time.Minute), PrewarmDuration: campaignDuration(20 * time.Minute),
 		ScopeBytes: campaignPerShape{All: 3.6e12}, ColdReadRate: campaignPerShape{All: 2e9},
 		PrewarmSessionMiBps: campaignSessionMiBps, PrewarmProbeMs: campaignProbeMs, Hub: &hub}}}

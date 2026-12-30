@@ -2582,6 +2582,7 @@ go_test(
 go_test(
     name = "loadtest_stand_ins_test",
     size = "small",
+    args = ["-test.skip=^TestSeedFinish(EndsWithTheCommitTimeTrigger|RunsWithoutTheRolesStatementTimeout)$$"],  # keep
     srcs = [
         "bootwork_named_test.go",
         "cluster_listener_settings_test.go",

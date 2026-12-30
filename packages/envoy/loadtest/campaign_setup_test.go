@@ -51,6 +51,8 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 			}
 		}, "--private-projects none alone, and it must be given. The copy finds by itself the projects that were private at the recovery point; for one switched to private since, restore from a newer recovery point"},
 		{"a warm-up under 30 minutes", func(c *testCampaign) { c.start[slices.Index(c.start, "-warmup")+1] = "29m" }, "-warmup"},
+		{"no value of the version pass", func(c *testCampaign) { c.start = dropFlags(c.start, "-version-pass") }, "-version-pass is required"},
+		{"a version pass neither on nor off", func(c *testCampaign) { c.start = append(c.start, "-version-pass", "yes") }, "-version-pass \"yes\""},
 		{"no session read rate", func(c *testCampaign) { c.start = append(c.start, "-prewarm-session-mibps", "0") }, "-prewarm-session-mibps"},
 		{"no scope bytes for every run", func(c *testCampaign) { c.start[slices.Index(c.start, "-scope-bytes")+1] = "prod-32=3.6e12" }, "-scope-bytes"},
 		{"no neighbour tier with a shape alone", func(c *testCampaign) { c.start[slices.Index(c.start, "-neighbour-tier")+1] = "" }, "-neighbour-tier"},
@@ -508,7 +510,7 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 	settings := func(memory, cpus, scope, sessions string) map[string]string {
 		return map[string]string{"DISPATCH_MEANING_GRAPH_BUILD_MEMORY": memory, "DISPATCH_MEANING_GRAPH_BUILD_CPUS": cpus,
 			"DISPATCH_MEANING_GRAPH_BUILD_WORKERS": "0",
-			"DISPATCH_MEANING_PREWARM_SCOPE":       scope, "DISPATCH_MEANING_PREWARM_SESSIONS": sessions}
+			"DISPATCH_MEANING_PREWARM_SCOPE":       scope, "DISPATCH_MEANING_PREWARM_SESSIONS": sessions, "DISPATCH_VERSION_PASS": "off"}
 	}
 	for _, tc := range []struct {
 		shape string
@@ -551,7 +553,10 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(args, "--production-env") || slices.Contains(args, "--dispatch-env") {
+	if got, want := pairs(args, "--production-env"), map[string]string{"DISPATCH_VERSION_PASS": "off"}; !maps.Equal(got, want) {
+		t.Errorf("the base's control takes --production-env %v, want %v alone: its build runs the version pass too, and no other setting of the head's shape is its own", got, want)
+	}
+	if slices.Contains(args, "--dispatch-env") {
 		t.Errorf("the base's control takes settings of the head's build: %v", args)
 	}
 }
