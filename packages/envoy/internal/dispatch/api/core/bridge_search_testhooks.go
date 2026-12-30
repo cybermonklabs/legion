@@ -649,8 +649,6 @@ const SuggestionOtherProjectCountForTest = suggestionOtherProjectCount
 
 var WindowItemUUIDForTest = windowItemUUID
 
-var WindowItemUUIDOfForTest = windowItemUUIDOf
-
 var WithSearchTraceForTest = WithSearchTrace
 
 const (

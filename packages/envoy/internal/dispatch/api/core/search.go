@@ -161,12 +161,8 @@ var searchFusedSQL = fmt.Sprintf(`fused as (
 
 var (
 	windowOwnerUUID = store.CanonicalUUID(`split_part(e.id, '#', 1)`)
-	windowItemUUID  = windowItemUUIDOf("e")
+	windowItemUUID  = store.CanonicalUUID("split_part(split_part(e.id, '#', 1), '/', 2)")
 )
-
-func windowItemUUIDOf(alias string) string {
-	return store.CanonicalUUID("split_part(split_part(" + alias + ".id, '#', 1), '/', 2)")
-}
 
 var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
@@ -1700,7 +1696,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
-	bound, _ := s.SearchBounds(ctx)
+	bound, keywordBound := s.SearchBounds(ctx)
 	boundClock := parameters.boundClock()
 	deadline := boundClock.Now().Add(bound)
 	tx, err := s.BeginMeaningRead(ctx, parameters, deadline.Sub(boundClock.Now()))
@@ -1761,6 +1757,9 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		statement, shape, degraded = parameters.keywordStatement(), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
 		arguments = searchQueryArguments(ctx, parameters)
 		parameters.noteShape(ctx, shape)
+		if parameters.Versions != nil {
+			bound, deadline = bound+keywordBound, deadline.Add(keywordBound)
+		}
 	} else {
 		SearchTraceOf(ctx).noteVectorSet(identity)
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)

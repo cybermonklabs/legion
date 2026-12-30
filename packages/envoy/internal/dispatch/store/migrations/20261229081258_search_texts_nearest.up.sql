@@ -6,7 +6,9 @@
 --
 -- It compares every text. It orders by the distance plus 0, which no vector index can serve,
 -- because the walk of such an index is approximate and can miss a text. A text whose distance is
--- not a number, as that of a zero vector, is left out, as a vector index leaves it out.
+-- not a number, as that of a zero vector, is left out, as a vector index leaves it out. Texts at
+-- one distance come in the order of their ids: from parallel workers they would come in another
+-- order each time, and a search that stops among them would keep other texts each time.
 --
 -- The comparison is a function so that PostgreSQL plans it by itself, with parallel workers. A
 -- vector lies out of its row, so reading it is most of the work, and the planner's estimate leaves
@@ -31,7 +33,7 @@ begin
               from public.embeddings x
              where x.kind = p_kind and x.embedding is not null and x.model = p_model and x.embedded_at <= p_by
                and (p_project is null or x.project_key = p_project)
-             order by (x.embedding <=> p_query) + 0
+             order by (x.embedding <=> p_query) + 0, x.id
             offset 0) compared
      where compared.distance < 'NaN';
 end

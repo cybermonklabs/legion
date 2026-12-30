@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -88,6 +89,29 @@ func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 	}
 }
 
+func TestTextsAtOneDistanceAreComparedInTheOrderOfTheirIDs(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	identity, at := (&apitest.FakeEmbedder{}).Identity(), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+		select 'issue', 'TIE-' || n, 'text', 'hash', 'hash', $1, case when n % 50 = 0 then $4::vector else $3::vector end, $2 from generate_series(1000, 1199) n order by md5(n::text)`,
+		identity, at, embed.Literal(apitest.AngledVector(0.5, 2)), embed.Literal(apitest.QueryVector())); err != nil {
+		t.Fatal(err)
+	}
+	const ids = `select array_agg(c.id) from public.search_texts_nearest('issue', $1, $2, null, $3::vector) c`
+	const sorted = `select array_agg(id order by embedding <=> $3::vector, id) from embeddings where kind = 'issue' and model = $1 and embedded_at <= $2`
+	var got, want []string
+	for sql, into := range map[string]*[]string{ids: &got, sorted: &want} {
+		if err := database.Pool.QueryRow(t.Context(), sql, identity, at, embed.Literal(apitest.QueryVector())).Scan(into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(want) != 200 || !slices.Equal(got, want) {
+		t.Errorf("200 texts at two distances are compared in the order\n%v\nwant the nearer first and those at one distance by id\n%v", got, want)
+	}
+}
+
 func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
@@ -162,30 +186,53 @@ func (d *wordsAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data p
 func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
-	ahead := &wordsAhead{StatementCounter: &apitest.StatementCounter{}}
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: built.database, Tracer: ahead,
-		Clock:    clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(ahead.ahead.Load())) }),
-		Embedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: apitest.QueryVector()}}})
-	bound, _ := served.SearchBoundsAtACut()
-	ahead.by = bound / 2
-	searchStatementSent(t, ahead.StatementCounter, handler,
-		testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {built.project}}.Encode(), built.cut), built.cut.String(),
-		"meaning statements", func(sql string) bool { return strings.Contains(sql, "meaning_ask_candidates") }, cutRoutedPageCheck(0))
-	left := time.Duration(-1)
-	for _, sent := range ahead.Sent {
-		if strings.Contains(sent.Sql, "meaning_ask_candidates") {
-			break
-		}
-		if text, set := strings.CutPrefix(sent.Sql, "set local statement_timeout = "); set {
-			milliseconds, err := strconv.Atoi(text)
-			if err != nil {
-				t.Fatalf("read the timeout of %q: %v", sent.Sql, err)
+	for _, c := range []struct {
+		name, page string
+		failure    error
+	}{
+		{name: "the query is embedded", page: "meaning_ask_candidates"},
+		{name: "the embedding fails", page: "text_standing as materialized", failure: errors.New("the model service refused the query")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ahead := &wordsAhead{StatementCounter: &apitest.StatementCounter{}}
+			handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: built.database, Tracer: ahead,
+				Clock:    clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(ahead.ahead.Load())) }),
+				Embedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: apitest.QueryVector()}, Err: c.failure}})
+			bound, keywordBound := served.SearchBoundsAtACut()
+			ahead.by = bound / 2
+			most, degraded := bound-ahead.by, ""
+			if c.failure != nil {
+				most, degraded = most+keywordBound, contracts.SearchDegradedEmbedderUnavailable
 			}
-			left = time.Duration(milliseconds) * time.Millisecond
-		}
-	}
-	if most := bound - ahead.by; left > most || left < most/2 {
-		t.Errorf("after a ranking of the words that took %s of the %s of its search, the search's own statement may take %s, want what is left, at most %s", ahead.by, bound, left, most)
+			isPage := func(sql string) bool {
+				return strings.Contains(sql, c.page) && !strings.Contains(sql, "'standing', (select")
+			}
+			searchStatementSent(t, ahead.StatementCounter, handler,
+				testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "project": {built.project}}.Encode(), built.cut), built.cut.String(),
+				"statements of the page", isPage, func(answer displaymodel.SearchResponse) string {
+					if answer.Degraded != degraded {
+						return fmt.Sprintf("answered degraded %q, want %q", answer.Degraded, degraded)
+					}
+					return ""
+				})
+			left := time.Duration(-1)
+			for _, sent := range ahead.Sent {
+				if isPage(sent.Sql) {
+					break
+				}
+				if text, set := strings.CutPrefix(sent.Sql, "set local statement_timeout = "); set {
+					milliseconds, err := strconv.Atoi(text)
+					if err != nil {
+						t.Fatalf("read the timeout of %q: %v", sent.Sql, err)
+					}
+					left = time.Duration(milliseconds) * time.Millisecond
+				}
+			}
+			if left > most || left < most-bound/4 {
+				t.Errorf("after a ranking of the words that took %s of the %s of its search, the page's statement may take %s, want what is left, at most %s", ahead.by, bound, left, most)
+			}
+		})
 	}
 }
 
