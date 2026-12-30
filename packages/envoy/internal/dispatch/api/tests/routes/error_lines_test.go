@@ -204,12 +204,12 @@ func TestAServerErrorWithASecondFailureWaitsForNoStderr(t *testing.T) {
 			name: "near-copy check", path: "/api/v1/issues",
 			body: `{"project":"TEST","title":"Orchard pickers cannot log a crate"}`,
 			fail: func(t *testing.T, _ http.Handler, database *store.Store, _ *api.ServerForTest) {
-				if _, err := database.Pool.Exec(t.Context(), `alter table search_term_totals rename to search_term_totals_away`); err != nil {
+				if _, err := database.Pool.Exec(t.Context(), `alter table search_word_counts rename to search_word_counts_away`); err != nil {
 					t.Fatalf("take away the table the near-copy check reads: %v", err)
 				}
 				refuseRows(t, database, "insert", "issues", "true")
 			},
-			line: `msg="dispatch: the near-copy check failed" project=TEST read_ms=\d+ read_stage=terms error="near-copy read, step terms: .*search_term_totals.*"`,
+			line: `msg="dispatch: the near-copy check failed" project=TEST read_ms=\d+ read_stage=terms error="near-copy read, step terms: .*search_word_counts.*"`,
 		},
 		{
 			name: "closed issue's ask sweep", path: "/api/v1/issues/TEST-1/status-change",
