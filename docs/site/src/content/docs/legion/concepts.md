@@ -624,7 +624,8 @@ merge. The merger merges the base forward in the issue workspace, resolves the c
 sides keep their intent, adapts the change in that merge commit where the base changed code it
 uses, posts the merge's comment and pushes. It decides each `before_merge` check that an agent runs
 by hand at the new head itself: it reads what the merge changed and what changed since each check's
-last pass, runs again what those changes can reach, records why each other pass still holds with `dispatch result --carried-from`, and asks
+last pass, runs each check that has no earlier pass or that those changes can reach, records why
+each other pass still holds with `dispatch result --carried-from`, and asks
 no other role for a result. CI supplies the other checks' results. The daemon asks it when two
 reads find the head conflicting, and asks
 no new review of the head the merge leaves: the merger merges that head
