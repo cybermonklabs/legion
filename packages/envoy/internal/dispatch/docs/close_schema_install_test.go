@@ -174,7 +174,8 @@ func TestACloseAcrossAnInstallStoresWhatACloseAfterItStores(t *testing.T) {
 }
 
 // A close whose step two installs overtake runs that step a third time, and stores what the same
-// close stores after both installs.
+// close stores after both installs. The second install takes back the spelling of the first, so a
+// close that stopped at its second run would store the first one's.
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestACloseThatTwoInstallsOvertakeStoresWhatACloseAfterThemStores(t *testing.T) {
@@ -189,8 +190,12 @@ func TestACloseThatTwoInstallsOvertakeStoresWhatACloseAfterThemStores(t *testing
 		installed, steps := 0, 0
 		install := func() {
 			installed++
-			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, installed)); err != nil {
-				t.Errorf("install the schema that makes callout's kind creatable from %d: %v", installed, err)
+			since := 1
+			if installed == 2 {
+				since = pmdoc.BuiltSchemaVersion() + 1
+			}
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
+				t.Errorf("install the schema that makes callout's kind creatable from %d: %v", since, err)
 			}
 		}
 		if step == before {
