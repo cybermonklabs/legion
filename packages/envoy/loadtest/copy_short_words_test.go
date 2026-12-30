@@ -20,6 +20,9 @@ import (
 // the rows. zq also stands in an access group's name, a deploy's program and a failed read's cause,
 // which each have a length limit. A scrub that starts again after its id step failed writes what a
 // scrub that was not stopped writes.
+//
+// The databases allow no parallel workers: the scrub lets each count have them, and to start them for
+// hundreds of empty tables in each round takes far longer than the counts.
 func TestAShortPrivateWordGetsALongerOneWhereRowsHoldEachWordOfItsLength(t *testing.T) {
 	t.Parallel()
 	const marker, short = "ShortSentinelQuokka", "zq"
@@ -48,6 +51,8 @@ func TestAShortPrivateWordGetsALongerOneWhereRowsHoldEachWordOfItsLength(t *test
 				t.Fatalf("%s: %v", sql, err)
 			}
 		}
+		exec(`do $$ begin execute format('alter database %I set max_parallel_workers = 0', current_database()); end $$`)
+		database.Pool.Reset()
 		exec(`insert into dashboard_assets (path, content, size, sha256) values ('assets/code.js', $1, $2, $3)`, []byte(code.String()), code.Len(), hash[:])
 		for _, id := range slices.Sorted(maps.Keys(lengths)) {
 			question := marker + strings.Repeat(" "+marker, 5)

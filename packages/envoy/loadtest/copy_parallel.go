@@ -36,6 +36,13 @@ const copyQuietTriggersSQL = `select c.relname::text as table_name, t.tgname::te
 	where c.relnamespace = 'public'::regnamespace and not t.tgisinternal and t.tgenabled <> 'D'
 	  and (c.relname = any($1::text[]) and t.tgtype & 2 = 0 and p.prosrc not like '%search_coverage_deltas%' or t.tgname = any($2::text[]))`
 
+// copyLeftOnSQL lists the triggers that are on and may not be while replicas are written: those that
+// the multiply pauses, and each that runs before an insert into a table whose rule names an order
+// boundary ($3), since another schema can compute the boundary under another name.
+const copyLeftOnSQL = copyQuietTriggersSQL + `
+	union select c.relname::text, t.tgname::text, t.tgenabled::text from pg_trigger t join pg_class c on c.oid = t.tgrelid
+	where c.relnamespace = 'public'::regnamespace and not t.tgisinternal and t.tgenabled <> 'D' and t.tgtype & 6 = 6 and c.relname = any($3::text[])`
+
 func copyVectorTriggers() []string {
 	var names []string
 	for _, vector := range copyTextVectors {
@@ -55,24 +62,86 @@ var copyReviewPinTriggers = []string{"artifact_reviews_content_sha256_insert"}
 // now. A replica's is its source's, and a source that names none does not know it.
 var copyWrittenVersionTriggers = []string{"asks_written_version", "comments_written_version"}
 
-// copyBoundaryTriggers compute an order boundary (EventBoundaryCols) before each insert, from the
-// events the copy holds by then, and so would write over the boundary a replica takes from its
-// source.
-var copyBoundaryTriggers = []string{"workflow_run_launch_team_lifecycle"}
+// copyBoundaryTriggers names, by table, the trigger that computes an order boundary
+// (EventBoundaryCols) before each insert, from the events the copy holds by then, and so would write
+// over the boundary a replica takes from its source.
+var copyBoundaryTriggers = map[string]string{"workflow_run_launches": "workflow_run_launch_team_lifecycle"}
+
+// namedTriggers are the triggers that the multiply pauses by name. One that computes an order
+// boundary is among them only where the multiply maps that boundary: elsewhere its pause would leave
+// a replica the source's own number.
+func (mp *copyMultiplier) namedTriggers() []string {
+	names := slices.Concat(copyVectorTriggers(), copyOwedTriggers, copyReviewPinTriggers, copyWrittenVersionTriggers)
+	for _, table := range mp.boundaries {
+		names = append(names, copyBoundaryTriggers[table])
+	}
+	return names
+}
 
 // pauseQuietTriggers commits the triggers' pause, which every connection of the multiply then
 // reads, and keeps the mode of each for resumeQuietTriggers.
 func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
-	_, err := mp.runStep(ctx, copyStepPause, "", 0, func(tx pgx.Tx) error {
+	paused, err := mp.runStep(ctx, copyStepPause, "", 0, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "create table loadtest_copy.paused_triggers (table_name text, name text, enabled text)"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, slices.Concat(copyVectorTriggers(), copyBoundaryTriggers, copyOwedTriggers, copyReviewPinTriggers, copyWrittenVersionTriggers)); err != nil {
+		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, mp.namedTriggers()); err != nil {
 			return fmt.Errorf("list the triggers the multiply pauses: %w", err)
 		}
-		return eachPausedTrigger(ctx, tx, func(p pausedTrigger) string { return "disable" })
+		if err := eachPausedTrigger(ctx, tx, func(p pausedTrigger) string { return "disable" }); err != nil {
+			return err
+		}
+		left, err := mp.leftOn(ctx, tx, "")
+		if err != nil || left == "" {
+			return err
+		}
+		return fmt.Errorf("the multiply does not know how to pause %s, which runs before an insert into a table whose copy rule names an order boundary (EventBoundaryCols), so a replica's boundary would be that trigger's and not its source's: name the boundary's column in the rule and its trigger in copyBoundaryTriggers as this schema does", left)
 	})
-	return err
+	if err != nil || paused {
+		return err
+	}
+	return mp.refuseShorterPause(ctx)
+}
+
+// refuseShorterPause refuses to go on from a pause that another program made and that left on a
+// trigger this one pauses. It does not pause that trigger now, since a replica written meanwhile can
+// hold what it wrote. Once the triggers are on again, paused_triggers alone says which were off; the
+// copy drops it with its last replica rows written and checked.
+func (mp *copyMultiplier) refuseShorterPause(ctx context.Context) error {
+	on, err := mp.progress.done(ctx, copyStepResume, "", 0)
+	if err != nil {
+		return err
+	}
+	where := ""
+	if on {
+		var recorded bool
+		if err := mp.db.Pool.QueryRow(ctx, "select to_regclass('loadtest_copy.paused_triggers') is not null").Scan(&recorded); err != nil || !recorded {
+			return err
+		}
+		where = " where (table_name, name) not in (select table_name, name from loadtest_copy.paused_triggers)"
+	}
+	left, err := mp.leftOn(ctx, mp.db.Pool, where)
+	if err != nil || left == "" {
+		return err
+	}
+	return fmt.Errorf("the copy's step %s left on %s, which this program pauses while it writes replicas, so a replica can hold what those triggers wrote: copy the dump again from its start", copyStepPause, left)
+}
+
+func (mp *copyMultiplier) leftOn(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, where string) (string, error) {
+	var bounded []string
+	for table, rule := range copyRules {
+		if len(rule.EventBoundaryCols) > 0 {
+			bounded = append(bounded, table)
+		}
+	}
+	var left string
+	if err := q.QueryRow(ctx, "select coalesce(string_agg(table_name || '.' || name, ', ' order by table_name, name), '') from ("+copyLeftOnSQL+") t"+where,
+		copyQuietTables, mp.namedTriggers(), bounded).Scan(&left); err != nil {
+		return "", fmt.Errorf("read the triggers that the multiply's pause left on: %w", err)
+	}
+	return left, nil
 }
 
 func (mp *copyMultiplier) resumeQuietTriggers(ctx context.Context) error {

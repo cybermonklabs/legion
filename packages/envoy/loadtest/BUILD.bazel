@@ -278,6 +278,7 @@ go_library(
         "campaign_connection_memory.go",
         "campaign_first.go",
         "campaign_job_files.go",
+        "campaign_neighbour_hours.go",
         "campaign_plan.go",
         "campaign_production_flags.go",
         "campaign_recall_disposition.go",
@@ -347,6 +348,7 @@ go_library(
         "copy_steps.go",
         "copy_texts.go",
         "copy_title_check.go",
+        "copy_trigger_names.go",
         "copy_version_forms.go",
         "copy_version_text.go",
         "copy_vocabulary.go",
@@ -447,6 +449,7 @@ go_library(
         "neighbour_cpu.go",
         "neighbour_drive.go",
         "neighbour_fill.go",
+        "neighbour_hours.go",
         "neighbour_lists.go",
         "neighbour_load.go",
         "neighbour_params.go",
@@ -580,6 +583,7 @@ go_library(
         "shapeprice.go",
         "shapes_connection_memory.go",
         "shapes_disk_reads.go",
+        "shapes_neighbour_hours.go",
         "shapes_production_flags.go",
         "shapes_report.go",
         "sizing.go",
@@ -831,6 +835,37 @@ go_test(
     ],
 )
 
+# gazelle:exclude copy_pause_test.go
+# keep
+go_test(
+    name = "loadtest_copy_pause_test",
+    size = "small",
+    srcs = [
+        "copy_dump_test.go",
+        "copy_pause_test.go",
+        "copy_scrub_rules_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
 # gazelle:exclude copy_fill_rate_test.go
 # keep
 go_test(
@@ -974,6 +1009,7 @@ go_test(
         "mix_redact_test.go",
         "mix_replay_boundaries_test.go",
         "mix_replay_run_test.go",
+        "mix_schedule_count_test.go",
         "mix_schedule_test.go",
         "oidc_subjects_test.go",
         "oidcmint_test.go",
@@ -1924,6 +1960,37 @@ go_test(
     srcs = [
         "copy_dump_test.go",
         "copy_identity_test.go",
+        "copy_scrub_rules_fixture_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_lock_test.go
+# keep
+go_test(
+    name = "loadtest_copy_lock_test",
+    size = "small",
+    srcs = [
+        "copy_dump_test.go",
+        "copy_lock_test.go",
         "copy_scrub_rules_fixture_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
@@ -3051,6 +3118,7 @@ go_test(
 # gazelle:exclude campaign_order_test.go
 # gazelle:exclude campaign_load_test.go
 # gazelle:exclude campaign_marked_recall_test.go
+# gazelle:exclude campaign_neighbour_hours_test.go
 # gazelle:exclude campaign_plan_test.go
 # gazelle:exclude campaign_production_flags_test.go
 # gazelle:exclude campaign_cluster_args_test.go
@@ -3197,6 +3265,7 @@ go_test(
     size = "small",
     srcs = [
         "campaign_fixture_test.go",
+        "campaign_neighbour_hours_test.go",
         "campaign_production_flags_test.go",
         "campaign_records_fixture_test.go",
         "catalog_fixture_test.go",
@@ -3472,6 +3541,7 @@ go_test(
 # gazelle:exclude mix_line_test.go
 # gazelle:exclude neighbour_compare_test.go
 # gazelle:exclude neighbour_cpu_test.go
+# gazelle:exclude neighbour_hours_test.go
 # gazelle:exclude neighbour_params_test.go
 # gazelle:exclude neighbour_profile_fixture_test.go
 # gazelle:exclude neighbour_profile_test.go
@@ -3482,6 +3552,7 @@ go_test(
 # gazelle:exclude production_flags_test.go
 # gazelle:exclude shapeprice_test.go
 # gazelle:exclude shapes_connection_memory_test.go
+# gazelle:exclude shapes_neighbour_hours_test.go
 # gazelle:exclude shapes_report_test.go
 # keep
 go_test(
@@ -3499,6 +3570,7 @@ go_test(
         "mix_line_test.go",
         "neighbour_compare_test.go",
         "neighbour_cpu_test.go",
+        "neighbour_hours_test.go",
         "neighbour_params_test.go",
         "neighbour_profile_fixture_test.go",
         "neighbour_profile_test.go",
@@ -3510,6 +3582,7 @@ go_test(
         "shape_fixture_test.go",
         "shapeprice_test.go",
         "shapes_connection_memory_test.go",
+        "shapes_neighbour_hours_test.go",
         "shapes_report_fixture_test.go",
         "shapes_report_test.go",
         "shown_fixture_test.go",
@@ -3517,6 +3590,7 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dispatch/store",

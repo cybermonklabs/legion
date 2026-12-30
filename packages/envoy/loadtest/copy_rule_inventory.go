@@ -140,12 +140,18 @@ func copyRuleInventoryFailures(tables []string, colsByTable map[string][]schemaC
 		addList("TopicCols", rule.TopicCols, true)
 		addList("TargetCols", rule.TargetCols, true)
 		addList("EventIDCols", rule.EventIDCols, true)
+		addList("EventBoundaryCols", rule.EventBoundaryCols, true)
 		addList("TextCols", rule.TextCols, true)
 		addList("MetaTextCols", rule.MetaTextCols, true)
 		addList("KeptCols", slices.Sorted(maps.Keys(rule.KeptCols)), true)
 		addList("RepoCols", rule.RepoCols, true)
 		addList("VectorCols", rule.VectorCols, true)
 		addList("PKCols", rule.PKCols, false)
+		for _, c := range cols {
+			if slices.Contains(rule.EventBoundaryCols, c.Name) && c.DataType != "bigint" {
+				failures = append(failures, fmt.Sprintf("table %q EventBoundaryCols column %q is %s, and the multiply maps a bigint alone", table, c.Name, c.DataType))
+			}
+		}
 
 		switch rule.Table {
 		case copyRuleReplicate:

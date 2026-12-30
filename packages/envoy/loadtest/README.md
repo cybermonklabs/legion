@@ -334,7 +334,11 @@ Any change to the scrub's code, paused triggers or kept words, other than to a c
 The digests cover neither what the scrub calls in Dispatch's own packages, above all the document reader, nor the migrations, whose check and enum words the scrub keeps.
 Before another image reuses a copy, compare both between the two commits; where they differ in what the scrub uses, restore the dump afresh and scrub it again.
 The copy records no private project's key, so each command that starts one again (`start`, `tenfold`, `shape` and `failover` with `--reuse-copy`) takes the list from its caller and refuses a copy that another list scrubbed.
-A database that holds one copy's census refuses every other copy id before it applies a migration or changes a row, since a second would move the times again and lose what the first recorded of the indexes and constraints it dropped.
+One copy at a time works on a database: from before it looks for a census until it ends, it holds a lock there on a session of its own, `loadgen-copy <copy id>` in `pg_stat_activity`.
+A second one, with the same copy id or another, is refused at once with the name of that session.
+Postgres frees the lock when the copy ends or its process dies; a copy that loses the session stops, and can go on under its copy id.
+A database that holds one copy's census refuses every other copy id before it applies a migration or changes a row, and one that holds two refuses both, `-check-complete` too.
+Until the scrub saves its first step the rows are still the source's: a second id could count and scrub them, and the first could then not go on. After that step no second id can go on, since the names that the scrub replaced cannot be classified again.
 Go on with the copy id that the refusal names, or restore the dump afresh and copy it under a new one; a restore that no copy has counted takes any id.
 After migrations, before its census or any scrub or multiply step, every copy checks the live table and column catalog against its rules.
 The same check runs again on resume; an unclassified column stops the copy with its table and column name, before a progress row or copied row is written.
@@ -350,8 +354,14 @@ A resumed multiply must keep the same choice; completion requires the load gener
 Ordinary copies keep their existing display-tree build.
 Before the multiply, after migrations and the scrub, this mode saves `search_sources`: eligible issue, document, comment, ask and message counts in the census progress record and *copy.json*.
 A resumed copy keeps that baseline instead of counting already-multiplied rows.
+Before the multiply, `cluster.sh prepare` runs `loadgen copy-fills -before-multiply`, which counts by kind the rows of the dump's own `search_items`, the eligible items and the items still in `search_items_queue`, and writes the counts into *prepare.json* as `search_items_before_multiply`.
+A kind with no row counts 0, and for a database with no `search_items` the field says so.
+Rows that differ from the eligible items stop nothing: the dump's index can be stale, and the copy's is written anew.
+Only a kind that `search_items` holds and the copy does not fill stops `prepare` before the multiply, because the copy would lack that part of production's search.
 A stopped multiply accepts disabled triggers only from its own unfinished pause record, with the same copy ID and multiple.
 The multiply restores them before it ends; completion, copy ranking, `copy-fills` and `-mark-ready` still require every required trigger enabled.
+A resumed multiply refuses to go on from a pause that left on a trigger which this program pauses, and names the trigger: copy the dump again from its start.
+The pause itself is refused while a trigger that the program does not name can still write an order boundary (`EventBoundaryCols`) before an insert.
 With an image-migrated copy, `seed-finish` first waits for the last-started server's display-tree fill cursor to finish.
 It then refuses missing trees among that fill's eligible texts, using its recorded cutoff, the preceding 30 days and the native source kinds.
 Document versions are outside that fill; their first display reads store their trees.
@@ -395,6 +405,7 @@ the Cloud SQL shape campaign (`cloudsql-shapes.md`) runs it from INFRA's issue p
 Production data goes to no shared build namespace or bucket; single-machine checks without it (`stack.sh`) run in the build namespace.
 Campaign recall checks require `-recall-launcher` with `-recall-command` and the launcher's three original `-recall-input` files.
 The [campaign guide](cloudsql-shapes.md#prepared-recall-binding-and-retained-claims) describes the prepared build, session bounds and retained private evidence.
+Before each shared run, and again as of its replay's start, a campaign checks with `loadgen neighbour-hours` that the calibrated hour still stands for the other databases' load; `-neighbour-releases` names the releases that changed that load, and a shared run whose second reading is missing or does not hold is void.
 Hand-run `cluster.sh recall` commands keep their existing forms.
 
 1. Fetch the day's mix with read-only telemetry access, not the workload API.

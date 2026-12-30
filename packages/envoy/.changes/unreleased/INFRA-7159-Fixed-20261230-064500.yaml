@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `loadgen restore` takes a dump that masks more columns than the load test knows, as the production
+  dump of a later release does. It still refuses a dump that leaves out a mask that it knows.
+time: 2026-12-30T06:45:00Z
+custom:
+  Issue: INFRA-7159

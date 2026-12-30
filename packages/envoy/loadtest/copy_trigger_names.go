@@ -1,0 +1,69 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// copyTriggerNameFailures names each table of copyQuietTables and each trigger of the copy's lists
+// that the schema does not hold. The copy pauses by these names, and a pause by a name that a
+// migration dropped or renamed pauses nothing and reports nothing: the trigger that took its place
+// would write over the replicas' rows. A trigger that is there but disabled is no failure, since a
+// resumed copy finds its own pauses. Two names may be absent, both on the schema of an older server:
+// what keeps a table (KeptBy) that the schema lacks, and the trigger of a table that has no order
+// boundary (copyBoundaryTriggers).
+func copyTriggerNameFailures(ctx context.Context, pool *store.Pool) ([]string, error) {
+	meta, err := loadCopyTableMeta(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := pool.Query(ctx, `select distinct t.tgname::text from pg_trigger t join pg_class c on c.oid = t.tgrelid
+		where c.relnamespace = 'public'::regnamespace and not t.tgisinternal`)
+	if err != nil {
+		return nil, fmt.Errorf("read the schema's triggers: %w", err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the schema's triggers: %w", err)
+	}
+	lists := map[string][]string{
+		"copyTextVectors":            copyVectorTriggers(),
+		"copyOwedTriggers":           copyOwedTriggers,
+		"copyReviewPinTriggers":      copyReviewPinTriggers,
+		"copyWrittenVersionTriggers": copyWrittenVersionTriggers,
+	}
+	for _, table := range copyBoundaryTables(meta) {
+		if name, ok := copyBoundaryTriggers[table]; ok {
+			lists["copyBoundaryTriggers"] = append(lists["copyBoundaryTriggers"], name)
+		}
+	}
+	for table, names := range copyPausedTriggers {
+		lists[fmt.Sprintf("copyPausedTriggers[%q]", table)] = names
+	}
+	for table, rule := range copyRules {
+		if rule.KeptBy != "" && meta[table] != nil {
+			lists[fmt.Sprintf("copyRules[%q].KeptBy", table)] = strings.Split(rule.KeptBy, ",")
+		}
+	}
+	var failures []string
+	for _, table := range copyQuietTables {
+		if meta[table] == nil {
+			failures = append(failures, fmt.Sprintf("copyQuietTables names the table %q, which the schema does not hold", table))
+		}
+	}
+	for _, list := range slices.Sorted(maps.Keys(lists)) {
+		for _, name := range lists[list] {
+			if name = strings.TrimSpace(name); !slices.Contains(held, name) {
+				failures = append(failures, fmt.Sprintf("%s names the trigger %q, which the schema does not hold", list, name))
+			}
+		}
+	}
+	return failures, nil
+}

@@ -772,6 +772,7 @@ type shapeRun struct {
 	Readings           map[string]float64      `json:"readings"`
 	Neighbour          []shapeNeighbourReached `json:"neighbour,omitempty"`
 	DiskReads          *shapeDiskReads         `json:"disk_reads,omitempty"`
+	NeighbourHours     *shapeNeighbourHours    `json:"neighbour_hours,omitempty"`
 	ConnectionMemory   *shapeConnectionMemory  `json:"connection_memory,omitempty"`
 	Prewarm            []shapePrewarmRow       `json:"prewarm,omitempty"`
 	Schedule           *mixScheduleRecord      `json:"schedule"`
@@ -800,6 +801,7 @@ const (
 	voidInstanceDiffers = "instance_differs"
 	voidRecall          = "recall"
 	voidSQLProxy        = "sql_proxy"
+	voidNotSpread       = "replay_not_spread"
 )
 
 const scheduleMinuteSentFloor = 0.95
@@ -885,7 +887,11 @@ const shapesRule = "a run is void when it started more than 24 hours after its c
 	"start lies within 60 s of it, a wider gap being a harness fault for the architect that leaves the run pending, and shape.json's times where the judge " +
 	"left the line unmeasured, as on a seed's dry run), when a void.* line does not " +
 	"pass or the report holds none, when its instance differs from its shape in the shape table, when Dispatch's servers or its neighbour load " +
-	"did not connect through the Cloud SQL Auth Proxy in production's version, or when it is short (a gated run.* " +
+	"did not connect through the Cloud SQL Auth Proxy in production's version, when its replay was not spread over the minutes of the hour as the " +
+	"campaign's schedule is (none recorded, another one, or a minute that planned over 5% more or fewer requests than its factor gives; a rehearsal " +
+	"on the replay seed sends no hour and is not held to it), when a shared run (but a rehearsal's) has " +
+	"no reading of the other databases' hours as of its replay's start (neighbour-hours.json) or one that does not hold for its calibrated hour, " +
+	"or when it is short (a gated run.* " +
 	"or load.* line does not pass, a shared run's neighbour load sent under 0.95 of its calibrated schedule in any measured minute, or " +
 	"any minute of its replay's schedule sent under 0.95 of what that minute offered) and no CPU or search " +
 	"line fails, a short run that already misses a limit failing; a counted run passes when both database CPU lines pass " +
@@ -1004,6 +1010,8 @@ type judgeOptions struct {
 	table           *shapeTable
 	limits          shapeLimits
 	sqlProxyVersion string
+	spread          *replaySpread
+	rehearsal       bool
 }
 
 const shapeRecordFile = "shape.json"
@@ -1069,6 +1077,87 @@ func sqlProxyVersion(image string) string {
 		return ""
 	}
 	return version
+}
+
+// replaySpread is the schedule that a campaign gives each run's replay, from the source minute at
+// which the measured window starts; nil is a rehearsal's, which gives none.
+type replaySpread struct {
+	schedule *mixScheduleInput
+	start    int
+}
+
+func readReplaySpread(path string, start int) (*replaySpread, error) {
+	if path == "" {
+		return nil, nil
+	}
+	in, err := readMixSchedule(path)
+	if err != nil {
+		return nil, err
+	}
+	return &replaySpread{schedule: in, start: start}, nil
+}
+
+// replayArrivalDeviations is how many standard deviations a minute's count may lie from its factor's.
+// The replay draws its arrivals at random, so a count varies by its square root, and five of those pass
+// 5% of a minute of under 10,000 requests; they refuse one sound hour in 29,000.
+const replayArrivalDeviations = 5
+
+// difference says how a replay's record r shows another spread over the minutes than the campaign's,
+// "" where it shows this one. It reads what each minute planned, since a name and a hash say only what
+// the replay was given. What a minute sent of its plan is scheduleMinuteSentFloor's to judge: a server
+// too slow for the busiest minute makes a run short, which may still fail, and not flat.
+// window is the one that the judge measured, since the minutes that a record holds can agree among
+// themselves while others are missing.
+// copyKind is "" where a run is judged before its shape.json is there, and is then held to no kind.
+func (s *replaySpread) difference(r *mixScheduleRecord, window reportWindow, copyKind string) string {
+	if s == nil {
+		if copyKind == "" || copyKind == copySourceSeed {
+			return ""
+		}
+		return "the campaign names no schedule, as only a trial on the replay seed may, and its copy is of a " + copyKind
+	}
+	if r == nil {
+		return "its summary.json records no schedule and no minute's count"
+	}
+	if r.SHA256 != s.schedule.sha256 || r.StartMinute != s.start {
+		return fmt.Sprintf("it followed %s (sha256 %s) from source minute %d, not the campaign's %s (sha256 %s) from minute %d",
+			cmp.Or(r.Name, "a schedule with no name"), cmp.Or(r.SHA256, "none"), r.StartMinute, s.schedule.name, s.schedule.sha256, s.start)
+	}
+	factors := s.schedule.doc.Factors
+	var planned, weight, held float64
+	for i, m := range r.Minutes {
+		if m.Minute != s.start+i || m.Minute >= len(factors) {
+			return fmt.Sprintf("its record counts source minute %d in the place of minute %d", m.Minute, s.start+i)
+		}
+		planned += float64(m.Offered)
+		weight += factors[m.Minute] * m.Seconds
+		held += m.Seconds
+	}
+	if measured := window.To.Sub(window.From).Seconds(); held < measured {
+		return fmt.Sprintf("its record counts %.0f s of a measured window of %.0f s", held, measured)
+	}
+	if planned == 0 || weight == 0 {
+		return fmt.Sprintf("its record of %d minutes counts no planned request", len(r.Minutes))
+	}
+	var furthest string
+	var most float64
+	off := 0
+	for _, m := range r.Minutes {
+		due := planned * factors[m.Minute] * m.Seconds / weight
+		apart := math.Abs(float64(m.Offered) - due)
+		if apart <= max((1-scheduleMinuteSentFloor)*due, replayArrivalDeviations*math.Sqrt(due)) {
+			continue
+		}
+		off++
+		if share := apart / due; furthest == "" || share > most {
+			most = share
+			furthest = fmt.Sprintf("source minute %d with %d planned where its factor %.3f gives %.0f", m.Minute, m.Offered, factors[m.Minute], due)
+		}
+	}
+	if off == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d of its %d minutes planned more or fewer requests than the campaign's %s gives them, the furthest %s", off, len(r.Minutes), s.schedule.name, furthest)
 }
 
 func instanceDifferences(shape tableShape, inst shapeInstance, env map[string]string) []string {
@@ -1260,6 +1349,9 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 		run.TopUp = replay.Mix.TopUp
 	}
 	run.ScheduleOver = scheduleOverMinutes(run.Schedule, &load)
+	if apart := opts.spread.difference(run.Schedule, rep.Run.Window, run.CopySourceKind); apart != "" {
+		void(voidNotSpread, "its replay was not spread over the minutes of the hour as the campaign's schedule is: "+apart)
+	}
 	run.Record.Warmup = warmupOf(run.Record.Warmup, replay.Warmup)
 	if rep.Run.HarnessImageRef != "" || rep.Run.HarnessIdentityUnread != "" {
 		run.Record.HarnessCommit = rep.Run.HarnessCommit
@@ -1380,6 +1472,14 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	caseHolds := neighbours == (arg.Case == shapeShared)
 	if arg.Case == shapeAlone && neighbours {
 		run.Reasons = append(run.Reasons, "a shape alone holds a neighbour load ("+shapeNeighbourFile+")")
+	}
+	if arg.Case == shapeShared {
+		if run.NeighbourHours, err = readShapeNeighbourHours(arg.Dir, run.neighbourCPU); err != nil {
+			return run, price, where(err)
+		}
+		if why := run.NeighbourHours.void(run.Record.ReplayStart, load.ProfileSHA256); why != "" && !opts.rehearsal {
+			void(voidNeighbourHour, why)
+		}
 	}
 	run.Void = len(run.VoidReasons) > 0
 	run.Passes = !run.Void && len(short) == 0 && run.CPU && run.Search && caseHolds
@@ -1548,6 +1648,8 @@ type shapesInputs struct {
 	hostLost                                     shapeHostLosts
 	recallNotGating                              bool
 	sqlProxyVersion                              string
+	spread                                       *replaySpread
+	rehearsal                                    bool
 	cloneOf                                      map[string]string
 	stopped, stopResolutions, jobEnded           map[string]string
 	caseNone                                     map[shapeCase]string
@@ -1614,7 +1716,7 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 	}
 	judged := make([]judgedRun, 0, len(args))
 	for _, arg := range args {
-		run, price, err := judgeShapeRun(arg, judgeOptions{table: in.table, limits: in.limits, sqlProxyVersion: in.sqlProxyVersion})
+		run, price, err := judgeShapeRun(arg, judgeOptions{table: in.table, limits: in.limits, sqlProxyVersion: in.sqlProxyVersion, spread: in.spread, rehearsal: in.rehearsal})
 		if err != nil {
 			return sum, err
 		}
@@ -3010,6 +3112,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		}
 	}
 	writeShapeDiskReads(&b, sum.Shapes)
+	writeShapeNeighbourHours(&b, sum.Shapes)
 	writeShapeConnectionMemory(&b, sum)
 	b.WriteString("\n## Prewarm steps\n\n| Shape | Run | Step | Restart to first connection, s | Then back within the search limit, s | Graphs still cold |\n| --- | --- | --- | ---: | ---: | ---: |\n")
 	for _, s := range sum.Shapes {
@@ -3103,7 +3206,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 }
 
 func runShapesReport(args []string) error {
-	fs := newCommandFlagSet("shapes-report", "-out <dir> -run NAME:shared|alone:DIR [-run ...] [-recall COPY=FILE ...] [-host-lost COPY@SNAPSHOT ...] [-clone-of CLONE=COPY ...] [-recall-not-gating | -sql-proxy-version <version>] [-table <shape table>] [-alone-extra <price.json> ...] [-stopped NAME=REASON ...] [-stop-resolution NAME=REFERENCE ...] [-case-none CASE=REFERENCE ...] [-job-ended DIR=REASON ...] [-second-run NAME ...] [-prepared <prepare.json> ...] [-copy-died COPY@SNAPSHOT ...] [-derived <derive.json> ...] [-plan <plan.json> ...] [-held-ruling SHAPE=RULING:REFERENCE ...] [-window-ruling SHAPE=RULING:REFERENCE ...] [-taken NAME] [-rehearsal WHY] [-cpu-p95-limit F] [-cpu-max-limit F] [-search-p95-limit S] [-search-p99-limit S] [-search-5xx-limit F]",
+	fs := newCommandFlagSet("shapes-report", "-out <dir> -run NAME:shared|alone:DIR [-run ...] [-recall COPY=FILE ...] [-host-lost COPY@SNAPSHOT ...] [-clone-of CLONE=COPY ...] [-recall-not-gating | -sql-proxy-version <version>] [-schedule <schedule.json> [-schedule-start-minute N] | -rehearsal WHY] [-table <shape table>] [-alone-extra <price.json> ...] [-stopped NAME=REASON ...] [-stop-resolution NAME=REFERENCE ...] [-case-none CASE=REFERENCE ...] [-job-ended DIR=REASON ...] [-second-run NAME ...] [-prepared <prepare.json> ...] [-copy-died COPY@SNAPSHOT ...] [-derived <derive.json> ...] [-plan <plan.json> ...] [-held-ruling SHAPE=RULING:REFERENCE ...] [-window-ruling SHAPE=RULING:REFERENCE ...] [-taken NAME] [-cpu-p95-limit F] [-cpu-max-limit F] [-search-p95-limit S] [-search-p99-limit S] [-search-5xx-limit F]",
 		`Names the candidate Cloud SQL shape production should take, from each judged run of each shape.
 A run's directory holds cluster.sh shape's run.json (dump_snapshot, copy, wave, kind: first, second,
 control, control-delay, rerun or ladder, layout: A or A', replay_start, server_commit,
@@ -3144,6 +3247,13 @@ A run is void, and counts for nothing, when:
     Auth Proxy for Dispatch's servers, or none for the driver of a shared run's neighbour load, or an
     image of another version than -sql-proxy-version. It is void whatever its lines say, since its
     database's CPU lacks the proxy's part; a dry run's report (-recall-not-gating) holds no run to it;
+  - its replay was not spread over the minutes of the hour as -schedule is from -schedule-start-minute
+    on (void class replay_not_spread): summary.json's mix.schedule is missing or counts less than the measured
+    window, is another file's by its SHA-256 or starts at another minute, or a minute of it planned
+    over 5% more or fewer requests than its factor in -schedule gives of all that the minutes planned
+    (over five standard deviations of random arrivals, where that is more). It is void whatever its
+    lines say, since the limit on the CPU's highest minute then tests almost nothing. A -rehearsal without -schedule holds no run on a
+    copy of the replay seed to it, since that trial sends no hour, and voids a run on a dump's copy;
   - it is short: a gated run.* or load.* line does not pass (no run at ten times), a shared
     run's neighbour load sent under 0.95 of its calibrated schedule in any measured minute
     (neighbour.json's schedule_lowest_minute_share, a file that holds no such field read as 0), or
@@ -3326,7 +3436,8 @@ copies_stopped, copies_held_check, limits, taken, take_again, recall_missed, cam
 price_record, its first run's price.json as written, its cpu_p95, the highest of its counted
 runs, its state (pending, late, passed, failed, stopped or held), and each run's counted, its
 neighbour load reached against its targets, its disk's reads by minute with those the neighbours
-left out (disk_reads) and its database sessions' memory (connection_memory), which change no verdict, its prewarm steps, its schedule, summary.json's
+left out (disk_reads) and its database sessions' memory (connection_memory), which change no verdict,
+a shared run's two readings of the hours of the other databases' load and its CPU with the busiest of them (neighbour_hours), its prewarm steps, its schedule, summary.json's
 mix.schedule as written (null where the replay wrote none), its mix_sha256, its index_upkeep and its
 production_flags, shape.json's reading of production's database flags and the admitted differences)
 and SHAPES.md,
@@ -3386,6 +3497,8 @@ none is.`)
 	fs.Var(&cloneOf, "clone-of", "a copy that is a clone of another with the same rows and graphs, as CLONE=COPY, each as run.json names it: it has no -recall of its own, and COPY's check on a dump decides CLONE's runs there (repeated)")
 	recallNotGating := fs.Bool("recall-not-gating", false, "post each -recall check and let none gate a verdict, as the dry run's checks on the seed (recall_not_gating): no run waits on its copy's check, none is void, held or moved for one, and no copy stops for one; refused with -host-lost")
 	sqlProxyVersion := fs.String("sql-proxy-version", "", "the version of Google's Cloud SQL Auth Proxy that production runs, as 2.26.2: a run whose run.json records no proxy for its servers, or for its driver beside a neighbour load, or an image of another version, is void (required without -recall-not-gating: a dry run may connect directly)")
+	schedule := fs.String("schedule", "", "the schedule that the campaign gives every run's replay, loadgen mix-fetch -schedule-hours's: a run whose replay was not spread over the minutes as it is counts for nothing (required, but with -rehearsal)")
+	scheduleStart := fs.Int("schedule-start-minute", 0, "the source minute of -schedule, 0 to 59, at which each run's measured window starts")
 	var limits shapeLimits
 	fs.Float64Var(&limits.cpuP95, "cpu-p95-limit", 0, "judge db.cpu.p95_1m against this share of the instance's CPU in place of the stored limit (default: the stored one)")
 	fs.Float64Var(&limits.cpuMax, "cpu-max-limit", 0, "judge db.cpu.max_1m against this share in place of the stored limit (default: the stored one)")
@@ -3406,6 +3519,10 @@ none is.`)
 		return errors.New("a -*-limit flag must not be below 0")
 	case *sqlProxyVersion == "" && !*recallNotGating:
 		return errors.New("-sql-proxy-version is required: production's version of the Cloud SQL Auth Proxy, which each run must have connected through for its CPU lines to count; only a dry run's report (-recall-not-gating) goes without it")
+	case *schedule == "" && rehearsal == "":
+		return errors.New("-schedule is required: the schedule that the campaign gives every run's replay, over whose minutes each run's requests must be spread to count; only a rehearsal's report (-rehearsal WHY) goes without it")
+	case *scheduleStart < 0 || *scheduleStart > 59:
+		return fmt.Errorf("-schedule-start-minute %d is no minute of -schedule's hour: give 0 to 59", *scheduleStart)
 	}
 	if *recallNotGating {
 		*sqlProxyVersion = ""
@@ -3417,9 +3534,13 @@ none is.`)
 		}
 		specNone[shapeCase(c)] = ref
 	}
-	in := shapesInputs{aloneExtras: extras, asked: asked, prepared: prepared, derived: derived, plans: plans, recalls: recalls, hostLost: hostLost,
+	spread, err := readReplaySpread(*schedule, *scheduleStart)
+	if err != nil {
+		return err
+	}
+	in := shapesInputs{spread: spread, aloneExtras: extras, asked: asked, prepared: prepared, derived: derived, plans: plans, recalls: recalls, hostLost: hostLost,
 		recallNotGating: *recallNotGating, sqlProxyVersion: *sqlProxyVersion, cloneOf: cloneOf.by, stopped: stopped.by, stopResolutions: resolutions.by, jobEnded: jobEnded.by, caseNone: specNone, limits: limits, awaited: awaited.by,
-		taken: *taken, heldRulings: heldRulings.by, windowRulings: windowRulings.by, copyDied: copyDied}
+		taken: *taken, heldRulings: heldRulings.by, windowRulings: windowRulings.by, copyDied: copyDied, rehearsal: rehearsal != ""}
 	if *tablePath != "" {
 		table, err := readShapeTable(*tablePath)
 		if err != nil {
