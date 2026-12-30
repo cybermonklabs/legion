@@ -1838,9 +1838,10 @@ async function expectStill(
   item: Item,
   kind: Kind,
   numbers: Record<string, number>,
-  held?: ReadHold
+  held?: ReadHold,
+  widths: readonly { readonly height: number; readonly width: number }[] = STILL_WIDTHS
 ): Promise<void> {
-  for (const { height, width } of STILL_WIDTHS) {
+  for (const { height, width } of widths) {
     await page.setViewportSize({ height, width });
     for (const load of ["load", "reload"] as const) {
       const at = `${width} px, a ${kind} after a ${load}`;
@@ -1919,23 +1920,42 @@ for (const kind of KINDS) {
   });
 }
 
+async function seedDecisionNamingItems(page: Page): Promise<{ item: Item; names: ReadHold }> {
+  const named = [1, 2, 3, 4].map((number) => `dispatch://${PROJECT}-${number}`).join(", ");
+  const { askId } = await seedSurface("decision block", {
+    question: `Which of these moves first: ${named}, and does it wait for ${named}?`,
+    title: "Lease order",
+  });
+  return {
+    item: { card: `[data-ask-card="${askId}"]`, row: askId },
+    names: await holdRead(page, "the names' read", (url) => readsItem(url, `${PROJECT}-3`)),
+  };
+}
+
 // SLOW(>=2s): five issues seeded, then a decision opened and reloaded at three widths, each held until nothing is redrawn for a second.
 test("nothing a decision's card draws moves when the names in its question land after its text, at 1440, 1024 and 390 px", async ({
   page,
 }, testInfo: TestInfo) => {
   await seedItems();
-  const named = [1, 2, 3, 4].map((number) => `dispatch://${PROJECT}-${number}`).join(", ");
-  const decision = await seedSurface("decision block", {
-    question: `Which of these moves first: ${named}, and does it wait for ${named}?`,
-    title: "Lease order",
-  });
+  const { item, names } = await seedDecisionNamingItems(page);
   await watchParts(page, { ...CARD_PARTS, question: QUESTION_WORDS });
-  const names = await holdRead(page, "the names' read", (url) => readsItem(url, `${PROJECT}-3`));
   const numbers: Record<string, number> = {};
   try {
-    const item = { card: `[data-ask-card="${decision.askId}"]`, row: decision.askId };
     await expectStill(page, item, "decision", numbers, names);
   } finally {
     await recordNumbers(testInfo, numbers, "names");
   }
+});
+
+// SLOW(>=2s): five issues seeded, then two decisions opened and reloaded, each held until nothing is redrawn for a second.
+test("on a phone nothing a decision's card draws moves when its document's text lands late, or the names in its question do @phone @phone-only", async ({
+  page,
+}) => {
+  const phone = STILL_WIDTHS.filter(({ width }) => width === 390);
+  const items = await seedItems();
+  const { item, names } = await seedDecisionNamingItems(page);
+  await watchParts(page, { ...CARD_PARTS, question: QUESTION_WORDS });
+  const text = await holdDocumentText(page);
+  await expectStill(page, items.decision, "decision", {}, text, phone);
+  await expectStill(page, item, "decision", {}, names, phone);
 });
