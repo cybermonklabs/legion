@@ -69,7 +69,7 @@ func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		EarlierContext: earlierContext, LaterContext: laterContext,
 		LegacyBranchesAttested: input.AttestLegacyBranches,
 	}
-	callerProject, _, err := s.CallerProject(r)
+	callerProject, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -82,7 +82,7 @@ func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 	core.WriteJSON(w, http.StatusOK, annotation)
 }
 
-func (s *server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject string) (displaymodel.CheckResultSupersession, error) {
+func (s *server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject core.ProjectTie) (displaymodel.CheckResultSupersession, error) {
 	pool := s.Deps.Store.Pool
 	later, err := readSupersessionPair(ctx, pool, id, annotation, callerProject)
 	if err != nil {
@@ -145,7 +145,7 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	return annotation, nil
 }
 
-func readSupersessionPair(ctx context.Context, q core.Queryer, id string, annotation displaymodel.CheckResultSupersession, callerProject string) (displaymodel.CheckResult, error) {
+func readSupersessionPair(ctx context.Context, q core.Queryer, id string, annotation displaymodel.CheckResultSupersession, callerProject core.ProjectTie) (displaymodel.CheckResult, error) {
 	later, err := readCheckResult(ctx, q, id)
 	if err != nil {
 		return displaymodel.CheckResult{}, err
@@ -168,7 +168,7 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, id string, annota
 	if err != nil {
 		return displaymodel.CheckResult{}, fmt.Errorf("read the earlier check result: %w", err)
 	}
-	if callerProject != "" {
+	if callerProject.Tied() {
 		project, private, err := core.IssueProject(ctx, q, earlier.IssueKey)
 		if err != nil {
 			return displaymodel.CheckResult{}, err
