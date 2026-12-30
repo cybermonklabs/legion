@@ -23,6 +23,7 @@ go packages/envoy/internal/cistore ^TestANewConclusionOfAnAppsVerificationRunSet
 go packages/envoy/internal/cistore ^TestAnUnfinishedMarkedVerificationRunHoldsNoReader$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestADropIsLoggedOnlyForAWriteThatLanded$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestACallerThatLeavesABatchLogsNoDrop$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestACallerCancelledInAHandedOverBatchSharesNothingWithIt$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestAHeldDeliveryLogsEachDropThatLanded$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestAMarkedRunOfAnAppTheWriterDoesNotListStaysByApp$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestMergeStatesKeepsEachAppsNewestRunInAnyOrder$ packages/envoy/internal/cistore/record_apps_test.go

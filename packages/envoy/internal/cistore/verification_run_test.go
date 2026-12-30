@@ -3,6 +3,7 @@ package cistore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const verificationName = checknames.DispatchVerificationCheck
@@ -738,6 +740,77 @@ func TestAHeldDeliveryLogsEachDropThatLanded(t *testing.T) {
 	}
 	if lines := verificationDropLines(t, logs); len(lines) != 3 || lines[1]["number"] != first.number || lines[2]["number"] != second.number {
 		t.Fatalf("the held drops logged %v; want the redelivery's drop of #%s and #%s after the first", lines, first.number, second.number)
+	}
+}
+
+// A caller of Record queued behind other writes of its key, whose context ends after the write
+// handed the lead took the caller's observation into its batch, answers its context's end: it reads
+// nothing that batch's fold writes (run it under -race) and logs no drop.
+func TestACallerCancelledInAHandedOverBatchSharesNothingWithIt(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	logs := &logtest.Buffer{}
+	store := openStoreLogging(t, conn, logging.NewWithWriter("listener", logs), WithVerificationApps([]string{windowApp}))
+	foreign := verificationObservation(4, "completed", "failure", "2026-11-22T00:06:00Z", foreignApp)
+	key := Key(foreign.Owner, foreign.Repo, foreign.Number, foreign.SHA)
+	queued := func(want int) {
+		t.Helper()
+		testwait.Until(t, fmt.Sprintf("the key's queue to hold %d writes", want), func() (int, bool) {
+			store.combineMu.Lock()
+			defer store.combineMu.Unlock()
+			got := -1
+			if c := store.combiners[key]; c != nil {
+				got = len(c.queue)
+			}
+			return got, got == want
+		})
+	}
+	ended := make(chan error, 3)
+	hold := func(started chan<- struct{}, release <-chan struct{}) {
+		go func() {
+			_, err := store.update(context.Background(), foreign.Owner, foreign.Repo, foreign.Number, foreign.SHA, "", func(*State) bool {
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				<-release
+				return false
+			})
+			ended <- err
+		}()
+	}
+	firstStarted, firstRelease := make(chan struct{}, 1), make(chan struct{})
+	leadStarted, leadRelease := make(chan struct{}, 1), make(chan struct{})
+	lastStarted, lastRelease := make(chan struct{}, 1), make(chan struct{})
+	hold(firstStarted, firstRelease)
+	<-firstStarted
+	hold(leadStarted, leadRelease)
+	queued(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	recorded := make(chan error, 1)
+	go func() {
+		_, err := store.Record(ctx, foreign)
+		recorded <- err
+	}()
+	queued(2)
+	hold(lastStarted, lastRelease)
+	queued(3)
+	close(firstRelease)
+	<-leadStarted
+	cancel()
+	close(leadRelease)
+	if err := <-recorded; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Record answered %v, want its context's end", err)
+	}
+	close(lastRelease)
+	for range 3 {
+		if err := <-ended; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if lines := verificationDropLines(t, logs); len(lines) != 0 {
+		t.Fatalf("the cancelled caller logged the drop: %v", lines)
 	}
 }
 
