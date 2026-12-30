@@ -786,9 +786,9 @@ impl Plugin for Lake {
         // `lake build` writes the setup file of a module with each compile, and an output that comes out of the store
         // brings none, so the file of the source that made those outputs is written here, before they are in their
         // places: a run that is killed after this leaves no outputs of a module without their setup file.
-        if let Some(node) = self.shared.node(unit)
-            && let Err(why) = crate::compile::write_setup(&self.shared.project, &self.shared.graph, node)
-        {
+        let Some(node) = self.shared.node(unit) else { return Ok(()) };
+        locked(&self.shared.heads).made_anew(node);
+        if let Err(why) = crate::compile::write_setup(&self.shared.project, &self.shared.graph, node) {
             eprintln!("leanplug: {unit} has no setup file: {why}");
         }
         Ok(())
@@ -866,6 +866,9 @@ impl Plugin for Lake {
             }
         };
         self.ended += 1;
+        if let Work::Module(node) = work {
+            locked(&self.shared.heads).made_anew(node);
+        }
         if let Some(why) = less {
             *self.counts.entry(why).or_default() += 1;
         }

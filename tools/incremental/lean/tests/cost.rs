@@ -397,6 +397,34 @@ fn a_module_that_looks_for_a_path_through_a_file_is_kept_while_that_is_one() {
     kept(&project);
 }
 
+/// A file comes while the project is built, and nobody says so. The run finds it when it looks once more at the end, and then a
+/// module that looked for it compiles, or its files of an earlier build come back. By then the run had decided the module that
+/// imports that one, and had read for it what each module below declares. That counts no more: now two of them declare the same
+/// name, which Lean refuses to import.
+#[test]
+fn what_a_module_declares_is_read_again_where_another_result_comes_later_in_the_run() {
+    let project = Project::new("declares", "-- one\n", 4);
+    let item = project.0.join("root/item");
+    project.write("Use.M0", "import Fast\n-- looks for item\n-- declares name where item\n");
+    for (round, again) in
+        [("one", &["Use.M0", "Use.M1", "Use.M2", "Use.M3"][..]), ("two", &["Use.M1", "Use.M2", "Use.M3"])]
+    {
+        let _ = fs::remove_file(&item);
+        project.write("Use.M1", &format!("import Fast\n-- declares name\n-- {round}\n"));
+        project.write("Use.M2", &format!("import Fast\nimport Use.M0\nimport Use.M1\n-- {round}\n"));
+        project.write("Use.M3", &format!("import Fast\nimport Use.M2\n-- {round}\n"));
+        project.run();
+        assert_eq!(project.run().0, BTreeMap::new(), "nothing changed");
+        // With another record below it, the run asks what is below `Use.M2` before the file comes.
+        project.write("Use.M1", &format!("import Fast\n-- declares name\n-- {round}, and more\n"));
+        project.write("Use.M3", &format!("import Fast\nimport Use.M2\n-- makes item\n-- {round}\n"));
+        let ran = project.run().0;
+        assert!(item.exists(), "the last module made it, which compiles after `Use.M2` was decided");
+        assert_eq!(names(&ran), again, "nobody can import both any more, round {round}");
+        assert_eq!(project.run().0, BTreeMap::new(), "nothing changed after round {round}");
+    }
+}
+
 /// Every compile that loads native code asks whether the steps that made it run a script. That answer is found once for each
 /// step and each tool, never for each compile. With ten times the modules in the native library, and so ten times the steps,
 /// the run reads the start of the same few tools; with four times the compiles, it asks the same steps as often as before.

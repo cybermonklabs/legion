@@ -127,6 +127,26 @@ impl Lists {
         &self.answers
     }
 
+    /// Whether the list with this name has an output of which this holds, also in a list in it.
+    pub fn has(&self, name: QuestionNo, is: impl Fn(QuestionNo) -> bool) -> bool {
+        let (mut next, mut seen) = (vec![name], Set::default());
+        while let Some(name) = next.pop() {
+            for entry in self.named.get(&name).into_iter().flat_map(|list| list.iter()) {
+                match entry {
+                    Entry::Output(output) if is(*output) => return true,
+                    Entry::List(list) if seen.insert(*list) => next.push(*list),
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
+    /// What a run saw of this list of which nobody says what it used: all of it.
+    pub fn all_of(&self, view: ViewNo) -> Sees {
+        Sees { view: self.views.digest(view), keys: None, list: true }
+    }
+
     /// Says that a unit made something else than it had made before in this engine.
     pub fn made_another(&mut self) {
         self.epoch += 1;
