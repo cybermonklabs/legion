@@ -359,7 +359,7 @@ const DRAWN_CONTROLS: Record<Kind, readonly string[]> = {
   approval: ["Priority", "Snooze", "More"],
   decision: ["Priority", "Snooze", "More"],
   question: ["Priority", "Snooze", "More"],
-  thread: ["Priority", "Dismiss", "More"],
+  thread: ["Priority", "Mute", "Dismiss", "More"],
 };
 
 // SLOW(>=2s): four items seeded, each opened at three widths with a mouse and with a finger.
@@ -398,7 +398,9 @@ test("every control of a card's head is as high as the others, 28 px with a mous
             expect
               .soft(controls, `${at}: the head's controls`)
               .toEqual(
-                DRAWN_CONTROLS[kind].map((name) => ({ height: HEAD_CONTROL[pointer], name }))
+                DRAWN_CONTROLS[kind]
+                  .filter((name) => name !== "Mute" || size.width > 390)
+                  .map((name) => ({ height: HEAD_CONTROL[pointer], name }))
               );
           }
         }

@@ -52,6 +52,12 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects", () => Response.json([])),
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
   http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
+  // Done reads its page here (client.ts listMyReplies), and falls back to /api/v1/me/replies on a
+  // server that does not offer it. mute_held is what a server with DISPATCH_INBOX_MUTE_ENABLED
+  // off answers, so the page draws no Mute and no "cannot show mute status" line.
+  http.get("/api/v2/me/inbox/dismissed", () =>
+    Response.json({ rows: [], total: 0, limit: 50, offset: 0, mute_held: true })
+  ),
   http.get("/api/v1/me/answers", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
   http.get("/api/v1/me/agreements", () =>
     Response.json({ rows: [], total: 0, limit: 200, offset: 0 })
