@@ -1,4 +1,4 @@
-import { parseGitHubAddress } from "@legion/contracts/github-addresses";
+import { githubAddressURL, parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
@@ -179,7 +179,10 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const href = safeExternalHref(link.url);
   const address = parseGitHubAddress(link.url);
   const isPullRequest = address?.kind === "pull";
-  const referenceKey = ["github-link", link.url] as const;
+  const cacheURL = isPullRequest
+    ? githubAddressURL({ ...address, owner: address.owner.toLowerCase(), name: address.name.toLowerCase() })
+    : link.url;
+  const referenceKey = ["github-link", cacheURL] as const;
   const githubReference = useQuery({
     ...GITHUB,
     queryKey: referenceKey,
@@ -204,15 +207,20 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const headSHA = isPullRequest ? githubReference.data?.head?.sha : undefined;
   const reference = githubReference.data;
   const state = isPullRequest && reference?.merged ? "merged" : reference?.state;
-  const checksKey = ["github-link-checks", link.url, headSHA] as const;
+  const checksKey = ["github-link-checks", cacheURL, headSHA] as const;
   const checks = useQuery({
     ...GITHUB,
     queryKey: checksKey,
     queryFn: async ({ client, queryKey }) => {
-      const previous = client.getQueryState<{ kept: boolean; whole: boolean; verdict: string }>(queryKey);
+      const previous = client.getQueryState<{
+        kept: boolean;
+        whole: boolean;
+        verdict: string;
+        noticeGeneration: number | undefined;
+      }>(queryKey);
       const gap = takeGitHubGap(client, queryKey);
       const notice = githubRecordNotice(client, queryKey);
-      const freshNotice = notice !== undefined && notice.at >= (previous?.dataUpdatedAt ?? 0);
+      const freshNotice = notice !== undefined && notice.generation !== previous?.data?.noticeGeneration;
       const knownWhole = freshNotice ? notice.whole : previous?.data?.whole === true && !gap;
       const revalidate = gap || (freshNotice && knownWhole) ||
         (previous !== undefined && (previous.data?.kept === true || previous.errorUpdatedAt > previous.dataUpdatedAt));
@@ -222,8 +230,12 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
         revalidate,
         knownWhole
       );
-      const whole = knownWhole || head.stored;
-      if (head.kept && previous?.data !== undefined) return { ...previous.data, kept: true, whole };
+      const latestNotice = githubRecordNotice(client, queryKey);
+      const whole = latestNotice !== undefined && latestNotice.generation !== notice?.generation
+        ? latestNotice.whole
+        : knownWhole || head.stored;
+      const noticeGeneration = notice?.generation;
+      if (head.kept && previous?.data !== undefined) return { ...previous.data, kept: true, whole, noticeGeneration };
       const checkRuns = newestCheckRuns(head.checkRuns, head.workflowRuns);
       const pending = checkRuns.some(
         ({ conclusion, status }) => conclusion === null || status !== "completed"
@@ -238,7 +250,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
           : checkRuns.length > 0
             ? "success"
             : "no checks yet";
-      return { verdict, kept: head.kept, whole };
+      return { verdict, kept: head.kept, whole, noticeGeneration };
     },
     retry: false,
   });

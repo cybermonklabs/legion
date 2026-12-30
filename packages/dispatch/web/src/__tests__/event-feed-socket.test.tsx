@@ -614,7 +614,9 @@ test("a failed first check read revalidates conditionally at the next recovery d
     await act(async () => {
       heldChecks.reject(new Error("The first check-runs request failed"));
     });
-    const failedAt = client.getQueryState(["github-link-checks", PULL_URL, PULL_HEAD])?.errorUpdatedAt;
+    const failedAt = client.getQueryState([
+      "github-link-checks", "https://github.com/acme/widgets/pull/7", PULL_HEAD,
+    ])?.errorUpdatedAt;
     expect(failedAt).toBeGreaterThan(0);
     await advance(299_000);
     expect(listReads().map(([path]) => path)).toEqual([checkPath]);

@@ -5,7 +5,7 @@ import { ApiError, isFinalGitHubProxyError, retryAfterDelayMs } from "./client";
 
 const FIRST_WAIT_MS = 30_000;
 const CHECK_INTERVAL_MS = 300_000;
-const MIN_READ_INTERVAL_MS = 1_000;
+const PULL_READ_INTERVAL_MS = 1_000;
 const MAX_REREADS = 6;
 const RECENT_HEAD_MS = 180_000;
 const RECENT_NOTICE_MS = 15_000;
@@ -26,7 +26,7 @@ interface PullNotice {
   readonly at: number;
   readonly expected: PullExpectation;
   readonly expectedAt: number | undefined;
-  readonly ci: { head: string; whole: boolean; at: number } | undefined;
+  readonly ci: { head: string; whole: boolean; generation: number } | undefined;
 }
 
 interface GitHubAnswer {
@@ -42,6 +42,7 @@ const pageNotices = new WeakMap<QueryClient, Map<string, PullNotice>>();
 const overdueCheckEvents = new WeakMap<Query, { previousHead: string; expires: number }>();
 const missedNotices = new WeakSet<Query>();
 const acceptedExpectations = new WeakMap<Query, { at: number | undefined; head?: string; state?: string }>();
+let ciNoticeGeneration = 0;
 
 function pullId(repo: string, number: number): string {
   return `${repo.toLowerCase()}#${number}`;
@@ -82,6 +83,7 @@ export function recordPullNotice(
     pageNotices.set(client, notices);
   }
   const at = Date.now();
+  const record = ci === undefined ? undefined : { ...ci, generation: ++ciNoticeGeneration };
   for (const [key, notice] of notices) {
     if (at - notice.at >= NOTICE_LIFETIME_MS) notices.delete(key);
   }
@@ -98,15 +100,19 @@ export function recordPullNotice(
       at,
       expected: { ...prior?.expected, ...expected },
       expectedAt: expected.head === undefined && expected.state === undefined ? prior?.expectedAt : at,
-      ci: ci === undefined ? prior?.ci : { ...ci, at },
+      ci: record ?? prior?.ci,
     });
   }
 }
 
 export function recordCheckEvent(client: QueryClient, query: Query, head: string): boolean {
-  const expected = pullNotice(client, query.queryKey)?.expected.head;
+  const notice = pullNotice(client, query.queryKey);
+  const expected = notice?.expected.head;
+  const accepted = acceptedExpectations.get(query);
+  const satisfied = accepted?.at === notice?.expectedAt && accepted?.head === expected;
   const previousHead = (query.state.data as GitHubAnswer | undefined)?.head?.sha;
-  if (previousHead === head || (expected !== undefined && previousHead !== expected && expected !== head)) return false;
+  if (previousHead === head) return false;
+  if (expected !== undefined && !satisfied && previousHead !== expected && expected !== head) return false;
   if (previousHead !== undefined) {
     overdueCheckEvents.set(query, { previousHead, expires: Date.now() + RECENT_HEAD_MS });
   }
@@ -185,7 +191,6 @@ interface MountedRead {
   users: number;
   requested: boolean;
   attempts: number;
-  startedAt: number;
 }
 
 const readGroups = new WeakMap<QueryClient, Map<string, GitHubReads>>();
@@ -198,12 +203,14 @@ class GitHubReads {
   readonly members = new Map<Query, MountedRead>();
   retryAt = 0;
   private timer: number | undefined;
+  private nextReadAt = Number.NEGATIVE_INFINITY;
+  private firstChecksFor: string | undefined;
   private running = false;
 
   constructor(private readonly client: QueryClient) {}
 
   canForget(now: number): boolean {
-    return this.members.size === 0 && !this.running && this.retryAt <= now;
+    return this.members.size === 0 && !this.running && this.retryAt <= now && this.nextReadAt <= now;
   }
 
   mount(query: Query): () => void {
@@ -223,7 +230,6 @@ class GitHubReads {
         users: 0,
         requested: !isFinalGitHubProxyError(query.state.error) && needsRead,
         attempts: 0,
-        startedAt: query.state.dataUpdatedAt || Number.NEGATIVE_INFINITY,
       };
       this.members.set(query, read);
       this.retryAt = Math.max(this.retryAt, retryNotBefore(query));
@@ -272,42 +278,59 @@ class GitHubReads {
     this.schedule();
   };
 
-  private schedule(): void {
+  private schedule(atDeadline = false): void {
     window.clearTimeout(this.timer);
     this.timer = undefined;
     if (this.running || document.visibilityState === "hidden") return;
     const now = Date.now();
-    let next: { query: Query; read: MountedRead; due: number } | undefined;
+    const nextRound = Math.min(this.nextReadAt, now + PULL_READ_INTERVAL_MS);
+    const ready: { query: Query; read: MountedRead; firstChecks: boolean }[] = [];
+    let wake = Number.POSITIVE_INFINITY;
     for (const [query, read] of this.members) {
       const reason = recoveryReason(this.client, query);
-      const last = Math.max(query.state.dataUpdatedAt, query.state.errorUpdatedAt);
+      const last = Math.min(Math.max(query.state.dataUpdatedAt, query.state.errorUpdatedAt), now);
       let at: number;
-      if (read.requested) at = Math.min(read.startedAt + MIN_READ_INTERVAL_MS, now + MIN_READ_INTERVAL_MS);
-      else if (reason === "checks") at = Math.min(last, now) + CHECK_INTERVAL_MS;
+      if (read.requested) at = now;
+      else if (reason === "checks") at = last + CHECK_INTERVAL_MS;
       else if (reason === "unsettled" && (read.attempts < MAX_REREADS || this.retryAt > last)) {
-        at = Math.min(last, now) + Math.min(FIRST_WAIT_MS * 2 ** read.attempts, CHECK_INTERVAL_MS);
+        at = last + Math.min(FIRST_WAIT_MS * 2 ** read.attempts, CHECK_INTERVAL_MS);
       } else continue;
-      const due = Math.max(at, this.retryAt);
-      if (next === undefined || due < next.due) next = { query, read, due };
+      const firstChecks = query.queryKey[0] === "github-link-checks" && this.firstChecksFor !== undefined &&
+        query.queryKey[2] === this.firstChecksFor && read.requested && last === 0;
+      const due = Math.max(at, firstChecks ? now : nextRound, this.retryAt);
+      wake = Math.min(wake, due);
+      if (due <= now) ready.push({ query, read, firstChecks });
     }
-    if (next === undefined) return;
-    if (next.due > now) {
-      this.timer = window.setTimeout(() => this.schedule(), Math.min(2_147_483_647, next.due - now));
+    if (wake === Number.POSITIVE_INFINITY) return;
+    if (!atDeadline || ready.length === 0) {
+      this.timer = window.setTimeout(() => this.schedule(true), Math.min(2_147_483_647, wake - now));
       return;
     }
-    const { query, read } = next;
-    if (!read.requested) {
-      overdueCheckEvents.delete(query);
-      read.attempts++;
-    }
-    read.requested = false;
-    read.startedAt = now;
+    if (ready.some(({ firstChecks }) => !firstChecks)) this.nextReadAt = now + PULL_READ_INTERVAL_MS;
     this.running = true;
-    void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined).finally(() => {
+    void this.read(ready).finally(() => {
       this.running = false;
-      this.retryAt = Math.max(this.retryAt, retryNotBefore(query));
       this.schedule();
     });
+  }
+
+  private async read(ready: readonly { query: Query; read: MountedRead; firstChecks: boolean }[]): Promise<void> {
+    for (const { query, read, firstChecks } of ready) {
+      if (document.visibilityState === "hidden" || Date.now() < this.retryAt) return;
+      if (this.members.get(query) !== read) continue;
+      if (firstChecks) this.firstChecksFor = undefined;
+      if (!read.requested) {
+        overdueCheckEvents.delete(query);
+        read.attempts++;
+      }
+      read.requested = false;
+      const previousHead = (query.state.data as GitHubAnswer | undefined)?.head?.sha;
+      const answer = await query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined) as GitHubAnswer | undefined;
+      if (query.queryKey[0] === "github-link" && answer?.head?.sha !== undefined && answer.head.sha !== previousHead) {
+        this.firstChecksFor = answer.head.sha;
+      }
+      this.retryAt = Math.max(this.retryAt, retryNotBefore(query));
+    }
   }
 }
 
