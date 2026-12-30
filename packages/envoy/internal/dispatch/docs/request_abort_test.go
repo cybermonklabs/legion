@@ -384,14 +384,18 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 func TestAClientsCloseDuringAReadBehindTheHeadKeepsTheDocumentOpen(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	service, artifactID := newTestService(t)
-	service.settle = stagedAhead
-	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
-	live := service.srv.GetDoc(artifactID)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "behind")
+	history := newProofHistory(t, 861)
+	appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n"))
+	reader := newBehindReader(t, database)
+	reader.open(t, artifactID)
+	appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n\nTwo.\n"))
+	live := reader.srv.GetDoc(artifactID)
 	if live == nil {
 		t.Fatal("the document is not open, so nothing here is tested")
 	}
-	holder, err := service.store.Pool.Begin(ctx)
+	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds doc_guarded_ranges: %v", err)
 	}
@@ -400,7 +404,7 @@ func TestAClientsCloseDuringAReadBehindTheHeadKeepsTheDocumentOpen(t *testing.T)
 		t.Fatalf("hold doc_guarded_ranges: %v", err)
 	}
 	request := aborttest.Serve(t, func(ctx context.Context) error {
-		_, err := service.treeBehindHead(ctx, artifactID, live)
+		_, err := reader.treeBehindHead(ctx, artifactID, live)
 		return err
 	})
 	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
@@ -413,10 +417,10 @@ func TestAClientsCloseDuringAReadBehindTheHeadKeepsTheDocumentOpen(t *testing.T)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("let doc_guarded_ranges go: %v", err)
 	}
-	if err := service.roomFailure(artifactID); err != nil {
+	if err := reader.roomFailure(artifactID); err != nil {
 		t.Errorf("the room holds the failure %v after its read's client closed, want none", err)
 	}
-	if service.srv.GetDoc(artifactID) != live {
+	if reader.srv.GetDoc(artifactID) != live {
 		t.Error("the document closed after its read's client closed, want it open")
 	}
 }

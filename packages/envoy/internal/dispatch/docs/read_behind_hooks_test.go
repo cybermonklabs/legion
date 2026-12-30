@@ -344,6 +344,7 @@ func TestAWriteMayWaitForAReadBehindTheHeadUntilTheLimitOfALoad(t *testing.T) {
 	reader := newBehindReaderOn(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
 	}))
+	reader.hooks = newTestHooks()
 	reader.open(t, artifactID)
 	appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n\nTwo.\n"))
 	usual := coldReadTimeout
