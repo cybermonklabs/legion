@@ -257,6 +257,15 @@ check "names ci.yaml's step" "$(contains "$out" \
   "::error::.github/workflows/ci.yaml: job ci's step Build and test names BUILD_SERVICE_TAILNET, which Bazel would publish")"
 check "names main-cache.yaml's step" "$(contains "$out" \
   "::error::.github/workflows/main-cache.yaml: job main-cache's step Build and test names BUILD_SERVICE_TAILNET, which Bazel would publish")"
+lower_build_step='      - name: Build and test
+        env:
+          NETWORK_CONFIG: ${{ secrets.build_service_tailnet }}
+        run: echo test'
+run_check "$(pair tailnet-lower "${ci_joining/"$build_step"/"$lower_build_step"}" \
+  "${cache_joining/"$build_step"/"$lower_build_step"}")"
+check "the secret in lower case fails, as GitHub reads secret names in any case" "$(is "$status" 1)"
+check "names that step" "$(contains "$out" \
+  "::error::.github/workflows/ci.yaml: job ci's step Build and test names BUILD_SERVICE_TAILNET, which Bazel would publish")"
 root=$(pair tailnet-workflow "$ci_joining" "$cache_joining")
 printf 'env:\n  BUILD_SERVICE_TAILNET: ${{ secrets.BUILD_SERVICE_TAILNET }}\n' >> "$root/.github/workflows/ci.yaml"
 run_check "$root"
