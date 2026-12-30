@@ -112,6 +112,12 @@ export interface AgentStreamEvent {
   readonly follows?: string;
 }
 
+interface FollowingRow {
+  readonly follows: string;
+  readonly key: string;
+  readonly timestamp: number;
+}
+
 export interface AgentStreamPosition {
   readonly at: number;
 }
@@ -937,6 +943,7 @@ function keptSubagents(subagents: readonly AgentStreamSubagent[]): AgentStreamSu
 export class AgentStreamPublisher {
   readonly #deps: AgentStreamPublisherDeps;
   readonly #history = new Map<string, RingEntry>();
+  readonly #following = new Map<string, FollowingRow>();
   #historySource: AttachedHistory | undefined;
   #historyEvicted = false;
   #order = new ConversationOrder();
@@ -1165,6 +1172,7 @@ export class AgentStreamPublisher {
 
   #forgetConversation(): void {
     this.#history.clear();
+    this.#following.clear();
     this.#settled.clear();
     this.#publishedAt.clear();
     this.#order.reset();
@@ -1476,26 +1484,44 @@ export class AgentStreamPublisher {
     this.#show(subject, entry);
   }
 
-  following(): { readonly follows: string; readonly key: string; readonly timestamp: number }[] {
-    const held = [];
-    for (const { key, message } of this.#history.values()) {
-      const follows = message.role === "event" ? stringField(message.host, "follows") : undefined;
-      if (follows !== undefined) held.push({ follows, key, timestamp: message.timestamp });
+  following(): readonly FollowingRow[] {
+    return [...this.#following.values()];
+  }
+
+  withdrawFollowing(subject: string, { follows, key }: FollowingRow): void {
+    let bearer = this.#history.get(follows);
+    if (bearer === undefined) {
+      for (const entry of this.#history.values()) {
+        if (entry.message.role === "toolResult" || entry.key === key) continue;
+        if (bearer === undefined || compareHistory(entry, bearer) > 0) bearer = entry;
+      }
     }
-    return held;
+    if (bearer === undefined) return;
+    this.#following.delete(key);
+    this.#supersedeWith(subject, bearer, key);
   }
 
   supersede(subject: string, key: string, superseded: string): void {
     const previous = this.#history.get(key);
     if (previous === undefined || key === superseded || !this.#history.has(superseded)) return;
+    this.#supersedeWith(subject, previous, superseded);
+  }
+
+  #supersedeWith(subject: string, previous: RingEntry, superseded: string): void {
     this.#forget(superseded);
     const entry: RingEntry = {
       ...previous,
       seq: ++this.#seq,
       supersedes: [...(previous.supersedes ?? []), superseded.slice(2)],
     };
-    this.#history.set(key, entry);
+    this.#history.set(entry.key, entry);
     this.#show(subject, entry);
+  }
+
+  #noteFollowing(key: string, message: ReadableMessage): void {
+    const follows = message.role === "event" ? stringField(message.host, "follows") : undefined;
+    if (follows === undefined) return;
+    this.#following.set(key, { follows, key, timestamp: message.timestamp });
   }
 
   #forget(key: string): void {
@@ -1925,7 +1951,9 @@ export class AgentStreamPublisher {
     this.#history.set(key, entry);
     if (!stillStreaming) this.#settled.add(key);
     this.#evict();
-    return following === undefined || this.#history.has(key) ? { entry, moved } : { moved };
+    if (following !== undefined && !this.#history.has(key)) return { moved };
+    this.#noteFollowing(key, message);
+    return { entry, moved };
   }
 
   #evict(): void {
@@ -1978,6 +2006,7 @@ export class AgentStreamPublisher {
     const described: { at: number; frame: AgentStreamFrame; grow: number }[] = [];
     let cut = false;
     let first: RingEntry | undefined;
+    let second: RingEntry | undefined;
     for (let index = ordered.length - 1; index >= 0; index -= 1) {
       const entry = ordered[index];
       if (entry === undefined) continue;
@@ -2004,11 +2033,17 @@ export class AgentStreamPublisher {
         break;
       }
       used += cost;
+      second = first;
       first = entry;
       if (plain !== frame) {
         described.push({ at: frames.length, frame, grow: jsonBytes(frame) + separator - cost });
       }
       frames.push(plain);
+    }
+    if (cut && first !== undefined && second !== undefined && this.#following.has(first.key)) {
+      frames.pop();
+      if (described.at(-1)?.at === frames.length) described.pop();
+      first = second;
     }
     for (const { at, frame, grow } of described) {
       if (used + grow > AGENT_STREAM_LIMITS.historyBytes) continue;
@@ -2070,14 +2105,19 @@ export class AgentStreamPublisher {
   ): Promise<AgentStreamHistoryPage | undefined> | undefined {
     const selection = selectHistoryPage(this.#history.values(), boundary);
     if (selection === undefined) return undefined;
-    return buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) =>
-      frameFor(entry, this.#cleared, {
-        hasHistory: true,
-        images: this.#images(history),
-        page: "earlier",
-        remainingBytes,
-        tools: this.#tools,
-      })
+    return buildHistoryPage(
+      history.sessionID,
+      history.secret,
+      selection,
+      (entry, remainingBytes) =>
+        frameFor(entry, this.#cleared, {
+          hasHistory: true,
+          images: this.#images(history),
+          page: "earlier",
+          remainingBytes,
+          tools: this.#tools,
+        }),
+      (key) => this.#following.has(key)
     );
   }
 
@@ -2130,39 +2170,46 @@ export class AgentStreamPublisher {
     );
     if (selection === undefined) return undefined;
     return transcript.withMessageBodies((materialize) =>
-      buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) => {
-        const presentation = {
-          hasHistory: true,
-          images: this.#images(history),
-          page: "earlier" as const,
-          remainingBytes,
-          tools: this.#tools,
-        };
-        if (!("position" in entry)) {
-          return frameFor(entry, this.#cleared, presentation);
-        }
-        const raw = messages[entry.position];
-        if (raw === undefined) return Promise.resolve(undefined);
-        return materialize(raw).then((body) => {
-          const message = readMessage(body, entry.at);
-          if (message === null || this.#attachedHistory() !== history || !this.watched) {
-            return undefined;
+      buildHistoryPage(
+        history.sessionID,
+        history.secret,
+        selection,
+        (entry, remainingBytes) => {
+          const presentation = {
+            hasHistory: true,
+            images: this.#images(history),
+            page: "earlier" as const,
+            remainingBytes,
+            tools: this.#tools,
+          };
+          if (!("position" in entry)) {
+            return frameFor(entry, this.#cleared, presentation);
           }
-          return frameFor(
-            {
-              ...entry,
-              committed: true,
-              dispatchMessageId: transcript.dispatchMessageIdOf?.(body),
-              message,
-              seq: AGENT_STREAM_TRANSCRIPT_SEQ,
-              streaming: false,
-              written: true,
-            },
-            this.#cleared,
-            presentation
-          );
-        });
-      })
+          const raw = messages[entry.position];
+          if (raw === undefined) return Promise.resolve(undefined);
+          return materialize(raw).then((body) => {
+            const message = readMessage(body, entry.at);
+            if (message === null || this.#attachedHistory() !== history || !this.watched) {
+              return undefined;
+            }
+            this.#noteFollowing(entry.key, message);
+            return frameFor(
+              {
+                ...entry,
+                committed: true,
+                dispatchMessageId: transcript.dispatchMessageIdOf?.(body),
+                message,
+                seq: AGENT_STREAM_TRANSCRIPT_SEQ,
+                streaming: false,
+                written: true,
+              },
+              this.#cleared,
+              presentation
+            );
+          });
+        },
+        (key) => this.#following.has(key)
+      )
     );
   }
 

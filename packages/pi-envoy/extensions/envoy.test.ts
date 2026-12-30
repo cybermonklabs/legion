@@ -21379,6 +21379,42 @@ describe("envoy OMP extension", () => {
       }
     });
 
+    test("a notice that an open view took from the replay or from an earlier page is withdrawn when a Retry succeeds, though its reply has left the ring", async () => {
+      for (const drawn of ["the replay", "an earlier page"] as const) {
+        const branch: unknown[] = [];
+        const live = await failedReplyRun(`left-view-${drawn.replaceAll(" ", "-")}`, branch);
+        await live.write("asked", { content: "Check the log.", role: "user", timestamp: 320 });
+        const failure = reply(321, { errorMessage: "502 Bad Gateway", stopReason: "error" });
+        await live.write("failure", failure);
+        const settings = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 3 }, (_, n) =>
+          runtimeNote(`context-${n}`, 322 + n)
+        );
+        if (drawn === "an earlier page") branch.push(...settings);
+        await live.emit("agent_end", { messages: [failure] });
+        expect(failures(liveFrames())).toHaveLength(drawn === "the replay" ? 1 : 0);
+        const before = await placedRows(`inbox-left-view-${drawn.length}`);
+        expect(besideReply(before, "a321").notices).toBe(1);
+        if (drawn === "the replay") branch.push(...settings);
+
+        branch.push(retryReplacedTurn("replaced", 700, "failure"));
+        const answered = reply(701, { content: [{ text: "The log is clean.", type: "text" }] });
+        await live.write("answered", answered);
+        await live.emit("agent_end", { messages: [answered] });
+        const naming = () =>
+          liveFrames().filter(
+            (frame) =>
+              frame.kind === "message" && frame.supersedes?.includes("e:omp:failed:a321") === true
+          );
+        expect(naming()).toHaveLength(1);
+        await live.emit("agent_end", { messages: [answered] });
+        expect(naming()).toHaveLength(1);
+        const after = await placedRows(`inbox-left-view-after-${drawn.length}`);
+        expect(besideReply(after, "a321").notices).toBe(0);
+        await live.emit("session_shutdown", {});
+        natsState.published.length = 0;
+      }
+    });
+
     test("cleaning up after a run reads no reply's body while no failure notice is held, and only the held notice's reply while one is", async () => {
       const reads: string[] = [];
       const cold = (id: string, message: Record<string, unknown>) => {

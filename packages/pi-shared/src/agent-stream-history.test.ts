@@ -1227,3 +1227,56 @@ test("a page edge inside a run of rows its host placed itself brings each row on
   expect(shown.map(({ at }) => at)).toEqual(run.map((_row, index) => 50 + index));
   expect(shown.toSorted(compareAgentStreamHistoryPosition).map(({ id }) => id)).toEqual(ids);
 });
+
+const failedReply = (timestamp: number, text: string) =>
+  ({ ...assistant(timestamp, text), stopReason: "error" }) satisfies AssistantMessage;
+const failureNotice = (timestamp: number): AgentStreamEvent => ({
+  content: "529 overloaded",
+  eventKind: "notice",
+  follows: `m:a${timestamp}`,
+  id: `failed:${timestamp}`,
+  origin: "Oh My Pi reply failed",
+  role: "event",
+  timestamp,
+});
+
+for (const [limit, later, lastFailure, words] of [
+  ["the byte limit", 60, 60, 16_000],
+  ["the row limit", historyMessages * 2 + 20, 40, 4],
+] as const) {
+  test(`${limit} never leaves a failed reply's notice as the oldest row of a replay or of an earlier page, live and after a restart`, async () => {
+    const text = "x".repeat(words);
+    let cuts = 0;
+    for (let failedAt = 1; failedAt <= lastFailure; failedAt += 1) {
+      const rows = Array.from({ length: later + 1 }, (_, index) => assistant(index + 1, text));
+      const transcript: (AssistantMessage | AgentStreamEvent)[] = [
+        ...rows.slice(0, failedAt - 1),
+        failedReply(failedAt, text),
+        failureNotice(failedAt),
+        ...rows.slice(failedAt),
+      ];
+      for (const restarted of [false, true]) {
+        const stream = publisher();
+        stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) });
+        stream.noteViewer();
+        if (restarted) stream.restore(transcript);
+        else for (const row of transcript) stream.record(SUBJECT, row, false);
+        const pages = [];
+        const replay = stream.replay(SESSION);
+        pages.push(ids(replay.frames));
+        let cursor = replay.earlier;
+        while (typeof cursor === "string") {
+          const page = await older(stream, cursor);
+          pages.push(ids(page.frames));
+          cursor = page.earlier;
+        }
+        const notice = `e:failed:${failedAt}`;
+        const holding = pages.find((page) => page.includes(notice)) ?? [];
+        expect(holding[holding.indexOf(notice) - 1]).toBe(`a${failedAt}`);
+        expect(pages.reverse().flat()).toHaveLength(transcript.length);
+        if (pages.some((page) => page.at(-1) === notice)) cuts += 1;
+      }
+    }
+    expect(cuts).toBeGreaterThan(0);
+  });
+}

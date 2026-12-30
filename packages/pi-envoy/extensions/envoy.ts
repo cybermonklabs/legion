@@ -7490,8 +7490,8 @@ function installAgentStream(
     const held = stream?.following() ?? [];
     if (stream === undefined || held.length === 0) return;
     const branch = context.sessionManager.getBranch?.() ?? [];
-    for (const { follows, key } of retriedFailedReplies(branch, held)) {
-      stream.supersede(agentStreamFramesSubject(session), follows, key);
+    for (const notice of retriedFailedReplies(branch, held)) {
+      stream.withdrawFollowing(agentStreamFramesSubject(session), notice);
     }
   };
   pi.on("auto_retry_end", async (_event, context) => {

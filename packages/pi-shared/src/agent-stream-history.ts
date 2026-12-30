@@ -272,6 +272,7 @@ export class HistoryFrames {
     readonly bytes: number;
   }[] = [];
   readonly #tail: readonly AgentStreamFrame[] | undefined;
+  #second: OrderedHistoryEntry | undefined;
   first: OrderedHistoryEntry | undefined;
   cut = false;
 
@@ -300,8 +301,18 @@ export class HistoryFrames {
       this.#described.push({ ...described, at: this.#frames.length });
     }
     this.#frames.push(frame);
+    this.#second = this.first;
     this.first = entry;
     return true;
+  }
+
+  leaveOldest(): void {
+    if (this.#second === undefined) return;
+    this.#frames.pop();
+    if (this.#described.at(-1)?.at === this.#frames.length) this.#described.pop();
+    this.first = this.#second;
+    this.#second = undefined;
+    this.cut = true;
   }
 
   finish(): AgentStreamFrame[] {
@@ -491,7 +502,8 @@ export async function buildHistoryPage<T extends OrderedHistoryEntry>(
   project: (
     entry: T,
     remainingFrameBytes: number | undefined
-  ) => AgentStreamFrame | null | undefined | Promise<AgentStreamFrame | null | undefined>
+  ) => AgentStreamFrame | null | undefined | Promise<AgentStreamFrame | null | undefined>,
+  standsAfterEarlierRow: (key: string) => boolean
 ): Promise<AgentStreamHistoryPage | undefined> {
   const kept = new HistoryFrames();
   for (const entry of selection.candidates) {
@@ -514,6 +526,9 @@ export async function buildHistoryPage<T extends OrderedHistoryEntry>(
     }
     const described = { bytes: fit.bytes, frame: fit.frame };
     if (!kept.tryAdd(entry, plain, jsonBytes(plain), described)) break;
+  }
+  if ((selection.more || kept.cut) && kept.first && standsAfterEarlierRow(kept.first.key)) {
+    kept.leaveOldest();
   }
   return {
     kind: "history",
