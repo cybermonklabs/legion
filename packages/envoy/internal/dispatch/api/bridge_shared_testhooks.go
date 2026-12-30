@@ -84,7 +84,11 @@ var CallerRuleAuthForTest = callerRuleAuth
 
 var CallerRuleScopesForTest = callerRuleScopes
 
+type CapabilityCheckAnswerForTest = capabilityCheckAnswer
+
 type CheckBlockRefForTest = checkBlockRef
+
+type CheckResultRecordedForTest = checkResultRecorded
 
 func CheckStateAtCheckForTest(v *checkStateAt) *string { return &v.check }
 
@@ -339,10 +343,6 @@ type IssueDesignGatesForTest = issueDesignGates
 type IssueProposedForTest = issueProposed
 
 type IssueRoleHolderForTest = issueRoleHolder
-
-type IssueRoleHolderRecordForTest = issueRoleHolderRecord
-
-type IssueRoleHoldersChangeForTest = issueRoleHoldersChange
 
 type IssueRoleHoldersForTest = issueRoleHolders
 
@@ -1065,6 +1065,8 @@ const UnguardedFileReplacementsMetricForTest = unguardedFileReplacementsMetric
 const UnguardedReplacementsMetricForTest = unguardedReplacementsMetric
 
 var UnionMemberForTest = unionMember
+
+type UnsubscribeRequestForTest = unsubscribeRequest
 
 var V1RouteForTest = v1Route
 
