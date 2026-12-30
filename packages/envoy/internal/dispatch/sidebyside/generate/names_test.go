@@ -1,4 +1,4 @@
-package sidebyside_test
+package generate_test
 
 import (
 	"encoding/json"
@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
 )
 
 const (
@@ -20,7 +21,7 @@ const (
 // id a request names, once, and nothing for an id no row holds.
 func TestARequestNamesTheRowOfEachIDItNamesFirst(t *testing.T) {
 	t.Parallel()
-	var namer sidebyside.Namer
+	var namer generate.Namer
 	namer.Wrote([]sidebyside.Change{
 		{Table: "near_copy_checks", Op: "INSERT", New: json.RawMessage(`{"id":"` + checkID + `","issue_key":"TOUR1-1"}`)},
 		{Table: "asks", Op: "INSERT", New: json.RawMessage(`{"id":"` + askID + `","issue_key":"TOUR1-1"}`)},
@@ -53,7 +54,7 @@ func TestARequestNamesTheRowOfEachIDItNamesFirst(t *testing.T) {
 // A replayed update or delete names its row by an id too.
 func TestAReplayNamesTheRowsItChangesAndNoneOfItsOwn(t *testing.T) {
 	t.Parallel()
-	var namer sidebyside.Namer
+	var namer generate.Namer
 	namer.Wrote([]sidebyside.Change{{Table: "near_copy_checks", Op: "INSERT", New: json.RawMessage(`{"id":"` + checkID + `"}`)}})
 	names := namer.Names(sidebyside.Request{Replay: []sidebyside.Change{
 		{Table: "near_copy_checks", Op: "UPDATE", Old: json.RawMessage(`{"id":"` + checkID + `","state":"done"}`), New: json.RawMessage(`{"id":"` + checkID + `","state":"failed"}`), Depth: 1},
@@ -71,7 +72,7 @@ func TestAnIDNamesTheRowThatMadeItAndNoQueuesRow(t *testing.T) {
 	insert := func(table, id string, depth int) sidebyside.Change {
 		return sidebyside.Change{Table: table, Op: "INSERT", New: json.RawMessage(`{"id":"` + id + `","kind":"ask"}`), Depth: depth}
 	}
-	var namer sidebyside.Namer
+	var namer generate.Namer
 	namer.Wrote([]sidebyside.Change{insert("refs_forms_owed", askID, 2), insert("asks", askID, 1), insert("refs_store_forms_owed", askID, 2)})
 	namer.Wrote([]sidebyside.Change{insert("search_items", askID, 1)})
 	namer.Names(sidebyside.Request{Replay: []sidebyside.Change{insert("asks", keyID, 1), insert("refs_store_forms_owed", keyID, 2)}})
@@ -91,7 +92,7 @@ func TestANameSaysWhichOfTheRowsAlikeButForIDsAndTimesItIs(t *testing.T) {
 			New: json.RawMessage(`{"id":"` + id + `","made_at":"` + made + `","kind":"plan","state":"` + state + `"}`)}
 	}
 	const replayed, other = "11111111-2222-4333-8444-555555555555", "66666666-7777-4888-9999-aaaaaaaaaaaa"
-	var namer sidebyside.Namer
+	var namer generate.Namer
 	namer.Wrote([]sidebyside.Change{node(askID, "2026-12-30T06:28:46.1+00:00", "live"), node(other, "2026-12-30T06:28:46.2+00:00", "retired")})
 	namer.Names(sidebyside.Request{Replay: []sidebyside.Change{node(replayed, "2026-12-30T06:28:47+00:00", "live")}})
 	namer.Wrote([]sidebyside.Change{node(checkID, "2026-12-30T06:28:48.115212+00:00", "live")})
@@ -109,7 +110,7 @@ func TestANameSaysWhichOfTheRowsAlikeButForIDsAndTimesItIs(t *testing.T) {
 // A state can name a row too, such as the document whose room the server closes.
 func TestAStateNamesTheRowOfTheIDItHolds(t *testing.T) {
 	t.Parallel()
-	var namer sidebyside.Namer
+	var namer generate.Namer
 	namer.Wrote([]sidebyside.Change{{Table: "artifacts", Op: "INSERT", New: json.RawMessage(`{"id":"` + askID + `","slug":"notes"}`)}})
 	names := namer.Names(sidebyside.Request{State: &sidebyside.State{Evicted: askID}})
 	if len(names) != 1 || names[0].Value != askID || names[0].Table != "artifacts" {

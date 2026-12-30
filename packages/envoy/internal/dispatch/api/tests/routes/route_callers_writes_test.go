@@ -65,7 +65,7 @@ func callerWrites() map[string]callerRequest {
 	}
 	now := func() string { return apitest.DriveClock(0, time.RFC3339Nano) }
 
-	reported := callerTourWrites()[reportWriteRow]
+	reported := callerTourWrites(testserver.TourSteps())[reportWriteRow]
 	add(reportWriteRow, func(t *testing.T, tour *testserver.RouteTour) callerSend {
 		t.Helper()
 		made := reported.Setup(t, tour)

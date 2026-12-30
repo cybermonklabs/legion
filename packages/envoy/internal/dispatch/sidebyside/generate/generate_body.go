@@ -1,4 +1,4 @@
-package sidebyside
+package generate
 
 import (
 	"bytes"
@@ -10,6 +10,8 @@ import (
 	"mime/multipart"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 func isForm(valid Template) bool {
@@ -185,27 +187,27 @@ func (g *generator) body() {
 	g.requiredKeys()
 	switch {
 	case noBody != "":
-		g.cannot(KindUnknownMember, "", noBody)
+		g.cannot(sidebyside.KindUnknownMember, "", noBody)
 		if g.of.Body == BodyBytes || !g.reads() {
-			g.add(KindPastLimit, "", g.pastLimit())
+			g.add(sidebyside.KindPastLimit, "", g.pastLimit())
 		} else {
-			g.cannot(KindPastLimit, "", noBody)
+			g.cannot(sidebyside.KindPastLimit, "", noBody)
 		}
 	case isForm(g.valid):
-		g.add(KindUnknownMember, "/", unknownField)
+		g.add(sidebyside.KindUnknownMember, "/", unknownField)
 		for _, field := range g.members() {
 			if field.Required {
-				g.add(KindMissingMember, "/"+field.Name, withForm(func(parts []formPart) []formPart {
+				g.add(sidebyside.KindMissingMember, "/"+field.Name, withForm(func(parts []formPart) []formPart {
 					return slices.DeleteFunc(parts, func(part formPart) bool { return part.name == field.Name })
 				}))
 			}
 		}
-		g.add(KindPastLimit, "", g.pastLimit())
+		g.add(sidebyside.KindPastLimit, "", g.pastLimit())
 	default:
 		g.jsonBody()
 	}
-	if !slices.ContainsFunc(g.variants, func(v Variant) bool { return v.Kind == KindMissingMember }) {
-		g.cannot(KindMissingMember, "", "it declares no required member or query key that the valid request holds")
+	if !slices.ContainsFunc(g.variants, func(v Variant) bool { return v.Kind == sidebyside.KindMissingMember }) {
+		g.cannot(sidebyside.KindMissingMember, "", "it declares no required member or query key that the valid request holds")
 	}
 }
 
@@ -219,7 +221,7 @@ func (g *generator) members() []Member {
 func (g *generator) requiredKeys() {
 	for _, key := range g.of.Query {
 		if key.Required {
-			g.add(KindMissingMember, "?"+key.Name, dropKey(key.Name))
+			g.add(sidebyside.KindMissingMember, "?"+key.Name, dropKey(key.Name))
 		}
 	}
 }
@@ -227,8 +229,8 @@ func (g *generator) requiredKeys() {
 func (g *generator) jsonBody() {
 	body, err := decodeObject(g.valid.Body)
 	if err != nil {
-		g.cannot(KindUnknownMember, "", "its valid body is no JSON object")
-		g.cannot(KindPastLimit, "", "its valid body is no JSON object")
+		g.cannot(sidebyside.KindUnknownMember, "", "its valid body is no JSON object")
+		g.cannot(sidebyside.KindPastLimit, "", "its valid body is no JSON object")
 		return
 	}
 	places := placesOf(g.of.Members, body, true, nil)
@@ -240,25 +242,25 @@ func (g *generator) jsonBody() {
 		if detail == "" {
 			detail = "/"
 		}
-		g.add(KindUnknownMember, detail, unknownMemberAt(at.steps))
+		g.add(sidebyside.KindUnknownMember, detail, unknownMemberAt(at.steps))
 		if at.object == nil || !at.held {
 			continue
 		}
 		object := objectAt(body, at.steps)
 		for _, member := range at.object.Members {
 			if _, sent := object[member.Name]; member.Required && sent {
-				g.add(KindMissingMember, at.pointer()+"/"+member.Name, withBody(func(body map[string]any) {
+				g.add(sidebyside.KindMissingMember, at.pointer()+"/"+member.Name, withBody(func(body map[string]any) {
 					delete(objectAt(body, at.steps), member.Name)
 				}))
 			}
 		}
 	}
-	g.add(KindPastLimit, "", g.pastLimit())
+	g.add(sidebyside.KindPastLimit, "", g.pastLimit())
 }
 
 func (g *generator) pastLimit() func(Template) Template {
 	return func(valid Template) Template {
-		pad := &Pad{Count: g.of.BodyLimit, Filler: " "}
+		pad := &sidebyside.Pad{Count: g.of.BodyLimit, Filler: " "}
 		switch {
 		case isForm(valid):
 			pad.Filler = "a"
@@ -312,10 +314,10 @@ func (g *generator) longestText() (at []Member, name string, found bool) {
 func (g *generator) longText() {
 	steps, name, found := g.longestText()
 	if !found {
-		g.cannot(KindLongText, "", "its valid body holds no text")
+		g.cannot(sidebyside.KindLongText, "", "its valid body holds no text")
 		return
 	}
-	g.add(KindLongText, place{steps: steps}.pointer()+"/"+name, func(valid Template) Template {
+	g.add(sidebyside.KindLongText, place{steps: steps}.pointer()+"/"+name, func(valid Template) Template {
 		body, err := decodeObject(valid.Body)
 		if err != nil {
 			return valid
@@ -328,7 +330,7 @@ func (g *generator) longText() {
 		escaped = escaped[1 : len(escaped)-1]
 		at := bytes.LastIndex(marked, escaped)
 		valid.Body, valid.Type = slices.Concat(marked[:at], marked[at+len(escaped):]), jsonType
-		valid.Pad = &Pad{At: at, Count: longText / int64(len(" word")), Filler: " word"}
+		valid.Pad = &sidebyside.Pad{At: at, Count: longText / int64(len(" word")), Filler: " word"}
 		return valid
 	})
 }
@@ -337,7 +339,7 @@ func (g *generator) oddValues() {
 	const why = "it declares no member of a JSON body"
 	body, err := decodeObject(g.valid.Body)
 	if err != nil || g.of.Body == BodyNone || isForm(g.valid) || len(g.members()) == 0 {
-		g.cannot(KindOddValue, "", why)
+		g.cannot(sidebyside.KindOddValue, "", why)
 		return
 	}
 	for _, at := range placesOf(g.of.Members, body, true, nil) {
@@ -365,7 +367,7 @@ func (g *generator) oddValues() {
 }
 
 func (g *generator) oddValue(steps []Member, name, said string, odd any) {
-	g.add(KindOddValue, place{steps: steps}.pointer()+"/"+name+" "+said, withBody(func(body map[string]any) {
+	g.add(sidebyside.KindOddValue, place{steps: steps}.pointer()+"/"+name+" "+said, withBody(func(body map[string]any) {
 		objectAt(body, steps)[name] = odd
 	}))
 }

@@ -218,6 +218,10 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 		built.send = built.send.rekeyed()
 		if !mount.Writes() {
 			built.send.target = w.mixedTarget(t, mount, built.send.target, planned.Ranks)
+			built.target.session = cmp.Or(mount.sessionOf(built.send.target), built.target.session)
+			if project := callerPathProject(built.send.target); project != "" && project != built.target.project {
+				built.target.project, built.target.projects = project, append(slices.Clone(built.target.projects), project)
+			}
 		}
 		return built
 	}
@@ -242,6 +246,7 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 			}
 			built.send.target = target
 		}
+		built.send = callerReleaseProof(t, mount, kind, built.send)
 		selected, bound := w.forCaller(t, mount, kind)
 		read := mixedRead{caller: kind.id, target: built.send.target}
 		if planned.Conditional {
@@ -325,22 +330,30 @@ func mixedSearch(mount callerMount, target, project, cut, name string) (string, 
 // The recorder splits a route's planned requests by its shares: a read names the seed's items by
 // their rank, the item named most the most, as each caller of the mix. A conditional read keeps its
 // own item and caller, and names the tag that the same read gave that caller; where the read gives
-// none, it is sent without a condition and named with the reason.
+// none, it is sent without a condition and named with the reason. A read that only the session it names
+// may do goes with that session's token, whichever session its rank gives.
 func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 	t.Parallel()
 	const read, write = "GET /api/v1/issues/{key}/comments", "POST /api/v1/issues/{key}/comments"
+	const own, ranked = "GET /api/v2/agents/{session_id}/unsubscribe-requests", "two sessions, each half of the reads"
 	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
 	shares := sidebyside.PlanRoute{Holes: []sidebyside.PlanHole{{Name: "key", Weights: []float64{0.5, 0.25}, Rest: 0.25}},
 		Callers: map[string]float64{"user": 0.7, "broker-token": 0.2, "anonymous": 0.1}, NotModified: 0.1, Statuses: map[string]int{"2xx": 1}}
 	const halved, refused = "two items, each half of the reads", "a caller no read admits"
-	send := func(w *callerWorld, name string) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
+	send := func(w *callerWorld, name string, beside ...string) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
 		t.Helper()
 		route := shares
 		route.Method, route.Pattern, _ = strings.Cut(name, " ")
 		if route.Method != http.MethodGet {
 			route.NotModified = 0
 		}
-		return recordMounts(t, w, []string{name}, func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+		return recordMounts(t, w, append(beside, name), func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+			if mount.Name() == own {
+				rec.drive(t, own, ranked, false)
+				rec.mix(t, w, mount, request, sidebyside.PlanRoute{Method: mount.method, Pattern: mount.pattern,
+					Holes: []sidebyside.PlanHole{{Name: "session_id", Weights: []float64{0.5, 0.5}}}, Callers: map[string]float64{"session": 1}}, nil, mixRequests)
+				return
+			}
 			answers := rec.Callers(t, w, mount, request)
 			rec.mix(t, w, mount, request, route, answers, mixRequests)
 			if mount.Writes() {
@@ -368,7 +381,7 @@ func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 		}
 		return targets, callers, statuses, planned
 	}
-	reads, unmade := send(newCallerReads(t, callerServer{}, service, iap, callerQuiet), read)
+	reads, unmade := send(newCallerReads(t, callerServer{}, service, iap, callerQuiet), read, own)
 	targets, callers, statuses, planned := count(reads)
 	most := 0
 	for _, times := range targets {
@@ -416,6 +429,19 @@ func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 		return missing.Kind == sidebyside.KindMix && missing.Detail == "a conditional read as anonymous" && strings.Contains(missing.Reason, "401")
 	}) {
 		t.Errorf("the conditional read of a caller that every read refuses is not named with its reason: %+v", unmade)
+	}
+	sessions := map[string]int{}
+	for _, line := range reads {
+		if line.Step != ranked || line.Setup > 0 || !line.Sent() {
+			continue
+		}
+		sessions[line.Target]++
+		if line.Answer.Status != http.StatusOK {
+			t.Errorf("%s is answered %d, want 200 to the session it names", line.Target, line.Answer.Status)
+		}
+	}
+	if len(sessions) != 2 {
+		t.Errorf("the reads of a session's own requests name %v, want 2 sessions", sessions)
 	}
 	writes, _ := send(newCallerWrites(t, callerServer{}, service, iap, callerQuiet), write)
 	targets, _, statuses, planned = count(writes)

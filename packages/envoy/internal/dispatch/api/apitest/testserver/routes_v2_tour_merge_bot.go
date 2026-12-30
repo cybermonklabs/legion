@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func init() { AddTourSteps("merge-bot", mergeBotTourSteps) }
+func init() { addTourSteps("merge-bot", mergeBotTourSteps) }
 
 func mergeBotTourSteps() []TourStep {
 	day := func(*testing.T, *RouteTour) TourRequest {

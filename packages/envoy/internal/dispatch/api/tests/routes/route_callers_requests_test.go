@@ -149,7 +149,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		add(name, request)
 		written[name] = nil
 	}
-	for name, step := range callerTourWrites() {
+	for name, step := range callerTourWrites(testserver.TourSteps()) {
 		if _, ok := written[name]; !ok {
 			add(name, callerTourWrite(step, name))
 		}
@@ -548,9 +548,9 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 	return ""
 }
 
-func callerTourWrites() map[string]testserver.TourStep {
+func callerTourWrites(tour []testserver.TourStep) map[string]testserver.TourStep {
 	chosen := map[string]testserver.TourStep{}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range tour {
 		if step.Method == http.MethodGet {
 			continue
 		}

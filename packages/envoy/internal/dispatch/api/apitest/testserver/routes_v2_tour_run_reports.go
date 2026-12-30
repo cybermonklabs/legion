@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func init() { AddTourSteps("run-reports", runReportTourSteps) }
+func init() { addTourSteps("run-reports", runReportTourSteps) }
 
 func runReportTourSteps() []TourStep {
 	const run = "/issues/{key}/runs/{run}"

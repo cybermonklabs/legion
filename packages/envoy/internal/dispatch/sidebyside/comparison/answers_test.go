@@ -438,6 +438,7 @@ func TestANotModifiedAnswerMatchesItsTagAsTheBodyBeforeItDid(t *testing.T) {
 		baseID, headID   = "c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b", "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
 		baseTag, headTag = `"fa612cbacf47976e02225809ebac0dcb1ccc25a7115248056d92d497bc9f6e70"`, `"1a3537461c2565e23ccaf658d986b955385a58babd75c02c8e499756dab7f764"`
 		otherTag         = `"2de5d192a0736fd0368ecb437fef90280be234b9e63fc80b9fb9e646866989bb"`
+		sharedTag        = `"77e5d192a0736fd0368ecb437fef90280be234b9e63fc80b9fb9e646866989bb"`
 	)
 	run := onePlainRequest()
 	run.SetRequest("GET /api/v2/issues/{key}/workflow", 0)
@@ -451,6 +452,8 @@ func TestANotModifiedAnswerMatchesItsTagAsTheBodyBeforeItDid(t *testing.T) {
 	if found := answered(t, run, 0, tagged(304, baseTag, ""), tagged(304, otherTag, "")); !slices.Equal(found, want) {
 		t.Errorf("a tag that no body had: %+v, want %+v", found, want)
 	}
+	namedOnly(t, answered(t, run, 0, tagged(200, sharedTag, `{"id":"ACME-1"}`), tagged(200, sharedTag, `{"id":"ACME-1"}`)))
+	namedOnly(t, answered(t, run, 0, tagged(304, sharedTag, ""), tagged(304, otherTag, "")), "header Etag")
 }
 
 // Each side keeps a continued list of its own, so the two page tokens name two lists by random ids and

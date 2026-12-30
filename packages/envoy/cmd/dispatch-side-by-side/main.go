@@ -11,7 +11,7 @@
 //
 // The requests are the drives' (callerRequests: the read drives, the write drives, the v2 tour and
 // the caller kinds of testdata/caller_answers_base.json) and those made of each route's declaration
-// (sidebyside.Generate), which the base's binary records with the seed (sidebyside.RecordTest). Each
+// (generate.Variants), which the base's binary records with the seed (sidebyside.RecordTest). Each
 // side's binary serves a world on a clone of the seed (sidebyside.ServeTest). The run adds a change
 // log to each clone (side_by_side.changes), sends each request to both sides at once, charges each row
 // a server wrote to the request it served or to the settle after it, and writes <out>/report.json and
@@ -176,6 +176,8 @@ var notCoveredByDesign = []notCovered{
 	{What: "a change in the order in which a transaction takes its locks", Why: "the run sees the rows that a transaction leaves and not what it waits for, and it sends no two requests to a side at once, so two transactions that now wait for each other would not show"},
 	{What: "a write that leaves its row as it was, and which transaction makes a write", Why: "the change log holds a row only where a statement changed it, and the rows are compared by what they hold"},
 	{What: "an edit sent over a document's socket", Why: "the run opens each socket a drive opens and compares its handshake, and sends no message over it, so an edit only the editor makes there, such as taking an open question block out of a document and putting it back, is not compared"},
+	{What: "what Go's HTTP client changes in an answer, or keeps apart from its headers", Why: "the run compares the headers as the client gives them: a trailer and the Transfer-Encoding are in none of them, and a Cache-Control that the client adds beside a lone Pragma: no-cache reads as the server's own"},
+	{What: "what the servers publish at their boot", Why: "the run reads it so that it is charged to no request, and compares none of it; the rows that a boot writes are compared"},
 }
 
 var doneToBothSides = []notCovered{

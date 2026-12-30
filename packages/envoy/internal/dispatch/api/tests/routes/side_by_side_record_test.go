@@ -34,10 +34,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -130,7 +130,7 @@ func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, s
 	}
 	written, progress := create(sidebyside.RequestsFile), create(sidebyside.ProgressFile)
 	note := func(format string, args ...any) { _, _ = fmt.Fprintf(progress, format+"\n", args...) }
-	logs := slog.New(sidebyside.ServerLog(create(sidebyside.ServerLogFile)))
+	logs := slog.New(generate.ServerLog(create(sidebyside.ServerLogFile)))
 	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
 	var world *callerWorld
 	if building.reads {
@@ -232,7 +232,7 @@ type sideBySideRecording struct {
 	database sidebyside.Querier
 	settle   func(t *testing.T)
 	logged   sidebyside.ChangeCursor
-	namer    sidebyside.Namer
+	namer    generate.Namer
 	search   sidebyside.SearchOrder
 	tags     *sideBySideQuestionMaps
 	t        *testing.T
@@ -271,7 +271,7 @@ func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, d
 		world: sidebyside.World{
 			Name: name, Writes: !building.reads, Hooks: server.hooks, IssueCreateScope: server.issueCreateScope, Public: server.public,
 			Database: w.database.Pool.Config().ConnConfig.Database, Fakes: fakes, AppKey: w.appKey, Origin: apitest.TestServerURL, Armed: w.armed,
-			TagKey: apitest.TestSigningKey.Derive(graph.QuestionMapETagKeyInfo)[0], Rooms: openSideBySideRooms(t, w.served), GitHubTokenKey: sideBySideTokenKey(),
+			Rooms: openSideBySideRooms(t, w.served), GitHubTokenKey: sideBySideTokenKey(),
 			Unset: sideBySideUnset((*api.ServerDepsForTest(w.served))),
 		},
 		lines: json.NewEncoder(written),
@@ -297,7 +297,7 @@ func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, d
 		t.Fatal(err)
 	}
 	if !building.reads {
-		for _, kind := range []capturedCaller{{id: sidebyside.SignInCookie}, {id: sidebyside.SignInIAP}} {
+		for _, kind := range []capturedCaller{{id: generate.SignInCookie}, {id: generate.SignInIAP}} {
 			w.forCaller(t, callerMount{method: http.MethodPut, pattern: "/api/v2/going-runs/{id}/plan-review"}, kind)
 		}
 	}
@@ -535,7 +535,7 @@ func (rec *sideBySideRecording) Callers(t *testing.T, w *callerWorld, mount call
 			built = build(t)
 		}
 		selected, bound := w.forCaller(t, mount, kind)
-		sending := kind.present(t, selected, built.send, built.target)
+		sending := kind.present(t, selected, callerReleaseProof(t, mount, kind, built.send), built.target)
 		rec.sends(kind.id)
 		reply := selected.Send(t, bound, sending)
 		untouched = !mount.Writes() || reply.leavesItsTarget()

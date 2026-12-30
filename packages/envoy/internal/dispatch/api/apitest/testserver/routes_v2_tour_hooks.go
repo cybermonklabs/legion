@@ -20,8 +20,9 @@ func (step TourStep) SetupMethod(t *testing.T, tour *RouteTour) (*RouteTour, Tou
 }
 
 type tourGroup struct {
-	file  string
-	steps func() []TourStep
+	file    string
+	steps   func() []TourStep
+	outside bool
 }
 
 // TourRegistry is a list of steps by the groups that add them. The tour's own is filled while the
@@ -30,27 +31,41 @@ type TourRegistry struct{ groups map[string]tourGroup }
 
 var tourRegistry TourRegistry
 
-func (registry *TourRegistry) add(group, file string, steps func() []TourStep) {
-	if _, added := registry.groups[group]; added {
-		panic("the route tour's group " + group + " is added twice")
+// CopyTourRegistry answers a registry that holds the tour's groups, for a test that adds one beside them.
+func CopyTourRegistry() *TourRegistry {
+	return &TourRegistry{groups: maps.Clone(tourRegistry.groups)}
+}
+
+func (registry *TourRegistry) add(name string, group tourGroup) {
+	if _, added := registry.groups[name]; added {
+		panic("the route tour's group " + name + " is added twice")
 	}
 	if registry.groups == nil {
 		registry.groups = map[string]tourGroup{}
 	}
-	registry.groups[group] = tourGroup{file: filepath.Base(file), steps: steps}
+	group.file = filepath.Base(group.file)
+	registry.groups[name] = group
 }
 
+// AddTourSteps adds a group of steps to the registry, as the function AddTourSteps adds one to the tour.
 func (registry *TourRegistry) AddTourSteps(group string, steps func() []TourStep) {
 	_, file, _, _ := runtime.Caller(1)
-	registry.add(group, file, steps)
+	registry.add(group, tourGroup{file: file, steps: comparedAlone(steps), outside: true})
 }
 
 // AddTourSteps adds a group of steps to the tour, from a file's init. It is exported for a file that
 // is no part of this package: the --steps file of cmd/dispatch-side-by-side, which that command lays
-// over package routes_test to send a build steps that its own tour does not hold.
+// over package routes_test to send a build steps that its own tour does not hold. Each such step is sent
+// for itself alone: the requests of the other callers are made from this package's steps, with it or
+// without it.
 func AddTourSteps(group string, steps func() []TourStep) {
 	_, file, _, _ := runtime.Caller(1)
-	tourRegistry.add(group, file, steps)
+	tourRegistry.add(group, tourGroup{file: file, steps: comparedAlone(steps), outside: true})
+}
+
+func addTourSteps(group string, steps func() []TourStep) {
+	_, file, _, _ := runtime.Caller(1)
+	tourRegistry.add(group, tourGroup{file: file, steps: steps})
 }
 
 func comparedAlone(steps func() []TourStep) func() []TourStep {
@@ -78,20 +93,32 @@ func (step TourStep) NameMethod() string {
 // side-by-side run alone sends it (sideBySideSteps).
 func (step TourStep) Hook() bool { return strings.HasPrefix(step.Pattern, "/_test/") }
 
-func TourSteps() []TourStep {
-	return slices.DeleteFunc(WrittenSteps(), func(step TourStep) bool { return step.Hook() || step.Compared })
+func TourSteps() []TourStep { return tourRegistry.TourSteps() }
+
+// TourSteps answers the steps that the route tour's tests and the callers' requests are made from.
+func (registry *TourRegistry) TourSteps() []TourStep {
+	return slices.DeleteFunc(registry.Steps(), func(step TourStep) bool { return step.Hook() || step.Compared })
 }
 
 func WrittenSteps() []TourStep { return tourRegistry.Steps() }
 
+// Steps answers every step in the order of its name, the steps added from outside this package after all
+// others: a reader that takes a route's first step takes the same one with a steps file as without.
 func (registry *TourRegistry) Steps() []TourStep {
-	var steps []TourStep
-	for _, group := range slices.Sorted(maps.Keys(registry.groups)) {
-		for _, step := range registry.groups[group].steps() {
-			step.File = registry.groups[group].file
-			steps = append(steps, step)
+	var own, outside []TourStep
+	for _, name := range slices.Sorted(maps.Keys(registry.groups)) {
+		group := registry.groups[name]
+		for _, step := range group.steps() {
+			step.File = group.file
+			if group.outside {
+				outside = append(outside, step)
+			} else {
+				own = append(own, step)
+			}
 		}
 	}
-	slices.SortStableFunc(steps, func(left, right TourStep) int { return strings.Compare(left.NameMethod(), right.NameMethod()) })
-	return steps
+	byName := func(left, right TourStep) int { return strings.Compare(left.NameMethod(), right.NameMethod()) }
+	slices.SortStableFunc(own, byName)
+	slices.SortStableFunc(outside, byName)
+	return append(own, outside...)
 }
