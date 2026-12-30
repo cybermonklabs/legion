@@ -66,7 +66,6 @@ func locksHeld[Step plannedWrite](held []string, steps []Step) bool {
 }
 
 func lockIssueWriteOwners(ctx context.Context, tx pgx.Tx, keys []string) error {
-	core.MarkDependencyWrite(ctx)
 	owners := make([]store.Owner, 0, len(keys))
 	for _, key := range keys {
 		owners = append(owners, store.IssueOwner(key))

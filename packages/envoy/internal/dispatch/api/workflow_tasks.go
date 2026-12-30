@@ -185,8 +185,6 @@ func taskWriteError(err error) error {
 		return core.Errorf(apicode.RunReportInput, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskReportHeld):
 		return errReportHeld
-	case errors.Is(err, workflowstore.ErrPlanInput):
-		return core.Errorf(apicode.PlanInput, "%s", err)
 	default:
 		return err
 	}
@@ -206,11 +204,11 @@ func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, personAllowe
 	s.mutateTaskGraph(w, r, personAllowed, nil, run)
 }
 
-func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, personAllowed bool, lock func(context.Context, pgx.Tx, core.IssueWriter) error, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
+func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, personAllowed bool, lock func(context.Context, pgx.Tx, core.IssueWriter, string) error, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
 	s.mutateTeamTask(w, r, &taskTeam{}, personAllowed, lock, run)
 }
 
-func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *taskTeam, personAllowed bool, lock func(context.Context, pgx.Tx, core.IssueWriter) error, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
+func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *taskTeam, personAllowed bool, lock func(context.Context, pgx.Tx, core.IssueWriter, string) error, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
 	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
@@ -257,7 +255,7 @@ func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 	}
 	if lock != nil {
 		core.MarkDependencyWrite(ctx)
-		if err := lock(ctx, tx, writer); err != nil {
+		if err := lock(ctx, tx, writer, project); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

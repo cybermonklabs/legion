@@ -362,7 +362,7 @@ var (
 	}
 	ProjectIssueDependencies = Row{
 		Name: "project-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies"), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards: "Blocker and parent changes involving a project before a writer reads its dependency edges.", ChanceMeeting: chance32,
+		Guards: "Blocker and parent changes involving a project before an earlier build's writer reads its dependency edges. This build takes it nowhere: it locks issue trees (dependency-tree).", ChanceMeeting: chance32,
 		Statements: []Statement{{Exclusive, Transaction, projectIssueDependenciesSQL}},
 	}
 	DeploymentIssueDependencies = Row{

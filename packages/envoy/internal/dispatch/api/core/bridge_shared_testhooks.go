@@ -527,6 +527,8 @@ var IntPointersEqualForTest = intPointersEqual
 
 var IntervalOfForTest = IntervalOf
 
+var IsDependencyWriteForTest = isDependencyWrite
+
 func IssueActorRoleRoleForTest(v *IssueActorRole) string { return v.Role }
 
 type IssueCheckResultsForTest = IssueCheckResults

@@ -328,6 +328,13 @@ func (read issueWriteRead) ordinaryClose() bool {
 	return read.closes && read.fold == nil
 }
 
+func (read issueWriteRead) mayLockTrees(input UpdateIssueInput) bool {
+	return read.waits.Provided || read.changesBlockers || read.parentProvided || read.priorityProvided ||
+		read.componentsProvided || read.repoProvided || input.Advances != nil ||
+		input.Status != nil || input.CheckAdmission || input.RefuseOpenForeignChildren ||
+		input.Labels != nil && !carriesLegion(read.labels)
+}
+
 // ReadIssueWrite reads and checks the fields of one issue write before the write takes a lock.
 func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueWriteRead, error) {
 	input := call.Fields
@@ -458,6 +465,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	read, err := ReadIssueWrite(ctx, pool, call)
 	if err != nil {
 		return IssueWriteResult{}, err
+	}
+	if read.mayLockTrees(call.Fields) {
+		MarkDependencyWrite(ctx)
 	}
 	if pool, err = s.ReadyPool(); err != nil {
 		return IssueWriteResult{}, err

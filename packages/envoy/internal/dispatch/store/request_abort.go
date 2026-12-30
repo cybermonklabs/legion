@@ -108,25 +108,17 @@ func closeWhenContextEnds(config *pgxpool.Config) {
 }
 
 func requestAbortHandler(pgConn *pgconn.PgConn) ctxwatch.Handler {
-	abort := &requestAbort{pgConn: pgConn, socket: pooledSocketOf(pgConn.Conn())}
+	transport := pgConn.Conn()
+	if secured, ok := transport.(*tls.Conn); ok {
+		transport = secured.NetConn()
+	}
+	socket := pooledSocketOf(transport)
+	if socket == nil {
+		socket = &pooledSocket{Conn: transport}
+	}
+	abort := &requestAbort{pgConn: pgConn, socket: socket}
 	pgConn.CustomData()[requestAbortKey] = abort
 	return abort
-}
-
-func pooledSocketOf(conn net.Conn) *pooledSocket {
-	if secured, ok := conn.(*tls.Conn); ok {
-		conn = secured.NetConn()
-	}
-	for below := conn; ; {
-		if socket, ok := below.(*pooledSocket); ok {
-			return socket
-		}
-		wrapper, ok := below.(interface{ NetConn() net.Conn })
-		if !ok {
-			return &pooledSocket{Conn: conn}
-		}
-		below = wrapper.NetConn()
-	}
 }
 
 type requestAbort struct {
@@ -227,6 +219,20 @@ type pooledSocket struct {
 }
 
 func (s *pooledSocket) NetConn() net.Conn { return s.Conn }
+
+func pooledSocketOf(conn net.Conn) *pooledSocket {
+	for conn != nil {
+		if s, ok := conn.(*pooledSocket); ok {
+			return s
+		}
+		wrapper, ok := conn.(interface{ NetConn() net.Conn })
+		if !ok {
+			return nil
+		}
+		conn = wrapper.NetConn()
+	}
+	return nil
+}
 
 func (s *pooledSocket) Read(b []byte) (int, error) {
 	n, err := s.Conn.Read(b)
