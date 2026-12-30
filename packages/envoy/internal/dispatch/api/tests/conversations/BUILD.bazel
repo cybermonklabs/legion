@@ -64,6 +64,7 @@ go_test(
         "direct_messages_test.go",
         "emoji_edits_test.go",
         "event_horizon_helpers_test.go",
+        "event_server_fields_test.go",
         "event_stream_relay_cadence_test.go",
         "event_stream_relay_lag_test.go",
         "event_stream_relay_test.go",
