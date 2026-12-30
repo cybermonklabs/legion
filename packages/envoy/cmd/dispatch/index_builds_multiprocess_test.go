@@ -70,9 +70,7 @@ func newIndexBuildRig(t *testing.T) indexBuildRig {
 	database := storetest.Open(t)
 	requireBootSearchIndexesReady(t, database, true, "on the test's clone")
 	url := databaseURLOf(t, database)
-	base := migrateEnv(t, url)
-	base["DISPATCH_TEST_HOOKS"] = "1"
-	return indexBuildRig{database: database, url: url, base: base}
+	return indexBuildRig{database: database, url: url, base: migrateEnv(t, url)}
 }
 
 func (r indexBuildRig) env(dir string, bound int64) map[string]string {

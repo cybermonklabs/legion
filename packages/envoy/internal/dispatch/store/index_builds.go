@@ -53,8 +53,8 @@ const indexBuildBudgetFloor = 100 * time.Millisecond
 const IndexBuildApplication = "dispatch-index-build"
 
 // WithLargeTableBytes replaces LargeTableBytes as the store's bound (Store.LargeTableBytes), so a
-// test's table of a few rows reads as large. cmd/dispatch passes it only from a test setting under
-// DISPATCH_TEST_HOOKS=1, which no deployment sets. A bound that is not positive is refused.
+// test's table of a few rows reads as large. cmd/dispatch passes it only from a setting of
+// dispatchd-test, the build with -tags testhooks. A bound that is not positive is refused.
 func WithLargeTableBytes(bytes int64) OpenOption {
 	return func(options *openOptions) {
 		options.largeTableBytes = bytes
@@ -68,7 +68,7 @@ func WithLargeTableBytes(bytes int64) OpenOption {
 // Open loads the joined set once for the store (extendedMigrations), and Migrate and MigrateThrough
 // apply it; it refuses what pgmigrate.LoadBuilt refuses of fsys, and a file of a version an embedded
 // file carries, a file of an embedded file's name among them. cmd/dispatch passes it only from a
-// test setting under DISPATCH_TEST_HOOKS=1, which no deployment sets.
+// setting of dispatchd-test, the build with -tags testhooks.
 func WithExtraMigrations(fsys fs.FS) OpenOption {
 	return func(options *openOptions) {
 		options.extraMigrations = fsys
@@ -77,8 +77,8 @@ func WithExtraMigrations(fsys fs.FS) OpenOption {
 
 // WithIndexBuildBudget gives each migration run of the store budget for its marked builds of tables
 // at or below the store's bound. An open that migrates a deployed database passes
-// SmallIndexBuildBudget, and a test process a shorter one from a test setting under
-// DISPATCH_TEST_HOOKS=1, so its stalled small build spends it in seconds; every other open, and a
+// SmallIndexBuildBudget, and dispatchd-test, the build with -tags testhooks, a shorter one from a
+// setting of its own, so its stalled small build spends it in seconds; every other open, and a
 // Store literal, builds each such build in the step with no budget. A budget that is not positive
 // is refused.
 func WithIndexBuildBudget(budget time.Duration) OpenOption {

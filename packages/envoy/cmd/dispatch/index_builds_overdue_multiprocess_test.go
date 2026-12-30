@@ -95,7 +95,7 @@ func awaitOwedLongerThan(t *testing.T, database *store.Store, version int64, aft
 // line of ib_owed_k, not building, exactly once at each of two successive reads of its overdue
 // check, two seconds apart, and builds nothing; the reads are told apart by the read marker
 // (declareReadMarker). The read interval's default, api.IndexBuildOverdueEvery, is an hour, and
-// envoy-dispatch settings gives that default for DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY. The
+// dispatchd-test settings gives that default for DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY. The
 // subtest alert filters holds the deployment's overdue filter to the overdue line.
 func TestIndexBuildAProcessThatRunsNoBuildJobWritesTheOverdueLine(t *testing.T) {
 	t.Parallel()
@@ -126,11 +126,11 @@ func TestIndexBuildAProcessThatRunsNoBuildJobWritesTheOverdueLine(t *testing.T) 
 	}
 	code, out, errOut := runReleaseCommand(t, nil, "settings")
 	if code != 0 {
-		t.Fatalf("envoy-dispatch settings exited %d:\n%s%s", code, out, errOut)
+		t.Fatalf("dispatchd-test settings exited %d:\n%s%s", code, out, errOut)
 	}
 	var table struct{ Settings []settingEntry }
 	if err := json.Unmarshal([]byte(out), &table); err != nil {
-		t.Fatalf("read envoy-dispatch settings: %v\n%s", err, out)
+		t.Fatalf("read dispatchd-test settings: %v\n%s", err, out)
 	}
 	var row *settingEntry
 	for i := range table.Settings {
@@ -139,11 +139,11 @@ func TestIndexBuildAProcessThatRunsNoBuildJobWritesTheOverdueLine(t *testing.T) 
 		}
 	}
 	if row == nil || row.Default == nil {
-		t.Fatalf("envoy-dispatch settings gives no default for DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY: %+v", row)
+		t.Fatalf("dispatchd-test settings gives no default for DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY: %+v", row)
 	}
-	t.Logf("envoy-dispatch settings: %s, default %s: %s", row.Name, *row.Default, row.Description)
+	t.Logf("dispatchd-test settings: %s, default %s: %s", row.Name, *row.Default, row.Description)
 	if every, err := time.ParseDuration(strings.Trim(*row.Default, "`")); err != nil || every != time.Hour {
-		t.Errorf("envoy-dispatch settings gives DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY the default %s; want 1h", *row.Default)
+		t.Errorf("dispatchd-test settings gives DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY the default %s; want 1h", *row.Default)
 	}
 	if len(lines) > 0 {
 		checkAlertFilters(t, lines[0], "overdue")

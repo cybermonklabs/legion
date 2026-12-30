@@ -312,12 +312,11 @@ func TestABootLeavesTheSearchIndexesToTheBackgroundBehindAPartialBuild(t *testin
 		"DISPATCH_TEST_SEARCH_INDEX_RETRY": (200 * time.Millisecond).String(),
 	}})
 	process.waitHealthy(t)
-	output := process.Output.String()
-	deferred := strings.Index(output, `level=INFO msg="`+searchIndexesDeferredLine+`"`)
-	listening := strings.Index(output, process.listeningLine())
+	deferred := process.logIndex(logLine(searchIndexesDeferredLine).at("INFO"))
+	listening := process.logIndex(process.listeningWant())
 	if deferred < 0 || listening < 0 || deferred > listening {
-		t.Fatalf("the boot's line %q is at %d of its output and its listening line at %d; want it at INFO before the process listens:\n%s",
-			searchIndexesDeferredLine, deferred, listening, output)
+		t.Fatalf("the boot's line %q is line %d of its log and its listening line is line %d; want it at INFO before the process listens:\n%s",
+			searchIndexesDeferredLine, deferred, listening, process.Output.String())
 	}
 	t.Log(process.logLines(`msg="` + searchIndexesDeferredLine + `"`)[0])
 	requireBootSearchIndexesReady(t, database, false, "while S scans")
