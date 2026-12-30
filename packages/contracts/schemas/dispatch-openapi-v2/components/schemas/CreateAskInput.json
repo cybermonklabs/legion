@@ -64,7 +64,7 @@
       ]
     },
     "under": {
-      "description": "The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a message, a requirement or a check of the issue, a rejected requirement or check included.",
+      "description": "The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a requirement or a check of the issue, a rejected requirement or check included.",
       "type": [
         "null",
         "string"
