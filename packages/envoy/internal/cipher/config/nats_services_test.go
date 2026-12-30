@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -659,7 +660,7 @@ func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 		}
 		require.ElementsMatch(t, slices.Collect(maps.Keys(users)), declared, "the store accounts' operator users at %s", step)
 		for user, account := range users {
-			require.Equal(t, account, layout.Place(natslayout.Occupant{Kind: string(NATSOperator), User: user}, natslayout.Kinds{}), "%s at %s", user, step)
+			require.Equal(t, account, layout.Place(natslayout.Occupant{Kind: string(NATSOperator), User: user}, natslayout.Changed{}), "%s at %s", user, step)
 		}
 	}
 	candidates := append(slices.Clone(want), natscred.StepDownUser, "operator-unknown", "listener")
@@ -694,7 +695,7 @@ func TestTheJSReadEntryAdmitsOneReaderPerStoreAccount(t *testing.T) {
 	changed, err := natslayout.ParseKinds("jsread")
 	require.NoError(t, err)
 	for user, account := range readers {
-		require.Equal(t, account, layout.Place(natslayout.Occupant{Kind: string(NATSJSRead), User: user}, changed), user)
+		require.Equal(t, account, layout.Place(natslayout.Occupant{Kind: string(NATSJSRead), User: user}, changed.At(time.Now())), user)
 	}
 	for _, user := range append(entry.Users(), "jsread-unknown", "operator-mailboxes", natscred.StepDownUser) {
 		require.Equal(t, slices.Contains(entry.Users(), user), entry.HasUser(user), "HasUser(%q)", user)

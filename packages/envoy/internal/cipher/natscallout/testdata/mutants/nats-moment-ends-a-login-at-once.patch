@@ -1,0 +1,17 @@
+# nats-moment-ends-a-login-at-once: a login that starts after the moment on the hub's clock and before it on the auth service's ends before it began.
+# package: ./internal/cipher/natscallout/
+# must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/a_moment_already_reached_by_the_clock_of_the_hub
+# must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/a_moment_long_reached_by_the_clock_of_the_hub
+# must fail: TestALoginNeedsTimeLeftAfterTheHubsRequest/a_moment_reached_while_the_service_answered
+--- a/packages/envoy/internal/cipher/natscallout/callout.go
++++ b/packages/envoy/internal/cipher/natscallout/callout.go
+@@ -495,9 +495,6 @@
+ 	}
+ 	end := issued.Add(wholeSeconds(left))
+ 	if !until.IsZero() {
+-		if !until.After(issued) {
+-			until = issued.Add(max(time.Second, wholeSeconds(until.Sub(now))))
+-		}
+ 		if until.Before(end) {
+ 			end = until
+ 		}

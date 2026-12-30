@@ -7,7 +7,7 @@
 +++ b/packages/envoy/natslayout/layout.go
 @@ -238,7 +238,7 @@
  // always holds, and CalloutAccount for every other, which is "" with no layout.
- func (l Layout) Place(o Occupant, changed Kinds) string {
+ func (l Layout) Place(o Occupant, changed Changed) string {
  	i := slices.IndexFunc(l.Placements, func(p Placement) bool { return p.Occupant == o })
 -	if i >= 0 && (l.Placements[i].Always || changed.Has(o.Kind)) {
 +	if i >= 0 {
