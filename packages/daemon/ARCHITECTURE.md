@@ -47,6 +47,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A saved report goes to the daemon as its file has it, again and again until it has a final answer.
   `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
   The daemon sends it to Dispatch only under a launch that its own record gives to the role that asks, because Dispatch lets the daemon report for each session.
+  The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
+  A compaction is a turn of the runner of its own kind, so the daemon sees an ordinary start and end.
+  The launcher does not try a failed one again, and work that failed before it keeps its own new try.
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
   The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
   A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back `dispatch start-task` but no end.
@@ -77,7 +80,25 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the adapter answers that the program behind it has ended, the runner ends the run, also when no turn runs.
   An agent has the same user as the launcher, so the mode of the socket does not protect it: it is in the roles directory, over which each role's mount namespace has an empty file system.
   A launcher without `--roles-dir` has no such place, so nobody can join its agent, and its log says so.
-  The commands in `beside` of the agent order run outside the role's namespaces, get the path of the socket, start again when they end, and end with the run.
+  The commands in `beside` of the agent order run outside the role's namespaces, get the path of the socket, and start again when they end.
+  After the end of the run they have up to 5 seconds to finish their work and exit, then the launcher kills them.
+
+- The messages of people and of other agents come through the same socket (`internal/agentrun/messages.go`).
+  One lock decides for each message whether it goes into the turn that runs or starts a turn, so two clients that send the same message at once put it in once.
+  The sender names each message, and the journal has that name before the program gets the message, so a repeat gets the same answer and does not go in again, also after a restart.
+  The launcher takes a message during a turn for each program: for a program that takes none itself, the answer comes when the turn is over.
+  When no message can go in, the answer says why: no turn runs, a person's stop holds the message, or the message is a command of the program.
+  A message is saved when the program's own conversation on the disk shows it.
+  A command of the program, such as `/compact`, never stands there as a message, and a program runs it only as a prompt.
+  So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
+  A program also runs commands that its list does not name: such a message is saved when the conversation still does not show it a few looks after its turn completed.
+  Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row.
+  When a person stops a turn before the model read a message, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes or its sender sends it again while another turn runs.
+  A prompt with it before that is refused and starts nothing.
+  After a full context or a refusal of the model no turn starts by itself, because the next one would end in the same way.
+  A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
+  The writer of each message is in a file beside the journal, under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
+  Where that file does not tell, the clients see no writer, and never a guessed one.
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
@@ -593,7 +614,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
-- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, or to give a fresh session.
+- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
   A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
   A replacement check that finds the project paused holds the round.
   The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.

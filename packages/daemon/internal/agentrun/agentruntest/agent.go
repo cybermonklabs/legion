@@ -15,6 +15,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/legionacp"
 )
 
 // Model is the name of the model that each turn reports.
@@ -24,7 +25,8 @@ const Model = "claude-scripted-1"
 // under. Play is what the model does in the turn of a prompt, and nil answers each prompt with OK.
 // Refuse can answer a prompt with an error before the agent takes it, and nil lets it through.
 // The agent takes each message only when the channel that Hang gives is closed. Answer can answer
-// a setting, and the question for the list of the conversations, with an error.
+// a setting, and the question for the list of the conversations, with an error. Steering offers
+// _session/steering, which puts a message into the turn of a prompt that runs, as codex-acp 2.18.0 does.
 //
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
@@ -34,6 +36,9 @@ type Agent struct {
 	Refuse    func(prompt string) *acp.RequestError
 	Hang      func() <-chan struct{}
 	Answer    func() *acp.RequestError
+	Steering  bool
+	Unshown   bool
+	Commands  []string
 
 	mu       sync.Mutex
 	requests []Request
@@ -57,15 +62,16 @@ func (r Request) Text() string {
 
 // Outcome is how a turn ended. The zero value completes it. Status is the HTTP status of the model's
 // API, and Error the answer to the prompt in place of a reason to stop. Silent leaves out Claude
-// Code's own result, as when it died. CostUSD is what this turn cost. Then is a turn that the agent
+// Code's own result, as when it died. Terminal is Claude Code's own word for how the turn ended. CostUSD is what this turn cost. Then is a turn that the agent
 // starts itself right after this one, before it takes another prompt.
 type Outcome struct {
-	Stop    acp.StopReason
-	Error   *acp.RequestError
-	Status  int
-	Silent  bool
-	CostUSD float64
-	Then    func(*Turn) Outcome
+	Stop     acp.StopReason
+	Error    *acp.RequestError
+	Status   int
+	Silent   bool
+	Terminal string
+	CostUSD  float64
+	Then     func(*Turn) Outcome
 }
 
 // Overloaded is the outcome of a turn after Claude Code has given up on an overloaded model.
@@ -109,6 +115,14 @@ func (a *Agent) Work(play func(*Turn) Outcome) {
 	if turn := served.take("task-notification", nil); turn != nil {
 		turn.run(play)
 	}
+}
+
+// Send sends this session/update of the conversation at once, outside the script of a turn.
+func (a *Agent) Send(update map[string]any) {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	served.update(update)
 }
 
 // Serve speaks ACP on conn until its input ends, and returns when each turn has ended with it.
@@ -156,11 +170,12 @@ type live struct {
 	writing sync.Mutex
 	out     io.Writer
 
-	mu    sync.Mutex
-	store store
-	total float64
-	turn  *Turn
-	idle  chan struct{}
+	mu          sync.Mutex
+	store       store
+	total       float64
+	compactions bool
+	turn        *Turn
+	idle        chan struct{}
 }
 
 func (l *live) send(message map[string]any) {
@@ -205,10 +220,26 @@ func (l *live) options() []any {
 	}}
 }
 
+func (l *live) offer() {
+	if len(l.agent.Commands) == 0 {
+		return
+	}
+	commands := make([]map[string]any, len(l.agent.Commands))
+	for i, name := range l.agent.Commands {
+		commands[i] = map[string]any{"name": name, "description": "does " + name}
+	}
+	l.update(map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": commands})
+}
+
 func (l *live) handle(id json.RawMessage, method string, params json.RawMessage) {
 	var asked struct {
 		Session string             `json:"sessionId"`
 		Prompt  []acp.ContentBlock `json:"prompt"`
+		Client  struct {
+			Session struct {
+				Compaction *struct{} `json:"compaction"`
+			} `json:"session"`
+		} `json:"clientCapabilities"`
 	}
 	if err := json.Unmarshal(params, &asked); err != nil {
 		l.refuse(id, &acp.RequestError{Code: -32602, Message: err.Error()})
@@ -219,7 +250,10 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	}
 	switch method {
 	case acp.AgentMethodInitialize:
-		l.reply(id, map[string]any{
+		l.mu.Lock()
+		l.compactions = asked.Client.Session.Compaction != nil
+		l.mu.Unlock()
+		initialized := map[string]any{
 			"protocolVersion": 1,
 			"agentCapabilities": map[string]any{
 				"loadSession":         true,
@@ -228,9 +262,14 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			},
 			"agentInfo":   map[string]any{"name": "agentruntest", "version": "1"},
 			"authMethods": []any{},
-		})
+		}
+		if l.agent.Steering {
+			initialized["_meta"] = map[string]any{legionacp.SteeringKey: legionacp.SteeringSupported{Supported: true}}
+		}
+		l.reply(id, initialized)
 	case acp.AgentMethodSessionNew:
 		l.store = store{directory: l.agent.ConfigDir, conversation: uuid.NewString()}
+		l.offer()
 		l.reply(id, map[string]any{"sessionId": l.store.conversation, "configOptions": l.options()})
 	case acp.AgentMethodSessionLoad, acp.AgentMethodSessionResume:
 		kept := store{directory: l.agent.ConfigDir, conversation: asked.Session}
@@ -241,6 +280,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		}
 		l.store = kept
 		l.total = 0
+		l.offer()
 		for _, row := range rows {
 			if row.Type == "cost-state" {
 				l.total = row.Cost
@@ -290,6 +330,12 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		if l.turn != nil {
 			l.turn.cancel()
 		}
+	case legionacp.MethodSteering:
+		if !l.agent.Steering {
+			l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
+			return
+		}
+		l.steer(id, asked.Prompt)
 	default:
 		l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
 	}
@@ -303,7 +349,13 @@ func (l *live) replay(row row) {
 			"_meta": map[string]any{"claudeCode": map[string]any{"parentToolUseId": row.Parent}},
 		})
 	case row.Type == "user" && row.Origin.Kind == "human":
-		l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.ID, "content": acp.TextBlock(row.text())})
+		for _, part := range row.parts() {
+			if part.Type == "text" {
+				l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.ID, "content": acp.TextBlock(part.Text)})
+			}
+		}
+	case row.Attachment.Type == "queued_command":
+		l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.Attachment.ID, "content": acp.TextBlock(textOf(row.Attachment.Prompt))})
 	case row.Type == "user":
 		for _, part := range row.parts() {
 			if part.Type == "tool_result" {
@@ -320,6 +372,26 @@ func (l *live) replay(row row) {
 			}
 		}
 	}
+}
+
+// steer puts the message into the turn of a prompt that runs, writes it into the conversation and
+// answers injected. Without such a turn it answers promptRequired, as the client asks.
+func (l *live) steer(id json.RawMessage, prompt []acp.ContentBlock) {
+	l.mu.Lock()
+	t := l.turn
+	l.mu.Unlock()
+	if t == nil || t.Prompt == nil || t.ctx.Err() != nil {
+		l.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired})
+		return
+	}
+	if !l.agent.Unshown {
+		l.store.write(map[string]any{
+			"type": "user", "uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"},
+			"message": map[string]any{"role": "user", "content": written(prompt)},
+		})
+	}
+	l.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected})
+	t.steers <- textOf(prompt)
 }
 
 func (l *live) take(origin string, prompt []acp.ContentBlock) *Turn {
@@ -344,7 +416,7 @@ func (l *live) take(origin string, prompt []acp.ContentBlock) *Turn {
 
 func (l *live) newTurn(origin string, prompt []acp.ContentBlock) *Turn {
 	ctx, cancel := context.WithCancel(l.ctx)
-	return &Turn{Prompt: prompt, live: l, id: uuid.NewString(), origin: origin, ctx: ctx, cancel: cancel}
+	return &Turn{Prompt: prompt, live: l, id: uuid.NewString(), origin: origin, ctx: ctx, cancel: cancel, steers: make(chan string, 100)}
 }
 
 func (t *Turn) run(play func(*Turn) Outcome) {
@@ -385,7 +457,38 @@ type Turn struct {
 	answer json.RawMessage
 	ctx    context.Context
 	cancel context.CancelFunc
+	steers chan string
 }
+
+// ShowSteered writes a message that came with _session/steering into the conversation, as Claude Code
+// does when the model reads it.
+func (t *Turn) ShowSteered(text string, more ...string) {
+	if len(more) > 0 {
+		all := append([]string{text}, more...)
+		blocks := make([]acp.ContentBlock, len(all))
+		for k, message := range all {
+			if k < len(all)-1 {
+				message += "\n"
+			}
+			blocks[k] = acp.TextBlock(message)
+		}
+		t.live.store.write(map[string]any{
+			"type": "user", "uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"},
+			"message": map[string]any{"role": "user", "content": written(blocks)},
+		})
+		return
+	}
+	t.live.store.write(map[string]any{
+		"type": "attachment", "uuid": uuid.NewString(),
+		"attachment": map[string]any{
+			"type": "queued_command", "source_uuid": uuid.NewString(), "origin": map[string]any{"kind": "human"},
+			"prompt": written([]acp.ContentBlock{acp.TextBlock(text)}),
+		},
+	})
+}
+
+// Steers gives the text of each message that the client put into this turn with _session/steering.
+func (t *Turn) Steers() <-chan string { return t.steers }
 
 // Text gives the text blocks of the prompt, joined.
 func (t *Turn) Text() string { return textOf(t.Prompt) }
@@ -460,6 +563,22 @@ func (t *Turn) Instruct(call, text string) {
 	})
 }
 
+// Compaction says that the compaction of the conversation, which this turn is for, has this status.
+// Like the real programs, it says so only to a client that reads compactions.
+func (t *Turn) Compaction(status string) {
+	t.live.mu.Lock()
+	reads := t.live.compactions
+	t.live.mu.Unlock()
+	if !reads {
+		return
+	}
+	update := map[string]any{"sessionUpdate": "compaction_update", "compactionId": t.id, "status": status}
+	if status == "failed" {
+		update["error"] = "the summary failed"
+	}
+	t.live.update(update)
+}
+
 // Reply shows the prompt, says text and completes the turn.
 func (t *Turn) Reply(text string) Outcome {
 	if t.Prompt != nil {
@@ -511,6 +630,12 @@ func (t *Turn) end(outcome Outcome) {
 		}
 		if outcome.Status != 0 {
 			result["api_error_status"] = outcome.Status
+		}
+		if outcome.Stop == acp.StopReasonRefusal {
+			result["stop_reason"] = outcome.Stop
+		}
+		if outcome.Terminal != "" {
+			result["terminal_reason"] = outcome.Terminal
 		}
 		l.raw(result)
 		l.store.write(map[string]any{"type": "cost-state", "totalCostUSD": l.total})
