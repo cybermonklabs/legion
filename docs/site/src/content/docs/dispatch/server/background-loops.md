@@ -19,6 +19,8 @@ Every server with the App's private key, but one that runs `rooms` alone, takes 
 
 The delivery reconcile, architecture import and webhook redelivery sweep draw a new wait after each pass, so that the passes of two processes drift apart instead of starting together.
 The webhook redelivery sweep takes a lease so that several processes do not each spend the App's GitHub limit on the same listing.
+A sweep that sent all the requests it may send gives the lease back and tries for it again at once, so another process can take the next pass.
+That pass falls in a later period than the last one, because requests a second apart make a full pass longer than the lease's period.
 The period that such a timer gives its lease (`duty.LeasePeriod`) must stay shorter than each of those waits.
 `duty_passes` keeps the newest period that a lease served, so a lone process could otherwise skip a pass because its own last pass served the same period.
 A leased pass of such a timer counts for the period in which it came due, not the one in which it took the lease: a slow lease would otherwise mark the next period as served, and the pass due in it would be skipped.
