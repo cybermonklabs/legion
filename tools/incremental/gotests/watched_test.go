@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"cmp"
 	"errors"
@@ -442,26 +443,43 @@ func TestATestThatResolvesItsTemporaryDirectoryIsKept(t *testing.T) {
 	w.expect("a file of another program in the directory for temporary files")
 }
 
-// Some programs list each directory above the one they work in, and what another test has there is nothing to them.
+// Some programs list each directory above the one they work in, as Bun does, and what another test or another run has there
+// is nothing to them. Where the directory of the user's cache is not the plug-in's, the place is in the directory for
+// temporary files, and there such a program sees what another run made.
 func TestATestThatListsWhatIsAboveItsTemporaryDirectoryIsKept(t *testing.T) {
-	w := watch(t, map[string]string{
-		"p.go":        "package project\n",
-		"p_test.go":   "package project\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nfunc TestLists(t *testing.T) {\n\tfor at := os.TempDir(); at != filepath.Dir(at); at = filepath.Dir(at) {\n\t\t_, err := os.ReadDir(at)\n\t\tt.Log(at, err)\n\t\tif at == os.Getenv(\"PROJECT_ROOT\") {\n\t\t\treturn\n\t\t}\n\t}\n}\n",
-		"b/b_test.go": "package b\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {}\n",
-	})
-	w.args = append(w.args, ".", "./b")
-	temporary := t.TempDir()
-	w.env = append(w.env, "TMPDIR="+temporary, "PROJECT_ROOT="+temporary)
-	w.settled()
-	w.write("b/b_test.go", "package b\n\nimport \"testing\"\n\nfunc TestTwo(t *testing.T) {}\n")
-	if lines, _ := w.lines(w.program, w.store); !strings.HasPrefix(byTest(lines)["TestLists"], "kept ") {
-		t.Errorf("another test has a directory of its own:\n%s", strings.Join(lines, "\n"))
-	}
-	if err := os.WriteFile(filepath.Join(temporary, "another program's"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if said := w.run()["TestLists"]; strings.HasPrefix(said, "kept ") {
-		t.Errorf("a new file in a directory that it lists: %s", said)
+	for _, cached := range []bool{true, false} {
+		t.Run(map[bool]string{true: "place in the cache", false: "place in the directory for temporary files"}[cached], func(t *testing.T) {
+			w := watch(t, map[string]string{
+				"p.go":        "package project\n",
+				"p_test.go":   "package project\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\nfunc TestLists(t *testing.T) {\n\tfor at := os.TempDir(); at != filepath.Dir(at); at = filepath.Dir(at) {\n\t\t_, err := os.ReadDir(at)\n\t\tt.Log(at, err)\n\t\tif at == os.Getenv(\"PROJECT_ROOT\") {\n\t\t\treturn\n\t\t}\n\t}\n\tt.Fatal(\"no directory above was PROJECT_ROOT\")\n}\n",
+				"b/b_test.go": "package b\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {}\n",
+			})
+			w.args = append(w.args, ".", "./b")
+			top := t.TempDir()
+			temporary := filepath.Join(top, "tmp")
+			w.cache = filepath.Join(top, "cache")
+			t.Cleanup(func() { openPlaces(w.cache); openPlaces(temporary) })
+			if err := os.Mkdir(temporary, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if !cached {
+				if err := os.MkdirAll(filepath.Join(w.cache, "gotests"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.env = append(w.env, "TMPDIR="+temporary, "PROJECT_ROOT="+top)
+			w.settled()
+			w.write("b/b_test.go", "package b\n\nimport \"testing\"\n\nfunc TestTwo(t *testing.T) {}\n")
+			if lines, _ := w.lines(w.program, w.store); !strings.HasPrefix(byTest(lines)["TestLists"], "kept ") {
+				t.Errorf("another test has a directory of its own:\n%s", strings.Join(lines, "\n"))
+			}
+			if err := os.WriteFile(filepath.Join(temporary, "another run's"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if said := w.run()["TestLists"]; strings.HasPrefix(said, "kept ") != cached {
+				t.Errorf("with a new file of another run in the directory for temporary files: %s", said)
+			}
+		})
 	}
 }
 
@@ -1141,6 +1159,9 @@ func TestAnEditThatIsTakenBackKeepsTheTests(t *testing.T) {
 
 func TestTwoProcessesOfOneTestHaveTwoHomes(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Cleanup(func() { openPlaces(cache) })
 	units := []string{"example.com/project TestOne"}
 	first, leave, err := claim(units)
 	if err != nil {
@@ -1158,6 +1179,12 @@ func TestTwoProcessesOfOneTestHaveTwoHomes(t *testing.T) {
 	}
 	if _, err := os.Stat(first.temp()); err != nil {
 		t.Errorf("the second took what the first has: %v", err)
+	}
+	if where := filepath.Dir(string(first)); where != filepath.Join(cache, "gotests", "0") {
+		t.Errorf("the place is %s, want %s", where, filepath.Join(cache, "gotests", "0"))
+	}
+	if at, err := os.Lstat(filepath.Join(cache, "gotests")); err != nil || at.Mode().Perm() != 0o311 {
+		t.Errorf("the directory above the place can be listed: %v, %v", at, err)
 	}
 	leaveSecond()
 	leave()
@@ -1181,9 +1208,88 @@ func TestTwoProcessesOfOneTestHaveTwoHomes(t *testing.T) {
 	if err := os.Chmod(where, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if left, err := os.ReadDir(where); err != nil || len(left) > 0 {
+	if left, err := os.ReadDir(where); err != nil || len(left) != 1 || left[0].Name() != "locks" {
 		t.Errorf("left behind: %v, %v", left, err)
 	}
+	if left, err := os.ReadDir(filepath.Join(where, "locks")); err != nil || len(left) > 0 {
+		t.Errorf("locks left behind: %v, %v", left, err)
+	}
+}
+
+// At its next start the plug-in takes away the home that a killed process left, and not the home of a process that runs.
+func TestTheStartAfterAKilledRunTakesAwayWhatItLeft(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Cleanup(func() { openPlaces(cache) })
+	living, leave, err := claim([]string{"example.com/project TestLiving"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leave()
+	if err := living.make(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), "AGAIN=claim")
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(out).ReadString('\n')
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	killed := home(strings.TrimSpace(line))
+	if err != nil || !strings.HasPrefix(string(killed), cache+"/") {
+		t.Fatalf("the process to kill said %q: %v", line, err)
+	}
+	lockOf := func(h home) string {
+		return filepath.Join(filepath.Dir(string(h)), "locks", filepath.Base(string(h))+".lock")
+	}
+	if _, err := os.Stat(filepath.Join(killed.temp(), "left")); err != nil {
+		t.Fatalf("UNKNOWN: the killed process left nothing, so there is nothing to take away: %v", err)
+	}
+	if _, err := os.Stat(lockOf(killed)); err != nil {
+		t.Fatalf("UNKNOWN: the killed process left no lock: %v", err)
+	}
+	if err := clearLeft(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(string(killed)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the home of the killed process stays: %v", err)
+	}
+	if _, err := os.Lstat(lockOf(killed)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the lock of the killed process stays: %v", err)
+	}
+	if _, err := os.Stat(living.temp()); err != nil {
+		t.Errorf("the start took the home of a process that runs: %v", err)
+	}
+	if _, err := os.Stat(lockOf(living)); err != nil {
+		t.Errorf("the start took the lock of a process that runs: %v", err)
+	}
+}
+
+func init() {
+	if os.Getenv("AGAIN") != "claim" {
+		return
+	}
+	h, _, err := claim([]string{"example.com/project TestKilled"})
+	if err == nil {
+		err = h.make()
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(h.temp(), "left"), nil, 0o644)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Println(h)
+	time.Sleep(time.Minute)
+	os.Exit(0)
 }
 
 // Once a day the go command starts a process that looks for counters to send, and does not wait for it. A new directory for
