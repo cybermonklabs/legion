@@ -760,6 +760,9 @@ func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
 // Control: a batch that waits on the search items lock until its context ends commits nothing and
 // logs no line; the next batch takes the same queue rows and logs them.
 //
+// Last, a store whose connections have dispatch.search_write_stamps off writes a comment and takes it,
+// and logs neither line.
+//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which the store writes its lines to.
 func TestTheWorkerLogsEachItemItTookOnceItsBatchHasCommitted(t *testing.T) {
 	database := storetest.Open(t)
@@ -904,6 +907,21 @@ func TestTheWorkerLogsEachItemItTookOnceItsBatchHasCommitted(t *testing.T) {
 			if batch := slices.IndexFunc(read, func(at time.Time) bool { return at.After(writes[write]) }); batch != want {
 				t.Errorf("write %d, committed at %s, pairs with batch %d of those read at %v, want batch %d, the first that read its text",
 					write, writes[write].Format(time.RFC3339Nano), batch, read, want)
+			}
+		}
+	})
+	t.Run("the lines are off", func(t *testing.T) {
+		quiet := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			config.ConnConfig.RuntimeParams["dispatch.search_write_stamps"] = "off"
+		})
+		key := searchItemKey{"comment", uuid.NewString()}
+		searchItemsCommit(t, quiet, "write a comment", []searchItemsStatement{insertSearchComment(key.id, "A comment about the quoll.")})
+		if taken, err := quiet.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || taken != 1 {
+			t.Fatalf("the batch took %d queue rows (%v), want the comment's one", taken, err)
+		}
+		for _, line := range []string{store.SearchWriteCommittedLine, store.SearchWriteTakenLine} {
+			if stamps := loggedSearchWrites(t, logged, line)[key]; len(stamps) != 0 {
+				t.Errorf("the store logged %q at %v for the comment, want no line", line, stamps)
 			}
 		}
 	})
