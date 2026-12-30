@@ -1015,6 +1015,7 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 type missedStopScan struct {
 	through int64
 	took    bool
+	stopped bool // the scan took a missed park or label removal at its own event
 }
 
 func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan) error {
@@ -1081,6 +1082,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			if err := settle(); err != nil {
 				return err
 			}
+			scan.stopped = true
 		}
 	}
 	return nil
@@ -1456,14 +1458,21 @@ func (q *taskIssueQueue) recordedForStop(ctx context.Context, key string) (*reco
 
 // recoverTaskStop stops an issue whose stop Dispatch's current facts show and no delivered event
 // applied: a backlog, icebox or triage, or a removed legion label, on an issue the record still has
-// at work (R36, R53). It applies the issue fact read with the stop, as applyLifecycle applies the
-// event's. The stop keeps the actor the workflow names for the current status (stopActorOfRead).
+// at work (R36, R53). Each stored event the record missed is first taken at its own event
+// (recoverMissedTaskStop). Where that took a park or a label removal, the read's fact then applies
+// once, without a stop (applyReadAfterMissedStops). Otherwise it applies the issue fact read with
+// the stop, as applyLifecycle applies the event's, and the stop keeps the actor the workflow names
+// for the current status (stopActorOfRead).
 func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) (bool, error) {
 	if snapshot.Project != q.work.dispatchProject || fact.Key != snapshot.Issue || fact.Seq != snapshot.Revision || fact.Status != snapshot.Status {
 		return false, nil
 	}
-	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}); err != nil {
+	var scan missedStopScan
+	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &scan); err != nil {
 		return false, err
+	}
+	if scan.stopped {
+		return true, q.applyReadAfterMissedStops(ctx, snapshot, fact)
 	}
 	local, err := q.recordedForStop(ctx, snapshot.Issue)
 	if err != nil || local == nil || !local.Behind(fact.Seq) {
@@ -1497,6 +1506,33 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 		return false, err
 	}
 	return true, nil
+}
+
+// applyReadAfterMissedStops applies the read that found an issue's missed stops once those stops
+// took effect at their own events. The record takes the read's revision and the issue's later
+// fields, which no stop event carries, so the next listing does not find it behind (R53). The read's
+// fact applies with its own identity and without a stop: a delivery of a stop event, before or after
+// this read, applies that event once, and this fact replays none of them. An issue that no stop holds
+// and that is still in the workflow takes nothing from the read.
+func (q *taskIssueQueue) applyReadAfterMissedStops(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) error {
+	local, err := q.readTaskIssue(ctx, "read the issue after taking the stops a read found", snapshot.Issue)
+	if err != nil || local == nil || !local.Behind(fact.Seq) || local.StoppedBy == "" && !record.OutOfWorkflow(local.Status) {
+		return err
+	}
+	// An observed view of a recorded issue applies nothing (intake.settleObserved).
+	fact.Observed, fact.Delivered = false, nil
+	if snapshot.Parent == nil {
+		history, err := q.recoverVerifiedCloseBeforeTaskStop(ctx, snapshot, fact.Seq)
+		if err != nil {
+			return err
+		}
+		fact.TaskRootHistory = history
+	}
+	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
+		return err
+	}
+	_, err = intake.ApplyFact(ctx, q.work.pool, taskStopReadSource, fmt.Sprintf("read:%s:%d", fact.Key, fact.Seq), fact, q.lifecycleHandlers...)
+	return err
 }
 
 // stopActorOfRead names who made a stop taken from a read. The workflow names who set the current

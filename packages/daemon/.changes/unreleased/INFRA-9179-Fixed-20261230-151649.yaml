@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When the daemon recovers a move to Backlog or a label removal whose notification it missed, and the issue changed again afterwards (for example its title), the daemon's copy of the issue now reaches the revision it read, with those later edits. Before, the copy stayed at the stop's revision, so the next listing found it behind again. The read applies once and repeats no stop, also when the stop's own notification arrives while the daemon reads the listing.
+time: 2026-12-30T15:16:49Z
+custom:
+  Issue: INFRA-9179
