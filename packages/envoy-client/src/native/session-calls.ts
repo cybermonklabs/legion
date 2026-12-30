@@ -54,7 +54,7 @@ export function callList(turn: Turn): void {
   if (end !== undefined && (end.forever || !isMailHeld(turn.state.follows) || !owed(turn.state)))
     return;
   if (!can(turn, turn.state.lanes.list)) return;
-  if (!isMailHeld(turn.state.follows) && !can(turn, turn.state.lost.pace)) return;
+  if (!isMailHeld(turn.state.follows) && !can(turn, turn.state.lost.pace ?? {})) return;
   const follows = retryList(turn.state.follows);
   const next = startList(follows, turn.now);
   if (next === undefined) {
@@ -195,7 +195,7 @@ export function restLanes(turn: Turn): void {
   ) {
     if (!turn.state.attempts.some(({ kind }) => kind === "list"))
       lane(turn, "list", opened(turn.state.lanes.list, turn.now));
-    update(turn, { changedTries: 0, lost: { tries: 0, pace: {} } });
+    update(turn, { changedTries: 0, lost: { tries: 0 } });
   }
   update(turn, {
     attempts: turn.state.attempts.filter(

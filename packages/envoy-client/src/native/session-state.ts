@@ -198,10 +198,10 @@ export interface Session {
   /** @internal How many tries of the list in a row have found another program's list. */
   readonly changedTries: number;
   /**
-   * @internal The lists in a row that have heard `no_list`, without the whole lists that followed. Their pause holds
-   * back every list but one that the mail waits for.
+   * @internal The lists in a row that have heard `no_list`, without the whole lists that followed. Their pause begins
+   * once the recovery is stored, and holds back every list but one that the mail waits for.
    */
-  readonly lost: { readonly tries: number; readonly pace: Pace };
+  readonly lost: { readonly tries: number; readonly pace?: Pace };
   readonly end?: {
     readonly forever: boolean;
     readonly last: number;

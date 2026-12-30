@@ -35,6 +35,8 @@ export interface Mailbox {
   readonly reads: number;
   readonly tries: ReadonlyMap<number, number>;
   readonly readsFrom: number;
+  /** The last read from before a mailbox was left or the list was lost. The next one asks something else. */
+  readonly endedFrom: number;
   readonly store?: string;
   readonly storeFrom: number;
   readonly leftStores: ReadonlyMap<string, readonly Passed[]>;
@@ -107,6 +109,7 @@ export function newMailbox(session: string): Mailbox {
     reads: 0,
     tries: new Map(),
     readsFrom: 0,
+    endedFrom: 0,
     storeFrom: 0,
     pages: 0,
     leftStores: new Map(),
@@ -138,7 +141,7 @@ export function cut(state: Mailbox): Mailbox {
 }
 
 export function outdateReads(state: Mailbox): Mailbox {
-  return { ...state, readsFrom: state.reads, isReadOwed: true };
+  return { ...state, readsFrom: state.reads, endedFrom: state.reads, isReadOwed: true };
 }
 
 export function reread(state: Mailbox): Mailbox {
@@ -198,6 +201,7 @@ function move(state: Mailbox, store: string): Mailbox {
     leftStores,
     reading: "none",
     readsFrom: state.reads,
+    endedFrom: state.reads,
     number: { seq: 0n, log_seq: 0n, log_id: "" },
     passed: state.leftStores.get(store) ?? [],
     lastHandled: newestHandled(state),

@@ -3,6 +3,7 @@ import {
   ack,
   answerTo,
   beat,
+  comes,
   copy,
   currentReceipt,
   gap,
@@ -152,6 +153,24 @@ describe("RD13: the answer to a read of a mailbox that was left changes nothing"
     answerTo(rig, rig.last("mail"), { refusal });
     expect(notices(rig)).toEqual([{ kind: "call-unfit", call: "mail" }]);
     expect(rig.advance(60_000).calls("mail")).toHaveLength(reads + 1);
+  });
+});
+
+describe("RD8: a read that the service calls wrong rests, though the host has put a message off since it went out", () => {
+  const rests = (rig: Rig) => {
+    const reads = rig.calls("mail").length;
+    rig.word("m1", "not-now");
+    answerTo(rig, rig.last("mail"), { refusal: { code: "bad_request" } });
+    expect(rig.acts).toContainEqual({ kind: "tell", notice: { kind: "call-unfit", call: "mail" } });
+    expect(rig.advance(60_000).calls("mail")).toHaveLength(reads);
+  };
+
+  test("the first read of a connection", () => rests(reconnect(comes(idle(), copy(1)))));
+
+  test("also where a heartbeat has named an earlier mailbox meanwhile", () => {
+    const rig = beat(idle(), { ...known(), mailbox_id: "m2" });
+    rig.answer("mail", page([copy(1)], 1n, { mailbox_id: "m2" }));
+    rests(beat(reconnect(rig), known()));
   });
 });
 

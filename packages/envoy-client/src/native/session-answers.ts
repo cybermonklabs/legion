@@ -229,7 +229,7 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     defer(turn, attempt, paceOf(turn, attempt));
     return;
   }
-  if (next !== undefined) {
+  if (attempt.kind === "mail" && attempt.read.moment <= mailbox.endedFrom && next !== undefined) {
     defer(turn, attempt, next);
     return;
   }
@@ -330,13 +330,12 @@ function listAnswered(
     update(turn, { changedTries });
     lane(turn, "list", overtaken(turn.state.lanes.list, changedTries, turn.now, turn.random));
   }
-  if (isLost && !list.start) {
-    const tries = turn.state.lost.tries + 1;
-    update(turn, { lost: { tries, pace: overtaken({}, tries, turn.now, turn.random) } });
-  }
+  if (isLost && !list.start) update(turn, { lost: { tries: turn.state.lost.tries + 1 } });
   if (result.status !== "stored") return;
   if (list.changes.length > 0 || follows.changes.size === 0)
-    update(turn, { changedTries: 0, lost: { tries: 0, pace: {} } });
+    update(turn, { changedTries: 0, lost: { tries: 0 } });
+  const { tries, pace = overtaken({}, tries, turn.now, turn.random) } = turn.state.lost;
+  update(turn, { lost: { tries, pace } });
   if (!turn.state.ready) {
     update(turn, { ready: true });
     turn.acts.push({ kind: "ready" });

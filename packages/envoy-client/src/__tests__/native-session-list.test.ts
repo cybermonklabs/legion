@@ -692,6 +692,33 @@ test("rule 7: such pauses begin anew once a change is stored, also with another 
   expect(asked(rig)).toMatchObject({ add: ["B"], whole: false });
 });
 
+test.each([
+  ["the whole list", (rig: Rig) => stores(rig)],
+  [
+    "the sign-in after a whole list that found another one",
+    (rig: Rig) => {
+      const other = { ...list, list_seq: 20n, topics: ["T"] };
+      rig.answer("list", { status: "changed", context_id: "c", list: other });
+      saveAll(rig);
+      expect(asked(rig)).toMatchObject({ start: true, whole: false });
+      stores(rig);
+    },
+  ],
+] as const)(
+  "rule 7: the pause of a wish after no_list counts from the time at which %s is stored",
+  (_, recovers) => {
+    const rig = lostList();
+    wish(rig, "w1", "A");
+    loses(rig);
+    rig.answer("list", { status: "no_list" });
+    saveAll(rig);
+    recovers(rig.advance(4_000));
+    const sent = rig.calls("list").length;
+    expect(rig.advance(8_999).calls("list")).toHaveLength(sent);
+    expect(asked(rig.advance(9_000))).toMatchObject({ start: false, add: ["A"] });
+  }
+);
+
 const beatOf = (rig: Rig, other: object) =>
   beat(rig, { ...known(), list_seq: rig.state.follows.base?.list_seq ?? null, ...other });
 
