@@ -5,7 +5,7 @@
 mod common;
 
 use common::{Lists, Map, Scratch, Worker, asked, files, settings, time};
-use observer::{Ask, Got, Seen, Settings, answer};
+use observer::{Ask, Got, Seen, Settings, Way, answer};
 use std::path::PathBuf;
 
 /// For the toy worker: starts a helper that has only its second thread by the time of its first answer. Of such a process the
@@ -686,6 +686,177 @@ fn a_file_that_was_another_one_for_a_while_is_a_gap_for_the_unit_that_ran() {
                 Vec::<String>::new(),
                 "{how}, known {is_known}: nobody was there"
             );
+            worker.end();
+        }
+    }
+}
+
+/// How a unit comes to a directory: where the worker starts, what it does before, and the call that goes from there.
+const STANDS: [(&str, &str, &[&str], &str); 9] = [
+    ("where it starts", "w", &[], "read b"),
+    ("where it starts, by the kernel's link", "w", &[], "read /proc/self/cwd/b"),
+    ("where it goes", ".", &["goes w"], "read b"),
+    ("where it goes by a link", ".", &["goes way"], "read b"),
+    ("what it opened", ".", &["hold w"], "read-held b"),
+    ("what it opened by a link", ".", &["hold way"], "read-held b"),
+    ("what it opened, by the kernel's link", ".", &["hold w"], "read-by-fd b"),
+    ("what it opened to go on from there alone", ".", &["hold-path w"], "read-held b"),
+    ("what it opened, and lists it", ".", &["hold w"], "list-held"),
+];
+
+/// Somebody moves the directory in which the unit is, or takes it away, and puts another one there. The unit goes on in the old one,
+/// and a new run would be in the other one.
+#[test]
+fn a_directory_that_somebody_moves_while_the_work_is_in_it_is_a_gap() {
+    let comes = [
+        ("moved", "mv w old; mkdir w; echo N > w/b", ""),
+        ("moved, and the unit asks for it by the new name too", "mv w old; mkdir w; echo N > w/b", "list {at}/old"),
+        ("taken away", "rm -r w; mkdir w; echo N > w/b", ""),
+        ("the one above moved", "mv up old; mkdir -p up/w; echo N > up/w/b", ""),
+    ];
+    for way in [Way::Notify, Way::Trace] {
+        for (what, dir, before, order) in STANDS {
+            for (nth, (how, line, also)) in comes.into_iter().enumerate() {
+                let above = how.contains("above");
+                for when in ["never", "in the unit", "before it"].into_iter().skip(nth.min(1)) {
+                    let (scratch, mut settings) = ready("stands");
+                    settings.way = way;
+                    sh(&scratch.at, "mkdir -p up/w; echo W > up/w/b; ln -s w up/way");
+                    let root = scratch.at.join("up");
+                    let mut worker = start(&settings, &root.join(dir));
+                    let mut run = |unit: &str, orders: &[&str]| {
+                        assert_eq!(worker.ask(&format!("begin {unit}")), "ok");
+                        orders.iter().for_each(|order| assert_eq!(worker.ask(order), "ok", "{order}"));
+                    };
+                    let change = || sh(if above { &scratch.at } else { &root }, line);
+                    run("one", before);
+                    let also = also.replace("{at}", root.to_str().unwrap());
+                    let also = Some(also.as_str()).filter(|also| when != "never" && !also.is_empty());
+                    if when == "in the unit" {
+                        change();
+                        also.iter().for_each(|order| assert_eq!(worker.ask(order), "ok", "{order}"));
+                    }
+                    assert_eq!(worker.ask(order), "ok");
+                    assert_eq!(worker.ask("end one"), "ok");
+                    let mut gaps = worker.watched.seen("one", &[], &[]).gaps;
+                    if when == "before it" {
+                        assert_eq!(gaps, Vec::<String>::new(), "{way:?}, {what}, {how}: nobody was there");
+                        change();
+                        for order in ["begin two"].into_iter().chain(also).chain([order, "end two"]) {
+                            assert_eq!(worker.ask(order), "ok", "{order}");
+                        }
+                        gaps = worker.watched.seen("two", &[], &[]).gaps;
+                    }
+                    let is_named = gaps.iter().any(|gap| gap.starts_with("moved: "));
+                    assert_eq!(is_named, when != "never", "{way:?}, {what}, {how}, {when}: {gaps:?}");
+                    assert!(is_named || gaps.is_empty(), "{way:?}, {what}, {how}, {when}: {gaps:?}");
+                    worker.end();
+                }
+            }
+        }
+    }
+}
+
+/// The kernel gives the number of a directory that is gone to the next one. That one is not the old one under another name.
+#[test]
+fn a_directory_that_got_the_number_of_another_one_was_not_moved() {
+    use std::os::unix::fs::MetadataExt;
+    let (scratch, settings) = ready("stands-number");
+    let number = |name: &str| std::fs::metadata(scratch.at.join(name)).unwrap().ino();
+    let on = std::process::Command::new("stat").args(["-f", "-c", "%T"]).arg(&scratch.at).output().unwrap().stdout;
+    let on = String::from_utf8(on).unwrap();
+    if !["ext2/ext3", "btrfs", "xfs", "f2fs"].contains(&on.trim()) {
+        println!("UNKNOWN: the recorder does not know whether {} gives a number again", on.trim());
+        return;
+    }
+    let mut worker = start(&settings, &scratch.at);
+    for turn in 0..50 {
+        let (one, two) = (format!("one{turn}"), format!("two{turn}"));
+        sh(&scratch.at, &format!("mkdir {one}"));
+        let was = number(&one);
+        for order in ["begin", "list", "end"].map(|word| format!("{word} {one}")) {
+            assert_eq!(worker.ask(&order), "ok", "{order}");
+        }
+        sh(&scratch.at, &format!("rmdir {one}; mkdir {two}; echo b > {two}/b"));
+        let is_again = number(&two) == was;
+        for order in [&format!("begin {two}"), &format!("hold {two}"), "read-held b", &format!("end {two}")] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        assert_eq!(worker.watched.seen(&two, &[], &[]).gaps, Vec::<String>::new(), "the same number: {is_again}");
+        if is_again {
+            worker.end();
+            return;
+        }
+    }
+    println!("UNKNOWN: this file system gave no number again");
+    worker.end();
+}
+
+/// On an overlay the first write into a directory from below gives it a new time of birth. It is the same one, and has its name.
+#[test]
+fn a_directory_of_an_overlay_that_gets_its_first_write_was_not_moved() {
+    const INSIDE: &str = "OBSERVER_TEST_HAS_ITS_OWN_MOUNTS";
+    if std::env::var_os(INSIDE).is_none() {
+        let name = "a_directory_of_an_overlay_that_gets_its_first_write_was_not_moved";
+        let mut alone = std::process::Command::new("unshare");
+        alone
+            .args(["-Urm", "--propagation", "unchanged"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(INSIDE, "yes");
+        let done = alone.output().expect("a process with mounts of its own");
+        let said = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+        if let Some(why) = said.lines().find(|line| line.starts_with("UNKNOWN: ") || line.starts_with("unshare: ")) {
+            println!("UNKNOWN: no test with an overlay here: {why}");
+            return;
+        }
+        assert!(done.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    for way in [Way::Notify, Way::Trace] {
+        let (scratch, mut settings) = ready("stands-overlay");
+        settings.way = way;
+        let mount = "mkdir on; mount -t tmpfs none on; cd on; mkdir -p low/w up work all; echo b > low/w/b
+            mount -t overlay none -o lowerdir=low,upperdir=up,workdir=work,userxattr all";
+        let mounts = std::process::Command::new("sh").args(["-ec", mount]).current_dir(&scratch.at).output().unwrap();
+        if !mounts.status.success() {
+            println!("UNKNOWN: {}", String::from_utf8_lossy(&mounts.stderr).trim());
+            return;
+        }
+        let dir = scratch.at.join("on/all/w");
+        let born = || std::fs::metadata(&dir).unwrap().created().unwrap();
+        let was = born();
+        let mut worker = start(&settings, &dir);
+        for order in ["begin one", "read b", "hold .", "make c", "read b", "read-held b", "list-held", "end one"] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        assert_ne!(born(), was, "it is as old as before, so this shows nothing");
+        assert_eq!(worker.watched.seen("one", &[], &[]).gaps, Vec::<String>::new(), "{way:?}");
+        worker.end();
+        sh(&scratch.at, "umount on/all; umount on");
+    }
+}
+
+/// What a unit does itself to a directory that it made is no gap.
+#[test]
+fn a_directory_that_the_unit_made_and_moves_is_no_gap() {
+    for way in [Way::Notify, Way::Trace] {
+        for last in ["runs /bin/mv {at}/own {at}/other", "runs /bin/rm -r {at}/own", "runs /bin/mv {at}/up {at}/other"]
+        {
+            let (scratch, mut settings) = ready("stands-own");
+            settings.way = way;
+            let mut worker = start(&settings, &scratch.at);
+            let last = last.replace("{at}", scratch.at.to_str().unwrap());
+            let own = if last.contains("/up") { "up/own" } else { "own" };
+            let orders =
+                ["begin one", "dir up", &format!("dir {own}"), &format!("goes {own}"), "make b", "hold .", &last];
+            orders.iter().for_each(|order| assert_eq!(worker.ask(order), "ok", "{order}"));
+            // To list a directory that is gone is a gap of its own.
+            let lists = (!last.contains("/rm")).then_some("list-held");
+            for order in ["read b", "read-held b"].into_iter().chain(lists).chain(["end one"]) {
+                assert_eq!(worker.ask(order), "ok", "{order}");
+            }
+            assert_eq!(worker.watched.seen("one", &[], &[]).gaps, Vec::<String>::new(), "{way:?}, {last}");
             worker.end();
         }
     }
