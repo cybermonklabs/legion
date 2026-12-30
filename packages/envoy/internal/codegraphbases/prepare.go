@@ -742,8 +742,11 @@ func markWithdrawal(repoDir, repo, engine, generation string, repositoryID int64
 
 func writeWithdrawal(path string) error {
 	info, err := storeRegularFile(path)
-	if err != nil || info != nil {
+	if err != nil {
 		return err
+	}
+	if info != nil {
+		return syncFileAndDirectory(path)
 	}
 	return atomicWrite(path, nil, 0600)
 }

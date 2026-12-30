@@ -196,6 +196,8 @@ func (c Consumer) refreshSources(ctx context.Context, engine string, order []str
 		if err := writeJSONFile(filename, config); err != nil {
 			return Sources{}, fmt.Errorf("write shared configuration: %w", err)
 		}
+	} else if err := syncFileAndDirectory(filename); err != nil {
+		return Sources{}, fmt.Errorf("sync shared configuration: %w", err)
 	}
 	if readErr != nil {
 		c.log("refresh sources: %v", readErr)
@@ -344,12 +346,23 @@ func atomicWrite(name string, data []byte, mode fs.FileMode) error {
 	return syncDirectory(dir)
 }
 
+func syncFileAndDirectory(path string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	return syncDirectory(filepath.Dir(path))
+}
+
 func syncDirectory(path string) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	return errors.Join(file.Sync(), file.Close())
+	return errors.Join(syncDirectoryFile(file), file.Close())
 }
 
 func lockFile(ctx context.Context, name string) (*os.File, error) {
