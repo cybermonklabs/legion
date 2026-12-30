@@ -27,6 +27,7 @@ var copySettingExceptions = map[string]string{
 	"DISPATCH_BROKER_URL":                 "production's secrets broker, which no copy may reach; the merge bot needs it only in stage, drain or land mode, and the copy runs it in print (DISPATCH_MERGE_BOT_MODES)",
 	"DISPATCH_BROKER_PROXY_URL":           "production's secrets broker, which no copy may reach",
 	"DISPATCH_BROKER_CA_FILE":             "production's secrets broker, which no copy may reach",
+	"DISPATCH_BROKER_SERVICE_ACCOUNT":     "production's secrets broker, which no copy may reach",
 	"DISPATCH_AZURE_TENANT_ID":            "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
 	"DISPATCH_AZURE_CLIENT_ID":            "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
 	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
