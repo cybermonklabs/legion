@@ -8,7 +8,7 @@ export interface QueryErrorProps {
   alert?: boolean;
   error?: unknown;
   message: string;
-  onRetry?: () => void;
+  onRetry?: () => unknown;
   retryLabel?: string;
   retrying?: boolean;
 }

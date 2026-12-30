@@ -1,16 +1,15 @@
-import { type Query, QueryClientContext } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   type ChangeEvent,
   type KeyboardEvent,
   type MouseEvent,
-  use,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 
-import { pressUntilReadsEnd } from "../api/reads-out";
+import { pressThroughReads } from "../api/read-bound";
 import { takesText } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import {
@@ -48,22 +47,26 @@ export function heldPress(
   };
 }
 
-export function useReadPress(reading: boolean, read: () => void): ReturnType<typeof heldPress> {
-  const client = use(QueryClientContext);
+export function useReadPress(reading: boolean, read: () => unknown): ReturnType<typeof heldPress> {
+  const client = useQueryClient();
   const press = useRef<WritePress>(null);
-  const [out] = useState(() => new Set<Query>());
-  const letGo = useRef<() => void>(undefined);
+  const left = useRef<ReturnType<typeof Promise.withResolvers<void>>>(undefined);
   useEffect(() => (reading ? pressWriteOut(press.current) : undefined), [reading]);
-  useEffect(() => () => letGo.current?.(), []);
+  useEffect(
+    () => () => {
+      left.current?.resolve();
+      left.current = undefined;
+    },
+    []
+  );
   return heldPress(reading, () => {
     press.current = pressOfWrite();
-    if (client === undefined) {
-      read();
-      return;
-    }
-    const before = letGo.current;
-    letGo.current = pressUntilReadsEnd(client, press.current, out, read);
-    before?.();
+    void pressThroughReads(client, press.current, () => {
+      const own = read();
+      if (!(own instanceof Promise)) return undefined;
+      left.current ??= Promise.withResolvers<void>();
+      return Promise.race([own, left.current.promise]);
+    });
   });
 }
 

@@ -23,7 +23,12 @@ import { rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
-import { membersQuery, projectAccessQuery, projectAsksWaitingCountQuery } from "../../api/queries";
+import {
+  membersQuery,
+  projectAccessQuery,
+  projectArchitectureSourcesQuery,
+  projectAsksWaitingCountQuery,
+} from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -1189,8 +1194,12 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
   }
 });
 
-test.each(["with", "without"] as const)(
-  "Retry of the check for an architecture keeps the focus until its read has run, and hands it on, %s a connection",
+test.each([
+  "with a connection",
+  "without a connection",
+  "without a connection, where the read already waits for one",
+] as const)(
+  "Retry of the check for an architecture keeps the focus until its read has run, and hands it on, %s",
   async (connection) => {
     const stopFocusFixup = emulateChromiumFocusFixup();
     const page = renderPage("/projects/CORE/issues", undefined, "alice", 0, new ApiError(500, {}));
@@ -1200,16 +1209,21 @@ test.each(["with", "without"] as const)(
       const retry = within(alert).getByRole("button", { name: "Retry" });
       const answer = Promise.withResolvers<ArchitectureSource[]>();
       page.listProjectArchitectureSources.mockImplementation(() => answer.promise);
+      const { queryKey } = projectArchitectureSourcesQuery("CORE");
       act(() => {
         retry.focus();
-        onlineManager.setOnline(connection === "with");
+        onlineManager.setOnline(connection === "with a connection");
+        if (connection === "without a connection, where the read already waits for one") {
+          void page.queryClient.refetchQueries({ queryKey });
+          expect(page.queryClient.getQueryState(queryKey)?.fetchStatus).toBe("paused");
+        }
       });
       await userEvent.setup().keyboard("{Enter}");
       await afterFrameAndTasks();
       expect(document.activeElement).toBe(retry);
       expect(alert).toBeInTheDocument();
       expect(page.listProjectArchitectureSources).toHaveBeenCalledTimes(
-        connection === "with" ? 2 : 1
+        connection === "with a connection" ? 2 : 1
       );
       await act(async () => onlineManager.setOnline(true));
       await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));

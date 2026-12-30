@@ -237,7 +237,7 @@ export function ProjectAccessPanel({
     return (
       <QueryError
         message={apiErrorMessage(access.error, "Could not load project access.")}
-        onRetry={() => void access.refetch()}
+        onRetry={() => access.refetch()}
         retrying={access.isFetching}
       />
     );
@@ -324,7 +324,7 @@ export function ProjectAccessPanel({
       {me.isError ? (
         <QueryError
           message="Could not check project access permissions."
-          onRetry={() => void me.refetch()}
+          onRetry={() => me.refetch()}
           retrying={me.isFetching}
         />
       ) : null}

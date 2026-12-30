@@ -209,7 +209,7 @@ export function IssueComponentsLine({
         <QueryError
           error={sources.error}
           message="Components unavailable: this project's architecture sources could not be read."
-          onRetry={() => void sources.refetch()}
+          onRetry={() => sources.refetch()}
           retrying={sources.isFetching}
         />
       ) : sources.data.length === 0 ? (

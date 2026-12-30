@@ -65,7 +65,7 @@ export function ArtifactRoutePanel({
               <QueryError
                 error={artifactFailure.error}
                 message="Could not load this artifact."
-                onRetry={() => void artifactFailure.refetch()}
+                onRetry={() => artifactFailure.refetch()}
                 retrying={artifactFailure.isFetching}
               />
             </div>

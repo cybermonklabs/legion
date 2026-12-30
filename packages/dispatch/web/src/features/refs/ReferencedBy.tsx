@@ -394,7 +394,7 @@ export function ReferencedBy({
   };
   const retry = () => {
     if (retried !== undefined) retried.current = true;
-    void query.refetch({ cancelRefetch: false }).then((answer) => {
+    return query.refetch({ cancelRefetch: false }).then((answer) => {
       if (retried !== undefined && answer.isError) retried.current = false;
     });
   };

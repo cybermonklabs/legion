@@ -26,9 +26,8 @@ export function useLegionDaemons(): LegionDaemons {
       isError: results.some((result) => result.isError),
       isFetching: results.some((result) => result.isFetching),
       isPending: results.some((result) => result.isPending),
-      retryFailed: () => {
-        for (const result of results) if (result.isError) void result.refetch();
-      },
+      retryFailed: () =>
+        Promise.all(results.filter((result) => result.isError).map((result) => result.refetch())),
     }),
   });
   const ready = projects.isSuccess && reads.daemons !== undefined;
@@ -38,12 +37,6 @@ export function useLegionDaemons(): LegionDaemons {
     isFetching: projects.isFetching || reads.isFetching,
     isPending: projects.isPending || reads.isPending,
     projects: ready ? projects.data : undefined,
-    retry: () => {
-      if (projects.isError) {
-        void projects.refetch();
-        return;
-      }
-      reads.retryFailed();
-    },
+    retry: () => (projects.isError ? projects.refetch() : reads.retryFailed()),
   };
 }

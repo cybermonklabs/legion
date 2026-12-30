@@ -481,15 +481,16 @@ export function useIssueThreads(
     partFailed: !failed && lost > 0,
     refreshFailed: !failed && lost === 0 && stale,
     pending: merged === undefined && !failed,
-    retry: () => {
-      if (section === "waiting") {
-        if (replies.isError) void replies.refetch();
-        if (inbox.isError) void inbox.refetch();
-        for (const read of rootReads) if (read.isError) void read.refetch();
-      }
-      for (const read of reads) if (read.isError || firstPageLost(read)) void read.refetch();
-      if (section === "agents" && handoffs.isError) void handoffs.refetch();
-    },
+    retry: () =>
+      Promise.all(
+        [
+          ...(section === "waiting"
+            ? [replies, inbox, ...rootReads].filter((read) => read.isError)
+            : []),
+          ...reads.filter((read) => read.isError || firstPageLost(read)),
+          ...(section === "agents" && handoffs.isError ? [handoffs] : []),
+        ].map((read) => read.refetch())
+      ),
     retrying,
     rows: paged.rows,
     settled: !reads.some((read) => read.isError || read.isFetching || firstPageLost(read)),

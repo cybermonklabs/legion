@@ -75,7 +75,7 @@ export function ArtifactQueryStates({
   return (
     <QueryError
       message={errorMessage}
-      onRetry={() => void query.refetch()}
+      onRetry={() => query.refetch()}
       retrying={query.isFetching}
     />
   );

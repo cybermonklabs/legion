@@ -387,7 +387,7 @@ function PagedReferenceDisclosure({
     ...issueReferencesPageQuery(issueKey, direction),
     enabled: open,
   });
-  const morePress = useReadPress(page.isFetching, () => void page.fetchNextPage());
+  const morePress = useReadPress(page.isFetching, () => page.fetchNextPage());
   const label = direction === "out" ? "References" : "Referenced by";
   const rows = useMemo(() => {
     const byKey = new Map<string, ReferenceDisclosureItem>();
@@ -420,9 +420,7 @@ function PagedReferenceDisclosure({
             <QueryError
               error={page.error}
               message={`References unavailable: ${apiErrorMessage(page.error, "the read failed")}`}
-              onRetry={() =>
-                void (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())
-              }
+              onRetry={() => (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())}
               retrying={page.isFetching}
             />
           ) : page.hasNextPage ? (
@@ -630,7 +628,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         <QueryError
           error={references.error}
           message={`References unavailable: ${apiErrorMessage(references.error, "the read failed")}`}
-          onRetry={() => void references.refetch()}
+          onRetry={() => references.refetch()}
           retrying={references.isFetching}
         />
       ) : references.data === undefined ? null : (
@@ -639,7 +637,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       {artifacts.isError ? (
         <QueryError
           message={ARTIFACTS_NOT_LOADED}
-          onRetry={() => void artifacts.refetch()}
+          onRetry={() => artifacts.refetch()}
           retrying={artifacts.isFetching}
         />
       ) : null}

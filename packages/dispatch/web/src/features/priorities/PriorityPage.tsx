@@ -95,7 +95,7 @@ function PriorityView({ id }: { id: string }): ReactNode {
       <QueryError
         error={priorities.error}
         message="Could not load the priority."
-        onRetry={() => void priorities.refetch()}
+        onRetry={() => priorities.refetch()}
         retrying={priorities.isFetching}
       />
     );

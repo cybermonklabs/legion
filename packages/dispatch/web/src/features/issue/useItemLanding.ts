@@ -63,7 +63,7 @@ export function useItemLanding(
         ? { kind: "missing" }
         : {
             kind: "unavailable",
-            retry: () => void resolution.refetch(),
+            retry: () => resolution.refetch(),
             retrying: resolution.isFetching,
           };
     }
@@ -104,7 +104,7 @@ export function useItemLanding(
       query.error instanceof ApiError && (query.error.status === 404 || query.error.status === 400);
     return dead
       ? { kind: "missing" }
-      : { kind: "unavailable", retry: () => void query.refetch(), retrying: query.isFetching };
+      : { kind: "unavailable", retry: () => query.refetch(), retrying: query.isFetching };
   }
 
   if (item === undefined) {

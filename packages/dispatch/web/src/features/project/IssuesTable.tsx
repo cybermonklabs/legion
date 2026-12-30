@@ -326,13 +326,15 @@ export function IssuesTable({
   // issues where the whole read of a listing read in pages failed, whose missing rows are open
   // issues as well.
   const closedMissing = wantsDone && listingError?.data === undefined;
-  const listingPress = useReadPress(false, () => void listingError?.refetch());
-  const epicsPress = useReadPress(false, () => void ancestry.refetch());
-  const firstPress = useReadPress(false, () => {
-    void issues.refetch();
-    void userState.refetch();
-    if (missingParents.length) void ancestry.refetch();
-  });
+  const listingPress = useReadPress(false, () => listingError?.refetch());
+  const epicsPress = useReadPress(false, () => ancestry.refetch());
+  const firstPress = useReadPress(false, () =>
+    Promise.all([
+      issues.refetch(),
+      userState.refetch(),
+      missingParents.length > 0 ? ancestry.refetch() : undefined,
+    ])
+  );
   // The issues an address names with `only=`, which the table shows alone until its chip is
   // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.

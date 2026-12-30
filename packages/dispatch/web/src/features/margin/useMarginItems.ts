@@ -708,7 +708,7 @@ export function useMarginItems(
 
   const answeredAskError = answeredAsks.error;
   const retryAnsweredAsk =
-    answeredAskError === undefined ? undefined : () => void answeredAskError.refetch();
+    answeredAskError === undefined ? undefined : () => answeredAskError.refetch();
 
   return {
     actionFailures,
@@ -735,7 +735,7 @@ export function useMarginItems(
     resolvedThreads,
     isClosed: owner?.kind === "document" ? false : undefined,
     retryAnsweredAsk,
-    retryComments: () => void comments.refetch(),
+    retryComments: () => comments.refetch(),
     retryItem,
     threads,
   };

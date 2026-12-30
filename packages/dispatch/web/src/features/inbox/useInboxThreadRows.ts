@@ -69,16 +69,14 @@ function marksByAnswer(
   return {
     marks: { byEvent, error, known },
     marksRetry: {
-      onRetry: () => {
-        for (const result of failed) void result.refetch();
-      },
+      onRetry: () => Promise.all(failed.map((result) => result.refetch())),
       retrying: failed.some((result) => result.fetchStatus === "fetching"),
     },
   };
 }
 
 export interface ReadRetry {
-  readonly onRetry: () => void;
+  readonly onRetry: () => unknown;
   readonly retrying: boolean;
 }
 
@@ -288,9 +286,9 @@ export function useInboxThreadRows({
     adopting: read !== adoptedRows || outcome !== shownOutcome,
     answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,
     answersError: done && answers.isError ? answers.error : undefined,
-    answersRetry: { onRetry: () => void answers.refetch(), retrying: answers.isFetching },
+    answersRetry: { onRetry: () => answers.refetch(), retrying: answers.isFetching },
     dismissedError: done && dismissed.isError ? dismissed.error : undefined,
-    dismissedRetry: { onRetry: () => void dismissed.refetch(), retrying: dismissed.isFetching },
+    dismissedRetry: { onRetry: () => dismissed.refetch(), retrying: dismissed.isFetching },
     asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
     marks,
     marksRetry,
@@ -304,7 +302,7 @@ export function useInboxThreadRows({
           ? `answers:${answerPages?.at(-1)?.offset ?? 0}`
           : (pages?.at(-1)?.next_cursor ?? undefined)
         : undefined,
-    showMore: done && behind !== undefined ? () => void more.fetchNextPage() : undefined,
+    showMore: done && behind !== undefined ? () => more.fetchNextPage() : undefined,
     showingMore: done && more.isFetchingNextPage,
   };
 }

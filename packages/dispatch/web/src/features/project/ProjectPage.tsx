@@ -37,6 +37,7 @@ import {
   parseProjectPath,
   retiredProjectTabRedirect,
 } from "../refs/page-routes";
+import { standsFailed } from "../refs/reference-target";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -99,9 +100,8 @@ export function ProjectPage(): ReactNode {
     enabled: projectKey !== undefined,
   });
   const hasSource = (sources.data?.length ?? 0) > 0;
-  const sourcesFailed =
-    sources.isError || (sources.data === undefined && sources.errorUpdateCount > 0);
-  const checkPress = useReadPress(sources.isFetching, () => void sources.refetch());
+  const sourcesFailed = standsFailed(sources) || sources.isError;
+  const checkPress = useReadPress(sources.isFetching, () => sources.refetch());
   const params = useAddressParams();
   const view = params.get("view");
   const architectureMarkdown =
@@ -138,7 +138,7 @@ export function ProjectPage(): ReactNode {
   const sourceError = (
     <QueryError
       message="Could not load this project's architecture sources."
-      onRetry={() => void sources.refetch()}
+      onRetry={() => sources.refetch()}
       retrying={sources.isFetching}
     />
   );

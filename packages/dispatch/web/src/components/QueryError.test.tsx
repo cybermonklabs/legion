@@ -22,11 +22,26 @@ function Read({
   return query.isError ? (
     <QueryError
       message="References unavailable"
-      onRetry={retry ?? (() => void query.refetch())}
+      onRetry={retry ?? (() => query.refetch())}
       retrying={query.isFetching}
     />
   ) : (
     <p>{query.data}</p>
+  );
+}
+
+function renderRead(
+  client: QueryClient,
+  read: () => Promise<string>,
+  retry?: () => void
+): ReturnType<typeof render> {
+  return render(
+    <main>
+      <button type="button">Back</button>
+      <QueryClientProvider client={client}>
+        <Read read={read} retry={retry} />
+      </QueryClientProvider>
+    </main>
   );
 }
 
@@ -40,11 +55,7 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
     return held.promise;
   };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <QueryClientProvider client={client}>
-      <Read read={read} />
-    </QueryClientProvider>
-  );
+  const view = renderRead(client, read);
   try {
     await screen.findByText("One reference");
     await act(() => client.refetchQueries());
@@ -70,14 +81,7 @@ test.each([1, 2])(
     };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const stopFocusFixup = emulateChromiumFocusFixup();
-    const view = render(
-      <main>
-        <button type="button">Back</button>
-        <QueryClientProvider client={client}>
-          <Read read={read} />
-        </QueryClientProvider>
-      </main>
-    );
+    const view = renderRead(client, read);
     try {
       await screen.findByText("One reference");
       await act(() => client.refetchQueries());
@@ -103,14 +107,7 @@ test("Retry of a first read that failed hands the focus on at the press, without
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const online = onlineManager.isOnline();
   const stopFocusFixup = emulateChromiumFocusFixup();
-  const view = render(
-    <main>
-      <button type="button">Back</button>
-      <QueryClientProvider client={client}>
-        <Read read={read} />
-      </QueryClientProvider>
-    </main>
-  );
+  const view = renderRead(client, read);
   try {
     const retry = await screen.findByRole("button", { name: "Retry" });
     act(() => {
@@ -148,14 +145,7 @@ test("Retry hands the focus on once its read has run, when the connection goes d
   });
   const online = onlineManager.isOnline();
   const stopFocusFixup = emulateChromiumFocusFixup();
-  const view = render(
-    <main>
-      <button type="button">Back</button>
-      <QueryClientProvider client={client}>
-        <Read read={read} />
-      </QueryClientProvider>
-    </main>
-  );
+  const view = renderRead(client, read);
   try {
     await screen.findByText("One reference");
     await act(() => client.refetchQueries());
@@ -200,11 +190,7 @@ test.each([
     defaultOptions: { queries: { refetchOnReconnect: false, retry: false } },
   });
   const online = onlineManager.isOnline();
-  const view = render(
-    <QueryClientProvider client={client}>
-      <Read read={read} retry={ends === "it sends no read" ? () => undefined : undefined} />
-    </QueryClientProvider>
-  );
+  const view = renderRead(client, read, ends === "it sends no read" ? () => undefined : undefined);
   try {
     await screen.findByText("One reference");
     await act(() => client.refetchQueries());
@@ -270,7 +256,11 @@ test.each([
 ] as const)("%s", async (_name, clears) => {
   const answer = clears === "at answer" ? Promise.withResolvers<void>() : undefined;
   const stopFocusFixup = emulateChromiumFocusFixup();
-  const view = render(<RetryPage answer={answer?.promise} />);
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RetryPage answer={answer?.promise} />
+    </QueryClientProvider>
+  );
   try {
     const back = screen.getByRole("button", { name: "Back" });
     const retry = screen.getByRole("button", { name: "Retry" });

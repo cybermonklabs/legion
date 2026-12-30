@@ -70,7 +70,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const drawnRows = () => [...(section.current?.querySelectorAll("[data-event-seq]") ?? [])];
   const loadOlder = () => {
     lastRowAtPress.current = drawnRows().at(-1) ?? null;
-    void log.fetchNextPage();
+    return log.fetchNextPage();
   };
   const olderPress = useReadPress(log.isFetchingNextPage, loadOlder);
   useFocusLossOwner(section, () => {

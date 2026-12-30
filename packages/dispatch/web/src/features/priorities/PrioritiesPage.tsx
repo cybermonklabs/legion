@@ -163,7 +163,7 @@ export function PrioritiesPage(): ReactNode {
       <QueryError
         error={priorities.error}
         message="Could not load the priorities."
-        onRetry={() => void priorities.refetch()}
+        onRetry={() => priorities.refetch()}
         retrying={priorities.isFetching}
       />
     );

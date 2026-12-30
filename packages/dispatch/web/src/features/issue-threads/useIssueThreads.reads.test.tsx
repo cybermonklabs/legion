@@ -1137,7 +1137,7 @@ test("Retry after one failed read keeps the rows the other reads returned and th
     await waitFor(() => expect(list.current.partFailed).toBe(true));
     const askedHandoffs = lostHandoffs.mock.calls.length;
     lostHandoffs.mockReturnValue(handoffAnswer.promise);
-    act(() => list.current.retry());
+    act(() => void list.current.retry());
     await waitFor(() => expect(lostHandoffs.mock.calls.length).toBeGreaterThan(askedHandoffs));
     expect([list.current.pending, list.current.partFailed, list.current.retrying]).toEqual([
       false,
@@ -1187,7 +1187,7 @@ test("Retry after a lost read whose answer has older pages offers Show more and 
     });
     const asked = read.mock.calls.length;
 
-    act(() => list.current.retry());
+    act(() => void list.current.retry());
     await waitFor(() => expect(list.current.partFailed).toBe(false));
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
