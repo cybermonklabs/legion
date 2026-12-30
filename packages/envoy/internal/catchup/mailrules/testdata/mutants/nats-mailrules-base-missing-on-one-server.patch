@@ -1,0 +1,15 @@
+# nats-mailrules-base-missing-on-one-server: a number that one server lacks counts as missing without asking the other two, so a base is called lost and a handover keeps the number.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALowerBaseUsesLeaderAndAllThreeServerEvidence/one_server_missing
+# must fail: TestAHandoverKeepsOnlyANumberThatIsStillItsOwn/not_on_every_server/once
+--- a/packages/envoy/internal/catchup/mailrules/list_base_read.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base_read.go
+@@ -39,8 +39,6 @@
+ 		return "entry"
+ 	case read.Entry != nil || read.OtherSubject:
+ 		return "other"
+-	case !read.AllServers:
+-		return "read_base"
+ 	}
+ 	return "nothing"
+ }

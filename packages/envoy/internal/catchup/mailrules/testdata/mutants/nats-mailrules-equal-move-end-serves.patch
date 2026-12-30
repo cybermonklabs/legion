@@ -1,0 +1,9 @@
+# nats-mailrules-equal-move-end-serves: an unread move record serves after the matching move-back end.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAMoveThatCannotBeRead/matching_move_back_unread
+--- a/packages/envoy/internal/catchup/mailrules/move.go
++++ b/packages/envoy/internal/catchup/mailrules/move.go
+@@ -118,2 +118,2 @@
+-	return MoveAccessDecision{Serve: *f.PathChange == 0 || (*f.PathChange == f.LastCameBy && f.LastLeftBy < f.LastCameBy)}
++	return MoveAccessDecision{Serve: *f.PathChange == 0 || (*f.PathChange == f.LastCameBy && f.LastLeftBy <= f.LastCameBy)}
+ }

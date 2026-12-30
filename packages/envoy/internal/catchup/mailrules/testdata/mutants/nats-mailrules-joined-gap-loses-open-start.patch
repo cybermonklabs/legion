@@ -1,0 +1,10 @@
+# nats-mailrules-joined-gap-loses-open-start: a join forgets the older gap's open start.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAJoinedGapKeepsEitherOpenStartAndItsKnownLostNumber
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -139,3 +139,3 @@
+ 	newer.LastLost = max(older.LastLost, newer.LastLost)
+-	newer.OpenStart = older.OpenStart || newer.OpenStart
++	newer.OpenStart = newer.OpenStart
+ 	return newer

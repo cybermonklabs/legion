@@ -1,0 +1,11 @@
+# nats-mailrules-gap-receipt-clears-noted-ranges: confirming gaps erases noted ranges before the mailbox place passes them.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAReceiptKeepsNotedLossUntilItsPlacePassesTheRange
+# must fail: TestAConfirmedLossIsNotToldAgainWhenItsCopyReturnsAndIsLostAgain
+--- a/packages/envoy/internal/catchup/mailrules/receipt.go
++++ b/packages/envoy/internal/catchup/mailrules/receipt.go
+@@ -115,3 +115,3 @@
+ 		}
+-		mailbox.NotedLost = pruneNotedLosses(mailbox.NotedLost, mailbox.Place.Seq)
++		mailbox.NotedLost = nil
+ 		out.Places = append(out.Places, MailboxPlace{mailbox.Session, *place})
