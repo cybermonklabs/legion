@@ -162,10 +162,10 @@ Type offers four choices: Question, Decision, Approval and Threads. An ask's thr
 ask type after the answer. **Threads** includes comment threads, messages on issues and direct
 conversations with agents.
 
-When the bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
+When the Inbox page's bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
 Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all five field filters and any agent narrowing at once.
 It leaves the search text, sort, grouping, view and switch as they are.
-Below 640 px, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** moves into **More** (in **Inbox options** on a phone).
+Below 640 px, and in the drawer at every width, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** moves into **More** (in **Inbox options** on a phone).
 At any width, open **Filter** to see every chip and remove one at a time with its ×.
 Dispatch saves your field filters, sort, and grouping for your sign-in in this browser.
 Opening the plain Inbox address restores that view, and the drawer uses the same choices.
@@ -414,9 +414,9 @@ With nothing in it, Done reads `Nothing here yet. The threads you dismiss and th
 ## Writing to agents
 
 You can write to one or more agent sessions from the Inbox, as you can from the Agents page.
-Press `n`, or **New message**, the filled button at the end of the bar (its ✎ alone on a phone
-or where the bar is narrower than 640 px). The Inbox drawer has both too. The dialog sends
-through the same requests as the Agents page.
+Press `n`, or **New message**, the filled button at the end of the bar (its ✎ alone on a phone,
+in the Inbox drawer, or where the bar is narrower than 640 px). The Inbox drawer has both too.
+The dialog sends through the same requests as the Agents page.
 
 Pick the recipients in **Recipients**. The list holds the live sessions, and its box narrows
 them as you type. Under the list, each recipient shows its state before you send:

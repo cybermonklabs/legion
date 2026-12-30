@@ -53,14 +53,17 @@ These work on every page.
 
 ## Panels
 
-`Shift+F` opens a page's **Filter** panel, and `Shift+V` opens its **View** menu. The focus goes to
+On the Inbox page, in the Inbox drawer and on the Agents page, `Shift+F` opens the **Filter**
+panel. On the Inbox page and in the drawer, `Shift+V` opens the **View** menu. The focus goes to
 the first control inside. If the panel is already open, the key moves the focus into it. In the
-panel, `Tab` moves between the controls, and `Enter` on a field opens its list. The arrow keys move
-between the choices of a group and select one. The first `Escape` closes the open list, and the next
-one closes the panel. The focus then goes back to where it was before you pressed the key.
+panel, `Tab` moves between the controls. `Enter` on a field opens its list: typing narrows the
+list, the arrow keys move in it, and `Enter` turns a value on or off. The arrow keys move between
+the choices of a group and select one. The first `Escape` closes the open list, and the next one
+closes the panel. The focus then goes back to where it was before you pressed the key.
 
-Each key works only while the page shows its control, and not from inside an open panel. In the
-Inbox's single-item layout, both controls are in **Inbox options**, so neither key works there.
+Each key works only while the page shows its control, in the bar or in **More**, and not from
+inside an open panel. In the Inbox's single-item layout, both controls are in **Inbox options**,
+so neither key works there.
 
 ## Inbox
 
