@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func WriteAgentReply(t *testing.T, into core.QueryerForTest, parent, kind, id string, at time.Time) string {
@@ -24,7 +25,7 @@ func WriteAgentReply(t *testing.T, into core.QueryerForTest, parent, kind, id st
 func DatabaseNow(t *testing.T, into core.QueryerForTest) time.Time {
 	t.Helper()
 	var at time.Time
-	if err := into.QueryRow(core.AsServer(context.Background()), `select now()`).Scan(&at); err != nil {
+	if err := into.QueryRow(store.WithSystemWork(context.Background()), `select now()`).Scan(&at); err != nil {
 		t.Fatalf("read the transaction's own now(): %v", err)
 	}
 	return at
