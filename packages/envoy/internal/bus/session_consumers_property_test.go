@@ -150,7 +150,7 @@ func weighEveryPair(subjects []filterSubject) ([]filterSubject, bool) {
 		for j := i + 1; j < len(subjects); {
 			a, b := subjects[i], subjects[j]
 			switch {
-			case !tokensOverlap(a.tokens, b.tokens):
+			case !TokensOverlap(a.tokens, b.tokens):
 				j++
 			case TokensContain(a.tokens, b.tokens):
 				subjects = slices.Delete(subjects, j, j+1)
