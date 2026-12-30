@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/accesswire"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -26,7 +27,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/login/people"
 	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1059,6 +1064,57 @@ func TestASessionWhoseTokensTheHubDoesNotTakeStartsOnTheOldPath(t *testing.T) {
 				if stored, err := paths.store.Read(t.Context(), session); err != nil || want.served != "none" && !reflect.DeepEqual(stored.Programs, bothPaths) {
 					t.Errorf("the program of %s is stored as able to run %v, %v; want %v", session, stored.Programs, err, bothPaths)
 				}
+			}
+		})
+	}
+}
+
+// The gate that refuses a held person asks first, so the kind is asked anew only when the answer that the
+// gate used gets too old in between. A Dispatch that never answers then leaves the kept kind, which the
+// listener hears before it hangs up.
+func TestAListenerHearsTheKeptKindOfAnAnswerThatGotOldAtTheGate(t *testing.T) {
+	t.Parallel()
+	list := accesswire.List{Projects: []accesswire.Project{{Key: project, State: accesswire.Public}}}
+	state := &people.State{Usable: true, Source: people.Source{Rights: rights.New(list)}}
+	for kind, want := range map[string]error{projectaccess.MemberFull: nil, projectaccess.MemberRestricted: rights.ErrRenew} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			dispatch := newHoldDispatch(t, nil, person)
+			dispatch.standIn.SetMemberKind(person, kind)
+			if got, err := dispatch.access.MemberKind(t.Context(), person); err != nil || got != kind {
+				t.Fatalf("Dispatch answers the kind %q, %v; want %s", got, err, kind)
+			}
+			dispatch.standIn.SetStall(time.Minute)
+			served := storedPaths{stands: sessionpath.Standing{Path: "legacy", Place: new(int64(0))}}
+			f := newExchangeFixture(t, func(c *oauth.Config) {
+				dispatch.configure(c)
+				c.Paths.Serves = served.stored
+				c.Paths.Member = func(ctx context.Context, person string) (rights.Member, error) {
+					dispatch.pastCache()
+					kind, err := dispatch.access.MemberKindOrKept(ctx, person)
+					if err != nil {
+						return rights.MemberUnknown, err
+					}
+					return projectaccess.ClassifyMember(kind, person, nil)
+				}
+			})
+			token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{ID: uuid.NewString(), Session: "ses_a", Subject: person, Principal: person, ExpiresAt: time.Now().Add(time.Hour),
+				Claims: oauthwire.Claims{Session: "ses_a", Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}, "example-key")
+			if err != nil {
+				t.Fatalf("mint the token: %v", err)
+			}
+			request, cancel := context.WithTimeout(t.Context(), wire.RequestDeadline)
+			defer cancel()
+			hangsUp := time.AfterFunc(ciphertoken.IntrospectTimeout, cancel)
+			answer, err := f.provider.IntrospectServedPathAs(request, token, testReader)
+			if !hangsUp.Stop() {
+				t.Errorf("the listener hung up after %s without an answer", ciphertoken.IntrospectTimeout)
+			}
+			if err != nil || answer.StoredPath != "legacy" || len(served.asked) != 1 {
+				t.Fatalf("the listener is told the path %q, %v, with the store asked %d times; want legacy and once", answer.StoredPath, err, len(served.asked))
+			}
+			if got := served.asked[0].Judge(state); !errors.Is(got, want) {
+				t.Errorf("a person kept as %s is judged %v, want %v", kind, got, want)
 			}
 		})
 	}

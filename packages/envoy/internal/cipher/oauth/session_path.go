@@ -169,7 +169,9 @@ func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspe
 	read, login := p.paths.Stored, sessionpath.LoginOf(answer)
 	if asks == servedPath && notASession == nil {
 		if p.paths.Member != nil {
-			right := sessionpath.RightOf(ctx, answer, p.paths.Member)
+			kind, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
+			right := sessionpath.RightOf(kind, answer, p.paths.Member)
+			cancel()
 			login.Judge = right.Check
 		}
 		now := p.validityNow()

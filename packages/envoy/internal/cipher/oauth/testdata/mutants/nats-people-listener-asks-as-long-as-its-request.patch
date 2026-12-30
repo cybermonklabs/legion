@@ -1,0 +1,15 @@
+# nats-people-listener-asks-as-long-as-its-request: the question for a person's kind has no limit of its own in a listener's check, so where the answer that the hold gate used gets too old in between and Dispatch never answers again, the listener hangs up before the kept kind is read.
+# package: ./internal/cipher/oauth/
+# must fail: TestAListenerHearsTheKeptKindOfAnAnswerThatGotOldAtTheGate/full
+# must fail: TestAListenerHearsTheKeptKindOfAnAnswerThatGotOldAtTheGate/restricted
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -169,7 +169,7 @@
+ 	read, login := p.paths.Stored, sessionpath.LoginOf(answer)
+ 	if asks == servedPath && notASession == nil {
+ 		if p.paths.Member != nil {
+-			kind, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
++			kind, cancel := projectaccess.ReadContext(ctx, 0, exchangeReadReserve)
+ 			right := sessionpath.RightOf(kind, answer, p.paths.Member)
+ 			cancel()
+ 			login.Judge = right.Check
