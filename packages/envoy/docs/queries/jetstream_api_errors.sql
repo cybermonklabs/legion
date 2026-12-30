@@ -1,6 +1,6 @@
 -- JetStream API errors by error code, with the caller of each error.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each program, API family, error code and caller of the
 -- `envoy.jetstream_api_error` lines whose own timestamps lie in the window: their number.
 -- The totals of calls and errors are each server's /jsz `api.total` and `api.errors`, which also

@@ -1,4 +1,4 @@
-import type { DialogProps } from "@legion/design/ui";
+import { type DialogProps, holdModal, innermostModal, moveAcrossModal } from "@legion/design/ui";
 import {
   type RefObject,
   useEffect,
@@ -62,25 +62,8 @@ const scrollLock = {
   },
 };
 
-const openDialogs = new Set<HTMLElement | null>();
-
-function innermostOpenDialog(): HTMLElement | null | undefined {
-  let innermost: HTMLElement | null | undefined;
-  for (const container of openDialogs) {
-    const containerIsAncestorOfInnermost =
-      container !== null &&
-      innermost !== null &&
-      innermost !== undefined &&
-      container.contains(innermost);
-    if (innermost === undefined || !containerIsAncestorOfInnermost) {
-      innermost = container;
-    }
-  }
-  return innermost;
-}
-
 export function dialogOpen(): boolean {
-  return openDialogs.size > 0;
+  return innermostModal() !== null;
 }
 
 export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
@@ -201,6 +184,22 @@ function useOpener(open: boolean): RefObject<HTMLElement | null> {
   return openerRef;
 }
 
+function closeKey(
+  containerRef: RefObject<HTMLElement | null>,
+  onCloseRef: RefObject<() => void>
+): KeyBinding {
+  return {
+    effect: "moves the reader",
+    id: "dialog.close",
+    fallback: true,
+    inEditable: true,
+    keys: "Escape",
+    label: "Close dialog",
+    run: () => onCloseRef.current(),
+    when: () => innermostModal() === containerRef.current,
+  };
+}
+
 function useDialogKeys(
   open: boolean,
   containerRef: RefObject<HTMLElement | null>,
@@ -211,16 +210,7 @@ function useDialogKeys(
     DIALOG_SCOPE,
     open
       ? [
-          {
-            effect: "moves the reader",
-            id: "dialog.close",
-            fallback: true,
-            inEditable: true,
-            keys: "Escape",
-            label: "Close dialog",
-            run: () => onCloseRef.current(),
-            when: () => innermostOpenDialog() === containerRef.current,
-          },
+          closeKey(containerRef, onCloseRef),
           ...selectionBarKeys().map(
             (binding): KeyBinding => ({
               ...binding,
@@ -230,7 +220,7 @@ function useDialogKeys(
                 const selection = window.getSelection();
                 return (
                   container !== null &&
-                  innermostOpenDialog() === container &&
+                  innermostModal() === container &&
                   selection !== null &&
                   selection.rangeCount > 0 &&
                   container.contains(selection.getRangeAt(0).commonAncestorContainer) &&
@@ -425,10 +415,15 @@ export function useDialog<T extends HTMLElement>({
       }
     });
 
-    openDialogs.add(container);
+    const releaseModal = container === null ? undefined : holdModal(container);
 
     const handleTab = (event: KeyboardEvent) => {
-      if (event.key !== "Tab" || container === null) {
+      if (event.key !== "Tab" || event.defaultPrevented || container === null) {
+        return;
+      }
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && moveAcrossModal(container, active, event.shiftKey)) {
+        event.preventDefault();
         return;
       }
       const elements = focusableIn(container);
@@ -453,7 +448,7 @@ export function useDialog<T extends HTMLElement>({
 
     return () => {
       window.cancelAnimationFrame(initialFocusFrame);
-      openDialogs.delete(container);
+      releaseModal?.();
       container?.removeEventListener("keydown", handleTab);
       stopBeingFocusable();
       scrollLock.release();
@@ -467,15 +462,12 @@ export function useDialog<T extends HTMLElement>({
 export interface PackageDialogOptions {
   initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
-  open?: boolean;
   restoreFocusTo?: () => HTMLElement | null | undefined;
 }
 
 export interface PackageDialogHandle {
-  element: HTMLElement | null;
   popup: {
     initialFocus?: RefObject<HTMLElement | null>;
-    pageKeymap: true;
     ref: (element: HTMLElement | null) => void;
   };
   root: Required<Pick<DialogProps, "onOpenChange" | "open" | "restoreFocusTo">>;
@@ -499,7 +491,7 @@ function useFocusBackFromOutsidePress(container: HTMLElement | null): void {
       if (!(pressed instanceof Node) || container.contains(pressed)) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        if (pressed.isConnected || !focusOnDocument() || innermostOpenDialog() !== container) {
+        if (pressed.isConnected || !focusOnDocument() || innermostModal() !== container) {
           return;
         }
         const target = inside?.isConnected ? inside : container;
@@ -520,19 +512,17 @@ function useFocusBackFromOutsidePress(container: HTMLElement | null): void {
 export function usePackageDialog({
   initialFocusRef,
   onClose,
-  open = true,
   restoreFocusTo,
 }: PackageDialogOptions): PackageDialogHandle {
-  const [popup, setPopup] = useState<HTMLElement | null>(null);
-  const container = open ? popup : null;
+  const [container, setContainer] = useState<HTMLElement | null>(null);
   const containerRef = useRef(container);
   containerRef.current = container;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const restoreFocusToRef = useRef(restoreFocusTo);
   restoreFocusToRef.current = restoreFocusTo;
-  const openerRef = useOpener(open);
-  useDialogKeys(open, containerRef, onCloseRef);
+  const openerRef = useOpener(true);
+  useKeymap(DIALOG_SCOPE, [closeKey(containerRef, onCloseRef)]);
   useFocusBackFromOutsidePress(container);
 
   const focusRecord = useRef<FocusRecord | null>(null);
@@ -557,17 +547,14 @@ export function usePackageDialog({
         record.firstFramePending = false;
       }
     });
-    openDialogs.add(container);
     return () => {
       window.cancelAnimationFrame(firstFrame);
-      openDialogs.delete(container);
       giveFocusBack(container, record, restoreFocusToRef.current?.());
     };
   }, [container]);
 
   return {
-    element: container,
-    popup: { initialFocus: initialFocusRef, pageKeymap: true, ref: setPopup },
+    popup: { initialFocus: initialFocusRef, ref: setContainer },
     root: {
       onOpenChange: (next, details) => {
         if (next) return;
@@ -578,7 +565,7 @@ export function usePackageDialog({
         }
         onCloseRef.current();
       },
-      open,
+      open: true,
       restoreFocusTo: keepFocusWhereThePageLeftIt,
     },
   };

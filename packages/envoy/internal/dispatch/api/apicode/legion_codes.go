@@ -75,7 +75,4 @@ var (
 	// repeat under the key of the effect that raised it runs the write again rather than being
 	// answered this refusal from the key for as long as the key is kept.
 	OutageNotReady = v2Only("OUTAGE_NOT_READY", http.StatusServiceUnavailable)
-	// UnsubscribeRequestNotFound is a report of an unsubscribe request whose event_id is
-	// malformed, unknown, of another session, or not an unsubscribe request.
-	UnsubscribeRequestNotFound = v2Only("UNSUBSCRIBE_REQUEST_NOT_FOUND", http.StatusNotFound)
 )

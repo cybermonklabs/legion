@@ -1,0 +1,52 @@
+package api
+
+import "testing"
+
+// At a cut the meaning arms read only the windows of the query embedder's model
+// (searchAsOfWindows), since a vector another model wrote lives in another space. The message
+// whose window another model wrote is nearer the query than the other message's and otherwise
+// eligible, unchanged since the cut and embedded before it, so its model alone keeps it out of the
+// answer. The control records the same window under the query embedder's model and finds it first
+// at the same cut.
+func TestAPastTimeMeaningSearchSkipsAWindowOfAnotherModel(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "ASMO", "Chart the reef", "The reef survey.")
+	own := w.message(t, "The buoy line needs new floats.")
+	foreign := w.message(t, "The anchor chain needs fresh shackles.")
+	w.embedPost(t, "message", own, angledVector(0.85, 2))
+	w.embedPost(t, "message", foreign, angledVector(0.95, 3))
+	processAllPending(t, w.database, w.embedder)
+	const otherModel = "azure:other.example/embed-v-4-0"
+	setModel := func(identity string) {
+		t.Helper()
+		tag, err := w.database.Pool.Exec(t.Context(), `
+			update embeddings set model = $1
+			 where kind = 'message_block' and split_part(id, '#', 1) = $2 and embedding is not null`,
+			identity, "message/"+foreign)
+		if err != nil || tag.RowsAffected() == 0 {
+			t.Fatalf("record the embedded windows of the message %s under %q: %v (rows %d)", foreign, identity, err, tag.RowsAffected())
+		}
+	}
+	setModel(otherModel)
+	cut := w.cut(t)
+	w.fill(t, cut)
+
+	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
+	if at.Degraded != "" {
+		t.Fatalf("the search at the cut is degraded (%s): its meaning arms did not run", at.Degraded)
+	}
+	if at.hit("message", own) == nil {
+		t.Errorf("the meaning search at the cut misses the message whose window the query embedder's model wrote: %+v", at.Results)
+	}
+	if at.hit("message", foreign) != nil {
+		t.Errorf("the meaning search at the cut finds the message %s by a window %q wrote, not the query embedder's %q: %+v",
+			foreign, otherModel, w.embedder.Identity(), at.Results)
+	}
+
+	setModel(w.embedder.Identity())
+	again := w.searchAt(t, meaning(searchAtCutQuery), cut)
+	if len(again.Results) == 0 || again.Results[0].Kind != "message" || again.Results[0].ID != foreign || again.hit("message", own) == nil {
+		t.Fatalf("the meaning search at the cut answers %+v, want the message %s (0.95) first and the message %s (0.85) once both windows carry the query embedder's model",
+			again.Results, foreign, own)
+	}
+}
