@@ -797,6 +797,20 @@ func (s *Postgres) ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token cla
 	return nil
 }
 
+func (s *Postgres) HoldsApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string,
+	approval KeptApproval) (held bool, err error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return false, err
+	}
+	if err := tx.QueryRow(ctx, `select exists (select 1 from readmitted_approvals
+		where issue = $1 and approved_version = $2 and latest_version = $3 and held_by_claim = $4 and held_by_delivery = $5
+		and step = $6 and artifact = $7)`,
+		tree, approval.Approved, approval.Latest, string(token), delivery, string(approval.Step.OrSpec()), approval.Artifact).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether the delivery %s on %s holds the approval of %s that it names: %w", delivery, token, tree, err)
+	}
+	return held, nil
+}
+
 func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) ([]string, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
