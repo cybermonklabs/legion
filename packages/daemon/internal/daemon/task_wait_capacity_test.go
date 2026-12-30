@@ -1190,20 +1190,38 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 		worker.shim.send(shimwire.AgentEnd{})
 		worker.shim.send(shimwire.PromptResult{ID: worker.prompt.ID, AgentInvoked: true})
 	}
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+	var aState supervise.ClaimState
+	unconfirmed := -1
+	var aWait *report.TaskWait
+	var observeErr error
+	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool {
 		aClaim, found, err := built.store.ReadClaim(ctx, a.request.ClaimToken)
-		if err != nil || !found || aClaim.State != supervise.StateIdle {
+		if err != nil || !found {
+			observeErr = fmt.Errorf("read A's claim: found %t, error %v", found, err)
 			return false
 		}
-		var unconfirmed int
+		aState = aClaim.State
 		if err := built.store.Pool().QueryRow(ctx, `select count(*) from pending_task_deliveries where claim_token = $1 and confirmed_at is null`,
-			string(a.request.ClaimToken)).Scan(&unconfirmed); err != nil || unconfirmed != 0 {
+			string(a.request.ClaimToken)).Scan(&unconfirmed); err != nil {
+			observeErr = err
 			return false
 		}
 		snapshot, err := client.WorkflowSnapshot(ctx, issue.Key)
-		return err == nil && slices.ContainsFunc(snapshot.TaskWaits(), func(wait report.TaskWait) bool { return wait.ID == waitID && wait.Current })
+		if err != nil {
+			observeErr = err
+			return false
+		}
+		observeErr, aWait = nil, nil
+		for _, wait := range snapshot.TaskWaits() {
+			if wait.ID == waitID {
+				aWait = &wait
+			}
+		}
+		return aState == supervise.StateIdle && unconfirmed == 0 && aWait != nil && aWait.EndedAt == nil &&
+			aWait.Attempt == a.launch.Attempt && aWait.Launch == a.launch.Launch
 	}) {
-		t.Fatalf("A did not become idle with its delivery confirmed and its wait %s current while B works", waitID)
+		t.Fatalf("A did not become idle with its delivery confirmed while its wait %s stands and B works: claim %s, unconfirmed deliveries %d, wait %+v, read error %v",
+			waitID, aState, unconfirmed, aWait, observeErr)
 	}
 	status, body = d.request(http.MethodPost, "/legion/v1/claims/task",
 		api.ClaimTaskRequest{ClaimToken: a.request.ClaimToken, SessionID: a.request.SessionID, Secret: a.request.Secret}, false)
