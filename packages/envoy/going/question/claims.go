@@ -90,6 +90,7 @@ func refusalOf(refused []claim) string {
 var (
 	bareMarker = regexp.MustCompile(`(?m)^[ \t]*(?:[-*+]|\d+[.)])[ \t]*(?:\n|\z)`)
 	bareTable  = regexp.MustCompile(`(?:\A|\n)\|[^\n]*\|[ \t]*\n\|[-:| \t]+\|\s*\z`)
+	refersBack = regexp.MustCompile(`(?i)\A[\s*_>-]*(?:(?:[\p{L}\p{N}]+\s+)?of\s+(?:those|these|them|which)|those|these|they|both|the\s+rest|the\s+others?)\b`)
 	bareLeadIn = regexp.MustCompile(`(\A|\n|[.!?]["')\]*_]*\s)[^\n.!?]*:\s*\z`)
 )
 
@@ -119,22 +120,28 @@ func (a *answer) without(refused []claim, text string) string {
 	return text + "\n\nDispatch could not confirm a number " + of + ", so it is left out."
 }
 
-// cutSentence takes out the first sentence that a claim was written as. A claim of a long sentence
-// is only a part of it.
-func cutSentence(text, written string) (rest, sentence string) {
-	from := 0
-	for _, end := range append(sentenceEnd.FindAllStringIndex(text, -1), []int{len(text), len(text)}) {
-		sentence = text[from:end[1]]
+// cutSentence takes out the first sentence that a claim was written as, and those after it that
+// speak of what it counts. A claim of a long sentence is only a part of it.
+func cutSentence(text, written string) (rest, gone string) {
+	from, ends := 0, append(sentenceEnd.FindAllStringIndex(text, -1), []int{len(text), len(text)})
+	for at, end := range ends {
+		sentence := text[from:end[1]]
 		whole, unnumbered := strings.TrimSpace(sentence), strings.TrimSpace(listMarker.ReplaceAllString(sentence, ""))
 		if whole != written && unnumbered != written && (len(whole) <= sentenceChars || !strings.Contains(whole, written)) {
 			from = end[1]
 			continue
 		}
+		for _, next := range ends[at+1:] {
+			if !refersBack.MatchString(text[end[1]:next[1]]) {
+				break
+			}
+			end = next
+		}
 		before, between := strings.TrimRight(text[:from], " \n"), " "
 		if lines := max(strings.Count(text[len(before):from], "\n"), strings.Count(text[end[0]:end[1]], "\n")); lines > 0 {
 			between = strings.Repeat("\n", min(lines, 2))
 		}
-		return before + between + text[end[1]:], sentence
+		return before + between + text[end[1]:], text[from:end[1]]
 	}
 	return text, ""
 }

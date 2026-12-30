@@ -298,16 +298,28 @@ func (a *answer) listChildren(ctx context.Context, parent string) (listed, error
 
 var (
 	groupNamed  = regexp.MustCompile(`(?i)\b(?:by|per)\s+(?:(?:claim|closed|closing|created|creation|ask)\s+)?(?:status|state|priority|assignee|person|label|tag|project|parent|epic|claim|holder|week|month|day)\b|\bper\s+(?:agent|session)\b`)
-	itemsNamed  = regexp.MustCompile(`(?i)\b(?:list\w*|names?|which|what|whose|each|every|sort\w*|order\w*|rank\w*)\b`)
+	countNamed  = regexp.MustCompile(`(?i)\b(?:how\s+many|numbers?\s+of|counts?|totals?)\b`)
+	itemsNamed  = regexp.MustCompile(`(?i)\b(?:list|which)\s+(?:(?:all|of|the|every|me|my|our|open|closed|done|finished|blocked|unassigned|P\d|[\p{L}\p{N}]+-(?:labell?ed|tagged)|(?-i:[A-Z][A-Z0-9]+))\s+)*(?:issues|bugs|asks|alerts|tickets|P\ds)\b`)
+	itemsMaybe  = regexp.MustCompile(`(?i)\b(?:list\w*|names?|which|what|whose|each|every|sort\w*|order\w*|rank\w*)\b`)
 	labelNamed  = regexp.MustCompile(`(?i)([\p{L}\p{N}]+)-(?:labell?ed|tagged)\b|\bwith\s+(?:the|an?)\s+([\p{L}\p{N}_./-]+)\s+(?:label|tag)\b`)
 	labelsAsked = regexp.MustCompile(`(?i)\b(?:which|what)\s+(?:labels|tags)\b`)
+	labelWord   = regexp.MustCompile(`(?i)\b(?:label|tag)`)
 	labelNever  = map[string]bool{"un": true, "non": true, "mis": true, "re": true, "auto": true, "same": true, "top": true}
 )
 
-// wantsGroups holds a request such as open bugs by priority to its counts. The decision model takes
-// it for a list of the bugs, as it does open bugs alone.
-func (a *answer) wantsGroups() bool {
-	return groupNamed.MatchString(a.request.Words) && !itemsNamed.MatchString(a.request.Words)
+// wantsItems settles whether a request that names a group asks for the issues or for their counts.
+// The decision model takes open bugs by priority for a list of the bugs, and which bugs are open, per
+// priority for counts, so its wish decides only where the words do not.
+func (a *answer) wantsItems(wish float64) bool {
+	words := a.request.Words
+	counted := countNamed.MatchString(words)
+	switch {
+	case groupNamed.MatchString(words) && (counted || !itemsMaybe.MatchString(words)):
+		return false
+	case !counted && itemsNamed.MatchString(words):
+		return true
+	}
+	return wish > sure
 }
 
 // labelOf puts the label that the decision model picked right where the words say otherwise. It
@@ -321,7 +333,7 @@ func (a *answer) labelOf(picked string) string {
 	switch {
 	case picked == "any" && named:
 		return pickOther
-	case picked == pickOther && labelsAsked.MatchString(words):
+	case picked == pickOther && labelsAsked.MatchString(words) && len(labelWord.FindAllString(words, 2)) == 1:
 		return "any"
 	}
 	return picked
@@ -331,7 +343,7 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 	l := listing{shape: found.pick(pickShape), group: found.pick(pickGroup), items: found.yes(pickItems), asks: asks, scope: scope, parent: parent,
 		query: url.Values{}, countable: true}
 	if groupings[l.group].field != "" {
-		l.items = found[pickItems].Noul > sure && !a.wantsGroups()
+		l.items = a.wantsItems(found[pickItems].Noul)
 	}
 	if scope != "" {
 		l.query.Set("project", scope)

@@ -95,6 +95,9 @@ func TestOnlyTheRefusedSentenceIsCutWhereverItsWordsStandInAnother(t *testing.T)
 		{"5 were late. 15 were late. 5 were late.", "5 were late.", "15 were late." + said},
 		{"- 15 were late\n- 5 were late\n- 25 were late", "- 5 were late", "- 15 were late\n- 25 were late" + said},
 		{"15 were late. Of those in June:\n\n- 5 were late", "- 5 were late", "15 were late." + said},
+		{"15 were late. 5 were late. Of those, 25 were ferries. It rains.", "5 were late.", "15 were late. It rains." + said},
+		{"- 5 were late\n- Most of them were ferries\n- 25 were early", "- 5 were late", "- 25 were early" + said},
+		{"5 were late. These 25 were ferries. They sank. The dock is of those days.", "5 were late.", "The dock is of those days." + said},
 		{"It is June. " + long + " It rains.", "makes 5 stops.", "It is June. It rains." + said},
 	} {
 		at := slices.IndexFunc(a.claims(tc.text), func(c claim) bool { return strings.HasSuffix(c.Says, tc.refused) && !strings.HasPrefix(c.Says, "15") })

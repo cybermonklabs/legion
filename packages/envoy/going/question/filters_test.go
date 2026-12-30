@@ -219,7 +219,7 @@ func TestALabelThatTheWordsNameIsNeverDroppedWhateverTheModelPicks(t *testing.T)
 			t.Errorf("%q names a label that the model did not pick: the listing says %v, want %v", words, said, named)
 		}
 	}
-	for words, named := range map[string]bool{"which labels does OPS use": false, "What tags are there in OPS?": false, "how many flaky-test issues are there": true} {
+	for words, named := range map[string]bool{"which labels does OPS use": false, "What tags are there in OPS?": false, "Which labels do zebra-labelled issues have?": true, "Which labels do issues labelled giraffe have?": true, "What tags are on issues tagged zebra?": true, "how many flaky-test issues are there": true} {
 		l := newAnswer(nil, Request{Words: words, Now: noon}).shapeListing(decisions{pickLabel: {Choice: pickOther}}, false, "", "")
 		if said := slices.Contains(l.unmatched, "the label"); said != named {
 			t.Errorf("%q, for which the model picks a label that no issue carries, names one: the listing says %v, want %v", words, said, named)
