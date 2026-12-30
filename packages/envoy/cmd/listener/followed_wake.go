@@ -173,7 +173,7 @@ func (cfg listenerDeliveryHandlerConfig) sentBackForWakes(message deliveryMessag
 		message.finalize(true)
 	case followedWakesHeld:
 		cfg.messagesNAKed.Inc()
-		message.retryAfter(heldWakeDelay(message.metadata.NumDelivered))
+		message.finalize(false)
 	default:
 		return false
 	}
