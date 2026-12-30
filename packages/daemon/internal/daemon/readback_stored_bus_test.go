@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -181,12 +183,13 @@ func TestTaskStartDoesNotWaitOnTheLegacyProjectBarrier(t *testing.T) {
 	)
 	r := newBusRig(t)
 	issue := r.key(2)
-	r.seedRoot(r.rootAt(issue, phase.Implementing))
+	root := r.rootAt(issue, phase.Implementing)
+	r.seedRoot(root)
+	r.board.feed(issue, root.LastDispatchSeq)
 	r.seed("the issue's booked admission slot", func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutSlot(ctx, tx, record.Slot{Issue: issue, AdmittedAt: time.Now().UTC()})
 	})
-	changed := r.issueUpdated(issue, "in_progress", 2)
-	r.store(changed)
+	changed := r.storeNext(issue, func(seq int64) busEvent { return r.issueUpdated(issue, "in_progress", seq) })
 
 	var enabled atomic.Bool
 	var mu sync.Mutex
@@ -243,11 +246,23 @@ func TestTaskStartDoesNotWaitOnTheLegacyProjectBarrier(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return true
 			}
+			if team == "" {
+				r.board.mu.Lock()
+				r.board.appendEvent(issue, report.TaskChangedEvent, map[string]string{"kind": "session", "id": dispatch.DaemonSession(issue)}, func() map[string]any {
+					return map[string]any{"task": taskID}
+				})
+				r.board.mu.Unlock()
+			}
 			team = take.Team
 			answer = map[string]any{"task": block, "attempt": run, "team_run": team}
 		case req.Method == http.MethodPut && req.URL.Path == path+"/runs/"+run+"/launches/1" && team != "":
-			answer = map[string]any{"placement": map[string]any{
-				"workspace": "issue", "place_key": issue, "repository": liveRepo, "revision": head,
+			if req.URL.Query().Get("report_write_route") != report.DurableWriteRoute {
+				t.Errorf("the launch of %s asked for route %q, want the durable report route", issue, req.URL.RawQuery)
+				w.WriteHeader(http.StatusConflict)
+				return true
+			}
+			answer = report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
+				Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: head,
 			}}
 		default:
 			return false
