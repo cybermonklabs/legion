@@ -191,10 +191,14 @@ export function restLanes(turn: Turn): void {
     if (pace !== lanes[kind]) lane(turn, kind, pace);
     if (!wants[kind]) later(turn, pace.wait?.until);
   }
-  if (!wants.list && !isListHeldBack(follows) && turn.state.changedTries > 0) {
+  if (
+    !wants.list &&
+    !isListHeldBack(follows) &&
+    turn.state.changedTries + turn.state.lostTries > 0
+  ) {
     if (!turn.state.attempts.some(({ kind }) => kind === "list"))
       lane(turn, "list", opened(turn.state.lanes.list, turn.now));
-    update(turn, { changedTries: 0 });
+    update(turn, { changedTries: 0, lostTries: 0 });
   }
   update(turn, {
     attempts: turn.state.attempts.filter(

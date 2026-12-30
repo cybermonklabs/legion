@@ -148,3 +148,13 @@ test.each(ENDS)("rule 14: a stop that is finished takes no %s any more", (kind) 
   expect(hasEnded(rig.state, rig.now)).toBe(true);
   expect(rig.acts.slice(before)).toEqual([]);
 });
+
+test("rule 14: an end waits for no receipt whose sign-in can go only after the bound", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1)]));
+  saveAll(rig);
+  rig.word("m1", "handled");
+  rig.event({ kind: "rights" }).event({ kind: "up" }).run();
+  answerTo(rig, rig.last("list"), { refusal: { code: "unavailable", retry_after_ms: 60_000 } });
+  rig.event({ kind: "close", withinMs: 20_000 }).run();
+  expect(rig.acts.filter(({ kind }) => kind === "end-presence")).toHaveLength(1);
+});

@@ -52,7 +52,7 @@ export interface Mailbox {
   readonly confirmedGaps: readonly SessionMailGap[];
   readonly reach: bigint;
   readonly hasMore: boolean;
-  /** The waits that pages of one mailbox have named, the longest first. An answer from between two pages can end the first alone. */
+  /** The waits that pages of one mailbox have named. An answer from between two pages can end the first alone. */
   readonly waits: readonly PageWait[];
   readonly pages: number;
   readonly answered?: Spot;
@@ -208,7 +208,8 @@ function move(state: Mailbox, store: string): Mailbox {
 }
 
 /** Until when the pages of the present mailbox let no read go. */
-export const pageWait = ({ waits }: Mailbox): number | undefined => waits[0]?.until;
+export const pageWait = ({ waits }: Mailbox): number | undefined =>
+  waits.length === 0 ? undefined : Math.max(...waits.map(({ until }) => until));
 
 const isWaiting = (state: Mailbox, now: number): boolean => now < (pageWait(state) ?? now);
 
