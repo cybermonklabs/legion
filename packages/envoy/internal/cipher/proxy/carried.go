@@ -127,8 +127,8 @@ type grantReading struct {
 	decided bool
 	cut     *cutCall
 	// values is the grant's values, read for the calls that carry one; nil where the read was not
-	// made or failed, and valuesCut is a failed read's end of those calls, nil for a read that did
-	// not happen.
+	// made or failed, and valuesCut is a failed read's end of those calls, nil for a failure that
+	// ends none (carryRead).
 	values    map[string]requests.AirlockSecret
 	valuesCut *cutCall
 }
@@ -323,7 +323,7 @@ func (s *Server) beginCarriedRead(g *grantWatch) (start time.Time, began uint64,
 //
 // The reads and the hold check run under a bound of their own, taken as the read starts
 // (grantReads) from watch, the entry's context, which the end of the grant's last call ends: a
-// store that stalls fails that one read with its ERROR line, and the next interval reads again.
+// store that stalls fails that one read with its ERROR line, and the next read follows it at once.
 func (s *Server) readCarried(watch context.Context, placeholder, operator string, values bool) *grantReading {
 	ctx, endRead := s.grantReads(watch)
 	defer endRead()

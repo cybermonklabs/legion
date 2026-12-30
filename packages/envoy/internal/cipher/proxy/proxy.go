@@ -58,18 +58,18 @@ const (
 // (watchCarried): a WebSocket the proxy joined, a gRPC call whose answers stream, a server-sent
 // event stream, a long poll. No request is read on such a call once it has started, so the watch
 // is the whole of what ends one once its grant has ended. The next watch read begins at most
-// thirteen seconds after a revocation commits, even one that commits just after a read, or, while a
-// slower read runs, as that one ends (watchGrant). So the grant's open calls end within fifteen
-// seconds while that read, its hold check, any values it reads and the cut finish within two
-// seconds of the read's start. A slower read ends the calls when it finishes. A read that fails
-// ends no call (readCarried), so a database failover cuts no
-// stream the airlock carries, and the next interval's read decides. The fifteen-second bound
-// therefore applies while the broker can complete those reads. Thirteen seconds is short
-// beside the shortest grant the broker issues. A call that ends within the interval reads nothing
-// more. While any call of a grant runs longer, the grant costs one connection read per interval,
-// the three indexed reads AirlockConnection makes, whatever the count of its calls, and beside it
-// a read of the policy version, which is a pointer: the values a pod holds are read again only
-// once that version has moved.
+// thirteen seconds after a revocation commits, even one that commits just after a read. The grant's
+// open calls then end within fifteen seconds while that read, its hold check, any values it reads and
+// the cut finish within two seconds of the read's start. A slower read ends the calls when it
+// finishes. Where a slow read already runs as the revocation commits, the next one begins only as
+// that one ends (watchGrant), so the fifteen seconds do not hold there. A read that fails ends no
+// call (readCarried), so a database failover cuts no stream the airlock carries, and the next read
+// decides. The fifteen-second bound therefore applies while the broker can complete those reads.
+// Thirteen seconds is short beside the shortest grant the broker issues. A call that ends within the
+// interval reads nothing more. While any call of a grant runs longer, the grant costs one connection
+// read per interval, the three indexed reads AirlockConnection makes, whatever the count of its
+// calls, and beside it a read of the policy version, which is a pointer: the values a pod holds are
+// read again only once that version has moved.
 const watchInterval = 13 * time.Second
 
 // GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per value

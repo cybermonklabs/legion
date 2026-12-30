@@ -27,6 +27,8 @@ const (
 	unboundName = "CHAT_KEY"
 	// heldRepository is the path the stand-in service holds open until the call ends.
 	heldRepository = "/repos/ada/held"
+	// missingRepository is a repository of ada that the App's installation does not reach.
+	missingRepository = "missing"
 	// commandCredential is a credential of the command's own.
 	commandCredential = "Bearer the-commands-own-credential"
 )
@@ -46,12 +48,11 @@ type refusedSession struct {
 
 func newRefusedSession(t *testing.T, working bool) *refusedSession {
 	t.Helper()
-	const missing = "missing"
 	kinds := strings.TrimSuffix(profileKindsJSON, "]") + `, {"name": "chat", "hosts": ["chat.example.test"], "ways": ["swap"]}]`
 	file := policytest.KindsFileOf(kinds, `{"name": "`+profileName+`", "source": "`+profileSource+`", "github": {"accounts": ["acme", "ada"], "permissions": `+readOnly+`}, "allow": `+scopeAllow+`}`)
 	world := readWorld()
 	world.stored = append(world.stored, policytest.Proxied(policytest.Secret(unboundName, profileOperator, policy.TierAgent, "the-real-chat-token"), "chat"))
-	world.github.Answer = proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensRefusedRepository, Repository: missing}
+	world.github.Answer = proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensRefusedRepository, Repository: missingRepository}
 	registry := metrics.New()
 	s := &refusedSession{registry: registry, profileRig: newProfileRig(t, file, world, Options{
 		Clock: clocktest.New(time.Now()), GitHubAPIHost: boundHost,
@@ -66,7 +67,7 @@ func newRefusedSession(t *testing.T, working bool) *refusedSession {
 	})
 	id, released := s.grant(t, unboundName, "")
 	s.unbound = sessionGrant{id: id, password: released.ProxyPassword}
-	s.refused = s.github(t, "https://github.com/ada/"+missing)
+	s.refused = s.github(t, "https://github.com/ada/"+missingRepository)
 	if working {
 		s.working = s.github(t, profileTarget)
 	}
@@ -92,15 +93,19 @@ var beside = []struct {
 }
 
 // newOrderedSession is newRefusedSession whose working grant, where it has one, is before the refused
-// one in grant id order or after it, as first says. An id is random, so a grant on the wrong side is
-// revoked and asked for again.
+// one in grant id order or after it, as first says. An id is random, so both grants are revoked and
+// asked for again while they are in the other order: each try then succeeds half the time, which it
+// would not against one id that stays.
 func newOrderedSession(t *testing.T, working, first bool) *refusedSession {
 	t.Helper()
 	s := newRefusedSession(t, working)
 	for working && (s.working.id < s.refused.id) != first {
-		if err := s.grants.machine.Load().RevokeGrant(t.Context(), s.working.id, s.enrollmentID, nil); err != nil {
-			t.Fatalf("RevokeGrant: %v", err)
+		for _, id := range []string{s.refused.id, s.working.id} {
+			if err := s.grants.machine.Load().RevokeGrant(t.Context(), id, s.enrollmentID, nil); err != nil {
+				t.Fatalf("RevokeGrant: %v", err)
+			}
 		}
+		s.refused = s.github(t, "https://github.com/ada/"+missingRepository)
 		s.working = s.github(t, profileTarget)
 	}
 	return s
@@ -190,15 +195,14 @@ func TestACallWithNoPlaceholderReachesGitHubBesideARefusedGrant(t *testing.T) {
 // upload host, each with no placeholder, reach their host while the grant that handles them is refused
 // its token, and ask for none.
 func TestACallWithNoPlaceholderReachesGitHubsOtherHosts(t *testing.T) {
-	const missing = "missing"
 	file := policytest.KindsFileOf(`[{"name": "`+profileKind+`", "hosts": ["`+gitHubGitHost+`", "`+gitHubUploadsHost+`"], "ways": ["mint"]}]`,
 		`{"name": "`+profileName+`", "source": "`+profileSource+`", "github": {"accounts": ["ada"], "permissions": `+readOnly+`}, "allow": [{"method": "GET", "pathPrefix": "/"}]}`)
 	world := readWorld()
 	world.hosts = []string{gitHubGitHost, gitHubUploadsHost}
-	world.github.Answer = proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensRefusedRepository, Repository: missing}
+	world.github.Answer = proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensRefusedRepository, Repository: missingRepository}
 	pr := newProfileRig(t, file, world, Options{})
 	pr.answerWith(func(http.ResponseWriter, *http.Request, proxyrulestest.Request) bool { return false })
-	_, released := pr.grant(t, profileName, "https://github.com/ada/"+missing)
+	_, released := pr.grant(t, profileName, "https://github.com/ada/"+missingRepository)
 	client := pr.client(released.ProxyPassword)
 	for _, target := range []string{
 		"https://" + gitHubGitHost + "/ada/proofs.git/info/refs?service=git-upload-pack",

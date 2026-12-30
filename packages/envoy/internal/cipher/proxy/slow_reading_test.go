@@ -35,14 +35,16 @@ func (g *lateGrants) AirlockConnection(ctx context.Context, placeholder string) 
 }
 
 // newSlowRig is newCarriedRig over lateGrants, with boundHost as GitHub's API. The rig's grant and the
-// peer's are of one session: the rig's binds read, and the peer's binds other.
+// peer's are of one session: the rig's binds read, and the peer's binds other. The last answer waits
+// until the service holds that many calls. The proxy has then settled each of them (settleCarried),
+// which checks a call against the clock after the gauge has counted it, so a row may move the clock.
 func newSlowRig(t *testing.T, read, other string) (*rig, *lateGrants, func(calls int)) {
 	t.Helper()
 	rules := proxyrules.Rules{
 		Kinds: []proxyrules.Kind{swapKind("read", []string{read}, "authorization"), swapKind("other", []string{other}, "authorization")},
 		Names: []proxyrules.Binding{swapBinding(workerName, "read"), swapBinding(peerName, "other")},
 	}
-	watched, options, registry := carriedOptions()
+	watched, options, _ := carriedOptions()
 	watched.setRules(rules)
 	late := &lateGrants{watched}
 	options.Grants, options.GitHubAPIHost = late, boundHost
@@ -50,7 +52,13 @@ func newSlowRig(t *testing.T, read, other string) (*rig, *lateGrants, func(calls
 	r.grants = watched.fakeGrants
 	r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
 	holdCalls(r)
-	return r, late, func(calls int) { awaitCalls(t, registry, calls) }
+	return r, late, func(calls int) {
+		t.Helper()
+		testwait.Until(t, fmt.Sprintf("the service to hold %d calls", calls), func() (int, bool) {
+			held := len(r.requests())
+			return held, held == calls
+		})
+	}
 }
 
 // TestAGrantThatChangesDuringAReadingEndsTheCallsThatDependOnIt: a revocation during a reading ends
@@ -58,11 +66,12 @@ func newSlowRig(t *testing.T, read, other string) (*rig, *lateGrants, func(calls
 // slow in or failed with, and whichever way the call depends on it. The next reading follows a slow
 // one at once: the clock stands still for it. A values read that fails with the grant live ends only
 // the calls that carry a value of it, and only where the broker refuses the grant. A grant that
-// expires during a reading ends the calls handled for it at that reading, which holds the time it
-// ended at against the expiry.
+// expires during a reading ends, at that reading, the calls handled for it that were open before: the
+// reading holds the time it ended at against the expiry. The other calls end at the next reading.
 //
 // The negative controls: arm the watch from a reading's end, and the calls of a slow reading's rows
-// stay open, but where the values read found the end for a call that carries a value. Let a failed
+// stay open, but for those that the slow reading itself ends: where its values read finds the end, the
+// calls that carry a value, and where the grant expired, the calls named above. Let a failed
 // values read end every call that depends on the grant, and the calls that carry no value of it end
 // where the grant is paused or its token refused. Hold the time a reading started at against the
 // expiry, and the calls of an expired grant wait for the next reading.
