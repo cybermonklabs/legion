@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  Related terms and the near-copy check no longer let a status line about an issue that the reader may not see change that reader's word counts. Such a line now counts as if it were missing, and the words that stand in for its hidden parts count nowhere. The counts are read as the server under a declared owner rule, so they also work when requests run under row security. The server, and a reader who sees every project, get the same counts as before.
+time: 2026-12-30T23:34:27Z
+custom:
+  Issue: INFRA-8556

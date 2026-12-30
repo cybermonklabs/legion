@@ -4,7 +4,6 @@ package search_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -183,17 +182,27 @@ func TestAnIssueCreateGoesInUncheckedWhenItsRepeatedDuplicateGateRunsPastItsBoun
 		"spec": apitest.DuplicateSpecAstrolabe + "\n\n:::callout{#c1}\nRecord each offset.\n:::\n",
 	})
 	ctx := testwait.Context(t)
-	reader := testwait.Until(t, "the repeated gate's term count to wait for search_items", func() (int, bool) {
-		pid := gateTermReadWaiting(t, ctx, database)
-		return pid, pid != 0
+	start := termSetStart(t)
+	waiting := testwait.UntilBeforeAnswer(t, "a statement of the repeated gate to wait for search_items", "the create", answered, func() (waitingStatement, bool) {
+		return statementWaitingForSearchItems(t, ctx, database, trace.Recorded()[mark:])
 	})
+	if !strings.HasPrefix(waiting.SQL, start) {
+		t.Fatalf("the repeated gate first waits for search_items in a statement that is not a set statement of the terms step: %s", waiting)
+	}
 	fake.Set(fake.Now().Add(bound))
-	testwait.Until(t, "the repeated gate's term count to end at its bound", func() (string, bool) {
-		ended := slices.ContainsFunc(trace.Recorded()[mark:], func(event apitest.StatementTraceEvent) bool {
-			return event.Ended && event.Err != nil && int(event.Pid) == reader && event.Sql == core.RelatedTermSetSQLForTest
+	ended := testwait.Until(t, "the repeated gate's set statement to end at its bound", func() (apitest.StatementTraceEvent, bool) {
+		events := trace.Recorded()[mark:]
+		index := slices.IndexFunc(events, func(event apitest.StatementTraceEvent) bool {
+			return event.Ended && int(event.Pid) == waiting.Pid && event.Sql == waiting.SQL
 		})
-		return fmt.Sprintf("the term count on backend %d has ended with an error: %t", reader, ended), ended
+		if index < 0 {
+			return apitest.StatementTraceEvent{}, false
+		}
+		return events[index], true
 	})
+	if ended.Err == nil {
+		t.Fatalf("the set statement that %s ended with no error at its bound", waiting)
+	}
 	if err := held.Rollback(context.Background()); err != nil {
 		t.Fatalf("release search_items: %v", err)
 	}

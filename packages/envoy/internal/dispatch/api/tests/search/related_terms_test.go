@@ -4,13 +4,23 @@ package search_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -18,9 +28,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -662,4 +674,960 @@ func TestRelatedTermsCountAListedProjectLiveAndTheSameOnceTheWalkFillsIt(t *test
 				name, after[index].Terms, after[index].Items, before[index].Terms, before[index].Items)
 		}
 	}
+}
+
+const (
+	termsOwnerOutsider = "erin@example.com"
+	termsOwnerLimited  = "carol@example.com"
+	termsOwnerAuthor   = apitest.BrokerTestPerson
+)
+
+var termsOwnerRoutes = []string{
+	"POST /api/v1/issues",
+	"POST /api/v2/issues",
+	"GET /api/v1/projects/{key}/related",
+	"POST /api/v1/projects/{key}/related",
+	"POST /api/v2/projects/{key}/related-searches",
+	"POST /api/v1/issues/{key}/asks",
+	"POST /api/v1/artifacts/{id}/asks",
+	"POST /api/v2/issues/{key}/asks",
+	"POST /api/v2/artifacts/{id}/asks",
+	"POST /api/v1/artifacts/{id}/edits",
+	"POST /api/v1/issues/{key}/artifacts/{slug}/edits",
+	"POST /api/v1/projects/{key}/artifacts/{slug}/edits",
+	"POST /api/v2/artifacts/{id}/edits",
+}
+
+var termsOwnerEveryRouteRules = []store.OwnerRule{store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerRecordsSessionUse}
+
+func termsOwnerRig(t *testing.T) *testserver.PrivateProjectRig {
+	t.Helper()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, termsOwnerOutsider, "full", "")
+	testserver.SeedMember(t, rig.Database, rig.Deps, termsOwnerLimited, "restricted", apitest.BrokerTestProject)
+	return rig
+}
+
+func termsOwnerViewer(t *testing.T, rig *testserver.PrivateProjectRig, login string) model.Viewer {
+	t.Helper()
+	viewer, err := access.Resolve(t.Context(), rig.Database.Pool, model.BrowserActor(login))
+	if err != nil {
+		t.Fatalf("resolve what %s may read: %v", login, err)
+	}
+	return viewer
+}
+
+func termsOwnerSettle(t *testing.T, rig *testserver.PrivateProjectRig, listed bool) {
+	t.Helper()
+	ctx := t.Context()
+	apitest.DrainSearchItems(t, ctx, rig.Database)
+	if _, err := rig.Database.FillSearchWordCounts(ctx, map[string]int{}); err != nil {
+		t.Fatalf("fill the kept word counts: %v", err)
+	}
+	if listed {
+		if err := rig.Database.RecountSearchWordCounts(ctx, apitest.BrokerTestProject); err != nil {
+			t.Fatalf("list %s for a recount: %v", apitest.BrokerTestProject, err)
+		}
+	}
+	if got := apitest.SearchWordsListed(t, rig.Database, apitest.BrokerTestProject); got != listed {
+		t.Fatalf("%s listed for a recount = %t, want %t", apitest.BrokerTestProject, got, listed)
+	}
+}
+
+func termsOwnerFormat(picked core.RelatedTermsForTest) string {
+	terms := make([]string, len(picked.Terms))
+	for index, term := range picked.Terms {
+		terms[index] = fmt.Sprintf("%s/%s df=%d idf=%.12f score=%.12f", term.Lexeme, term.Surface, term.DF, term.IDF, term.Score)
+	}
+	return fmt.Sprintf("items=%d text_lexemes=%d no_lexemes=%t search_query=%q terms=%v",
+		picked.Items, picked.TextLexemes, picked.NoLexemes, picked.TSQuery, terms)
+}
+
+func termsOwnerPick(t *testing.T, rig *testserver.PrivateProjectRig, viewer model.Viewer, who model.Actor, text, title string, drop bool) core.RelatedTermsForTest {
+	t.Helper()
+	picked, err := api.ServerPickRelatedTermsForTest(rig.Served, t.Context(), rig.Database.Pool, apitest.BrokerTestProject, text, title,
+		core.RelatedExclusionForTest{}, who, viewer, drop)
+	if err != nil {
+		t.Fatalf("pick the terms of %q as the owner: %v", title, err)
+	}
+	return picked
+}
+
+func termsOwnerCounts(t *testing.T, rig *testserver.PrivateProjectRig, viewer model.Viewer, who model.Actor, lexemes []string) (int, map[string]int) {
+	t.Helper()
+	items, df, err := core.ReadRelatedTermCountsForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestProject, lexemes,
+		core.RelatedExclusionForTest{}, who, viewer)
+	if err != nil {
+		t.Fatalf("count %v: %v", lexemes, err)
+	}
+	return items, df
+}
+
+func termsOwnerStoreViewer(viewer model.Viewer) store.Viewer {
+	return store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open}
+}
+
+func termsOwnerOnRequests(ctx context.Context, rig *testserver.PrivateProjectRig, requests *store.Store, viewer model.Viewer, text, title string, drop bool) (core.RelatedTermsForTest, error) {
+	ctx = store.WithViewer(ctx, termsOwnerStoreViewer(viewer))
+	var picked core.RelatedTermsForTest
+	err := pgx.BeginFunc(ctx, requests.Pool, func(tx pgx.Tx) error {
+		var role string
+		if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil {
+			return err
+		}
+		if role != "dispatch_app" {
+			return fmt.Errorf("the request transaction runs as %s, not as dispatch_app", role)
+		}
+		var err error
+		picked, err = api.ServerPickRelatedTermsForTest(rig.Served, ctx, tx, apitest.BrokerTestProject, text, title,
+			core.RelatedExclusionForTest{}, model.Actor{}, viewer, drop)
+		return err
+	})
+	return picked, err
+}
+
+func termsOwnerRoutesByName(t *testing.T, rig *testserver.PrivateProjectRig) map[string]core.ApiRoute {
+	t.Helper()
+	routes := map[string]core.ApiRoute{}
+	for _, route := range api.ServerRoutesForTest(rig.Served) {
+		routes[route.Method+" "+route.Pattern] = route
+	}
+	return routes
+}
+
+func termsOwnerCloseTables(t *testing.T, rig *testserver.PrivateProjectRig) {
+	t.Helper()
+	apitest.SeedExec(t, rig.Database, "close the word counts and the items to requests",
+		`revoke all on search_word_counts, search_word_projects, search_items from dispatch_app`)
+}
+
+// TestTheTermsStepWeighsAsTheOwnerForEveryRouteThatPicks: the near-copy check and the related-item
+// check weigh the words of their caller's text in tables that no request may read, as the owner,
+// under the rule each route that reaches them declares. HOME holds a status comment that names an
+// issue of PRIV on a line that alone holds one rare word and an issue of HOME on a line that alone
+// holds another. While no project is private every open reader picks what the owner picks, byte for
+// byte; the restricted reader of HOME, who reads the comment without its PRIV line, counts that
+// line's word as none. Once PRIV is private, its reader still picks what the owner picks, and the
+// readers who do not see PRIV count that word as none, on the kept counts and on the live count of a
+// listed project alike. A document of PRIV holding the text's words changes no reader's pick; the
+// control is the same document in HOME, which does. As dispatch_app with the tables closed, the pick
+// under each route's rules answers what the owner's answers, and under the rules less this one the
+// pick is refused.
+func TestTheTermsStepWeighsAsTheOwnerForEveryRouteThatPicks(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := termsOwnerRig(t)
+	home, priv := apitest.BrokerTestProject, apitest.PrivateTestProject
+	for _, title := range []string{"Lantern wick rota", "Lantern glass rota", "Beacon keeper logbook", "Beacon keeper rota"} {
+		rig.Issue(t, home, title, nil)
+	}
+	parent := rig.Issue(t, home, "Harbour parent", nil)
+	visible := rig.Issue(t, home, "Harbour child", nil)
+	hidden := rig.Issue(t, priv, "Quillfrond ledger", nil)
+	testserver.StoreLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n"+
+		"- "+hidden+" moved from `brindlemoss` to `done` (`include_children`)\n"+
+		"- "+visible+" moved from `tallowmere` to `done` (`include_children`)")
+	const title = "Lantern beacon"
+	const text = "Lantern beacon keeper brindlemoss tallowmere quillfrond logbook"
+	lexemes := []string{"lantern", "beacon", "keeper", "brindlemoss", "tallowmer", "quillfrond", "logbook"}
+	server := apitest.EveryProjectViewer
+
+	readers := func() map[string]model.Viewer {
+		return map[string]model.Viewer{
+			termsOwnerAuthor:   termsOwnerViewer(t, rig, termsOwnerAuthor),
+			termsOwnerOutsider: termsOwnerViewer(t, rig, termsOwnerOutsider),
+			termsOwnerLimited:  termsOwnerViewer(t, rig, termsOwnerLimited),
+		}
+	}
+	requireCounts := func(when, login string, viewer model.Viewer, items int, want map[string]int) {
+		t.Helper()
+		got, df := termsOwnerCounts(t, rig, viewer, model.Actor{}, lexemes)
+		if got != items {
+			t.Errorf("%s: %s counts %d items, want %d", when, login, got, items)
+		}
+		for lexeme, count := range want {
+			if df[lexeme] != count {
+				t.Errorf("%s: %s counts %q in %d items, want %d (all counts %v)", when, login, lexeme, df[lexeme], count, df)
+			}
+		}
+	}
+
+	termsOwnerSettle(t, rig, false)
+	everyItems, everyDF := termsOwnerCounts(t, rig, server, model.Actor{}, lexemes)
+	if everyDF["brindlemoss"] != 1 || everyDF["tallowmer"] != 1 || everyDF["quillfrond"] != 0 {
+		t.Fatalf("the owner's counts of HOME = %v: the fixture does not hold each status line's word once and the PRIV word not at all", everyDF)
+	}
+	public := readers()
+	owner := termsOwnerFormat(termsOwnerPick(t, rig, server, model.Actor{}, text, title, core.DropUnheldTermsForTest))
+	for _, login := range []string{termsOwnerAuthor, termsOwnerOutsider} {
+		if got := termsOwnerFormat(termsOwnerPick(t, rig, public[login], model.Actor{}, text, title, core.DropUnheldTermsForTest)); got != owner {
+			t.Errorf("while nothing is private %s picks\n%s\nwant the owner's\n%s", login, got, owner)
+		}
+	}
+	requireCounts("while nothing is private", termsOwnerLimited, public[termsOwnerLimited], everyItems,
+		map[string]int{"brindlemoss": 0, "tallowmer": 1, "quillfrond": 0})
+
+	rig.MakePrivate(t)
+	for _, listed := range []bool{false, true} {
+		termsOwnerSettle(t, rig, listed)
+		when := fmt.Sprintf("with PRIV private and HOME listed %t", listed)
+		private := readers()
+		everyItems, _ = termsOwnerCounts(t, rig, server, model.Actor{}, lexemes)
+		owner = termsOwnerFormat(termsOwnerPick(t, rig, server, model.Actor{}, text, title, core.DropUnheldTermsForTest))
+		if got := termsOwnerFormat(termsOwnerPick(t, rig, private[termsOwnerAuthor], model.Actor{}, text, title, core.DropUnheldTermsForTest)); got != owner {
+			t.Errorf("%s: the reader of every project picks\n%s\nwant the owner's\n%s", when, got, owner)
+		}
+		for _, login := range []string{termsOwnerOutsider, termsOwnerLimited} {
+			requireCounts(when, login, private[login], everyItems, map[string]int{"brindlemoss": 0, "tallowmer": 1, "quillfrond": 0})
+		}
+	}
+
+	termsOwnerSettle(t, rig, false)
+	outsider := termsOwnerViewer(t, rig, termsOwnerOutsider)
+	before := termsOwnerFormat(termsOwnerPick(t, rig, outsider, model.Actor{}, text, title, core.PriceUnheldTermsForTest))
+	rig.Issue(t, priv, "Lantern beacon keeper logbook quillfrond", nil)
+	termsOwnerSettle(t, rig, false)
+	if got := termsOwnerFormat(termsOwnerPick(t, rig, outsider, model.Actor{}, text, title, core.PriceUnheldTermsForTest)); got != before {
+		t.Errorf("an issue of PRIV changes the outsider's pick from\n%s\nto\n%s", before, got)
+	}
+	rig.Issue(t, home, "Lantern beacon keeper logbook quillfrond", nil)
+	termsOwnerSettle(t, rig, false)
+	if got := termsOwnerFormat(termsOwnerPick(t, rig, outsider, model.Actor{}, text, title, core.PriceUnheldTermsForTest)); got == before {
+		t.Errorf("the same issue in HOME leaves the outsider's pick %s: this check cannot see a document change the pick", got)
+	}
+
+	final := readers()
+	want := map[string]string{}
+	for login, viewer := range final {
+		want[login] = termsOwnerFormat(termsOwnerPick(t, rig, viewer, model.Actor{}, text, title, core.DropUnheldTermsForTest))
+	}
+	requests := storetest.Request(t, rig.Database)
+	termsOwnerCloseTables(t, rig)
+	routes := termsOwnerRoutesByName(t, rig)
+	for _, name := range termsOwnerRoutes {
+		route, ok := routes[name]
+		if !ok {
+			t.Errorf("the route table holds no %s", name)
+			continue
+		}
+		routeCtx := store.WithOwnerRules(ctx, name, append(slices.Clone(termsOwnerEveryRouteRules), route.OwnerRules...))
+		for _, login := range slices.Sorted(maps.Keys(final)) {
+			picked, err := termsOwnerOnRequests(routeCtx, rig, requests, final[login], text, title, core.DropUnheldTermsForTest)
+			if err != nil {
+				t.Errorf("%s as dispatch_app for %s: %v", name, login, err)
+				continue
+			}
+			if got := termsOwnerFormat(picked); got != want[login] {
+				t.Errorf("%s as dispatch_app for %s picks\n%s\nwant the owner's\n%s", name, login, got, want[login])
+			}
+		}
+	}
+
+	var heard atomic.Int64
+	refusedCtx := testserver.ExpectUndeclaredRules(store.WithOwnerRules(ctx, "POST /api/v1/issues", termsOwnerEveryRouteRules), &heard)
+	if _, err := termsOwnerOnRequests(refusedCtx, rig, requests, final[termsOwnerOutsider], text, title, core.DropUnheldTermsForTest); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		t.Errorf("a pick under rules that leave out %q answered %v, want %v", store.OwnerWeighsRelatedTerms, err, store.ErrOwnerRuleNotDeclared)
+	}
+	if heard.Load() == 0 {
+		t.Error("the guard of the run heard no refused owner rule from the pick under rules that leave it out")
+	}
+	poolCtx := store.WithViewer(store.WithOwnerRules(ctx, "POST /api/v1/projects/{key}/related", append(slices.Clone(termsOwnerEveryRouteRules), routes["POST /api/v1/projects/{key}/related"].OwnerRules...)),
+		termsOwnerStoreViewer(final[termsOwnerOutsider]))
+	picked, err := api.ServerPickRelatedTermsForTest(rig.Served, poolCtx, requests.Pool, home, text, title, core.RelatedExclusionForTest{}, model.Actor{}, final[termsOwnerOutsider], core.DropUnheldTermsForTest)
+	if err != nil {
+		t.Fatalf("the pick on the request pool itself: %v", err)
+	}
+	if got := termsOwnerFormat(picked); got != want[termsOwnerOutsider] {
+		t.Errorf("the pick on the request pool itself answers\n%s\nwant the owner's\n%s", got, want[termsOwnerOutsider])
+	}
+}
+
+// TestTheNearCopyCheckGetsPastItsTermsStepAsDispatchApp: the near-copy check of a create, on a server
+// whose store is the request role's with the word counts and the items closed, weighs its words and
+// goes on to its next step. Its later steps belong to duplicates.go; this test holds only that the
+// terms step is not where the check stops, and that the check then sends its score statement. The
+// server's queue worker runs, as in production, so the check reads no queue before its terms step.
+// The test's request statements go to a recorder of its own, which the index check at the end of the
+// binary does not judge: the score statement loses its indexes as dispatch_app, and an owner function
+// for near copies is to replace it.
+func TestTheNearCopyCheckGetsPastItsTermsStepAsDispatchApp(t *testing.T) {
+	t.Parallel()
+	ctx, sent := storetest.WithOwnRequestStatements(t.Context())
+	rig := termsOwnerRig(t)
+	home := apitest.BrokerTestProject
+	for _, title := range []string{"Lantern wick rota", "Beacon keeper logbook"} {
+		rig.Issue(t, home, title, nil)
+	}
+	termsOwnerSettle(t, rig, false)
+	viewer := termsOwnerViewer(t, rig, termsOwnerOutsider)
+	deps := rig.Served.Deps
+	deps.Store = storetest.Request(t, rig.Database)
+	deps.SearchItemsWorkerRuns = true
+	storetest.RequireRoleOf(t, deps.Store, "before the near-copy check", "dispatch_app")
+	served := testserver.DirectServer(deps)
+	termsOwnerCloseTables(t, rig)
+	route := termsOwnerRoutesByName(t, rig)["POST /api/v1/issues"]
+	gateCtx := store.WithOwnerRules(ctx, "POST /api/v1/issues", append(slices.Clone(termsOwnerEveryRouteRules), route.OwnerRules...))
+	gateCtx = store.WithViewer(core.WithHeldViewerForTest(gateCtx, viewer), termsOwnerStoreViewer(viewer))
+	gate := core.ServerDuplicateGateForTest(served.Server, gateCtx, model.Actor{Kind: "user", ID: termsOwnerOutsider}, home,
+		"Lantern beacon keeper", "The lantern and the beacon keeper logbook.", nil)
+	if gate.ReadStage != core.NearCopyStageKeys && gate.ReadStage != core.NearCopyStageScore {
+		t.Errorf("the near-copy check stopped at its %q step (not made %q), want a step past its terms step: it cannot weigh its words as dispatch_app",
+			gate.ReadStage, gate.NotMade)
+	}
+	if !slices.Contains(sent.Texts(), core.DuplicateScoreQueryForTest) {
+		t.Errorf("the near-copy check sent no score statement as %s (%d statements): its score step did not run", store.RequestRole, len(sent.Texts()))
+	}
+}
+
+// TestTheStoreTakesNoAuthorOnlyItemOfAKindTheTermsStepCounts: the terms step subtracts no item reserved
+// for its author, because the store takes none of the kinds whose texts it counts. For each of issue,
+// artifact, comment, ask and message the store's rule refuses visibility author, and a node write that
+// asks for it on a comment is refused. The control is risk, a kind the store takes reserved for its
+// author, which the same rule admits.
+func TestTheStoreTakesNoAuthorOnlyItemOfAKindTheTermsStepCounts(t *testing.T) {
+	t.Parallel()
+	const leak = "the related check's and the near-copy check's word counts would then count its words for every reader of its project"
+	comment := "41000000-0000-4000-8000-000000000001"
+	for _, kind := range []string{graphstore.KindIssue, graphstore.KindArtifact, graphstore.KindComment, graphstore.KindAsk, graphstore.KindMessage} {
+		var refused *graphstore.VisibilityNotAdmittedError
+		if err := graphstore.CheckVisibilityAdmitted(kind, comment, graphstore.VisibilityAuthor); !errors.As(err, &refused) {
+			t.Errorf("the store admits a %s reserved for its author (%v): %s", kind, err, leak)
+		}
+	}
+	if err := graphstore.CheckVisibilityAdmitted(graphstore.KindRisk, "risk-1", graphstore.VisibilityAuthor); err != nil {
+		t.Errorf("the store refuses a risk reserved for its author (%v): this check cannot see the store admit a kind", err)
+	}
+	rig := termsOwnerRig(t)
+	node := graphstore.Node{
+		Kind: graphstore.KindComment, ID: comment, Supertag: graphstore.KindComment, Visibility: graphstore.VisibilityAuthor,
+		State: graphstore.StateLive, Project: apitest.BrokerTestProject, MadeAt: time.Now(),
+		MadeBy: model.Actor{Kind: "user", ID: termsOwnerAuthor}, SourceEvent: graphstore.NoEvent,
+	}
+	err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
+		return graphstore.Write(t.Context(), tx, []graphstore.Node{node}, nil)
+	})
+	var refused *graphstore.VisibilityNotAdmittedError
+	if !errors.As(err, &refused) {
+		t.Errorf("the store's write of a comment reserved for its author answered %v, want it refused: %s", err, leak)
+	}
+}
+
+// TestAConversationTextIsCountedUnderNoProject: a text of an agent's conversation has no project. Its
+// message and its file reach no search item, and a comment on its file reaches one under no project,
+// which no word count takes in. So the store counts such a text under no project, and no reader's terms
+// step can count it. The control is a word of an issue of HOME, which HOME's counts take in once.
+func TestAConversationTextIsCountedUnderNoProject(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := termsOwnerRig(t)
+	home := apitest.BrokerTestProject
+	rig.Issue(t, home, "Brackenmoor survey", nil)
+	const file = "42000000-0000-4000-8000-000000000001"
+	author := `{"kind":"user","id":"` + termsOwnerAuthor + `"}`
+	apitest.SeedExec(t, rig.Database, "seed a conversation's message", `insert into messages (target, author, body) values ($1, $2::jsonb, 'A message holds ombrequill')`,
+		"person:"+termsOwnerOutsider, author)
+	apitest.SeedExec(t, rig.Database, "seed a conversation's file", `insert into artifacts (id, session_id, slug, name, kind, created_by) values ($1::uuid, 'conversation', 'note', 'Note', 'doc', $2::jsonb)`,
+		file, author)
+	apitest.SeedExec(t, rig.Database, "seed the file's text", `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1::uuid, 1, 'The file holds thornwick', '[]'::jsonb)`, file)
+	apitest.SeedExec(t, rig.Database, "seed a comment on the file", `insert into comments (id, artifact_id, author, body) values (gen_random_uuid(), $1::uuid, $2::jsonb, 'A comment holds galdrenfell')`,
+		file, author)
+	termsOwnerSettle(t, rig, false)
+	testserver.RefreshTermStatsPass(t, rig.Database, home)
+	lexemeOf := func(word string) string {
+		var lexeme string
+		if err := rig.Database.Pool.QueryRow(ctx, `select (tsvector_to_array(to_tsvector('english', $1)))[1]`, word).Scan(&lexeme); err != nil {
+			t.Fatalf("the lexeme of %q: %v", word, err)
+		}
+		return lexeme
+	}
+	stored := func(lexeme string) []string {
+		rows, err := rig.Database.Pool.Query(ctx, `select s.kind || ' under ' || coalesce(s.project_key, 'no project') from search_items s where s.search @@ to_tsquery('simple', $1) order by 1`, lexeme)
+		if err != nil {
+			t.Fatalf("read the search items of %q: %v", lexeme, err)
+		}
+		items, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return items
+	}
+	counted := func(lexeme string) []string {
+		rows, err := rig.Database.Pool.Query(ctx, `
+			select 'search_word_counts ' || coalesce(project_key, 'no project') || ' ' || items from search_word_counts where word = $1
+			union all
+			select 'search_term_stats ' || coalesce(project_key, 'no project') || ' ' || ndoc from search_term_stats where lexeme = $1
+			order by 1`, lexeme)
+		if err != nil {
+			t.Fatalf("read the counts of %q: %v", lexeme, err)
+		}
+		counts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return counts
+	}
+	control := lexemeOf("brackenmoor")
+	if got, want := counted(control), []string{"search_term_stats " + home + " 1", "search_word_counts " + home + " 1"}; !slices.Equal(got, want) {
+		t.Fatalf("the word of an issue of HOME is counted %v, want %v: this check cannot see a count", got, want)
+	}
+	for word, want := range map[string][]string{"ombrequill": nil, "thornwick": nil, "galdrenfell": {"comment under no project"}} {
+		lexeme := lexemeOf(word)
+		if got := stored(lexeme); !slices.Equal(got, want) {
+			t.Errorf("the conversation's %q stands in the search items %v, want %v", word, got, want)
+		}
+		if got := counted(lexeme); len(got) != 0 {
+			t.Errorf("the conversation's %q is counted %v, want under no project", word, got)
+		}
+		for _, login := range []string{termsOwnerLimited, termsOwnerAuthor} {
+			if _, df := termsOwnerCounts(t, rig, termsOwnerViewer(t, rig, login), model.Actor{}, []string{lexeme, control}); df[lexeme] != 0 || df[control] != 1 {
+				t.Errorf("%s's terms step counts the conversation's %q %d times and the control %d times, want 0 and 1", login, word, df[lexeme], df[control])
+			}
+		}
+	}
+}
+
+// TestAStatusLineOfAProjectWhoseKeyMakesNoWordCountsAsNoneForAReaderWhoDoesNotSeeIt: HOME holds a
+// status comment that names an issue of THE, a private project whose key is an English stop word and
+// so makes no word of its own, on a line that alone holds one rare word, and an issue of HOME on a
+// line that alone holds another. The reader who does not see THE counts the first word as none and
+// the second as one. The owner of THE counts both once, as the server's own read does, which holds
+// no subtraction.
+func TestAStatusLineOfAProjectWhoseKeyMakesNoWordCountsAsNoneForAReaderWhoDoesNotSeeIt(t *testing.T) {
+	t.Parallel()
+	rig := termsOwnerRig(t)
+	home := apitest.BrokerTestProject
+	termsOwnerCreateProject(t, rig, termsOwnerStopWordKey)
+	for _, title := range []string{"Lantern wick rota", "Beacon keeper logbook"} {
+		rig.Issue(t, home, title, nil)
+	}
+	parent := rig.Issue(t, home, "Harbour parent", nil)
+	visible := rig.Issue(t, home, "Harbour child", nil)
+	hidden := rig.Issue(t, termsOwnerStopWordKey, "Ledger kept apart", nil)
+	testserver.StoreLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n"+
+		"- "+hidden+" moved from `gristmoor` to `done` (`include_children`)\n"+
+		"- "+visible+" moved from `tallowmere` to `done` (`include_children`)")
+	termsOwnerMakePrivate(t, rig, termsOwnerStopWordKey)
+	termsOwnerSettle(t, rig, false)
+	lexemes := []string{"lantern", "gristmoor", "tallowmer"}
+	readers := map[string]model.Viewer{
+		"the server":       apitest.EveryProjectViewer,
+		termsOwnerAuthor:   termsOwnerViewer(t, rig, termsOwnerAuthor),
+		termsOwnerOutsider: termsOwnerViewer(t, rig, termsOwnerOutsider),
+	}
+	want := map[string]map[string]int{
+		"the server":       {"gristmoor": 1, "tallowmer": 1},
+		termsOwnerAuthor:   {"gristmoor": 1, "tallowmer": 1},
+		termsOwnerOutsider: {"gristmoor": 0, "tallowmer": 1},
+	}
+	for _, name := range slices.Sorted(maps.Keys(readers)) {
+		_, df := termsOwnerCounts(t, rig, readers[name], model.Actor{}, lexemes)
+		for _, lexeme := range slices.Sorted(maps.Keys(want[name])) {
+			if df[lexeme] != want[name][lexeme] {
+				t.Errorf("%s counts %q in %d items, want %d (all counts %v)", name, lexeme, df[lexeme], want[name][lexeme], df)
+			}
+		}
+	}
+}
+
+// TestTheHiddenTextOfAStatusLineChangesNoCountOfAReaderWhoDoesNotSeeIt: two databases differ only in
+// the status name on the one hidden line of a status comment in HOME. In the first it holds "issue",
+// in the second it does not. The reader who does not see the line's project reads that line in both
+// as a stand-in that names "an issue", so that reader's word counts and the picks of the related
+// check and of the near-copy check are the same in both databases: where the line names an issue of
+// PRIV, whose key makes a word; where it names an issue of THE, whose key makes none; and where it
+// names an issue of PRIV and HOME is listed, so its counts are read live. The control is the reader
+// of every project, who counts "issue" in the first database alone.
+func TestTheHiddenTextOfAStatusLineChangesNoCountOfAReaderWhoDoesNotSeeIt(t *testing.T) {
+	t.Parallel()
+	const text, title = "The lantern issue rota", "Lantern issue"
+	const issue = "issu"
+	lexemes := []string{"lantern", issue, "rota"}
+	for _, path := range []struct {
+		name, project string
+		listed        bool
+	}{
+		{"a hidden key that makes a word", apitest.PrivateTestProject, false},
+		{"a hidden key that makes no word", termsOwnerStopWordKey, false},
+		{"a listed project counted live", apitest.PrivateTestProject, true},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			seen := map[string][2]string{}
+			counted := map[string][2]map[string]int{}
+			for index, status := range []string{"issue-review", "review"} {
+				rig := termsOwnerRig(t)
+				home := apitest.BrokerTestProject
+				for _, issueTitle := range []string{"Lantern wick rota", "Beacon keeper logbook"} {
+					rig.Issue(t, home, issueTitle, nil)
+				}
+				parent := rig.Issue(t, home, "Harbour parent", nil)
+				if path.project == termsOwnerStopWordKey {
+					termsOwnerCreateProject(t, rig, path.project)
+				}
+				hidden := rig.Issue(t, path.project, "Ledger kept apart", nil)
+				testserver.StoreLegacyStatusComment(t, rig, parent, "Dispatch moved the children below.\n\n"+
+					"- "+hidden+" moved from `"+status+"` to `done`")
+				if path.project == termsOwnerStopWordKey {
+					termsOwnerMakePrivate(t, rig, path.project)
+				} else {
+					rig.MakePrivate(t)
+				}
+				termsOwnerSettle(t, rig, path.listed)
+				for _, login := range []string{termsOwnerOutsider, termsOwnerAuthor} {
+					viewer := termsOwnerViewer(t, rig, login)
+					both := counted[login]
+					_, both[index] = termsOwnerCounts(t, rig, viewer, model.Actor{}, lexemes)
+					counted[login] = both
+					picks := seen[login]
+					picks[index] = termsOwnerFormat(termsOwnerPick(t, rig, viewer, model.Actor{}, text, title, core.DropUnheldTermsForTest)) + "\n" +
+						termsOwnerFormat(termsOwnerPick(t, rig, viewer, model.Actor{}, text, title, core.PriceUnheldTermsForTest))
+					seen[login] = picks
+				}
+			}
+			if got := counted[termsOwnerAuthor]; got[0][issue] != got[1][issue]+1 {
+				t.Fatalf("the reader of every project counts %q %d times beside the status name that holds it and %d times beside the one that does not, want one more: the two databases do not differ in the hidden line",
+					issue, got[0][issue], got[1][issue])
+			}
+			got := counted[termsOwnerOutsider]
+			for _, lexeme := range lexemes {
+				if got[0][lexeme] != got[1][lexeme] {
+					t.Errorf("the reader who does not see %s counts %q %d times beside the status name that holds %q and %d times beside the one that does not: the hidden text changes the count",
+						path.project, lexeme, got[0][lexeme], issue, got[1][lexeme])
+				}
+			}
+			if got := seen[termsOwnerOutsider]; got[0] != got[1] {
+				t.Errorf("the reader who does not see %s picks\n%s\nbeside the status name that holds %q and\n%s\nbeside the one that does not",
+					path.project, got[0], issue, got[1])
+			}
+		})
+	}
+}
+
+const termsOwnerStopWordKey = "THE"
+
+func termsOwnerCreateProject(t *testing.T, rig *testserver.PrivateProjectRig, key string) {
+	t.Helper()
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": key}); created.Code != http.StatusCreated {
+		t.Fatalf("create project %s: status=%d body=%s", key, created.Code, created.Body.String())
+	}
+}
+
+func termsOwnerMakePrivate(t *testing.T, rig *testserver.PrivateProjectRig, key string) {
+	t.Helper()
+	ctx := t.Context()
+	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+	apitest.AccessWrite(t, rig.Database, "make "+key+" private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, key, apitest.BrokerTestPerson, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, key, model.ProjectPrivate, by)
+		return err
+	})
+}
+
+type termsOwnerFunction struct {
+	signature, name string
+	types           []string
+}
+
+var termsOwnerFunctionName = regexp.MustCompile(`count|term|word|lexeme|stat|search`)
+
+func termsOwnerValues(typ, word, viewer string) []string {
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+	switch typ {
+	case "text", "character varying", "name":
+		return []string{quote(word) + "::" + typ, quote(apitest.BrokerTestProject) + "::" + typ, quote(apitest.PrivateTestProject) + "::" + typ}
+	case "text[]", "character varying[]":
+		return []string{"array[" + quote(word) + "]::" + typ}
+	case "tsquery":
+		return []string{"to_tsquery('simple', " + quote(word) + ")"}
+	case "tsvector":
+		return []string{"to_tsvector('english', " + quote(word) + ")"}
+	case "jsonb", "json":
+		return []string{quote(viewer) + "::" + typ}
+	case "integer", "bigint", "smallint", "numeric", "real", "double precision":
+		return []string{"100::" + typ}
+	case "boolean":
+		return []string{"true", "false"}
+	case "timestamp with time zone":
+		return []string{"now()"}
+	}
+	return []string{"null::" + typ}
+}
+
+func termsOwnerCalls(function termsOwnerFunction, word, viewer string) []string {
+	calls := []string{""}
+	for index, typ := range function.types {
+		var next []string
+		for _, call := range calls {
+			for _, value := range termsOwnerValues(typ, word, viewer) {
+				if index > 0 {
+					next = append(next, call+", "+value)
+				} else {
+					next = append(next, value)
+				}
+			}
+		}
+		calls = next
+		if len(calls) > 81 {
+			calls = calls[:81]
+		}
+	}
+	for index, call := range calls {
+		calls[index] = `select coalesce(string_agg(r::text, '|' order by r::text), '<none>') from public.` +
+			pgx.Identifier{function.name}.Sanitize() + `(` + call + `) as r`
+	}
+	return calls
+}
+
+func termsOwnerAnswer(ctx context.Context, tx pgx.Tx, call, word string) string {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return "no savepoint: " + err.Error()
+	}
+	defer func() { _ = savepoint.Rollback(ctx) }()
+	var answer string
+	if err := savepoint.QueryRow(ctx, call).Scan(&answer); err != nil {
+		var failure *pgconn.PgError
+		if errors.As(err, &failure) {
+			return "error " + failure.Code
+		}
+		return "error"
+	}
+	return strings.ReplaceAll(answer, word, "WORD")
+}
+
+// TestNoFunctionARequestMayCallTellsWhetherAWordOfAHiddenTextIsHeld: dispatch_app may execute no
+// function, of those whose names speak of counts, terms, words, lexemes, statistics or search, that
+// answers otherwise for a word that stands only in a text its caller may not read than for a word
+// that stands nowhere. The functions come from the catalogue, so a function added later is called
+// too; an immutable one reads no table and is left out. Each is called with every argument this test
+// can make for its types, twice for each word, and a function whose answer differs between two calls
+// with one word is named and not judged. The hidden words stand on a status line of HOME that names an
+// issue of PRIV, a line the caller does not read in a comment it reads, and in an issue of PRIV, which
+// the caller does not read. The store admits both. The control is a word of an issue of HOME: some
+// function answers for it otherwise than for a word that stands nowhere, so the calls reach what is
+// stored.
+func TestNoFunctionARequestMayCallTellsWhetherAWordOfAHiddenTextIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := termsOwnerRig(t)
+	home, priv := apitest.BrokerTestProject, apitest.PrivateTestProject
+	parent := rig.Issue(t, home, "Harbour ledger parent", nil)
+	rig.Issue(t, home, "Quillfrond survey", nil)
+	hidden := rig.Issue(t, priv, "Marrowfen survey", nil)
+	testserver.StoreLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n"+
+		"- "+hidden+" moved from `vexmarrow` to `done` (`include_children`)")
+	rig.MakePrivate(t)
+	termsOwnerSettle(t, rig, false)
+	testserver.RefreshTermStatsPass(t, rig.Database, home)
+	testserver.RefreshTermStatsPass(t, rig.Database, priv)
+	for word, project := range map[string]string{"vexmarrow": home, "marrowfen": priv, "quillfrond": home} {
+		var stored int
+		if err := rig.Database.Pool.QueryRow(ctx, `select count(*) from search_items where project_key = $1 and search @@ to_tsquery('simple', $2)`,
+			project, word).Scan(&stored); err != nil || stored != 1 {
+			t.Fatalf("%s holds %q in %d items (%v), want 1: the fixture does not hold the word", project, word, stored, err)
+		}
+	}
+
+	viewer := termsOwnerViewer(t, rig, termsOwnerOutsider)
+	argument := string(access.VisibilityArgument(viewer))
+	requests := storetest.Request(t, rig.Database)
+	readCtx := store.WithViewer(ctx, termsOwnerStoreViewer(viewer))
+	tx, err := requests.Pool.BeginTx(readCtx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin the caller's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var role string
+	if err := tx.QueryRow(readCtx, `select current_user::text`).Scan(&role); err != nil || role != "dispatch_app" {
+		t.Fatalf("the caller's transaction runs as %q (%v), want dispatch_app", role, err)
+	}
+	if _, err := tx.Exec(readCtx, `set local statement_timeout = '10s'`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx.Query(readCtx, `
+		select p.oid::regprocedure::text, p.proname::text, array(select format_type(a, null) from unnest(p.proargtypes) a)::text[]
+		  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+		 where n.nspname = 'public' and p.prokind = 'f' and p.pronargs > 0
+		   and p.prorettype not in ('trigger'::regtype, 'event_trigger'::regtype, 'internal'::regtype)
+		   and not exists (select from unnest(p.proargtypes) a where a in ('internal'::regtype, 'anyelement'::regtype, 'anyarray'::regtype))
+		   and p.provolatile <> 'i' and has_function_privilege(p.oid, 'execute')
+		   and p.proname ~ $1
+		 order by 1`, termsOwnerFunctionName.String())
+	if err != nil {
+		t.Fatalf("list the functions the caller may execute: %v", err)
+	}
+	var functions []termsOwnerFunction
+	for rows.Next() {
+		var function termsOwnerFunction
+		if err := rows.Scan(&function.signature, &function.name, &function.types); err != nil {
+			t.Fatal(err)
+		}
+		functions = append(functions, function)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(functions) == 0 {
+		t.Fatal("UNKNOWN: the catalogue lists no function the caller may execute whose name speaks of counts, terms or words")
+	}
+
+	const nowhere = "zentharpel"
+	tells := func(function termsOwnerFunction, word string) (bool, bool) {
+		heldCalls, nowhereCalls := termsOwnerCalls(function, word, argument), termsOwnerCalls(function, nowhere, argument)
+		differs := false
+		for index := range heldCalls {
+			first, second := termsOwnerAnswer(readCtx, tx, heldCalls[index], word), termsOwnerAnswer(readCtx, tx, nowhereCalls[index], nowhere)
+			again, secondAgain := termsOwnerAnswer(readCtx, tx, heldCalls[index], word), termsOwnerAnswer(readCtx, tx, nowhereCalls[index], nowhere)
+			if first != again || second != secondAgain {
+				return false, true
+			}
+			if first != second {
+				differs = true
+			}
+		}
+		return differs, false
+	}
+	var reached []string
+	for _, function := range functions {
+		if differs, unstable := tells(function, "quillfrond"); unstable {
+			t.Logf("%s answers two calls with one word differently; it is not judged", function.signature)
+			continue
+		} else if differs {
+			reached = append(reached, function.signature)
+		}
+		for word, where := range map[string]string{"vexmarrow": "a status line of HOME that names an issue of PRIV", "marrowfen": "an issue of PRIV"} {
+			if differs, _ := tells(function, word); differs {
+				t.Errorf("dispatch_app may execute %s, and it answers for a word that stands only in %s otherwise than for a word that stands nowhere", function.signature, where)
+			}
+		}
+	}
+	t.Logf("called %d functions; the visible word reached %v", len(functions), reached)
+	if len(reached) == 0 {
+		t.Error("no function answers for the word of an issue of HOME otherwise than for a word that stands nowhere: the calls do not reach what is stored, so this test cannot see a hidden word either")
+	}
+}
+
+// TestEveryRouteThatPicksRelatedTermsDeclaresTheirRule: each route whose handler reaches the terms
+// step declares the rule it runs under, and no other route does.
+func TestEveryRouteThatPicksRelatedTermsDeclaresTheirRule(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	declared := map[string]bool{}
+	for _, route := range api.ServerRoutesForTest(served) {
+		if slices.Contains(route.OwnerRules, store.OwnerWeighsRelatedTerms) {
+			declared[route.Method+" "+route.Pattern] = true
+		}
+	}
+	for _, name := range termsOwnerRoutes {
+		if !declared[name] {
+			t.Errorf("%s reaches the terms step and does not declare %q", name, store.OwnerWeighsRelatedTerms)
+		}
+		delete(declared, name)
+	}
+	if len(declared) > 0 {
+		t.Errorf("routes that do not reach the terms step declare %q: %v", store.OwnerWeighsRelatedTerms, slices.Sorted(maps.Keys(declared)))
+	}
+}
+
+// TestTheTermsStepCostsAsManyHiddenStatusLinesAsItSubtracts measures the terms step's kept-count read
+// in HOME, a project of 5,000 visible comments, beside 0 and 1,000 status comments that each name an
+// issue of PRIV on a line of their own. PRIV and THE are private, and THE's key makes no word, so the
+// other reader's read takes each part of its subtraction. It reads the words of a text twice: once
+// with a word that each hidden status line holds, and once with none of their words. It reads as
+// dispatch_app, as the routes do, for the other reader, for the reader of every project and for the
+// server's own viewer, and as the owner with the server's statement alone, which holds no subtraction
+// and switches no role. For each read it logs the fastest of five, the planning and execution times
+// of its statement from explain (analyze, summary) and the plan, and it holds every read of
+// search_items that runs to an index.
+func TestTheTermsStepCostsAsManyHiddenStatusLinesAsItSubtracts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := termsOwnerRig(t)
+	home := apitest.BrokerTestProject
+	parent := rig.Issue(t, home, "Harbour ledger parent", nil)
+	for _, title := range []string{"Lantern beacon rota", "Lantern beacon logbook", "Keeper lantern logbook"} {
+		rig.Issue(t, home, title, nil)
+	}
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Ledger kept apart", nil)
+	rig.MakePrivate(t)
+	termsOwnerCreateProject(t, rig, termsOwnerStopWordKey)
+	termsOwnerMakePrivate(t, rig, termsOwnerStopWordKey)
+	termsOwnerSeedComments(t, rig, parent, "A visible harbour note number ", 5000)
+	texts := map[string][]string{
+		"a word the hidden lines hold":  {"lantern", "beacon", "keeper", "rota", "logbook", "vexmarrow"},
+		"no word the hidden lines hold": {"lantern", "beacon", "keeper", "rota", "logbook"},
+	}
+	requests := storetest.Request(t, rig.Database)
+	routeCtx := store.WithOwnerRules(ctx, "POST /api/v1/issues", append(slices.Clone(termsOwnerEveryRouteRules), store.OwnerWeighsRelatedTerms))
+	readers := map[string]func() model.Viewer{
+		"the other reader as dispatch_app":            func() model.Viewer { return termsOwnerViewer(t, rig, termsOwnerOutsider) },
+		"the reader of every project as dispatch_app": func() model.Viewer { return termsOwnerViewer(t, rig, termsOwnerAuthor) },
+		"the server as dispatch_app":                  func() model.Viewer { return apitest.EveryProjectViewer },
+	}
+	seeded := 0
+	for _, size := range []int{0, 1000} {
+		for ; seeded < size; seeded++ {
+			testserver.StoreLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n"+
+				"- "+hidden+" moved from `vexmarrow` to `done` (`include_children`)")
+		}
+		termsOwnerSettle(t, rig, false)
+		apitest.SeedExec(t, rig.Database, "analyze the seeded tables", `analyze comments, graph_nodes, search_items, search_word_counts`)
+		reads := map[string]func() error{}
+		statements := map[string][]any{}
+		for text, lexemes := range texts {
+			for name, viewerOf := range readers {
+				viewer := viewerOf()
+				reads[text+", "+name] = func() error { return termsOwnerCountsOnRequests(routeCtx, requests, viewer, lexemes) }
+				statements[text+", "+name] = termsOwnerKeptStatement(t, rig, viewer, lexemes)
+			}
+			base := text + ", the server's statement alone as the owner"
+			reads[base] = func() error {
+				return pgx.BeginFunc(ctx, rig.Database.Pool, func(tx pgx.Tx) error {
+					rows, err := tx.Query(ctx, core.RelatedTermSetSQLForTest, lexemes, home, "", nil)
+					if err != nil {
+						return err
+					}
+					rows.Close()
+					return rows.Err()
+				})
+			}
+			statements[base] = []any{core.RelatedTermSetSQLForTest, lexemes, home, "", nil}
+		}
+		for _, name := range slices.Sorted(maps.Keys(reads)) {
+			var fastest time.Duration
+			for range 5 {
+				start := time.Now()
+				if err := reads[name](); err != nil {
+					t.Fatalf("read beside %d hidden status lines, %s: %v", size, name, err)
+				}
+				if took := time.Since(start); fastest == 0 || took < fastest {
+					fastest = took
+				}
+			}
+			planning, execution, plan := termsOwnerExplain(t, rig, statements[name][0].(string), statements[name][1:])
+			t.Logf("%d hidden status lines, %s: fastest of five reads %s; planning %.3f ms, execution %.3f ms\n%s",
+				size, name, fastest, planning, execution, plan)
+			for _, line := range strings.Split(plan, "\n") {
+				if strings.Contains(line, "Seq Scan on search_items") && !strings.Contains(line, "never executed") {
+					t.Errorf("beside %d hidden status lines the read of %s scans search_items whole:\n%s", size, name, plan)
+					break
+				}
+			}
+		}
+	}
+}
+
+func termsOwnerCountsOnRequests(ctx context.Context, requests *store.Store, viewer model.Viewer, lexemes []string) error {
+	ctx = store.WithViewer(ctx, termsOwnerStoreViewer(viewer))
+	return pgx.BeginFunc(ctx, requests.Pool, func(tx pgx.Tx) error {
+		var role string
+		if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil {
+			return err
+		}
+		if role != "dispatch_app" {
+			return fmt.Errorf("the request transaction runs as %s, not as dispatch_app", role)
+		}
+		_, _, err := core.ReadRelatedTermCountsForTest(ctx, tx, apitest.BrokerTestProject, lexemes, core.RelatedExclusionForTest{}, model.Actor{}, viewer)
+		return err
+	})
+}
+
+type termsOwnerTracer struct {
+	mu        sync.Mutex
+	statement []any
+}
+
+func (tracer *termsOwnerTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "changed (lexeme, delta)") {
+		arguments := slices.DeleteFunc(slices.Clone(data.Args), func(argument any) bool {
+			_, mode := argument.(pgx.QueryExecMode)
+			return mode
+		})
+		tracer.mu.Lock()
+		tracer.statement = append([]any{data.SQL}, arguments...)
+		tracer.mu.Unlock()
+	}
+	return ctx
+}
+
+func (*termsOwnerTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func termsOwnerKeptStatement(t *testing.T, rig *testserver.PrivateProjectRig, viewer model.Viewer, lexemes []string) []any {
+	t.Helper()
+	ctx := store.WithOwnerRules(t.Context(), "POST /api/v1/issues", []store.OwnerRule{store.OwnerWeighsRelatedTerms})
+	tracer := &termsOwnerTracer{}
+	config := rig.Database.Pool.Config().Copy()
+	if config.ConnConfig.Tracer != nil {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tracer)
+	} else {
+		config.ConnConfig.Tracer = tracer
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open the traced pool: %v", err)
+	}
+	defer pool.Close()
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		_, _, err := core.ReadRelatedTermCountsForTest(ctx, tx, apitest.BrokerTestProject, lexemes, core.RelatedExclusionForTest{}, model.Actor{}, viewer)
+		return err
+	}); err != nil {
+		t.Fatalf("count on the traced pool: %v", err)
+	}
+	tracer.mu.Lock()
+	defer tracer.mu.Unlock()
+	if len(tracer.statement) == 0 {
+		t.Fatal("the traced pool sent no kept-count statement")
+	}
+	return tracer.statement
+}
+
+func termsOwnerExplain(t *testing.T, rig *testserver.PrivateProjectRig, statement string, arguments []any) (float64, float64, string) {
+	t.Helper()
+	ctx := t.Context()
+	planning, execution := -1.0, -1.0
+	for range 5 {
+		var raw []byte
+		if err := rig.Database.Pool.QueryRow(ctx, "explain (analyze, summary, format json) "+statement, arguments...).Scan(&raw); err != nil {
+			t.Fatalf("explain the kept-count statement: %v", err)
+		}
+		var answer []struct {
+			Planning  float64 `json:"Planning Time"`
+			Execution float64 `json:"Execution Time"`
+		}
+		if err := json.Unmarshal(raw, &answer); err != nil || len(answer) != 1 {
+			t.Fatalf("read the explained times from %s: %v", raw, err)
+		}
+		if planning < 0 || answer[0].Planning < planning {
+			planning = answer[0].Planning
+		}
+		if execution < 0 || answer[0].Execution < execution {
+			execution = answer[0].Execution
+		}
+	}
+	rows, err := rig.Database.Pool.Query(ctx, "explain (analyze, summary, buffers) "+statement, arguments...)
+	if err != nil {
+		t.Fatalf("explain the kept-count statement as text: %v", err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the explained plan: %v", err)
+	}
+	return planning, execution, strings.Join(lines, "\n")
+}
+
+func termsOwnerSeedComments(t *testing.T, rig *testserver.PrivateProjectRig, parent, body string, count int) {
+	t.Helper()
+	apitest.SeedExec(t, rig.Database, "seed visible comments", `
+		with made as (
+			insert into comments (id, issue_key, author, body, node_kind, node_address, created_at)
+			select g.id, $1, jsonb_build_object('kind', 'user', 'id', $2::text), $3::text || g.n, 'comment', g.id::text, now()
+			  from (select gen_random_uuid() as id, n from generate_series(1, $4::int) n) g
+			returning id
+		)
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+		select 'comment', m.id::text, 'comment', 'project', 'live', '{}'::jsonb, now(), jsonb_build_object('kind', 'user', 'id', $2::text), $5::bigint, $6::text
+		  from made m`, parent, termsOwnerAuthor, body, count, graphstore.NoEvent, apitest.BrokerTestProject)
 }

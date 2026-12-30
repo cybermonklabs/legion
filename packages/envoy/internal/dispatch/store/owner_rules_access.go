@@ -11,6 +11,12 @@ const OwnerManagesProjectAccess OwnerRule = "manage a project's access as its ow
 // applies the caller's policy, and the statement answers no score and no weight of a word.
 const OwnerReadsSearchCandidates OwnerRule = "rank the keyword candidates that a search's caller may read"
 
+// OwnerWeighsRelatedTerms counts, in a project that the caller reads, the items that hold each word of the caller's own
+// title and text, for the related-item check and the near-copy check. No request may read search_word_counts or
+// search_items. Only the words of the caller's text go in, only the terms picked from them come out, and a status comment
+// counts by the lines that the caller may read.
+const OwnerWeighsRelatedTerms OwnerRule = "weigh the words of a caller's own text by their counts in a project the caller reads"
+
 // OwnerAnswersProjectMembership answers membership for a verified broker account that cannot itself see the project.
 const OwnerAnswersProjectMembership OwnerRule = "answer a private project's membership for the broker"
 
