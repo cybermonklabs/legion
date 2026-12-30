@@ -159,6 +159,13 @@ A request can hold any units that are ready.
 Those with one `asker` come together where they can.
 Your program lives until the engine ends, so it can keep workers warm between requests.
 
+- `why` says what is wrong with the last record of the unit: `"no_record"`, `{"changed": …}`, `{"used": …}` or `{"output_lost": …}`, each with what it is about, or `{"excluded": …}` where the record may not be used whatever is found now.
+  That one has a `kind` for a program and the same in words: `{"excluded": {"kind": "failed", "why": "it failed"}}`.
+  The words can change with any version of the engine, so act on the kind.
+  The kinds are `failed`, `incomplete`, `unseen`, `version`, `withdrawn`, `asked`, `load`, `moved` (with `question`), `lacks`, `view` and `output`.
+  `incomplete` and `output` also have a `gap`, with what it is about beside it: `{"kind": "incomplete", "gap": "raced", "path": "r/x", "unit": "demo", "why": "…"}`.
+  `src/reason.rs` says of each kind and each gap what it means and what stands beside it. A gap that you do not know is one of a later engine.
+
 - `ended` is `done`, `failed`, `not_run` if another unit ended the process first, or `again` if another run in the project may have changed what the unit reads or makes since you got it.
   After `again`, the engine looks at everything anew and decides the unit once more.
   A unit that skipped itself is `done`. It is complete only if the engine watched it: then the record holds what made it skip.

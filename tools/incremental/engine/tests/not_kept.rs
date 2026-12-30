@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use incremental::drive::{End, drive};
 use incremental::message::{Answer, Asked, Complete, Ended, Full, Given, Part, Question, Unit, Verdict, Why};
+use incremental::reason::{Excluded, NotUsed};
 use incremental::store::{Store, Withdrawal};
 use incremental::world::digest;
 use std::cell::Cell;
@@ -136,7 +137,7 @@ fn an_output_that_was_restored_before_its_record_was_withdrawn() {
     scratch.write("in", "2");
     let ends = scratch.drive(&mut plugin);
     assert!(withdrawn.get());
-    assert!(ran_without(&ends["early"], "a doubt"), "{ends:?}");
+    assert!(ran_without(&ends["early"], "withdrawn", "a doubt"), "{ends:?}");
 }
 
 /// Each of the two results is good alone, and none says that the other makes something there too.
@@ -157,7 +158,8 @@ fn two_results_of_which_one_has_its_output_where_the_other_has_one() {
         let ends = scratch.drive(&mut of(&["a", "b"]));
         let (kept, others): (Vec<_>, Vec<_>) = ends.iter().partition(|(_, end)| **end == KEPT);
         assert_eq!(kept.len(), 1, "{ends:?}");
-        let too = |end: &End| matches!(end, End::Failed(Why::Excluded(why), _) if why.ends_with("too"));
+        let is_shared = |why: &Excluded| kind_of(why) == "output/output_shared" && why.why.ends_with("too");
+        let too = |end: &End| matches!(end, End::Failed(Why::Excluded(why), _) if is_shared(why));
         assert!(others.iter().all(|(_, end)| too(end)), "{ends:?}");
     }
 }
@@ -397,13 +399,16 @@ fn a_unit_that_skipped_itself() {
     let run = |name: &str| {
         let mut ran = done(name, Vec::new());
         ran.word = Some("skipped".to_owned());
-        ran.complete = Complete::No("it skipped itself".to_owned());
+        ran.complete = Complete::No("it skipped itself".into());
         ran
     };
     let mut plugin = Closures::new(vec![unit("u"), needs("v", &["u"])], |_, asked| yes(asked), run);
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
-    assert!(ends.values().all(|end| end.is_good() && ran_without(end, "it skipped itself")), "{ends:?}");
+    assert!(
+        ends.values().all(|end| end.is_good() && ran_without(end, "incomplete/said", "it skipped itself")),
+        "{ends:?}"
+    );
 }
 
 #[test]
@@ -444,7 +449,7 @@ fn a_unit_that_failed_and_for_which_nothing_changed() {
     let mut plugin = Closures::new(vec![unit("u"), needs("v", &["u"])], |_, asked| yes(asked), run);
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
-    let why = Why::Excluded("it failed".to_owned());
+    let why = Why::Excluded(Excluded::new(NotUsed::Failed, "it failed"));
     assert_eq!(ends["u"], End::Failed(why, "skipped".to_owned()));
     assert!(matches!(ends["v"], End::CannotRun(_)));
 }
@@ -532,7 +537,7 @@ fn a_file_that_changed_while_the_unit_ran() {
         let mut plugin = Closures::new(vec![unit("u")], answer, run);
         scratch.drive(&mut plugin);
         let ends = scratch.drive(&mut plugin);
-        assert!(ran_without(&ends["u"], "changed while it ran"), "{ends:?}");
+        assert!(ran_without(&ends["u"], "incomplete/changed", "changed while it ran"), "{ends:?}");
     }
 }
 
@@ -593,7 +598,7 @@ fn a_file_that_lost_a_link_while_the_unit_ran() {
             let mut plugin = Closures::new(vec![unit("u")], answer, run);
             scratch.drive(&mut plugin);
             let complete = scratch.store().records("u")[0].complete.clone();
-            let has_changed = matches!(&complete, Complete::No(why) if why.contains("changed while it ran"));
+            let has_changed = matches!(&complete, Complete::No(one) if one.why.contains("changed while it ran"));
             assert_eq!(
                 (complete == Complete::Yes, has_changed),
                 (is_kept, !is_kept),
@@ -615,7 +620,7 @@ fn a_run_that_asked_more_than_was_known_when_that_was_said_to_be_all() {
     let mut plugin = Closures::new(vec![unit("u")], answer, run);
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
-    assert!(ran_without(&ends["u"], "not known before"), "{ends:?}");
+    assert!(ran_without(&ends["u"], "incomplete/not_foreseen", "not known before"), "{ends:?}");
 }
 
 #[test]
@@ -726,7 +731,10 @@ fn a_record_that_was_withdrawn_while_the_decision_was_made() {
     withdraw.set(true);
     let mut engine = scratch.engine(&mut plugin);
     let verdicts = engine.hold(&[unit("u")]).unwrap();
-    assert!(matches!(&verdicts[..], [Verdict::Run(Why::Excluded(why))] if why.contains("a doubt")), "{verdicts:?}");
+    assert!(
+        matches!(&verdicts[..], [Verdict::Run(Why::Excluded(why))] if kind_of(why) == "withdrawn" && why.why.contains("a doubt")),
+        "{verdicts:?}"
+    );
 }
 
 #[test]
@@ -742,7 +750,7 @@ fn a_record_or_a_layer_of_another_version_of_the_plugin() {
     assert_eq!(plugin.times(&question), 1);
     plugin.version = "2";
     let ends = scratch.drive(&mut plugin);
-    assert!(ran_without(&ends["u"], "closures 1 made it, and this is closures 2"), "{ends:?}");
+    assert!(ran_without(&ends["u"], "version", "closures 1 made it, and this is closures 2"), "{ends:?}");
     assert_eq!(plugin.times(&question), 1, "a new version is not asked what an old one asked");
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
     assert_eq!(plugin.times(&question), 2);
@@ -776,7 +784,11 @@ fn a_file_that_the_kernel_makes_up_is_compared_by_its_content_alone() {
         }
         let ends = scratch.drive(&mut plugin);
         assert_eq!(ends["steady"], KEPT, "{ends:?}");
-        assert!(ran_for(&ends["moving"], &moving) || ran_without(&ends["moving"], "changed while"), "{ends:?}");
+        let is_excluded = |kind| ran_without(&ends["moving"], kind, "changed while");
+        assert!(
+            ran_for(&ends["moving"], &moving) || is_excluded("incomplete/changed") || is_excluded("moved"),
+            "{ends:?}"
+        );
     }
 }
 

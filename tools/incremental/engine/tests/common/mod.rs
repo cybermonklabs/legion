@@ -13,6 +13,7 @@ use incremental::message::{
 use incremental::plugin::{Event, Plugin, StartsLater, WithoutRun};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -519,9 +520,16 @@ pub fn ran_for(end: &End, question: &Question) -> bool {
     matches!(end, End::Ran(Why::Changed { question: changed, .. }, _) if changed == question)
 }
 
-/// Whether a unit ran because its record may not be used, for a reason that has these words.
-pub fn ran_without(end: &End, words: &str) -> bool {
-    matches!(end, End::Ran(Why::Excluded(why), _) if why.contains(words))
+/// Whether a unit ran because its record may not be used, for a reason of this kind ([`kind_of`]) that has these words.
+pub fn ran_without(end: &End, kind: &str, words: &str) -> bool {
+    matches!(end, End::Ran(Why::Excluded(why), _) if kind_of(why) == kind && why.why.contains(words))
+}
+
+/// The kind of a reason as a message has it, with its gap behind a slash where it has one. What a record misses has only a gap.
+pub fn kind_of(reason: &impl Serialize) -> String {
+    let said = serde_json::to_value(reason).unwrap();
+    let words: Vec<&str> = ["kind", "gap"].into_iter().filter_map(|name| said[name].as_str()).collect();
+    words.join("/")
 }
 
 pub fn names(dir: &Path) -> Vec<String> {

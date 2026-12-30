@@ -645,7 +645,7 @@ fn what_starts_twice_in_one_run_and_meets_what_it_wrote_is_not_kept() {
         }
         let ends = run(&scratch, &mut plugin);
         assert_eq!(ran.take(), ["both"], "{ends:?}");
-        assert!(ran_without(&ends["both"], "it ran twice in this run"), "{ends:?}");
+        assert!(ran_without(&ends["both"], "incomplete/ran_twice", "it ran twice in this run"), "{ends:?}");
         let ends = run(&scratch, &mut plugin);
         assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
     }

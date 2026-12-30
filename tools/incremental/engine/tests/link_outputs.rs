@@ -338,7 +338,7 @@ fn put_back_over_each(says_put: bool) {
         }
         assert_eq!(ends["u"], RESTORED, "{over}: {ends:?}");
         if over == "another link" && !says_put {
-            assert!(ran_without(&ends["f"], "is a symbolic link now"), "{over}: {ends:?}");
+            assert!(ran_without(&ends["f"], "output/output_link", "is a symbolic link now"), "{over}: {ends:?}");
         } else {
             assert_eq!(ends["f"], RESTORED, "{over}: {ends:?}");
         }
@@ -386,7 +386,7 @@ fn a_directory_comes_back_over_a_link_only_where_the_host_says_so() {
             let stays = match &answer {
                 None => {
                     assert!(matches!(now["d"], Now::Runs(_)), "{said}");
-                    assert!(ran_without(&ends["d"], "is a symbolic link now"), "{said}");
+                    assert!(ran_without(&ends["d"], "output/output_link", "is a symbolic link now"), "{said}");
                     false
                 }
                 Some(PutAnswer::Refuse(_)) => {
@@ -445,7 +445,7 @@ fn an_output_is_put_back_over_a_checkout_of_the_host_whose_file_changed() {
         if checkouts {
             assert_eq!(ends["f"], RESTORED, "{ends:?}");
         } else {
-            assert!(ran_without(&ends["f"], "is a symbolic link now"), "{ends:?}");
+            assert!(ran_without(&ends["f"], "output/output_link", "is a symbolic link now"), "{ends:?}");
         }
         assert!(link_at(&scratch.path("f.txt")).is_err(), "{checkouts}");
         assert_eq!((scratch.read("f.txt"), scratch.read("cache/on/e")), ("one".to_owned(), "wrong".to_owned()));

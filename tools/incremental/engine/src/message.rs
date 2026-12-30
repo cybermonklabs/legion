@@ -8,6 +8,7 @@
 
 use crate::clock::Said;
 use crate::place::Below;
+use crate::reason::{Excluded, Missing};
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
@@ -73,8 +74,8 @@ impl<'de> Deserialize<'de> for Answer {
 pub enum Complete {
     /// Nothing is missing.
     Yes,
-    /// Why something may be missing.
-    No(String),
+    /// Why something may be missing. A message has only the words of it.
+    No(Missing),
     /// Nobody said it, so something may be missing.
     #[default]
     Unsaid,
@@ -84,7 +85,7 @@ impl Serialize for Complete {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::Yes => to.serialize_bool(true),
-            Self::No(why) => to.serialize_str(why),
+            Self::No(missing) => to.serialize_str(&missing.why),
             Self::Unsaid => to.serialize_unit(),
         }
     }
@@ -101,8 +102,8 @@ impl<'de> Deserialize<'de> for Complete {
         }
         Ok(match Read::deserialize(from)? {
             Read::Said(true) => Self::Yes,
-            Read::Said(false) => Self::No("the plug-in says so".to_owned()),
-            Read::Why(why) => Self::No(why),
+            Read::Said(false) => Self::No("the plug-in says so".into()),
+            Read::Why(why) => Self::No(why.into()),
             Read::Unsaid(()) => Self::Unsaid,
         })
     }
@@ -857,8 +858,8 @@ pub enum Kept {
 pub enum Why {
     /// It has no record.
     NoRecord,
-    /// The record may not be used, whatever is found today.
-    Excluded(String),
+    /// The record may not be used, whatever is found today: `{"excluded": {"kind": "failed", "why": "it failed"}}`.
+    Excluded(Excluded),
     /// The first question whose answer is not the same today.
     Changed {
         /// The question.

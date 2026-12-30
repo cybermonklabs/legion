@@ -244,7 +244,8 @@ impl Shared {
                     ran.asked.push(Asked::Got(own("native", &step_of.name), native));
                     let mut missing = linked.missing;
                     missing.extend(native::unbound(&self.project, step_of));
-                    ran.complete = if missing.is_empty() { Complete::Yes } else { Complete::No(missing.join("; ")) };
+                    ran.complete =
+                        if missing.is_empty() { Complete::Yes } else { Complete::No(missing.join("; ").into()) };
                     ran.observed_by = Some(Observer::PlugIn);
                 }
             }
@@ -361,7 +362,7 @@ impl Shared {
                 }
             }
         }
-        Asks { asks, complete: Complete::No("what a compile reads is known only when it ended".to_owned()) }
+        Asks { asks, complete: Complete::No("what a compile reads is known only when it ended".into()) }
     }
 
     /// The answer about what is below a module.
@@ -438,7 +439,7 @@ impl Shared {
         ran.asked.push(Asked::Got(own("toolchain", ""), self.toolchain()));
         ran.asked.push(Asked::Got(own("inputs", name), self.inputs(node).map_or(Answer::Unknown, Answer::Found)));
         ran.asked.push(Asked::Got(own("below", name), Self::below_text(&below[0])));
-        ran.complete = if missing.is_empty() { Complete::Yes } else { Complete::No(missing.join("; ")) };
+        ran.complete = if missing.is_empty() { Complete::Yes } else { Complete::No(missing.join("; ").into()) };
         ran.observed_by = Some(Observer::PlugIn);
         (ran, less)
     }
@@ -898,7 +899,7 @@ mod tests {
     /// The records name it, so another one would compile the whole project once.
     #[test]
     fn what_a_module_asks_has_the_digest_that_the_engine_gives_the_json_value() {
-        let doubt = Complete::No("a \"doubt\" about \u{e9}\n".to_owned());
+        let doubt = Complete::No("a \"doubt\" about \u{e9}\n".into());
         let asks =
             vec![own("inputs", "A.\u{ab}b c\u{bb}"), own("toolchain", ""), Question::File("A/b \\ c.lean".to_owned())];
         for complete in [doubt, Complete::Unsaid, Complete::Yes] {
