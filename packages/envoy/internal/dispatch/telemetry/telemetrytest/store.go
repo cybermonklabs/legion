@@ -559,7 +559,7 @@ func (h *AckHold) ReleaseWhenDeliveredAgain(t testing.TB, name string, held []Me
 		t.Fatalf("%s: no insert of the %d held messages reached the hold by %s, so nothing keeps the reader from acknowledging them before the stream delivers them again\n%s",
 			name, len(held), deadline.Format(time.RFC3339), s.readerState(t, subjectsOf(held)))
 	}
-	h.setFirstWait(t, after)
+	h.setFirstWait(t, 10*time.Minute)
 	byDurable := map[durable][]Message{}
 	for _, message := range held {
 		d := durableOf(s, message.Subject)
