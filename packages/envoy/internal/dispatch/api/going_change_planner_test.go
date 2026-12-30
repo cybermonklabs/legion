@@ -55,7 +55,32 @@ func (s scriptedTitles) Write(context.Context, string, string) (string, int, err
 
 func startChangePlanner(t *testing.T, served *server, first *scriptedDecisions, titles string, limit ...func(*AgentListener)) *atomic.Pointer[scriptedDecisions] {
 	t.Helper()
-	var current atomic.Pointer[scriptedDecisions]
+	current := scriptChangeModels(t, served, first, titles)
+	runChangePlanner(t, served, limit...)
+	return current
+}
+
+func runChangePlanner(t *testing.T, served *server, limit ...func(*AgentListener)) {
+	t.Helper()
+	ctx, stop := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	planner := served.changePlanner(ctx)
+	for _, set := range limit {
+		set(planner)
+	}
+	go func() {
+		defer close(stopped)
+		planner.planChanges(ctx)
+	}()
+	testcleanup.Add(t, func() {
+		stop()
+		testwait.ReceiveInCleanup(t, "the change planner to stop", stopped)
+	})
+}
+
+func scriptChangeModels(t *testing.T, served *server, first *scriptedDecisions, titles string) *atomic.Pointer[scriptedDecisions] {
+	t.Helper()
+	current := new(atomic.Pointer[scriptedDecisions])
 	current.Store(first)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		script := current.Load()
@@ -117,21 +142,7 @@ func startChangePlanner(t *testing.T, served *server, first *scriptedDecisions, 
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
 	}}}
 	served.deps.ChangeWriter = scriptedTitles(titles)
-	ctx, stop := context.WithCancel(t.Context())
-	stopped := make(chan struct{})
-	planner := served.changePlanner(ctx)
-	for _, set := range limit {
-		set(planner)
-	}
-	go func() {
-		defer close(stopped)
-		planner.planChanges(ctx)
-	}()
-	testcleanup.Add(t, func() {
-		stop()
-		testwait.ReceiveInCleanup(t, "the change planner to stop", stopped)
-	})
-	return &current
+	return current
 }
 
 func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {

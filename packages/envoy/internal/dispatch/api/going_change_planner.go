@@ -120,7 +120,6 @@ type changeWork struct {
 	lastTry bool
 	sources goingSourceList
 	filed   string
-	spec    string
 }
 
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {
@@ -404,7 +403,7 @@ func changeEnding(err error) (state, reason string) {
 	var unfiled goingFilingFailed
 	switch {
 	case errors.As(err, &unfiled):
-		return agentwire.StateFailed, unfiled.Error()
+		return agentwire.StateFailed, unfiled.code
 	case errors.Is(err, context.DeadlineExceeded):
 		return agentwire.StateFailed, goingModelCallTime
 	case errors.As(err, &fault):

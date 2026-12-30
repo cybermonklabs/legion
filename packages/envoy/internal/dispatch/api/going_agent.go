@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -504,6 +503,9 @@ var goingEndWords = map[string]string{
 	goingModelContentFilter:        "the model's content filter stopped this change",
 	goingModelFailed:               "the model call failed",
 	goingAgentKilled:               "the work on this run stopped",
+	goingNewIssueNotFiled:          "Dispatch did not create the issue",
+	goingNewIssueDuplicate:         "Dispatch found an open issue like it in the project, so it created none",
+	goingNewIssueSourceGone:        "you can no longer read a record that the issue was written from, so Dispatch created none",
 }
 
 func goingEndReason(code string) (string, bool) {
@@ -512,9 +514,6 @@ func goingEndReason(code string) (string, bool) {
 		return "", true
 	case goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded:
 		return goingGrantEnded{Reason: code}.Error(), true
-	}
-	if strings.HasPrefix(code, goingNewIssueNotFiled+": ") {
-		return code, true
 	}
 	words, known := goingEndWords[code]
 	if !known {

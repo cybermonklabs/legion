@@ -93,6 +93,7 @@ var goingReadSources = map[string]goingReadRows{
 	"/api/v2/artifacts/{id}":                   {kind: sourceDocument, id: "id"},
 	"/api/v2/artifacts/{id}/versions/{number}": {kind: sourceDocument, id: "artifact_id"},
 	"/api/v2/search-results":                   {id: "id"},
+	"/api/v2/references":                       {unheld: true},
 }
 
 var goingFreeText = map[string]bool{"title": true, "name": true, "body": true, "question": true, "snippet": true,

@@ -1,10 +1,26 @@
 package changeplan
 
-import "testing"
+import (
+	"slices"
+	"strings"
+	"testing"
+)
 
-func TestAFiledIssueGoesUnderThePagesIssueUnlessTheAnswerIsClear(t *testing.T) {
+func filedOrAsked(t *testing.T, outcome Outcome) string {
+	t.Helper()
+	if outcome.Proposal == nil {
+		return outcome.Question
+	}
+	if len(outcome.Proposal.Changes) != 1 {
+		t.Fatalf("outcome = %+v, want one create", outcome)
+	}
+	return string(outcome.Proposal.Changes[0].Arguments)
+}
+
+func TestAFiledIssueGoesUnderThePagesIssueWhenTheWordsNameNoOtherParent(t *testing.T) {
 	t.Parallel()
 	const written = `{"title":"Write down the rota","spec":""}`
+	const asked = "Which issue should hold the new issue: DEMO-16, DEMO-24 or none?"
 	for name, tc := range map[string]struct {
 		words   string
 		choices map[string]string
@@ -18,9 +34,10 @@ func TestAFiledIssueGoesUnderThePagesIssueUnlessTheAnswerIsClear(t *testing.T) {
 		"a clear none files it on its own": {"the rota is nowhere written down, as its own issue",
 			map[string]string{"parent:$0": none}, nil, map[string]bool{"parent:$0": true},
 			`{"project":"DEMO","title":"Write down the rota"}`},
-		"an unsure other issue keeps the page's issue": {"the rota is nowhere written down, under DEMO-16",
-			map[string]string{"parent:$0": "DEMO-16"}, map[string]bool{"parent:$0": true}, nil,
-			`{"parent":"DEMO-24","project":"DEMO","title":"Write down the rota"}`},
+		"an unsure answer to words that name another issue asks": {"the rota is nowhere written down, under DEMO-16",
+			map[string]string{"parent:$0": "DEMO-16"}, map[string]bool{"parent:$0": true}, nil, asked},
+		"an unsure none to words that name another issue asks": {"the rota is nowhere written down, under DEMO-16",
+			map[string]string{"parent:$0": none}, map[string]bool{"parent:$0": true}, nil, asked},
 		"a clear other issue holds it": {"the rota is nowhere written down, under DEMO-16",
 			map[string]string{"parent:$0": "DEMO-16"}, nil, map[string]bool{"parent:$0": true},
 			`{"parent":"DEMO-16","project":"DEMO","title":"Write down the rota"}`},
@@ -33,15 +50,102 @@ func TestAFiledIssueGoesUnderThePagesIssueUnlessTheAnswerIsClear(t *testing.T) {
 	} {
 		source := scripted{issues: board(demo("DEMO-24", nil), demo("DEMO-16", nil)), titles: written,
 			choices: tc.choices, unsure: tc.unsure, leans: tc.leans}
-		outcome, spec, err := File(t.Context(), source, Request{Words: tc.words, Issue: "DEMO-24", Project: "DEMO"})
-		if err != nil || outcome.Proposal == nil || len(outcome.Proposal.Changes) != 1 {
-			t.Fatalf("%s: outcome = %+v, %v; want one create", name, outcome, err)
+		outcome, filing, err := File(t.Context(), source, Request{Words: tc.words, Issue: "DEMO-24", Project: "DEMO"})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
 		}
-		if got := string(outcome.Proposal.Changes[0].Arguments); got != tc.want {
-			t.Errorf("%s: create = %s, want %s", name, got, tc.want)
+		if got := filedOrAsked(t, outcome); got != tc.want {
+			t.Errorf("%s: filed or asked %s, want %s", name, got, tc.want)
 		}
-		if spec != "" {
-			t.Errorf("%s: spec = %q, want none", name, spec)
+		if filing.Spec != "" {
+			t.Errorf("%s: spec = %q, want none", name, filing.Spec)
+		}
+	}
+}
+
+func TestFilingAsksForTheProjectUnlessTheAnswerIsClear(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		unsure, leans map[string]bool
+		want          string
+	}{
+		"an unsure project": {map[string]bool{"project:$0": true}, nil, "Which project should hold the new issue: DEMO or OPS?"},
+		"a clear project":   {nil, map[string]bool{"project:$0": true}, `{"project":"OPS","title":"Write down the rota"}`},
+	} {
+		source := scripted{titles: `{"title":"Write down the rota","spec":""}`,
+			choices: map[string]string{"project:$0": "OPS"}, unsure: tc.unsure, leans: tc.leans}
+		outcome, _, err := File(t.Context(), source, Request{Words: "the rota for DEMO or OPS is nowhere written down"})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := filedOrAsked(t, outcome); got != tc.want {
+			t.Errorf("%s: filed or asked %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+func TestAWrittenFactThatNeitherTheWordsNorTheRecordsGiveIsNeverFiled(t *testing.T) {
+	t.Parallel()
+	const (
+		words     = "the night watch on DEMO-24 needs 3 more people by Friday, ask ana@example.com"
+		paragraph = "The watch changes at 06:00 on the pier."
+		ref       = "dispatch://DEMO-24/spec#b-0199e2a0-1111-7000-8000-000000000001"
+		title     = "Find 3 more people for the night watch"
+		spec      = "The night watch on DEMO-24 needs 3 more people by Friday. Ask ana@example.com.\n\n" +
+			"From DEMO-24 (\"Watch rota\"), owned by Rowan Pike:\n\n> The watch changes at 06:00 on the pier."
+		question = "What should the title of the new issue be?"
+		leftOut  = "Left out: the spec, which says what neither your words nor the records I read say"
+	)
+	owner := "Rowan Pike"
+	page := demo("DEMO-24", func(issue *Issue) { issue.Title, issue.Assignee = "Watch rota", &owner })
+	for name, tc := range map[string]struct {
+		title, spec string
+		asks, keeps bool
+		judged      string
+	}{
+		"what the words and the records say":       {title, spec, false, true, ""},
+		"an issue key in the title":                {"Fix DEMO-999 by 2099-01-01", spec, true, false, ""},
+		"a date in the title":                      {"Find 3 more people by Monday", spec, true, false, ""},
+		"a person the judgment finds in the title": {"Mallory needs 3 more people", spec, true, false, "unsaid:title"},
+		"an issue key in the spec":                 {title, strings.Replace(spec, "From DEMO-24", "From DEMO-99", 1), false, false, ""},
+		"a number in the spec":                     {title, strings.Replace(spec, "needs 3 more", "needs 4 more", 1), false, false, ""},
+		"a spelled number in the spec":             {title, spec + "\n\nIt has lacked people for seven weeks.", false, false, ""},
+		"a day in the spec":                        {title, strings.Replace(spec, "by Friday", "by Saturday", 1), false, false, ""},
+		"a month in the spec":                      {title, spec + "\n\nIt started in March.", false, false, ""},
+		"a person inside a sentence of the spec":   {title, strings.Replace(spec, "Ask ana@example.com", "Ask Mallory", 1), false, false, ""},
+		"a person the judgment finds in the spec":  {title, spec + "\n\nMallory raised it.", false, false, "unsaid:spec"},
+		"an address in the spec":                   {title, strings.Replace(spec, "ana@example.com", "bob@example.com", 1), false, false, ""},
+		"a handle in the spec":                     {title, spec + "\n\nCc @mallory.", false, false, ""},
+	} {
+		var notes []string
+		source := scripted{issues: board(page), notes: &notes, yes: map[string]bool{tc.judged: tc.judged != ""},
+			titles: string(encoded(map[string]string{"title": tc.title, "spec": tc.spec}))}
+		outcome, filing, err := File(t.Context(), source, Request{Words: words, Issue: "DEMO-24", Project: "DEMO",
+			Blocks: []Block{{Ref: ref, Text: paragraph}}})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		switch {
+		case tc.asks:
+			if outcome.Proposal != nil || outcome.Question != question {
+				t.Errorf("%s: outcome = %+v, want the question %q", name, outcome, question)
+			}
+			continue
+		case outcome.Proposal == nil:
+			t.Errorf("%s: asked %q, want the issue filed", name, outcome.Question)
+			continue
+		}
+		if got := filedOrAsked(t, outcome); !strings.Contains(got, `"title":"`+tc.title+`"`) {
+			t.Errorf("%s: create = %s, want the title %q", name, got, tc.title)
+		}
+		if tc.keeps && (filing.Spec != tc.spec || slices.Contains(notes, leftOut)) {
+			t.Errorf("%s: spec = %q, notes %q; want the written spec kept", name, filing.Spec, notes)
+		}
+		if !tc.keeps && (filing.Spec != "" || !slices.Contains(notes, leftOut)) {
+			t.Errorf("%s: spec = %q, notes %q; want the spec left out with %q", name, filing.Spec, notes, leftOut)
+		}
+		if want := []string{"DEMO-24", ref}; !slices.Equal(filing.Sources, want) {
+			t.Errorf("%s: the filing was written from %v, want %v", name, filing.Sources, want)
 		}
 	}
 }

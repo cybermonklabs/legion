@@ -44,14 +44,19 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		if err != nil {
 			return 0, err
 		}
+		filed, err := goingFiledPlan(ctx, tx, run.ID)
+		if err != nil {
+			return 0, err
+		}
+		if filed {
+			if err := goingFilingProposal(ctx, tx, run.ID, request.Step, *request.Proposal); err != nil {
+				return 0, err
+			}
+		}
 		var inserted bool
 		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, *request.Proposal, func() (goingplan.Plan, error) {
 			return goingplan.Build(ctx, run, *request.Proposal, backend)
 		})
-		if err != nil {
-			return 0, err
-		}
-		filed, err := goingFiledPlan(ctx, tx, run.ID)
 		if err != nil {
 			return 0, err
 		}
