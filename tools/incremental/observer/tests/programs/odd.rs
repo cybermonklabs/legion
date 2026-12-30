@@ -932,6 +932,51 @@ pub fn main() {
                 }
             });
         }
+        // Opens a pipe by its name in the directory, to read or to write. While that call waits for somebody at the other end, the other
+        // thread goes to another directory, and then it is that one.
+        "waits-beside" => unsafe {
+            must(chdir(c(s(1)).as_ptr()) as _, "chdir");
+            let pipe = c(&format!("{}/{}", s(1), s(3)));
+            must(mkfifo(pipe.as_ptr(), 0o600) as _, "mkfifo");
+            std::thread::scope(|t| {
+                let (one, other) = if s(4) == "reads" { (O_RDONLY, O_WRONLY) } else { (O_WRONLY | O_CREAT, O_RDONLY) };
+                t.spawn(move || must(open(c(s(3)).as_ptr(), one, 0o600) as _, "open"));
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                must(chdir(c(s(2)).as_ptr()) as _, "chdir");
+                must(open(pipe.as_ptr(), other) as _, "open the other end");
+            });
+        },
+        // Reads a file once by its name in the directory, while another thread, or a process that has the same directory, goes back
+        // and forth between two. It says what it read.
+        "reads-beside" => unsafe {
+            let (one, two) = (c(s(2)), c(s(3)));
+            let is_over = std::sync::atomic::AtomicBool::new(false);
+            let goes = || {
+                while !is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                    chdir(one.as_ptr());
+                    chdir(two.as_ptr());
+                }
+            };
+            let read = || println!("{}", std::fs::read_to_string(s(4)).unwrap());
+            must(chdir(one.as_ptr()) as _, "chdir");
+            if s(1) == "thread" {
+                std::thread::scope(|t| {
+                    t.spawn(goes);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    read();
+                    is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+                });
+            } else {
+                let child = must(syscall(SYS_clone, CLONE_FS | SIGCHLD, 0, 0, 0, 0), "clone");
+                if child == 0 {
+                    goes();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                read();
+                kill(child as _, SIGKILL);
+                waitpid(child as _, std::ptr::null_mut(), 0);
+            }
+        },
         // Reads a file so many times by a link that it made to its own directory, while another thread, or a process that has
         // the same directory, goes back and forth between two. It says how often it read which one.
         "beside" => unsafe {
