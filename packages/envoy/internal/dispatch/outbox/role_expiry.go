@@ -260,7 +260,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		resolution, resolveErr := resolveRole(ctx, deps, held.role)
 		resolved := roleResolution{resolution: resolution, err: resolveErr, at: time.Now()}
 		holder := ""
-		if deps.RoleSender != nil || resolved.live() {
+		if deps.RoleSender != nil {
 			holder = resolution.Holder
 		}
 		event, taken, err := eventKeptAgain(ctx, deps, held, holder)

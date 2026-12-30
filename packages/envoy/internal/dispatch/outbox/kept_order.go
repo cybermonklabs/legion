@@ -225,7 +225,7 @@ func giveNextKeptCopy(ctx context.Context, left time.Duration, deps Deps, sender
 	if err != nil {
 		return false, fmt.Errorf("read the drain cursor of role %s's kept lane: %w", role, err)
 	}
-	if cursor.Cursor.ClaimOutstanding(cursor.Written, time.Now) {
+	if cursor.Cursor.ClaimOutstanding(cursor.Written, time.Now) && deps.KeptLanes == nil {
 		return false, errKeptLaneClaimed
 	}
 	known := order.of(role)
@@ -280,7 +280,7 @@ func (f *roleForward) giveKept(deps Deps, sender bus.Sender, role string, kept c
 	kept.KeptAt = new(since.UnixMilli())
 	err := <-f.forward(deps, sender, kept)
 	if errors.Is(err, bus.ErrRefused) {
-		if order.firstRefusal(role, kept.EventID) {
+		if order.firstRefusal(role, kept.EventID) || err != nil {
 			deps.countPublishFailure("refused")
 			slog.Error("dispatch outbox: kept copy refused, so it is sent with its payload left out",
 				"event_id", kept.EventID, "role", role, "holder", f.holder, "error", err)
