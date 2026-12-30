@@ -53,8 +53,8 @@ func everythingIn(account string) *rigStatic {
 func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	t.Parallel()
 	writer := &rigStatic{name: "fixture-clients-writer", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"notifications.>"}, Subscribe: []string{"_INBOX.>"}}}
-	sides, added := storeSides(t, natsLayout(t, natslayout.StepContainment), bus.Stream)
-	r := startStepRig(t, natslayout.StepContainment, nil, "", append(added, writer)...)
+	sides, added := storeSides(t, natsLayout(t, natslayout.StepSession), bus.Stream)
+	r := startStepRig(t, natslayout.StepSession, nil, "", append(added, writer)...)
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
 	notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
 	c := static(t, r.s.url, writer.name, writer.seed)
@@ -403,7 +403,7 @@ var aimedTargets = []aimedTarget{
 // storing there, and a push consumer that delivers to its own inbox.
 func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 	t.Parallel()
-	step := natslayout.StepContainment
+	step := natslayout.StepSession
 	grant := reviewed.CutWriters(string(step))[reviewed.Occupant{Kind: natslayout.KindStatic, User: reviewed.IdentityNonWriter}]
 	require.NotEmpty(t, grant.Publish, "reviewed holds no non-writer grant")
 	nonWriter := &rigStatic{name: "fixture-non-writer", account: natslayout.ClientsAccount, grant: grant}
@@ -547,7 +547,7 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 // reader and a session is placed in a declared account, and the server holds no connection in $G.
 func TestNoUserIsLeftInG(t *testing.T) {
 	t.Parallel()
-	r := startStepRig(t, natslayout.StepContainment, nil, "held")
+	r := startStepRig(t, natslayout.StepSession, nil, "held")
 	var conns []*rigClient
 	for _, name := range []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigHost, rigDaemon} {
 		conns = append(conns, static(t, r.s.url, name, r.hub.seeds[name]))
@@ -564,9 +564,9 @@ func TestNoUserIsLeftInG(t *testing.T) {
 	require.NoError(t, err)
 	conns = append(conns, ch, session)
 	for _, c := range conns {
-		require.NotEqual(t, natslayout.SourceGlobal, r.s.account(t, c.Conn), "a connection left in $G")
+		require.NotEqual(t, natslayout.GlobalAccount, r.s.account(t, c.Conn), "a connection left in $G")
 	}
-	connz, err := r.s.srv.Connz(&natsserver.ConnzOptions{Username: true, Account: natslayout.SourceGlobal})
+	connz, err := r.s.srv.Connz(&natsserver.ConnzOptions{Username: true, Account: natslayout.GlobalAccount})
 	require.NoError(t, err)
 	require.Empty(t, connz.Conns, "the server holds a connection in $G")
 }
@@ -579,7 +579,7 @@ func TestTheHeldOperatorRestoresIntoAStoresAccount(t *testing.T) {
 	t.Parallel()
 	const holder = natslayout.CIStateAccount
 	admin := adminIn(holder)
-	r := startStepRig(t, natslayout.StepContainment, nil, "held", admin)
+	r := startStepRig(t, natslayout.StepSession, nil, "held", admin)
 	store := static(t, r.s.url, admin.name, admin.seed)
 	stream := "KV_" + bus.CIStateBucket
 	restore := "$JS.API.STREAM.RESTORE." + stream
@@ -605,14 +605,14 @@ func TestTheHeldOperatorRestoresIntoAStoresAccount(t *testing.T) {
 // store side's same three requests are answered and its consumer is made.
 func TestAnOperationOfOneAccountThroughAnotherIsRefused(t *testing.T) {
 	t.Parallel()
-	l := natsLayout(t, natslayout.StepContainment)
+	l := natsLayout(t, natslayout.StepSession)
 	sides, added := storeSides(t, l, bus.Stream)
 	probes := map[string]*rigStatic{}
 	for _, account := range []string{natslayout.RoleAccount, natslayout.FanoutAccount, natslayout.ServingAccount, natslayout.ClickHouseAccount} {
 		probes[account] = fixture(reviewed.IdentityReadinessProbe, account)
 		added = append(added, probes[account])
 	}
-	r := startStepRig(t, natslayout.StepContainment, nil, "", added...)
+	r := startStepRig(t, natslayout.StepSession, nil, "", added...)
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
 	notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
 	storeOn(t, side.Conn, "notifications.agent.p1.s1", "sentinel")
@@ -655,7 +655,7 @@ func TestTheCatchupSessionExportAnswersThroughCLIENTS(t *testing.T) {
 	t.Parallel()
 	responder := &rigStatic{name: "fixture-serving-answer", account: natslayout.ServingAccount, grant: natsgrant.Permissions{Publish: []string{"_R_.>"}, Subscribe: []string{native.CatchupPrefix + ">"}}}
 	requester := &rigStatic{name: "fixture-clients-session", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{native.CatchupPrefix + ">"}, Subscribe: []string{"_INBOX.>"}}}
-	r := startStepRig(t, natslayout.StepContainment, nil, "", responder, requester)
+	r := startStepRig(t, natslayout.StepSession, nil, "", responder, requester)
 	serving := static(t, r.s.url, responder.name, responder.seed)
 	_, err := serving.Subscribe(bus.CatchupSessionSubjects, func(m *natsgo.Msg) { _ = m.Respond([]byte("caught up")) })
 	require.NoError(t, err)
@@ -692,7 +692,7 @@ func TestOnlyServingsLiveFramesReachASession(t *testing.T) {
 		added = append(added, publishers[account])
 	}
 	session := &rigStatic{name: "fixture-session", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"_INBOX.>"}, Subscribe: []string{native.CatchupPrefix + ">"}}}
-	r := startStepRig(t, natslayout.StepContainment, &in, "", append(added, session)...)
+	r := startStepRig(t, natslayout.StepSession, &in, "", append(added, session)...)
 	client := static(t, r.s.url, session.name, session.seed)
 	sub, err := client.SubscribeSync(native.CatchupPrefix + "p1.live.>")
 	require.NoError(t, err)
@@ -710,7 +710,7 @@ func TestOnlyServingsLiveFramesReachASession(t *testing.T) {
 	require.Equal(t, natslayout.ServingAccount, string(msg.Data))
 
 	t.Run("no-pattern", func(t *testing.T) {
-		none := newRigHub(t, natslayout.StepContainment)
+		none := newRigHub(t, natslayout.StepSession)
 		publisher := publisherIn(natslayout.ServingAccount)
 		s := startRigServer(t, "layout-no-live", "", withStatic(t, none.text(t, none.layout(t, nil)), publisher, session))
 		client := static(t, s.url, session.name, session.seed)
@@ -1495,7 +1495,7 @@ func TestAPlaceholderInANameCarriesACatchupSession(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := newRigHub(t, natslayout.StepContainment)
+			h := newRigHub(t, natslayout.StepSession)
 			l := h.layout(t, nil)
 			row.change(t, &l)
 			require.True(t, slices.ContainsFunc(verify.Check(verify.InputFor(l, nil)), func(r verify.Refusal) bool {

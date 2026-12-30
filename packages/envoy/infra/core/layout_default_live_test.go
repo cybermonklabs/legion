@@ -25,7 +25,7 @@ func TestTheDefaultRenderAnswersAGUsersJetStreamRequest(t *testing.T) {
 	s := startRigServer(t, "layout-default", "", h.text(t, natslayout.Layout{}))
 	h.startCallout(t, []string{s.url}, "")
 	listener := static(t, s.url, rigListener, h.seeds[rigListener])
-	require.Equal(t, natslayout.SourceGlobal, s.account(t, listener.Conn))
+	require.Equal(t, natslayout.GlobalAccount, s.account(t, listener.Conn))
 	js := rigJetStream(t, listener.Conn)
 	_, err := js.CreateStream(rigContext(t), jetstream.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: jetstream.MemoryStorage})
 	require.NoError(t, err)
@@ -79,7 +79,7 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 		t.Run(entry.kind, func(t *testing.T) {
 			c, err := service(t, s.url, entry.kind, "", "")
 			require.NoError(t, err)
-			require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
+			require.Equal(t, natslayout.GlobalAccount, s.account(t, c.Conn))
 			switch entry.kind {
 			case natsgrant.KindProbe:
 				subject := natsgrant.HoldProbe().Publish[0]
@@ -104,13 +104,13 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Run(natsgrant.KindClickHouse, func(t *testing.T) {
 		c, err := callout.clickHouseClient(t, s.url)
 		require.NoError(t, err)
-		require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
+		require.Equal(t, natslayout.GlobalAccount, s.account(t, c.Conn))
 		completesFirstRequest(t, store, c.Conn, natsgrant.KindClickHouse)
 	})
 	t.Run(natslayout.KindSession, func(t *testing.T) {
 		c, err := callout.sessionClient(t, s.url, "s1")
 		require.NoError(t, err)
-		require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
+		require.Equal(t, natslayout.GlobalAccount, s.account(t, c.Conn))
 		deliver := bus.DeliverSubject("s1")
 		sub, err := c.SubscribeSync(deliver)
 		require.NoError(t, err)
@@ -127,7 +127,7 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 			defer callout.stop(t)
 			c, err := service(t, s.url, natsgrant.KindOperator, "", "")
 			require.NoError(t, err)
-			require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
+			require.Equal(t, natslayout.GlobalAccount, s.account(t, c.Conn))
 			completesFirstRequest(t, store, c.Conn, natsgrant.KindOperator)
 
 			census, err := service(t, s.url, natsgrant.KindOperator, natscred.HoldCensusUser, natsgrant.HoldCensusInbox)

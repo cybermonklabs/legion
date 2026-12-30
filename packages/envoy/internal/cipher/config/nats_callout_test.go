@@ -267,7 +267,6 @@ func TestNATSCalloutSettings(t *testing.T) {
 		"an account that is a prefixed nkey seed":      "acct_" + seed,
 		"an account that is an nkey seed split by '-'": seed[:29] + "-" + seed[29:],
 		"an account that is a URL":                     (&url.URL{Scheme: "nats", User: url.UserPassword("svc", password), Host: "hub-b:4222"}).String(),
-		"the account JetStream sits in":                natslayout.JetStreamAccount,
 	}
 	for name, raw := range accountRefusals {
 		t.Run(name, func(t *testing.T) {
@@ -277,8 +276,35 @@ func TestNATSCalloutSettings(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), NATSAccountVariable) {
 				t.Fatalf("want a refusal naming %s, got %v", NATSAccountVariable, err)
 			}
-			if raw != natslayout.JetStreamAccount && strings.Contains(err.Error(), raw) {
+			if strings.Contains(err.Error(), raw) {
 				t.Fatalf("the refusal prints the value it refused: %v", err)
+			}
+		})
+	}
+	t.Run("the kinds that have changed over", func(t *testing.T) {
+		e := full()
+		cfg, err := Load(env(e))
+		if err != nil || cfg.NATS.ChangedKinds.String() != "" {
+			t.Fatalf("a setting that is not set reads as %q, %v", cfg.NATS.ChangedKinds, err)
+		}
+		e["BROKER_NATS_CHANGED_KINDS"] = " session,daemon "
+		if cfg, err = Load(env(e)); err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.NATS.ChangedKinds; got.String() != "session,daemon" || !got.Has("session") || got.Has("listener") {
+			t.Fatalf("session,daemon reads as %q", got)
+		}
+	})
+	for name, row := range map[string]struct{ value, names string }{
+		"a word that is no kind":           {"session,sessions", `"sessions"`},
+		"the daemons without the sessions": {"daemon", "daemon without session"},
+		"a listener without the daemons":   {"session,listener", "listener without daemon"},
+	} {
+		t.Run("changed kinds with "+name, func(t *testing.T) {
+			e := full()
+			e["BROKER_NATS_CHANGED_KINDS"] = row.value
+			if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_NATS_CHANGED_KINDS") || !strings.Contains(err.Error(), row.names) {
+				t.Fatalf("want a refusal of BROKER_NATS_CHANGED_KINDS that names %s, got %v", row.names, err)
 			}
 		})
 	}
@@ -657,12 +683,15 @@ func TestProtectedConsumerConfigReadsBothLists(t *testing.T) {
 			}
 		})
 	}
-	for _, setting := range []string{"BROKER_NATS_SEED_FILE", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE", NATSAccountVariable, NATSClickHouseIssuerVariable} {
+	for _, setting := range []string{"BROKER_NATS_SEED_FILE", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE", NATSAccountVariable, NATSClickHouseIssuerVariable, natslayout.KindsVariable} {
 		t.Run("partial auth configuration "+setting, func(t *testing.T) {
 			e := validEnv()
 			e[setting] = full()[setting]
-			if setting == NATSAccountVariable {
+			switch setting {
+			case NATSAccountVariable:
 				e[setting] = "CLIENTS"
+			case natslayout.KindsVariable:
+				e[setting] = natslayout.KindSession
 			}
 			if setting == NATSClickHouseIssuerVariable {
 				pair, err := nkeys.CreateAccount()
