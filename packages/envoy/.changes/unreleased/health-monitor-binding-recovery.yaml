@@ -1,4 +1,0 @@
-kind: Fixed
-body: The listener resumes session delivery when its durable binding returns before the health monitor rebuilds it or on a later probe after an unanswered read. Only a confirmed binding on the listener's own delivery subject enables its relays, and the recovery publishes fresh bind evidence without counting a same-process recovery as a binding move.
-custom:
-  Issue: INFRA-9932
