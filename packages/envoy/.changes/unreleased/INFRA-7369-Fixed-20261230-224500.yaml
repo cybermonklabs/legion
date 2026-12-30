@@ -1,5 +1,5 @@
 kind: Fixed
-body: A document no longer waits up to 30 seconds for its block index when two background passes meet at it. The pass that brings references to the current rules marked a document as owing its index even when the block index pass had just indexed it, and only the next block index pass, 30 seconds later, cleared the mark. Until then, reads took the document as not indexed. The mark is now undone when the document has left the queue.
+body: A document that was just indexed no longer counts as not indexed for up to 30 seconds. The pass that brings references to the current rules could mark a document as owing its block index just after the block index pass had indexed it, and only the next block index pass cleared the mark. Until then `GET /api/v2/issues/<key>/tree?view=plan` answered 409 `BLOCK_INDEX_OWED` for an issue above such a plan, and `GET /api/v1/issues/<key>/decisions` could give an answered question a place in its document that was gone. The mark is now taken back when the document has left the queue.
 time: 2026-12-30T22:45:00Z
 custom:
   Issue: INFRA-7369
