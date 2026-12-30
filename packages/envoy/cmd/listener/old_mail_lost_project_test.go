@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -58,10 +60,10 @@ func (r *cipherMailRig) requireCheckedNow(t *testing.T, sessionID string) {
 	}
 }
 
-func (r *cipherMailRig) stopAgents(t *testing.T, ids ...string) {
+func (r *cipherMailRig) stopAgents(t *testing.T, stop func(sessionID, path string) *httptest.ResponseRecorder, ids ...string) {
 	t.Helper()
 	for _, id := range ids {
-		stopSession(t, r.mux, id, "")
+		requireStatus(t, stop(id, "/v1/sessions/"+id), http.StatusOK, "the stop of "+id)
 		testwait.Eventually(t, id+" to be gone with its last projects on its record", func() bool {
 			_, state := r.harness.sessions.Lookup(id)
 			record, recorded := r.deps.known.Get(id)
@@ -154,6 +156,16 @@ func (r *cipherMailRig) requireView(t *testing.T, reader agentReader, agent lost
 
 func TestLosingAProjectShowsItsAgentsToNobodyNew(t *testing.T) {
 	t.Parallel()
+	for _, runsOut := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the agents' entries run out %t", runsOut), func(t *testing.T) {
+			t.Parallel()
+			loseAProjectAndRead(t, runsOut)
+		})
+	}
+}
+
+func loseAProjectAndRead(t *testing.T, runsOut bool) {
+	t.Helper()
 	r := newLostProjectRig(t)
 	registering := lostAgent{"ses_mail_lost_registering", "mail-lost-registering", "legion-priv-priv-11-architect"}
 	claiming := lostAgent{"ses_mail_lost_claiming", "mail-lost-claiming", "legion-priv-priv-12-architect"}
@@ -223,8 +235,9 @@ func TestLosingAProjectShowsItsAgentsToNobodyNew(t *testing.T) {
 	}
 	read("after the removal", true)
 	t.Run("after the removal/the agent itself", func(t *testing.T) {
-		own := r.tokenReader(t, "the agent itself", registering.id, agents[0].token)
-		r.requireView(t, own, registering, agentShown, true)
+		for _, agent := range agents {
+			r.requireView(t, r.tokenReader(t, "the agent itself", agent.id, agent.token), agent.lostAgent, agentShown, true)
+		}
 		const taken = "mail-lost-taken"
 		requireStatus(t, r.claimAs(t, agents[0].token, registering.id, taken), http.StatusOK, "the agent's claim of another public role")
 		if holder := r.holder(t, taken); holder != registering.id {
@@ -253,7 +266,18 @@ func TestLosingAProjectShowsItsAgentsToNobodyNew(t *testing.T) {
 		}
 	})
 
-	r.stopAgents(t, ids...)
+	if runsOut {
+		_, gone := r.harness.sessions.Windows()
+		r.at(t, r.clock.Now().Add(gone+time.Second))
+		for _, id := range ids {
+			if _, state := r.harness.sessions.Lookup(id); state != session.Gone {
+				t.Fatalf("%s is %s, want its entry to have run out", id, state)
+			}
+		}
+		read("run out", false)
+		return
+	}
+	r.stopAgents(t, func(_, path string) *httptest.ResponseRecorder { return r.callDispatch(t, http.MethodDelete, path, "") }, ids...)
 	read("stopped", false)
 	reapFollowedSession(t, r.sessionConsumerRig, ids...)
 	read("stopped and reaped", false)
@@ -310,15 +334,22 @@ func TestAStoppedAgentThatLostItsProjectIsWokenByPublicMailAlone(t *testing.T) {
 				tokens[id] = r.mint(t, id, true)
 				r.register(t, id, tokens[id])
 			}
-			requireStatus(t, r.services(t)["open loopback"](http.MethodPost, subscribeRoute, consumerRegistration(tokenless, "epoch-1", issueWild)), http.StatusOK, "the registration with no token")
-			r.stopAgents(t, before)
+			loopback := r.services(t)["open loopback"]
+			requireStatus(t, loopback(http.MethodPost, subscribeRoute, consumerRegistration(tokenless, "epoch-1", issueWild)), http.StatusOK, "the registration with no token")
+			stop := func(id, path string) *httptest.ResponseRecorder {
+				if id == tokenless {
+					return loopback(http.MethodDelete, path, "")
+				}
+				return r.call(t, http.MethodDelete, tokens[id], path, "")
+			}
+			r.stopAgents(t, stop, before)
 			r.loseProject(t)
 			r.register(t, registering, tokens[registering])
 			requireStatus(t, r.claimAs(t, tokens[claiming], claiming, "mail-lost-wake"), http.StatusOK, "the role claim after the removal")
 			for _, id := range []string{registering, claiming} {
 				r.requireCheckedNow(t, id)
 			}
-			r.stopAgents(t, registering, claiming, tokenless)
+			r.stopAgents(t, stop, registering, claiming, tokenless)
 			ids := []string{before, registering, claiming, tokenless}
 			if reaped {
 				reapFollowedSession(t, r.sessionConsumerRig, ids...)
@@ -418,6 +449,78 @@ func TestAnAgentThatLostItsProjectTakesAPublicRoleWithoutTheKnownSessions(t *tes
 			requireStatus(t, r.claimAs(t, token, id, role), http.StatusOK, "the claim of a public role while the known sessions cannot be read")
 			if holder := r.holder(t, role); holder != id {
 				t.Errorf("%s is held by %q, want %s", role, holder, id)
+			}
+		})
+	}
+}
+
+func TestAnOutsiderNeitherLearnsOfNorStopsAnAgentThatLostItsProject(t *testing.T) {
+	t.Parallel()
+	r := newCipherMailRig(t)
+	const id, role, outsider, instance, unknown = "ses_mail_lost_target", "mail-lost-target", "ses_mail_lost_caller", "authorization", "ses_mail_lost_unknown"
+	register := func(sessionID, token string) {
+		requireStatus(t, r.call(t, http.MethodPost, token, subscribeRoute, marshalled(t, map[string]any{
+			"session_id": sessionID, "title": agentTitle(sessionID), "dir": agentFolder(sessionID), "client_instance_id": instance,
+			"topics": []string{issueWild, "notifications.team.authorization"}, "delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
+		})), http.StatusOK, sessionID+"'s registration")
+	}
+	mutations := authorizationMutations()
+	targets := []string{id}
+	for i := range mutations {
+		targets = append(targets, fmt.Sprintf("%s_%d", id, i))
+	}
+	stand := startSessionStandIn(t, r.url, id, answerDone)
+	tokens := map[string]string{}
+	for _, target := range targets {
+		tokens[target] = r.mint(t, target, true)
+		register(target, tokens[target])
+	}
+	requireStatus(t, r.claimAs(t, tokens[id], id, role), http.StatusOK, "the agent's claim of its public role")
+	r.loseProject(t)
+	for _, target := range targets {
+		register(target, tokens[target])
+		r.requireCheckedNow(t, target)
+	}
+	services := r.services(t)
+	for name, call := range map[string]func(method, path, body string) *httptest.ResponseRecorder{
+		"a caller with no token": services["open loopback"],
+		"the shared key":         services["the shared bearer"],
+		"a token for INFRA":      r.tokenReader(t, "a token for INFRA", outsider, r.mintOutsider(t, outsider, "INFRA")).call,
+	} {
+		tellsNothing := func(what string, answer *httptest.ResponseRecorder) {
+			t.Helper()
+			for _, text := range []string{id, agentTitle(id), agentFolder(id)} {
+				if strings.Contains(answer.Body.String(), text) {
+					t.Errorf("%s reads %q in the answer to %s: %s", name, text, what, answer.Body)
+				}
+			}
+		}
+		sent := call(http.MethodPost, publishRoute, marshalled(t, map[string]any{
+			"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": outsider, "message": "for a public role",
+		}))
+		requireStatus(t, sent, http.StatusOK, name+"'s message to the agent's public role")
+		tellsNothing("its message to the role", sent)
+		if got := stand.receive(t, 1)[0].item.EventID; !strings.Contains(sent.Body.String(), got) {
+			t.Errorf("the agent received %s after %s's message to its role, which answered %s", got, name, sent.Body)
+		}
+		claimed := call(http.MethodPost, "/v1/roles/set", marshalled(t, map[string]any{"session_id": outsider, "role": role, "soft": true}))
+		requireStatus(t, claimed, http.StatusConflict, name+"'s soft claim of the agent's public role")
+		tellsNothing("its soft claim", claimed)
+	}
+	for i, mutation := range mutations {
+		t.Run(mutation.name, func(t *testing.T) {
+			target := targets[i+1]
+			before, filters := mailAuthorizationState(t, r.privateRig, target), mailAuthorizationFilters(t, r.privateRig, target)
+			never := r.callShared(t, mutation.method, mutation.path(unknown), mutation.body(unknown))
+			hidden := r.callShared(t, mutation.method, mutation.path(target), mutation.body(target))
+			if hidden.Code != never.Code || hidden.Body.String() != never.Body.String() {
+				t.Errorf("the shared key gets %d %s for the agent and %d %s for a session nobody has heard of", hidden.Code, hidden.Body, never.Code, never.Body)
+			}
+			if after := mailAuthorizationState(t, r.privateRig, target); !reflect.DeepEqual(after, before) {
+				t.Errorf("the shared key changed the agent from %+v to %+v", before, after)
+			}
+			if after := mailAuthorizationFilters(t, r.privateRig, target); !slices.Equal(after, filters) {
+				t.Errorf("the shared key changed the agent's consumer from %v to %v", filters, after)
 			}
 		})
 	}
