@@ -13,7 +13,7 @@ import (
 
 // HiddenProjectSQL is the condition under which nothing that everybody can read may name the project p: it is private,
 // or its newest switch is not a cancelled one.
-const HiddenProjectSQL = `(p.visibility = 'private' or coalesce((select latest.state <> 'cancelled'
+const HiddenProjectSQL = `(p.visibility = 'private' or coalesce((select latest.state = 'committed'
 	from public.project_privacy_preparations latest where latest.project_key = p.key order by latest.revision desc limit 1), false))`
 
 const meaningVectorPartitionStands = `exists (select from pg_class c
