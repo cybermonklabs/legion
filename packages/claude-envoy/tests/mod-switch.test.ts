@@ -74,7 +74,11 @@ test("a row whose hook Claude Code runs before it answers the append is reported
         origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
         message: { ...message, role: "user" },
       }
-      const another = { ...row, uuid: "row-of-another", origin: { kind: "plugin", name: "another" } }
+      const another = {
+        ...row,
+        uuid: "row-of-another",
+        origin: { kind: "plugin", name: "another" },
+      }
       for (const e of deny === undefined ? [another, row] : [row]) {
         await (hooks.get("session.append") as (...hook: unknown[]) => Promise<unknown>)(
           undefined,
