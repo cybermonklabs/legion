@@ -142,8 +142,8 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
 			return err
 		}
-		if payload.ChildArchitectFailure != nil ||
-			payload.Kind == "worker-died" && payload.Role == claim.RoleArchitect && payload.Claim == "" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
+		// A worker-died an earlier daemon queued carries no failure identity and keeps its old route.
+		if payload.ChildArchitectFailure != nil {
 			if err := r.childArchitectFailureHolds(ctx, tx, issue, tree.root, payload.ChildArchitectFailure); err != nil {
 				return err
 			}
@@ -189,7 +189,7 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 }
 
 func (r *outbox) childArchitectFailureHolds(ctx context.Context, tx pgx.Tx, child, root record.Issue, failure *record.ChildArchitectFailure) error {
-	if failure == nil || failure.Generation != child.Generation || !record.WantsChildArchitect(child) ||
+	if failure.Generation != child.Generation || !record.WantsChildArchitect(child) ||
 		record.Stopped(root) || root.StoppedBy != "" {
 		return errChildArchitectFailureEnded
 	}

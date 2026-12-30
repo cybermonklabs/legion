@@ -96,11 +96,20 @@ func TestAWakeAboutAnArchitectReachesTheArchitectAboveIt(t *testing.T) {
 func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
 	t.Parallel()
 	const root, parent, otherParent, child = "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4"
+	// The worker-died notices an earlier daemon queued for a child's architect name no failed launch:
+	// its claim-failure handler's and its task launch's.
+	legacyFailure := &record.NoticeFailure{Cause: string(supervise.CauseLaunchRefused), Detail: "the launch was repeatedly refused",
+		LaunchFailures: record.FailureBudget{Count: 3, Limit: 3}}
+	claimFailedEarlier := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted, Failure: legacyFailure,
+		Reason: child + "'s own architect failed; its notices come to you until it runs again, and the daemon starts it again at " + child + "'s next phase start"}
+	taskLaunchFailedEarlier := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Failure: legacyFailure,
+		Reason: "Task plan, attempt earlier-attempt, launch 3."}
 	for _, tc := range []struct {
 		name          string
 		parentState   supervise.ClaimState
 		newParent     string
 		childRecovers bool
+		queuedEarlier *record.Notice
 		want          string
 		mayWait       bool
 	}{
@@ -108,6 +117,8 @@ func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
 		{name: "the unavailable parent", parentState: supervise.StateFailed, want: parent, mayWait: true},
 		{name: "the new parent", parentState: supervise.StateReady, newParent: otherParent, want: otherParent},
 		{name: "the child recovered", parentState: supervise.StateReady, childRecovers: true},
+		{name: "a claim failure an earlier daemon queued", parentState: supervise.StateReady, queuedEarlier: &claimFailedEarlier, want: parent},
+		{name: "a task launch failure an earlier daemon queued", parentState: supervise.StateReady, queuedEarlier: &taskLaunchFailedEarlier, want: parent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -128,8 +139,12 @@ func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
 			if _, err := st.PutClaim(ctx, failed); err != nil {
 				t.Fatal(err)
 			}
-			applyFact(t, rig.pool, "supervise", terminalEventID(failed, failed.State),
-				intake.ClaimFailedOf(failed, rig.sup.deps.Limits), rig.engine)
+			if tc.queuedEarlier != nil {
+				enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, child, *tc.queuedEarlier, time.Now()))
+			} else {
+				applyFact(t, rig.pool, "supervise", terminalEventID(failed, failed.State),
+					intake.ClaimFailedOf(failed, rig.sup.deps.Limits), rig.engine)
+			}
 			if n := len(queuedNotices(t, rig.pool)); n != 1 {
 				t.Fatalf("the failed child queued %d notices, want one failure notice", n)
 			}
