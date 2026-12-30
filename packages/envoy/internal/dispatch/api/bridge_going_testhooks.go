@@ -80,6 +80,8 @@ var ServerGoingGrantCallerOnForTest = (*server).GoingGrantCallerOn
 
 var ServerGoingPeopleCandidatesForTest = (*server).goingPeopleCandidates
 
+var ServerGoingPlanReaderForTest = (*server).GoingPlanReader
+
 var ServerGoingReadCandidatesForTest = (*server).goingReadCandidates
 
 var ServerGoingRunSightsForTest = (*server).GoingRunSights
