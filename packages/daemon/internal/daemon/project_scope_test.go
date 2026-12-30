@@ -397,6 +397,29 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 				id, err, rowsOf(t, "LEGION-3"))
 		}
 	})
+	t.Run("EnqueueUnder", func(t *testing.T) {
+		replace := func(row record.OutboxRow) (bool, error) {
+			var queued bool
+			err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				queued, err = records.EnqueueUnder(ctx, tx, row.ID, mustOutboxRow(t, row.Issue, record.MessagePost{Body: "the reason"}, now))
+				return err
+			})
+			return queued, err
+		}
+		foreign := seed(t, status(t, "OTHERPROJECT-30", now))
+		before := rowsOf(t, "OTHERPROJECT-30")
+		if queued, err := replace(foreign); queued || err != nil {
+			t.Errorf("EnqueueUnder of a row keyed OTHERPROJECT-30 = %t, %v; want false and no error", queued, err)
+		}
+		refused(t, record.OutboxKindDispatchMessage, "OTHERPROJECT-30", before)
+		own := seed(t, status(t, "LEGION-30", now))
+		queued, err := replace(own)
+		if got := rowsOf(t, "LEGION-30"); err != nil || !queued || len(got) != 1 ||
+			!strings.HasPrefix(got[0], fmt.Sprintf("%d %s ", own.ID, record.OutboxKindDispatchMessage)) {
+			t.Errorf("EnqueueUnder of the project's own row %d keyed LEGION-30 = %t, %v with the rows %q, want the reason in its place", own.ID, queued, err, got)
+		}
+	})
 	t.Run("ExpediteOutbox", func(t *testing.T) {
 		row := seed(t, status(t, "OTHERPROJECT-4", later))
 		before := rowsOf(t, "OTHERPROJECT-4")
