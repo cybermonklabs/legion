@@ -5619,7 +5619,11 @@ copy_run() {
   copy_seed_finish
   if copy_image_migrated dispatch || [ -n "$SEED_MANIFEST" ]; then
     sql_pod_up "copy: the copy's readiness"
-    copy_ready_all "$(duration_seconds "$SEED_FINISH_TIMEOUT")" copy
+    if copy_image_migrated dispatch; then
+      copy_ready_all "$(duration_seconds "$SEED_FINISH_TIMEOUT")" copy
+    else
+      copy_ready_meaning "$(duration_seconds "$SEED_FINISH_TIMEOUT")" copy
+    fi
     restore_delete
   fi
 
