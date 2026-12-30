@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -115,7 +116,7 @@ const (
 type RequestBody struct {
 	Kind        BodyKind
 	Type        any
-	Arms        map[string]any
+	Arms        map[string]reflect.Type
 	Optional    bool
 	Opaque      string
 	TextChecked bool

@@ -503,7 +503,11 @@ func writtenRendering(written *renderedTree, warm bool, tree pmdoc.ValidDocument
 	return markdown, offsets, nil, err
 }
 
-func (s *Service) applyMargin(ctx context.Context, artifactID string, actor model.Actor, markID string, record map[string]any) error {
+func (s *Service) applyMargin(ctx context.Context, artifactID string, actor model.Actor, markID string, record MarkRecord) error {
+	plain, err := toPlain(record)
+	if err != nil {
+		return err
+	}
 	op, err := s.openLiveOperation(ctx, artifactID)
 	if err != nil {
 		return err
@@ -527,7 +531,7 @@ func (s *Service) applyMargin(ctx context.Context, artifactID string, actor mode
 	margin, err := op.change(func() error {
 		marks := op.fork.GetMap(marksMapName)
 		op.fork.Transact(func(txn *crdt.Transaction) {
-			marks.Set(txn, markID, record)
+			marks.Set(txn, markID, plain)
 		})
 		return nil
 	})
