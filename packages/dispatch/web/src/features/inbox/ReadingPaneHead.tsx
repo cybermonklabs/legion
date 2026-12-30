@@ -5,6 +5,7 @@ import { approvalPillClassName } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { gateStepLabel } from "../issue/gated-steps";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { DocumentLine, type DocumentLineFacts } from "./ApprovalDocumentLine";
 import { type RequestDocument, RequestDocumentList } from "./ApprovalRequestReview";
 import { askIssueKey } from "./ask-name";
 import { gateLineState, gateLineWords } from "./RowMarks";
@@ -19,7 +20,7 @@ const STATE_ROOM: ArtifactApproval = {
   state: "awaiting",
 };
 
-function documentLine(
+function onlyDocumentLine(
   afterDocument: string | undefined,
   documents: readonly RequestDocument[] | undefined,
   gate: readonly ApprovalGateLine[] | undefined
@@ -36,18 +37,22 @@ function documentLine(
 
 export function ApprovalLines({
   afterDocument,
+  documentLine,
   documents,
   gate,
 }: {
   afterDocument?: string | undefined;
+  documentLine?: DocumentLineFacts | undefined;
   documents?: readonly RequestDocument[] | undefined;
   gate: readonly ApprovalGateLine[] | undefined;
 }): ReactNode {
   const after =
-    documents === undefined || documents.length === 0 ? null : (
+    documentLine !== undefined ? (
+      <DocumentLine {...documentLine} />
+    ) : documents === undefined || documents.length === 0 ? null : (
       <RequestDocumentList documents={documents} />
     );
-  const own = documentLine(afterDocument, documents, gate);
+  const own = onlyDocumentLine(afterDocument, documents, gate);
   const lines: readonly DrawnLine[] = own === undefined ? (gate ?? []) : [...(gate ?? []), own];
   if (lines.length === 0) {
     return looseRow(after, "flex w-full min-w-0");

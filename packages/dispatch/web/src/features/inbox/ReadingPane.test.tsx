@@ -868,6 +868,111 @@ test("an approved document shows the approval it follows in place of the actions
   }
 });
 
+function documentLine(): HTMLElement {
+  const line = screen
+    .getByTestId("inbox-pane")
+    .querySelector<HTMLElement>("[data-approval-document-line]");
+  if (line === null) throw new Error("the approval has no document line");
+  return line;
+}
+
+function linksTo(href: string | null): HTMLElement[] {
+  return within(screen.getByTestId("inbox-pane"))
+    .queryAllByRole("link")
+    .filter((link) => link.getAttribute("href") === href);
+}
+
+test("an approval of one document names it on one line beside its state: its name and version as the one link to it, and its age, with no picker and no heading over the text", async () => {
+  await warmMarkdownRenderer();
+  const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
+  const { view } = renderPane({
+    ask: withSpecGate(approvalAsk()),
+    createEditor: recordMarks(latest, []),
+    seed: (client) =>
+      seedDocument(
+        client,
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          versions: [version(4)],
+        }),
+        { 4: latest }
+      ),
+  });
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
+    const pane = screen.getByTestId("inbox-pane");
+    const line = documentLine();
+    expect(line.closest("[data-inbox-approval-line]")).not.toBeNull();
+    const link = within(line).getByRole("link", { name: "spec.md v4" });
+    expect(link.getAttribute("href")).toBe("/issues/CORE-1/artifacts/spec?v=4");
+    expect(line.querySelector("time")?.getAttribute("datetime")).toBe("2026-10-02T00:00:00Z");
+    expect(line.querySelector("[data-approval-marking]")).toBeNull();
+    expect(within(line).queryByRole("button", { name: "Next change" })).toBeNull();
+    expect(within(pane).queryByRole("combobox")).toBeNull();
+    expect(linksTo(link.getAttribute("href"))).toEqual([link]);
+    expect(within(pane).queryByRole("list", { name: "Documents of this request" })).toBeNull();
+    expect(within(pane).queryByRole("heading", { name: /^Version 4/ })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an approval of a document whose earlier version was approved puts its version picker on its line and counts the changes on the change line over the text, with Next change", async () => {
+  await warmMarkdownRenderer();
+  const baseline = "# Plan\n\nThe plan ships behind a flag today.\n";
+  const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
+  const { view } = renderPane({
+    ask: approvalAsk(EARLIER_APPROVAL),
+    createEditor: recordMarks(latest, [], { paintMarks: true }),
+    seed: (client) =>
+      seedDocument(
+        client,
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
+          versions: [version(3), version(4)],
+        }),
+        { 3: baseline, 4: latest }
+      ),
+  });
+
+  try {
+    const pane = screen.getByTestId("inbox-pane");
+    const marking = (): HTMLElement | null =>
+      pane.querySelector<HTMLElement>("[data-approval-marking]");
+    await waitFor(() =>
+      expect(
+        within(marking() ?? pane).getByRole("button", { name: "Next change" })
+      ).toBeDefined()
+    );
+    const line = documentLine();
+    expect(within(line).getByRole("link", { name: "spec.md" })).toBeDefined();
+    expect(within(line).getByRole("combobox", { name: "Version 4" })).toBeDefined();
+    expect(within(pane).getAllByRole("combobox")).toHaveLength(1);
+    expect(line.contains(marking())).toBe(false);
+    expect(marking()?.textContent).toMatch(/^spec\.md v4: 1 change since v3, which .+ approved/);
+    expect(marking()?.hasAttribute("data-pane-stuck-line")).toBe(true);
+    expect(within(pane).queryByRole("heading", { name: /^Version 4/ })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an approval whose document cannot be read draws no document line and keeps its link to the document", async () => {
+  getArtifact.mockRejectedValue(new Error("DOCUMENT_UNLOADABLE"));
+  const { view } = renderPane({ ask: approvalAsk() });
+
+  try {
+    const link = await screen.findByRole("link", { name: "spec.md, version 4" });
+    expect(link.getAttribute("href")).toContain("/spec");
+    expect(
+      screen.getByTestId("inbox-pane").querySelector("[data-approval-document-line]")
+    ).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 function verificationDocument(overrides: Partial<Artifact> = {}): Artifact {
   return document({
     id: "artifact-v",
@@ -1065,7 +1170,7 @@ function paneApproves(): HTMLElement[] {
 async function settledApprovalCard(): Promise<HTMLElement> {
   const pane = screen.getByTestId("inbox-pane");
   await waitFor(() => {
-    expect(approvalItem().querySelector("[data-approval-marking]")).not.toBeNull();
+    expect(approvalItem().querySelector('[aria-label^="Document version"]')).not.toBeNull();
     expect(pane.querySelector("[data-held-foot]")).not.toBeNull();
   });
   return pane;
@@ -1154,7 +1259,7 @@ for (const [shape, row, lead] of UNGATED_ONE_DOCUMENT) {
       });
       expect(state).toHaveAttribute("data-inbox-approval-state", "awaiting");
       expect(state).toHaveTextContent("Awaiting approval");
-      expect<HTMLElement | null>(requestDocumentsHost()).toBe(approvalLine(""));
+      expect<HTMLElement | null>(documentLine().parentElement).toBe(approvalLine(""));
       const question = pane.querySelector("[data-ask-question]");
       if (question === null) throw new Error("the card draws no question");
       const drawnDocument = within(approvalItem()).getByLabelText("Document version 4");
@@ -1191,7 +1296,7 @@ test("an approval of one document no gate line names keeps its state's room on t
     if (room === null) throw new Error("the line keeps no room for the state");
     expect(room.className).toContain("rounded-full");
     expect(room.className).toContain("invisible");
-    expect<HTMLElement | null>(requestDocumentsHost()).toBe(line);
+    expect<HTMLElement | null>(documentLine().parentElement).toBe(line);
 
     await act(async () => read.resolve(phoneSpec("awaiting")));
 
@@ -1275,7 +1380,7 @@ test("on a phone the card of an approved one-document request shows Approved in 
     const line = pane.querySelector("[data-inbox-approval-state]");
     expect(line).toHaveAttribute("data-inbox-approval-state", "approved");
     expect(line).toHaveTextContent("Approved v4");
-    expect(requestDocumentLines()).toEqual(["spec.md v4"]);
+    expect(within(documentLine()).getByRole("link", { name: "spec.md v4" })).toBeDefined();
     expectNoApprovalState(approvalItem());
     expectNoApprovalState(mark);
     expectCard({ approve: false, earlier: true });
@@ -1513,14 +1618,15 @@ test("an approval none of whose documents awaits review opens on its lead docume
   }
 });
 
-test("an approval of a document with one version draws its version picker", async () => {
+test("an approval of a document with one version draws no version picker, and its line names the version", async () => {
   const { view } = renderPane({
     ask: approvalAsk(),
     seed: (client) => seedPhoneSpec(client, "awaiting"),
   });
   try {
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Version 4" })).toBeInTheDocument();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(within(documentLine()).getByRole("link", { name: "spec.md v4" })).toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -1529,8 +1635,9 @@ test("an approval of a document with one version draws its version picker", asyn
 const LINKED_REQUESTS = [
   {
     ask: () => approvalAsk(),
-    links: [["spec.md", "/issues/CORE-1/artifacts/spec?v=4"]],
+    links: [["spec.md v4", "/issues/CORE-1/artifacts/spec?v=4"]],
     seed: (client: QueryClient) => seedPhoneSpec(client, "awaiting"),
+    shownIn: documentLine,
     what: "one document",
   },
   {
@@ -1543,23 +1650,24 @@ const LINKED_REQUESTS = [
       seedTwoDocuments(client);
       seedPhoneSpec(client, "awaiting");
     },
+    shownIn: () => screen.getByRole("list", { name: "Documents of this request" }),
     what: "two documents",
   },
 ];
 
-for (const { ask, links, seed, what } of LINKED_REQUESTS) {
+for (const { ask, links, seed, shownIn, what } of LINKED_REQUESTS) {
   test(`an approval of ${what} links each document in its documents line, and draws no other link to them`, async () => {
     const { view } = renderPane({ ask: ask(), seed });
     try {
       expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-      const list = screen.getByRole("list", { name: "Documents of this request" });
       await waitFor(() =>
         expect(
-          within(list)
+          within(shownIn())
             .getAllByRole("link")
             .map((link) => [link.textContent, link.getAttribute("href")])
         ).toEqual(links)
       );
+      for (const [, href] of links) expect(linksTo(href ?? null)).toHaveLength(1);
       expect(screen.queryByRole("link", { name: /, version \d/ })).toBeNull();
     } finally {
       view.unmount();

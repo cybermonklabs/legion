@@ -1,0 +1,56 @@
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
+
+import type { Version } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
+import {
+  linkHoverText,
+  linkText,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
+import { VersionControl } from "./ApprovalDocumentPicks";
+
+export interface DocumentLineFacts {
+  readonly createdAt: string | undefined;
+  readonly name: string;
+  readonly onPickVersion: (version: number) => void;
+  readonly route: string | undefined;
+  readonly version: number;
+  readonly versions: readonly Version[];
+}
+
+export function DocumentLine({
+  createdAt,
+  name,
+  onPickVersion,
+  route,
+  version,
+  versions,
+}: DocumentLineFacts): ReactNode {
+  const picks = versions.length > 1;
+  const named = picks ? name : `${name} v${version}`;
+  return (
+    <p
+      className={`flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-1 text-xs md:min-h-7 ${textMutedOnSurface}`}
+      data-approval-document-line=""
+    >
+      {route === undefined ? (
+        <span className={`font-medium ${textSecondaryOnSurface}`}>{named}</span>
+      ) : (
+        <Link className={`font-medium underline ${linkText} ${linkHoverText}`} to={route}>
+          {named}
+        </Link>
+      )}
+      {picks ? (
+        <VersionControl className="" onPick={onPickVersion} shown={version} versions={versions} />
+      ) : null}
+      {createdAt === undefined ? null : (
+        <span>
+          {"· "}
+          <Timestamp at={createdAt} />
+        </span>
+      )}
+    </p>
+  );
+}

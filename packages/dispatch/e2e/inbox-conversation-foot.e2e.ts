@@ -12,6 +12,7 @@ import {
 } from "./api";
 import { displayChoice, openDisplayMenu, shutDisplayMenu } from "./filters";
 import { dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
+import { seedApprovalWithMarks } from "./inbox-pane-scroll";
 import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -316,6 +317,90 @@ for (const config of WINDOWS) {
       "line"
     );
     expect(await readersLine(card)).toEqual(place);
+  });
+}
+
+for (const config of WINDOWS) {
+  // SLOW(>=2s): one long approval seeded, then its request read at the top of the column.
+  test(`at ${config.width} px an approval names its document on one line with its state: the name and version as the one link to it, and its age, and the document starts right under that line`, async ({
+    page,
+  }) => {
+    const card = await openItem(page, config, await seedApproval());
+    const documentLine = card.locator("[data-approval-document-line]");
+    const link = documentLine.getByRole("link");
+    await expect(link, "the line's link names the version").toHaveText(/ v1$/);
+    await expect(documentLine.locator("time"), "the line's age").toBeVisible();
+    const state = await boxOf(card.locator("[data-inbox-approval-state]"), "the request's state");
+    const lineBox = await boxOf(documentLine, "the document line");
+    expect(lineBox.top, "the line stands beside the state").toBeLessThan(state.bottom);
+    expect(lineBox.bottom, "the line stands beside the state").toBeGreaterThan(state.top);
+    const href = await link.getAttribute("href");
+    expect(href, "the link opens the document").toBeTruthy();
+    await expect(card.locator(`a[href="${href}"]`), "one link to the document").toHaveCount(1);
+    await expect(
+      card.getByRole("heading", { name: /^Version \d/ }),
+      "no heading names the version again"
+    ).toHaveCount(0);
+    await expect(card.getByRole("combobox"), "one version needs no picker").toHaveCount(0);
+    const first = await boxOf(
+      card.locator("[data-ask-documents] h1").first(),
+      "the document's first line"
+    );
+    expect(
+      first.top - lineBox.bottom,
+      "the document starts right under its line"
+    ).toBeLessThanOrEqual(40);
+  });
+}
+
+for (const config of WINDOWS) {
+  // SLOW(>=2s): an approved version, its edit and a second request seeded, then the line watched from its first drawing.
+  test(`at ${config.width} px an approval whose earlier version was approved puts the version picker on the document's line, counts its changes with Next change on the change line, and the document's line keeps one height from its first drawing to the settled one`, async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const heights: number[] = [];
+      const watched = new WeakSet<Element>();
+      const sizes = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const height = Math.round(entry.target.getBoundingClientRect().height);
+          if (height > 0) heights.push(height);
+        }
+        document.documentElement.dataset.documentLineHeights = heights.join(" ");
+      });
+      new MutationObserver(() => {
+        for (const line of document.querySelectorAll("[data-approval-document-line]")) {
+          if (watched.has(line)) continue;
+          watched.add(line);
+          sizes.observe(line);
+        }
+      }).observe(document, { childList: true, subtree: true });
+    });
+    const seed = await seedApprovalWithMarks();
+    const card = await openItem(page, config, {
+      card: "article[data-ask-card]",
+      row: seed.approvalAskId,
+    });
+    const documentLine = card.locator("[data-approval-document-line]");
+    const marking = card.locator("[data-approval-marking]");
+    await expect(marking).toContainText(/^\S+ v2: 6 changes since v1, which .+ approved/);
+    await expect(
+      documentLine.getByRole("combobox", { name: "Version 2" }),
+      "the version picker stands in the line"
+    ).toBeVisible();
+    await expect(card.getByRole("combobox"), "one version picker").toHaveCount(1);
+    await expect(marking.getByRole("button", { exact: true, name: "Next change" })).toBeVisible();
+    await expect(documentLine.locator("[data-approval-marking]"), "no count on the line").toHaveCount(
+      0
+    );
+    await page.waitForLoadState("networkidle");
+    await twoFrames(page);
+    const heights = (await page.locator("html").getAttribute("data-document-line-heights")) ?? "";
+    expect(heights, "the line was watched from its first drawing").not.toBe("");
+    expect(
+      [...new Set(heights.split(" "))],
+      "one height while read, counted and settled"
+    ).toHaveLength(1);
   });
 }
 

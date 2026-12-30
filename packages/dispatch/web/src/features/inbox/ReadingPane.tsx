@@ -30,7 +30,9 @@ import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
 import { useAgentText } from "../refs/AgentName";
 import { useLoadedEngine } from "../refs/parsed-references";
+import { buildReferencePath, documentRoute } from "../refs/routes";
 import { ApprovalDocumentFloor } from "./ApprovalDocumentFloor";
+import type { DocumentLineFacts } from "./ApprovalDocumentLine";
 import { DOCUMENT_READ_FAILED, DocumentTabs, VersionControl } from "./ApprovalDocumentPicks";
 import {
   ApprovalRequestReview,
@@ -493,6 +495,27 @@ function ApprovalBody({
   const shownName = nameOf(shownId);
   const pickedName = nameOf(pickedId);
   const head = columnHead({ ask, viewer });
+  const shownCreatedAt =
+    shown === undefined
+      ? undefined
+      : (shown.artifact.versions ?? []).find((version) => version.number === shown.version)
+          ?.created_at;
+  const [only] = documents;
+  const documentLine: DocumentLineFacts | undefined =
+    failed || only === undefined || documents.length > 1
+      ? undefined
+      : {
+          createdAt: shownCreatedAt,
+          name: shownName,
+          onPickVersion: (version) => setAsked({ artifactId: shownId, askId: ask.id, version }),
+          route:
+            only.artifact === undefined
+              ? undefined
+              : buildReferencePath(documentRoute(only.artifact, only.document.version)),
+          version: shownVersion ?? only.document.version,
+          versions: shownVersions,
+        };
+  const oneLine = documentLine !== undefined;
 
   return (
     <PaneFrame content={content} head={null} scroller={scroller}>
@@ -506,6 +529,7 @@ function ApprovalBody({
         approvalState={
           <ApprovalLines
             afterDocument={approval.artifact_id}
+            documentLine={documentLine}
             documents={failed ? undefined : documents}
             gate={gate}
           />
@@ -534,7 +558,7 @@ function ApprovalBody({
                 }
                 shown={shownId}
               />
-              {shown === undefined ? null : (
+              {shown === undefined || oneLine ? null : (
                 <VersionControl
                   onPick={(version) =>
                     setAsked({ artifactId: shown.artifact.id, askId: ask.id, version })
@@ -568,23 +592,22 @@ function ApprovalBody({
               ) : (
                 <>
                   {pickOut ? <LoadingSkeleton label={`Opening ${pickedName}`} /> : null}
-                  <MarkingLine
-                    changes={changes}
-                    mark={shownMark}
-                    name={shownName}
-                    onNextChange={offersNextChange ? nextChange : undefined}
-                    version={shown.version}
-                  />
+                  {oneLine && shownMark.read === "settled" && shownMark.approved === undefined ? null : (
+                    <MarkingLine
+                      changes={changes}
+                      mark={shownMark}
+                      name={shownName}
+                      onNextChange={offersNextChange ? nextChange : undefined}
+                      version={shown.version}
+                    />
+                  )}
                   <VersionView
                     artifactId={shown.artifact.id}
                     asks={[]}
                     changeBaseline={changeBaseline}
-                    createdAt={
-                      (shown.artifact.versions ?? []).find(
-                        (version) => version.number === shown.version
-                      )?.created_at
-                    }
+                    createdAt={shownCreatedAt}
                     definePlace={documentPlace(shown.artifact)}
+                    heading={!oneLine}
                     highlight={undefined}
                     issueKey={shown.artifact.issue_key}
                     key={`${shown.artifact.id}:${shown.version}`}

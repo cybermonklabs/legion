@@ -348,6 +348,14 @@ function markingLine(): HTMLElement {
   return line;
 }
 
+function documentLine(): HTMLElement {
+  const line = screen
+    .getByTestId("inbox-pane")
+    .querySelector<HTMLElement>("[data-approval-document-line]");
+  if (line === null) throw new Error("the card draws no document line");
+  return line;
+}
+
 function nextChangeOnLine(): HTMLElement | null {
   return within(markingLine()).queryByRole("button", { name: "Next change" });
 }
@@ -360,6 +368,7 @@ test("stepping from an approval with changes to one with none moves the count an
     await waitFor(() =>
       expect(markingLine().textContent).toContain("spec.md v4: 2 changes since v3")
     );
+    expect(within(documentLine()).getByRole("link", { name: "spec.md" })).toBeInTheDocument();
     expect(nextChangeOnLine()).not.toBeNull();
 
     rerender(notesApproval());
@@ -368,6 +377,7 @@ test("stepping from an approval with changes to one with none moves the count an
     await waitFor(() =>
       expect(markingLine().textContent).toContain("notes.md v2: 0 changes since v1")
     );
+    expect(within(documentLine()).getByRole("link", { name: "notes.md" })).toBeInTheDocument();
     expect(nextChangeOnLine()).toBeNull();
   } finally {
     view.unmount();
@@ -819,7 +829,7 @@ test("a pick of a second document is drawn only once its reviews are read, and t
     await waitFor(() => expect(getArtifactVersion).toHaveBeenCalledWith("artifact-v", 2));
 
     expect(screen.getByRole("status", { name: "Opening verification.md" })).toBeInTheDocument();
-    expectDrawnStands("spec.md v4: 2 changes since v3", ["true", "false"]);
+    expectDrawnStands(["[data-approval-marking]", "spec.md v4: 2 changes since v3"], ["true", "false"]);
     expect(screen.queryByLabelText("Document version 2")).toBeNull();
 
     await act(async () => held.resolve());
@@ -887,7 +897,7 @@ function selectedTabs(): (string | null)[] {
 
 const PICKS = [
   {
-    drawnLine: "spec.md v4: 2 changes since v3",
+    drawnLine: ["[data-approval-marking]", "spec.md v4: 2 changes since v3"],
     drawnTabs: ["true", "false"],
     lands: "Document version 2",
     opening: "Opening verification.md",
@@ -897,7 +907,7 @@ const PICKS = [
     row: twoDocumentApproval,
   },
   {
-    drawnLine: "No change is marked: no earlier version of spec.md was approved",
+    drawnLine: ["[data-approval-document-line] a", "spec.md"],
     drawnTabs: [],
     lands: "Document version 3",
     opening: "Opening spec.md",
@@ -909,11 +919,18 @@ const PICKS = [
   },
 ] as const;
 
-function expectDrawnStands(drawnLine: string, drawnTabs: readonly string[]): void {
+function drawnLineText([selector]: readonly [string, string]): string | null | undefined {
+  return screen.getByTestId("inbox-pane").querySelector(selector)?.textContent;
+}
+
+function expectDrawnStands(
+  drawnLine: readonly [string, string],
+  drawnTabs: readonly string[]
+): void {
   expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
   expect(screen.getByRole("combobox", { name: "Version 4" })).toBeInTheDocument();
   expect(selectedTabs()).toEqual([...drawnTabs]);
-  expect(markingLine().textContent).toContain(drawnLine);
+  expect(drawnLineText(drawnLine)).toContain(drawnLine[1]);
 }
 
 for (const { drawnLine, drawnTabs, lands, opening, pick, picked, press, row } of PICKS) {
@@ -928,7 +945,7 @@ for (const { drawnLine, drawnTabs, lands, opening, pick, picked, press, row } of
 
     try {
       expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-      await waitFor(() => expect(markingLine().textContent).toContain(drawnLine));
+      await waitFor(() => expect(drawnLineText(drawnLine)).toContain(drawnLine[1]));
 
       await press(user);
 
@@ -958,7 +975,7 @@ for (const { drawnLine, drawnTabs, lands, opening, pick, picked, press, row } of
 
     try {
       expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
-      await waitFor(() => expect(markingLine().textContent).toContain(drawnLine));
+      await waitFor(() => expect(drawnLineText(drawnLine)).toContain(drawnLine[1]));
 
       await press(user);
 
@@ -1051,7 +1068,7 @@ test("pressing the drawn document's tab while another is still being read keeps 
     expect(screen.queryByRole("status", { name: "Opening verification.md" })).toBeNull();
     await act(async () => held.resolve());
 
-    expectDrawnStands("2 changes since v3", ["true", "false"]);
+    expectDrawnStands(["[data-approval-marking]", "2 changes since v3"], ["true", "false"]);
     expect(screen.queryByLabelText("Document version 2")).toBeNull();
   } finally {
     view.unmount();

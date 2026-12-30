@@ -37,17 +37,19 @@ export function DocumentTabs({
 }
 
 export function VersionControl({
+  className = "mb-2",
   onPick,
   shown,
   versions,
 }: {
+  className?: string;
   onPick: (version: number) => void;
   shown: number;
   versions: readonly Version[];
 }): ReactNode {
   if (versions.length === 0) return null;
   return (
-    <span className="ds-press mb-2 inline-flex max-w-56 min-w-0">
+    <span className={`ds-press inline-flex max-w-56 min-w-0 ${className}`}>
       {/* biome-ignore lint/plugin/native-control: a native select, which its tests read as an HTMLSelectElement; the design Select opens a popup list, which changes how a version is chosen */}
       <select
         aria-label={`Version ${shown}`}
