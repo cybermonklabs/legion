@@ -138,7 +138,9 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		ghroute.PrintRefusal(stderr, err)
 		return 2
 	}
+	call.mu.Lock()
 	call.command = strings.Join(target.Command, " ")
+	call.mu.Unlock()
 	if target.Owner != "" && target.Repo != "" {
 		call.repository = target.Owner + "/" + target.Repo
 	}

@@ -37,6 +37,10 @@ func callerRuleAlternative(rule core.Caller) core.ScopeRule {
 	return core.CallerKindFactsOf(rule.Kind).Alternative
 }
 
+func callerRuleRaisesFence(rule core.Caller) bool {
+	return core.CallerKindFactsOf(rule.Kind).FenceRefuses != nil
+}
+
 func callerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []string {
 	var refused []string
 	refuse := func(name string, rule core.CallerRule) {
@@ -75,6 +79,8 @@ func callerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []stri
 		switch {
 		case facts.SocketGate != nil:
 			refused = append(refused, name+": its caller rule is "+kind+", a socket's rule, whose gate no row of the table mounts")
+		case facts.FenceRefuses != nil && route.Method == http.MethodGet:
+			refused = append(refused, name+": its caller rule is "+kind+", whose gate stands where a write's fence check does, and it is a read")
 		case facts.Path != "" && !core.PatternNames(route.Pattern, facts.Path):
 			refused = append(refused, name+": its caller rule is "+kind+", whose gate reads {"+facts.Path+"}, and its path names none")
 		case facts.NoCredential && (route.Method != http.MethodGet || len(route.Authorities) > 0 || core.KeyedMethod(route) || route.IDs != nil && core.Resolves(*route.IDs)):

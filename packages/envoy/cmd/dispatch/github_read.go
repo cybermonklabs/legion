@@ -6,8 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -49,7 +48,7 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 			problems.invalid(gitHubReadRepositorySetting, fmt.Errorf("%s: invalid GitHub comparison repository: %w", gitHubReadRepositorySetting, err))
 		}
 	}
-	if service != "" && !record.ValidService(service) {
+	if service != "" && !cipherclient.ValidService(service) {
 		problems.invalid(gitHubReadServiceSetting, fmt.Errorf("%s: %w", gitHubReadServiceSetting, cipherclient.ErrInvalidPodService))
 	}
 	repoRefused := problems.has(gitHubReadRepositorySetting)
