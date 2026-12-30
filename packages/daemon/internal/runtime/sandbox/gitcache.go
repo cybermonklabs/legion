@@ -1,9 +1,12 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -19,6 +22,7 @@ func gitCacheRepository(base string, repo ghrepo.Repository) string {
 
 type clientCA struct {
 	name, configMap, secretKey string
+	file                       string
 }
 
 var (
@@ -26,7 +30,27 @@ var (
 	latticeWorkspaceCA  = clientCA{name: "Lattice", configMap: latticeClientConfigMap, secretKey: latticeCASecretKey}
 )
 
+const systemCABundlePath = "/etc/ssl/certs/ca-certificates.crt"
+
+func (r *Runtime) latticeClientCA() clientCA {
+	certificate := latticeWorkspaceCA
+	if lattice := r.sandboxConfig.Lattice; lattice != nil && lattice.UseSystemCA {
+		certificate.file = cmp.Or(lattice.systemCAFile, systemCABundlePath)
+	}
+	return certificate
+}
+
 func (r *Runtime) readClientCA(ctx context.Context, certificate clientCA) ([]byte, error) {
+	if certificate.file != "" {
+		bundle, err := os.ReadFile(certificate.file)
+		if err != nil {
+			return nil, fmt.Errorf("read the %s CA bundle %s: %w", certificate.name, certificate.file, err)
+		}
+		if !x509.NewCertPool().AppendCertsFromPEM(bundle) {
+			return nil, fmt.Errorf("the %s CA bundle %s holds no PEM certificate", certificate.name, certificate.file)
+		}
+		return bundle, nil
+	}
 	refuse := func(err error) ([]byte, error) {
 		return nil, fmt.Errorf("the %s's CA, %s of ConfigMap %s in namespace %s: %w", certificate.name, gitCacheCAKey, certificate.configMap, r.namespace, err)
 	}

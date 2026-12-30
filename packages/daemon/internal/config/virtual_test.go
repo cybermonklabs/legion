@@ -20,6 +20,9 @@ func TestTheLoaderRefusesAnInvalidLatticeSelection(t *testing.T) {
 		{"server with an invalid port", "{server: 'https://lattice.example:65536'}", "", "server", "https://"},
 		{"server with a query", "{server: 'https://lattice.example?x=1'}", "", "server", "https://"},
 		{"server over HTTP", "{server: 'http://lattice.example'}", "", "server", "https://"},
+		{"unknown CA source", "{ca: custom}", "", "ca", ""},
+		{"empty CA source", "{ca: ''}", "", "ca", ""},
+		{"boolean CA source", "{ca: false}", "", "ca", ""},
 		{"duplicate repository", "{server: 'https://lattice.example', repositories: [acme/widgets, Acme/Widgets]}", "", "repositories", "once"},
 		{"invalid repository", "{server: 'https://lattice.example', repositories: [acme/widgets/extra]}", "", "repositories", `"owner/name"`},
 		{"selected virtual issue", "{server: 'https://lattice.example', repositories: [acme/widgets]}",
@@ -46,6 +49,30 @@ func TestTheLoaderAcceptsLatticeWhenVirtualSelectsNothing(t *testing.T) {
 	const settings = "      lattice: {server: 'https://lattice.example:8443', repositories: [Acme/Widgets]}\n      virtual: {}\n"
 	if _, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+settings), noEnv); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTheLoaderReadsTheLatticeCASource(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, ca string
+		system   bool
+	}{
+		{name: "system trust", ca: ", ca: system", system: true},
+		{name: "a null source, as absent", ca: ", ca: null"},
+		{name: "no source"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			settings := "      lattice: {server: 'https://lattice.example:8443', repositories: [Acme/Widgets]" + tc.ca + "}\n"
+			cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+microVMProjectBlock+settings), noEnv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Runtime.Kubernetes.Sandbox.Lattice; got == nil || got.UseSystemCA != tc.system {
+				t.Fatalf("LoadForValidation read the Lattice block as %+v, want system trust %t", got, tc.system)
+			}
+		})
 	}
 }
 

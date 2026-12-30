@@ -458,8 +458,9 @@ runtime:
     #     repositories: [acme/widgets] # owner/name, each once, matched without regard to case.
     #                                  # An empty list turns off this mode. A nonempty list requires empty virtual selectors.
     #                                  # A live pod keeps its workspace mode. Kept microVM volumes stay in use.
-    #                                  # Set ca.crt in the lattice-client ConfigMap in the runtime namespace.
-    #                                  # Grant the daemon's Role get on that ConfigMap in the core API group.
+    #     ca: system                   # optional: copy /etc/ssl/certs/ca-certificates.crt from the daemon.
+    #                                  # When omitted, set ca.crt in the lattice-client ConfigMap in the runtime namespace
+    #                                  # and grant the daemon's Role get on that ConfigMap in the core API group.
     # repository_cache:                # the cache pod of each repository a live record names, which every issue pod's feed is
     #   volume: 20Gi                   # filled from before GitHub is asked for the rest: the cache's own volume,
     #   refresh_minutes: 10            # holding a bare clone; how often it fetches GitHub; how long it outlives

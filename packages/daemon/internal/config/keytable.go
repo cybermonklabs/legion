@@ -1075,9 +1075,11 @@ var nestedKeys = []memberGroup{
 	}},
 	{Path: latticeKey, Members: []member{
 		{Name: "server", Default: "none", RequiredBy: "when `repositories` names a repository",
-			Description: "The Lattice HTTPS origin (`https://host` or `https://host:port`). The pod trusts the certificate authority in ConfigMap `lattice-client`."},
+			Description: "The Lattice HTTPS origin (`https://host` or `https://host:port`)."},
 		{Name: "repositories", Default: "`[]`", RequiredBy: "no",
 			Description: "Repositories in `owner/name` form, each named once and compared without regard to case."},
+		{Name: "ca", Default: "ConfigMap `lattice-client`", RequiredBy: "no",
+			Description: "Set `system` to trust the daemon's certificate bundle at `/etc/ssl/certs/ca-certificates.crt`. If omitted, the daemon uses one PEM certificate authority from `ca.crt` in the `lattice-client` ConfigMap."},
 	}},
 }
 

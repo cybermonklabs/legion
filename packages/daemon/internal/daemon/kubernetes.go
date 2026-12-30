@@ -403,7 +403,7 @@ func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 			LazyListing: v.Listing == config.VirtualListingLazy, GitCache: v.GitCache, WarmPool: v.WarmPool}
 	}
 	if l := c.Lattice; l != nil {
-		settled.Lattice = &sandbox.Lattice{Server: l.Server, Repositories: l.Repositories}
+		settled.Lattice = &sandbox.Lattice{Server: l.Server, Repositories: l.Repositories, UseSystemCA: l.UseSystemCA}
 	}
 	return settled, nil
 }

@@ -9,6 +9,9 @@ body: |-
   Live pods keep the workspace mode they started with.
   Set `ca.crt` in the `lattice-client` ConfigMap in the runtime namespace and allow the daemon's
   Role to read that ConfigMap.
+  Set `runtime.kubernetes.sandbox.lattice.ca: system` instead when the server's certificate chains
+  to a public root: the daemon then copies its own system CA bundle into the pod and reads no
+  ConfigMap.
   Daemon API contract entry `20261230042609` covers the new `workspace-init` argument and the worker
   image that reads it.
   The pod restores the issue's last save with `vwsd restore --replace` and runs `jj lattice init`
