@@ -166,6 +166,7 @@ type Service struct {
 	objectPassFinished          atomic.Int64
 	maxPendingItems             int
 	shadowMeasures              shadowMeasureCounts
+	roomItemLimit               int
 	afterEditNoticeIDs          func(ids []string)
 	afterEditNoticeRead         func(artifactID string)
 	rooms                       sync.Map
@@ -194,6 +195,7 @@ type Service struct {
 	afterSettleTreeRead         func(room string, read *pmdoc.Node)
 	beforeSettleVersionRender   func(room string, read *pmdoc.Node, reused bool)
 	afterSettleReconcile        func(room string)
+	afterSettleItemsCounted     func()
 	afterSettleVersionRead      func(room string)
 	afterBlockIndexWrite        func(artifactID string) error
 	afterExcerptRead            func(artifactID string)
@@ -205,7 +207,6 @@ type Service struct {
 	taskProgressTest            *taskProgressTest
 	beforeSettleCommit          func(room string)
 	afterSettleStamp            func(room string)
-	betweenStampWalks           func(room string)
 	afterSettleCommitFailed     func(room string)
 	beforeObserveUpdate         func(room string)
 	afterCreditUpdate           func(room string)
@@ -674,6 +675,7 @@ func New(deps Deps) *Service {
 		roomCap:           roomCap,
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
+		roomItemLimit:     maxUpdateItems,
 		logger:            deps.Logger,
 		safeDeleteHooks:   deps.SafeDeleteHooks,
 		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
@@ -1304,35 +1306,25 @@ func ArtifactVersionEventPayload(
 	return payload
 }
 
-func stampBlockIDs(doc *crdt.Doc, origin any, at, between func(), mint func() string) (*pmdoc.Node, int, []stampedAsk, bool, error) {
+func (s *Service) stampBlockIDs(ctx context.Context, doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
 	return stampBlockIDsWith(func(edit func(*pmdoc.Node) bool) (*pmdoc.Node, error) {
-		return rewriteLiveWith(doc, origin, edit, writeJudged)
-	}, at, between, mint)
+		return rewriteLiveWith(doc, edit, writeJudged, func(rewrite liveRewrite) error {
+			return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
+		})
+	}, at, nil)
 }
 
-func stampBlockIDsWith(rewrite func(edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error), at, between func(), mint func() string) (*pmdoc.Node, int, []stampedAsk, bool, error) {
+func stampBlockIDsWith(rewrite func(edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error), at func(), mint func() string) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
-	moved := false
-	schema := pmdoc.ServedSchema()
 	tree, err := rewrite(func(live *pmdoc.Node) bool {
 		if at != nil {
 			at()
 		}
-		before := askBlockOrder(live)
-		minted = pmdoc.EnsureBlockIDsWith(live, mint)
-		if minted > 0 && len(before) > 0 {
-			if between != nil {
-				between()
-			}
-			after := askBlockOrder(live)
-			if moved = pmdoc.ServedSchema() != schema; !moved {
-				stamped = stampedAskBlocks(before, after)
-			}
-		}
+		minted, stamped = stampAskBlockIDs(live, mint)
 		return minted > 0
 	})
-	return tree, minted, stamped, moved, err
+	return tree, minted, stamped, err
 }
 
 type settlementVersionCredit struct {
@@ -1790,10 +1782,12 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		if s.afterBackfillRead != nil {
 			s.afterBackfillRead(artifactID)
 		}
-		_, minted, stampRenamed, _, err := stampBlockIDs(doc, origin, nil, nil, nil)
-		report.Stamped = minted
-		renamed = stampRenamed
-		return err
+		_, minted, stampRenamed, err := s.stampBlockIDs(backfillCtx, doc, origin, nil)
+		if err != nil {
+			return err
+		}
+		report.Stamped, renamed = minted, stampRenamed
+		return nil
 	})
 	if slot == nil {
 		if err != nil {

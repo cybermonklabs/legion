@@ -203,6 +203,9 @@ func inlineSignature(nodes []*Node) []string {
 			src := attrsOf[ImageAttrs](node.Attrs.Core).Src.Value()
 			label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
 			signature = append(signature, node.Type+"|"+value+"|"+src+"|"+label)
+			if link, linkTitle, linked := imageLink(node); linked {
+				signature = append(signature, link, linkTitle)
+			}
 			lastMarks = "\x00"
 			continue
 		}
