@@ -138,7 +138,7 @@ const readLaneStates = `with latest as (
 			where h.generation = l.generation and h.repo = lower(asked.repo) and h.head_sha = asked.sha and h.cause_kind <> $3),
 		receipts.contexts, receipts.from_status,
 		($4::boolean or ($6::bigint > 0 and exists (select 1 from ci_event_positions
-			where durable=$5 and worker=0 and stream_epoch=$6 and consumer_created=$7 and last_applied_seq >= $8)))
+			where durable=$5 and worker=0 and $7::bigint > 0 and $8::bigint >= 0)))
 	from ` + eachAsked + `
 	left join lateral (
 		select coalesce(array_agg(gap.context order by gap.context), '{}'::text[]) as contexts,
