@@ -301,11 +301,15 @@ test("a decided suggestion whose thread could not be read again says so once, an
     spec: "The quick brown fox",
     title: "Decided, then unreadable",
   });
-  const suggestion = await createComment(issue.key, {
-    anchor: { artifact: "spec", quote: "quick" },
-    body: "Suggested replacement.",
-    suggestion: { replace_with: "swift" },
-  });
+  const suggestion = await createComment(
+    issue.key,
+    {
+      anchor: { artifact: "spec", quote: "quick" },
+      body: "Suggested replacement.",
+      suggestion: { replace_with: "swift" },
+    },
+    agent
+  );
   const alice = await asUser(browser, "alice");
 
   try {
@@ -331,6 +335,10 @@ test("a decided suggestion whose thread could not be read again says so once, an
     const card = threadCard(page, suggestion.id);
     const accept = card.getByRole("button", { name: "Accept suggestion" });
     await expect(accept).toBeVisible();
+    await page
+      .locator(`[data-turn="comment:${suggestion.id}"]`)
+      .getByRole("button", { name: "Expand thread" })
+      .click();
     await rejectSuggestion(suggestion.id, { login: "bob" });
     reads = "refused";
     await accept.press("Enter");
@@ -338,10 +346,14 @@ test("a decided suggestion whose thread could not be read again says so once, an
     await expect(failed).toBeVisible({ timeout: 30_000 });
     await expect(failed, "one failed read is said once").toHaveCount(1);
     await expect(accept, "a decided suggestion offers no Accept, read or not").toHaveCount(0);
-    await expect(
-      conversation.locator(":focus"),
-      "the focus stays in the Conversation once Accept goes"
-    ).toHaveCount(1);
+    await expect(card.getByRole("button", { exact: true, name: "Resolve" })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Cancel reply" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(card.getByRole("button", { name: "Cancel reply" })).toHaveCount(0);
+    expect(
+      (await getComment(suggestion.id)).comment.resolved_by?.id,
+      "a second Enter leaves the decision with the person who made it"
+    ).toBe("bob");
 
     reads = "held";
     const retry = conversation.getByRole("button", { exact: true, name: "Retry" });
