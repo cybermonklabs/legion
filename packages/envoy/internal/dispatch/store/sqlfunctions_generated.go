@@ -290,6 +290,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"search_upkeep_touch_issues":                           {},
 	"search_upkeep_touch_slots":                            {},
 	"search_upkeep_truncated":                              {},
+	"search_upkeep_try_slots":                              {},
 	"search_word_counts_add":                               {},
 	"settle_landed_commit":                                 {},
 	"settle_pull_request_item_claim_marks":                 {},
@@ -304,7 +305,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"workflow_sync_step":                                   {},
 	"workflow_sync_step_link":                              {},
 	"workflow_sync_step_node":                              {},
-	"workflow_task_pull_requests_item_claims":              {},
+	"workflow_task_attempt_keys_write":                     {},
 	"workflow_truncate_step_order":                         {},
 	"workflow_tuples_row_security_propagate":               {},
 }

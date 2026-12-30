@@ -34,6 +34,7 @@ func TestTheMigrationPausesTheKeyFillWhereADatabaseHoldsRows(t *testing.T) {
 		"a session": {"agent_sessions", map[string]any{"id": "held"}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			before := migrationBefore(t, keyFillControlVersion)
 			database := openMigratedTestStore(t, before)
 			if row.table != "" {

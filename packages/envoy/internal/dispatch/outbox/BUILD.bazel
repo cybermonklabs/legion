@@ -173,6 +173,7 @@ go_test(
         "publisher_document_authors_test.go",
         "publisher_expects_reply_test.go",
         "publisher_mentions_test.go",
+        "publisher_node_changed_test.go",
         "publisher_test.go",
         "publisher_thread_follows_test.go",
         "r17_unrelated_session_test.go",

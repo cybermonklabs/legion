@@ -1453,11 +1453,19 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 		Text   string   `json:"text"`
 		Covers []string `json:"covers"`
 	}
-	rows := make([]row, len(windows))
-	ids := make([]string, len(windows))
-	for i, window := range windows {
-		rows[i] = row{Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
-		ids[i] = ownerKey + "#" + window.IDSuffix
+	rows := make([]row, 0, len(windows))
+	ids := make([]string, 0, len(windows))
+	places := make(map[string]int, len(windows))
+	for _, window := range windows {
+		written := row{Suffix: window.IDSuffix, Text: window.Text, Covers: window.Covers}
+		// A block can carry the very id that names a piece of a longer one (itemblocks.Windows), and
+		// one insert cannot write a row twice.
+		if place, named := places[window.IDSuffix]; named {
+			rows[place] = written
+			continue
+		}
+		places[window.IDSuffix] = len(rows)
+		rows, ids = append(rows, written), append(ids, ownerKey+"#"+window.IDSuffix)
 	}
 	payload, err := json.Marshal(rows)
 	if err != nil {

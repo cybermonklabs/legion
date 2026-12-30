@@ -328,7 +328,7 @@ func TestCheckMaintenanceRollbackKeepsTheAccessBeforeIt(t *testing.T) {
 			if before[workflow].private() != test.joined {
 				t.Fatalf("%s before the maintenance migration = %+v, want private=%t", workflow, before[workflow], test.joined)
 			}
-			if err := database.grantVersionTable(t.Context(), database.locking.ForRun()); err != nil {
+			if err := database.grantRunnerTables(t.Context(), database.locking.ForRun()); err != nil {
 				t.Fatal(err)
 			}
 			beforeSchema := schemaDump(t, database.Pool.Config().ConnString())

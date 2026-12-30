@@ -100,12 +100,13 @@ func TestAStopOfTheKeyFillIsKeptInAServerThatEnds(t *testing.T) {
 	ctx, end := context.WithCancel(t.Context())
 	batches := 0
 	fill := keyFill{table: guardedParent, around: func(_ context.Context, batch func() (bool, error)) (bool, error) {
-		if batches++; batches != 4 {
-			return batch()
+		if batches++; batches == 4 {
+			changeRow(t, database, olderServer)
 		}
-		changeRow(t, database, olderServer)
 		done, err := batch()
-		end()
+		if errors.Is(err, ErrKeyFillOlderServer) {
+			end()
+		}
 		return done, err
 	}}
 	requireOlderServerStop(t, database, database.fillKeys(ctx, discardLog, classes, []keyFill{fill}))
@@ -120,6 +121,40 @@ func TestTheKeyFillStopsWhereItCannotReadWhichServersRecordSessions(t *testing.T
 		t.Errorf("without the table the fill answers %v, want %s", err, pgerrcode.UndefinedTable)
 	}
 	contentWant(t, database, `select concat_ws(' ', paused, stopped_because like '%server_process_session_recording%', (select count(*) from guarded_parent where project_key is not null)) from key_fill_control`, "t t 0")
+}
+
+// TestTheGuidesStatementFindsTheProjectOfASessionThatOnlyAMigrationNamed: a migration made the session's row, so the
+// session's first entry is younger than the row, and the server that stored the entry recorded no use.
+func TestTheGuidesStatementFindsTheProjectOfASessionThatOnlyAMigrationNamed(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	fillClock(t, database)
+	fill := func() {
+		t.Helper()
+		if err := database.FillKeys(t.Context(), discardLog); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fill()
+	for _, statement := range []string{
+		`insert into agent_sessions (id, person, target_project_keys) values ('listed', null, '{SEEDA}'), ('migrated', null, '{}'), ('own', 'carol', '{}')`,
+		`insert into events (type, issue_key, seq, actor, payload, notify)
+			select 'issue.updated', 'KEYCASE-1', 2000 + row_number() over (), jsonb_build_object('kind', 'session', 'id', session, 'project', 'SEEDB'), '{}', false
+			from unnest(array['listed', 'migrated', 'own']) session`,
+		`insert into asks (id, issue_key, author, question) values ('9f000000-0000-4000-8000-000000000004', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Which store?')`,
+		`insert into definitions (id, person, ask_id, words, writer, agent_question, agent_answer, agent_answered_at)
+			values ('9f000000-0000-4000-8000-000000000005', 'carol', '9f000000-0000-4000-8000-000000000004', '{store}', 'migrated', 'What is the store?', 'Words of the agent', now())`,
+	} {
+		contentExec(t, database, statement)
+	}
+	const answer = `select concat_ws(' ', target_project_keys @> '{SEEDB}') from definitions where writer = 'migrated'`
+	contentWant(t, database, answer, "f")
+	changeRow(t, database, stepsToBeginAgain(t))
+	fill()
+	contentWant(t, database, answer, "t")
+	contentWant(t, database, `select string_agg(concat_ws(' ', id, coalesce(person, 'nobody'), target_project_keys), ', ' order by id) from agent_sessions where id in ('listed', 'migrated', 'own')`,
+		"listed nobody {SEEDA,SEEDB}, migrated nobody {SEEDB}, own carol {SEEDB}")
 }
 
 func stepsToBeginAgain(t *testing.T) string {
