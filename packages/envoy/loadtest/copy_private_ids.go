@@ -664,7 +664,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err != nil {
 		return nil, err
 	}
-	restoreReadiness, err := pauseTriggers(ctx, tx, copyReadinessTriggers, nil)
+	restoreReadiness, err := pauseTriggers(ctx, tx, nil, nil)
 	if err != nil {
 		return nil, err
 	}
