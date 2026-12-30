@@ -16,6 +16,10 @@ pub struct Plan {
     held_back: Vec<No>,
     /// Whether a unit was taken before one from which it turned out to read had its end.
     took_early: bool,
+    /// Whether no unit waits for those that it comes after ([`Unit::after`]): a status decides each from what lies there now.
+    skips_after: bool,
+    /// The orders that were dropped since [`Plan::dropped`] was asked, each as the unit and the one that it comes after.
+    dropped: Vec<(String, String)>,
 }
 
 /// Which of the units that are ready are decided first.
@@ -34,6 +38,8 @@ enum Rank {
 enum Wait {
     /// It needs it.
     Needs,
+    /// It comes after it, and does not need it ([`Unit::after`]).
+    After,
     /// It reads where the plug-in says that the other one writes ([`Unit::writes`]).
     Said,
     /// It only turned out to read from it.
@@ -55,6 +61,10 @@ struct Planned {
     waits_said: usize,
     /// How many it still waits for from which it only turned out to read.
     waits_to_read: usize,
+    /// How many it still waits for that it comes after.
+    waits_after: usize,
+    /// The units that it comes after, of those that it waits for.
+    after: Vec<No>,
     /// The units that wait for it, and why.
     behind: Vec<(No, Wait)>,
     /// Itself, until it has an end, and the units that it made and that are not settled.
@@ -66,6 +76,17 @@ struct Planned {
 }
 
 impl Plan {
+    /// A plan for a status, in which no unit waits for those that it comes after ([`Unit::after`]).
+    pub fn for_status() -> Self {
+        Self { skips_after: true, ..Self::default() }
+    }
+
+    /// The orders that were dropped since this was asked last, because each would close a circle: the unit, and the one
+    /// that it is decided without waiting for.
+    pub fn dropped(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.dropped)
+    }
+
     /// Adds the units that this one made, or those of the project. `reads` has the units from which each one reads, each
     /// with whether the plug-in says that it writes there ([`Unit::writes`]); else it only turned out so.
     pub fn add(
@@ -90,6 +111,8 @@ impl Plan {
                 waits: 0,
                 waits_said: 0,
                 waits_to_read: 0,
+                waits_after: 0,
+                after: Vec::new(),
                 behind: Vec::new(),
                 open: 1,
                 maker,
@@ -120,11 +143,17 @@ impl Plan {
         for no in added {
             let needs =
                 self.all[no].unit.needs.iter().map(|need| self.number(need)).collect::<Result<BTreeSet<No>>>()?;
+            let after = self.all[no].unit.after.iter().filter(|_| !self.skips_after);
+            let after: BTreeSet<No> = after.filter_map(|other| self.by_name.get(other).copied()).collect();
+            let after: BTreeSet<No> = after.difference(&needs).copied().collect();
             let reads = reads.get(&self.all[no].unit.unit).into_iter().flatten();
             let reads = reads.filter_map(|(unit, said)| Some((*self.by_name.get(unit)?, *said)));
-            let reads: BTreeMap<No, bool> = reads.filter(|(other, _)| !needs.contains(other)).collect();
+            let reads: BTreeMap<No, bool> =
+                reads.filter(|(other, _)| !needs.contains(other) && !after.contains(other)).collect();
             let reads = reads.into_iter().map(|(other, said)| (other, if said { Wait::Said } else { Wait::Reads }));
-            for (other, wait) in needs.iter().map(|need| (*need, Wait::Needs)).chain(reads) {
+            let waits =
+                needs.iter().map(|need| (*need, Wait::Needs)).chain(after.iter().map(|one| (*one, Wait::After)));
+            for (other, wait) in waits.chain(reads) {
                 if self.is_settled(other) || !self.all[other].is_needed || self.made(no, other) {
                     continue;
                 }
@@ -133,10 +162,17 @@ impl Plan {
                 if wait == Wait::Said && self.needs_through(other, no)? {
                     continue;
                 }
+                // An order that closes a circle is dropped: the one that closes it is decided without waiting.
+                if wait == Wait::After && (other == no || self.needs_through(other, no)?) {
+                    self.dropped.push((self.all[no].unit.unit.clone(), self.all[other].unit.unit.clone()));
+                    continue;
+                }
                 self.all[other].behind.push((no, wait));
                 *self.count(no, wait) += 1;
-                if wait != Wait::Needs {
-                    self.all[no].reads.push(other);
+                match wait {
+                    Wait::Needs => {}
+                    Wait::After => self.all[no].after.push(other),
+                    Wait::Said | Wait::Reads => self.all[no].reads.push(other),
                 }
             }
             self.look(no);
@@ -153,12 +189,13 @@ impl Plan {
         std::iter::successors(self.all[no].maker, |no| self.all[*no].maker).any(|one| one == maker)
     }
 
-    /// Whether `unit` needs `other`, itself or through what it needs.
+    /// Whether `unit` needs `other`, or comes after it, itself or through what it needs or comes after.
     fn needs_through(&self, unit: No, other: No) -> Result<bool> {
         let (mut next, mut seen) = (vec![unit], BTreeSet::new());
         while let Some(no) = next.pop() {
-            for need in &self.all[no].unit.needs {
-                let need = self.number(need)?;
+            let after = self.all[no].after.iter().map(|one| Ok(*one));
+            for need in self.all[no].unit.needs.iter().map(|need| self.number(need)).chain(after) {
+                let need = need?;
                 if need == other {
                     return Ok(true);
                 }
@@ -180,6 +217,7 @@ impl Plan {
         let one = &mut self.all[no];
         match wait {
             Wait::Needs => &mut one.waits,
+            Wait::After => &mut one.waits_after,
             Wait::Said => &mut one.waits_said,
             Wait::Reads => &mut one.waits_to_read,
         }
@@ -187,7 +225,7 @@ impl Plan {
 
     fn look(&mut self, no: No) {
         let one = &self.all[no];
-        if one.waits + one.waits_said + one.waits_to_read == 0 && !one.is_decided {
+        if one.waits + one.waits_after + one.waits_said + one.waits_to_read == 0 && !one.is_decided {
             self.ready.push(no);
         }
     }
@@ -195,10 +233,10 @@ impl Plan {
     /// Takes the units that are ready which have the first [`Rank`] that one of them has, at most `most` of them, and the
     /// others stay ready. Where none is ready and nothing runs, units wait for each other, and one of them reads from another
     /// without needing it: these are the units that wait only for what they turned out to read, or, where there is none,
-    /// those that wait also where the plug-in says that another one writes.
+    /// those that wait also where the plug-in says that another one writes. None of them waits for one that it comes after.
     pub fn take(&mut self, is_idle: bool, most: usize) -> Vec<Unit> {
         if self.ready.is_empty() && self.held_back.is_empty() && is_idle {
-            let open = |one: &Planned| one.is_needed && !one.is_decided && one.waits == 0;
+            let open = |one: &Planned| one.is_needed && !one.is_decided && one.waits + one.waits_after == 0;
             let waits = |one: &Planned| open(one) && one.waits_said == 0;
             self.ready = (0..self.all.len()).filter(|no| waits(&self.all[*no])).collect();
             if self.ready.is_empty() {
@@ -276,6 +314,7 @@ impl Plan {
             self.all[no].rank = rank;
             units.extend(self.all[no].unit.needs.iter().filter_map(|need| self.by_name.get(need).copied()));
             units.extend(&self.all[no].reads);
+            units.extend(&self.all[no].after);
         }
     }
 
@@ -363,7 +402,8 @@ impl Plan {
     pub fn waiting(&self) -> impl Iterator<Item = (&str, &str)> {
         let left = self.all.iter().enumerate().filter(|(_, one)| one.is_needed && !one.is_decided);
         left.map(|(no, one)| {
-            let needs = one.unit.needs.iter().filter_map(|need| self.by_name.get(need)).chain(&one.reads);
+            let needs =
+                one.unit.needs.iter().filter_map(|need| self.by_name.get(need)).chain(&one.reads).chain(&one.after);
             let open = needs.copied().find(|other| !self.is_settled(*other) && !self.made(no, *other));
             (one.unit.unit.as_str(), open.map_or("", |open| self.all[open].unit.unit.as_str()))
         })

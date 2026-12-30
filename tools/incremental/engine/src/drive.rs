@@ -195,7 +195,7 @@ pub fn status_from(
 
 fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, Now>> {
     let mut now: BTreeMap<String, Now> = BTreeMap::new();
-    let mut plan = Plan::default();
+    let mut plan = Plan::for_status();
     list(engine, &mut plan, None, wanted)?;
     loop {
         // As in the run, where nothing runs.
@@ -436,6 +436,8 @@ struct Drive<'a, 'b> {
     /// before it ([`Standstill`]).
     did: usize,
     standstill: Standstill,
+    /// The orders by [`Unit::after`] that were dropped and said, so each is said once.
+    dropped: BTreeSet<(String, String)>,
 }
 
 /// How long to wait before a claim is asked for again that another run held.
@@ -496,6 +498,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             told_first: false,
             did: 0,
             standstill: Standstill::default(),
+            dropped: BTreeSet::new(),
         }
     }
 
@@ -556,6 +559,12 @@ impl<'a, 'b> Drive<'a, 'b> {
         let units = list(self.engine, &mut self.plan, maker, self.wanted)?;
         if maker.is_none() {
             self.listed = Some(units);
+        }
+        for (unit, other) in self.plan.dropped() {
+            if self.dropped.insert((unit.clone(), other.clone())) {
+                let why = "which comes after it already, so the two would wait for each other";
+                crate::aside::tell(&format!("{unit} is decided without waiting for {other}, {why}"));
+            }
         }
         Ok(())
     }

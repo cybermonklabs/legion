@@ -282,6 +282,12 @@ pub struct Unit {
     /// The units that must be settled before this one, as far as that is known now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
+    /// The units that it comes after, where they are in the run, and that it does not need: it is decided once each of them
+    /// is settled as with `needs`, after whatever end, with all that its listing removed. One of them without a result keeps
+    /// nothing from it, and a status does not say that it waits for them. Where such an order would close a circle, the
+    /// engine drops it and says which. A name that is not listed orders nothing. No record holds this.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
     /// It makes other units. Once it is settled, the engine asks which, and a unit that needs this one needs them too.
     #[serde(default, skip_serializing_if = "is_false")]
     pub makes: bool,
