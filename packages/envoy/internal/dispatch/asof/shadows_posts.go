@@ -246,7 +246,8 @@ func commentsShadowOf(past, rowsBefore string) string {
 		c.deleted_by as deleted_by,
 		c.replies_to_quote as replies_to_quote,
 		c.replies_to_occurrence as replies_to_occurrence,
-		c.project_key
+		c.project_key, c.target_project_keys, c.target_owner_required, c.target_parties,
+		c.copied_project_keys, c.copied_owner_required, c.copied_parties
 	from public.comments c
 	cross join lateral (` + past + `) p
 	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", rowsBefore) + ` as body) b

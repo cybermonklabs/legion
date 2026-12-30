@@ -151,7 +151,8 @@ func asksShadowOf(handedBack, stateOfEach string) string {
 		(s.payload->>'asked_of_at')::timestamptz as asked_of_at,
 		null::text as node_kind,
 		null::text as node_address,
-		a.project_key
+		a.project_key, a.target_project_keys, a.target_owner_required, a.target_parties,
+		a.copied_project_keys, a.copied_owner_required, a.copied_parties
 	from public.asks a
 	` + stateOfEach
 }
@@ -159,7 +160,9 @@ func asksShadowOf(handedBack, stateOfEach string) string {
 func askFollowersShadow(cut string) string {
 	return `select a.id as ask_id, f.session_id as session_id, f.since as since,
 		null::text as node_kind, null::text as node_address,
-		current_keys.project_key
+		current_keys.project_key, current_keys.target_project_keys,
+		current_keys.target_owner_required, current_keys.target_parties,
+		current_keys.copied_project_keys, current_keys.copied_owner_required, current_keys.copied_parties
 	from public.asks a
 	cross join lateral (` + followsAt(itemID("a.id"), `c.ask_id = a.id`, cut) + `) f
 	left join public.ask_followers current_keys on current_keys.ask_id = a.id and current_keys.session_id = f.session_id

@@ -26,7 +26,9 @@ func artifactsShadow(cut string) string {
 				order by e.seq limit 1) end as role,
 		a.subject_project, a.owner, a.parties,
 		a.writer_project, a.writer_person, a.writer_recorded, a.writer_decides,
-		a.writer_project_known, a.writer_origin, a.recipient_project
+		a.writer_project_known, a.writer_origin, a.recipient_project,
+		a.target_project_keys, a.target_owner_required, a.target_parties,
+		a.copied_project_keys, a.copied_owner_required, a.copied_parties
 	from public.artifacts a
 	left join public.artifact_retirements retirement on retirement.artifact_id = a.id
 	where a.created_at <= ` + cut
@@ -44,7 +46,9 @@ func artifactDeletionsShadow(cut string) string {
 		case when mark.type = 'artifact.removed' then mark.created_at end as deleted_at,
 		case when mark.type = 'artifact.removed' then mark.actor end as deleted_by,
 		(select count(*) from (` + deletions + `) e where e.type = 'artifact.removed' and e.created_at <= ` + cut + `) as delete_count,
-		d.subject_project, d.owner, d.parties
+		d.subject_project, d.owner, d.parties,
+		d.target_project_keys, d.target_owner_required, d.target_parties,
+		d.copied_project_keys, d.copied_owner_required, d.copied_parties
 	from public.artifact_deletions d
 	cross join lateral (
 		select e.type, e.created_at, e.actor from (` + deletions + `) e
@@ -69,7 +73,9 @@ func artifactRetirementsShadow(cut string) string {
 		case when r.last_retired_at <= ` + cut + ` then r.updates_through end as updates_through,
 		case when r.last_retired_at <= ` + cut + ` then r.versions_through
 			else (latest.payload->>'versions_through')::bigint end as versions_through,
-		r.project_key, r.owner, r.parties
+		r.project_key, r.owner, r.parties,
+		r.target_project_keys, r.target_owner_required, r.target_parties,
+		r.copied_project_keys, r.copied_owner_required, r.copied_parties
 	from public.artifact_retirements r
 	join public.artifacts a on a.id = r.artifact_id
 	left join lateral (
