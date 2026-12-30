@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -188,6 +189,7 @@ func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
 		}, asPerson); key != tree.child {
 			t.Fatalf("Dispatch made %s, want the child %s", key, tree.child)
 		}
+		p.release(t, tree)
 		setDispatchStatus(t, p.board.base, tree.child, "todo")
 	}
 	for _, tree := range p.trees {
@@ -198,6 +200,44 @@ func newAdmittedParkRig(t *testing.T, names ...string) *admittedParkRig {
 			state.Issues[tree.child].Tree, state.Issues[tree.child].Phase, worker.role, worker.pid)
 	}
 	return p
+}
+
+func (p *admittedParkRig) release(t *testing.T, tree admittedParkTree) {
+	t.Helper()
+	var architect idleRigRole
+	idleRigEventually(t, "the architect of "+tree.root+" to register its role process", func() bool {
+		architect = p.agents.role(tree.root, string(claim.RoleArchitect))
+		return architect.Registered > 0 && architect.Secret != "" && architect.Session != ""
+	})
+	grant := sessionGrants(t, p.api, architect.Session, architect.Secret, tree.root)
+	markdown := ":::plan_task{#child role=\"tester\" merges=\"false\" issue=\"dispatch://" + tree.child + "\"}\nDo the open child's work under its own issue.\n:::\n"
+	var uploaded struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	dispatchCallAs(t, p.board.base, http.MethodPost, "/api/v1/issues/"+tree.root+"/artifacts",
+		map[string]any{"name": "plan.md", "content": markdown}, &uploaded, asPerson)
+	if uploaded.Artifact.ID == "" {
+		t.Fatalf("Dispatch answered the upload of %s's plan with no artifact id", tree.root)
+	}
+	var status int
+	var body []byte
+	idleRigEventually(t, "register_plan of "+tree.root+"'s plan "+uploaded.Artifact.ID, func() bool {
+		status, body = p.api.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+			GrantID: grant(), Issue: tree.root, ArtifactID: uploaded.Artifact.ID, Version: 1}, false)
+		return refusalCode(body) != "VERSION_NOT_IN_DISPATCH"
+	})
+	if status != http.StatusOK {
+		t.Fatalf("register_plan by %s's architect session %s binding %s = %d %s, want 200", tree.root, architect.Session, tree.child, status, answerNote(body))
+	}
+	var snapshot dispatch.WorkflowSnapshot
+	dispatchCallAs(t, p.board.base, http.MethodGet, "/api/v2/issues/"+tree.child+"/workflow", nil, &snapshot, asPerson)
+	if snapshot.Parent == nil || snapshot.Parent.Issue != tree.root || snapshot.Parent.TaskKey == "" || !snapshot.Open {
+		t.Fatalf("Dispatch's workflow of %s has parent %+v and open %t, want it bound to a task of %s's plan", tree.child, snapshot.Parent, snapshot.Open, tree.root)
+	}
+	t.Logf("released %s: %s's architect session %s registered plan %s, which binds it to task %s; an open child that is not released waits for its plan and its release (workflow/architect_start.go:181)",
+		tree.child, tree.root, architect.Session, uploaded.Artifact.ID, snapshot.Parent.TaskKey)
 }
 
 func (p *admittedParkRig) park(t *testing.T, tree admittedParkTree, write func(*testing.T) (int, []byte), want string, proven, replay bool) {
