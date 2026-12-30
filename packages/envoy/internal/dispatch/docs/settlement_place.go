@@ -208,7 +208,7 @@ func (st *settlement) noteStop(cause error) time.Time {
 	stops := st.limit.stops + 1
 	if err := s.store.Pool.QueryRow(ctx, `
 		insert into doc_settlements_pending as p (artifact_id, last_actor, stops, retry_at)
-		select a.id, (select kept.last_actor from doc_closed_edit_sources kept where kept.artifact_id = a.id), 1, $2
+		select a.id, null::jsonb, 1, $2
 		from artifacts a where a.id = $1
 			and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
 		on conflict (artifact_id) do update set stops = p.stops + 1, retry_at = excluded.retry_at
