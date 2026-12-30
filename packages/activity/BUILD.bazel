@@ -153,6 +153,12 @@ _SHELL_SCRIPTS = glob(
     exclude = _OUTPUTS,
 )
 
+# The route table checks each route path that the package's Markdown names.
+_MARKDOWN = glob(
+    ["**/*.md"],
+    exclude = _OUTPUTS + ["perf/**"] + [pattern for pattern in _SOURCES if pattern.endswith("/**")],
+)
+
 bun_test(
     name = "bun_test",
     size = "small",
@@ -160,7 +166,7 @@ bun_test(
         "Surface tests need a matching server/surfaces/<name>/index.ts. Files without one include " +
         ", ".join(_UNASSIGNED_SURFACE_TESTS),
     ),
-    data = _TEST_DATA + _PERF_SCRIPTS + _SHELL_SCRIPTS + [
+    data = _TEST_DATA + _PERF_SCRIPTS + _SHELL_SCRIPTS + _MARKDOWN + [
         "e2e/scenario.ts",
         "scripts/prepare-comparison-calibration.ts",
     ],

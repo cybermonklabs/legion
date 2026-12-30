@@ -8,8 +8,28 @@ const root = resolve(import.meta.dir, "..");
 const definitions = ["shared/page-markers.ts", "shared/routes.ts"];
 const outputs = new Set(["preview", ".preview-bundle", "dist", "web/dist", ".codegraph"]);
 const codeFile = /\.(?:[cm]?[jt]sx?|html)$/;
-const rootConfigFile = /^[^/]+\.(?:json|toml)$/;
-const isCode = (path: string) => codeFile.test(path) || rootConfigFile.test(path);
+const configFile = /\.(?:json|toml)$/;
+const isCode = (path: string) => codeFile.test(path) || configFile.test(path);
+const otherKinds = new Map<string, string>([
+  [".md", "prose, whose route paths route-table.test.ts checks"],
+  [".sh", "shell, whose requested paths route-table.test.ts checks"],
+  [".css", "style sheets, which page-markers-css.test.ts checks against each class export"],
+  [".py", "test oracles in Python"],
+  [".service", "a systemd unit"],
+  [".timer", "a systemd unit"],
+  [".slice", "a systemd unit"],
+  [".bazel", "the build"],
+  [".bzl", "the build"],
+  [".gitignore", "the files Git leaves out"],
+]);
+const appFolders = ["server/", "web/src/"];
+const isAppCode = (path: string) =>
+  appFolders.some((folder) => path.startsWith(folder)) &&
+  !/\.test\.tsx?$/.test(path) &&
+  !path.includes("/testdata/") &&
+  !path.slice(path.lastIndexOf("/") + 1).includes("fixture");
+const servedPath =
+  /^(?:[a-z][a-z\d+.-]*:\/\/[\w.-]+(?::\d+)?)?(?:\/api(?:\/[^\s?#]+)?|\/healthz)(?:[?#]\S*)?$/;
 
 const commonWords = new Map<string, string>([
   ["first", "a read role, which TypeScript checks as a ReadRole, and a word of prose"],
@@ -74,15 +94,23 @@ function rowsOfTree(): [string, number, string[]][] {
   return rows;
 }
 
-function everyCodeFile(): string[] {
+function everyFile(): string[] {
   const found: string[] = [];
   const pending = ["."];
   for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
     const { folders, files } = entries(directory);
     pending.push(...folders);
-    found.push(...files.filter(isCode));
+    found.push(...files);
   }
   return found.sort();
+}
+
+const everyCodeFile = () => everyFile().filter(isCode);
+
+function kindOf(path: string): string {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  return dot <= 0 ? name : name.slice(dot);
 }
 
 interface Value {
@@ -229,6 +257,17 @@ function scriptStrings(path: string, source: string, firstLine = 1): FileStrings
       if (name && (!ts.isStringLiteralLike(right) || right.text.startsWith("/")))
         strings.built.push({ name, line: lineOf(node) });
     }
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "join" &&
+      ts.isArrayLiteralExpression(node.expression.expression)
+    ) {
+      for (const element of node.expression.expression.elements) {
+        const name = ts.isSpreadElement(element) ? undefined : route(element);
+        if (name) strings.built.push({ name, line: lineOf(node) });
+      }
+    }
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
       const parent = node.parent;
       const joined =
@@ -340,6 +379,10 @@ function findingsOf(path: string, { literals, built }: FileStrings): string[] {
       if (copies(literal) && !(commonWords.has(value) && shared.has(literal.text)))
         findings.push(`${path}:${literal.line} ${JSON.stringify(literal.text)} copies ${name}`);
     }
+    if (isAppCode(path) && servedPath.test(literal.text))
+      findings.push(
+        `${path}:${literal.line} ${JSON.stringify(literal.text)} writes out a served path`
+      );
   }
   for (const { name, line } of built) findings.push(`${path}:${line} builds a path from ${name}`);
   return findings;
@@ -377,6 +420,30 @@ test("the rows read every code file of the package but the definitions, each in 
     count(/\.html$/) > 0,
     count(/^package\.json$/),
   ]).toEqual([true, true, true, 1]);
+});
+
+test("each file of the package is a kind the scan reads or a reviewed other kind", () => {
+  const files = everyFile();
+  expect(files.length).toBeGreaterThan(400);
+  expect(files.filter((path) => !isCode(path) && !otherKinds.has(kindOf(path)))).toEqual([]);
+  expect(
+    [...otherKinds.keys()].filter((kind) => !files.some((path) => kindOf(path) === kind))
+  ).toEqual([]);
+});
+
+test("app code writes out no served path, and tests and fixtures may", () => {
+  expect(names(copiesIn("server/http.ts", 'if (path === "/api/secret") return;'))).toEqual([
+    "path",
+  ]);
+  expect(
+    names(copiesIn("web/src/app.tsx", `const probe = "${markers.apiRoutes.health}";`))
+  ).toEqual(["apiRoutes.health", "path"]);
+  expect(copiesIn("server/http.ts", 'const prefix = "/api/";')).toEqual([]);
+  expect(copiesIn("server/http.test.ts", 'const probe = "/api/secret";')).toEqual([]);
+  expect(copiesIn("server/model/testdata/probe.json", '{ "probe": "/api/secret" }')).toEqual([]);
+  expect(copiesIn("server/surfaces/pulls/rows-fixture.ts", 'const probe = "/api/secret";')).toEqual(
+    []
+  );
 });
 
 test("a copied route or marker is found in each kind of code file and each kind of string", () => {
@@ -429,6 +496,7 @@ test("a path built from a route's path and a suffix is found", () => {
     "const c = `http://localhost${apiRoutes.overviewCheckin}${route}?${params}`;",
     'const d = apiRoutes.timeline + "/" + route;',
     "const e = `http://localhost/api/${path}`;",
+    'const g = [apiRoutes.timeline, "roles"].join("/");',
   ].join("\n");
   // biome-ignore-end lint/suspicious/noTemplateCurlyInString: the source rows end here.
   expect(names(copiesIn("built.ts", built))).toEqual([
@@ -436,6 +504,7 @@ test("a path built from a route's path and a suffix is found", () => {
     "apiRoutes.changeEffect",
     "apiRoutes.changeEffect",
     "apiRoutes.overviewCheckin",
+    "apiRoutes.timeline",
     "apiRoutes.timeline",
   ]);
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the row is source text that writes a template.
@@ -449,7 +518,7 @@ test("prose, longer names, comments, module names and common words elsewhere are
     `const state = useState("${loadingClass}");`,
     `const label = <p aria-label="Loading the ${customWindowOption} window">x</p>;`,
     `const other = "${pendingAttribute}-later";`,
-    `const nested = "${[apiRoutes.timelineRoles, "extra"].join("/")}";`,
+    `const nested = "${markers.apiRoutes.timelineRoles}/extra";`,
     `const sentence = "The ${readHeader} header carries the read's role.";`,
     `const title = "sends ${readHeader} on a read, and no other header";`,
     `// A comment may name ${apiRoutes.timeline} and [${pendingAttribute}].`,

@@ -143,6 +143,7 @@ export function changeEffectRoutes(
   const comparison = defineRoute({
     path: apiRoutes.changeEffect,
     method: "POST",
+    readsStore: true,
     summary: "Compare one repository's delivery measure before and after a change.",
     requestSchema: effectRequestSchema,
     schema: effectResponseSchema,
@@ -192,6 +193,7 @@ export function changeEffectRoutes(
     }),
     defineRoute({
       path: apiRoutes.changeEffectMerge,
+      readsStore: true,
       summary:
         "Find a merged pull request's merge revision, base branch and the push workflows that ran on that revision.",
       parameters: effectMergeParameters,

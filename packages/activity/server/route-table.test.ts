@@ -111,13 +111,13 @@ test("every page's first read is a GET route that the handler serves", async () 
   expect(reads.filter(({ read }) => read !== null && !paths.includes(read))).toEqual([]);
 });
 
-function shellScripts(directory = "."): string[] {
+function filesOfKind(extension: string, directory = "."): string[] {
   return readdirSync(join(packageRoot, directory), { withFileTypes: true }).flatMap((entry) => {
     const path = directory === "." ? entry.name : `${directory}/${entry.name}`;
     const kind = entry.isSymbolicLink() ? statSync(join(packageRoot, path)) : entry;
     if (kind.isDirectory())
-      return entry.name === "node_modules" || outputs.has(path) ? [] : shellScripts(path);
-    return path.endsWith(".sh") ? [path] : [];
+      return entry.name === "node_modules" || outputs.has(path) ? [] : filesOfKind(extension, path);
+    return path.endsWith(extension) ? [path] : [];
   });
 }
 
@@ -125,7 +125,7 @@ function requestedPaths(script: string): string[] {
   const found: string[] = [];
   for (const match of script.matchAll(/\/(?:api|healthz)(?:\/[\w.-]+)*(?![\w/-])/g)) {
     const before = script.slice(0, match.index);
-    if (/(?:^|[\s'"=(])$/.test(before) || /[a-z]+:\/\/[^\s/'"]*$/.test(before))
+    if (/(?:^|[\s'"=(`])$/.test(before) || /[a-z]+:\/\/[^\s/'"]*$/.test(before))
       found.push(match[0]);
   }
   return found;
@@ -133,7 +133,7 @@ function requestedPaths(script: string): string[] {
 
 test("each path that a shell script of the package requests is a GET route that the handler serves", async () => {
   const paths = getPaths(await served());
-  const requests = shellScripts().flatMap((path) =>
+  const requests = filesOfKind(".sh").flatMap((path) =>
     requestedPaths(readFileSync(join(packageRoot, path), "utf8")).map((request) => ({
       path,
       request,
@@ -144,4 +144,20 @@ test("each path that a shell script of the package requests is a GET route that 
   );
   expect(requests.length).toBeGreaterThan(3);
   expect(requests.filter(({ request }) => !paths.includes(request))).toEqual([]);
+});
+
+test("each route path that a Markdown file of the package names is a path of the routes module", () => {
+  const named = filesOfKind(".md").flatMap((path) =>
+    requestedPaths(readFileSync(join(packageRoot, path), "utf8")).map((request) => ({
+      path,
+      request,
+    }))
+  );
+  expect([...new Set(named.map(({ path }) => path))]).toEqual(
+    expect.arrayContaining(["README.md", "server/agent-guide.md"])
+  );
+  expect(named.length).toBeGreaterThan(10);
+  expect(
+    named.filter(({ request }) => !Object.values<string>(apiRoutes).includes(request))
+  ).toEqual([]);
 });

@@ -74,9 +74,14 @@ const sql = (text: string): Complete => {
   return async () => (++calls === 1 ? { reports: "other", sql: text } : { text: "Rows." });
 };
 
-async function ask(question: string, complete: Complete = noModel, mode?: "exploratory") {
+async function ask(
+  deps: SurfaceDependencies,
+  question: string,
+  complete: Complete = noModel,
+  mode?: "exploratory"
+) {
   const { answer: result } = await answer(
-    fixture(),
+    deps,
     {
       type: "run",
       id: "07859af4-4b77-4007-9390-d7017aaabe11",
@@ -93,20 +98,23 @@ async function ask(question: string, complete: Complete = noModel, mode?: "explo
 // Fails if a claim-only link with two claim periods counts as two links, lists its session twice,
 // or lets the session's activity between the two claims count toward the issue.
 test("a link claimed twice in the window is one link, and only activity inside the claims counts", async () => {
-  const investigation = await ask("Investigate DEMO-16.");
+  const deps = fixture();
+  const investigation = await ask(deps, "Investigate DEMO-16.");
   expect(investigation.kind).toBe("verified");
   expect(investigation.text).toContain("1 recorded issue–session link overlaps the window");
   const sessions = investigation.queries.find(({ source }) => source.includes("issue–session"));
   expect(sessions?.rows).toHaveLength(1);
-  const named = await ask(`What did session ${session} do?`);
+  const named = await ask(deps, `What did session ${session} do?`);
   expect(named.text).not.toMatch(/\b2 recorded issue–session links\b/);
   const links = await ask(
+    deps,
     "How many session links are there?",
     sql("SELECT count(*) AS n FROM session_links"),
     "exploratory"
   );
   expect(links.queries.at(-1)?.rows).toEqual([{ n: 1 }]);
   const activity = await ask(
+    deps,
     "How many activity events are there?",
     sql("SELECT sum(events) AS n FROM session_activity"),
     "exploratory"
