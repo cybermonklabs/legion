@@ -39,8 +39,9 @@ func schemaMovedFrom(schema pmdoc.Schema) error {
 // served schema, as often as an install overtakes it, and the last run's result alone is kept.
 // Once ctx has ended, an overtaken run answers ctx's error in place of another run. A run under
 // the served schema that ends in an ordinary refusal keeps the loss checks and staged removals it
-// decided, which a write holds once it decides them, and drops its renamed asks and their carried
-// authors. Outside a joined write, or inside another step, it runs step once.
+// decided, which a write holds once it decides them, and the approved-version renderings it made
+// under that schema; it drops its renamed asks and their carried authors. Outside a joined write,
+// or inside another step, it runs step once.
 func UnderWriteSchema[T any](ctx context.Context, step func() (T, error)) (T, error) {
 	return underDocumentSchema(ctx, "", step)
 }
@@ -66,7 +67,7 @@ func underDocumentSchema[T any](ctx context.Context, artifactID string, step fun
 			ledger.applyStaged(err == nil)
 			return made, err
 		}
-		ledger.staged = stagedWrites{}
+		ledger.staged = ledger.staged.overtaken()
 		if err := ctx.Err(); err != nil {
 			var zero T
 			return zero, err
@@ -92,12 +93,25 @@ func (l *Ledger) beforeSchemaCheck() {
 }
 
 type stagedWrites struct {
-	removals  map[string]map[string]heldRemoval
-	captured  map[string]map[string]heldRemoval
-	capturing bool
-	renamed   map[string]map[string]struct{}
-	carried   map[string]map[string]model.Actor
-	losses    map[string]*lossCheck
+	removals         map[string]map[string]heldRemoval
+	captured         map[string]map[string]heldRemoval
+	capturing        bool
+	renamed          map[string]map[string]struct{}
+	carried          map[string]map[string]model.Actor
+	losses           map[string]*lossCheck
+	approvedCarries  map[string]stagedApprovedCarry
+	overtakenCarries map[string]int
+}
+
+func (s stagedWrites) overtaken() stagedWrites {
+	var next stagedWrites
+	for artifactID, carry := range s.approvedCarries {
+		if next.overtakenCarries == nil {
+			next.overtakenCarries = make(map[string]int, len(s.approvedCarries))
+		}
+		next.overtakenCarries[artifactID] = carry.entry.number
+	}
+	return next
 }
 
 func (l *Ledger) schemaOf(artifactID string) pmdoc.Schema {
@@ -216,6 +230,9 @@ func (l *Ledger) applyStaged(succeeded bool) {
 		if write := l.live[artifactID]; write != nil {
 			write.loss = check
 		}
+	}
+	for _, carry := range staged.approvedCarries {
+		carry.room.keep(carry.entry)
 	}
 }
 

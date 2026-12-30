@@ -206,7 +206,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 			"room", op.write.artifactID, "error", LoggedError(err))
 		return err
 	}
-	op.write.tree, op.write.markdown, op.write.offsets = rendered.tree, rendered.markdown, rendered.offsets
+	op.write.tree, op.write.markdown, op.write.offsets, op.write.layout = rendered.tree, rendered.markdown, rendered.offsets, rendered.layout
 	if _, err := s.writeVersionTx(ctx, op.tx, op.write.artifactID, rendered, actor, nil); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
@@ -452,7 +452,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if opts.stamp != nil {
 		*opts.stamp = renderStampOf(s.logger, write.artifactID, written.tree, schema)
 	}
-	made := writtenOperation{rendered: renderedTree{tree: written.tree, markdown: written.markdown, offsets: written.offsets, droppedLinks: written.droppedLinks}, contentChanged: contentChanged, added: added, excused: excused, readTree: readTree}
+	made := writtenOperation{rendered: renderedTree{tree: written.tree, markdown: written.markdown, offsets: written.offsets, layout: written.layout, droppedLinks: written.droppedLinks}, contentChanged: contentChanged, added: added, excused: excused, readTree: readTree}
 	if op.read.warm() {
 		made.rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: op.spec.forkVector}
 	}
@@ -2600,11 +2600,11 @@ func renderStorable(ctx context.Context, tx pgx.Tx, artifactID string, read func
 	if tree, err = storableVersionTree(ctx, tx, artifactID, tree); err != nil {
 		return renderedTree{}, err
 	}
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
+	markdown, offsets, layout, err := documentRenderingWithLayout(tree)
 	if err != nil {
 		return renderedTree{}, err
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, nil
+	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout}, nil
 }
 
 func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {

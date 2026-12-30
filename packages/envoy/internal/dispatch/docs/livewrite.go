@@ -43,6 +43,7 @@ type liveWrite struct {
 	tree               *pmdoc.Node
 	markdown           string
 	offsets            []pmdoc.BlockOffset
+	layout             *pmdoc.Layout
 	pointRendering     *layoutRendering
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
@@ -59,7 +60,6 @@ type liveWrite struct {
 	lostVerdict        bool
 	done               chan struct{}
 	finished           bool
-	layout             *pmdoc.Layout
 	registration       *liveWriteRegistration
 	roomNames          map[string]roomName
 	parked             []byte
@@ -525,11 +525,11 @@ func (w *liveWrite) rendering() (renderedTree, bool) {
 	if w.tree == nil {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets}, true
+	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, layout: w.layout}, true
 }
 
 func (w *liveWrite) releaseFork() {
-	w.tree, w.markdown, w.offsets, w.anchorsTree = nil, "", nil, nil
+	w.tree, w.markdown, w.offsets, w.layout, w.anchorsTree = nil, "", nil, nil, nil
 }
 
 func (w *liveWrite) abandoned(panicked bool) {

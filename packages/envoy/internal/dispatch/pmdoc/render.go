@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
@@ -41,6 +42,11 @@ type renderer struct {
 	err                                error
 	blockOffsets                       []BlockOffset
 	layout                             *Layout
+	carryStart                         int
+	carryFlips                         []uint32
+	carryRecording, carryOpaque        bool
+	carryEscapes                       *[]carryEscape
+	carryBlockEscapes                  []carryEscape
 }
 
 type BlockOffset struct {
@@ -103,6 +109,7 @@ func render(doc *Node, spanCells int) (*renderer, error) {
 }
 
 func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+	observeWholeRender()
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
 		if doc == nil {
@@ -144,6 +151,7 @@ func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bo
 	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
+		r.layout.census = &[]blockCarryUnit{}
 	}
 	r.blocks(doc.Children, "")
 	if r.err != nil {
@@ -229,9 +237,18 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 		}
 		r.otherListMarker = otherMarkers[i]
 		spans := r.spanBudget
+		census := r.layout != nil && r.layout.census != nil
+		if census {
+			r.beginCarryBlock()
+		}
 		r.block(n, prefix)
 		if r.layout != nil {
+			start := r.carryStart
 			r.layout.record(r, n, otherMarkers[i], spans)
+			if census {
+				own := r.b.Bytes()[start:]
+				r.layout.recordCarryUnit(i, n, r, unsafe.String(unsafe.SliceData(own), len(own)))
+			}
 		}
 	}
 	if len(nodes) > 0 {
@@ -281,6 +298,7 @@ func listItemMarker(ordered bool, number int, other bool) string {
 }
 
 func (r *renderer) block(n *Node, prefix string) {
+	observeBlockRender()
 	start := r.b.Len()
 	blockOffset := -1
 	if n.Type != "doc" && !isInlineNodeType(n.Type) {
@@ -359,7 +377,7 @@ func (r *renderer) block(n *Node, prefix string) {
 		tightAround := r.inTightItemBelowQuotes()
 		r.enter(n, prefix+definitionIndent)
 		if tightAround {
-			r.itemBlocks(n.Children, false, prefix, prefix+definitionIndent, false)
+			r.itemBlocks(n, 0, false, prefix, prefix+definitionIndent, false)
 		} else {
 			r.blocksNoTrailing(n.Children, prefix+definitionIndent)
 		}
@@ -386,15 +404,15 @@ func (r *renderer) block(n *Node, prefix string) {
 		}
 		r.writeSyntax(fence + n.Type + "{" + attrs + "}\n" + prefix)
 		tight := r.inTightItemBelowQuotes()
-		children := n.Children
+		from := 0
 		if opensWithAParagraph(n.Type) && opensWithUnwrittenParagraph(n) {
-			children = children[1:]
+			from = 1
 		}
 		r.enterTyped(n, prefix, colons)
 		if tight {
-			r.itemBlocks(children, false, prefix, prefix, false)
+			r.itemBlocks(n, from, false, prefix, prefix, false)
 		} else {
-			r.blocksNoTrailing(children, prefix)
+			r.blocksNoTrailing(n.Children[from:], prefix)
 		}
 		r.blanksEndingQuotedList(n.Children, prefix, true)
 		if !r.inFootnote() && !holdsOnlyAnEmptyParagraph(n) && itemWritesOnly(r.itemBelowQuotes(), n) {
@@ -403,28 +421,6 @@ func (r *renderer) block(n *Node, prefix string) {
 		r.leave()
 		r.writeSyntax("\n" + prefix + fence)
 	}
-}
-
-func loosenessReadsSpread(list *Node) bool {
-	anySpread := false
-	for _, item := range list.Children {
-		written := 0
-		for _, child := range item.Children {
-			if child.Type != "paragraph" || len(child.Children) > 0 {
-				written++
-			}
-		}
-		spread := listSpread(item).Value()
-		if spread != (written > 1) {
-			return false
-		}
-		anySpread = anySpread || spread
-	}
-	return !anySpread || !listSpread(list).Value()
-}
-
-func holdsOnlyAnEmptyParagraph(n *Node) bool {
-	return len(n.Children) == 1 && n.Children[0].Type == "paragraph" && len(n.Children[0].Children) == 0
 }
 
 func typedFence(n *Node, column int) int {
@@ -474,6 +470,7 @@ func (r *renderer) list(n *Node, prefix string) {
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + prefix)
 		}
 		marker := listItemMarker(n.Type == "ordered_list", orderedListNumber(start, index), other)
+		r.recordCarryMarker(item, marker)
 		r.writeSyntax(marker)
 		if checked, ok := attrsOf[ListItemAttrs](item.Attrs.Core).Checked.Get(); ok && !opensWithEmptyParagraph(item) {
 			if checked {
@@ -484,75 +481,24 @@ func (r *renderer) list(n *Node, prefix string) {
 			r.checkboxEnd = r.b.Len()
 		}
 		indent := prefix + strings.Repeat(" ", len(marker))
-		children := item.Children
 		skipped := opensWithUnwrittenParagraph(item)
+		from := 0
 		if skipped {
-			children = children[1:]
+			from = 1
 		}
 		r.enterItem(item, indent, readsLoose)
-		r.itemBlocks(children, listSpread(item).Value(), prefix, indent, skipped && marker != "* ")
+		r.itemBlocks(item, from, listSpread(item).Value(), prefix, indent, skipped && marker != "* ")
 		r.leave()
 	}
 }
 
-func spreadElsewhere(blocks []*Node) bool {
-	for index := 1; index < len(blocks); index++ {
-		if previous := blocks[index-1]; previous.Type != "footnote_definition" && !isList(previous) {
-			return true
-		}
-	}
-	return false
-}
-
-func itemWritesOnly(item, block *Node) bool {
-	if item == nil || !listSpread(item).Value() {
-		return false
-	}
-	children := item.Children
-	if opensWithUnwrittenParagraph(item) {
-		children = children[1:]
-	}
-	return len(children) == 1 && children[0] == block
-}
-
-func opensWithUnwrittenParagraph(item *Node) bool {
-	return len(item.Children) > 1 && opensWithEmptyParagraph(item)
-}
-
-func opensWithEmptyParagraph(item *Node) bool {
-	children := item.Children
-	return len(children) > 0 && children[0].Type == "paragraph" && !slices.ContainsFunc(children[0].Children, func(child *Node) bool {
-		return child.Type != "hardbreak" || attrsOf[HardbreakAttrs](child.Attrs.Core).IsInline.Value()
-	})
-}
-
-func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string, firstRule bool) {
+func (r *renderer) itemBlocks(container *Node, from int, spread bool, prefix, indent string, firstRule bool) {
+	blocks := container.Children[from:]
 	otherMarkers := otherListMarkers(blocks)
 	for index, child := range blocks {
 		afterParagraph := index > 0 && blocks[index-1].Type == "paragraph"
 		if index > 0 {
-			blanks := 0
-			previous := blocks[index-1]
-			if spread || afterParagraph && child.Type == "paragraph" || previous.Type == "table" && continuesTable(child) ||
-				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
-				blanks = 1
-			}
-			if isList(previous) {
-				if after, exact := r.blanksAfterList(previous, child); exact {
-					blanks = after
-				}
-			} else if previous.Type == "footnote_definition" && r.scope().quotes > 0 && !quoteListOrDefinition(child) {
-				own := 0
-				if holdsOnlyAnEmptyParagraph(previous) {
-					own = 1
-				}
-				switch {
-				case spread && !spreadElsewhere(blocks):
-					blanks = definitionSpreadBlanks(child) - own
-				case spread || own == 0 && !opensAfterParagraphAlone(child) && !endsInClosedList(previous):
-					blanks = 1
-				}
-			}
+			blanks := r.itemSeparation(blocks[index-1], child, spread, spreadElsewhere(container, from))
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + indent)
 			if blanks == 0 && afterParagraph && opensWithListThatCannotInterrupt(child) {
 				r.writeSyntax(">\n" + indent)

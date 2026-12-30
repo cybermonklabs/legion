@@ -91,7 +91,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	next := newLayout(blocks)
 	keptCells := l.keptSpanCells(runs)
-	next.footnotes = footnotes
+	next.footnotes, next.schema = footnotes, l.schema
 	keptLabels := change.labelsKept && blocksKeepTheirIndexes(runs)
 	if keptLabels {
 		next.labels = l.labels
@@ -101,7 +101,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	s := &splicer{
 		l: l, markdown: markdown, offsets: offsets, read: read, next: next,
 		r:       &renderer{footnoteLabels: footnotes, spanBudget: maxSpanCells - keptCells},
-		touched: change.touched, keptLabels: keptLabels,
+		touched: change.touched, keptLabels: keptLabels, census: l.spliceCensus(runs),
 	}
 	slack := min(len(markdown)/16, max(2048, len(change.touched)*2048))
 	s.r.b.Grow(len(markdown) + slack)
@@ -141,6 +141,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		answered = nil
 	}
 	next.compactStructure()
+	s.census.finish(l, next)
 	written := s.r.b.Bytes()
 	if cap(written) > 2*len(written) {
 		written = bytes.Clone(written)

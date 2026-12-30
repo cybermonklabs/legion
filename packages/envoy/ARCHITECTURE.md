@@ -259,6 +259,10 @@ The three share one module, which pins their dependency versions, and one image;
   Such a record keeps it until Dispatch stores the record again: at an edit or a deletion in the thread, a change of the comment's state, or a reply.
   An answer to a mention's delivery stores no record, and neither does any write in a retired document.
 
+- An agent edit's approval carry reads the immutable carry facts that the render or splice of its layout recorded for each block, and compares exact byte streams composed from them; it reads and renders no block the edit left alone.
+  The room keeps the approved version's one whole rendering, keyed by version number, schema identity and stored-text hash, and a write step keeps it only once its schema check succeeds.
+  A blank empty code block, table spans past their budget, or a layout made under another schema take the whole-tree carry, and the block-work count records each render that carry makes, with its cause; an approved version rendered again after an install's retry is recorded with the cause schema install.
+
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.
