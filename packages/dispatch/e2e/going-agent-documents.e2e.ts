@@ -232,3 +232,65 @@ test("edit the spec directly gives a row that edits the spec", async ({ page }) 
     "no suggestion for a direct edit"
   ).toBe(0);
 });
+
+test("edit the spec directly in two places is one row under one approval, and both places change", async ({
+  page,
+}) => {
+  const third = "Rows are sorted by date.";
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `${FIRST}\n\n${SECOND}\n\n${third}\n`,
+    title: "Number and sort the list",
+  });
+  const spec = issue.primary_artifact_id;
+  const [first, , last] = (await getArtifactBlocks(spec)).map((block) => block.id);
+  await setDecisions({
+    picks: { "do:0": "change", "do:2": "change", document: spec },
+    yes: ["op:document", "direct"],
+  });
+  await setModelRules([
+    {
+      contains: SPEC_ASKED,
+      reply: {
+        text: JSON.stringify({
+          parts: [
+            {
+              blocks: [{ id: first, markdown: "The list is numbered from 1." }],
+              id: "1",
+              summary: "The list says where its numbers start.",
+            },
+            {
+              blocks: [{ id: last, markdown: "Rows are sorted by date, newest first." }],
+              id: "2",
+              summary: "The sort says its order.",
+            },
+          ],
+        }),
+      },
+    },
+  ]);
+
+  await plan(
+    page,
+    issue.key,
+    "edit the spec directly: number the list from 1 and sort it newest first"
+  );
+  const card = bar(page).getByRole("region", { name: "Plan" });
+  await expect(card.locator("[data-plan-row]"), "one row for both places").toHaveCount(1);
+  const approve = card.getByRole("button", { name: "Approve 1 change" });
+  await expect(approve, "one approval for both places").toBeEnabled();
+  await approve.click();
+  await expect(
+    bar(page).getByTestId("plan-run").last().locator("[data-plan-foot]"),
+    "the foot once the edit landed"
+  ).toContainText("Made 1 change");
+  expect(await specText(issue.key), "the spec with both places edited").toBe(
+    `The list is numbered from 1.\n\n${SECOND}\n\nRows are sorted by date, newest first.`
+  );
+  expect(
+    (await listComments(issue.key, spec)).filter(
+      (comment) => comment.suggestion !== null && comment.suggestion !== undefined
+    ).length,
+    "no suggestion for a direct edit"
+  ).toBe(0);
+});
