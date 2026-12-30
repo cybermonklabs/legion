@@ -147,37 +147,40 @@ func TestAKeptVolumeLimitGivesANewSandboxAPodOwnedDiskAtTheLimit(t *testing.T) {
 	}
 }
 
-func countBarrier(g *rig, parties int, bound time.Duration) {
-	var mu sync.Mutex
-	arrived := 0
-	all := make(chan struct{})
-	g.dyn.PrependReactor("list", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
-		mu.Lock()
-		arrived++
-		if arrived == parties {
-			close(all)
-		}
-		mu.Unlock()
-		select {
-		case <-all:
-		case <-time.After(bound):
-		}
-		return false, nil, nil
-	})
+func reachedWithin(h *markHold, bound time.Duration) bool {
+	select {
+	case <-h.reached:
+		return true
+	case <-time.After(bound):
+		return false
+	}
 }
 
 func TestTwoLaunchesAtOneBelowTheLimitDoNotBothKeepAVolume(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(keptLimit(1)))
-	countBarrier(g, 2, 3*time.Second)
 	specs := []runtime.SpawnSpec{rootSpec(t), childSpec(t)}
-	for _, spec := range specs {
+	creates := make([]*markHold, len(specs))
+	for i, spec := range specs {
 		g.launcher(spec.Claim)
+		creates[i] = g.holdMarkWrite(SandboxName(spec.Claim), 1)
 	}
 	errs := make([]error, len(specs))
 	var launches sync.WaitGroup
 	for i, spec := range specs {
 		launches.Go(func() { _, errs[i] = g.r.Spawn(g.ctx, spec) })
+	}
+	first := 0
+	select {
+	case <-creates[0].reached:
+	case <-creates[1].reached:
+		first = 1
+	case <-time.After(10 * time.Second):
+		t.Fatal("neither launch reached the create of its Sandbox")
+	}
+	both := reachedWithin(creates[1-first], 2*time.Second)
+	for _, create := range creates {
+		create.letGo()
 	}
 	launches.Wait()
 	kept := 0
@@ -190,7 +193,7 @@ func TestTwoLaunchesAtOneBelowTheLimitDoNotBothKeepAVolume(t *testing.T) {
 		}
 	}
 	if kept != 1 {
-		t.Fatalf("%d of two launches at one below the limit of 1 made a kept volume, want 1: the count and the create were not one step", kept)
+		t.Fatalf("%d of two launches at one below the limit of 1 made a kept volume, want 1 (both reached their create before either made its Sandbox: %t): the count and the create were not one step", kept, both)
 	}
 	if events := limitEvents(t, g); len(events) != 1 {
 		t.Errorf("the limit recorded %d Events, want 1", len(events))
@@ -289,31 +292,43 @@ func TestAKeptReplacementHoldsTheTurnFromItsDeleteToItsCreate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
-	gap, made := make(chan struct{}), make(chan struct{})
-	var inGap, childMade sync.Once
-	g.dyn.PrependReactor("create", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-		switch a.(k8stesting.CreateAction).GetObject().(metav1.Object).GetName() {
-		case name:
-			inGap.Do(func() {
-				close(gap)
-				select {
-				case <-made:
-				case <-time.After(2 * time.Second):
-				}
-			})
-		case child:
-			childMade.Do(func() { close(made) })
+	writes := len(g.markWrites(name))
+	holds := make([]*markHold, 4)
+	for i := range holds {
+		holds[i] = g.holdMarkWrite(name, writes+1+i)
+	}
+	held := make(chan *markHold, 1)
+	go func() {
+		for i, h := range holds {
+			select {
+			case <-h.reached:
+			case <-g.ctx.Done():
+				return
+			}
+			var body map[string]any
+			if json.Unmarshal([]byte(g.markWrites(name)[h.nth-1]), &body) != nil || body["kind"] != "Sandbox" {
+				h.letGo()
+				continue
+			}
+			for _, later := range holds[i+1:] {
+				later.letGo()
+			}
+			held <- h
+			return
 		}
-		return false, nil, nil
-	})
+	}()
+	childCreate := g.holdMarkWrite(child, 1)
 	replacing, newIssue := workerSpec(t), childSpec(t)
 	g.launcher(replacing.Claim)
 	g.launcher(newIssue.Claim)
 	var replaceErr, newErr error
 	var launches sync.WaitGroup
 	launches.Go(func() { _, replaceErr = g.r.Spawn(g.ctx, replacing) })
-	testwait.Receive(t, "the replacement to delete the kept Sandbox and reach its create", gap)
+	create := testwait.Receive(t, "the replacement to delete the kept Sandbox and reach its create", held)
 	launches.Go(func() { _, newErr = g.r.Spawn(g.ctx, newIssue) })
+	inGap := reachedWithin(childCreate, 2*time.Second)
+	create.letGo()
+	childCreate.letGo()
 	launches.Wait()
 	if replaceErr != nil || newErr != nil {
 		t.Fatalf("the replacement answered %v and the new issue's launch %v", replaceErr, newErr)
@@ -322,7 +337,7 @@ func TestAKeptReplacementHoldsTheTurnFromItsDeleteToItsCreate(t *testing.T) {
 		t.Fatalf("the replacement left %+v, want a new Sandbox that owns a kept volume", replaced)
 	}
 	if ownsKeptVolume(g.sandbox(child)) {
-		t.Fatal("a new issue launched in the replacement's gap made a second kept volume at the limit of 1: the replacement did not hold the turn")
+		t.Fatalf("a new issue launched in the replacement's gap made a second kept volume at the limit of 1 (it reached its create in the gap: %t): the replacement did not hold the turn", inGap)
 	}
 	if got := awaitKept(t, g, g.r, 1); got.Refusals != 1 {
 		t.Errorf("KeptVolumes = %+v, want 1 claim and 1 refusal", got)
