@@ -1,11 +1,15 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 const chainDocument = "9c000000-0000-4000-8000-000000000001"
@@ -54,9 +58,98 @@ func chainKeys(t *testing.T, database *Store, table string) (filled, copying int
 	return filled, copying
 }
 
-// TestAnEditOfAnOldMessageStampsNoneOfItsAnswers: while the fill is paused, a person's request writes the row that it
-// changes and not the conversation below it. The control removes the condition, and the return at
-// first keys, from the installed propagation.
+func fillClock(t *testing.T, database *Store) {
+	t.Helper()
+	clock := clocktest.New(time.Unix(0, 0))
+	clock.MoveAtEachArm(t)
+	database.locking.Clock = clock
+}
+
+// TestTheKeyFillFinishesAChainOfAnswersInWhateverOrderItIsStored: a fill's transaction ends after half the server's
+// deadlock_timeout, so no row may need its whole chain in one, and no answer may need a pass over the table of its own.
+func TestTheKeyFillFinishesAChainOfAnswersInWhateverOrderItIsStored(t *testing.T) {
+	t.Parallel()
+	const chainLength = 500
+	for _, table := range []string{"messages", "check_results"} {
+		for _, newestFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/newest first=%t", table, newestFirst), func(t *testing.T) {
+				t.Parallel()
+				database := openTestStore(t)
+				fillClock(t, database)
+				seedContentProjects(t, database)
+				storeOldChain(t, database, table, chainLength, newestFirst)
+				changeRow(t, database, `create sequence fill_passes;
+					create function fill_pass() returns trigger language plpgsql as $$ begin perform nextval('fill_passes'); return null; end $$;
+					create trigger fill_pass after update of next_block on key_fills for each row when (new.next_block = 0 and new.stale = 0) execute function fill_pass()`)
+				if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{{table: table}}); err != nil {
+					t.Fatalf("fill the chain: %v", err)
+				}
+				if filled, copying := chainKeys(t, database, table); filled != chainLength || copying != chainLength-1 {
+					t.Errorf("%d rows have keys and %d hold the project of the first, want %d and %d", filled, copying, chainLength, chainLength-1)
+				}
+				if record := readKeyFill(t, database, table); !record.done {
+					t.Errorf("the fill reads %+v, want done", record)
+				}
+				var passes int
+				if err := database.Pool.QueryRow(t.Context(), `select coalesce(pg_sequence_last_value('fill_passes'), 0)`).Scan(&passes); err != nil {
+					t.Fatal(err)
+				}
+				if passes >= 10 {
+					t.Errorf("the fill walked %s %d times for a chain of %d, want a number that does not grow with the chain", table, passes, chainLength)
+				}
+			})
+		}
+	}
+}
+
+// TestAReplyWrittenWhileTheFillRunsHasItsKeysBeforeTheFillIsDone: the message that it quotes has none when it is
+// written, so its own insert cannot give it all of its keys.
+func TestAReplyWrittenWhileTheFillRunsHasItsKeysBeforeTheFillIsDone(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	fillClock(t, database)
+	seedContentProjects(t, database)
+	storeOldChain(t, database, "messages", 5, true)
+	const reply = "9c000000-0000-4000-8000-000000000002"
+	written := false
+	around := func(ctx context.Context, batch func() (bool, error)) (bool, error) {
+		done, err := batch()
+		var began bool
+		if readErr := database.Pool.QueryRow(ctx, `select exists (select from key_fills where table_name = 'messages' and filled > 0)`).Scan(&began); readErr != nil {
+			t.Fatal(readErr)
+		}
+		if written || !began {
+			return done, err
+		}
+		written = true
+		if done {
+			t.Fatal("the fill was done before the reply was written")
+		}
+		var unfilled bool
+		if readErr := database.Pool.QueryRow(ctx, `insert into messages (id, target, author, body, in_reply_to, replies_to_quote)
+			select $1, 'session:chain-reader', '{"kind":"session","id":"chain-writer","project":"SEEDA"}', 'late', quoted.id, 'message'
+			from messages quoted where quoted.target_project_keys is null order by quoted.created_at desc limit 1
+			returning target_project_keys is null`, reply).Scan(&unfilled); readErr != nil || !unfilled {
+			t.Fatalf("write a reply to a message without keys: unfilled=%t (%v)", unfilled, readErr)
+		}
+		return done, err
+	}
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{{table: "messages", around: around}}); err != nil {
+		t.Fatal(err)
+	}
+	if !written {
+		t.Fatal("no reply was written while the fill ran")
+	}
+	if filled, copying := chainKeys(t, database, "messages"); filled != 6 || copying != 5 {
+		t.Errorf("%d rows have keys and %d hold the project of the first, want 6 and 5", filled, copying)
+	}
+	if record := readKeyFill(t, database, "messages"); !record.done {
+		t.Errorf("the fill reads %+v, want done", record)
+	}
+}
+
+// TestAnEditOfAnOldMessageStampsNoneOfItsAnswers: while the fill is paused part way, a person's request writes the row that
+// it changes and not the conversation below it. The control removes the condition and the first-key return.
 func TestAnEditOfAnOldMessageStampsNoneOfItsAnswers(t *testing.T) {
 	t.Parallel()
 	const length = 30
@@ -66,6 +159,7 @@ func TestAnEditOfAnOldMessageStampsNoneOfItsAnswers(t *testing.T) {
 			database := openTestStore(t)
 			seedContentProjects(t, database)
 			storeOldChain(t, database, "messages", length, false)
+			changeRow(t, database, `insert into key_fills (table_name, started_at) values ('messages', now()) on conflict (table_name) do update set started_at = excluded.started_at`)
 			want := 1
 			if !guarded {
 				want = length

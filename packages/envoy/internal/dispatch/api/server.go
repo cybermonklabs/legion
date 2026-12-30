@@ -2194,6 +2194,16 @@ func (s *server) recordedActor(r *http.Request, caller model.Actor, present bool
 	return caller.Recorded(), nil
 }
 
+func (s *server) judgedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
+	if !present {
+		var err error
+		if caller, err = s.judgedSessionActor(r, caller, supplied); err != nil {
+			return model.Actor{}, err
+		}
+	}
+	return caller.Recorded(), nil
+}
+
 // credentialProvesSession is whether the request's credential proved a session of its own - a
 // broker-issued token, which the broker binds to one session - rather than a caller that must
 // name its session in the body.
@@ -2242,6 +2252,17 @@ func actScopes(credential *model.Credential) []string {
 // names a person is held to: it may not name a session that acts for another person
 // (refuseSessionOfAnotherPerson).
 func (s *server) bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	actor, err := s.judgedSessionActor(r, authenticated, supplied)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	if err := s.recordNamedSession(r.Context(), authenticated, actor.ID); err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
+}
+
+func (s *server) judgedSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	// The origin of the body's actor is free text a reader is shown, so it is stored with line
 	// feeds alone (pmdoc.LineFeeds), as every free text a write stores is, on both branches below.
 	// The id is left as sent: it names the writer.
@@ -2790,6 +2811,10 @@ func (s *server) actingPersonOf(w http.ResponseWriter, r *http.Request, actor mo
 				}
 			}
 			session = named
+			if err := s.recordNamedSession(r.Context(), actor, session); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Actor{}, false
+			}
 		}
 	}
 	personWithCredential := personActor(actor, session)
@@ -2878,6 +2903,14 @@ func (s *server) actSessionFromBody(w http.ResponseWriter, r *http.Request, acto
 			s.writeHandlerError(w, r, err)
 			return model.Actor{}, false
 		}
+	}
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
+	if err := s.recordNamedSession(r.Context(), caller, named); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Actor{}, false
 	}
 	// A copy, so a handler holding the actor actingPerson answered keeps the act it was given.
 	act := *actor.Act

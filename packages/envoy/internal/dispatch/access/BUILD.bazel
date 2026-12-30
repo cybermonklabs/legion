@@ -11,6 +11,7 @@ go_library(
         "listed.go",
         "members.go",
         "privacy.go",
+        "recipient.go",
         "store.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/access",

@@ -1,0 +1,110 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
+)
+
+var (
+	// ErrKeyFillPaused is FillKeysInBackground stopping before a batch because key_fill_control holds it paused.
+	ErrKeyFillPaused = errors.New("the key fill is paused")
+	// ErrKeyFillUnwatched is an ErrKeyFillPaused because key_fill_control.watched_until has passed.
+	ErrKeyFillUnwatched = fmt.Errorf("%w: its watch has ended", ErrKeyFillPaused)
+)
+
+const keyFillUnwatched = `coalesce(watched_until < now(), false)`
+
+type aroundBatch func(ctx context.Context, batch func() (bool, error)) (bool, error)
+
+// KeyFillWait answers how long to sleep after a batch: for the duty and the write-ahead log rate that key_fill_control held
+// before the batch, the batch's duration and the write-ahead log that the whole cluster wrote during it.
+type KeyFillWait func(duty float64, walBytesPerSecond int64, elapsed time.Duration, walBytes int64) time.Duration
+
+// FillKeysInBackground is FillKeys under the operator's pause and pace. It reads key_fill_control before each
+// batch, and returns ErrKeyFillPaused while the fill is paused and ErrKeyFillUnwatched once its watch has ended. After
+// each batch, whether or not it failed, it sleeps on c for what wait answers. It writes no batch of graph_tuples while a
+// session tuple mark is left.
+func (s *Store) FillKeysInBackground(ctx context.Context, log *slog.Logger, c clock.Clock, wait KeyFillWait) error {
+	return s.fillKeys(ctx, log, RowSecurityClasses, inBackground(rowSecurityKeyFills(), s.inTurn(c, s.pausedAndPaced(c, wait))))
+}
+
+func inBackground(fills []keyFill, around aroundBatch) []keyFill {
+	for index := range fills {
+		fills[index].around, fills[index].afterMarks, fills[index].turn = around, fills[index].table == filledLast, keyFillTurn
+	}
+	return fills
+}
+
+func (s *Store) noSessionTupleMark(log *slog.Logger, table string) func(context.Context) error {
+	var said time.Time
+	return func(ctx context.Context) error {
+		var marks int64
+		var oldest string
+		var madeAt time.Time
+		err := s.Pool.QueryRow(ctx, `select count(*) over (), session_id, made_at from public.session_tuple_marks order by made_at, session_id limit 1`).
+			Scan(&marks, &oldest, &madeAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read the session tuple marks before a key fill batch: %w", err)
+		}
+		if now := s.clk().Now(); said.IsZero() || now.Sub(said) >= keyFillProgressEvery {
+			said = now
+			log.Info("dispatch: the key fill waits until no session tuple mark is left", "table", table, "marks", marks, "oldest", oldest, "made_at", madeAt)
+		}
+		return errSessionTupleMarkLeft
+	}
+}
+
+func (s *Store) pausedAndPaced(c clock.Clock, wait KeyFillWait) aroundBatch {
+	return func(ctx context.Context, batch func() (bool, error)) (bool, error) {
+		var paused, unwatched bool
+		var duty float64
+		var walBytesPerSecond int64
+		var start string
+		if err := s.Pool.QueryRow(ctx, `select paused, `+keyFillUnwatched+`, duty, wal_bytes_per_second, pg_current_wal_insert_lsn()::text from key_fill_control`).
+			Scan(&paused, &unwatched, &duty, &walBytesPerSecond, &start); err != nil {
+			return false, fmt.Errorf("read the key fill's pause and pace: %w", progressRowGone(ErrKeyFillsGone, err))
+		}
+		if paused {
+			return false, ErrKeyFillPaused
+		}
+		if unwatched {
+			return false, ErrKeyFillUnwatched
+		}
+		began := c.Now()
+		done, batchErr := batch()
+		elapsed := c.Now().Sub(began)
+		var walBytes int64
+		if err := s.Pool.QueryRow(ctx, `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`, start).Scan(&walBytes); err != nil {
+			return false, errors.Join(batchErr, fmt.Errorf("read the write-ahead log after a key fill batch: %w", err))
+		}
+		if err := c.Sleep(ctx, max(wait(duty, walBytesPerSecond, elapsed, walBytes), elapsed)); err != nil {
+			return false, err
+		}
+		return done, batchErr
+	}
+}
+
+func (s *Store) walkAttempt(ctx context.Context, walk blockWalk, step *blockStep) (bool, error) {
+	batch := func() (bool, error) {
+		if walk.ready != nil {
+			if err := walk.ready(ctx); err != nil {
+				return false, err
+			}
+		}
+		return s.walkBatch(ctx, walk, step)
+	}
+	if walk.around == nil {
+		return batch()
+	}
+	return walk.around(ctx, batch)
+}

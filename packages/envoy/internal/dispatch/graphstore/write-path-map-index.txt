@@ -64,8 +64,8 @@ call	api/issue_patch.go	server.writeIssue	graphstore.QueueCaused#1	W34	`writeIss
 call	api/issue_patch.go	server.writeIssue	graphstore.QueueNodes#1	W34	`writeIssue` (`api/issue_patch.go:74-99,237`)
 sql	api/issue_patch.go	server.writeIssue	update issues#1	W34	`writeIssue` (`api/issue_patch.go:74-99,237`)
 sql	api/issue_patch.go	server.writeIssue	update issues#2	W34	`writeIssue` (`api/issue_patch.go:74-99,237`)
-call	api/message_corrections.go	server.deleteMessageAs	graphstore.QueueCaused#1	W27	`deleteMessageAs` (`api/message_corrections.go:106-128`, `:213-239`)
-call	api/message_corrections.go	server.deleteMessageAs	graphstore.QueueNodes#1	W27	`deleteMessageAs` (`api/message_corrections.go:106-128`, `:213-239`)
+call	api/message_corrections.go	server.deleteMessageAttempt	graphstore.QueueCaused#1	W27	`deleteMessageAs` → `deleteMessageAttempt` (`api/message_corrections.go:200-263`)
+call	api/message_corrections.go	server.deleteMessageAttempt	graphstore.QueueNodes#1	W27	`deleteMessageAs` → `deleteMessageAttempt` (`api/message_corrections.go:200-263`)
 call	api/message_corrections.go	server.editMessageAs	graphstore.QueueCaused#1	W27	`editMessageAs` and `deleteMessage` / `deleteMessageAs` (`api/message_corrections.go:106-128`, `:213-239`)
 call	api/message_corrections.go	server.editMessageAs	graphstore.QueueNodes#1	W27	`editMessageAs` and `deleteMessage` / `deleteMessageAs` (`api/message_corrections.go:106-128`, `:213-239`)
 sql	api/message_delivery.go	server.insertMessageDeliveryAttempt	insert into message_deliveries#1	W30	`server.insertMessageDeliveryAttempt` (`api/message_delivery.go:756-776`

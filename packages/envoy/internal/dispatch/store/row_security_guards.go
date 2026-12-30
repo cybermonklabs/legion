@@ -173,7 +173,7 @@ func (l RowSecurityList) sourcesReady(parents []RowSecurityParent, copied bool, 
 	return strings.Join(ready, " and ")
 }
 
-func (l RowSecurityList) semanticChange(name string) string {
+func (l RowSecurityList) protectionColumns(name string) []string {
 	table := l[name]
 	var columns []string
 	for _, column := range RowSecurityColumns(l, name) {
@@ -190,6 +190,11 @@ func (l RowSecurityList) semanticChange(name string) string {
 			columns = append(columns, column.Name)
 		}
 	}
+	return columns
+}
+
+func (l RowSecurityList) semanticChange(name string, beside ...string) string {
+	columns := append(l.protectionColumns(name), beside...)
 	excluded := "array['" + strings.Join(columns, "', '") + "']::text[]"
 	return "(to_jsonb(old) - " + excluded + ") is distinct from (to_jsonb(new) - " + excluded + ")"
 }
@@ -266,14 +271,21 @@ revoke all on function public.%[1]s from public, dispatch_row_limited, dispatch_
 `, signature)
 		}
 	}
+	sql.WriteString(l.commentSideTableWatermarkSQL(tables, nil))
+	return sql.String()
+}
+
+func (l RowSecurityList) commentSideTableWatermarkSQL(tables []string, beside map[string][]string) string {
 	var unchanged []string
-	for _, table := range []string{"comment_mentions", "comment_deliveries"} {
+	for _, table := range commentSideTables {
 		if slices.Contains(tables, table) {
-			unchanged = append(unchanged, "(tg_table_name = '"+table+"' and not ("+l.semanticChange(table)+"))")
+			unchanged = append(unchanged, "(tg_table_name = '"+table+"' and not ("+l.semanticChange(table, beside[table]...)+"))")
 		}
 	}
-	if len(unchanged) != 0 {
-		fmt.Fprintf(&sql, `create or replace function public.comment_side_table_watermark() returns trigger
+	if len(unchanged) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(`create or replace function public.comment_side_table_watermark() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   written uuid[] := array[]::uuid[];
@@ -297,6 +309,18 @@ end
 $$;
 revoke all on function public.comment_side_table_watermark() from public;
 `, strings.Join(unchanged, " or "))
-	}
-	return sql.String()
+}
+
+var commentSideTables = []string{"comment_mentions", "comment_deliveries"}
+
+// RowSecurityErrorAuthorMarkSQL renders the trigger function that passes over a change of error_author alone.
+func RowSecurityErrorAuthorMarkSQL() (string, error) {
+	return `-- No comment list shows who wrote a delivery's error text. So a change of error_author alone, which the key fill makes on
+-- older rows, leaves the list's mark and its ETag as they were.
+` + RowSecurityClasses.commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author"}}), nil
+}
+
+// RowSecurityErrorAuthorMarkDownSQL renders that function as it was before.
+func RowSecurityErrorAuthorMarkDownSQL() (string, error) {
+	return RowSecurityClasses.commentSideTableWatermarkSQL(commentSideTables, nil), nil
 }

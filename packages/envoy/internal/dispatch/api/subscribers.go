@@ -325,6 +325,9 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 			return model.Actor{}, false
 		}
 		return s.actSessionFromBody(w, r, acting, named)
+	case sessionErr != nil:
+		s.writeHandlerError(w, r, sessionErr)
+		return model.Actor{}, false
 	default:
 		s.writeHandlerError(w, r, errRemoverNotAdmitted)
 		return model.Actor{}, false

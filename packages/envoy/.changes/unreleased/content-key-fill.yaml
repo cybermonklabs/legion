@@ -1,0 +1,20 @@
+kind: Added
+body: >-
+  A background job gives the rows from before the keys of project and owner theirs. On a database that already holds
+  rows it starts paused, and an operator starts it with `update key_fill_control set paused = false;`. The same
+  statement with `true` pauses it at its next batch, and a restart or a later release keeps the choice. A new database
+  fills at once. The job spends at most a quarter of its time in batches and paces itself to 2 MiB of write-ahead log a
+  second. `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;` halves that pace from its next
+  batch, with no restart. Where `key_fill_control.watched_until` holds a time, a program watches the job and moves the
+  time on; the job pauses itself once that time has passed, and goes on by itself after that program is repaired or
+  restarted. It is empty by default, which asks for no watch. Before each commit the job checks that its batch changes
+  nothing but keys. A batch that would change more is rolled back, and the job pauses itself with the reason in
+  `key_fill_control.stopped_because`; a step that fails at every try stops it too. It cannot be started again until
+  somebody has repaired the cause and cleared the stop with
+  `envoy-dispatch key-fill clear-stop --stop '<that text>' --repair '<what was repaired>'`.
+  `key_fills.unsourced` counts the rows of each table whose source is not there. Each row of `doc_room_state` names the
+  project or the owner of its document too, and keeps them once the document is removed.
+  The meaning vector fill keeps a pace of its own, so pause it first where the database has little room for both. The
+  job holds a connection of its own in the lease pool, so that pool holds 48 connections and a server process opens at
+  most 140. Nothing reads the keys yet, so no answer changes.
+time: 2026-12-29T00:10:00Z

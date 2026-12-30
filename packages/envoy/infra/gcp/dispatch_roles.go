@@ -183,7 +183,7 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 	return resolved, nil
 }
 
-const dispatchConnectionsPerPod = 139
+const dispatchConnectionsPerPod = 140
 
 const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
 
