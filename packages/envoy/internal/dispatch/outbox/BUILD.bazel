@@ -259,6 +259,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/roles",  # keep
+        "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/session",  # keep
         "//packages/envoy/internal/store",  # keep
         "//packages/envoy/internal/testnats",

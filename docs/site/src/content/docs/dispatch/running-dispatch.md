@@ -81,6 +81,7 @@ The error names the bucket's stream and the topology Job; Dispatch creates nothi
 At `service` Dispatch needs a running role service, and `ENVOY_MACHINE_ID`: its id in the NATS auth service, one word with no dot.
 Without the id, or with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting.
 While nobody serves, messages to roles wait, and they go out once the role service answers. None goes to the listener instead.
+The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
 Meanwhile Dispatch logs a warning, `dispatch outbox: role sends wait`.
 It logs an error, `dispatch outbox: role sends are not taken`, when somebody has to act. Its `reason` says why:
 
