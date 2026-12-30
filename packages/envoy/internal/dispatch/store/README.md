@@ -212,6 +212,31 @@ For a performance index on which no constraint depends, rolling back its release
 A unique build can fail with SQLSTATE `23505` and leave an INVALID index; remove the duplicate keys before retrying, or each build can fail again.
 Postgres can go on refusing a write that repeats a key through that INVALID index (the `CREATE INDEX` documentation, "Building Indexes Concurrently"), so such a migration ships a `.down.sql` that drops its index with `DROP INDEX CONCURRENTLY IF EXISTS`, and when a release that failed so is rolled back, an operator runs it.
 
+**A trigger function that keeps something for everybody runs as its owner.**
+With the rights of the writer it misses each row that a row policy hides from the writer, and no error says so.
+Such a function is `security definer`, has its `search_path` set to `pg_catalog, public, pg_temp`, and `PUBLIC` may not execute it.
+Add its name to `ownerRunFunctions` in `owner_run_functions_test.go`.
+Where a migration replaces such a function, write `security definer` and the `search_path` again, because `create or replace function` takes both back.
+
+**A migration that makes a trigger function should revoke `EXECUTE` on it from `PUBLIC`; one that runs as its owner must.**
+`create function` grants it, and a role that may execute the function can bind it to a table of its own.
+A trigger bound to a function that runs with the writer's rights stays when a later migration turns that function over to its owner.
+A trigger fires for a writer that may not execute its function.
+Turning an existing trigger function over to its owner takes two migrations, because the runner commits each file by itself:
+
+1. The first one only revokes `EXECUTE` on the function from `PUBLIC`.
+   From its commit on nobody makes a new binding.
+
+2. The second one refuses to run beside a binding that exists, and then says `security definer`, as [`20261229060001`](migrations/20261229060001_check_scope_trigger_owners.up.sql) does.
+   It first looks for each open or prepared transaction that holds a `SHARE ROW EXCLUSIVE` lock on a table, which `create trigger` takes, and raises `lock_not_available` if there is one, so the runner tries again within its budget.
+   In a second statement it looks for a trigger on another owner's table, a temporary one included, that runs a function of `public`.
+   Through such a trigger, the table's owner could run code with the rights of the function's owner.
+
+In one migration, a trigger that an open transaction has made is in no catalog that the migration can read, and it gets the owner's rights when that transaction commits.
+[`20261229060000`](migrations/20261229060000_trigger_functions_closed.up.sql) names the trigger functions of Dispatch's own migrations that `PUBLIC` could execute in the schema immediately before it, so a later migration that turns one of them over needs no first step and no look of its own.
+Its down file grants execution to the same list.
+The list does not cover a trigger function added afterward, including one from a migration that merges later with a lower version.
+
 ## Rolling releases
 
 **A migration must leave the release before it able to read and write the schema.**
