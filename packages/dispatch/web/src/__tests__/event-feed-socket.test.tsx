@@ -19,11 +19,17 @@ import type { ReactNode } from "react";
 import { api } from "../api/client";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
-import { GITHUB, inboxQuery, issueAsksQuery, issueDocumentAsksQuery } from "../api/queries";
+import {
+  GITHUB,
+  inboxQuery,
+  issueAsksQuery,
+  issueDocumentAsksQuery,
+  projectsQuery,
+} from "../api/queries";
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
-import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
+import type { AuthenticatedUser, DispatchEvent, LiveServerFrame, Project } from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { DeploymentResilience } from "../features/shell/DeploymentResilience";
@@ -106,6 +112,15 @@ function issueUpdated(id: number, title = `title-${id}`): DispatchEvent {
     type: "issue.updated",
   } as DispatchEvent;
 }
+
+const privateArchive: Project = {
+  created_at: issueUpdated(1).created_at,
+  gated_steps: [],
+  key: "CORE",
+  name: "Private archive",
+  open_asks: 0,
+  proven_sessions: false,
+};
 
 function quietEvent(id: number): DispatchEvent {
   return {
@@ -213,6 +228,69 @@ test("a drop resumes from the cursor and a missed gap refreshes Dispatch, not Gi
 });
 
 test.each([
+  {
+    type: "project.access_changed",
+    project: "CORE",
+    payload: { project: "CORE", change: "person_removed", visibility: "private" },
+    panelRefreshes: true,
+  },
+  {
+    type: "access_group.changed",
+    payload: { change: "updated", name: "archive-readers" },
+    panelRefreshes: false,
+  },
+] as const)("$type clears private list reads before their batched refresh", async (access) => {
+  jest.useFakeTimers();
+  const client = newClient();
+  const list = ["issues-across", "alice", "open-rank"];
+  const rank = ["issues-across-rank", "alice", ["CORE-1"]];
+  const page = ["issues-page-live", "alice", 0, 0];
+  const projects = projectsQuery().queryKey;
+  const panel = ["project-access", "CORE"];
+  const otherPanel = ["project-access", "OTHER"];
+  const otherRead = ["issue", "OTHER-1"];
+  client.setQueryData(list, { pages: [{ items: [{ key: "CORE-1" }] }], pageParams: [0] });
+  client.setQueryData(rank, { order: [{ issue: "CORE-1" }] });
+  client.setQueryData(page, { items: [{ key: "CORE-1" }] });
+  client.setQueryData(projects, [privateArchive]);
+  client.setQueryData(panel, { owner: "previous@example.com" });
+  client.setQueryData(otherPanel, { owner: "other@example.com" });
+  client.setQueryData(otherRead, { key: "OTHER-1" });
+  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(client) });
+  try {
+    const { socket, sub } = openFeed("4", true);
+    const { panelRefreshes, ...change } = access;
+    const incoming: DispatchEvent = {
+      actor: { id: "bob", kind: "user" },
+      created_at: "2026-09-23T00:00:00Z",
+      id: 5,
+      issue_key: null,
+      notify: false,
+      seq: 5,
+      ...change,
+    };
+    receive(socket, eventFrame(sub, incoming));
+    expect(client.getQueryData(list)).toBeUndefined();
+    expect(client.getQueryState(rank)).toBeUndefined();
+    expect(client.getQueryState(page)).toBeUndefined();
+    expect(client.getQueryData(projects)).toBeUndefined();
+    expect(client.getQueryState(list)?.isInvalidated).toBe(false);
+    expect(client.getQueryState(projects)?.isInvalidated).toBe(false);
+    expect(client.getQueryData<{ owner: string }>(panel)).toEqual({ owner: "previous@example.com" });
+
+    await advance(300);
+    expect(client.getQueryState(list)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(projects)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(panel)?.isInvalidated).toBe(panelRefreshes);
+    expect(client.getQueryState(otherPanel)?.isInvalidated).toBe(false);
+    expect(client.getQueryState(otherRead)?.isInvalidated).toBe(false);
+  } finally {
+    hook.unmount();
+    realClock();
+  }
+});
+
+test.each([
   { replayComplete: true, reads: 0 },
   { replayComplete: false, reads: 1 },
 ])(
@@ -223,6 +301,18 @@ test.each([
     const wholeCache = countWholeCacheRefreshes(queryClient);
     const options = inboxQuery();
     queryClient.setQueryData(options.queryKey, []);
+    const listKey = ["issues-across", "alice", "open-rank"];
+    const rankKey = ["issues-across-rank", "alice", ["CORE-1"]];
+    const pageKey = ["issues-page-live", "alice", 0, 0];
+    const projectsKey = projectsQuery().queryKey;
+    const page = { items: [{ key: "CORE-1" }], offset: 0, limit: 100, total: 1 };
+    const list = { pages: [page], pageParams: [0] };
+    const rank = { order: [{ issue: "CORE-1" }] };
+    const projects = [privateArchive];
+    queryClient.setQueryData(listKey, list);
+    queryClient.setQueryData(rankKey, rank);
+    queryClient.setQueryData(pageKey, page);
+    queryClient.setQueryData(projectsKey, projects);
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
     const unsubscribe = new QueryObserver(queryClient, options).subscribe(() => {});
     const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
@@ -232,6 +322,10 @@ test.each([
       await advance(300);
       expect(getInbox).not.toHaveBeenCalled();
       expect(wholeCache.count()).toBe(0);
+      expect(queryClient.getQueryData<typeof list>(listKey)).toEqual(list);
+      expect(queryClient.getQueryData<typeof rank>(rankKey)).toEqual(rank);
+      expect(queryClient.getQueryData<typeof page>(pageKey)).toEqual(page);
+      expect(queryClient.getQueryData<Project[]>(projectsKey)).toEqual(projects);
 
       const again = rotate();
       expect(sockets.sockets).toHaveLength(2);
@@ -247,6 +341,10 @@ test.each([
         since: replayComplete ? "7" : "8",
         replay_complete: replayComplete,
       });
+      expect(queryClient.getQueryData<typeof list>(listKey)).toEqual(replayComplete ? list : undefined);
+      expect(queryClient.getQueryData<typeof rank>(rankKey)).toEqual(replayComplete ? rank : undefined);
+      expect(queryClient.getQueryData<typeof page>(pageKey)).toEqual(replayComplete ? page : undefined);
+      expect(queryClient.getQueryData<Project[]>(projectsKey)).toEqual(replayComplete ? projects : undefined);
       await advance(300);
       expect(getInbox).toHaveBeenCalledTimes(reads);
       expect(wholeCache.count()).toBe(reads);
@@ -586,6 +684,98 @@ test("ended frames with no events_start back off and cost one refresh once the f
     hook.unmount();
     random.mockRestore();
     wholeCache.restore();
+  }
+});
+
+test("an incomplete restart clears active and inactive issue lists before their new reads", async () => {
+  jest.useFakeTimers();
+  const client = newClient({ staleTime: Number.POSITIVE_INFINITY });
+  const activeKey = ["issues-across", "alice", "open-rank"];
+  const offscreenKey = ["issues-across", "alice", '{"project":["CORE"]}', "filtered"];
+  const projectsKey = projectsQuery().queryKey;
+  const rankKey = ["issues-across-rank", "alice", ["CORE-1"]];
+  const pageKey = ["issues-page-live", "alice", 0, 0];
+  const privateReads = [activeKey, offscreenKey, projectsKey, rankKey, pageKey];
+  const privatePage = {
+    items: [{ key: "CORE-1", title: "Private title" }],
+    offset: 0,
+    total: 101,
+  };
+  const previous = { pages: [privatePage], pageParams: [0] };
+  const fresh = { pages: [{ items: [], offset: 0, total: 0 }], pageParams: [0] };
+  const privateProjects = [privateArchive];
+  client.setQueryData(activeKey, previous);
+  client.setQueryData(offscreenKey, previous);
+  client.setQueryData(projectsKey, privateProjects);
+  client.setQueryData(rankKey, { order: [{ issue: "CORE-1" }] });
+  client.setQueryData(pageKey, privatePage);
+
+  const previousAnswer = Promise.withResolvers<typeof previous>();
+  let staleSignal: AbortSignal | undefined;
+  const activeRead = jest
+    .fn(async (_context: { signal: AbortSignal }): Promise<typeof previous> => fresh)
+    .mockImplementationOnce(({ signal }) => {
+      staleSignal = signal;
+      return previousAnswer.promise;
+    });
+  const projectsRead = jest.fn(async (): Promise<Project[]> => []);
+  const offscreenRead = jest.fn(async () => fresh);
+  const activeOptions = { queryKey: activeKey, queryFn: activeRead, refetchOnWindowFocus: false };
+  const offscreenOptions = { queryKey: offscreenKey, queryFn: offscreenRead };
+  const hook = renderHook(() => {
+    useEventFeed();
+    const active = useQuery(activeOptions);
+    const projects = useQuery({
+      queryKey: projectsKey,
+      queryFn: projectsRead,
+      refetchOnWindowFocus: false,
+    });
+    return { active, projects };
+  }, { wrapper: wrapperFor(client) });
+  const closed = new QueryObserver(client, offscreenOptions);
+  try {
+    const { socket, sub } = openFeed("30", true);
+    const oldRead = hook.result.current.active.refetch();
+    expect(staleSignal?.aborted).toBe(false);
+    expect(hook.result.current.active.data).toEqual(previous);
+    expect(hook.result.current.projects.data).toEqual(privateProjects);
+    act(() => focusManager.setFocused(false));
+    receive(socket, { type: "ended", reason: "behind", sub });
+    expect(socket.subscribed("events").resume).toEqual({ since: "30" });
+    receive(socket, { type: "events_start", sub, since: "31", replay_complete: false });
+
+    expect(staleSignal?.aborted).toBe(true);
+    for (const key of privateReads) {
+      expect(client.getQueryData(key)).toBeUndefined();
+    }
+    previousAnswer.resolve(previous);
+    await oldRead;
+    await advance(MIN_REFETCH_INTERVAL_MS);
+    expect(activeRead).toHaveBeenCalledTimes(1);
+    expect(projectsRead).not.toHaveBeenCalled();
+    expect(offscreenRead).not.toHaveBeenCalled();
+    for (const key of privateReads) {
+      expect(client.getQueryData(key)).toBeUndefined();
+    }
+
+    act(() => focusManager.setFocused(true));
+    await waitFor(() => expect(hook.result.current.active.data).toEqual(fresh));
+    await waitFor(() => expect(hook.result.current.projects.data).toEqual([]));
+    expect(activeRead).toHaveBeenCalledTimes(2);
+    expect(projectsRead).toHaveBeenCalledTimes(1);
+    expect(offscreenRead).not.toHaveBeenCalled();
+    const unsubscribe = closed.subscribe(() => {});
+    try {
+      await waitFor(() => expect(closed.getCurrentResult().data).toEqual(fresh));
+      expect(offscreenRead).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
+  } finally {
+    previousAnswer.resolve(previous);
+    hook.unmount();
+    focusManager.setFocused(undefined);
+    realClock();
   }
 });
 

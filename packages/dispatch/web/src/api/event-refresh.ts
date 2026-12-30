@@ -4,11 +4,16 @@ import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants"
 import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
+import {
+  issuesAcrossListTarget,
+  issuesAcrossTargets,
+} from "../features/issues-across/issues-across-refresh";
 import { routeItem } from "../features/refs/block-reference";
 import { knownSessionQuery } from "../features/refs/known-sessions";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
+import { discardIssueListData, isIssueListAccessChange, issueListsKey } from "./issue-list";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
@@ -58,6 +63,28 @@ const pinnedKey = ["issues", "pinned"] as const;
 const ASK_COUNTS: RefreshTarget = { queryKey: myAsksKey };
 
 const INBOX_AND_ASK_COUNTS: readonly RefreshTarget[] = [{ queryKey: inboxKey }, ASK_COUNTS];
+
+const ISSUE_LIST_ACCESS_READS: readonly {
+  readonly target: RefreshTarget;
+  readonly discard?: (client: QueryClient) => void;
+}[] = [
+  { target: { queryKey: issueListsKey }, discard: discardIssueListData },
+  { target: { exact: true, queryKey: projectsKey } },
+];
+
+export function discardIssueListAccessReads(
+  client: QueryClient,
+  cause: EventType | "incomplete-replay"
+): void {
+  if (cause !== "incomplete-replay" && !isIssueListAccessChange(cause)) return;
+  for (const { target, discard } of ISSUE_LIST_ACCESS_READS) {
+    if (discard !== undefined) {
+      discard(client);
+    } else {
+      for (const query of client.getQueryCache().findAll(target)) query.reset();
+    }
+  }
+}
 
 const STORED_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -797,7 +824,17 @@ function issueWriteTargets(
   const created = event.type === "issue.created";
   const closed = event.type === "issue.closed";
   const ancestors = payloadStrings(event, "ancestors");
-  const targets: RefreshTarget[] = [];
+  const targets = issuesAcrossTargets({
+    key,
+    changes,
+    created,
+    closed,
+    open:
+      !closed &&
+      payloadString(event, "closed_at") === undefined &&
+      payloadString(event, "status") !== "done",
+    blockers: payloadStrings(event, "blocked_by") ?? [],
+  });
 
   if (changes === undefined || ancestors === undefined) {
     targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
@@ -1300,7 +1337,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     const changed = payloadStrings(event, "changed");
     const targets: RefreshTarget[] = [{ queryKey: userStateQuery().queryKey }];
     if (changed === undefined || changed.includes("pinned")) {
-      targets.push({ exact: true, queryKey: pinnedKey });
+      targets.push(
+        { exact: true, queryKey: pinnedKey },
+        { queryKey: issueListsKey, when: (_, query) => query.queryKey[3] === "pinned" }
+      );
     }
     if (changed?.includes("snoozed") === true) {
       targets.push(...INBOX_AND_ASK_COUNTS);
@@ -1324,14 +1364,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
   }
-  if (event.type === "project.access_changed") {
-    const project = payloadString(event, "project") ?? event.project;
-    return project === undefined
-      ? []
-      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
-  }
-  if (event.type === "access_group.changed") {
-    return [];
+  if (isIssueListAccessChange(event.type)) {
+    const targets = ISSUE_LIST_ACCESS_READS.map(({ target }) => target);
+    if (event.type === "project.access_changed") {
+      const project = payloadString(event, "project") ?? event.project;
+      if (project !== undefined) {
+        targets.push({ exact: true, queryKey: projectAccessQuery(project).queryKey });
+      }
+    }
+    return targets;
   }
   if (event.type === "github_repository.invalidated") {
     return [];
@@ -1431,6 +1472,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (event.type === "issue.claimed" || event.type === "issue.released") {
       const ancestors = payloadStrings(event, "ancestors");
       targets.push(
+        issuesAcrossListTarget(key),
         ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key))
       );
     }

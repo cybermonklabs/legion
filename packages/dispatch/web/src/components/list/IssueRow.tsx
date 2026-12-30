@@ -1,5 +1,5 @@
 import type { Row } from "@tanstack/react-table";
-import type { ReactNode } from "react";
+import type { ComponentPropsWithoutRef, ReactNode } from "react";
 
 import type { IssueSummary } from "../../api/types";
 import { selectedCardBg } from "../../theme/classes";
@@ -20,6 +20,7 @@ export function IssueRow<TItem extends IssueRowItem>({
   moved,
   onStartNext,
   row,
+  rowProps,
 }: {
   allIn: boolean;
   busy: boolean;
@@ -28,11 +29,16 @@ export function IssueRow<TItem extends IssueRowItem>({
   moved: ReadonlySet<string>;
   onStartNext: ((key: string) => void) | undefined;
   row: Row<TItem>;
+  rowProps?: Pick<
+    ComponentPropsWithoutRef<"tr">,
+    "onDragStart" | "onMouseDown" | "onTouchStart" | "style"
+  >;
 }): ReactNode {
   const { issue, queue } = row.original;
   const changed = moved.has(issue.key);
   return (
     <tr
+      {...rowProps}
       aria-label={`${issue.key} ${issue.title}`}
       className={`group align-top ${listFocusRing} ${changed ? selectedCardBg : ""}`}
       data-index={index}

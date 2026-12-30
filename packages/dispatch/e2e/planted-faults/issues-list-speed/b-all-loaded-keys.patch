@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/issues-across/issues-across-rank.ts
++++ b/packages/dispatch/web/src/features/issues-across/issues-across-rank.ts
+@@ -44,5 +44,6 @@
+   return useQueries({
+-    queries: pages.flatMap((page) => {
++    queries: pages.slice(0, 1).flatMap((first) => {
++      const page = { ...first, items: pages.flatMap(({ items }) => items ?? []) };
+       const queryKey = pageRankKey(viewer, page);
+       if (queryKey === undefined) return [];
+       return [

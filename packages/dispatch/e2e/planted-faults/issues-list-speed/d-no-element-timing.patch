@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/issues-across/IssuesAcrossPage.tsx
++++ b/packages/dispatch/web/src/features/issues-across/IssuesAcrossPage.tsx
+@@ -180,7 +180,7 @@
+     layout.responsive.compact,
+     ignoreTableChange,
+     COLUMN_LAYOUT,
+-    { firstTitleElementTiming: "issues-list-first-row" }
++    {}
+   );
+   const columns = useMemo(
+     () =>

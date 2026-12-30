@@ -121,6 +121,7 @@ web_test_shards(
         "web/src/components/list",
         "web/src/features/conversation-tree",
         "web/src/features/issue-threads",
+        "web/src/features/issues-across",
         "web/src/features/push",
     ],
 )

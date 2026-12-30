@@ -324,6 +324,7 @@ export function PriorityTag({
   const { from, level } = priority;
   if (level === null) return null;
   const words = from === null ? undefined : inheritedPriorityWords(level, from);
+  const description = words ? `${words}. ${PRIORITY_SCHEDULING.trim()}` : PRIORITY_SCHEDULING.trim();
   const opensTooltip = tooltip && words !== undefined;
   const tag = (
     <span
@@ -332,13 +333,14 @@ export function PriorityTag({
       data-inbox-priority={`P${level}`}
       data-list-part="priority"
       data-list-form="tag"
-      {...(words === undefined ? {} : { "aria-label": words, role: "img", title: words })}
+      {...(words === undefined ? {} : { "aria-label": words, role: "img" })}
+      aria-description={description}
       tabIndex={opensTooltip ? 0 : undefined}
     >
       P{level}
     </span>
   );
-  return opensTooltip ? <DeferredTooltip label={words}>{tag}</DeferredTooltip> : tag;
+  return opensTooltip ? <DeferredTooltip label={description}>{tag}</DeferredTooltip> : tag;
 }
 
 export function PriorityBadge({
@@ -357,6 +359,7 @@ export function PriorityBadge({
     : "inline-flex h-5 shrink-0 items-center rounded-md px-1 text-xs font-semibold whitespace-nowrap";
   const badge = (
     <span
+      aria-description={PRIORITY_SCHEDULING.trim()}
       className={`${face} ${tone.bg} ${tone.text}`}
       data-list-part={singleBadge ? "priority" : undefined}
       data-list-form={singleBadge ? "badge" : undefined}
@@ -395,6 +398,7 @@ export function PriorityDetails({
         className="font-semibold"
         data-list-part="priority"
         data-list-form="details"
+        aria-description={PRIORITY_SCHEDULING.trim()}
         {...words.authorText}
       >
         P{priority.level}
@@ -409,7 +413,12 @@ export function PriorityWord({
   ...attributes
 }: HTMLAttributes<HTMLSpanElement> & { level: number }): ReactNode {
   return (
-    <span {...attributes} data-list-part="priority" data-list-form="word">
+    <span
+      aria-description={PRIORITY_SCHEDULING.trim()}
+      {...attributes}
+      data-list-part="priority"
+      data-list-form="word"
+    >
       P{level}
     </span>
   );

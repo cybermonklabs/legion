@@ -296,6 +296,7 @@ async function expectPriorityControl(scope: Locator, seeded: Seeded, side: Side)
 
 async function expectPriorityTag(scope: Locator, seeded: Seeded, side: Side): Promise<void> {
   const tag = listForm(scope, "priority", "tag");
+  await expect(tag).toHaveAccessibleDescription(/board rank/i);
   if (side === "own") {
     await expect(tag).toHaveAccessibleName("");
     await expectExposed(tag, ["- text: P1"]);
@@ -303,7 +304,7 @@ async function expectPriorityTag(scope: Locator, seeded: Seeded, side: Side): Pr
   }
   await expect(tag).toHaveRole("img");
   await expect(tag).toHaveAccessibleName(inheritedWords(seeded));
-  await expect(tag).toHaveAccessibleDescription(inheritedWords(seeded));
+  await expect(tag).toHaveAccessibleDescription(new RegExp(inheritedWords(seeded)));
   await expectExposed(tag, [`- img "${inheritedWords(seeded)}": P0`]);
 }
 

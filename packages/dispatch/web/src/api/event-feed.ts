@@ -11,7 +11,12 @@ import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
-import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
+import {
+  askThreadsIssue,
+  discardIssueListAccessReads,
+  eventRefreshTargets,
+  unknownEventTargets,
+} from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
 import { inboxQuery } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
@@ -173,6 +178,7 @@ export function useEventFeed({
     const stop = liveSocketFor(queryClient).subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
       onStart: (since, afterGap, replayComplete) => {
+        if (TEST_HOOKS) window.__dispatchObserveEventFeed?.();
         const resumed = cursor !== null;
         if (cursor === null || !replayComplete) {
           cursor = eventPosition(since);
@@ -180,6 +186,7 @@ export function useEventFeed({
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
+          discardIssueListAccessReads(queryClient, "incomplete-replay");
           refreshEverything();
         }
         if (!afterGap && !missedReplay) return;
@@ -187,6 +194,7 @@ export function useEventFeed({
       },
       onEvent: (id, raw) => {
         const position = eventPosition(id);
+        if (TEST_HOOKS && position !== null) window.__dispatchObserveEventFeed?.(id);
         if (position !== null && (cursor === null || position > cursor)) {
           cursor = position;
         }
@@ -198,6 +206,7 @@ export function useEventFeed({
           return;
         }
         const event = raw as DispatchEvent;
+        discardIssueListAccessReads(queryClient, event.type);
         if (event.type === "github_repository.invalidated") {
           invalidateGitHubSnippets(
             event.payload.every_repository ? undefined : event.payload.repository_ids
