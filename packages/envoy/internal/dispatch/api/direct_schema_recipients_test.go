@@ -20,8 +20,8 @@ import (
 func TestASchemaRetriedMessageKeepsItsRequestKeyAndRecipientAnswer(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	tour := newRouteTour(t)
-	tour.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: tour.database}, ids)
+	tour.served.deps.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: tour.database}, ids)
 	}
 	issue := tour.issue(t)
 	var before int
