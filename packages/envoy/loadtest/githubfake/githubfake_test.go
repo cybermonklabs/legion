@@ -380,6 +380,19 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 					t.Errorf("the branch answered %+v; want refs/heads/release/v1 at a whole sha", ref)
 				}
 			}},
+		{name: "a tag", class: "GET /repos/{owner}/{repo}/git/ref/tags/{tag}", method: "GET", path: "/repos/acme/widgets/git/ref/tags/release%2Fv1", token: "installation", status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				ref := decode[struct {
+					Ref    string `json:"ref"`
+					Object struct {
+						SHA  string `json:"sha"`
+						Type string `json:"type"`
+					} `json:"object"`
+				}](t, body)
+				if ref.Ref != "refs/tags/release/v1" || !wholeSHA.MatchString(ref.Object.SHA) || ref.Object.Type != "commit" {
+					t.Errorf("the tag answered %+v; want refs/tags/release/v1 at a commit's whole sha", ref)
+				}
+			}},
 		{name: "a directory's tree", class: "GET /repos/{owner}/{repo}/git/trees/{tree}", method: "GET", path: "/repos/acme/widgets/git/trees/" + headSHA + "%3Adocs%2Fnotes", token: "installation", status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				if tree := decode[struct {
@@ -440,6 +453,8 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 					t.Errorf("ruleset 7 answered updated_at %s; want the fake's clock at the read, so no revision a webhook delivered is newer", ruleset.UpdatedAt)
 				}
 			}},
+		{name: "a branch's open pull requests, of a branch with none", class: "GET /repos/{owner}/{repo}/pulls", method: "GET",
+			path: "/repos/acme/widgets/pulls?head=acme%3Afeature&state=open&per_page=20&page=1", token: "installation", status: 200, check: emptyList},
 		{name: "a pull request", class: "GET /repos/{owner}/{repo}/pulls/{number}", method: "GET", path: "/repos/acme/widgets/pulls/7", token: "installation", status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				pull := decode[struct {

@@ -115,8 +115,6 @@ var (
 )
 
 const (
-	tableGaugeEnv             = "DISPATCH_DATABASE_GAUGE"
-	tableUpkeepTablesEnv      = "DISPATCH_INDEX_UPKEEP_TABLES"
 	tableGraphBuildCPUsEnv    = "DISPATCH_MEANING_GRAPH_BUILD_CPUS"
 	tableGraphBuildMemoryEnv  = "DISPATCH_MEANING_GRAPH_BUILD_MEMORY"
 	tableGraphBuildWorkersEnv = "DISPATCH_MEANING_GRAPH_BUILD_WORKERS"
@@ -125,7 +123,7 @@ const (
 	tableVectorArmsEnv        = "DISPATCH_MEANING_VECTOR_ARMS"
 )
 
-var tableProductionEnv = []string{tableGaugeEnv, tableUpkeepTablesEnv, tableGraphBuildCPUsEnv, tableGraphBuildMemoryEnv,
+var tableProductionEnv = []string{tableGraphBuildCPUsEnv, tableGraphBuildMemoryEnv,
 	tableGraphBuildWorkersEnv, tablePrewarmScopeEnv, tablePrewarmSessionsEnv}
 
 func tierVCPUs(tier string) (int, bool) {

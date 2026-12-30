@@ -209,13 +209,13 @@ func paramIndex(fn *ast.FuncType, name string) int {
 
 func isGetterType(expr ast.Expr) bool {
 	fn, ok := expr.(*ast.FuncType)
-	if !ok || fn.Params == nil || len(fn.Params.List) != 1 || len(fn.Params.List[0].Names) > 1 || types(fn.Params.List[0].Type) != "string" || fn.Results == nil {
+	if !ok || fn.Params == nil || len(fn.Params.List) != 1 || len(fn.Params.List[0].Names) > 1 || exprName(fn.Params.List[0].Type) != "string" || fn.Results == nil {
 		return false
 	}
 	var results []string
 	for _, field := range fn.Results.List {
 		for range max(len(field.Names), 1) {
-			results = append(results, types(field.Type))
+			results = append(results, exprName(field.Type))
 		}
 	}
 	return slices.Equal(results, []string{"string"}) || slices.Equal(results, []string{"string", "bool"})
