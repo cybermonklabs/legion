@@ -338,6 +338,13 @@ func TestAQuoteThatComesWithItsPostsFirstIndexMovesEachCommentListsValidator(t *
 				return seq
 			}
 
+			index := func() {
+				t.Helper()
+				if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, testOrigins); err != nil || !indexed {
+					t.Fatalf("the block index indexed comment %s = %v (%v), want it indexed", post, indexed, err)
+				}
+			}
+
 			unindex("now()")
 			var owing int
 			if err := database.Pool.QueryRow(ctx, `select count(*) from comment_block_state where owed_at is not null`).Scan(&owing); err != nil || owing != list.owing+1 {
@@ -349,9 +356,7 @@ func TestAQuoteThatComesWithItsPostsFirstIndexMovesEachCommentListsValidator(t *
 				t.Fatalf("before the index, GET %s quotes %q, want no quote", target, *quote)
 			}
 			seq := watermark()
-			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, testOrigins); err != nil || !indexed {
-				t.Fatalf("the block index indexed comment %s = %v (%v), want it indexed", post, indexed, err)
-			}
+			index()
 			if after := watermark(); after != seq {
 				t.Fatalf("the first index moved the watermark from %d to %d; this case needs an index that moves none", seq, after)
 			}
@@ -369,6 +374,7 @@ func TestAQuoteThatComesWithItsPostsFirstIndexMovesEachCommentListsValidator(t *
 				t.Fatalf("GET %s answers the validator %s for an index owed again, and gave it for the index owed before", target, again)
 			}
 
+			index()
 			unindex("null")
 			if err := database.Pool.QueryRow(ctx, `update comments set edited_at = now() where id = $1::uuid returning 1`, post).Scan(new(int)); err != nil {
 				t.Fatalf("write comment %s again: %v", post, err)

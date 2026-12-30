@@ -210,8 +210,8 @@ func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T)
 				"body": "Can you pick up the deploy?", "delivery": "steer",
 			}, "alice"))
 			if row.blank {
-				if _, err := database.Pool.Exec(t.Context(), `update messages set body = ' ' where id = $1`, message.ID); err != nil {
-					t.Fatalf("leave a body that no envelope summarizes: %v", err)
+				if tag, err := database.Pool.Exec(t.Context(), `update comments set body = ' ' where id = $1`, message.ID); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("leave a body that no envelope summarizes: %s, %v", tag, err)
 				}
 			}
 			intent := intentOfPost(t, database, message.ID)
