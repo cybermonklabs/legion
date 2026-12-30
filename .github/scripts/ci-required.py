@@ -7,7 +7,6 @@ import re
 import stat
 import subprocess
 import sys
-import tempfile
 from pathlib import Path, PurePosixPath
 
 VETS = {
@@ -42,6 +41,10 @@ GUIDES = {
     'packages/envoy/AGENTS.md', 'packages/envoy/cmd/dispatch/README.md',
 }
 GUIDE_DIRS = {'docs/kubernetes', 'docs/rollbacks', 'docs/testing', 'docs/site/src/content/docs/dispatch/server'}
+
+DESIGN_ROOTS = ('packages/dispatch/web/src/', 'packages/proof-editor/src/')
+DESIGN_EXTENSIONS = ('.cjs', '.cts', '.css', '.js', '.jsx', '.mjs', '.mts', '.ts', '.tsx')
+DESIGN_CONFIGS = {'.gitignore', '.ignore', 'biome.json', 'biome.jsonc', 'biome.design.jsonc'}
 
 GAZELLE_INPUTS = (
     '.bazelignore', '.bazelrc', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel', 'go.work',
@@ -104,17 +107,6 @@ def is_guide(path, package):
                                        (package == 'scripts' and path.startswith('scripts/e2e/docs/')))))
 
 
-def is_design_source(path, package):
-    if not ((package == 'packages/dispatch' and path.startswith('packages/dispatch/web/src/')) or
-            (package == 'packages/proof-editor' and path.startswith('packages/proof-editor/src/'))):
-        return False
-    if {'__tests__', '__fixtures__', 'fixtures', 'tests'}.intersection(PurePosixPath(path).parts):
-        return False
-    stem, _, extension = path.rpartition('.')
-    return extension == 'css' or (extension in ('cjs', 'cts', 'js', 'jsx', 'mjs', 'mts', 'ts', 'tsx') and
-                                  not stem.endswith(('.test', '.spec', '.e2e')))
-
-
 def is_broker_input(path):
     return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchwire/report/')) or path in {
         '.bazelversion', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
@@ -137,29 +129,6 @@ def is_broker_input(path):
     }
 
 
-def has_design_source(paths, tree):
-    """Apply the ignore files in the lint target, not those in unstaged parent directories."""
-    if not paths:
-        return False
-    with tempfile.TemporaryDirectory() as work:
-        subprocess.run(['git', 'init', '-q', '--template=', work], check=True)
-        ignores = {'.gitignore'}
-        for path in paths:
-            for parent in PurePosixPath(path).parents:
-                if 'src' in parent.parts:
-                    ignores.add(str(parent / '.gitignore'))
-        for name in ignores & tree.keys():
-            staged = Path(work, name)
-            staged.parent.mkdir(parents=True, exist_ok=True)
-            staged.write_bytes(subprocess.check_output(['git', 'cat-file', 'blob', f'HEAD:{name}']))
-        result = subprocess.run(['git', '-c', 'core.excludesFile=/dev/null', 'check-ignore', '--no-index',
-                                 '-z', '--stdin'], cwd=work, stdout=subprocess.PIPE,
-                                input=b''.join(os.fsencode(path) + b'\0' for path in paths))
-    if result.returncode not in (0, 1):
-        result.check_returncode()
-    return result.stdout.count(b'\0') < len(paths)
-
-
 def changed_inputs(base, head):
     if not all(re.fullmatch('[0-9a-f]{40}', revision) for revision in (base, head)):
         sys.exit('Expected two full commit hashes')
@@ -173,7 +142,6 @@ def changed_inputs(base, head):
             sys.exit(f'Design plugins must stay in //scripts, not //{package}')
     packages, modules, native = set(), set(), set()
     script_tests = set()
-    design_sources = set()
     entries = False
     build_changed = False
     fields = iter(files.split('\0')[:-1])
@@ -188,8 +156,11 @@ def changed_inputs(base, head):
         build_changed |= boundary
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
-        if (path in ('biome.design.jsonc', '.gitignore', 'bun.lock', 'scripts/package.json',
-                     'scripts/check-biome-design.sh', 'MODULE.bazel') or
+        if path in DESIGN_CONFIGS or (path.startswith(DESIGN_ROOTS) and PurePosixPath(path).name in DESIGN_CONFIGS):
+            script_tests.update(('check_biome_design', 'check_biome_design_test'))
+        elif path.startswith(DESIGN_ROOTS) and path.endswith(DESIGN_EXTENSIONS):
+            script_tests.add('check_biome_design')
+        if (path in ('bun.lock', 'scripts/package.json', 'scripts/check-biome-design.sh', 'MODULE.bazel') or
                 (path.startswith('scripts/biome-design/') and path.endswith('.grit'))):
             script_tests.add('check_biome_design_test')
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
@@ -201,8 +172,6 @@ def changed_inputs(base, head):
             packages.add(package)
             if is_guide(path, package):
                 script_tests.add('bun_test_semantic_line_breaks_guides')
-            if tree is after and path in paths and is_design_source(path, package):
-                design_sources.add(path)
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
         if path in ('go.mod', 'go.sum') and root_module(paths):
@@ -213,8 +182,6 @@ def changed_inputs(base, head):
             if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
                 native.add(parent)
                 break
-    if has_design_source(design_sources, paths):
-        script_tests.add('check_biome_design')
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
             entries, build_changed, script_tests)
 
