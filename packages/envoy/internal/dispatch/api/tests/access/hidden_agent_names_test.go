@@ -412,6 +412,13 @@ func TestAnAnswerIsJudgedHoweverItIsWritten(t *testing.T) {
 		t.Errorf("a refusal with a state in an unknown sentence says %q, want nothing after the time of the claim", refusal.Error)
 	}
 
+	const setting = `{"session_id":"agent","envelope_id":"letter","attempt":"first","error":"too late"}`
+	if response := send(nil, func(writer http.ResponseWriter, _ *http.Request, _ *httptest.ResponseRecorder) {
+		core.WriteJSON(writer, http.StatusOK, json.RawMessage(setting))
+	}); strings.TrimSpace(response.Body.String()) != setting {
+		t.Errorf("an object whose attempt is no number: %s, want it as it was written: %s", response.Body, setting)
+	}
+
 	delivered := json.RawMessage(fmt.Sprintf(`{"deliveries":[{"attempt":1,"target":"role:%s","session_id":%q,"envelope_id":"envelope-1","error":null,"resolve_error":null}]}`, openRole, secretAgent))
 	for name, write := range map[string]func(http.ResponseWriter, *http.Request){
 		"under a request key": func(writer http.ResponseWriter, r *http.Request) {

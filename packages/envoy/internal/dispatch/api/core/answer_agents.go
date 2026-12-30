@@ -40,7 +40,8 @@ type textSpan struct{ start, end int }
 
 type attemptMember struct {
 	textSpan
-	text *string
+	text   *string
+	number bool
 }
 
 func (member attemptMember) held() bool { return member.end != 0 }
@@ -116,7 +117,7 @@ func (r *attemptReader) members() error {
 			return err
 		}
 	}
-	attempt := members[memberEnvelope].held() && members[memberAttempt].held()
+	attempt := members[memberEnvelope].held() && members[memberAttempt].number
 	mention := members[memberTarget].held() && members[memberDelivery].held() && !members[memberAttempt].held()
 	if !members[memberSession].held() || !attempt && !mention {
 		return nil
@@ -142,7 +143,7 @@ func (r *attemptReader) member() (attemptMember, error) {
 		return attemptMember{}, err
 	}
 	end := int(r.InputOffset())
-	member := attemptMember{textSpan: textSpan{end - len(value), end}}
+	member := attemptMember{textSpan: textSpan{end - len(value), end}, number: value.Kind() == '0'}
 	if value.Kind() == '"' {
 		member.text = new(string)
 		err = json.Unmarshal(value, member.text)
