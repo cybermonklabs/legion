@@ -127,10 +127,20 @@ func (b commentListBasis) keeps() bool {
 	return b.ownerHeld && !b.unstored
 }
 
+const owedIndexesReadWhole = 256
+
 func commentsOwedIndexSQL(column string) string {
-	return `coalesce((select string_agg(s.comment_id::text || '@' || floor(extract(epoch from s.owed_at) * 1000000)::bigint, ',' order by s.comment_id)
-			                  from comment_block_state s join comments c on c.id = s.comment_id
-			                  where s.owed_at is not null and c.` + column + ` = $1), '')`
+	owed := fmt.Sprintf(`from comment_block_state where owed_at is not null order by owed_at limit %d`, owedIndexesReadWhole+1)
+	named := func(id string) string {
+		return `md5(string_agg(` + id + `::text || '@' || floor(extract(epoch from s.owed_at) * 1000000)::bigint, ',' order by ` + id + `))`
+	}
+	return fmt.Sprintf(`coalesce(case when (select count(*) from (select %[1]s) o) <= %[2]d
+			         then (select %[3]s from (select comment_id, owed_at %[1]s) s
+			               join comments c on c.id = s.comment_id where c.%[5]s = $1)
+			         else (select %[4]s from comments c
+			               cross join lateral (select owed_at from comment_block_state where comment_id = c.id offset 0) s
+			               where c.%[5]s = $1 and s.owed_at is not null)
+			       end, '')`, owed, owedIndexesReadWhole, named("s.comment_id"), named("c.id"), column)
 }
 
 var (

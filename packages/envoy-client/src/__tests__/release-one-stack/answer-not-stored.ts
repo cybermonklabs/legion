@@ -138,12 +138,14 @@ export async function tellsWhatWasNotStored(
 
   const holdsEachNotice = (turn: ModelTurn): boolean =>
     turn.label === label && lost.every(({ post }) => noticeIn(turn, post) !== undefined);
-  const commands: string[][] = [];
-  const servesAgain = Promise.withResolvers<void>();
+  const servesAgain = Promise.withResolvers<{
+    commands: readonly (readonly string[])[];
+    after: number;
+  }>();
   stand().answer(async (turn) => {
     if (!holdsEachNotice(turn)) return undefined;
-    await servesAgain.promise;
-    const args = commands.shift();
+    const { commands, after } = await servesAgain.promise;
+    const args = commands[toolResultsIn(turn.request).length - after];
     return args === undefined ? undefined : [session.dispatch(args)];
   });
   let triesLeft = true;
@@ -187,8 +189,7 @@ export async function tellsWhatWasNotStored(
     dispatch.startProcess({ binary: await harness.dispatchServer() })
   );
   serving = release1.url;
-  commands.push(...again.map(({ args }) => args));
-  servesAgain.resolve();
+  servesAgain.resolve({ commands: again.map(({ args }) => args), after: ran });
   for (const { post, text, args } of again) {
     const result = await nextResult(args);
     expect(

@@ -325,3 +325,57 @@ func TestATargetedMessageWithNoPublisherFails(t *testing.T) {
 		})
 	}
 }
+
+// The relay of an attempt that an intent of each build names sends for the earlier intent first, so
+// it says that it made a send (model.IntentOutcome's Unsent) though the intent it was asked for sent
+// nothing of its own. Where the attempt was sent before the relay read it, the relay made none.
+func TestARelayOfAnAttemptTwoIntentsNameSaysWhetherItMadeASend(t *testing.T) {
+	t.Parallel()
+	const target = "session:s1"
+	for _, row := range []struct {
+		name   string
+		before string
+		sends  int
+	}{
+		{"the attempt waits", "", 1},
+		{"the attempt was sent before", `update comment_deliveries set state = 'sent', envelope_id = 'sent-before' where comment_id = $1::uuid`, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			listener, sends := newMentionListener(t)
+			_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+			var post string
+			if err := database.Pool.QueryRow(ctx, `
+				insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'A post each build retried.', $1)
+				returning id::text`, target).Scan(&post); err != nil {
+				t.Fatalf("write the post: %v", err)
+			}
+			seedExec(t, database, "its waiting attempt", `
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+				values ($1, 1, 'steer', 's1', 'pending', '{"kind":"user","id":"alice"}')`, post)
+			for _, kind := range []string{model.IntentPostMessage, model.IntentPostComment} {
+				seedExec(t, database, "the "+kind+" intent", `
+					insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
+					values ($1, $2::uuid, $3, 1, null, 'agent:s1', 0, 's1', 'direct', 'steer', false, $2::uuid::text || ':steer', null)`, kind, post, target)
+			}
+			if row.before != "" {
+				seedExec(t, database, "the attempt's end", row.before, post)
+			}
+			asked, err := readDeliveryIntents(ctx, database.Pool, `post_id = $1::uuid and post_kind = 'comment'`, post)
+			if err != nil || len(asked) != 1 {
+				t.Fatalf("the comment intents of %s are %+v (%v), want one", post, asked, err)
+			}
+			outcome, err := served.background().RelayIntent(ctx, asked[0], nil, model.Fence{})
+			if err != nil || !outcome.Settled || outcome.State != model.IntentSent {
+				t.Fatalf("the relay answered %+v, %v; want the intent settled sent", outcome, err)
+			}
+			if sent := len(sends.sent()); sent != row.sends {
+				t.Errorf("the relay made %d sends, want %d", sent, row.sends)
+			}
+			if outcome.Unsent != (row.sends == 0) {
+				t.Errorf("the relay answered %+v after %d sends, saying it made none: %t", outcome, row.sends, outcome.Unsent)
+			}
+		})
+	}
+}
