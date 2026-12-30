@@ -201,6 +201,7 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		return output, false
 	})
 	requireStillPending(t, consumers, s2.id, heldFrame.seq)
+	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
 
 	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-2"))

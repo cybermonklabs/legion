@@ -366,6 +366,9 @@ The broker refuses missing, empty, malformed or repeated entries, two ids that s
 an id that spells the reserved `listener-ci-repairs` durable, and a service machine id absent from the list.
 With the auth service off, the broker reads neither list.
 The lists build literal denies on protected consumers that a grant's owner does not keep.
+Each project and each machine id adds denies to a sign-in's answer, and NATS encodes no token over 1 MiB.
+So the auth service does not start when its largest answer would be over 838,860 bytes, 80% of that.
+The refusal names the size, the client's kind, and the number of projects and of machine ids.
 The start line names both as `legion_projects` and `listener_machine_ids`.
 Render both variables before deploying the broker release that requires them.
 An already admitted NATS connection keeps its earlier grant until that user expires.
@@ -3566,6 +3569,9 @@ records its row, logs
 `broker: waiting to activate this process's profile generation until every serving address has a process of it`
 naming the addresses it waits at and what runs there, serves nobody on its API port, answers its
 liveness and startup probes on its metrics port, and asks again every five seconds. A staged pod
+offers its snapshot only once the hub has accepted its NATS auth service, or has given no answer
+for 10 seconds, so a release that the hub refuses takes nothing from the older pods; when the hub
+refuses it later, it takes the offer back and waits again. It
 prepares a new candidate when its own is two minutes old, when the addresses offer different
 snapshots, or when the head moves at the old generation, withdrawing its offer under the head's lock
 first and adopting with no load where its snapshot has already won. The older pods serve until
@@ -3711,7 +3717,13 @@ most five seconds apart, has read a committed head of a profile generation, prof
 configuration its own cannot reach and, at its own address, a pod of that head whose API has
 answered its own `GET /healthz` 200 and that is not draining: it would refuse every decision, so
 its readiness hands its address's traffic to that pod. Until then it stays ready and answers each
-decision `503 POLICY_STALE`, which clients retry. From the signal that stops it, it answers
+decision `503 POLICY_STALE`, which clients retry. A pod that runs the NATS auth service and has not
+been ready before answers `503 LOGIN_LEVEL_PENDING` until the hub gives its first answer, for 10
+seconds at most, and `503 LOGIN_LEVEL_REFUSED` while the hub refuses each login level that the release
+offers, or the service's key. So the rollout of a release that the hub does not accept stops at its
+first pod. A pod that was ready once stays ready when the hub refuses it later, or answers only
+after those 10 seconds, because the same pod serves tokens; `broker_nats_callout_login_refused` then shows
+the refusal ([Metrics](#metrics)). From the signal that stops it, it answers
 `503 SHUTTING_DOWN` instead, for the
 whole drain, while every other route goes on being served exactly as before. Use it as a
 readiness probe and never as a liveness probe: a liveness probe reads a draining pod as a dead
@@ -3960,7 +3972,7 @@ thing to quote to whoever runs the broker:
 
 ```console
 $ agent-secrets NO_SUCH_SECRET -- true
-agent-secrets: NO_SUCH_SECRET: no agent secret has this name (UNKNOWN_SECRET) (answer ed22ee417e5933b629d7182fc52ce9e6); asked the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
+agent-secrets: NO_SUCH_SECRET: the broker does not serve a secret by this name to this session (UNKNOWN_SECRET) (answer ed22ee417e5933b629d7182fc52ce9e6); asked the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
 ```
 
 For a refusal, the broker writes its line, `broker: answer refused`, before it sends the answer,
@@ -4695,8 +4707,10 @@ own listing, and a profile's name only from the profiles file.
 | `broker_policy_age_seconds` | gauge | | The age, read from the database at each scrape with a two-second limit, of the shared full validation of the head, when that validation's revision is this pod's adopted revision; `NaN` when it is not, when no full load validated the head, or when the read fails. At 600 seconds or older, approvals and releases answer `503 POLICY_STALE` at once, with no load; at `NaN` because this pod is behind a head it can reach or no full load validated the head, each takes one catch-up load and refuses only if the head is still unvalidated or moved again after it ([The revision fence](#the-revision-fence)). |
 | `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service`, `clickhouse` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, or `hold_unknown` for a client other than the operator refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only). |
 | `broker_nats_callout_seconds` | histogram | | How long the auth service took to answer one connection, from the request reaching the replica. Its buckets straddle the decision's 1.5-second budget and the two seconds the hub waits for an answer. |
-| `broker_nats_callout_dropped_total` | counter | `reason` | Each authorization request the auth service answered not at all; the hub refuses that client at its own timeout. `reason` is `past_bounds` (the replica already held 1024 requests waiting and 1024 being refused), `hub_gave_up` (the hub had stopped waiting for the answer, read from the hub's own clock, so no skew between the broker's clock and the hub's counts here), `unopened` (not sealed to the service's curve key), `not_a_request`, or `pending_limit` (dropped by the NATS client on arrival, past the subscription's pending limits). The count moves every second whether or not the log takes writes. The broker logs the first drop in a minute, at WARN, `natscallout: dropped authorization requests unanswered` with each reason's count since the last such line and each reason's first drop (`<reason>_first`); a replica that stops logs what it counted since its last line. |
+| `broker_nats_callout_dropped_total` | counter | `reason` | Each authorization request the auth service answered not at all; the hub refuses that client at its own timeout. `reason` is `past_bounds` (the replica already held 1024 requests waiting and 1024 being refused), `hub_gave_up` (the hub had stopped waiting for the answer, read from the hub's own clock, so no skew between the broker's clock and the hub's counts here), `unopened` (not sealed to the service's curve key), `not_a_request`, `pending_limit` (dropped by the NATS client on arrival, past the subscription's pending limits; one dropped while the auth service leaves a queue is not counted), or `too_large` (over 32 KiB as it arrived). The count moves every second whether or not the log takes writes. The broker logs the first drop in a minute, at WARN, `natscallout: dropped authorization requests unanswered` with each reason's count since the last such line and each reason's first drop (`<reason>_first`); a replica that stops logs what it counted since its last line. |
 | `broker_nats_callout_hold_unknown` | gauge | | 1 while the auth service's last reading of the NATS writer hold's row was unknown: no row, a row no key of `BROKER_NATS_HOLD_SIGNING_KEYS` signed, a gen below the one this replica already read, a phase outside `released`, `prepare` and `held`, or a failed read. Every client but the operator is then refused `hold_unknown`, so it alerts. 0 otherwise, and 0 on a broker whose `BROKER_NATS_HOLD_READ` is false, which reads no row. |
+| `broker_nats_callout_login_level` | gauge | | The login level at which this pod's NATS auth service answers its hub, or -1 while it answers at none: before the hub's first answer, while it has no connection to the hub, and while the hub refuses it. |
+| `broker_nats_callout_login_refused` | gauge | | 1 from the hub's refusal of each login level the auth service offers, or of its key, until the hub accepts one. The pod answers no NATS client in that time, so it alerts. 0 otherwise. |
 | `broker_nats_callout_reads_total` | counter | `read`, `result` | Each database read that a sign-in at the hub, or the mail path of a session's token, needs. `read` is `token` (the record of a session's token, in the broker's own database) or, in the database of the login's own tables, `stop_record` (the NATS writer hold's row), `path` (the session's mail path) or `label_key` (the key of the connections' labels). `result` is `ok` (the database answered, whatever follows for the sign-in), `no_answer` (it could not be reached, was not in time or answered with an error), `no_row` (the row that has to be there is missing) or `bad_row` (the row came, and it does not read or does not pass its check). `label_key` is read once, so it has one `ok`, and each sign-in refused because the key is not read yet counts with the result of the last try. A read whose caller left before it was over is not counted. Each pair that can happen stands at 0 from the start, so the first failure is an increase. |
 
 Each pod counts its own answers, attempts and reads, from zero at its start.
@@ -4742,6 +4756,12 @@ the broker.
   for itself, so take the largest value across pods and alert while it is 1. A broker whose
   `BROKER_NATS_HOLD_READ` is false reads no row and reports 0. Every client but the operator is
   refused while it stands, so this alert is a page rather than a ticket.
+- **A hub that refuses the auth service:** `broker_nats_callout_login_refused`, 1 while the hub refuses
+  each login level that the pod's auth service offers, or its key. That pod answers no NATS client.
+  While each pod reports 1, no client that signs in through the auth service gets in anew, so alert as a page. The log line
+  `natscallout: the hub refused the NATS auth service, which answers no client until the hub accepts it`
+  names the cause in `detail` and the offered levels in `levels`. The hub's page says how to go back:
+  `packages/envoy/infra/docs/nats-hub.md`, "The login level".
 - **A policy nobody validates:** `broker_policy_age_seconds`, the age of the head's last shared
   full validation as each pod sees it. At 600 seconds or more, that pod's approvals and releases
   refuse with `503 POLICY_STALE` at once, with no load; at `NaN`, because the pod is behind a head
