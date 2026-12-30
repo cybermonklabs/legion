@@ -1,5 +1,6 @@
-import { stringField } from "../../lib/json.ts";
-import { type DeploymentReads, positiveId } from "./api.ts";
+import { asObject, stringField } from "../../lib/json.ts";
+import { type DeploymentReads, listEntries, positiveId } from "./api.ts";
+import { unreadable } from "./candidate-gate.ts";
 import type { ReviewEvidence } from "./reviews.ts";
 
 export async function pullComments(
@@ -12,17 +13,34 @@ export async function pullComments(
     [`/issues/${pr.number}/comments`, "issuecomment"],
     [`/pulls/${pr.number}/comments`, "discussion_r"],
   ] as const) {
-    for (const comment of await api.pages(`${endpoint}?per_page=100`)) {
-      const actor = stringField(comment.user, "login").toLowerCase();
-      const body = stringField(comment, "body");
-      if (!body || (actor !== owner && actor !== pr.author)) continue;
-      const id = positiveId(comment.id);
-      if (!id)
-        throw new Error(`GitHub returned an unidentified comment on pull request ${pr.number}`);
-      const link = `${pr.link}#${fragment}${id}`;
-      if (actor === pr.author)
-        output.arguments.push({ source: link, id: `${fragment}/${id}`, field: "body", text: body });
-      else output.ownerWords.push({ link, quote: body });
+    try {
+      for await (const page of api.paginate(`${endpoint}?per_page=100`)) {
+        try {
+          for (const entry of listEntries(page, "pull request comments")) {
+            const comment = asObject(entry);
+            const actor = stringField(comment?.user, "login").toLowerCase();
+            const id = positiveId(comment?.id);
+            if (!comment || !actor || !id || typeof comment.body !== "string") {
+              output.readErrors.push(`unreadable ${endpoint}: GitHub returned an invalid comment`);
+              continue;
+            }
+            if (!comment.body || (actor !== owner && actor !== pr.author)) continue;
+            const link = `${pr.link}#${fragment}${id}`;
+            if (actor === pr.author) {
+              output.arguments.push({
+                source: link,
+                id: `${fragment}/${id}`,
+                field: "body",
+                text: comment.body,
+              });
+            } else output.ownerWords.push({ link, quote: comment.body });
+          }
+        } catch (error) {
+          output.readErrors.push(unreadable(endpoint, error));
+        }
+      }
+    } catch (error) {
+      output.readErrors.push(unreadable(endpoint, error));
     }
   }
 }

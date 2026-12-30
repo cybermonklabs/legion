@@ -69,6 +69,8 @@ test("prepares a project-document question from the scoped row and its document 
   const ask = "843b4aec-2804-42a5-9459-c60603000001";
   const item = `dispatch://EXAMPLE/artifact/${artifact}/ask/${ask}`;
   const at = "2026-04-01T01:00:00Z";
+  const cutoff = "2026-04-01T00:59:59.999Z";
+  const historical = `?as_of=${encodeURIComponent(cutoff)}`;
   const paths: string[] = [];
   const config = { owner: { email: "ada@example.com" } } as ProxyConfig;
   const work = {
@@ -103,11 +105,28 @@ test("prepares a project-document question from the scoped row and its document 
           project: "EXAMPLE",
           issue_key: null,
           name: "notes.md",
+          versions: [{ number: 3 }],
+        };
+      case `/api/v1/artifacts/${artifact}${historical}`:
+        return {
+          id: artifact,
+          project: "EXAMPLE",
+          issue_key: null,
+          name: "notes.md",
           versions: [{ number: 2 }],
         };
-      case `/api/v1/artifacts/${artifact}/versions/2`:
+      case `/api/v1/artifacts/${artifact}/versions/2${historical}`:
         return { number: 2, markdown: "A fixture markdown fact." };
       case `/api/v1/artifacts/${artifact}/comments`:
+        return [
+          {
+            id: "after-request",
+            author: { id: "ada@example.com" },
+            at: "2026-04-01T01:01:00Z",
+            body: "Owner comment after the request",
+          },
+        ];
+      case `/api/v1/artifacts/${artifact}/comments${historical}`:
         return [];
       default:
         throw new Error(`unexpected ${path}`);
@@ -118,6 +137,9 @@ test("prepares a project-document question from the scoped row and its document 
   const argument = await readFile(join(dir, "argument.json"), "utf8");
   expect(paths).toContain(`/api/v1/artifacts/${artifact}/comments`);
   expect(facts).toContain("A fixture markdown fact.");
+  expect(JSON.parse(facts).item.evidence_at).toBe(cutoff);
+  expect(paths).toContain(`/api/v1/artifacts/${artifact}/comments${historical}`);
+  expect(facts).not.toContain("Owner comment after the request");
   expect(facts).not.toContain("Recommendation: withhold");
   expect(argument).toContain("Recommendation: withhold");
   await expect(

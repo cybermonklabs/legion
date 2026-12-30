@@ -23,6 +23,7 @@ export interface ReviewEvidence {
   evidence: Evidence[];
   ownerWords: Evidence[];
   arguments: ArgumentEntry[];
+  readErrors: string[];
 }
 
 async function pullRequest(
@@ -86,10 +87,12 @@ async function pullReviews(
     const state = stringField(review, "state");
     if (state === "PENDING") continue;
     const time = instant(review.submitted_at);
+    const head = sha(review.commit_id);
     if (
       !id ||
       !actor ||
       !time ||
+      (state === "APPROVED" && !head) ||
       !["APPROVED", "CHANGES_REQUESTED", "DISMISSED", "COMMENTED"].includes(state)
     ) {
       throw new Error(`GitHub review metadata is incomplete for pull request ${pr.number}`);
@@ -109,7 +112,7 @@ async function pullReviews(
       Date.parse(time) > Date.parse(previous.time) ||
       (time === previous.time && id > previous.id)
     ) {
-      latest.set(actor, { id, state, time, head: review.commit_id });
+      latest.set(actor, { id, state, time, head });
     }
   }
   return [...latest.values()].find(({ state, head }) => state === "APPROVED" && head === pr.head);
@@ -139,6 +142,7 @@ export async function readReviewedChanges(
     evidence: [],
     ownerWords: [],
     arguments: [],
+    readErrors: [],
   };
   if (!range) {
     if (collectWords) {

@@ -18,7 +18,13 @@ const before = {
   act_text: "Approve the change.\n\nWritten by the owner's proxy.",
   evidence,
 };
-const after = { verdict: "hold" as const, hold_reason: "owner-only-setting", evidence };
+const after = {
+  verdict: "act" as const,
+  action: "request_changes",
+  act_text: "Limit the change to one project.",
+  evidence,
+};
+const hold = { verdict: "hold" as const, hold_reason: "owner-only-setting", evidence };
 
 const verifiedFact = { supported: true, novel: true, explains_revision: true };
 async function unexpectedVerification(): Promise<never> {
@@ -274,13 +280,13 @@ test("the internal deployment selection reaches the fixed rule before strict ver
 
 test("an argument cannot remove a mandatory hold", async () => {
   const result = await judgeInStages({
-    initial: async () => after,
+    initial: async () => hold,
     persistBefore: async () => {},
     readArgument: async () => "The second project opted in.",
     final: async (argument) => ({ verdict: before, new_fact: argument, new_fact_span: argument }),
     verifyNewFact: unexpectedVerification,
   });
-  expect(result.verdict).toEqual(after);
+  expect(result.verdict).toEqual(hold);
 });
 
 test("a resumed judge uses the already fixed verdict", async () => {

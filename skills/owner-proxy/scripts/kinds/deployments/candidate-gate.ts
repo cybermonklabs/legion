@@ -5,6 +5,7 @@ import {
   environmentOf,
   instant,
   pendingEnvironments,
+  pendingGate,
   positiveId,
   type Run,
   rows,
@@ -23,6 +24,8 @@ async function approvalState(
       (env) => environmentOf(env).id === environmentId
     )
   );
+  if (decisions.some(({ state }) => state !== "approved" && state !== "rejected"))
+    return { reason: "unreadable approval evidence: GitHub did not identify an approval decision" };
   if (!decisions.some(({ state }) => state === "approved")) return "none";
   if (decisions.some(({ state }) => state !== "approved"))
     return {
@@ -70,9 +73,7 @@ export async function candidateGate(
 ): Promise<CandidateGate | undefined> {
   if (run.status === "waiting") {
     try {
-      const pending = (await pendingEnvironments(api, run.id)).find(
-        ({ environment }) => environment.id === gate.id && environment.name === gate.name
-      );
+      const pending = pendingGate(await pendingEnvironments(api, run.id), gate);
       if (pending) return { state: "waiting", eligible: pending.owned && pending.eligible };
     } catch (error) {
       return {

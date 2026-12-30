@@ -36,7 +36,11 @@ interface SavedJudgeFixture {
   runResume(configPath?: string, cwd?: string): Promise<CommandResult>;
 }
 
-function writeConfig(path: string, ledger: string) {
+function writeConfig(
+  path: string,
+  ledger: string,
+  kind: "questions" | "code_owner_reviews" = "code_owner_reviews"
+) {
   return writeFile(
     path,
     JSON.stringify({
@@ -46,15 +50,18 @@ function writeConfig(path: string, ledger: string) {
       github: { orgs: ["example"] },
       kinds: {
         approvals: "off",
-        questions: "off",
-        code_owner_reviews: "shadow",
+        questions: kind === "questions" ? "shadow" : "off",
+        code_owner_reviews: kind === "code_owner_reviews" ? "shadow" : "off",
         deployments: "off",
       },
     })
   );
 }
 
-async function savedJudge(directory: string): Promise<SavedJudgeFixture> {
+async function savedJudge(
+  directory: string,
+  kind: "questions" | "code_owner_reviews"
+): Promise<SavedJudgeFixture> {
   const state = join(directory, "state");
   const session = crypto.randomUUID();
   const jobDir = join(state, "legion", "owner-proxy", "judges", session);
@@ -68,11 +75,14 @@ async function savedJudge(directory: string): Promise<SavedJudgeFixture> {
   const started = new Date(Date.now() - 60 * 60_000).toISOString();
   const day = started.slice(0, 10);
   const work: JudgeWork = {
-    kind: "code_owner_reviews",
-    item: "https://github.com/example/repo/pull/42",
+    kind,
+    item:
+      kind === "questions"
+        ? "dispatch://EXAMPLE-42/ask/843b4aec-2804-42a5-9459-c60603000001"
+        : "https://github.com/example/repo/pull/42",
     project: "EXAMPLE",
     entry_id: null,
-    revision: "0123456789abcdef0123456789abcdef01234567",
+    revision: kind === "questions" ? null : "0123456789abcdef0123456789abcdef01234567",
     mode: "shadow",
     arrived: started,
     free_at: null,
@@ -103,8 +113,8 @@ async function savedJudge(directory: string): Promise<SavedJudgeFixture> {
   };
   await mkdir(packetDir, { recursive: true });
   await Promise.all([
-    writeConfig(savedConfig, oldLedger),
-    writeConfig(activeConfig, "./active.md"),
+    writeConfig(savedConfig, oldLedger, kind),
+    writeConfig(activeConfig, "./active.md", kind),
     writeFile(oldLedger, oldHistory),
     writeFile(jobPath, JSON.stringify(job)),
     writeFile(
@@ -172,10 +182,13 @@ await resumeJudge(${JSON.stringify(session)}${configPath === undefined ? "" : `,
   };
 }
 
-async function withSavedJudge(run: (fixture: SavedJudgeFixture) => Promise<void>) {
+async function withSavedJudge(
+  run: (fixture: SavedJudgeFixture) => Promise<void>,
+  kind: "questions" | "code_owner_reviews" = "code_owner_reviews"
+) {
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-resume-"));
   try {
-    await run(await savedJudge(directory));
+    await run(await savedJudge(directory, kind));
   } finally {
     await rm(directory, { recursive: true });
   }
@@ -291,6 +304,80 @@ test.each([
       expect(await Bun.file(join(fixture.jobDir, "omp.stderr")).exists()).toBe(false);
   });
 });
+
+test.each([
+  {
+    verdict: "act",
+    action: "request_changes",
+    act_text: "Revise the patch",
+    evidence: [
+      { link: "https://github.com/example/repo/pull/42", quote: "The patch changes the queue." },
+    ],
+  },
+  { verdict: "cannot_judge", cannot_judge_reason: "The preview was unreadable", evidence: [] },
+])("a worker finalizes $verdict safely when the late stage has expired", async (verdict) => {
+  await withSavedJudge(async (fixture) => {
+    const before = newEntry({
+      ...fixture.claim,
+      type: "verdict_before",
+      verdict_before: verdict,
+      verdict_before_hash: hashVerdict(verdict),
+      verdict_before_at: fixture.claim.at,
+    });
+    await writeFile(
+      fixture.activeLedger,
+      insertInDay("", before.at.slice(0, 10), before.kind, renderEntry(before))
+    );
+    const result = await fixture.runResume(fixture.activeConfig);
+    expect(result.status, result.stderr).toBe(0);
+    const rows = await openLedger(fixture.activeLedger).readDays();
+    expect(rows.map((row) => row.type)).toEqual(["verdict_before", "verdict"]);
+    expect(rows.at(-1)).toMatchObject({
+      verdict: "cannot_judge",
+      cannot_judge_reason:
+        verdict.cannot_judge_reason ??
+        "The late argument packet could not be read before the judgement deadline",
+      verdict_before: verdict,
+    });
+  });
+});
+
+test.each([false, true])(
+  "an expired saved question retries only if its facts were unsealed (%s)",
+  async (sealed) => {
+    await withSavedJudge(async (fixture) => {
+      const verdict = {
+        verdict: "act",
+        action: "answer",
+        act_text: "Use the existing queue.",
+        evidence: [{ link: "dispatch://EXAMPLE-42", quote: "Queue selection" }],
+      };
+      const subject = "Answer the Dispatch question.";
+      const arrived = fixture.job.work.arrived;
+      if (!arrived) throw new Error("The saved question fixture needs an arrival time");
+      const value = sealed
+        ? { subject, as_of: new Date(Date.parse(arrived) - 1).toISOString() }
+        : { subject, options: ["The asker recommends the new queue."] };
+      const before = newEntry({
+        ...fixture.claim,
+        type: "verdict_before",
+        verdict_before: verdict,
+        verdict_before_hash: hashVerdict(verdict),
+        verdict_before_at: fixture.claim.at,
+        initial_reads: `${JSON.stringify({ name: "owner_proxy_facts", value })}\n`,
+      });
+      await writeFile(
+        fixture.activeLedger,
+        insertInDay("", before.at.slice(0, 10), before.kind, renderEntry(before))
+      );
+      const result = await fixture.runResume(fixture.activeConfig);
+      expect(result.status, result.stderr).toBe(0);
+      const rows = await openLedger(fixture.activeLedger).readDays();
+      expect(rows.map((row) => row.type)).toEqual(["verdict_before", sealed ? "verdict" : "retry"]);
+      if (!sealed) expect(rows.at(-1)?.reason).toContain("sealed question facts");
+    }, "questions");
+  }
+);
 
 test("a worker resumed from a different directory uses the config-relative ledger", async () => {
   await withSavedJudge(async (fixture) => {

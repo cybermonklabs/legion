@@ -52,7 +52,10 @@ export async function readDeploymentComparison(
   const branch = await readDefaultBranch(api);
   if (!(await onDefaultBranch(api, run.head, branch.tip))) {
     const review = await readReviewedChanges(api, run.head, branch, collectWords);
-    const comparison: Comparison = { status: "not_merged", evidence: review.evidence };
+    const [reason] = review.readErrors;
+    const comparison: Comparison = reason
+      ? { status: "incomplete", reason, evidence: review.evidence }
+      : { status: "not_merged", evidence: review.evidence };
     return { comparison, review, paths: [] };
   }
 
@@ -70,10 +73,11 @@ export async function readDeploymentComparison(
   const range = await readRange(api, baseline.commit, run.head);
   const review = await readReviewedChanges(api, run.head, branch, collectWords, range);
   const deployed = traceNetChanges(range.files, review.landings);
-  const comparison = compareLines(preview, changes, deployed, [
-    baseline.evidence,
-    ...review.evidence,
-  ]);
+  const evidence = [baseline.evidence, ...review.evidence];
+  const [reason] = review.readErrors;
+  const comparison: Comparison = reason
+    ? { status: "incomplete", reason, evidence }
+    : compareLines(preview, changes, deployed, evidence);
   const paths = [...changes, ...deployed.map(({ change }) => change)]
     .flatMap(({ before, after }) => [before, after])
     .filter((path) => path !== "/dev/null");

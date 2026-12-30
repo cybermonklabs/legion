@@ -51,7 +51,7 @@ export async function readCodeowners(
     );
     if (response.status === 404) continue;
     if (!response.ok) throw new Error(`GitHub CODEOWNERS returned HTTP ${response.status}`);
-    const content = await response.text();
+    const content = new TextDecoder("utf-8", { fatal: true }).decode(await response.arrayBuffer());
     if (Buffer.byteLength(content) > 3 * 1024 * 1024)
       throw new Error("The base CODEOWNERS exceeds GitHub's size limit");
     for (const line of content.split(/\r?\n/)) {

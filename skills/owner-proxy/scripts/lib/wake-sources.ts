@@ -66,11 +66,11 @@ async function read(
   { runtime }: WakeState,
   scope: WakeScope,
   method: "full" | "waiting",
-  previousGood?: Record<string, unknown>
+  continuation: unknown
 ): Promise<SourceRead> {
   let result: SourceResult;
   try {
-    result = await scope[method](field(previousGood?.partial, "continuation"));
+    result = await scope[method](continuation);
   } catch (error) {
     result = { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
@@ -163,7 +163,20 @@ export function startSourceReads(state: WakeState) {
     });
     const snapshot = previous && sourceSnapshot(previous, scope.kind);
     const lastGood = full ? (asObject(snapshot?.reconcile) ?? undefined) : snapshot;
-    const response = await read(state, scope, full ? "full" : "waiting", lastGood);
+    let continuation = field(lastGood?.partial, "continuation");
+    if (scope.kind === "code_owner_reviews") {
+      const history = new Map<string, unknown>();
+      const after = previous ? state.records.lastIndexOf(previous) + 1 : 0;
+      for (const entry of state.records.slice(after)) {
+        const checkpoint = entry.github_review_history;
+        const item = field(checkpoint, "item");
+        if (entry.type === "wake" && typeof item === "string")
+          history.set(item, field(checkpoint, "continuation"));
+      }
+      if (history.size)
+        continuation = { scan: continuation, event_history: Object.fromEntries(history) };
+    }
+    const response = await read(state, scope, full ? "full" : "waiting", continuation);
     const { result, at } = response;
     if (result.ok && Array.isArray(result.items) && result.count === result.items.length) {
       for (const item of result.items) {
