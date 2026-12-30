@@ -3,11 +3,11 @@
 # must fail: TestStoredEndsAcrossCopiesAndRestores/both-databases-from-one-backup
 --- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
 +++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
-@@ -263,7 +263,7 @@
+@@ -279,7 +279,7 @@
  		return
  	}
  	answer := natsEnd{EndedAt: pathTime(stored.At), Cut: stored.Number, natsEndMeets: meetsOf(met)}
--	line := []any{"act", act, field, end.Record, "by", operator, "at", answer.EndedAt,
+-	line := []any{ActField, act, field, end.Record, ActByField, operator, ActAtField, answer.EndedAt,
 +	line := []any{"act", act, field, end.Kind, "by", operator, "at", answer.EndedAt,
  		"launcher_logins", answer.LauncherLogins, "pane_registrations", answer.PaneRegistrations, "enrollments_ended", answer.EnrollmentsEnded}
  	if answer.ActorBinding != nil {

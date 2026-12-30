@@ -770,9 +770,14 @@ hub refuses it.
 paths are those of the backup. A session that was moved since reads as `legacy`, and nothing would refuse it, so its unread mail would stay behind.
 
 Where the broker's own tables came back too, take all steps of "After a restore of the broker's database" in `docs/site/src/content/docs/broker/operate.md` instead.
-Its step 12 sends you back here for steps 3 to 5.
+Its step 14 sends you back here for steps 3 to 5.
 
 With `BROKER_NATS_HOLD_READ=true`, do step 2 of that section before you begin, also for the login's tables alone.
+
+Never run `envoy-broker end-restored-rights` for a restore of this database alone: it ends every right in the broker's own database, which is the live one here.
+
+Where `BROKER_NATS_NATIVE_INSTALL` is empty, every session is on the old path, so no path has to be set again.
+Leave `BROKER_NATS_SESSION_PROFILES` as it is then in each step, and leave out steps 3 to 5.
 
 1. End each run of the tool that moves sessions, since the restore also loses the refusals that the
    broker kept and the new links that it gave. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every
@@ -782,7 +787,7 @@ With `BROKER_NATS_HOLD_READ=true`, do step 2 of that section before you begin, a
    If this rollout does not end, because the database is already away, do not wait for it: the pods get
    `restore` together with the new address in step 2.
 
-2. Bring the backup up at one pod first, and only then at the others.
+2. Bring the backup up, first away from the hub.
    "Since the backup" means here from the moment that the restored data shows, so from the beginning of the backup, until the old database was closed or the last pod with its address has ended.
 
    - Close the old database, and restore the backup into another one, never over the old one.
@@ -794,19 +799,30 @@ With `BROKER_NATS_HOLD_READ=true`, do step 2 of that section before you begin, a
      If the backup has no such table, there is nothing to delete.
      A `released` row that stays counts as genuine, although a stop may stand.
 
-   - Give one pod the new address, and no other calls.
-     Set it up as the lone copy in step 9 of "After a restore of the broker's database" in the broker's guide: it keeps the settings for the cut and `restore`, and its `BROKER_NATS_URLS` names an address at which nothing listens.
+   - Run `envoy-broker reconcile-service-ends` before any pod has the new address, in a pod or a job of its own.
+     It gets the broker's own `BROKER_DATABASE_URL` and the new address as `BROKER_NATS_LOGIN_DATABASE_URL`, with what signs in to them, and no other setting.
+     Take the image that is about to serve, or that of the newest release that has run on either database.
+     It gives the restored database each end that the broker's own database has.
+     **Go on only when it has left with 0.**
 
-   - With `BROKER_NATS_HOLD_READ=true`, write the row anew at this pod, before any path, by "The row of the writer hold after a restore" in the broker's guide.
+     The pods may serve meanwhile.
+     Only where the backup is of an older release and lacks a table, it leaves with 3, says `tables of this release are missing`, and changes nothing: it sees each pod that serves on the broker's own database.
+     Then stop every pod, wait for the time that it prints, and run it again before you start one.
+
+   - Give every pod the new address, but no address of the hub: its `BROKER_NATS_URLS` names one at which nothing listens, such as `nats://127.0.0.1:1`.
+     It keeps the settings for the cut, and `restore`.
+     A pod without `BROKER_NATS_URLS` stays without it.
+     The pods report themselves healthy and give out secrets, and nobody new gets in at the hub.
+     Go on once no older pod runs.
+
+   - Send each end of a pod or an account since the backup again that was answered with 503 or got no answer.
+     Ask each operator for theirs: the log has no line for them.
+
+   - With `BROKER_NATS_HOLD_READ=true`, write the row anew, by "The row of the writer hold after a restore" in the broker's guide.
      It also says what to do with a stop that was released since the backup, and when nobody may start a held command.
 
-   - Send to this pod again each end of a pod or an account since the backup that was answered with 503 or got no answer.
-     If a part of the log is missing, ask each operator which ones they ended.
-     Then run `envoy-broker reconcile-service-ends` at this pod, and go on only when it has left with 0.
-
-   - Give the other pods the new address, and stop the first one.
-     No pod gets the address without `restore`.
-     Then run `envoy-broker reconcile-service-ends` once more: an end that another pod got meanwhile is stored in the broker's half alone.
+   - Give the pods the address of the hub back.
+     No pod gets it without `restore`.
 
    - If step 6 of "The row of the writer hold after a restore" looked at a stop, end that look now, by step 7 or 8 there.
 

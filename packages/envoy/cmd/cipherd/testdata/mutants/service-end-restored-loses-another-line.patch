@@ -1,0 +1,13 @@
+# service-end-restored-loses-another-line: a line of another message is in no count, so the counts do not add up to the file's lines.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsStoresTheEndsOfTheLog
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -174,7 +174,6 @@
+ 	case !json.Valid([]byte(line)):
+ 		l.noJSON++
+ 	default:
+-		l.otherLines++
+ 	}
+ 	return nil
+ }

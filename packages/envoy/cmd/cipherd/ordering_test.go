@@ -296,6 +296,31 @@ func TestStopClosesTheStoreOnlyAfterServingEnds(t *testing.T) {
 	}
 }
 
+func TestStopTellsWhetherEachRequestEnded(t *testing.T) {
+	t.Parallel()
+	ends := func(context.Context) error { return nil }
+	outlasts := func(context.Context) error { return context.DeadlineExceeded }
+	for name, row := range map[string]struct {
+		api, edge, airlock func(context.Context) error
+		want               bool
+	}{
+		"each one ended":              {ends, ends, ends, true},
+		"one at the API runs on":      {outlasts, ends, ends, false},
+		"one at the edge runs on":     {ends, outlasts, ends, false},
+		"a call by the proxy runs on": {ends, ends, outlasts, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if ended := stop(t.Context(), brokerStop{
+				Draining: func(bool) {}, Shutdown: row.api, ShutdownEdge: row.edge, ShutdownAirlock: row.airlock,
+				EndServing: func() {}, CloseStore: func() {}, Log: orderingLog(),
+			}); ended != row.want {
+				t.Errorf("the stop says %t of whether each request ended, want %t", ended, row.want)
+			}
+		})
+	}
+}
+
 func TestStopDrainsTheAirlockBesideTheAPI(t *testing.T) {
 	t.Parallel()
 	var ran steps

@@ -1,0 +1,14 @@
+# service-end-route-logs-an-act-without-its-time: the log's line for an operator's act has no time, so the command after a restore cannot take it.
+# package: ./cmd/cipherd/
+# must fail: TestStoredEndsAcrossCopiesAndRestores/both-databases-from-one-backup
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -279,7 +279,7 @@
+ 		return
+ 	}
+ 	answer := natsEnd{EndedAt: pathTime(stored.At), Cut: stored.Number, natsEndMeets: meetsOf(met)}
+-	line := []any{ActField, act, field, end.Record, ActByField, operator, ActAtField, answer.EndedAt,
++	line := []any{ActField, act, field, end.Record, ActByField, operator,
+ 		"launcher_logins", answer.LauncherLogins, "pane_registrations", answer.PaneRegistrations, "enrollments_ended", answer.EnrollmentsEnded}
+ 	if answer.ActorBinding != nil {
+ 		line = append(line, "actor_binding", *answer.ActorBinding)

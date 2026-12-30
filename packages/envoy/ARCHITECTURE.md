@@ -914,6 +914,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `POST /v1/nats/ends` attempts both writes, the broker's first, each with a time limit of its own, and the second one whatever the first one answered.
   There is no transaction over both and no queue for a missing half: the call answers 503 and says which half is stored, or that nobody could judge its caller and nothing is, and the operator sends it again.
   `envoy-broker reconcile-service-ends` gives each half what the other has, for ends of an older release and after a restore: of two ends of a pod the earlier one counts, and of two ends of an account the later one.
+  Where both databases came back from a backup, neither has the ends since then, so `envoy-broker end-restored-rights` stores them in the broker's half first, from the program's log line for each end.
+  Both commands make the tables that a backup of an older release lacks, and only while no copy serves.
 
 - The broker's half takes with it, in its own transaction, what the ended pod or account was given: the matching machine logins with their own tokens, and each enrollment of an ended pod, a dormant one too, so that no grant passes to the pod that replaces it.
   Each writer of a new right takes the lock of its pod or account and asks for the end through its commit, so a right is either there before the end, and ended by it, or refused.

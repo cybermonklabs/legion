@@ -54,12 +54,12 @@ func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Sto
 	return &loginDatabase{Database: database, metrics: metrics, ready: make(chan struct{})}, nil
 }
 
-func (l *loginDatabase) start(ctx context.Context) error {
+func (l *loginDatabase) start(ctx context.Context, loops *sync.WaitGroup) error {
 	if !l.Apart() {
 		return l.prepare(ctx)
 	}
 	refused := make(chan error, 1)
-	go l.keepPreparing(ctx, refused)
+	loops.Go(func() { l.keepPreparing(ctx, refused) })
 	wait := time.NewTimer(loginDatabaseWait)
 	defer wait.Stop()
 	select {

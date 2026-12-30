@@ -1,0 +1,15 @@
+# service-end-restored-keeps-the-last-line: of two lines on one pod or account the last one read counts, so an account's tokens from between its ends live again.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsStoresTheEndsOfTheLog
+# must fail: TestStoredEndsAcrossCopiesAndRestores/both-databases-from-one-backup
+--- a/packages/envoy/internal/cipher/store/serviceends/serviceends.go
++++ b/packages/envoy/internal/cipher/store/serviceends/serviceends.go
+@@ -208,7 +208,7 @@
+ 		switch {
+ 		case i < 0:
+ 			merged = append(merged, end)
+-		case end.Kind == KindPod && end.At.Before(merged[i].At), end.Kind == KindAccount && end.At.After(merged[i].At):
++		default:
+ 			merged[i] = end
+ 		}
+ 	}
