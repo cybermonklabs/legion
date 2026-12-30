@@ -3,6 +3,9 @@
 -- taskway_turn_ends holds the ends of turns as the launcher sent them. Session and turn are the key,
 -- because the launcher sends an end again until it has the daemon's answer.
 --
+-- Both tables carry the write fence of the claim's tree, as each table with a claim's rows does
+-- (record/fence_test.go). It refuses a write only in a transaction that holds other trees.
+--
 -- Run the way back with every daemon sharing the database stopped, in reverse recorded application
 -- order (docs/kubernetes/the-ways-back-a-rollback-runs.md). It drops both tables with what they hold,
 -- and deletes this version from schema_version so a roll forward applies it again.
@@ -17,6 +20,10 @@ create table taskway_runs (
   generation bigint not null,
   recorded_at timestamptz not null
 );
+create trigger taskway_runs_tree_fence after insert or update or delete on taskway_runs
+  for each row execute function legion_tree_fence('claim', 'claim_token');
+create trigger taskway_runs_truncate_fence before truncate on taskway_runs
+  for each statement execute function legion_tree_fence();
 
 create table taskway_turn_ends (
   session text not null,
@@ -30,3 +37,7 @@ create table taskway_turn_ends (
 );
 
 create index taskway_turn_ends_claim_token on taskway_turn_ends (claim_token);
+create trigger taskway_turn_ends_tree_fence after insert or update or delete on taskway_turn_ends
+  for each row execute function legion_tree_fence('claim', 'claim_token');
+create trigger taskway_turn_ends_truncate_fence before truncate on taskway_turn_ends
+  for each statement execute function legion_tree_fence();
