@@ -42,6 +42,7 @@ type SignInRecord struct {
 
 	binding  SignInBinding
 	fileName string
+	fields   map[string]json.RawMessage
 }
 
 // SignInBinding identifies a selected record and the fields that survive an enrollment renewal.
@@ -61,10 +62,10 @@ func signInDigest(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func bindSignIn(directoryID, name, fileID string, modified time.Time, raw []byte, enrollment string) (SignInBinding, error) {
+func (r *SignInRecord) bind(directoryID, fileID string, modified time.Time, raw []byte) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return SignInBinding{}, err
+		return err
 	}
 	for field := range fields {
 		if strings.EqualFold(field, "enrollment_id") {
@@ -73,17 +74,19 @@ func bindSignIn(directoryID, name, fileID string, modified time.Time, raw []byte
 	}
 	lineage, err := json.Marshal(fields)
 	if err != nil {
-		return SignInBinding{}, err
+		return err
 	}
 	var enrollmentDigest string
-	if enrollment != "" {
-		enrollmentDigest = signInDigest([]byte(enrollment))
+	if r.EnrollmentID != "" {
+		enrollmentDigest = signInDigest([]byte(r.EnrollmentID))
 	}
-	return SignInBinding{
-		Revision:   signInDigest(fmt.Appendf(nil, "%q:%q:%s:%d:%s", directoryID, name, fileID, modified.UnixNano(), signInDigest(raw))),
-		Lineage:    signInDigest(fmt.Appendf(nil, "%q:%q:%s", directoryID, name, lineage)),
+	r.fields = fields
+	r.binding = SignInBinding{
+		Revision:   signInDigest(fmt.Appendf(nil, "%q:%q:%s:%d:%s", directoryID, r.fileName, fileID, modified.UnixNano(), signInDigest(raw))),
+		Lineage:    signInDigest(fmt.Appendf(nil, "%q:%q:%s", directoryID, r.fileName, lineage)),
 		Enrollment: enrollmentDigest,
-	}, nil
+	}
+	return nil
 }
 
 var errSignInChanged = errors.New("the selected sign-in changed while registering its session")
@@ -180,7 +183,21 @@ func (s SignInStore) whileWriteLocked(write func(signInDirectory) error) error {
 
 func (s SignInStore) Write(record SignInRecord) error {
 	return s.whileWriteLocked(func(dir signInDirectory) error {
-		return dir.write(signInFileName(record.Person), record)
+		name := signInFileName(record.Person)
+		if _, err := dir.root.Lstat(name); errors.Is(err, os.ErrNotExist) {
+			records, err := dir.list()
+			if err != nil {
+				return err
+			}
+			current, err := matchingSignIn(records, strings.TrimSpace(record.Person))
+			if err != nil {
+				return err
+			}
+			if current.fileName != "" {
+				name = current.fileName
+			}
+		}
+		return dir.write(name, record.Person, record)
 	})
 }
 
@@ -211,8 +228,9 @@ func (s SignInStore) updateEnrollment(prior SignInRecord, enrollment string, bou
 		if prior.binding.Lineage != current.binding.Lineage || (bound && prior.binding.Revision != current.binding.Revision) {
 			return errSignInChanged
 		}
-		current.EnrollmentID = enrollment
-		if err := dir.write(current.fileName, current); err != nil {
+		value, _ := json.Marshal(enrollment)
+		current.fields["enrollment_id"] = value
+		if err := dir.write(current.fileName, current.Person, current.fields); err != nil {
 			return err
 		}
 		renewed, err = dir.read(current.fileName)
@@ -221,13 +239,13 @@ func (s SignInStore) updateEnrollment(prior SignInRecord, enrollment string, bou
 	return renewed, err
 }
 
-func (s signInDirectory) write(name string, record SignInRecord) error {
-	raw, err := json.MarshalIndent(record, "", "  ")
+func (s signInDirectory) write(name, person string, content any) error {
+	raw, err := json.MarshalIndent(content, "", "  ")
 	if err != nil {
 		return err
 	}
 	if err := s.writeFileAtomic(name, append(raw, '\n')); err != nil {
-		return fmt.Errorf("keep %s's sign-in in %s: %w", record.Person, SignInStoreName, redact.File(err))
+		return fmt.Errorf("keep %s's sign-in in %s: %w", person, SignInStoreName, redact.File(err))
 	}
 	return nil
 }
@@ -284,11 +302,10 @@ func (s signInDirectory) read(name string) (SignInRecord, error) {
 	if err != nil {
 		return SignInRecord{}, fmt.Errorf("identify a sign-in in %s: %w", SignInStoreName, redact.File(err))
 	}
-	record.binding, err = bindSignIn(s.id, name, id, info.ModTime(), raw, record.EnrollmentID)
-	if err != nil {
+	record.fileName = name
+	if err := record.bind(s.id, id, info.ModTime(), raw); err != nil {
 		return SignInRecord{}, fmt.Errorf("could not identify a sign-in record in %s", SignInStoreName)
 	}
-	record.fileName = name
 	return record, nil
 }
 
@@ -342,14 +359,9 @@ func chooseSignIn(records []SignInRecord, person string) (SignInRecord, error) {
 	case len(records) == 0:
 		return SignInRecord{}, ErrNoSignIn
 	case person != "":
-		var match SignInRecord
-		for _, record := range records {
-			if strings.EqualFold(record.Person, person) {
-				if match.Person != "" {
-					return SignInRecord{}, fmt.Errorf("more than one record matches the selected person in %s", SignInStoreName)
-				}
-				match = record
-			}
+		match, err := matchingSignIn(records, person)
+		if err != nil {
+			return SignInRecord{}, err
 		}
 		if match.Person != "" {
 			return match, nil
@@ -362,6 +374,19 @@ func chooseSignIn(records []SignInRecord, person string) (SignInRecord, error) {
 		return SignInRecord{}, fmt.Errorf("%d people are signed in on this machine (%s), so this session must say which one it acts for: set %s to one of them",
 			len(records), namesOf(records), PersonVar)
 	}
+}
+
+func matchingSignIn(records []SignInRecord, person string) (SignInRecord, error) {
+	var match SignInRecord
+	for _, record := range records {
+		if strings.EqualFold(record.Person, person) {
+			if match.Person != "" {
+				return SignInRecord{}, fmt.Errorf("more than one record matches the selected person in %s", SignInStoreName)
+			}
+			match = record
+		}
+	}
+	return match, nil
 }
 
 func namesOf(records []SignInRecord) string {
