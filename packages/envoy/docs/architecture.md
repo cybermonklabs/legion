@@ -1962,7 +1962,7 @@ Where the class is `shared_token`, `core_unverified` or `other`, the caller is t
 A request that the route refuses before it reads a topic, such as an unreadable body or a wrong method, is no role send, and neither is a marked send to the role's holder, which goes on as an ordinary send.
 A kept lane's later walk of the send (`walkKeptRole`) writes no second line.
 
-The outbox's line has the class and caller `dispatch`, and names the event's id, the role route as `role:<role>` and the event's actor (`writeRoleSend`, `eventline.NewOutboxRoleSend`).
+The outbox's line has the class and caller `dispatch`, and names the event's id, the role route as `role:<role>` and the event's actor (`writeRoleSends`, `eventline.NewOutboxRoleSend`).
 The outbox writes it in `settleEvent`, on each pass that settles the route itself, whatever the event comes to.
 A forward or a keep that NATS took, and a forward it refused for good, are final, since the batch's record keeps them and no later pass sends them again, so their lines are written even on a pass that releases the event for another send lost with its connection; the echo skip of the holder's own event and the skip of a role name that no claim can name count as such a send.
 A forward backed off, and a route that a mention of the comment already served (`sendState` `skipped`), have their lines only on a pass that does not release the event, since the next pass decides them again.
