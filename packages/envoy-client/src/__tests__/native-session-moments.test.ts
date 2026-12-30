@@ -142,7 +142,7 @@ describe("a try of a read is heard until its answer, for two minutes at most", (
     rig.advance(5000).advance(10_000);
     const [older, newer] = rig.calls("mail").slice(-2);
     if (older === undefined || newer === undefined) throw new Error("no second try");
-    expect(newer.request.request).toMatchObject({ after: new Map() });
+    expect(newer.request.request).toEqual(expect.objectContaining({ after: new Map() }));
     return { rig, older: older.call, newer: newer.call };
   }
 
@@ -308,15 +308,21 @@ describe("LV12, fourth run: the host puts off a copy of m1 while m2 is present",
     const reads = rig.calls("mail").length;
     rig.word("m1", "not-now");
     expect(rig.calls("mail")).toHaveLength(reads + 1);
-    expect(rig.last("mail").request).toMatchObject({ request: { after: new Map() } });
+    expect(rig.last("mail").request).toEqual(
+      expect.objectContaining({
+        request: expect.objectContaining({ after: new Map() }),
+      })
+    );
     rig.answer("mail", page([again(4)], 4n, second)).advance(5_999);
     expect(messages(rig)).toEqual(["m1"]);
     rig.advance(6_000);
     expect(messages(rig)).toEqual(["m1", "m1"]);
-    expect(currentReceipt(rig.word("m1", "handled"))).toMatchObject({
-      mailbox_id: "m2",
-      places: new Map([[session, { seq: 4n, log_seq: 40n, log_id: "l1" }]]),
-    });
+    expect(currentReceipt(rig.word("m1", "handled"))).toEqual(
+      expect.objectContaining({
+        mailbox_id: "m2",
+        places: new Map([[session, { seq: 4n, log_seq: 40n, log_id: "l1" }]]),
+      })
+    );
   });
 
   test("m2 has not shown it: that holds neither a read nor a message of m2", () => {
@@ -326,9 +332,11 @@ describe("LV12, fourth run: the host puts off a copy of m1 while m2 is present",
     expect(rig.calls("mail")).toHaveLength(reads);
     moved(rig, 2n);
     expect(rig.calls("mail")).toHaveLength(reads + 1);
-    expect(rig.last("mail").request).toMatchObject({
-      request: { after: new Map([[session, 1n]]) },
-    });
+    expect(rig.last("mail").request).toEqual(
+      expect.objectContaining({
+        request: expect.objectContaining({ after: new Map([[session, 1n]]) }),
+      })
+    );
     rig.answer("mail", page([copy(2, { message_id: "y" })], 2n, second));
     expect(messages(rig)).toEqual(["m1", "x", "y"]);
   });
@@ -425,7 +433,11 @@ describe("rule 3 and RD13: the read of a recovery beside an older read", () => {
     rig.answer("mail", page([copy(1)], 1n));
     expect(messages(rig)).toEqual([]);
     expect(rig.calls("mail")).toHaveLength(reads + 1);
-    expect(rig.last("mail").request).toMatchObject({ request: { after: new Map() } });
+    expect(rig.last("mail").request).toEqual(
+      expect.objectContaining({
+        request: expect.objectContaining({ after: new Map([[session, 0n]]) }),
+      })
+    );
   });
 });
 
@@ -465,6 +477,64 @@ describe("rule 5: a receipt names the newest message that the host handled, also
     const receipts = ack(rig).calls("receipt").length;
     rig.advance(60_000);
     expect(rig.calls("receipt")).toHaveLength(receipts);
+  });
+
+  const refusedByLeft = () => {
+    const rig = new Rig().start().answer("mail", page([], 0n));
+    ack(rig);
+    ack(moved(rig).answer("mail", page([copy(1)], 1n, second)));
+    rig.word("m1", "handled");
+    const refusal = { code: "other_mailbox", mailbox_id: "m1" } as const;
+    const answered = ({ call } = rig.last("receipt")) => {
+      rig.event({ kind: "answer", call, answer: { request_id: "x", refusal } }).run();
+      return rig.calls("receipt").length;
+    };
+    return { rig, answered };
+  };
+
+  test("a receipt answered with a mailbox that was left goes again after growing pauses", () => {
+    const { rig, answered } = refusedByLeft();
+    const sent = answered();
+    const start = rig.now;
+    expect(rig.advance(start + 4_999).calls("receipt")).toHaveLength(sent);
+    expect(rig.advance(start + 5_000).calls("receipt")).toHaveLength(sent + 1);
+    answered();
+    expect(rig.advance(start + 14_999).calls("receipt")).toHaveLength(sent + 1);
+    expect(rig.advance(start + 15_000).calls("receipt")).toHaveLength(sent + 2);
+  });
+
+  test.each([
+    ["m1", {}],
+    ["m2", second],
+  ])("that pause ends with the page that says that %s stands", (mailbox_id, rest) => {
+    const { rig, answered } = refusedByLeft();
+    const sent = answered();
+    rig.answer("mail", page([copy(1)], 1n, rest));
+    expect(rig.calls("receipt")).toHaveLength(sent + 1);
+    expect(currentReceipt(rig)).toMatchObject({ mailbox_id });
+  });
+
+  test("a page whose read went out before that answer leaves the pause", () => {
+    const { rig, answered } = refusedByLeft();
+    const mail = { ...known(), mailbox_id: "m2", gaps: true };
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+    const early = rig.last("mail").call;
+    const sent = answered();
+    const result = page([copy(1)], 1n, second);
+    rig.event({ kind: "answer", call: early, answer: { request_id: "x", result } }).run();
+    expect(rig.calls("receipt")).toHaveLength(sent);
+    rig.answer("mail", result);
+    expect(rig.calls("receipt")).toHaveLength(sent + 1);
+  });
+
+  test("a newer try that has no answer yet keeps its own pause", () => {
+    const { rig, answered } = refusedByLeft();
+    const first = rig.last("receipt");
+    rig.advance(5_000);
+    expect(rig.last("receipt").call).toBeGreaterThan(first.call);
+    const sent = answered(first);
+    rig.answer("mail", page([copy(1)], 1n, second));
+    expect(rig.calls("receipt")).toHaveLength(sent);
   });
 
   test("the host handles it only after the move", () => {

@@ -1,0 +1,297 @@
+1 row.ts:49 | without right <isGone(entry)>: entry.key === key && isGone(entry)
+2 row.ts:52 | without right <row.paused>: old !== undefined && row.paused
+3 row.ts:54 | without right <!isBefore(item, old.item)>: old !== undefined && !isBefore(old.item, item) && !isBefore(item, old.item)
+4 row.ts:54 | without right <!isBefore(old.item, item)>: old !== undefined && !isBefore(old.item, item)
+5 row.ts:74 | without right <isGone(other)>: isWaiting(other) || isGone(other)
+6 row.ts:92 | always false: at === undefined ? {} : { at }
+7 row.ts:102 | always false: isRowFree && isPutOff(other) ? { ...other, place: WAITING } : other
+8 row.ts:102 | no property: place: WAITING
+9 row.ts:115 | without left <paused>: paused && first !== -1
+10 row.ts:115 | without right <first !== -1>: paused && first !== -1
+11 row.ts:122 | no if: if (entries.slice(from).some(isOpen)) return { from };
+12 row.ts:147 | without right <word !== "handled-before">: !isMail(item) && word !== "handled" && word !== "handled-before"
+13 row.ts:147 | without right <word !== "not-now">: !isMail(item) && word !== "handled" && word !== "handled-before" && word !== "not-now"
+14 row.ts:152 | without right <row.entries.slice(0, index).some(isGone)>: entry.place.old || row.entries.slice(0, index).some(isGone)
+15 row.ts:164 | at the bound of <at > index>: >
+16 row.ts:164 | without left <at > index>: at > index && !isOpen(entry)
+17 row.ts:171 | no spread: ...row
+18 row.ts:178 | without right <isWaiting(entry)>: entry.key === key && isWaiting(entry)
+19 row.ts:189 | without left <isOfCall(entry, call)>: isOfCall(entry, call) && entry.failed
+20 row.ts:189 | without right <entry.failed>: isOfCall(entry, call) && entry.failed
+21 row.ts:191 | always false: isOfCall(entry, call) ? { ...entry, failed: true as const } : entry
+22 row.ts:191 | always true: isOfCall(entry, call) ? { ...entry, failed: true as const } : entry
+23 row.ts:191 | no property: failed: true as const
+24 row.ts:191 | no spread: ...entry
+25 row.ts:193 | no spread: ...row
+26 row.ts:198 | always true: entry.place.kind === "open" ? { ...entry, place: { ...entry.place, old: true } } : entry
+27 row.ts:205 | without left <at < index>: at < index || isOpen(entry)
+28 row.ts:206 | always false: isWaiting(entry) ? [] : [{ ...entry, place: GONE }]
+29 row.ts:217 | always false: since === undefined ? [] : [since]
+30 row.ts:218 | always false: times.length === 0 ? undefined : Math.min(...times)
+31 row.ts:246 | without right <isGone(entry)>: isPutOff(entry) || isGone(entry)
+32 row.ts:250 | without left <place.kind === "open">: place.kind === "open" && place.call === call
+33 session-answers.ts:46 | always false: attempt.kind === "refuse" ? (turn.state.refusals.pending.get(attempt.messageId) ?? {}) : turn.state.lanes[attempt.kind]
+34 session-answers.ts:47 | without right <{}>: turn.state.refusals.pending.get(attempt.messageId) ?? {}
+35 session-answers.ts:57 | always false: id === attempt.messageId ? pace : old
+36 session-answers.ts:57 | always true: id === attempt.messageId ? pace : old
+37 session-answers.ts:71 | at the bound of <attempt.call > call>: >
+38 session-answers.ts:71 | without right <attempt.call > call>: attempt.kind === kind && attempt.call > call
+39 session-answers.ts:93 | at the bound of <moment <= readsFrom>: <=
+40 session-answers.ts:112 | no if: if (attempt.kind === "mail") update(turn, { mailbox: giveUpRead(turn.state.mailbox, attempt.read) });
+41 session-answers.ts:116 | without left <entry.kind === attempt.kind && entry.call > attempt.call>: entry.kind === attempt.kind && entry.call > attempt.call && (entry.kind !== "refuse"
+42 session-answers.ts:116 | without left <entry.kind === attempt.kind>: entry.kind === attempt.kind && entry.call > attempt.call
+43 session-answers.ts:116 | without right <entry.call > attempt.call>: entry.kind === attempt.kind && entry.call > attempt.call
+44 session-answers.ts:116 | without right <(entry.kind !== "refuse" || (attempt.kind === "refuse" && entry.messageId === at>: entry.kind === attempt.kind && entry.call > attempt.call &&
+45 session-answers.ts:117 | at the bound of <entry.call > attempt.call>: >
+46 session-answers.ts:118 | without right <(attempt.kind === "refuse" && entry.messageId === attempt.messageId)>: entry.kind !== "refuse" || (attempt.kind === "refuse" && entry.messageId
+47 session-answers.ts:119 | without left <attempt.kind === "refuse">: attempt.kind === "refuse" && entry.messageId === attempt.messageId
+48 session-answers.ts:119 | without right <entry.messageId === attempt.messageId>: attempt.kind === "refuse" && entry.messageId === attempt.messageId
+49 session-answers.ts:122 | no if: if (attempt.kind === "list" && !isRepeated) update(turn, { follows: retryList(turn.state.follows) });
+50 session-answers.ts:122 | without left <attempt.kind === "list">: attempt.kind === "list" && !isRepeated
+51 session-answers.ts:122 | without right <!isRepeated>: attempt.kind === "list" && !isRepeated
+52 session-answers.ts:127 | no if: if (!turn.state.unfit.has(verb)) return;
+53 session-answers.ts:136 | without left <refusal.code === "other_mailbox">: refusal.code === "other_mailbox" && refusal.mailbox_id !== undefined
+54 session-answers.ts:136 | without right <attempt.kind !== "end">: refusal.code === "other_mailbox" && refusal.mailbox_id !== undefined && attempt.kind !== "list" && attempt.kind !== "e
+55 session-answers.ts:136 | without right <attempt.kind !== "list">: refusal.code === "other_mailbox" && refusal.mailbox_id !== undefined && attempt.kind !== "list"
+56 session-answers.ts:136 | without right <refusal.mailbox_id !== undefined>: refusal.code === "other_mailbox" && refusal.mailbox_id !== undefined
+57 session-answers.ts:147 | no if: if (before === undefined) movedStore(turn);
+58 session-answers.ts:150 | without right <attempt.kind === "list">: refusal.code === "list_too_large" && attempt.kind === "list"
+59 session-answers.ts:167 | without left <refusal.code === "unavailable">: refusal.code === "unavailable" && refusal.retry_after_ms !== undefined
+60 session-answers.ts:167 | without right <refusal.retry_after_ms !== undefined>: refusal.code === "unavailable" && refusal.retry_after_ms !== undefined
+61 session-answers.ts:168 | no if: if (isEnded && !isWait) { defer(turn, attempt, paceOf(turn, attempt)); return; }
+62 session-answers.ts:168 | without right <!isWait>: isEnded && !isWait
+63 session-answers.ts:172 | without right <attempt.kind === "mail">: refusal.code === "no_list" && attempt.kind === "mail"
+64 session-answers.ts:177 | without right <refusal.code === "unavailable">: attempt.kind === "end" && refusal.code === "unavailable"
+65 session-answers.ts:181 | without left <refusal.code === "unavailable">: refusal.code === "unavailable" && refusal.retry_after_ms !== undefined
+66 session-answers.ts:181 | without right <refusal.retry_after_ms !== undefined>: refusal.code === "unavailable" && refusal.retry_after_ms !== undefined
+67 session-answers.ts:189 | always false: attempt.kind === "end" ? "list" : attempt.kind
+68 session-answers.ts:189 | always true: attempt.kind === "end" ? "list" : attempt.kind
+69 session-answers.ts:206 | without left <"status" in answer.result && answer.result.status === "ended">: "status" in answer.result && answer.result.status === "ended" && turn.state.end
+70 session-answers.ts:206 | without left <"status" in answer.result>: "status" in answer.result && answer.result.status === "ended"
+71 session-answers.ts:206 | without right <answer.result.status === "ended">: "status" in answer.result && answer.result.status === "ended"
+72 session-answers.ts:206 | without right <turn.state.end !== undefined>: "status" in answer.result && answer.result.status === "ended" && turn.state.end !== undefined
+73 session-answers.ts:236 | no if: if (!("status" in result) || !["stored", "changed", "no_list"].includes(result.status)) { malformed(turn, call); return; }
+74 session-answers.ts:236 | without left <!("status" in result)>: !("status" in result) || !["stored", "changed", "no_list"].includes(result.status)
+75 session-answers.ts:236 | without right <!["stored", "changed", "no_list"].includes(result.status)>: !("status" in result) || !["stored", "changed", "no_list"].includes(result.status)
+76 session-answers.ts:251 | always true: isNew ? Infinity : call
+77 session-answers.ts:252 | no if: if (!isNew) return;
+78 session-answers.ts:255 | always false: follows.news.some(({ id }) => id === saving?.id) ? saving : undefined
+79 session-answers.ts:259 | without left <result.status === "stored" && attempt.list.signIn>: result.status === "stored" && attempt.list.signIn && !turn.state.ready
+80 session-answers.ts:259 | without left <result.status === "stored">: result.status === "stored" && attempt.list.signIn
+81 session-answers.ts:259 | without right <attempt.list.signIn>: result.status === "stored" && attempt.list.signIn
+82 session-answers.ts:259 | without right <!turn.state.ready>: result.status === "stored" && attempt.list.signIn && !turn.state.ready
+83 session-answers.ts:280 | without left <old !== undefined>: old !== undefined && old !== page.mailbox_id
+84 session-answers.ts:280 | without right <old !== page.mailbox_id>: old !== undefined && old !== page.mailbox_id
+85 session-answers.ts:283 | always true: isMoved ? place.kind === "open" : place.kind !== "gone"
+86 session-answers.ts:285 | always false: isMoved ? [] : turn.state.refusals.pending.keys()
+87 session-answers.ts:285 | always true: isMoved ? [] : turn.state.refusals.pending.keys()
+88 session-answers.ts:293 | without left <from !== undefined>: from !== undefined && (page.through.get(name)?.seq ?? 0n) > from
+89 session-answers.ts:293 | without right <0n>: page.through.get(name)?.seq ?? 0n
+90 session-answers.ts:294 | without left <next.kind === "page">: next.kind === "page" && (next.copies.length > 0 || isFurther)
+91 session-answers.ts:306 | without left <next.gaps.length > 0>: next.gaps.length > 0 || call > (turn.state.gapDemand ?? Infinity)
+92 session-answers.ts:306 | without right <Infinity>: turn.state.gapDemand ?? Infinity
+93 session-answers.ts:309 | always false: page.through.has(name) ? undefined : turn.state.hostPause
+94 session-answers.ts:309 | always true: page.through.has(name) ? undefined : turn.state.hostPause
+95 session-answers.ts:311 | no if: if (old !== next.state.store) movedStore(turn);
+96 session-answers.ts:312 | without left <page.through.has(name)>: page.through.has(name) && read.after.size === 0
+97 session-answers.ts:330 | no property: store: page.mailbox_id
+98 session-answers.ts:349 | without right <!("mail" in item)>: place.kind !== "gone" || !("mail" in item)
+99 session-answers.ts:351 | no if: if (item.store !== page.mailbox_id) return true;
+100 session-answers.ts:352 | at the bound of <item.mail.seq <= (read.after.get(session) ?? 0n)>: <=
+101 session-answers.ts:352 | no if: if (item.mail.seq <= (read.after.get(session) ?? 0n)) return false;
+102 session-answers.ts:352 | without right <0n>: read.after.get(session) ?? 0n
+103 session-answers.ts:354 | without left <page.more>: page.more || page.retry_after_ms !== undefined
+104 session-answers.ts:354 | without right <page.retry_after_ms !== undefined>: page.more || page.retry_after_ms !== undefined
+105 session-answers.ts:355 | without left <through !== undefined>: through !== undefined && item.mail.seq <= through
+106 session-answers.ts:355 | without left <!isPartial>: !isPartial || (through !== undefined && item.mail.seq <= through)
+107 session-answers.ts:355 | without right <item.mail.seq <= through>: through !== undefined && item.mail.seq <= through
+108 session-answers.ts:364 | no if: if (result.mailbox_id !== attempt.request.mailbox_id) { restore(turn, result.mailbox_id); settle(turn, "receipt", call); return; }
+109 session-answers.ts:369 | without right <turn.state.mailbox.answered>: result.places.get(turn.state.name) ?? turn.state.mailbox.answered
+110 session-answers.ts:372 | at the bound of <(mailbox.answered?.seq ?? 0n) > (turn.state.mailbox.answered?.seq ?? 0n)>: >
+111 session-answers.ts:372 | without right <0n>: mailbox.answered?.seq ?? 0n
+112 session-answers.ts:372 | without right <0n>: turn.state.mailbox.answered?.seq ?? 0n
+113 session-answers.ts:377 | always true: isHigher ? turn.now : turn.state.movedAt
+114 session-answers.ts:379 | without right <0n>: turn.state.mailbox.sentPlace ?? 0n
+115 session-answers.ts:383 | without left <isLower>: isLower && !isClosed(pace, turn.now)
+116 session-answers.ts:384 | always false: isOpen ? {} : { isRepair: true }
+117 session-answers.ts:389 | no if: if (turn.state.refusals.pending.get(attempt.messageId)?.store !== attempt.store) return;
+118 session-answers.ts:394 | without left <entry.kind !== "refuse">: entry.kind !== "refuse" || entry.messageId !== attempt.messageId
+119 session-calls.ts:41 | without right <end.sent>: end.forever || end.sent
+120 session-calls.ts:41 | without right <turn.now >= end.sendAt>: end.forever || end.sent || turn.now >= end.sendAt
+121 session-calls.ts:41 | without right <!isSignInOwed(turn.state.follows)>: end.forever || end.sent || turn.now >= end.sendAt || !isSignInOwed(turn.state.follows)
+122 session-calls.ts:41 | without right <!owed(turn.state)>: end.forever || end.sent || turn.now >= end.sendAt || !isSignInOwed(turn.state.follows) || !owed(turn.state)
+123 session-calls.ts:43 | at the bound of <turn.now >= end.sendAt>: >=
+124 session-calls.ts:50 | always false: turn.state.follows.open === undefined ? turn.state.follows : retryList(turn.state.follows)
+125 session-calls.ts:63 | no if: if (isSignInOwed(turn.state.follows) || turn.state.follows.firstList === undefined) return;
+126 session-calls.ts:63 | without left <isSignInOwed(turn.state.follows)>: isSignInOwed(turn.state.follows) || turn.state.follows.firstList === undefined
+127 session-calls.ts:63 | without right <turn.state.follows.firstList === undefined>: isSignInOwed(turn.state.follows) || turn.state.follows.firstList === undefined
+128 session-calls.ts:64 | no if: if ( turn.state.end !== undefined && (turn.now >= turn.state.end.sendAt || turn.state.mailbox.reading !== "none" || !owed(turn.state)) ) return;
+129 session-calls.ts:66 | at the bound of <turn.now >= turn.state.end.sendAt>: >=
+130 session-calls.ts:66 | without left <turn.now >= turn.state.end.sendAt || turn.state.mailbox.reading !== "none">: turn.now >= turn.state.end.sendAt || turn.state.mailbox.reading !== "n
+131 session-calls.ts:66 | without left <turn.now >= turn.state.end.sendAt>: turn.now >= turn.state.end.sendAt || turn.state.mailbox.reading !== "none"
+132 session-calls.ts:66 | without right <turn.state.mailbox.reading !== "none">: turn.now >= turn.state.end.sendAt || turn.state.mailbox.reading !== "none"
+133 session-calls.ts:66 | without right <!owed(turn.state)>: turn.now >= turn.state.end.sendAt || turn.state.mailbox.reading !== "none" || !owed(turn.state)
+134 session-calls.ts:77 | always true: turn.state.mailbox.otherStore === undefined ? turn.state.hostPause : undefined
+135 session-calls.ts:92 | always false: turn.state.gapDemand !== undefined ? "gaps" : turn.state.mailbox.isReadOwed ? "recovery" : turn.state.mailbox.hasMore ? "page" : "reach"
+136 session-calls.ts:94 | always false: turn.state.mailbox.isReadOwed ? "recovery" : turn.state.mailbox.hasMore ? "page" : "reach"
+137 session-calls.ts:96 | always false: turn.state.mailbox.hasMore ? "page" : "reach"
+138 session-calls.ts:114 | always false: host === null ? null : newestHandled(state.handledAnswered, host, state.follows.base?.log_id ?? "")
+139 session-calls.ts:116 | without right <"">: state.follows.base?.log_id ?? ""
+140 session-calls.ts:124 | always false: state.mailbox.reading === "none" ? [...state.mailbox.identities.values()].some( ({ completed, numbers }) => completed !== undefined && numbers.siz
+141 session-calls.ts:124 | always true: state.mailbox.reading === "none" ? [...state.mailbox.identities.values()].some( ({ completed, numbers }) => completed !== undefined && numbers.size
+142 session-calls.ts:125 | without right <state.mailbox.savedGaps.length > 0>: [...state.mailbox.identities.values()].some( ({ completed, numbers }) => completed !== undefined && numbers.
+143 session-calls.ts:126 | without left <completed !== undefined>: completed !== undefined && numbers.size > 0
+144 session-calls.ts:133 | without right <state.attempts.some(({ kind }) => kind === "receipt")>: state.refusals.pending.size > 0 || state.attempts.some(({ kind }) => kind === "receipt")
+145 session-calls.ts:144 | without left <isSignInOwed(follows)>: isSignInOwed(follows) || readWanted(mailbox, { now: Infinity, isFree: true, gaps: gapDemand !== undefined }) !== undefined
+146 session-calls.ts:164 | without right <turn.state.end?.sent>: turn.state.mailbox.reading === "none" || turn.state.mailbox.store === undefined || turn.state.end?.sent
+147 session-calls.ts:164 | without right <turn.state.mailbox.store === undefined>: turn.state.mailbox.reading === "none" || turn.state.mailbox.store === undefined
+148 session-calls.ts:177 | always false: "mail" in item ? [{ store: item.store, spot: item.mail }] : []
+149 session-calls.ts:179 | no if: if (!isSafe(turn.state.mailbox, row, turn.state.refusals.pending, receipt.spot)) { const pace = sent(turn.state.lanes.receipt, 0, turn.now, turn.rando
+150 session-calls.ts:205 | without right <turn.state.end?.sent>: turn.state.mailbox.reading === "none" || turn.state.end?.sent
+151 session-calls.ts:230 | at the bound of <turn.now >= end.last>: >=
+152 session-calls.ts:230 | without right <turn.now >= end.last>: end === undefined || turn.now >= end.last
+153 session-calls.ts:232 | without left <turn.state.up>: turn.state.up && turn.now >= end.sendAt
+154 session-calls.ts:232 | without right <turn.now >= end.sendAt>: turn.state.up && turn.now >= end.sendAt
+155 session-calls.ts:237 | without left <end.forever>: end.forever && turn.state.attempts.some((attempt) => attempt.kind === "list" && attempt.list.start)
+156 session-calls.ts:240 | without right <!isSignInOwed(turn.state.follows)>: turn.state.mailbox.reading !== "none" || !end.forever || !isSignInOwed(turn.state.follows)
+157 session-calls.ts:249 | without right <listId === undefined>: !end.forever || listId === undefined
+158 session-calls.ts:258 | without left <!end.forever>: !end.forever || end.answered
+159 session-calls.ts:258 | without right <end.listId === undefined>: !end.forever || end.answered || end.listId === undefined
+160 session-delivery.ts:31 | at the bound of <++open >= state.limits.hostCalls>: >=
+161 session-delivery.ts:32 | at the bound of <open < state.limits.hostCalls>: <
+162 session-delivery.ts:52 | without right <"">: turn.state.mailbox.store ?? ""
+163 session-delivery.ts:65 | without left <before !== undefined>: before !== undefined && before !== turn.state.mailbox.store
+164 session-delivery.ts:76 | without right <"">: turn.state.mailbox.store ?? ""
+165 session-delivery.ts:80 | without right <turn.state.mailbox.store !== undefined>: current !== undefined && turn.state.mailbox.store !== undefined
+166 session-delivery.ts:98 | always false: "gap" in item ? gapKey(item.gap) : item.mail.message_id
+167 session-delivery.ts:101 | always false: "gap" in item ? gapKey(item.gap) : item.mail.message_id
+168 session-delivery.ts:106 | without left <!("gap" in one)>: !("gap" in one) && !("gap" in other)
+169 session-delivery.ts:106 | without right <one.store === other.store>: !("gap" in one) && !("gap" in other) && one.store === other.store
+170 session-delivery.ts:109 | at the bound of <one.mail.seq < other.mail.seq>: <
+171 session-delivery.ts:113 | at the bound of <turn.now < since + PUT_OFF_MS>: <
+172 session-delivery.ts:113 | without left <since !== undefined>: since !== undefined && turn.now < since + PUT_OFF_MS
+173 session-delivery.ts:113 | without right <turn.now < since + PUT_OFF_MS>: since !== undefined && turn.now < since + PUT_OFF_MS
+174 session-delivery.ts:142 | always false: reason.kind === "agent_input_refused" ? `${reason.kind}:${reason.case}` : reason.kind
+175 session-delivery.ts:142 | always true: reason.kind === "agent_input_refused" ? `${reason.kind}:${reason.case}` : reason.kind
+176 session-delivery.ts:154 | without right <item.mail.kind !== "project_removed">: isDue && "mail" in item && item.mail.kind !== "project_removed"
+177 session-delivery.ts:154 | without right <"mail" in item>: isDue && "mail" in item
+178 session-delivery.ts:157 | without right <"mail" in item>: reading?.kind === "refused" && "mail" in item
+179 session-delivery.ts:187 | no if: if ( !turn.state.up || turn.state.end !== undefined || (connection !== undefined && connection !== turn.state.version) ) return;
+180 session-delivery.ts:188 | without left <!turn.state.up || turn.state.end !== undefined>: !turn.state.up || turn.state.end !== undefined || (connection !== undefined && connection !==
+181 session-delivery.ts:188 | without left <!turn.state.up>: !turn.state.up || turn.state.end !== undefined
+182 session-delivery.ts:188 | without right <turn.state.end !== undefined>: !turn.state.up || turn.state.end !== undefined
+183 session-delivery.ts:188 | without right <(connection !== undefined && connection !== turn.state.version)>: !turn.state.up || turn.state.end !== undefined || (connection !== undefined
+184 session-delivery.ts:190 | without right <connection !== turn.state.version>: connection !== undefined && connection !== turn.state.version
+185 session-delivery.ts:193 | always false: "message_id" in copy.copy ? copy.copy.message_id : undefined
+186 session-delivery.ts:193 | always true: "message_id" in copy.copy ? copy.copy.message_id : undefined
+187 session-delivery.ts:195 | without left <id !== undefined>: id !== undefined && (turn.state.refusals.reasons.has(id) || isComplete(turn.state.mailbox, id) || turn.state.row.entries.som
+188 session-delivery.ts:196 | without left <turn.state.refusals.reasons.has(id) || isComplete(turn.state.mailbox, id)>: turn.state.refusals.reasons.has(id) || isComplete(turn.state.mailbo
+189 session-delivery.ts:196 | without left <turn.state.refusals.reasons.has(id)>: turn.state.refusals.reasons.has(id) || isComplete(turn.state.mailbox, id)
+190 session-delivery.ts:196 | without right <isComplete(turn.state.mailbox, id)>: turn.state.refusals.reasons.has(id) || isComplete(turn.state.mailbox, id)
+191 session-delivery.ts:196 | without right <turn.state.row.entries.some(({ key, place }) => key === id && place.kind !== "go>: turn.state.refusals.reasons.has(id) || isComplete(turn.stat
+192 session-delivery.ts:198 | without right <place.kind !== "gone">: key === id && place.kind !== "gone"
+193 session-delivery.ts:209 | without left <own>: own && "log_id" in copy.copy
+194 session-delivery.ts:211 | without left <before !== undefined>: before !== undefined && before !== next.state.store
+195 session-delivery.ts:212 | without right <copy.copy.kind !== "gap">: next.kind === "give" && copy.copy.kind !== "gap"
+196 session-delivery.ts:215 | no if: if (next.kind === "known" && copy.copy.kind !== "gap") reapply(turn, copy.copy, copy.mailbox_id); else update(turn, { counters: { ...turn.state.counte
+197 session-delivery.ts:215 | without right <copy.copy.kind !== "gap">: next.kind === "known" && copy.copy.kind !== "gap"
+198 session-delivery.ts:230 | without right <item.item.kind === "message">: "mail" in item && item.item.kind === "message"
+199 session-delivery.ts:253 | at the bound of <turn.now < since + PUT_OFF_MS>: <
+200 session-delivery.ts:258 | without right <mailbox.reading === "stands">: goes === "from memory" && mailbox.reading === "stands"
+201 session-delivery.ts:275 | without left <!turn.state.up || turn.state.mailbox.reading === "none">: !turn.state.up || turn.state.mailbox.reading === "none" || turn.state.end !== undefin
+202 session-delivery.ts:275 | without left <!turn.state.up>: !turn.state.up || turn.state.mailbox.reading === "none"
+203 session-delivery.ts:275 | without right <turn.state.mailbox.reading === "none">: !turn.state.up || turn.state.mailbox.reading === "none"
+204 session-delivery.ts:295 | without right <item.mail.seq > turn.state.atHost>: "mail" in item && item.store === turn.state.mailbox.store && item.mail.seq > turn.state.atHost
+205 session-delivery.ts:295 | without right <item.store === turn.state.mailbox.store>: "mail" in item && item.store === turn.state.mailbox.store
+206 session-delivery.ts:297 | at the bound of <item.mail.seq > turn.state.atHost>: >
+207 session-refusals.ts:20 | without left <"format" in reason>: "format" in reason && !Number.isSafeInteger(reason.format)
+208 session-refusals.ts:45 | without right <state.pending.has(id)>: reason === undefined || state.pending.has(id)
+209 session-state.ts:201 | without left <at !== undefined && Number.isFinite(at)>: at !== undefined && Number.isFinite(at) && at > turn.now
+210 session-state.ts:201 | without left <at !== undefined>: at !== undefined && Number.isFinite(at)
+211 session-state.ts:201 | without right <Number.isFinite(at)>: at !== undefined && Number.isFinite(at)
+212 session-state.ts:231 | without left <next !== null>: next !== null && (old === null || (old.log_id === next.log_id ? next.log_seq > old.log_seq : next.log_id === log))
+213 session-waits.ts:27 | no property: missingSince: until
+214 session-waits.ts:29 | always false: blockedAt === undefined ? {} : { blockedAt }
+215 session-waits.ts:34 | at the bound of <wait.until > (other.wait?.until ?? -Infinity)>: >
+216 session-waits.ts:34 | without left <wait !== undefined>: wait !== undefined && wait.until > (other.wait?.until ?? -Infinity)
+217 session-waits.ts:34 | without right <-Infinity>: other.wait?.until ?? -Infinity
+218 session-waits.ts:45 | no if: if (blockedAt === undefined) return before;
+219 session-waits.ts:46 | no if: if (rest.wait === undefined) return rest;
+220 session-waits.ts:48 | no property: tries: 0
+221 session-waits.ts:48 | no property: wait: { ...rest.wait, tries: 0, until }
+222 session-waits.ts:48 | no spread: ...rest
+223 session-waits.ts:48 | no spread: ...rest.wait
+224 session-waits.ts:62 | at the bound of <now >= closedUntil>: >=
+225 session-waits.ts:62 | without right <now >= closedUntil>: closedUntil === undefined || now >= closedUntil
+226 session-waits.ts:69 | always false: pace.wait === undefined ? pace : { ...pace, wait: startAgain(pace.wait, now) }
+227 session-waits.ts:69 | no spread: ...pace
+228 session-waits.ts:74 | always false: wait === undefined ? {} : { wait: { ...startAgain(wait, now), tries: 0 } }
+229 session-waits.ts:74 | no property: tries: 0
+230 session-waits.ts:81 | no spread: ...after
+231 session-waits.ts:87 | without right <blockedAt !== undefined>: wait === undefined || blockedAt !== undefined
+232 session-waits.ts:92 | no property: missingSince: until
+233 session-waits.ts:92 | no property: tries: 0
+234 session-waits.ts:92 | no spread: ...before
+235 session-waits.ts:97 | at the bound of <now < closedUntil>: <
+236 session-watch.ts:59 | without right <entry !== undefined>: result.news?.kind === "stands" && entry !== undefined
+237 session-watch.ts:73 | always false: due.length === 0 ? {} : { at: Math.min(...due) }
+238 session.ts:98 | always false: state.mailbox.store === undefined || state.atHost === 0n ? {} : { mailbox_id: state.mailbox.store, at_host: new Map([[state.name, state.atHost]]) }
+239 session.ts:98 | without left <state.mailbox.store === undefined>: state.mailbox.store === undefined || state.atHost === 0n
+240 session.ts:98 | without right <state.atHost === 0n>: state.mailbox.store === undefined || state.atHost === 0n
+241 session.ts:110 | without left <state.end.sent>: state.end.sent && state.end.presence
+242 session.ts:110 | without right <state.end.answered>: state.end.sent && state.end.presence && state.end.answered
+243 session.ts:120 | no property: oldestOpen: hostSince(state.row)
+244 session.ts:121 | no property: handledAbove: [...state.mailbox.identities.values()].filter( ({ completed, numbers }) => completed !== undefined && (numbers.get(state.mailbox.store ?
+245 session.ts:123 | without left <completed !== undefined>: completed !== undefined && (numbers.get(state.mailbox.store ?? "") ?? 0n) > (state.mailbox.answered?.seq ?? 0n)
+246 session.ts:123 | without right <(numbers.get(state.mailbox.store ?? "") ?? 0n) > (state.mailbox.answered?.seq ??>: completed !== undefined && (numbers.get(state.mailbox.store ?? "") ?
+247 session.ts:124 | at the bound of <(numbers.get(state.mailbox.store ?? "") ?? 0n) > (state.mailbox.answered?.seq ??>: >
+248 session.ts:124 | without right <0n>: numbers.get(state.mailbox.store ?? "") ?? 0n
+249 session.ts:124 | without right <0n>: state.mailbox.answered?.seq ?? 0n
+250 session.ts:124 | without right <"">: state.mailbox.store ?? ""
+251 session.ts:134 | always false: value instanceof Map ? { map: [...value] } : value instanceof Set ? { set: [...value].sort() } : typeof value === "number" && !Number.isFinite(value)
+252 session.ts:136 | always false: value instanceof Set ? { set: [...value].sort() } : typeof value === "number" && !Number.isFinite(value) ? `${value}` : value
+253 session.ts:138 | always false: typeof value === "number" && !Number.isFinite(value) ? `${value}` : value
+254 session.ts:138 | always true: typeof value === "number" && !Number.isFinite(value) ? `${value}` : value
+255 session.ts:138 | without left <typeof value === "number">: typeof value === "number" && !Number.isFinite(value)
+256 session.ts:138 | without right <!Number.isFinite(value)>: typeof value === "number" && !Number.isFinite(value)
+257 session.ts:154 | without right <!hasEnded(turn.state, now)>: event.kind === "time" && !hasEnded(turn.state, now)
+258 session.ts:157 | without right <!turn.state.end?.sent>: turn.state.up && !turn.state.end?.sent
+259 session.ts:165 | without left <turn.acts.length === 0>: turn.acts.length === 0 && !event.isStarting
+260 session.ts:165 | without right <!event.isStarting>: turn.acts.length === 0 && !event.isStarting
+261 session.ts:168 | no if: if (turn.state.end !== undefined && !hasEnded(turn.state, now)) { later(turn, turn.state.end.sendAt); later(turn, turn.state.end.last); }
+262 session.ts:168 | without right <!hasEnded(turn.state, now)>: turn.state.end !== undefined && !hasEnded(turn.state, now)
+263 session.ts:175 | always false: turn.due.length === 0 ? {} : { at: Math.min(...turn.due) }
+264 session.ts:211 | no if: if (event.fence.connection !== turn.state.version || turn.state.end?.sent) return;
+265 session.ts:211 | without left <event.fence.connection !== turn.state.version>: event.fence.connection !== turn.state.version || turn.state.end?.sent
+266 session.ts:211 | without right <turn.state.end?.sent>: event.fence.connection !== turn.state.version || turn.state.end?.sent
+267 session.ts:228 | without right <0n>: mail.newest.get(turn.state.name) ?? 0n
+268 session.ts:231 | without right <turn.state.mailbox.savedGaps.length === 0>: mail.gaps && event.fence.receipts === turn.state.receipts && !turn.state.row.entries.some(({ item }) => "ga
+269 session.ts:247 | without right <turn.now>: turn.state.offSince ?? turn.now
+270 session.ts:255 | without right <turn.now>: turn.state.offSince ?? turn.now
+271 session.ts:258 | no spread: ...turn.state.end
+272 session.ts:267 | no if: if (!turn.state.up || turn.state.end !== undefined) return;
+273 session.ts:267 | without left <!turn.state.up>: !turn.state.up || turn.state.end !== undefined
+274 session.ts:267 | without right <turn.state.end !== undefined>: !turn.state.up || turn.state.end !== undefined
+275 session.ts:269 | no property: dropped: turn.state.counters.dropped + 1
+276 session.ts:271 | without left <!event.own>: !event.own || event.mailbox === undefined
+277 session.ts:286 | no if: if (before !== next.state.store) movedStore(turn);
+278 session.ts:301 | no if: if (failed.isNews) turn.acts.push({ kind: "failed", error: event.error });
+279 session.ts:350 | without left <end.forever>: end.forever || event.kind === "end"
+280 session.ts:352 | always true: event.kind === "end" && !end.forever ? end.listId === undefined : end.answered
+281 session.ts:352 | without left <event.kind === "end">: event.kind === "end" && !end.forever
+282 session.ts:352 | without right <!end.forever>: event.kind === "end" && !end.forever
+283 session.ts:354 | no property: sendAt: Math.min(end.sendAt, sendAt)
+284 session.ts:389 | without left <saving.until !== undefined>: saving.until !== undefined && turn.now >= saving.until
+285 session.ts:396 | without right <(turn.state.whole.until !== undefined && turn.now >= turn.state.whole.until)>: turn.state.whole === undefined || (turn.state.whole.until !== undefined
+286 session.ts:397 | at the bound of <turn.now >= turn.state.whole.until>: >=
+287 session.ts:397 | without left <turn.state.whole.until !== undefined>: turn.state.whole.until !== undefined && turn.now >= turn.state.whole.until
+288 session.ts:397 | without right <turn.now >= turn.state.whole.until>: turn.state.whole.until !== undefined && turn.now >= turn.state.whole.until
+289 session.ts:405 | without left <turn.state.end !== undefined>: turn.state.end !== undefined || turn.state.barred
+290 session.ts:415 | without right <blockedAt>: wait?.missingSince ?? blockedAt
+291 session.ts:416 | without right <blockedAt>: wait?.since ?? blockedAt
+292 session.ts:421 | always false: turn.state.watched.mail?.what === "answer" ? "answer" : "pause"
+293 session.ts:421 | always true: turn.state.watched.mail?.what === "answer" ? "answer" : "pause"
+294 session.ts:422 | without right <Infinity>: turn.state.unknownSince ?? Infinity
+295 session.ts:423 | without right <Infinity>: turn.state.offSince ?? Infinity
+296 session.ts:424 | without right <Infinity>: host ?? Infinity
+297 session.ts:428 | always false: since === undefined ? [] : [{ topic, since }]

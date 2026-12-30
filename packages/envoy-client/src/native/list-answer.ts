@@ -5,6 +5,7 @@ import type {
 } from "@legion/contracts/envoy-native";
 import {
   chain,
+  countTries,
   endedBy,
   type Follows,
   isHostAsked,
@@ -48,7 +49,7 @@ export function takeAnswer(
     return state;
   if (answer === "list_too_large") return takeTooLarge(state, call);
   if (answer.status === "ended") return state;
-  const { otherList, ...rest } = counted(state);
+  const { otherList, ...rest } = counted(state, call);
   if (answer.status === "no_list") return askWhole(rest, call, saving);
   const isSettled =
     otherList === undefined ||
@@ -73,12 +74,13 @@ function isReached(
   return named === null || named === list_seq || (base.list_seq < named && named < list_seq);
 }
 
-function counted(state: Follows): Follows {
+function counted(state: Follows, call: ListCall): Follows {
   const { open, ...rest } = state;
   return {
     ...rest,
     answeredCall: state.calls,
     trying: new Set(),
+    wordsOut: countTries(state.wordsOut, call, -1),
   };
 }
 
@@ -98,7 +100,7 @@ function takeTooLarge(state: Follows, call: ListCall): Follows {
   const parts = partsOf(call);
   const isAlone = parts.length === 1 && call.notices.size === 0;
   if (call.whole || word === undefined || (isAlone && word.kind === "unfollow")) return state;
-  const next = counted(state);
+  const next = counted(state, call);
   if (!isAlone) return { ...next, split: [...parts, ...state.split] };
   if (!isLeft(state, word)) return next;
   return queueNews(
@@ -117,6 +119,7 @@ function askWhole(state: Follows, { base, whole }: ListCall, saving: number | un
   const next: Follows = {
     ...rest,
     lostList: { base, changes: [] },
+    wordsOut: new Map(),
     ...(base === null ? { hostQuestion: {} } : {}),
     ...(state.isNew ? {} : { listAsk: state.askCount + 1 }),
     askCount: state.askCount + 1,
@@ -237,6 +240,7 @@ function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {
   const isFirst = isStored && firstList?.log_id !== log_id;
   return {
     ...rest,
+    wordsOut: new Map(),
     base,
     ...(isFirst ? { firstList: base } : firstList === undefined ? {} : { firstList }),
   };
@@ -346,7 +350,9 @@ function differences(
       !told.has(topic) &&
       !before.has(topic) &&
       (moved.has(topic) ||
-        ((saved !== undefined || state.told.has(topic)) && !asksTo(state, "follow", topic)))
+        ((saved !== undefined || state.told.has(topic)) &&
+          !own.has(topic) &&
+          !asksTo(state, "follow", topic)))
   );
   const isForeign = (topic: string): boolean => !isOwnName(state.session, topic);
   return {
@@ -377,7 +383,10 @@ const isLeft = (state: Follows, { topic, id }: Pick<TopicChange, "topic" | "id">
   wordsOnceSaved(state, topic).some((word) => word.id === id);
 
 const asksTo = (state: Follows, kind: TopicChange["kind"], topic: string): boolean =>
-  wordsOnceSaved(state, topic).some((word) => word.kind === kind);
+  wordsOnceSaved(state, topic).some(
+    (word, at, { length }) =>
+      word.kind === kind && (at === length - 1 || state.wordsOut.has(word.id))
+  );
 
 function isSameList(a: KnownList | undefined, b: SavedList): boolean {
   const textOf = ({ topics, leavesOut }: SavedList) => JSON.stringify([topics, leavesOut]);
