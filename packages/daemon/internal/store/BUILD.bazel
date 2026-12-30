@@ -108,6 +108,7 @@ go_test(
         "resources:memory:1000",
         "x86_64",
     ],  # keep
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",

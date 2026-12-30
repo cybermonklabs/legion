@@ -140,6 +140,8 @@ type State struct {
 // is none. The error is ErrWaitNotTaken when this daemon takes no waits. The wait then stays saved,
 // and the runner passes it on again until a daemon takes it.
 //
+// Opened gives the orders that the agent takes. It comes once, before the first Changed.
+//
 // Changed tells each change of the state, one at a time and in order. The first call comes when the
 // conversation is open, and says that the agent has started. Changed waits for nothing.
 type Daemon interface {
@@ -147,6 +149,7 @@ type Daemon interface {
 	TurnEnded(ctx context.Context, end journal.End) error
 	SendReport(ctx context.Context, report json.RawMessage) (status int, body string, err error)
 	DeclareWait(ctx context.Context, wait launcherwire.SavedWait) (status int, body string, err error)
+	Opened(orders Orders)
 	Changed(state State)
 }
 
@@ -178,7 +181,8 @@ type Daemon interface {
 //
 // Nested says whether an update belongs to a subagent, and not to the conversation itself.
 //
-// Capabilities are what the runner tells the program it can do, when it connects.
+// Capabilities are what the runner tells the program it can do, when it connects. The runner itself adds that
+// it reads compactions.
 //
 // Shows says whether the conversation, as the program keeps it on the disk, shows this prompt of the
 // runner. Place says where the model can see a message there, whoever put it there, and gives the zero

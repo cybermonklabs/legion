@@ -178,7 +178,7 @@ func (r *runner) startFor(it *item) {
 		r.went(it)
 	case r.starts():
 		it.blocks = blocks
-		err = r.begin(it.id, blocks)
+		err = r.begin(journal.KindWork, it.id, blocks)
 	}
 	r.mu.Unlock()
 	if err != nil {

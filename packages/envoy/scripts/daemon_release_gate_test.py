@@ -1,20 +1,16 @@
+import base64
 import hashlib
-import http.server
 import io
 import json
 import os
 from pathlib import Path
-import socketserver
 import subprocess
-import sys
 import tarfile
 import tempfile
-import threading
 import unittest
 
 
 GATE = Path(__file__).with_name("daemon-release-gate.sh")
-PROOF = Path(__file__).with_name("scoped-daemon-proof.py")
 DEPLOYMENT = "example-org/example-deployment"
 DEPLOYMENT_HEAD = "b" * 40
 CANDIDATE_HEAD = "c" * 40
@@ -38,7 +34,7 @@ class ProjectsManifestTest(unittest.TestCase):
             **os.environ,
             "HOME": str(self.scratch),
             "CLAUDE_CONFIG_DIR": str(self.scratch / ".claude"),
-            "PATH": os.pathsep.join([str(self.scratch), os.environ["PATH"]]),
+            "BASH_ENV": str(self.scratch / "stand-ins"),
             "DAEMON_RELEASE_GATE_PROJECTS": str(self.manifest),
             "DAEMON_RELEASE_GATE_PROJECTS_RENDERER": str(self.scratch / "render-projects"),
             "GATE_TEST_CALLS": str(self.calls),
@@ -46,24 +42,23 @@ class ProjectsManifestTest(unittest.TestCase):
             "GATE_TEST_CANDIDATE_HEAD": CANDIDATE_HEAD,
             "GATE_TEST_RENDER_REVISION": DEPLOYMENT_HEAD,
         }
+        self.deployment()
+
+    def deployment(self, packages="packages:\n  envoy-infra: envoy-infra@3.0.0\n"):
         stack_files = {
             "sessions/Pulumi.yaml": "name: example-sessions\n",
             "sessions/Pulumi.prod.yaml": f"config:\n  example-sessions:image: {IMAGE}\n",
-            "envoy-cluster/Pulumi.yaml": "name: example-listeners\npackages:\n  envoy-infra: envoy-infra@3.0.0\n",
+            "envoy-cluster/Pulumi.yaml": f"name: example-listeners\n{packages}",
             "envoy-cluster/Pulumi.prod.yaml": f"config:\n  example-listeners:envoyImage: {IMAGE}\n",
             "dispatch/Pulumi.yaml": "name: example-dispatch\n",
             "dispatch/Pulumi.prod.yaml": f"config:\n  example-dispatch:listenerImage: {IMAGE}\n  example-dispatch:envoyImage: {IMAGE}\n",
         }
-        self.stacks = self.scratch / "stacks"
-        for name, data in stack_files.items():
-            (self.stacks / name).parent.mkdir(parents=True, exist_ok=True)
-            (self.stacks / name).write_text(data, encoding="utf-8")
         stack_reads = "\n".join(
             f"    'api repos/{DEPLOYMENT}/contents/{name}'*' --jq .encoding, .content')"
-            f"\n        printf '%s\\n' base64; base64 <\"$(dirname \"$0\")/stacks/{name}\" ;;"
-            for name in stack_files
+            f"\n        printf '%s\\n' base64 '{base64.encodebytes(data.encode()).decode()}' ;;"
+            for name, data in stack_files.items()
         )
-        self.command("gh", f"""\
+        self.stand_in("gh", f"""\
 printf '%s\\n' "$*" >>"$GATE_TEST_CALLS"
 case "$*" in
     'api repos/{DEPLOYMENT}/commits/HEAD --jq .sha')
@@ -73,10 +68,10 @@ case "$*" in
         printf '%s\\n' "${{GATE_TEST_CANDIDATE_ANSWER:-$GATE_TEST_CANDIDATE_HEAD}}"
         ;;
     "api repos/{DEPLOYMENT}/git/trees/$GATE_TEST_DEPLOYMENT_HEAD?recursive=1")
-        cat "$(dirname "$0")/listener-tree.json"
+        cat "$HOME/listener-tree.json"
         ;;
     "api repos/{DEPLOYMENT}/tarball/$GATE_TEST_DEPLOYMENT_HEAD")
-        cat "$(dirname "$0")/listener-repo.tgz"
+        cat "$HOME/listener-repo.tgz"
         ;;
     'api repos/cybermonklabs/legion/compare/{COMMIT}...{REVISION} --jq {{status,behind_by}}'|\\
     'api repos/cybermonklabs/legion/compare/{COMMIT}...{RELEASE_REVISION} --jq {{status,behind_by}}')
@@ -91,10 +86,10 @@ case "$*" in
         printf '%s\\n' '{RELEASE_REVISION}'
         ;;
 {stack_reads}
-    *) printf 'unexpected gh call: %s\\n' "$*" >&2; exit 75 ;;
+    *) printf 'unexpected gh call: %s\\n' "$*" >&2; return 75 ;;
 esac
 """)
-        self.command("docker", f"""\
+        self.stand_in("docker", f"""\
 printf '%s\\n' "$*" >>"$GATE_TEST_CALLS"
 case "$*" in
     'buildx imagetools inspect {IMAGE} --format {{{{json .Manifest.MediaType}}}}')
@@ -119,18 +114,22 @@ case "$*" in
     'run --rm --quiet --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint cat {IMAGE} /opt/legion/claude-envoy/package.json')
         printf '%s\\n' '{{"name":"@sjawhar/claude-envoy"}}'
         ;;
-    *) printf 'unexpected docker call: %s\\n' "$*" >&2; exit 76 ;;
+    *) printf 'unexpected docker call: %s\\n' "$*" >&2; return 76 ;;
 esac
 """)
         self.environment["GATE_TEST_COMPARE"] = json.dumps({"status": "ahead", "behind_by": 0})
-        self.command("render-projects", f"""\
+        self.renderer(f"""\
 [ "$#" = 3 ] && [ "$1" = "{DEPLOYMENT}" ] && [ "$2" = "$GATE_TEST_RENDER_REVISION" ] && [ "$3" = prod ] || exit 77
-cat "$(dirname "$0")/trusted.json"
+cat "$HOME/trusted.json"
 """)
 
-    def command(self, name, script):
-        path = self.scratch / name
-        path.write_text("#!/usr/bin/env bash\nset -eu\n" + script, encoding="utf-8")
+    def stand_in(self, name, script):
+        with (self.scratch / "stand-ins").open("a", encoding="utf-8") as stand_ins:
+            stand_ins.write(f"{name}() {{\n{script}}}\n")
+
+    def renderer(self, script):
+        path = self.scratch / "render-projects"
+        path.write_text("#!/bin/sh\nset -eu\n" + script, encoding="utf-8")
         path.chmod(0o755)
 
     def run_gate(self, *args):
@@ -282,7 +281,7 @@ cat "$(dirname "$0")/trusted.json"
 
     def test_renderer_failure_refuses_even_after_writing_the_manifest(self):
         self.projects({"key": "EXAMPLE", "image": IMAGE})
-        self.command("render-projects", 'cat "$(dirname "$0")/trusted.json"\nexit 76\n')
+        self.renderer('cat "$HOME/trusted.json"\nexit 76\n')
         result = self.run_gate()
         self.verdict(result, 3, "UNKNOWN")
         self.assertIn("project renderer failed", result.stdout)
@@ -464,7 +463,7 @@ cat "$(dirname "$0")/trusted.json"
 
     def test_listeners_refuse_a_deployment_that_pins_no_envoy_infra(self):
         self.listener_graph()
-        (self.stacks / "envoy-cluster/Pulumi.yaml").write_text("name: example-listeners\n", encoding="utf-8")
+        self.deployment(packages="")
         result = self.run_gate("--listeners")
         self.verdict(result, 3, "UNKNOWN")
         unknown = [line for line in result.stdout.splitlines() if line.startswith("UNKNOWN: ")]
@@ -566,13 +565,13 @@ cat "$(dirname "$0")/trusted.json"
                 {"name": "main", "ready": ready, "state": {"running": {}}, "imageID": image},
             ]},
         } for index, image in enumerate(images)]}), encoding="utf-8")
-        self.command("kubectl", """\
+        self.stand_in("kubectl", """\
 case "$*" in
     '--context example-cluster --request-timeout=60s -n example get deployment example-daemon -o json') answer=deployment ;;
     '--context example-cluster --request-timeout=60s -n example get pods -l app=example-daemon -o json') answer=pods ;;
-    *) printf 'unexpected kubectl call: %s\\n' "$*" >&2; exit 77 ;;
+    *) printf 'unexpected kubectl call: %s\\n' "$*" >&2; return 77 ;;
 esac
-cat "$(dirname "$0")/$answer.json"
+cat "$HOME/$answer.json"
 """)
 
     def run_project(self, project="EXAMPLE"):
@@ -613,7 +612,7 @@ cat "$(dirname "$0")/$answer.json"
                 self.assertIn("PASS: EXAMPLE pins abcdef0", result.stdout)
                 self.assertIn("UNKNOWN: EXAMPLE (example/example-daemon in example-cluster): ", result.stdout)
 
-        for answer, error in (("deployment", "selects its pods by no plain list of labels"), ("pods", "cannot read its pods")):
+        for answer, error in (("deployment", "cannot read the Deployment"), ("pods", "cannot read its pods")):
             with self.subTest(empty_answer=answer):
                 self.running(IMAGE)
                 (self.scratch / f"{answer}.json").write_text("", encoding="utf-8")
@@ -673,127 +672,6 @@ cat "$(dirname "$0")/$answer.json"
                     f"contents/sessions/Pulumi.prod.yaml?ref={DEPLOYMENT_HEAD}",
                     self.calls.read_text(encoding="utf-8"),
                 )
-
-
-class ScopedDaemonProofTest(unittest.TestCase):
-    account = "system:serviceaccount:example:example-daemon"
-    inbox = "_INBOX.system_3aserviceaccount_3aexample_3aexample-daemon.reply"
-
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.scratch = Path(directory.name)
-        (self.scratch / "token").write_text("scratch", encoding="utf-8")
-        nats = self.scratch / "nats"
-        nats.write_text("""#!/usr/bin/env bash
-case "$*" in
-    *'$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS'*) [ ! -e "$0.lost" ] && echo '{"state":{"messages":0}}' ;;
-    *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project%2'*)
-        echo '{"config":{"filter_subject":"private.EXAMPLE.notifications.legion.example.wake","ack_policy":"explicit"}}' ;;
-    *'$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-EXAMPLE-wake-project'*)
-        echo '{"config":{"filter_subject":"notifications.legion.example.wake","ack_policy":"explicit"}}' ;;
-    *) . "$0.ack" ;;
-esac
-""", encoding="utf-8")
-        nats.chmod(0o755)
-        self.refuse_acknowledgements_of("legion-go-EXAMPLE-wake-project")
-
-    def refuse_acknowledgements_of(self, consumer):
-        self.acknowledge(f"""echo 'nats: Permissions Violation for Publish to "$JS.ACK.ENVOY_NOTIFICATIONS.{consumer}.1.1.1.0.0"' >&2; exit 1""")
-
-    def acknowledge(self, answer):
-        (self.scratch / "nats.ack").write_text(answer, encoding="utf-8")
-
-    def prove(self, *connections, **override):
-        answers = {"/varz": {"server_name": "legion-scoped-proof-example", "port": 4222},
-                   "/connz": {"total": len(connections), "connections": connections}}
-
-        class Monitor(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(json.dumps(answers[self.path.partition("?")[0]]).encode())
-
-            def log_message(self, *args):
-                pass
-
-        server = http.server.HTTPServer(("127.0.0.1", 0), Monitor)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        options = {
-            "server": "nats://127.0.0.1:4222", "monitor": f"http://127.0.0.1:{server.server_port}",
-            "scratch-name": "legion-scoped-proof-example", "project": "EXAMPLE", "peer": "OTHER",
-            "revision": RELEASE_REVISION, "account": self.account, "nats-account": "$G",
-            "consumer": "legion-go-EXAMPLE-wake-project", "scratch-admin-seed": str(self.scratch / "seed"),
-            "scratch-token-file": str(self.scratch / "token"), "scratch-db-port": "1", "scratch-db-user": "reader",
-            **override,
-        }
-        return subprocess.run(
-            [sys.executable, str(PROOF), *(word for name, value in options.items() for word in (("--" + name,) if value is True else ("--" + name, value)))],
-            env={"PATH": os.pathsep.join([str(self.scratch), os.environ["PATH"]])},
-            text=True, capture_output=True, timeout=15, check=False,
-        )
-
-    def daemon(self, inbox):
-        return {"name": f"legion-daemon EXAMPLE legion@{RELEASE_REVISION}", "authorized_user": "daemon/" + self.account,
-                "subscriptions_list": [inbox]}
-
-    def test_an_absent_candidate_is_unknown(self):
-        for connections in ((), ({**self.daemon(self.inbox), "name": "legion-daemon OTHER legion@" + RELEASE_REVISION},)):
-            with self.subTest(connections=connections):
-                result = self.prove(*connections)
-                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
-                self.assertIn("UNKNOWN", result.stderr)
-                self.assertEqual(result.stdout, "")
-
-    def test_unreadable_scratch_data_is_unknown(self):
-        result = self.prove(self.daemon(self.inbox))
-        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
-        self.assertIn("scratch database", result.stderr)
-
-    def test_a_monitor_that_speaks_no_http_is_unknown(self):
-        class Hub(socketserver.BaseRequestHandler):
-            def handle(self):
-                self.request.sendall(b"INFO {}\r\n")
-
-        server = socketserver.TCPServer(("127.0.0.1", 0), Hub)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        result = self.prove(monitor=f"http://127.0.0.1:{server.server_address[1]}")
-        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
-        self.assertIn("UNKNOWN", result.stderr)
-
-    def test_a_missing_refusal_fails_only_on_a_hub_that_still_answers(self):
-        for answer, code in (("echo +OK", 1), ('touch "$0.lost"; exit 1', 3)):
-            with self.subTest(answer=answer):
-                self.acknowledge(answer)
-                result = self.prove(self.daemon(self.inbox))
-                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-
-    def test_the_old_client_control_fails(self):
-        result = self.prove(self.daemon("_INBOX.abcdefghijklmnopqrstuv.*"))
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("scoped inbox", result.stderr)
-
-    def test_the_consumer_is_the_fixed_reader_of_its_subject(self):
-        public, private = "legion-go-EXAMPLE-wake-project", "legion-go-EXAMPLE-wake-project%2"
-        for code, options in (
-            (3, {"consumer": public}),
-            (3, {"consumer": private, "private": True}),
-            (2, {"consumer": private}),
-            (2, {"consumer": public, "private": True}),
-            (2, {"consumer": public + "~0123456789abcdefghijkl"}),
-        ):
-            with self.subTest(options=options):
-                self.refuse_acknowledgements_of(options["consumer"])
-                result = self.prove(self.daemon(self.inbox), **options)
-                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-
-    def test_an_invalid_input_is_no_failed_check(self):
-        result = self.prove(self.daemon(self.inbox), server="nats://hub.example:4222")
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

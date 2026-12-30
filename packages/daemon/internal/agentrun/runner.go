@@ -325,9 +325,11 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	exited := make(chan error, 1)
 	go func() { exited <- process.Wait() }()
 
+	capabilities := r.program.Capabilities()
+	capabilities.Session = &acp.ClientSessionCapabilities{Compaction: &acp.CompactionCapabilities{}}
 	conn, err := acpclient.Connect(ctx, process, acpclient.Options{
 		Client:       acp.Implementation{Name: "legion", Version: "1"},
-		Capabilities: r.program.Capabilities(),
+		Capabilities: capabilities,
 		Handler:      handler{r},
 		Log:          r.log,
 	})
@@ -351,6 +353,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.session, r.conversation = session, opened.ID
+	r.daemon.Opened(r)
 	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions())
 	if !r.owes() {
 		r.calls = nil
@@ -368,7 +371,7 @@ func (r *runner) goOn() error {
 	if r.session == nil || r.closing || !r.free() || !r.owes() {
 		return nil
 	}
-	return r.begin("", interruptedPrompt(r.calls.open(), r.hasTask()))
+	return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
 }
 
 func (r *runner) hasTask() bool { return r.settings.Agent.Issue != "" }

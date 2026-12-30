@@ -20,7 +20,7 @@ type asked struct{ *runner }
 
 func (a asked) Stop(turn string) {
 	a.watchers.Go(func() {
-		a.stop(a.life, launcherwire.StopRequest{Conversation: a.current(), Turn: turn})
+		a.stop(a.life, launcherwire.StopRequest{Conversation: a.current(), Turn: turn}, launcherwire.StopTimeout)
 	})
 }
 

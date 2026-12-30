@@ -179,11 +179,12 @@ type live struct {
 	writing sync.Mutex
 	out     io.Writer
 
-	mu    sync.Mutex
-	store store
-	total float64
-	turn  *Turn
-	idle  chan struct{}
+	mu          sync.Mutex
+	store       store
+	total       float64
+	compactions bool
+	turn        *Turn
+	idle        chan struct{}
 }
 
 func (l *live) send(message map[string]any) {
@@ -234,6 +235,11 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	var asked struct {
 		Session string             `json:"sessionId"`
 		Prompt  []acp.ContentBlock `json:"prompt"`
+		Client  struct {
+			Session struct {
+				Compaction *struct{} `json:"compaction"`
+			} `json:"session"`
+		} `json:"clientCapabilities"`
 	}
 	if err := json.Unmarshal(params, &asked); err != nil {
 		l.refuse(id, &acp.RequestError{Code: -32602, Message: err.Error()})
@@ -244,6 +250,9 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	}
 	switch method {
 	case acp.AgentMethodInitialize:
+		l.mu.Lock()
+		l.compactions = asked.Client.Session.Compaction != nil
+		l.mu.Unlock()
 		initialized := map[string]any{
 			"protocolVersion": 1,
 			"agentCapabilities": map[string]any{
@@ -528,6 +537,22 @@ func (t *Turn) Instruct(call, text string) {
 		"type": "user", "uuid": uuid.NewString(), "isSidechain": true, "parent_tool_use_id": call,
 		"message": map[string]any{"role": "user", "content": written([]acp.ContentBlock{acp.TextBlock(text)})},
 	})
+}
+
+// Compaction says that the compaction of the conversation, which this turn is for, has this status.
+// Like the real programs, it says so only to a client that reads compactions.
+func (t *Turn) Compaction(status string) {
+	t.live.mu.Lock()
+	reads := t.live.compactions
+	t.live.mu.Unlock()
+	if !reads {
+		return
+	}
+	update := map[string]any{"sessionUpdate": "compaction_update", "compactionId": t.id, "status": status}
+	if status == "failed" {
+		update["error"] = "the summary failed"
+	}
+	t.live.update(update)
 }
 
 // Reply shows the prompt, says text and completes the turn.
