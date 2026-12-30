@@ -213,7 +213,7 @@ leadsearch() { local s l; for l in minute no-minute old-lead; do lead_copy $l tr
 # The lost message on the form of the shared part's author, in both modes, with the states of one run.
 theirs() { local mode bad=0 t
   for mode in single-own batch; do t="$work/theirs-$mode"; mkdir -p "$t" && cp $d/way_a_loss_in_round.qnt "$t/" && sed "s/^  pure val MODE = \"batch\"\$/  pure val MODE = \"$mode\"/" $d/working.qnt > "$t/way_a.qnt"
-    grep -E '^  pure val MODE' "$t/way_a.qnt"; one "$t/way_a_loss_in_round.qnt" wayALossInRound 'Finding$' | cut -c1-300 | head -60; [ "${PIPESTATUS[0]}" = 0 ] || bad=1; done
+    grep -E '^  pure val MODE' "$t/way_a.qnt"; one "$t/way_a_loss_in_round.qnt" wayALossInRound '^lossInRound.*Finding$' | cut -c1-300 | head -60; [ "${PIPESTATUS[0]}" = 0 ] || bad=1; done
   t="$work/theirs-single-own"
   timeout -k 10 "$LIMIT" "$q" test "$t/way_a_loss_in_round.qnt" --main wayALossInRound --match '^lossInRoundFinding$' --seed 0x91 --max-samples 1 --out-itf "$t/{test}_{seq}.itf.json" --verbosity 1 > "$t/itf.txt" 2>&1; ls -la "$t"
   local f; f=$(ls "$t"/*.itf.json 2>/dev/null | head -1); [ -n "$f" ] || { tail -5 "$t/itf.txt"; return 1; }
