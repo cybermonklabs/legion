@@ -107,6 +107,9 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 			handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true)))
 			return response
 		}
+		sendPlain := func(target string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, reader.login)
+		}
 		for _, list := range lists {
 			for _, route := range routes {
 				for _, read := range reads {
@@ -141,8 +144,7 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 						for _, side := range sides {
 							(*api.ServerPrioritySideForTest(served)) = side
 							target := route.path + "?sort=" + sort.sort + "&" + query
-							plain, _ := apitest.FetchAllV2IssuePages(t, send, target, 250)
-							trace.Take()
+							plain, _ := apitest.FetchAllV2IssuePages(t, sendPlain, target, 250)
 							continued, total := readContinuedList(t, database, send, target+"&continuation=true&limit=1")
 							sent, _ := trace.Take()
 							if got := v2ItemKeys(plain); !slices.Equal(got, wantKeys) {

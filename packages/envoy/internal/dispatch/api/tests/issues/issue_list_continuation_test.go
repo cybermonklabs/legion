@@ -931,7 +931,9 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 					}
 				}
 			}
-			listed, listedTotal := apitest.FetchAllV2IssuePages(t, func(target string) *httptest.ResponseRecorder { return rig.serve(t, reader, target) }, whole, 250)
+			listed, listedTotal := apitest.FetchAllV2IssuePages(t, func(target string) *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, rig.handler, http.MethodGet, target, nil, reader)
+			}, whole, 250)
 			if got := v2ItemKeys(listed); !slices.Equal(got, want) || listedTotal != len(want) {
 				t.Fatalf("the list without continuation=true answers %d keys of total %d, want the oracle's %d:\n%v\n%v", len(got), listedTotal, len(want), got, want)
 			}
