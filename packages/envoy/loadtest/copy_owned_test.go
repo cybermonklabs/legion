@@ -1786,6 +1786,8 @@ func (s *ownedSchema) requiredValue(ctx context.Context, database *store.Store, 
 		return `'\x00'::bytea`, true
 	case "tsvector":
 		return "''::tsvector", true
+	case "xid8":
+		return "pg_current_xact_id()", true
 	}
 	if strings.HasPrefix(udt, "_") {
 		return fmt.Sprintf("'{}'::%s", sqlType(c)), true

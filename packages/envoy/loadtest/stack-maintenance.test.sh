@@ -151,6 +151,7 @@ stop_one() { :; }
 start_nats() { :; }
 start_listener() { :; }
 loadgen() {
+  if [[ $* == "seed-finish -pg postgres://"*"/dispatch_replay_"*"?sslmode=disable -only search_upkeep" ]]; then return 0; fi
   [ "$*" = "replay-creator-sql -seed-dump-sha256 $seed_sha" ] || fail "unexpected loadgen command: $*"
   printf "select json_build_object('ran', true, 'seed_dump_sha256', '%s', 'project', 'LINUX', 'person', 'person-seed', 'events_changed', 1)\n" "$seed_sha"
 }

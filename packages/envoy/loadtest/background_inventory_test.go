@@ -50,7 +50,6 @@ var serverStartLoops = map[string]string{
 	"startDelivery: legion.StartIntake":                     "Legion state intake",
 	"startDelivery: delivery.StartDedicatedCIIntake":        "CI intake",
 	"joinRegistry: processes.Register":                      "registry heartbeat",
-	"prepareServer: routes.New":                             "test hook listener",
 	"newDocumentService: docs.New":                          "compaction sweep",
 	"gatedDocumentService: docs.New":                        "compaction sweep",
 	"connectMessageBus: bus.Connect":                        "NATS connection upkeep",
@@ -68,6 +67,8 @@ var serverStartLoops = map[string]string{
 	"busCredential: bus.WithProcessCredential":              "NATS connection upkeep",
 	"startOutbox: roles.WatchControllerClaims":              "NATS connection upkeep",
 	"mergeStateHolder: duty.TryHold":                        "merge-state reader",
+	"mergeStateLoop: mergestate.WatchWrites":                "merge-state reader",
+	"Run: m.watch":                                          "merge-state reader",
 }
 
 // serverJobStarters are the methods of the server's job runner, each of which runs its last argument

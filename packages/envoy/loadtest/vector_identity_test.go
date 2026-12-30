@@ -137,12 +137,16 @@ func TestTheServersQueueDropsTheVectorsOfAnotherHostAlone(t *testing.T) {
 	ctx := context.Background()
 	pgFile := credentialFileAt(t, "pg-url", database.Pool.Config().ConnString())
 	if _, err := database.Pool.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
-		select 'issue', 'EX-' || n, 'words', 'h', 'h', 'azure:models.example.test/embed-v-4-0', array_fill(0.1::real, array[1536])::vector, now() from generate_series(1, 3) n`); err != nil {
+		select 'comment_block', 'EX-' || n, 'words', 'h', 'h', 'azure:models.example.test/embed-v-4-0', array_fill(0.1::real, array[1536])::vector, now() from generate_series(1, 3) n`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, pending_since)
-		select 'issue', 'EX-4', 'edited before the run', 'h2', 'h', model, embedding, embedded_at, now() - interval '1 hour' from embeddings where id = 'EX-1'
-		union all select 'issue', 'EX-5', 'waiting before the run', 'h', null, null, null, null, now() - interval '1 hour'`); err != nil {
+		select 'comment_block', 'EX-4', 'edited before the run', 'h2', 'h', model, embedding, embedded_at, now() - interval '1 hour' from embeddings where id = 'EX-1'
+		union all select 'comment_block', 'EX-5', 'waiting before the run', 'h', null, null, null, null, now() - interval '1 hour'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into embedding_queue (kind, id, text_snapshot, content_hash, pending_since)
+		select kind, id, text_snapshot, content_hash, pending_since from embeddings where embedded_hash is distinct from content_hash`); err != nil {
 		t.Fatal(err)
 	}
 	step := t.TempDir()
@@ -163,6 +167,7 @@ func TestTheServersQueueDropsTheVectorsOfAnotherHostAlone(t *testing.T) {
 		}
 		return client.Identity()
 	}
+	deps := heldEmbeddingQueue(t, database, nil)
 	for _, c := range []struct {
 		what     string
 		embedder embed.Embedder
@@ -175,12 +180,12 @@ func TestTheServersQueueDropsTheVectorsOfAnotherHostAlone(t *testing.T) {
 		{"a server given the stand-in's own name", namedEmbedder{embed.NewDev(), identityAt("stub-embed.loadtest.svc")}, false, measureFail, 4},
 		{"that server once it embedded every waiting row", namedEmbedder{embed.NewDev(), identityAt("stub-embed.loadtest.svc")}, true, measureFail, 5},
 	} {
-		deps := embedqueue.Deps{Store: database, Embedder: c.embedder}
+		deps.Embedder = c.embedder
 		if err := embedqueue.Cover(ctx, deps); err != nil {
 			t.Fatal(err)
 		}
 		if c.embeds {
-			if _, err := database.Pool.Exec(ctx, `update embeddings set next_attempt_at = now()`); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update embedding_queue set next_attempt_at = now()`); err != nil {
 				t.Fatal(err)
 			}
 			if _, _, _, _, err := embedqueue.ProcessBatch(ctx, deps); err != nil {

@@ -160,7 +160,7 @@ func countEmbedding(ctx context.Context, conn *pgx.Conn) (*backgroundEmbedding, 
 	if err := conn.QueryRow(ctx, embeddingQueueCount()).Scan(&e.Pending); err != nil {
 		return nil, fmt.Errorf("embedding queue: count its pending rows: %w", err)
 	}
-	if err := conn.QueryRow(ctx, `select count(*) from embeddings where embedded_hash = content_hash and not dead and embedding is not null`).Scan(&e.Embedded); err != nil {
+	if err := conn.QueryRow(ctx, `select count(*) from embeddings e where `+embeddingDone).Scan(&e.Embedded); err != nil {
 		return nil, fmt.Errorf("embedding queue: count its embedded rows: %w", err)
 	}
 	return &e, nil
