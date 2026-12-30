@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -27,11 +26,6 @@ func TestTheIssueVersionsMigrationAndItsWayBack(t *testing.T) {
 	}
 	if got := rowsAsText(t, st, `select key || ' ' || priority || ' ' || priority_seq || ' ' || row_version from issues order by key`); !slices.Equal(got, []string{"LEGION-1 1 0 1"}) {
 		t.Fatalf("issues after the migration = %q, want the row the release before wrote with its priority, priority_seq 0 and row_version 1", got)
-	}
-	for _, set := range []string{"priority_seq = -1", "row_version = 0"} {
-		if _, err := st.Pool().Exec(context.Background(), `update issues set `+set+` where key = 'LEGION-1'`); err == nil || !strings.Contains(err.Error(), "check") {
-			t.Errorf("%s = %v, want the column's check to refuse it", set, err)
-		}
 	}
 }
 

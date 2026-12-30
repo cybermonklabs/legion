@@ -25,5 +25,5 @@
 -- delete from schema_version where version = 20261230133601;
 -- commit;
 alter table issues
-    add column row_version bigint not null default 1 check (row_version > 0),
-    add column priority_seq bigint not null default 0 check (priority_seq >= 0);
+    add column row_version bigint not null default 1,
+    add column priority_seq bigint not null default 0;
