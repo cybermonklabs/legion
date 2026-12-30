@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -504,6 +505,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 }
 
 type stallingPublisher struct {
+	bustest.NoBatches
 	entered, release chan struct{}
 	once             sync.Once
 }
@@ -1431,10 +1433,11 @@ const dispatchTestAgentToken = "shutdown-test-token"
 
 type dispatchProcess struct {
 	*cmdtest.Process
-	port        int
-	database    string
-	databaseURL string
-	budget      int
+	port          int
+	database      string
+	databaseURL   string
+	budget        int
+	pageCreatable int
 }
 
 type outputs []labelledProcess
@@ -1964,7 +1967,11 @@ func (p *dispatchProcess) openEditorAs(t *testing.T, login, artifactID, want str
 }
 
 func (p *dispatchProcess) documentURL(artifactID string) string {
-	return "ws://127.0.0.1:" + strconv.Itoa(p.port) + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	query := schemapage.Query()
+	if p.pageCreatable > 0 {
+		query = schemapage.QueryCreating(p.pageCreatable)
+	}
+	return "ws://127.0.0.1:" + strconv.Itoa(p.port) + "/ws/doc/" + artifactID + "?" + query
 }
 
 func markdown(editor *docstest.Peer) string {

@@ -76,6 +76,7 @@ go_library(
         "fragment.go",
         "headline_tags.go",
         "html_flow.go",
+        "image_links.go",
         "layout.go",
         "line_cursor.go",
         "line_suffix.go",
@@ -228,6 +229,7 @@ go_test(
         "headline_tags_test.go",
         "heavy_bodies_test.go",
         "helper_contracts_test.go",
+        "image_links_test.go",
         "indented_code_test.go",
         "insert_test.go",
         "issue_attribute_hooks_test.go",
@@ -299,6 +301,7 @@ go_test(
         "task_form_comments_test.go",
         "task_form_test.go",
         "tasks_test.go",
+        "title_lines_test.go",
         "token_test.go",
         "typed_block_parity_test.go",
         "typed_blocks_hooks_test.go",
@@ -819,6 +822,7 @@ filegroup(
     srcs = glob([
         "testdata/corpus/*.md",
         "testdata/corpus-display/*.md",
+        "testdata/diffcorpus/*.md",
     ]) + ["schema/blocks.json"],
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
 )

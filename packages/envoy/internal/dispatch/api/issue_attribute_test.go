@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -163,8 +164,8 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	stopWriter()
 	restore()
 
-	// The reader is the build just before attests became creatable: it reads attests but cannot
-	// write it. This build writes attests itself (creatable from 25), so it cannot be the reader.
+	// The reader is the build just before attests becomes creatable: it reads attests but cannot
+	// write it.
 	restoreReader, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.CreatableSince-1))
 	if err != nil {
 		t.Fatal(err)
@@ -294,6 +295,124 @@ from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('supert
 	createIssueDocument(t, handler, issue, "legacy.md", ":::plan_task{#build steps=\"implementer\"}\nBuild.\n:::\n")
 	createIssueDocument(t, handler, issue, "ci.md", ":::check{#ci ci_repo=\"acme/parser\" branches=\"legion/ACME-1\"}\nCI.\n:::\n")
 	createIssueDocument(t, handler, issue, "sized.md", ":::plan_task{#build size=\"90\"}\nBuild it.\n:::\n")
+}
+
+//nolint:paralleltest // each process installs its build's process-wide manifest.
+func TestStagedTaskAttributesPassFromTheBuildBeforeThisOneToTheNext(t *testing.T) {
+	const plain = ":::plan_task{#build}\nBuild the parser.\n:::\n\n:::plan_task{#check}\nCheck the parser.\n:::\n"
+	built := pmdoc.BuiltSchemaVersion()
+	type attribute struct {
+		name, value string
+		kind        pmdoc.BlockAttributeKind
+	}
+	staged := func(document string) []attribute {
+		return []attribute{
+			{"attests", "dispatch://ACME-1/artifact/" + document + "#b-build", pmdoc.BlockAttributeBlockList},
+			{"fixes_defect", "13e783d2-b3d5-43cd-ba1d-a0f2c0fe434c", pmdoc.BlockAttributeString},
+			{"role", "tester", pmdoc.BlockAttributeString},
+			{"agent", "parser-checks", pmdoc.BlockAttributeString},
+			{"model", "sonnet", pmdoc.BlockAttributeString},
+		}
+	}
+	with := func(attributes ...attribute) string {
+		var written strings.Builder
+		for _, each := range attributes {
+			fmt.Fprintf(&written, " %s=%q", each.name, each.value)
+		}
+		return strings.Replace(plain, "#check", "#check"+written.String(), 1)
+	}
+	for _, each := range staged("plan-md") {
+		if versions := taskAttributeVersions(t, each.name); versions.CreatableSince != built+1 {
+			t.Errorf("%s is created from %d, want the version after this build's %d", each.name, versions.CreatableSince, built)
+		}
+	}
+
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice")
+	serve := func(manifest []byte) (http.Handler, func()) {
+		t.Helper()
+		restore, err := pmdoc.UseManifestForTest(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testcleanup.Add(t, restore)
+		handler, stop := versionBlocksProcess(t, database)
+		return handler, func() { stop(); restore() }
+	}
+	holds := func(handler http.Handler, what, artifactID string, version int, attributes []attribute) {
+		t.Helper()
+		answer := readVersionBlocks(t, handler, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d?blocks=true", artifactID, version))
+		for _, each := range attributes {
+			requireTaskAttribute(t, what, answer, each.name, each.kind, map[string]string{"build": "", "check": each.value})
+		}
+	}
+
+	before, stop := serve(pmdoctest.BeforeLinkedImagesManifest(t))
+	issue := createPlainIssue(t, before, "ACME")
+	planned := staged("plan-md")
+	plan := createIssueDocument(t, before, issue, "plan.md", with(planned...))
+	stop()
+
+	this, stop := serve(manifestAsOf(t, built))
+	holds(this, "this build reads the plan", plan.ID, 1, planned)
+	uploadIssueDocument(t, this, issue, "plan.md", with(planned...))
+	holds(this, "this build's upload of the same text", plan.ID, 2, planned)
+	markdown := func(version int) string {
+		return readVersionBlocks(t, this, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d?blocks=true", plan.ID, version)).Markdown
+	}
+	if stored, again := markdown(1), markdown(2); again != stored {
+		t.Errorf("this build's upload of the same text stored\n%s\nwant what the build before stored\n%s", again, stored)
+	}
+	editToVersion(t, this, plan.ID, 3, map[string]any{"op": "replace", "find": "Check the parser.", "with": "Check the parser and its tests."})
+	holds(this, "this build's edit of the task's text", plan.ID, 3, planned)
+	editToVersion(t, this, plan.ID, 4, map[string]any{"op": "replace", "find": "Build the parser.", "with": "Build the parser first."})
+	holds(this, "this build's edit of another block", plan.ID, 4, planned)
+	task := func(own attribute) map[string]any {
+		return map[string]any{"op": "insert", "after": "end", "markdown": fmt.Sprintf(":::plan_task{#more %s=%q}\nMeasure the parser.\n:::\n", own.name, own.value)}
+	}
+	edit := func(handler http.Handler, artifactID string, op map[string]any) *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{"ops": []map[string]any{op}}, "alice")
+	}
+	notes := map[string]string{}
+	for _, each := range staged("") {
+		name := strings.ReplaceAll(each.name, "_", "-") + ".md"
+		note := createIssueDocument(t, this, issue, name, plain)
+		notes[each.name] = note.ID
+		for _, own := range staged(note.Slug) {
+			if own.name == each.name {
+				reads := fmt.Sprintf(`this Dispatch build reads attribute %q of typed block "plan_task" but cannot write it yet`, own.name)
+				from := fmt.Sprintf("once Dispatch serves block schema version %d", built+1)
+				expectRefusal(t, "this build giving a task "+own.name, issueDocumentUpload(t, this, issue, name, with(own)),
+					http.StatusBadRequest, "INVALID_MARKDOWN", reads, from)
+				expectRefusal(t, "this build inserting a task with "+own.name, edit(this, note.ID, task(own)),
+					http.StatusBadRequest, "INVALID_OP", reads, from)
+			}
+		}
+		if version := dispatchRequest(t, this, http.MethodGet, "/api/v1/artifacts/"+note.ID+"/versions/2", nil, "alice"); version.Code != http.StatusNotFound {
+			t.Fatalf("the refused %s left a version: %d %s", each.name, version.Code, version.Body.String())
+		}
+	}
+	stop()
+
+	next, stop := serve(manifestAsOf(t, built+1))
+	for name, id := range notes {
+		file := strings.ReplaceAll(name, "_", "-")
+		for _, own := range staged(file + "-md") {
+			if own.name == name {
+				uploadIssueDocument(t, next, issue, file+".md", with(own))
+				holds(next, "the next build gives a task "+name, id, 2, []attribute{own})
+				editToVersion(t, next, id, 3, task(own))
+				requireTaskAttribute(t, "the next build inserts a task with "+name, readVersionBlocks(t, next, "/api/v1/artifacts/"+id+"/versions/3?blocks=true"),
+					own.name, own.kind, map[string]string{"build": "", "check": own.value, "more": own.value})
+			}
+		}
+	}
+	holds(next, "the next build reads the plan", plan.ID, 4, planned)
+	stop()
+
+	before, _ = serve(pmdoctest.BeforeLinkedImagesManifest(t))
+	editToVersion(t, before, plan.ID, 5, map[string]any{"op": "replace", "find": "Build the parser first.", "with": "Build the parser."})
+	holds(before, "the build before this one after both", plan.ID, 5, planned)
 }
 
 func taskAttributeVersions(t *testing.T, name string) pmdoc.BlockElementVersions {

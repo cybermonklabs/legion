@@ -33,8 +33,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -890,7 +890,7 @@ func (p *memoryServer) loadOverWebsocket(t *testing.T, artifactID string) {
 
 func (p *memoryServer) tryLoadOverWebsocket(artifactID string) error {
 	written := p.output.Len()
-	address := "ws" + strings.TrimPrefix(p.base, "http") + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	address := "ws" + strings.TrimPrefix(p.base, "http") + "/ws/doc/" + artifactID + "?" + schemapage.Query()
 	dialer := *gws.DefaultDialer
 	dialer.HandshakeTimeout = 0
 	connection, answer, err := dialer.DialContext(p.waitCtx, address, http.Header{"X-Dispatch-User": {"alice"}})

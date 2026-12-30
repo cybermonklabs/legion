@@ -248,7 +248,7 @@ func selectTaskApprovalPlan(t *testing.T, rig taskWorkflowRig, fixtures []taskAp
 		fmt.Fprintf(&markdown, ":::plan_task{#%s role=\"implementer\" serves=%q}\nImplement %s.\n:::\n\n", fixture.id, fixture.serves, fixture.id)
 		tasks = append(tasks, map[string]any{"id": fixture.id, "role": "implementer"})
 	}
-	plan := createIssueDocument(t, rig.handler, rig.issue.Key, "plan.md", markdown.String())
+	plan := seedPlanWithStagedAttributes(t, rig.handler, rig.issue.Key, "plan.md", markdown.String())
 	awaitSettled(t, rig.database, plan.ID)
 	selected := decodeBody[model.PlanRecord](t, wantStatus(t, "select the version of the authored plan",
 		rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon, map[string]any{

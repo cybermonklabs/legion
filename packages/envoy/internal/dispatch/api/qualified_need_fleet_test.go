@@ -91,7 +91,7 @@ func useQualifiedNeedWriterSchema(t *testing.T, version int) {
 
 const missingQualifiedNeedActivation = "the deployment has not confirmed that every Dispatch process"
 
-// A schema-26 plan writer adds no qualified need while an earlier process serves. Its departure
+// A schema-27 plan writer adds no qualified need while an earlier process serves. Its departure
 // alone still leaves the gate closed. After certification, the same selection is taken.
 //
 //nolint:paralleltest // it installs a process-wide document writer schema.
@@ -99,7 +99,7 @@ func TestPlanSelectionAddsNoNeedIntoAnotherIssueWhileAnEarlierBuildServes(t *tes
 	tour := newRouteTour(t)
 	producer := newDependencyPlanIssue(t, tour, "work")
 	consumer := newDependencyPlanIssue(t, tour, "work")
-	useQualifiedNeedWriterSchema(t, 26)
+	useQualifiedNeedWriterSchema(t, 27)
 	earlier := registerQualifiedNeedFixtureProcess(t, tour.database, 22)
 	candidate := uuid.NewString()
 	task := graphTask("work", producer.need("work"))
@@ -128,7 +128,7 @@ func TestPlanSelectionKeepsAHeldNeedIntoAnotherIssueWhileAnEarlierBuildServes(t 
 	producer := newDependencyPlanIssue(t, tour, "work")
 	other := newDependencyPlanIssue(t, tour, "work")
 	consumer := newDependencyPlanIssue(t, tour, "work")
-	useQualifiedNeedWriterSchema(t, 26)
+	useQualifiedNeedWriterSchema(t, 27)
 	registerQualifiedNeedFixtureProcess(t, tour.database, 22)
 	seedHeldQualifiedNeed(t, tour.database, consumer, producer)
 	candidate := consumer.plan
