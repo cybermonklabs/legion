@@ -222,41 +222,49 @@ function ArchitectureTreeView({
 
   const { key: entryKey, navigationType } = useHistoryEntry();
   const detailsHeading = useRef<HTMLHeadingElement>(null);
-  const dependencyDestination = useRef<string | null>(null);
-  const dependencyOrigins = useRef(new Map<string, string>());
+  const previousEntry = useRef(entryKey);
+  const keyboardDestination = useRef<string | null>(null);
+  const dependencyReturns = useRef(new Map<string, { entryKey: string; dependencyId: string }>());
   const dependencyLink = (id: string): ComponentLinkProps => {
     const link = componentLink(id);
     return {
       ...link,
       onClick: (event) => {
-        if (!event.defaultPrevented && isPlainClick(event.nativeEvent) && id !== selectedId) {
-          if (event.detail === 0) {
-            dependencyDestination.current = id;
-            dependencyOrigins.current.set(entryKey, id);
-          } else {
-            dependencyOrigins.current.delete(entryKey);
-          }
+        if (
+          !event.defaultPrevented &&
+          isPlainClick(event.nativeEvent) &&
+          event.detail === 0 &&
+          id !== selectedId
+        ) {
+          keyboardDestination.current = id;
         }
         link.onClick(event);
       },
     };
   };
   useLayoutEffect(() => {
-    const destination = dependencyDestination.current;
-    dependencyDestination.current = null;
+    const departedEntry = previousEntry.current;
+    if (departedEntry === entryKey) return;
+    previousEntry.current = entryKey;
+    const destination = keyboardDestination.current;
+    keyboardDestination.current = null;
     const heading = detailsHeading.current;
-    if (destination !== null && destination === selectedId) {
+    if (navigationType === "PUSH" && destination !== null && destination === selectedId) {
+      dependencyReturns.current.set(entryKey, {
+        entryKey: departedEntry,
+        dependencyId: destination,
+      });
       heading?.focus();
       return;
     }
     if (navigationType !== "POP" || document.activeElement !== document.body) return;
-    const origin = dependencyOrigins.current.get(entryKey);
-    if (origin === undefined) return;
+    const origin = dependencyReturns.current.get(departedEntry);
+    if (origin?.entryKey !== entryKey) return;
     const links = heading
       ?.closest("section")
       ?.querySelectorAll<HTMLAnchorElement>("[data-dependency-target]");
     const link = Array.from(links ?? []).find(
-      (anchor) => anchor.dataset.dependencyTarget === origin
+      (anchor) => anchor.dataset.dependencyTarget === origin.dependencyId
     );
     (link ?? heading)?.focus();
   }, [entryKey, navigationType, selectedId]);

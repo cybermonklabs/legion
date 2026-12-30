@@ -260,6 +260,9 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
         const strokes = Array.from(
           svg.querySelectorAll<SVGGeometryElement>("path, line, polyline, polygon")
         ).filter((shape) => {
+          for (let node: Element | null = shape; node; node = node.parentElement) {
+            if (Number.parseFloat(getComputedStyle(node).opacity) === 0) return false;
+          }
           const style = getComputedStyle(shape);
           return (
             style.visibility === "visible" &&
@@ -291,13 +294,17 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
             const lowerWing = points.some(({ x, y }) => x < end.right - 1 && y > center + 1);
             return hasTip && upperWing && lowerWing;
           });
-        return {
-          dashed: getComputedStyle(shaft).strokeDasharray !== "none",
-          pointsTowardTarget,
-        };
+        const style = getComputedStyle(shaft);
+        const width = Number.parseFloat(style.strokeWidth);
+        const hasLongDashes = style.strokeDasharray
+          .split(/[\s,]+/)
+          .some((length, index) => index % 2 === 0 && Number.parseFloat(length) > width);
+        const strokeStyle =
+          style.strokeDasharray === "none" ? "solid" : hasLongDashes ? "dashed" : "dotted";
+        return { strokeStyle, pointsTowardTarget };
       });
       expect(drawing, `${kind} arrow points at ${title} and shows its kind`).toEqual({
-        dashed: kind === "runtime",
+        strokeStyle: kind === "runtime" ? "dashed" : "solid",
         pointsTowardTarget: true,
       });
     }
@@ -347,6 +354,21 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
     await expect(diagram).toBeVisible();
     await expect(apiLink).toBeFocused();
     await expect(apiLink).toBeInViewport();
+
+    const webRow = page.locator('[data-component-row="web"]');
+    await webRow.focus();
+    await expect(webRow).toBeFocused();
+    await page.keyboard.press("h");
+    await expect(page).toHaveURL(architecture);
+    await expect(page.locator('[data-component-row="platform"]')).toBeFocused();
+    await page.goBack();
+    await expect(page).toHaveURL(`${architecture}?component=web`);
+    await expect(diagram).toBeVisible();
+    await expect(
+      apiLink,
+      "Back after h keeps the earlier dependency link unfocused"
+    ).not.toBeFocused();
+
     await page.setViewportSize({ height: 844, width: 390 });
     await expect
       .poll(
