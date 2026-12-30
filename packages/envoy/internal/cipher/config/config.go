@@ -1122,9 +1122,9 @@ type Config struct {
 	// is admitted;
 	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
 	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
-	// deployment lists one for each account its Legion pods run under. The CONNECT user service
-	// reads the global account's streams, and jsread-<account word> those of each other store account
-	// of a hub with an account layout; proof-frontier reads only
+	// deployment lists one for each account its Legion pods run under. The CONNECT user is service
+	// until BROKER_NATS_OWN_ACCOUNT_KINDS names jsread, and from then on, at a server with an account
+	// layout, jsread-<account word> for the streams of each store account; proof-frontier reads only
 	// the Dispatch consumers for its listed projects (natsgrant.ProofFrontier). List at most one
 	// proof-frontier/-/<KEY>[,<KEY>…] entry for a Kubernetes ServiceAccount. Its scope cannot be *,
 	// -, or empty;

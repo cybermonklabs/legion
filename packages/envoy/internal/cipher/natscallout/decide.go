@@ -142,6 +142,7 @@ const (
 	labelLayoutUnknown     = "layout_unknown"
 	labelOperatorNotHeld   = "operator_user_not_held"
 	labelReaderNotPlaced   = "reader_user_not_placed"
+	labelReaderRequired    = "reader_user_required"
 	labelPathGetNewToken   = "path_get_new_token"
 	labelPathNotMoved      = "path_not_moved"
 	labelPathTryAgain      = "path_try_again"
@@ -566,11 +567,24 @@ func decideServiceEntry(ctx context.Context, deps Deps, entry config.NATSService
 	if err != nil {
 		return Decision{}, err
 	}
-	account := layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: req.User}, deps.Changed)
-	if entry.Kind == config.NATSJSRead && req.User != natscred.ServiceUser && account == layout.CalloutAccount {
-		return Decision{}, refuse(labelReaderNotPlaced, "reader_user_not_placed: the user "+req.User+" reads one store account, which its server's layout step does not declare")
+	if entry.Kind == config.NATSJSRead {
+		changedOver := layout.Step != natslayout.StepNone && deps.Changed.Has(natsgrant.KindJSRead)
+		if refused := refusedReader(req.User, changedOver); refused != nil {
+			return Decision{}, refused
+		}
 	}
+	account := layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: req.User}, deps.Changed)
 	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry, Account: account})
+}
+
+func refusedReader(user string, changedOver bool) *Refusal {
+	switch {
+	case changedOver && user == natscred.ServiceUser:
+		return refuse(labelReaderRequired, "reader_user_required: the user "+user+" would read one account's streams alone; connect once as each of "+strings.Join(natslayout.JSReadUsers(), ", ")+" to read them all")
+	case !changedOver && user != natscred.ServiceUser:
+		return refuse(labelReaderNotPlaced, "reader_user_not_placed: the user "+user+" is admitted only at a server with a layout step once "+natslayout.KindsVariable+" names "+natsgrant.KindJSRead+"; until then connect as "+natscred.ServiceUser)
+	}
+	return nil
 }
 
 func entryGrant(deps Deps, entry config.NATSService, issuer, clientName string) (natsgrant.Permissions, error) {

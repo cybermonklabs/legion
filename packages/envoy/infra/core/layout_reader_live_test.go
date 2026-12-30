@@ -23,19 +23,19 @@ import (
 
 // Each reader account reads its store account only, on three servers started from the session
 // step's render with the fixture context-source rows, whose envoyctx alias in $G is the one alias
-// a layout declares. In each reader account a test user under exactly natsgrant.JSRead, connected
-// with the JetStream reader's inbox prefix, has each of its seven reads (readSubjects) answered
-// once with no error. A test user under exactly natsgrant.StepDown, connected with the step-down
-// service's inbox prefix, has in READER_NOTIFICATIONS the leader step-down of ENVOY_NOTIFICATIONS,
-// replicated on the three servers, and of its durable each succeed and end that group's leadership,
-// and from every other reader account draws no responders on each and leaves both leaderships as
-// they were. A probe in each reader account under a grant that allows every get draws no responders
+// a layout declares. The JetStream reader of each store account, which the auth service admits as
+// jsread-<account word> once the readers have changed over, has each of its seven reads
+// (readSubjects) answered once with no error, jsread-notifications those of $G's stream. A test
+// user under exactly natsgrant.StepDown, connected with the step-down service's inbox prefix, has
+// in READER_NOTIFICATIONS the leader step-down of ENVOY_NOTIFICATIONS, replicated on the three
+// servers, and of its durable each succeed and end that group's leadership, and from every other
+// reader account draws no responders on each and leaves both leaderships as they were. A probe in each reader account under a grant that allows every get draws no responders
 // on the stored-message get and on both direct-get forms of its store's stream, each of which the
 // store side's own connection reads. The step-downs run one account at a time: READER_NOTIFICATIONS'
 // moves the leaderships every other account's must leave as they were. Each account's other rows run
 // beside the other accounts'.
 //
-// A read's reply aimed elsewhere creates nothing. The JSRead user's read aimed at another
+// A read's reply aimed elsewhere creates nothing. The reader's read aimed at another
 // diagnostic operation, at the alias, at a consumer create, at a purge and at a stream delete each
 // draws the server's refusal of that reply subject and is never asked. Its read aimed at a captured
 // store subject, at a key of a store account's bucket and at another reader's inbox, which the
@@ -66,7 +66,6 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 	capturedOf := func(account string) string { return "layout.read." + natslayout.AccountWord(account) }
 	bucketOf := func(account string) string { return "layout_read_" + natslayout.AccountWord(account) }
 	keyOf := func(account string) string { return "$KV." + bucketOf(account) + ".aimed" }
-	readers := map[string]*rigStatic{}
 	steppers := map[string]*rigStatic{}
 	probes := map[string]*rigStatic{}
 	observers := map[string]*rigStatic{}
@@ -75,19 +74,25 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 	for _, a := range stores {
 		word := natslayout.AccountWord(a.Name)
 		reader := natslayout.ReaderAccount(a.Name)
-		readers[a.Name] = &rigStatic{name: "layout-reader-" + word, account: reader, grant: natsgrant.JSRead()}
 		steppers[a.Name] = &rigStatic{name: "layout-stepdown-" + word, account: reader, grant: natsgrant.StepDown()}
 		probes[a.Name] = &rigStatic{name: "layout-get-probe-" + word, account: reader, grant: getProbeGrant}
 		observers[a.Name] = &rigStatic{name: "layout-aim-observer-" + word, account: reader,
 			grant: natsgrant.Permissions{Publish: []string{"layout.none"}, Subscribe: []string{capturedOf(a.Name), keyOf(a.Name)}}}
 		admins[a.Name] = &rigStatic{name: "layout-admin-" + word, account: a.Name, grant: adminGrant}
-		added = append(added, readers[a.Name], steppers[a.Name], probes[a.Name], observers[a.Name], admins[a.Name])
+		added = append(added, steppers[a.Name], probes[a.Name], observers[a.Name], admins[a.Name])
 	}
 	text := withStatic(t, h.text(t, l), added...)
 	c := startRigCluster(t, text)
 	c.awaitMetaLeader(t)
 	h.startCallout(t, c.urls(), "held")
 	url := c.servers[0].url
+	readerOf := func(t *testing.T, account string) *rigClient {
+		t.Helper()
+		user := "jsread-" + natslayout.AccountWord(account)
+		conn, err := service(t, url, natsgrant.KindJSRead, user, jsReadPrefix)
+		require.NoError(t, err, "the callout refused %s", user)
+		return conn
+	}
 	sides := map[string]*rigClient{}
 	streams := map[string]jetstream.Stream{}
 	buckets := map[string]jetstream.KeyValue{}
@@ -111,7 +116,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 	for i, a := range stores {
 		stream, captured, key := "LAYOUT_READ_"+strings.ToUpper(natslayout.AccountWord(a.Name)), capturedOf(a.Name), keyOf(a.Name)
 		side := sides[a.Name]
-		reader := static(t, url, readers[a.Name].name, readers[a.Name].seed, natsgo.CustomInboxPrefix(jsReadPrefix))
+		reader := readerOf(t, a.Name)
 		stepper := static(t, url, steppers[a.Name].name, steppers[a.Name].seed, natsgo.CustomInboxPrefix(stepDownPrefix))
 		probe := static(t, url, probes[a.Name].name, probes[a.Name].seed)
 		observer := static(t, url, observers[a.Name].name, observers[a.Name].seed)
@@ -173,7 +178,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 					}).Consumers
 				}
 				kept := keyEntry(t)
-				victim := static(t, url, readers[other].name, readers[other].seed, natsgo.CustomInboxPrefix(jsReadPrefix))
+				victim := readerOf(t, other)
 				victimInbox, err := victim.SubscribeSync(victims + ".>")
 				require.NoError(t, err)
 				require.NoError(t, victim.Flush())
