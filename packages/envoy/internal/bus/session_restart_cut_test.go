@@ -547,6 +547,80 @@ func TestARestartWhoseConsumerIsGoneKeepsItsStartWhenItsRecordCannotBeWritten(t 
 	requireNext(t, pullSession(t, consumers, session), held, "the unconfirmed message, which the removed consumer still owed")
 }
 
+func TestARestartWhoseConsumerWentWithItsStreamSkipsNoMessageOfTheNewOne(t *testing.T) {
+	t.Parallel()
+	const newStream = "the-stream-made-again"
+	unwritten := errors.New("the resume record was not written")
+	for i, row := range []struct {
+		name  string
+		fails error
+		grows func(t *testing.T, owner *Client, session string)
+	}{
+		{"its record cannot be written", unwritten, func(t *testing.T, owner *Client, _ string) {
+			publishStored(t, owner, contracts.LegacyAgentSubject("ses_restart_bystander"), "the new stream grows to the old start")
+		}},
+		{"another writer's record comes first", nil, func(t *testing.T, owner *Client, session string) {
+			record, err := json.Marshal(SessionResumeRecord{StreamID: newStream})
+			if err != nil {
+				t.Fatal(err)
+			}
+			publishStored(t, owner, SessionResumeSubject(session), string(record))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			session := fmt.Sprintf("ses_restart_gone_with_its_stream_%d", i)
+			owner, consumers := sessionConsumersOnStream(t)
+			ctx := testwait.Context(t)
+			filters := []string{contracts.LegacyAgentSubject(session)}
+			if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			publishStored(t, owner, filters[0], "done")
+			done := publishStored(t, owner, filters[0], "done too")
+			pull := pullSession(t, consumers, session)
+			for range 2 {
+				if err := next(t, pull).Ack(); err != nil {
+					t.Fatalf("ack: %v", err)
+				}
+			}
+			pull.Stop()
+			waitForAckFloor(t, consumers, session, done)
+			held := holdOneUnderAWaitingPull(t, owner, consumers, session, filters[0])
+			var unseen uint64
+			consumers.SetRequeueHold(func(context.Context) error {
+				info, err := owner.JS().StreamInfo(Stream)
+				if err != nil {
+					return err
+				}
+				info.Config.Metadata = map[string]string{StreamIDMetadataKey: newStream}
+				if err := owner.JS().DeleteStream(Stream); err != nil {
+					return err
+				}
+				if _, err := owner.JS().AddStream(&info.Config); err != nil {
+					return err
+				}
+				unseen = publishStored(t, owner, filters[0], "unseen")
+				return nil
+			})
+			setRecordFault(consumers, func(string) error { row.grows(t, owner, session); return row.fails })
+			start, err := consumers.RestartAtFloor(ctx, session, filters)
+			if !errors.Is(err, row.fails) || unseen == 0 {
+				t.Fatalf("UNKNOWN: RestartAtFloor whose stream was made again, with a message at %d = %+v, %v; want %v", unseen, start, err, row.fails)
+			}
+			setRecordFault(consumers, nil)
+			consumers.SetRequeueHold(nil)
+			if row.fails != nil {
+				start, err = consumers.RestartAtFloor(ctx, session, filters)
+			}
+			if err != nil || !start.Created || start.StartSeq != unseen {
+				t.Fatalf("the restart after the finding = %+v, %v; want the consumer created at %d, the new stream's first message, and not at %d, which the session held on the old stream", start, err, unseen, held)
+			}
+			requireNext(t, pullSession(t, consumers, session), unseen, "the new stream's first message, which the session never saw")
+		})
+	}
+}
+
 func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, *SessionConsumers) {
 	t.Helper()
 	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)

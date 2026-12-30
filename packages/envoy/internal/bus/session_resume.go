@@ -136,7 +136,7 @@ func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, na
 		if preconditionLost(err) {
 			err = fmt.Errorf("%w: %w", errResumeRecordMoved, err)
 		}
-		return false, err
+		return pastTheEnd, err
 	}
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()

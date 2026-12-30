@@ -607,6 +607,9 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 			s.setPendingStart(name, startSeq)
 		}
 		if pastEnd, err = s.recordRestartFloor(ctx, sessionID, name, startSeq-1, judged, pastEnd); err != nil {
+			if cause == recreateConsumerGone && pastEnd {
+				s.setPendingPastEnd(name)
+			}
 			return SessionConsumerStart{}, err
 		}
 		s.setPendingStart(name, startSeq)
