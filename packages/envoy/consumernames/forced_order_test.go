@@ -251,7 +251,7 @@ func TestForcedOrderAReplacementThroughTheProtocolUnderAHeldWriteDeliversEveryMe
 				t.Fatal(err)
 			}
 			held := r.heldConsumer(t, sel.Record.Current, seqs)
-			sel, err = names.Select(ctx, "ses-replace", nil)
+			sel, err = names.Select(ctx, "ses-replace")
 			if err != nil {
 				t.Fatal(err)
 			}
