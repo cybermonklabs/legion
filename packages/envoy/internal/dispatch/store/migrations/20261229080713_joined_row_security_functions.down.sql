@@ -1712,6 +1712,9 @@ if current_setting('dispatch.key_fill', true) <> '' then
 end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'comment_list_marks' = any(started)) then
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform 1 from public.comment_list_marks t, (select (new).*) p where p.id = t.artifact_id order by t.artifact_id, t.comment_id for no key update of t;
+end if;
 with given as (
   update public.comment_list_marks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id
   returning case when current_setting('dispatch.key_fill', true) <> '' then
@@ -1724,6 +1727,9 @@ if current_setting('dispatch.key_fill', true) <> '' then
 end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'comment_list_marks' = any(started)) then
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform 1 from public.comment_list_marks t, (select (old).*) p where p.id = t.artifact_id order by t.artifact_id, t.comment_id for no key update of t;
+end if;
 with given as (
   update public.comment_list_marks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id
   returning case when current_setting('dispatch.key_fill', true) <> '' then
@@ -1736,6 +1742,9 @@ if current_setting('dispatch.key_fill', true) <> '' then
 end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'comment_watermarks' = any(started)) then
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform 1 from public.comment_watermarks t, (select (new).*) p where p.id = t.artifact_id order by t.artifact_id for no key update of t;
+end if;
 with given as (
   update public.comment_watermarks t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id
   returning case when current_setting('dispatch.key_fill', true) <> '' then
@@ -1748,6 +1757,9 @@ if current_setting('dispatch.key_fill', true) <> '' then
 end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'comment_watermarks' = any(started)) then
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform 1 from public.comment_watermarks t, (select (old).*) p where p.id = t.artifact_id order by t.artifact_id for no key update of t;
+end if;
 with given as (
   update public.comment_watermarks t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id
   returning case when current_setting('dispatch.key_fill', true) <> '' then
