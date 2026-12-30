@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -105,6 +106,159 @@ func TestOutboxWritesAPersonsHandoverOnlyWhileItsLabelAndStatusStand(t *testing.
 			}
 			if tc.logged == 1 && lines[0]["issue"] != "LEGION-208" {
 				t.Fatalf("the drop line names issue %v, want LEGION-208", lines[0]["issue"])
+			}
+		})
+	}
+}
+
+// Admission reads the landing of the outbox's own write of a handover to queue no second handover
+// before the write's event applies. Dispatch's answer to a write sent with no key may name no
+// sequence; the write still moved the issue past its reading. An answer that shows another status
+// lands nothing, and an attempt canceled once Dispatch took the write still lands it.
+func TestOutboxLandsItsOwnWriteOfAPersonsHandoverOnceDispatchTakesIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		status   string
+		answered int64
+		canceled bool
+		landed   int64
+	}{
+		{name: "Dispatch answers the issue at its new sequence", status: "todo", answered: 5, landed: 5},
+		{name: "Dispatch answers the status with no sequence", status: "todo", landed: 3},
+		{name: "Dispatch answers nothing", landed: 3},
+		{name: "Dispatch answers another status", status: "triage", answered: 4},
+		{name: "the attempt is canceled once Dispatch takes the write", status: "todo", answered: 5, canceled: true, landed: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", record.PersonHandoverStatusWrite("todo", "triage"), time.Now()))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			client := &outboxDispatch{
+				issue: dispatch.Issue{Key: "LEGION-208", Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 2},
+				statusWritten: func(issue dispatch.Issue, _ string) (dispatch.Issue, error) {
+					if tc.canceled {
+						cancel()
+					}
+					return dispatch.Issue{Key: issue.Key, Status: tc.status, LastSeq: tc.answered}, nil
+				},
+			}
+			runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+			if err := runner.execute(ctx, row); err != nil && !tc.canceled {
+				t.Fatalf("execute: %v", err)
+			}
+			if !slices.Equal(client.statuses, []string{"todo"}) {
+				t.Fatalf("status writes = %v, want one todo", client.statuses)
+			}
+			var reading, landed int64
+			if err := pool.QueryRow(context.Background(), `select reading_seq, landed_seq from own_write_askers where issue = $1`, "LEGION-208").Scan(&reading, &landed); err != nil {
+				t.Fatalf("read the own write of LEGION-208: %v", err)
+			}
+			if reading != 2 || landed != tc.landed {
+				t.Fatalf("the own write of LEGION-208 read at %d landed at %d, want read at 2 and landed at %d", reading, landed, tc.landed)
+			}
+		})
+	}
+}
+
+// The reply to the outbox's write of a handover can be lost after Dispatch took the write. A retry
+// that reads Dispatch at todo, at once, once its own write conflicts with the lost one, or after a
+// person removed the label, writes nothing more and lands each record the row's earlier attempts
+// left below that revision, so a listing read before the write queues no second handover.
+func TestOutboxLandsAnEarlierAttemptsWriteOfAPersonsHandoverWhoseReplyWasLost(t *testing.T) {
+	t.Parallel()
+	lost := errors.New("the reply to the status write was lost")
+	changed := &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed"}
+	for _, tc := range []struct {
+		name     string
+		attempts []func(client *outboxDispatch)
+		retry    func(client *outboxDispatch)
+		statuses []string
+		landed   map[int64]int64
+	}{
+		{
+			name:     "the retry finds the todo of the attempt whose reply was lost",
+			attempts: []func(*outboxDispatch){func(client *outboxDispatch) { client.statusApplied, client.statusErr = true, lost }},
+			statuses: []string{"todo"},
+			landed:   map[int64]int64{2: 3},
+		},
+		{
+			name: "an attempt that did not reach Dispatch, an edit, and an attempt whose reply was lost",
+			attempts: []func(*outboxDispatch){
+				func(client *outboxDispatch) { client.statusErr = lost },
+				func(client *outboxDispatch) { client.issue.LastSeq, client.statusApplied = 3, true },
+			},
+			statuses: []string{"todo", "todo"},
+			landed:   map[int64]int64{2: 4, 3: 4},
+		},
+		{
+			name:     "the retry's write conflicts with the attempt whose reply was lost",
+			attempts: []func(*outboxDispatch){func(client *outboxDispatch) { client.statusErr = lost }},
+			retry: func(client *outboxDispatch) {
+				client.statusWritten = func(dispatch.Issue, string) (dispatch.Issue, error) {
+					client.issue.Status, client.issue.LastSeq = "todo", 3
+					return dispatch.Issue{}, changed
+				}
+			},
+			statuses: []string{"todo", "todo"},
+			landed:   map[int64]int64{2: 3},
+		},
+		{
+			name:     "a person removed the label while the issue stays at the todo whose reply was lost",
+			attempts: []func(*outboxDispatch){func(client *outboxDispatch) { client.statusApplied, client.statusErr = true, lost }},
+			retry: func(client *outboxDispatch) {
+				client.issue.Labels, client.issue.HandedOver, client.issue.LastSeq = nil, false, 4
+			},
+			statuses: []string{"todo"},
+			landed:   map[int64]int64{2: 4},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", record.PersonHandoverStatusWrite("todo", "triage"), time.Now()))
+			client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 2}}
+			runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			landings := func() map[int64]int64 {
+				t.Helper()
+				rows, err := pool.Query(context.Background(), `select reading_seq, landed_seq from own_write_askers where issue = $1`, "LEGION-208")
+				if err != nil {
+					t.Fatalf("read the own writes of LEGION-208: %v", err)
+				}
+				landed := map[int64]int64{}
+				var reading, at int64
+				if _, err := pgx.ForEachRow(rows, []any{&reading, &at}, func() error { landed[reading] = at; return nil }); err != nil {
+					t.Fatalf("read the own writes of LEGION-208: %v", err)
+				}
+				return landed
+			}
+
+			for i, attempt := range tc.attempts {
+				attempt(client)
+				if err := runner.execute(t.Context(), row); !errors.Is(err, lost) {
+					t.Fatalf("attempt %d returned %v, want the lost reply", i+1, err)
+				}
+			}
+			for reading, landed := range landings() {
+				if landed != 0 {
+					t.Fatalf("before the retry the own write of LEGION-208 read at %d landed at %d, want it not landed", reading, landed)
+				}
+			}
+			client.statusErr = nil
+			if tc.retry != nil {
+				tc.retry(client)
+			}
+			if err := runner.execute(t.Context(), row); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			if !slices.Equal(client.statuses, tc.statuses) {
+				t.Fatalf("status writes = %v, want %v", client.statuses, tc.statuses)
+			}
+			if landed := landings(); !maps.Equal(landed, tc.landed) {
+				t.Fatalf("after the retry the own writes of LEGION-208 read and landed at %v, want %v", landed, tc.landed)
 			}
 		})
 	}
