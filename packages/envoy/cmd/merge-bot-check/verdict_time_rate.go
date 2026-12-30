@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -53,19 +54,21 @@ func (b *verdictReadBudget) observe(headers http.Header) {
 	b.hold(now.Add(max(reset.Sub(now), 0) + time.Second))
 }
 
-// retry holds the verdict reads for a refused answer and says whether to send the read again. The
-// hold is the shared hold rule's (githubrate.HoldOf), read from the answer's status, headers and
-// body (whole is whether body is all GitHub sent), as every other GitHub client of the module holds.
-func (b *verdictReadBudget) retry(status int, headers http.Header, body []byte, whole bool, secondary *time.Duration) bool {
-	if b == nil {
+func (b *verdictReadBudget) retry(status int, headers http.Header, message string, secondary *time.Duration) bool {
+	if b == nil || status != http.StatusForbidden && status != http.StatusTooManyRequests {
+		return false
+	}
+	remaining, after := headers.Get("X-RateLimit-Remaining"), headers.Get("Retry-After")
+	message = strings.ToLower(message)
+	secondaryWording := strings.Contains(message, "secondary rate limit") || strings.Contains(message, "secondary rate-limit") ||
+		strings.Contains(message, "abuse detection mechanism")
+	if status != http.StatusTooManyRequests && remaining != "0" && after == "" &&
+		!secondaryWording && !strings.Contains(message, "rate limit") {
 		return false
 	}
 	now := cmp.Or(b.clock, clock.Real()).Now()
-	kind, delay := githubrate.HoldOf(status, headers, body, whole, now)
-	if kind == githubrate.NoLimit {
-		return false
-	}
-	if kind == githubrate.SecondaryLimit && headers.Get("Retry-After") == "" {
+	delay := githubrate.LimitWait(headers, now)
+	if after == "" && (remaining != "0" || secondaryWording) {
 		*secondary = min(max(*secondary*2, time.Minute), 15*time.Minute)
 		delay = max(delay, *secondary)
 	}

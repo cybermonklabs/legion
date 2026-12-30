@@ -492,34 +492,25 @@ func TestGoalReadRetryAdmissionAndDisposition(t *testing.T) {
 	}
 }
 
-// goalBudget.refused sends again each answer the shared hold rule (githubrate.HoldOf) holds, whatever
-// budget it names: a 403 or a 429 with no request remaining, a 429 with no X-RateLimit-Remaining,
-// and a 403 whose message names a rate limit while requests remain. It sends no 403 again that
-// names no limit while requests remain, a permission's among them, and no 200.
-func TestGoalBudgetResendsOnlyARequestTheSharedRuleHolds(t *testing.T) {
+func TestGoalBudgetRetriesOnlyAnExhaustedCoreOrSearchBudget(t *testing.T) {
 	t.Parallel()
-	const (
-		secondary  = `{"message":"You have exceeded a secondary rate limit."}`
-		permission = `{"message":"Resource not accessible by integration"}`
-	)
 	for _, tc := range []struct {
-		status               int
-		resource, left, body string
-		resend               bool
+		status         int
+		resource, left string
+		resend         bool
 	}{
-		{http.StatusForbidden, "search", "0", "", true},
-		{http.StatusTooManyRequests, "search", "0", "", true},
-		{http.StatusForbidden, "core", "0", "", true},
-		{http.StatusTooManyRequests, "core", "0", "", true},
-		{http.StatusForbidden, "", "0", "", true},
-		{http.StatusForbidden, "graphql", "0", "", true},
-		{http.StatusTooManyRequests, "core", "", "", true},
-		{http.StatusForbidden, "core", "9000", secondary, true},
-		{http.StatusForbidden, "search", "3", "", false},
-		{http.StatusForbidden, "core", "9000", "", false},
-		{http.StatusForbidden, "core", "9000", permission, false},
-		{http.StatusOK, "search", "0", "", false},
-		{http.StatusOK, "core", "0", "", false},
+		{http.StatusForbidden, "search", "0", true},
+		{http.StatusTooManyRequests, "search", "0", true},
+		{http.StatusForbidden, "core", "0", true},
+		{http.StatusTooManyRequests, "core", "0", true},
+		{http.StatusForbidden, "", "0", true},
+		{http.StatusForbidden, "graphql", "0", false},
+		{http.StatusTooManyRequests, "core", "", false},
+		{http.StatusForbidden, "search", "3", false},
+		{http.StatusForbidden, "core", "9000", false},
+		{http.StatusNotFound, "core", "0", false},
+		{http.StatusOK, "search", "0", false},
+		{http.StatusOK, "core", "0", false},
 	} {
 		header := http.Header{}
 		if tc.resource != "" {
@@ -528,22 +519,17 @@ func TestGoalBudgetResendsOnlyARequestTheSharedRuleHolds(t *testing.T) {
 		if tc.left != "" {
 			header.Set("X-RateLimit-Remaining", tc.left)
 		}
-		body := []byte(tc.body)
-		if resend := (&goalBudget{remaining: -1}).refused(tc.status, header, body, true); resend != tc.resend {
-			t.Errorf("%d of %q with %q left and the body %q: sent again %t, want %t", tc.status, tc.resource, tc.left, tc.body, resend, tc.resend)
+		answer := &http.Response{StatusCode: tc.status, Header: header}
+		if resend := (&goalBudget{remaining: -1}).refused(answer); resend != tc.resend {
+			t.Errorf("%d of %q with %q left: retry %t, want %t", tc.status, tc.resource, tc.left, resend, tc.resend)
 		}
-		if tc.resend && (*goalBudget)(nil).refused(tc.status, header, body, true) {
-			t.Errorf("a client with no budget sends %d of %q again", tc.status, tc.resource)
+		if tc.resend && (*goalBudget)(nil).refused(answer) {
+			t.Errorf("a client with no budget retries %d of %q", tc.status, tc.resource)
 		}
 	}
 }
 
-// A goal run's read that GitHub refused for a rate limit, by the shared hold rule
-// (githubrate.HoldOf), is held and sent again, whatever its X-RateLimit-Remaining says: a 429 with
-// none, and a 403 whose message names the secondary limit while requests remain, each held a minute
-// (no Retry-After and no reset). A 403 of a permission's message is no rate limit: the read fails
-// at once.
-func TestGoalBudgetHoldsEachReadTheSharedRuleHolds(t *testing.T) {
+func TestGoalBudgetWaitsForTheResetBeforeAnAdmittedRetry(t *testing.T) {
 	t.Parallel()
 	const remaining = "X-Ratelimit-Remaining"
 	for _, tc := range []struct {
@@ -553,9 +539,10 @@ func TestGoalBudgetHoldsEachReadTheSharedRuleHolds(t *testing.T) {
 		body   string
 		held   bool
 	}{
-		{"a 429 with no X-RateLimit-Remaining", http.StatusTooManyRequests, http.Header{}, `{"message":"slow down"}`, true},
+		{"a 429 with no X-RateLimit-Remaining", http.StatusTooManyRequests, http.Header{}, `{"message":"slow down"}`, false},
+		{"a 429 with no requests remaining", http.StatusTooManyRequests, http.Header{remaining: {"0"}}, `{"message":"slow down"}`, true},
 		{"a 403 of the secondary limit's message with requests remaining", http.StatusForbidden, http.Header{remaining: {"14000"}},
-			`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, true},
+			`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, false},
 		{"a 403 of a permission's message", http.StatusForbidden, http.Header{remaining: {"14000"}}, `{"message":"Resource not accessible by integration"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -568,6 +555,7 @@ func TestGoalBudgetHoldsEachReadTheSharedRuleHolds(t *testing.T) {
 				w.Header().Set("X-RateLimit-Resource", "core")
 				if requests.Add(1) == 1 {
 					maps.Copy(w.Header(), tc.header)
+					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(start.Add(time.Minute).Unix(), 10))
 					w.WriteHeader(tc.status)
 					_, _ = fmt.Fprint(w, tc.body)
 					return

@@ -42,7 +42,7 @@ const rulePredicate = "isRuleRefusalStatus"
 // githubrate: ReadAnswer and ReadTextAnswer for a body that streams, LogRefusal for a body
 // already read, ReadBody for a body already read whole, where that function exists, and HoldOf,
 // the shared hold rule, which reads the answer by ReadBody and nothing else.
-var ruleEntries = []string{"ReadAnswer", "ReadTextAnswer", "LogRefusal", "ReadBody", "HoldOf"}
+var ruleEntries = []string{"ReadAnswer", "ReadTextAnswer", "LogRefusal", "LogHTTPAnswer", "ReadBody", "HoldOf"}
 
 // observerMethod is Dispatch's observer ((*githubrate.QuotaObserver).ObserveResponse), an entry
 // point wherever a method of that name is called.
@@ -51,18 +51,17 @@ const observerMethod = "ObserveResponse"
 // ruleInternals are the entry points inside githubrate itself: the rule's own readers (readRefusal,
 // readRuleAnswer), which the counter's observer (observeCounterRefusal) calls, and the exported
 // entry points called by their bare names.
-var ruleInternals = []string{"readRefusal", "readRuleAnswer", "ReadAnswer", "ReadTextAnswer", "LogRefusal", "ReadBody", observerMethod}
+var ruleInternals = []string{"readRefusal", "readRuleAnswer", "ReadAnswer", "ReadTextAnswer", "LogRefusal", "LogHTTPAnswer", "ReadBody", observerMethod}
 
 // The dispositions a row gives an item.
 const (
-	observes   = "observes"
-	wrapsPre   = "wraps "
-	notGitHub  = "not GitHub: "
-	countingRT = "githubrate/githubrate.go: countingTransport.RoundTrip"
-	boundRT    = "internal/cipher/proxy/bound.go: boundStatusTransport.RoundTrip"
-	ownerCall  = "internal/cipher/proxy/github_owner.go: RoundTrip call in Server.askRepositoryOwner"
-	// mergeBotRespond is merge-bot-check's one place a GitHub answer is read.
-	mergeBotRespond = "cmd/merge-bot-check: apiClient.respond"
+	observes          = "observes"
+	wrapsPre          = "wraps "
+	notGitHub         = "not GitHub: "
+	countingRT        = "githubrate/githubrate.go: countingTransport.RoundTrip"
+	boundRT           = "internal/cipher/proxy/bound.go: boundStatusTransport.RoundTrip"
+	ownerCall         = "internal/cipher/proxy/github_owner.go: RoundTrip call in Server.askRepositoryOwner"
+	mergeBotTransport = "cmd/merge-bot-check/github_request.go: githubAnswerTransport.RoundTrip"
 )
 
 // row is the disposition of one item of the inventory: its key, how many of it the key names (1
@@ -80,11 +79,10 @@ var gitHubAnswerPaths = []row{
 	// process's rate counter, puts the counter's transport above its transport (buildREST).
 	{key: "cmd/dispatch/ci_backfill.go: http.Client literal in runCIBackfill", is: wrapsPre + countingRT},
 	{key: "cmd/dispatch/ci_backfill_pace.go: backfillWire.RoundTrip", is: wrapsPre + countingRT},
-	// merge-bot-check's GitHub client (#13971 made the package import githubrate): each read goes
-	// through apiClient.respond, and the write recorder of the stack check sits beneath it.
-	{key: "cmd/merge-bot-check/github_stack.go: writeRecorder.RoundTrip", is: wrapsPre + mergeBotRespond},
-	{key: "cmd/merge-bot-check/main.go: http.Client literal in run", is: wrapsPre + mergeBotRespond},
-	{key: "cmd/merge-bot-check/scratch_repository.go: http.Client literal in apiClient.refuseWriteRedirects", is: wrapsPre + mergeBotRespond},
+	{key: mergeBotTransport, is: observes},
+	{key: "cmd/merge-bot-check/github_stack.go: writeRecorder.RoundTrip", is: wrapsPre + mergeBotTransport},
+	{key: "cmd/merge-bot-check/main.go: http.Client literal in run", is: wrapsPre + mergeBotTransport},
+	{key: "cmd/merge-bot-check/scratch_repository.go: http.Client literal in apiClient.refuseWriteRedirects", is: wrapsPre + mergeBotTransport},
 	// The counter: each answer it counts is observed by the rule (Counter.count,
 	// QuotaObserver.observeCounterRefusal).
 	{key: countingRT, is: observes},
@@ -124,9 +122,6 @@ var gitHubAnswerPaths = []row{
 // client listed above and hand each to the rule, each with why: a row that wraps a client names
 // one of them.
 var gitHubObservers = map[string]string{
-	// merge-bot-check: respond hands each answer outside 2xx to goalBudget.refused and
-	// verdictReadBudget.retry, which both hold by githubrate.HoldOf.
-	mergeBotRespond: "merge-bot-check's GitHub reads, each refused answer held by githubrate.HoldOf (goalBudget.refused, verdictReadBudget.retry)",
 	// The broker's mints: watchedMintCall hands each answer it did not want to the refused
 	// callback, which gitHubCall gives githubrate.LogRefusal.
 	"internal/cipher/secrets: GitHubApp.gitHubCall": "the broker's mint calls to GitHub, through watchedMintCall's refused callback into githubrate.LogRefusal",
@@ -272,7 +267,9 @@ type allowedStatus struct {
 // compare a status with 403 or 429 or have a case of one, each with the reason it decides no rate
 // refusal of its own.
 var rateStatusSites = []allowedStatus{
+	{key: "cmd/merge-bot-check/github_request.go: goalBudget.refused", count: 2, reason: "admits the goal command's existing retries; the transport alone records the answer's disposition"},
 	{key: "cmd/merge-bot-check/github_stack_record.go: judgedStatus", count: 2, reason: "a merge call's answer of no status, 401, 403, 404, 429 or 5xx judges no stack; the check holds and counts nothing by it"},
+	{key: "cmd/merge-bot-check/verdict_time_rate.go: verdictReadBudget.retry", count: 3, reason: "admits the verdict command's existing retries; the transport alone records the answer's disposition"},
 	{key: "internal/cipher/proxy/bound.go: Server.carryRead", reason: "the 403 the Airlock's own grantRefusal answers for a grant it refused, no GitHub answer"},
 	{key: "internal/cipher/secrets/mintcall.go: rateLimited", count: 3, reason: "a GitHub answer the rule reads (githubrate.ReadBody) counts rate_limited by the rule's class, an unclassified one for a 429 alone, since a 429 is always a refusal; its other 429s are the Kubernetes API's and another host's"},
 	{key: "internal/cipher/secrets/slacklogin.go: SlackLogin.exchange", count: 2, reason: "Slack's 429 to a token refresh, no GitHub answer"},
@@ -284,6 +281,8 @@ var rateStatusSites = []allowedStatus{
 	{key: "internal/dispatch/githubapp/client.go: Client.send", reason: "notes a query's failure for a 401 or an outage status but 429, which the rule reads after it (graphQLRateLimitAt)"},
 	{key: "internal/dispatch/githubapp/commits.go: checkRepositoryResponseAt", reason: "after rateRefusalAt read the answer by the rule: a rate limit behind a 403 is returned without the target"},
 	{key: "internal/dispatch/githubapp/commits.go: checkRepositoryStatus", reason: "a 403 or a 404 that its callers' rate check (rateRefusalAt) did not take for a rate limit makes the repository unreadable"},
+	{key: "internal/dispatch/githubapp/deliveries.go: classifyLimitAt", count: 2, reason: "reads the decoded text for the existing REST hold on a refused response, independently of census classification"},
+	{key: "internal/dispatch/githubapp/deliveries.go: cutOffGraphQLRateLimitAt", count: 2, reason: "keeps the existing GraphQL pacing decision on cut-off 403 and 429 bodies; only the shared rule emits a census disposition"},
 	{key: "internal/dispatch/githubapp/file_at.go: Client.FileAtRefs", reason: "a 401, 403 or 404 that graphQLAs did not return as a rate limit makes the repository unreadable"},
 	{key: "internal/dispatch/githubapp/repository_authority.go: Client.RepositoryAuthorityREST", reason: "a 401, 403 or 404 that readREST did not return as a rate limit makes the repository unreadable"},
 	{key: "internal/dispatch/mergebot/mergebotgithub/land_writes.go: grantCall.mergeFailure", reason: "a 4xx merge answer that githubapp.AsRateLimit did not take for a rate limit is the merge's refusal, but a 429 or a 407, which stay a failure"},
@@ -303,9 +302,7 @@ var rateStatusSites = []allowedStatus{
 // Its controls: the walk reads at least 1000 files, every row names a site the scan finds, and, in
 // the fixture module, the scan finds the sites of a package that imports the rule and none of the
 // rule's own package or of a package that does not import it, and the check fails the site with
-// no row and the row of a gone site while it passes the site its row allows. The named revert:
-// merge-bot-own-predicate (goalBudget.refused takes a 403 or a 429 with no request remaining for
-// a refusal by itself).
+// no row and the row of a gone site while it passes the site its row allows.
 func TestNoGitHubPackageKeepsARateStatusPredicate(t *testing.T) {
 	t.Parallel()
 	root := moduleRoot(t)

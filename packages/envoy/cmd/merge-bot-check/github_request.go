@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -51,7 +52,33 @@ func (c *apiClient) requestWithStatus(ctx context.Context, method, path string, 
 	return b, resp.Header, resp.StatusCode, nil
 }
 
+type githubAnswerTransport struct {
+	base   http.RoundTripper
+	clock  clock.Clock
+	origin *url.URL
+}
+
+func (t githubAnswerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	response, err := t.base.RoundTrip(req)
+	if response != nil && t.origin != nil && req.URL.Scheme == t.origin.Scheme && strings.EqualFold(req.URL.Host, t.origin.Host) {
+		githubrate.LogHTTPAnswer(nil, req.URL.Path, response, t.clock.Now())
+	}
+	return response, err
+}
+
+func (c *apiClient) githubHTTPClient(client *http.Client) http.Client {
+	wire := *client
+	origin, _ := url.Parse(c.github)
+	wire.Transport = githubAnswerTransport{
+		base:   cmp.Or(client.Transport, http.DefaultTransport),
+		clock:  cmp.Or(c.clock, clock.Real()),
+		origin: origin,
+	}
+	return wire
+}
+
 func (c *apiClient) respond(ctx context.Context, client *http.Client, method, path string, body any) (*http.Response, string, error) {
+	wire := c.githubHTTPClient(client)
 	canRenew := true
 	var secondary time.Duration
 	for {
@@ -71,11 +98,15 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 		if err != nil {
 			return nil, "", err
 		}
-		resp, err := client.Do(req)
+		resp, err := wire.Do(req)
 		if err != nil {
 			return nil, "", requestFailed(method, req.URL.Path, err)
 		}
 		c.budget.note(resp.Header)
+		if c.budget.refused(resp) {
+			_ = resp.Body.Close()
+			continue
+		}
 		if resp.StatusCode == http.StatusUnauthorized && c.tokenCommand != "" {
 			_ = resp.Body.Close()
 			if !canRenew {
@@ -93,13 +124,12 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 			}
 			const errorBodyLimit = 1 << 16
 			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit+1))
-			whole := readErr == nil && len(raw) <= errorBodyLimit
-			if !whole {
+			if readErr != nil || len(raw) > errorBodyLimit {
 				raw = nil
 			}
 			_ = json.Unmarshal(raw, &answer)
 			_ = resp.Body.Close()
-			if c.budget.refused(resp.StatusCode, resp.Header, raw, whole) || c.verdictBudget.retry(resp.StatusCode, resp.Header, raw, whole, &secondary) {
+			if c.verdictBudget.retry(resp.StatusCode, resp.Header, answer.Message, &secondary) {
 				continue
 			}
 			return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message, body: raw}
@@ -117,14 +147,9 @@ type goalBudget struct {
 	remaining, limit int
 	coreReset        time.Time
 	searchReset      time.Time
-	// held is when the hold of the last answer refused for a rate limit ends (refused): pace sends
-	// nothing before it.
-	held  time.Time
-	clock clock.Clock
+	clock            clock.Clock
 }
 
-// note reads the remaining count and the reset of each answer, a 2xx's among them, for the run's
-// pacing alone (pace): it classifies no answer, which refused does by the shared rule.
 func (b *goalBudget) note(headers http.Header) {
 	if b == nil {
 		return
@@ -162,20 +187,14 @@ func (b *goalBudget) pace(ctx context.Context, path string) (held bool, err erro
 		return false, fmt.Errorf("GitHub's core budget for this token is %d calls an hour, not more than the %d kept for other sessions", b.limit, goalBudgetFloor)
 	}
 	clk := cmp.Or(b.clock, clock.Real())
-	if !b.held.IsZero() {
-		if err := goalWait(ctx, clk, b.held); err != nil {
-			return true, err
-		}
-		b.held, held = time.Time{}, true
-	}
 	if !strings.HasPrefix(path, goalSearchPath) {
 		if b.remaining >= 0 && b.remaining <= goalBudgetFloor {
 			return true, goalWait(ctx, clk, b.coreReset)
 		}
-		return held, nil
+		return false, nil
 	}
 	if b.searchReset.IsZero() {
-		return held, nil
+		return false, nil
 	}
 	if err := goalWait(ctx, clk, b.searchReset); err != nil {
 		return true, err
@@ -188,24 +207,15 @@ func goalWait(ctx context.Context, c clock.Clock, reset time.Time) error {
 	return c.Sleep(ctx, max(reset.Sub(c.Now()), 0)+time.Second)
 }
 
-// refused says whether GitHub refused the request for a rate limit, read from the answer's status,
-// headers and body (whole is whether body is all GitHub sent) by the shared hold rule
-// (githubrate.HoldOf), as every other GitHub client of the module reads it: a 429 whatever its
-// headers say, and a 403 or a 422 by its message and its rate headers. It holds every request
-// after it until that hold ends (pace), and respond sends the request again.
-func (b *goalBudget) refused(status int, headers http.Header, body []byte, whole bool) bool {
-	if b == nil {
+func (b *goalBudget) refused(resp *http.Response) bool {
+	if b == nil || (resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests) || resp.Header.Get("X-RateLimit-Remaining") != "0" {
 		return false
 	}
-	now := cmp.Or(b.clock, clock.Real()).Now()
-	kind, wait := githubrate.HoldOf(status, headers, body, whole, now)
-	if kind == githubrate.NoLimit {
-		return false
+	switch resp.Header.Get("X-RateLimit-Resource") {
+	case "", "core", "search":
+		return true
 	}
-	if until := now.Add(wait); until.After(b.held) {
-		b.held = until
-	}
-	return true
+	return false
 }
 
 const goalTokenRenewal = 50 * time.Minute

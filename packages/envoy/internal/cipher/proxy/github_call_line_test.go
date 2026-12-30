@@ -96,7 +96,7 @@ func TestEachAirlockGitHubResponseHasOneDisposition(t *testing.T) {
 			if answer.StatusCode != last.status || body != last.body {
 				t.Fatalf("caller received %d %q; want %d %q", answer.StatusCode, body, last.status, last.body)
 			}
-			if err := r.proxy.Shutdown(testwait.Context(t)); err != nil {
+			if err := r.proxy.Shutdown(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			sent, lines := r.requests(), r.logs.calls()

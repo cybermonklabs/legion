@@ -551,7 +551,8 @@ func (c *apiClient) measuredWrite(ctx context.Context, method, path string, body
 	if err != nil {
 		return 0, nil, err
 	}
-	resp, err := c.http.Do(req)
+	client := c.githubHTTPClient(c.http)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, requestFailed(method, path, err)
 	}
