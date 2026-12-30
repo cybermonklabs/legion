@@ -822,6 +822,7 @@ counts.
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
 It serves counters, gauges and histograms in the Prometheus text format.
+No deployment configuration in this repository scrapes it.
 [Server metrics](/legion/dispatch/server/metrics/) says how to combine a series across processes and when a series has no sample.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
@@ -888,7 +889,8 @@ Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
 replaced a document without naming the version they replace, which Dispatch takes unchecked until
 every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
-files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
+files and pictures, the dashboard's own uploads included.
+`envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
 stored; the loss changes no search's answer. The first two log the artifact and the document or
@@ -917,7 +919,7 @@ No label holds a repository, a path or a token.
 
 The `github_api_rate_limit_*` series show the budgets of GitHub's installations as one process saw them:
 
-- A `window_slot` is local to its process, so never join two processes by a slot.
+- A `window_slot` is local to its process and is used again for a later reset, so read it together with `github_api_rate_limit_reset_timestamp_seconds` and the scrape target.
 
 - An absent `github_api_rate_limit_refusals_total` series is no zero, and a refusal before the first scrape opens it above 0.
   A check for zero refusals must therefore also read `github_api_rate_limit_last_refusal_timestamp_seconds` or the `github_quota_refusal` log lines.
@@ -1936,9 +1938,12 @@ allows, and otherwise fix the new version forward. Do not roll Dispatch back pas
 lock of an issue that a write names before it looks for that issue
 ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)), and a release before
 `legion-envoy-v51.5.9` reads tables that this version drops, so it does not start or never becomes ready.
-Do not roll Dispatch back to a release from `legion-envoy-v59.8.0` (`9c78591d`) up to the last release before the one that puts the create and the board move back in the [published lock order](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/advisorystore/README.md#the-lock-order): #13801 makes a create take its project's rank lock before its project-owner locks.
-Concurrent creates can deadlock when that build serves beside a build that takes project owners before rank.
-PostgreSQL then aborts one request with `40P01`, and that request answers 500.
+Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
+Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
+These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
+Such a build stays excluded there until its own deployment release record links an independent check, at its actual source, that it finds each named issue before it locks it: a task write's path issue, a task take's `team_issue` and an issue update's `folded_into`.
+A missing or incomplete record allows no such build, also after the first repaired release.
+Where no release with #6846 serves, this rule forbids none of these builds.
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
