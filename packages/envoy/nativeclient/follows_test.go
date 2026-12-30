@@ -224,6 +224,7 @@ func (w *followWorld) starts() {
 	}
 	w.firstOwn, w.stands, w.isGone = listNumber{}, false, false
 	w.core.renewed(w.context, w.now)
+	clear(w.overtaken)
 	clear(w.overtakenAt)
 	w.core.connect(true, w.now)
 	w.pump()

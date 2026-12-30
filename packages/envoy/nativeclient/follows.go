@@ -1029,8 +1029,11 @@ func (f *follows) beats(h followBeat, now time.Time) bool {
 	}
 	has := f.willHave().followed
 	has.takenOff = f.undecided(reasons(h.takenOff))
-	n := followNews{list: &has}
-	f.hearsRemovals(&n, h.list, h.saves, native.SessionListRequest{})
+	n, list := followNews{list: &has}, h.list
+	if a := f.adoption; a != nil && a.result.List.LogID == list.logID {
+		list.seq = max(list.seq, a.result.List.ListSeq)
+	}
+	f.hearsRemovals(&n, list, h.saves, native.SessionListRequest{})
 	if len(n.removals) > 0 {
 		f.tell(n)
 	}

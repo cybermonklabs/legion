@@ -920,3 +920,26 @@ func TestFollows_FO12_AnOldEndLeavesANewerRemovalTold(t *testing.T) {
 	r.beats("l1", 14, namesGone(topicC))
 	r.brings()
 }
+
+func TestFollows_FO12_ARemovalIsNewerThanAListThatStillWaitsForTheHost(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	r.beats("l1", 9)
+	r.brings("list on l1:11")
+	r.hears(changedList("l1", 9, topicC))
+	r.brings("asks the host")
+	r.beats("l1", 5, namesGone(topicC))
+	r.brings("save l1:11 [], " + cGone)
+	r.saves()
+	r.f.hostList(nil, true, r.now)
+	r.brings("save l1:9 []", "list saved c, on l1:9")
+	r.saves()
+	r.hears(withoutTopic(changedList("l1", 5), topicC))
+	r.brings("asks the host")
+	r.f.hostList(nil, true, r.now)
+	r.now = r.now.Add(5 * time.Second)
+	r.brings("save l1:5 []", "list saved c, on l1:5")
+	r.saves()
+	r.hears(changedList("l1", 6, topicC))
+	r.brings("save l1:6 [c], on c changed_elsewhere")
+}

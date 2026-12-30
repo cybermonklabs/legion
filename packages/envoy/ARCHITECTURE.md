@@ -842,6 +842,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The session's own names and those of its subagents are told neither as taken on nor as taken off, since the service leaves them out of each list without a word.
   Where the service takes a topic off the list, the host's save of that word ends the agent's earlier follow of the topic in the same write, so no restart sends it again; a follow that the agent makes afterwards is a new wish.
   The list in that save no longer has the topic either, and no list brings it back that is older than the newest one that named the removal, so a later start still hears it when another program follows the topic again.
+  A heartbeat goes out after the answer whose list still waits for the host, so a removal that it names is newer than that list, whatever their numbers say.
   Where no list is in force a heartbeat names no removal, so it does not show that the service has stopped telling of one.
   Only a list that the service has stored for a follow of the topic keeps it, whatever its log and its number, since leaving it out there would lose that follow without a word.
   Until that save is done the marked follow counts for nothing: it explains no difference of a list.
