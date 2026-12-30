@@ -23,11 +23,12 @@ type ActionRead struct {
 
 // EndAction is the old-record end of an open legacy action of a role with no lease, as lease, the
 // read of the role's lease key, confirms: a move decides the action of any other role
-// (DecideMoveSend). At or past OldRecordAge of its creation, and only on a complete read that was
-// captured at or after the action's deadline, when no act can still land, and that found neither a
-// binding nor a copy, the record ends refused lost. The same write takes a counted legacy-form
-// forward off its count, and records the loss as an owed decision, so that its lost marker and its
-// sender's notice survive a restart and a full store, and no purge comes before them
+// (DecideMoveSend). It waits while an undecided mark stands: the message that no build reads can be the
+// action's own, and the decision of the role decides the action too. At or past OldRecordAge of its
+// creation, and only on a complete read that was captured at or after the action's deadline, when no act
+// can still land, and that found neither a binding nor a copy, the record ends refused lost. The same write
+// takes a counted legacy-form forward off its count, and records the loss as an owed decision, so that its
+// lost marker and its sender's notice survive a restart and a full store, and no purge comes before them
 // (DischargeNotice). A record that is no longer open changes nothing (nil).
 func EndAction(key string, read Entry, lease LeaseRead, found ActionRead, forward *ForwardRead, now time.Time) (*Batch, error) {
 	record, err := readSend(key, read)
@@ -37,7 +38,7 @@ func EndAction(key string, read Entry, lease LeaseRead, found ActionRead, forwar
 	if !openAction(record) {
 		return nil, nil
 	}
-	if err := unleased(key, record, read, lease); err != nil {
+	if err := unleased(key, record, read, lease, false); err != nil {
 		return nil, err
 	}
 	digest, err := RecordDigest(record)
@@ -58,7 +59,7 @@ func EndAction(key string, read Entry, lease LeaseRead, found ActionRead, forwar
 	return terminalBatch(key, read.Revision, record, ended, forward, nil)
 }
 
-func unleased(key string, record SendRecord, read Entry, lease LeaseRead) error {
+func unleased(key string, record SendRecord, read Entry, lease LeaseRead, undecided bool) error {
 	info, err := keyOf(KindLease, lease.Key)
 	if err != nil {
 		return err
@@ -73,8 +74,8 @@ func unleased(key string, record SendRecord, read Entry, lease LeaseRead) error 
 		return err
 	case info.Role != record.Role || info.Generation != own.Generation:
 		return fmt.Errorf("%w: the lease read %s is not of role %s in generation %d", ErrInvalidRequest, lease.Key, record.Role, own.Generation)
-	case held.State != RecordAbsent:
-		return fmt.Errorf("%w: role %s has a lease, which takes over the record", ErrRecordState, record.Role)
+	case held.State != RecordAbsent && !(undecided && held.State == RecordUndecided):
+		return fmt.Errorf("%w: role %s has a lease or a mark, which takes over the record", ErrRecordState, record.Role)
 	case lease.reflects() < read.Revision:
 		return fmt.Errorf("%w: the absence of %s reflects sequence %d, before the record's revision %d", ErrAbsenceUnconfirmed, lease.Key, lease.reflects(), read.Revision)
 	}
@@ -97,15 +98,16 @@ func readOwed(key string, read Entry, lease LeaseRead) (SendRecord, bool, error)
 	if err != nil || record.Decision == nil || !record.Decision.Owed {
 		return record, false, err
 	}
-	return record, true, unleased(key, record, read, lease)
+	return record, true, unleased(key, record, read, lease, true)
 }
 
 // ReplaceOwedNonce draws a new nonce for the decision that the record at key owes, for a role that
 // lease confirms has no lease, where another message pre-empted the notice id of nonce. It is
-// ReplacePendingNonce for a decision that no slot holds. A lease that takes the decision over
-// rewrites the record in the same batch (DecideOwed), so an absence that is older than the record is
-// no confirmation: it refuses with ErrAbsenceUnconfirmed, and the lease is read again. A record that
-// owes nothing, or whose decision has another nonce by now, changes nothing (nil).
+// ReplacePendingNonce for a decision that no slot holds. An undecided mark alone is no lease, and what was
+// decided before it is finished under it. A lease that takes the decision over rewrites the record in the
+// same batch (DecideOwed), so an absence, or a mark, that is older than the record is no confirmation: it
+// refuses with ErrAbsenceUnconfirmed, and the lease is read again. A record that owes nothing, or whose
+// decision has another nonce by now, changes nothing (nil).
 func ReplaceOwedNonce(key string, read Entry, lease LeaseRead, nonce string) (*Batch, error) {
 	record, owed, err := readOwed(key, read, lease)
 	if err != nil || !owed || record.Decision.Nonce != nonce {

@@ -56,6 +56,7 @@ func (d ImportDecision) bindStored(record SendRecord, copies []MailboxCopy) (Imp
 		d.Anchor = *wrapper.Anchor
 		d.Group.Deadline = d.Anchor.StoredAt.Add(CopyWindow)
 	}
+	d.Anchor.Fence = wrapper.Anchor.Fence
 	return d, nil
 }
 

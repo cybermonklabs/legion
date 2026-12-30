@@ -58,7 +58,7 @@ func importedWrapper() rolelease.StoredRoleWrapper {
 		SenderKind:    rolelease.CallerDispatch,
 		Route:         rolelease.RouteDirect,
 		Answer:        rolelease.SelectedAnswer{Outcome: rolelease.OutcomeStored},
-		Anchor:        &rolelease.ImportAnchor{StreamID: recOtherStream, Sequence: 41, StoredAt: recAt(-70 * time.Hour)},
+		Anchor:        &rolelease.ImportAnchor{StreamID: recOtherStream, Sequence: 41, StoredAt: recAt(-70 * time.Hour), Fence: rolelease.StreamPosition{StreamID: recOtherStream, Sequence: 57}},
 	}
 }
 
@@ -124,7 +124,7 @@ func storedCopy(recoveryJSON []byte) []byte {
 func TestStoredRoleRecoveryWrapperCodecIsStrict(t *testing.T) {
 	real := wrapperCodec{encode: rolelease.EncodeStoredRoleCopy, decode: rolelease.DecodeStoredRoleCopy, bound: rolelease.StoredRoleWrapperMaxBytes}
 	noCallerNoAnchor := recSet(t, recovery(t, sessionWrapper()), "caller", recDelete)
-	anchorJSON := map[string]any{"stream_id": recStream, "sequence": 3, "stored_at": rolelease.FormatFixedTime(recNow)}
+	anchorJSON := map[string]any{"stream_id": recStream, "sequence": 3, "stored_at": rolelease.FormatFixedTime(recNow), "fence": map[string]any{"stream_id": recStream, "sequence": 9}}
 	longestKept := strings.Repeat("d", 64<<10) + ":notifications.envoy.kept.role." + recRole + ":attempt:99999"
 
 	rows := []recRow[wrapperCodec]{
@@ -137,6 +137,22 @@ func TestStoredRoleRecoveryWrapperCodecIsStrict(t *testing.T) {
 			return nil
 		}},
 		{"imported-no-caller", func(codec wrapperCodec) error { return wrapperRoundTrip(codec, importedWrapper()) }},
+		{"anchor-names-its-fence", func(codec wrapperCodec) error {
+			base := recovery(t, importedWrapper())
+			var errs []error
+			for name, value := range map[string][]byte{
+				"no fence":                         recSet(t, base, "import_anchor.fence", recDelete),
+				"a fence of no stream":             recSet(t, base, "import_anchor.fence.stream_id", recDelete),
+				"a fence at 0":                     recSet(t, base, "import_anchor.fence.sequence", 0),
+				"a fence that names a time beside": recSet(t, base, "import_anchor.fence.stored_at", rolelease.FormatFixedTime(recNow)),
+			} {
+				_, _, err := codec.decode(storedCopy(value))
+				if refusal := recDecodeError(err, rolelease.KindStoredRoleWrapper); refusal != nil {
+					errs = append(errs, fmt.Errorf("an anchor with %s: %w", name, refusal))
+				}
+			}
+			return errors.Join(errs...)
+		}},
 		{"no-caller-no-anchor", func(codec wrapperCodec) error {
 			_, _, err := codec.decode(storedCopy(noCallerNoAnchor))
 			return recDecodeError(err, rolelease.KindStoredRoleWrapper)
@@ -277,6 +293,17 @@ func TestStoredRoleRecoveryWrapperCodecIsStrict(t *testing.T) {
 			},
 			decode: real.decode, bound: real.bound,
 		}},
+		{"take-an-anchor-without-its-fence", "anchor-names-its-fence", wrapperCodec{
+			encode: real.encode, bound: real.bound,
+			decode: func(data []byte) ([]byte, rolelease.StoredRoleWrapper, error) {
+				if envelope, w, err := rolelease.DecodeStoredRoleCopy(data); err == nil {
+					return envelope, w, nil
+				}
+				start := bytes.Index(data, []byte(`,"recovery":`)) + len(`,"recovery":`)
+				patched := recSet(t, data[start:len(data)-1], "import_anchor.fence", map[string]any{"stream_id": recStream, "sequence": 9})
+				return rolelease.DecodeStoredRoleCopy(append(append([]byte{}, data[:start]...), append(patched, '}')...))
+			},
+		}},
 		{"accept-missing-caller-without-anchor", "no-caller-no-anchor", wrapperCodec{
 			encode: real.encode,
 			decode: func(data []byte) ([]byte, rolelease.StoredRoleWrapper, error) {
@@ -337,6 +364,8 @@ func TestStoredRoleRecoveryWrapperCodecIsStrict(t *testing.T) {
 		base := recovery(t, sessionWrapper())
 		vectors.malformed("no-caller-no-anchor", "", string(storedCopy(noCallerNoAnchor)))
 		vectors.malformed("caller-and-anchor", "", string(storedCopy(recSet(t, base, "import_anchor", anchorJSON))))
+		vectors.malformed("anchor-without-fence", "", string(storedCopy(recSet(t, recovery(t, importedWrapper()), "import_anchor.fence", recDelete))))
+		vectors.malformed("anchor-fence-at-0", "", string(storedCopy(recSet(t, recovery(t, importedWrapper()), "import_anchor.fence.sequence", 0))))
 		vectors.malformed("unknown-member", "", string(storedCopy(recSet(t, base, "credential", "secret"))))
 		vectors.malformed("refused-answer", "", string(storedCopy(recSet(t, base, "answer", map[string]any{"outcome": "refused", "reason": "unclaimed"}))))
 		vectors.malformed("topic-on-a-session-send", "", string(storedCopy(recSet(t, base, "daemon_topic", "notifications.x"))))

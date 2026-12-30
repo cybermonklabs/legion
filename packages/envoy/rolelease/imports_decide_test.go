@@ -26,8 +26,8 @@ func importFields(issued time.Time) rolelease.ImportFields {
 func importEvidence(t0 time.Time) rolelease.ImportEvidence {
 	fields := importFields(t0)
 	return rolelease.ImportEvidence{Role: recRole, EventID: "dispatch-42", Occurrences: []rolelease.ImportedOccurrence{
-		{ImportOccurrence: rolelease.ImportOccurrence{Kind: rolelease.OccurrenceOriginal, Subject: importSubject, StreamID: recStream, Sequence: 10, StoredAt: t0, Identities: []string{importDedupe}}, Fields: fields, EndRead: true},
-		{ImportOccurrence: rolelease.ImportOccurrence{Kind: rolelease.OccurrenceForward, Subject: "notifications.session.ses_01holder", StreamID: recStream, Sequence: 11, StoredAt: t0.Add(time.Hour), Identities: []string{importMention, "role-forward-ses_01holder"}}, Fields: fields},
+		{ImportOccurrence: rolelease.ImportOccurrence{Kind: rolelease.OccurrenceOriginal, Subject: importSubject, StreamID: recStream, Sequence: 10, StoredAt: t0, Identities: []string{importDedupe}}, Fields: fields, EndRead: true, DeliveryRead: true},
+		{ImportOccurrence: rolelease.ImportOccurrence{Kind: rolelease.OccurrenceForward, Subject: "notifications.session.ses_01holder", StreamID: recStream, Sequence: 11, StoredAt: t0.Add(time.Hour), Identities: []string{importMention, "role-forward-ses_01holder"}}, Fields: fields, DeliveryRead: true, DeliverySequence: 11},
 	}}
 }
 
@@ -39,6 +39,7 @@ func importBase() rolelease.SendRecord {
 	r := canonicalSend()
 	r.PublicationID, r.OriginSubject, r.StatedSender, r.SenderKind, r.Route = "dk-42", importSubject, "", rolelease.CallerDispatch, rolelease.RouteDirect
 	r.Caller = &rolelease.SendingCaller{Kind: rolelease.CallerDispatch, Identity: "dispatch"}
+	r.Message = `{"event_id":"dispatch-42","source":"dispatch","source_event_id":"42","topic":"roles.INFRA.reviewer","payload":"the payload","payload_summary":"the summary"}`
 	return r
 }
 
@@ -220,7 +221,7 @@ func TestImportedDeadlineUsesOriginalStoredTime(t *testing.T) {
 				return err
 			}
 			record, err := rolelease.DecodeAdmissionRecord(key, stored.Value)
-			want.StagedBy = recActivation
+			want.StagedBy, want.Anchor.Fence = recActivation, stagePlace
 			if err != nil || record.Send == nil || !reflect.DeepEqual(*record.Send, want) {
 				return fmt.Errorf("the stored record reads %+v, %v; want the imported target's record", record.Send, err)
 			}
@@ -292,7 +293,7 @@ func newRetirementWorld(t *testing.T, activating bool) *retirementWorld {
 	x.State, x.Message, x.Caller, x.ReadUnknown, x.Source = rolelease.SendStored, "", nil, true, storedSend().Source
 	target := w.group.Target
 	x.Copy = &target
-	x.Anchor = &rolelease.ImportAnchor{StreamID: original.StreamID, Sequence: original.Sequence, StoredAt: original.StoredAt}
+	x.Anchor = &rolelease.ImportAnchor{StreamID: original.StreamID, Sequence: original.Sequence, StoredAt: original.StoredAt, Fence: stagePlace}
 	w.xValue = encodeSend(t, w.xKey, x)
 	w.b.Put(w.xKey, w.xValue)
 
@@ -585,7 +586,7 @@ func (u unreadDecisions) importTarget(ctx context.Context, w *s2World, t0 time.T
 	base := importBase()
 	plan := rolelease.PlannedImport{
 		Candidate: rolelease.ImportCandidate{Evidence: importEvidence(t0), SenderKey: base.PublicationID, Send: base}, PublicationID: base.PublicationID,
-		ActivationID: recActivation, Predecessor: w.lastOn(ctx, w.mailbox, s2Subject(base.Project)),
+		ActivationID: recActivation, Fence: stagePlace, Predecessor: w.lastOn(ctx, w.mailbox, s2Subject(base.Project)),
 	}
 	copied, err := plan.Copy(s3MailboxStream)
 	if err != nil {
@@ -712,6 +713,7 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			d.Anchor.Fence = stagePlace
 			x, err := u.record(d, importBase())
 			if err != nil {
 				return err

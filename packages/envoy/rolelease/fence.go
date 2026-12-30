@@ -25,7 +25,7 @@ type TurnKind string
 // had, a lease: that of its activation, or the one that a recovery proved. It outlives every original that
 // the activation imported, so a recovery that finds no lease finds in it that there was one. An unknown
 // mark stops the old path as a commit mark does and proves nothing: a recovery of the lease bucket could
-// not tell whether the role had a lease.
+// not tell whether the role had a lease. It stands until a release names it.
 const (
 	TurnTake    TurnKind = "turn"
 	TurnRelease TurnKind = "release"
@@ -37,9 +37,11 @@ const (
 // RoleTurn is a message on F(R) as its writer stated it. A turn names its writer and its stated
 // duration, the bound of one write step plus a margin; its end is its server-stored time plus that
 // duration. A release names its writer and the sequence of the turn, the fence or the unknown mark that it
-// releases. A fence and an activation's commit mark name their activation id. An unknown mark, and the
-// commit mark that a recovery stores for a role that it proved, name in Generation the one that the
-// recovery opened, since no activation stands behind them.
+// releases. A fence names its activation id and, as its writer, FenceMove or FenceRecovery: a reader of
+// F(R) alone must tell the fence of a move, which staged copies, from the one that a recovery took first.
+// An activation's commit mark names its activation id. An unknown mark, and the commit mark that a
+// recovery stores for a role that it proved, name in Generation the one that the recovery opened, since no
+// activation stands behind them.
 type RoleTurn struct {
 	Kind         TurnKind
 	Writer       string
@@ -51,6 +53,13 @@ type RoleTurn struct {
 
 // EndsAt is the end of a turn stored at storedAt.
 func (t RoleTurn) EndsAt(storedAt time.Time) time.Time { return storedAt.Add(t.Duration) }
+
+// FenceTurn is the fence that by takes for activationID.
+func FenceTurn(by FenceWriter, activationID string) RoleTurn {
+	return RoleTurn{Kind: TurnFence, Writer: string(by), ActivationID: activationID}
+}
+
+func (t RoleTurn) fenceOf(by FenceWriter) bool { return t.Kind == TurnFence && t.Writer == string(by) }
 
 type roleTurnWire struct {
 	Kind         *string `json:"kind,omitzero"`
@@ -119,20 +128,26 @@ func DecodeRoleTurn(data []byte) (RoleTurn, error) {
 		if wire.DurationMS != nil || wire.ActivationID != nil || wire.Generation != nil {
 			c.fail("a release names no duration, no activation and no generation")
 		}
-	case TurnFence, TurnCommit, TurnUnknown:
-		if turn.Kind == TurnUnknown || turn.Kind == TurnCommit && wire.Generation != nil {
+	case TurnFence:
+		turn.ActivationID = c.hex("activation_id", wire.ActivationID, 32)
+		turn.Writer = c.text("writer", wire.Writer)
+		if c.err == nil && !turn.fenceOf(FenceMove) && !turn.fenceOf(FenceRecovery) {
+			c.fail("member \"writer\" is %q, and a fence is a %s's or a %s's", turn.Writer, FenceMove, FenceRecovery)
+		}
+		if wire.Generation != nil || wire.DurationMS != nil || wire.Releases != nil {
+			c.fail("a fence names a generation, a duration or a released turn")
+		}
+	case TurnCommit, TurnUnknown:
+		if turn.Kind == TurnUnknown || wire.Generation != nil {
 			turn.Generation = c.generation("generation", wire.Generation)
 			if wire.ActivationID != nil {
 				c.fail("a recovery's %s mark names an activation", turn.Kind)
 			}
 		} else {
 			turn.ActivationID = c.hex("activation_id", wire.ActivationID, 32)
-			if wire.Generation != nil {
-				c.fail("a %s names a generation", turn.Kind)
-			}
 		}
 		if wire.Writer != nil || wire.DurationMS != nil || wire.Releases != nil {
-			c.fail("a %s names a writer, a duration or a released turn", turn.Kind)
+			c.fail("a %s mark names a writer, a duration or a released turn", turn.Kind)
 		}
 	default:
 		c.fail("member \"kind\" is %q, no message of a role fence", turn.Kind)
@@ -145,13 +160,13 @@ func DecodeRoleTurn(data []byte) (RoleTurn, error) {
 
 // RoleTurnWrite describes a message of the role fence on its subject F(R): a turn, its release, a
 // fence, a commit mark or an unknown mark, conditioned on the subject's last sequence being expect: for a
-// turn or a fence the sequence that the writer read and the decision admitted, for a release its own
-// turn's, for an activation's mark its own fence's and for a recovery's mark the one that it read. It is
-// outside the registry of write kinds: a refused turn is a turn not taken, which its writer acquires again
-// from a new read of F(R); a refused release leaves its turn to end at its stated end; a refused fence is
-// read again and retried within the move's deadline, or while the recovery's guard stands; a refused
-// activation's mark is decided again by DecideCommitMark; and a refused recovery's mark is decided again
-// from a new read.
+// turn or a fence the sequence that the writer read and the decision admitted, for a turn's release its own
+// turn's, for an activation's mark its own fence's and for a recovery's mark the one that it read. The
+// release that ends an unknown mark is DecideMarkRelease's. It is outside the registry of write kinds: a
+// refused turn is a turn not taken, which its writer acquires again from a new read of F(R); a refused
+// release leaves its turn to end at its stated end; a refused fence is read again and retried within the
+// move's deadline, or while the recovery's guard stands; a refused activation's mark is decided again by
+// DecideCommitMark; and a refused recovery's mark is decided again from a new read.
 func RoleTurnWrite(subject string, turn RoleTurn, expect uint64) (Publish, error) {
 	body, err := EncodeRoleTurn(turn)
 	if err != nil {
@@ -244,6 +259,82 @@ func (l FenceLog) Find(kind TurnKind, activationID string) *StoredTurn {
 		}
 	}
 	return nil
+}
+
+// LastMoveFence returns the last fence that a move took, or nil. A recovery stores a fence of its own
+// before it reads F(R) for the move that staged a copy, and that one names no such move.
+func (l FenceLog) LastMoveFence() *StoredTurn {
+	for _, m := range slices.Backward(l.Messages) {
+		if m.fenceOf(FenceMove) {
+			return &m
+		}
+	}
+	return nil
+}
+
+type fenceStanding struct {
+	commit  *StoredTurn
+	unknown *StoredTurn
+	fence   *StoredTurn
+}
+
+// standing reads what still closes the subject. A commit mark stands for good. Of the unknown marks the
+// last one counts, until a release names it, and that release ends each recovery's fence below it too. A
+// recovery's fence with no unknown mark is ended by the release that names it.
+func (l FenceLog) standing() fenceStanding {
+	var s fenceStanding
+	for _, m := range l.Messages {
+		switch {
+		case m.Kind == TurnCommit:
+			s.commit = &m
+		case m.Kind == TurnUnknown:
+			s.unknown = &m
+		case m.fenceOf(FenceRecovery):
+			s.fence = &m
+		case m.Kind == TurnRelease && s.unknown != nil && m.Releases == s.unknown.Sequence:
+			s.unknown, s.fence = nil, nil
+		case m.Kind == TurnRelease && s.unknown == nil && s.fence != nil && m.Releases == s.fence.Sequence:
+			s.fence = nil
+		}
+	}
+	return s
+}
+
+// FenceRelease is the next step of the release that opens F(R) for a role which a decision found without
+// a lease: its write, or Open once nothing that a release ends is left on the subject.
+type FenceRelease struct {
+	Open  bool
+	Write *Publish
+}
+
+// DecideMarkRelease decides the release that ends an unknown mark, or the fence of the recovery that left
+// the role undecided, from log, the leader's whole read of F(R) of role. The release names the last unknown
+// mark, or with none standing the recovery's last fence. It is conditioned on the last sequence that log
+// holds and not on the one that it names, since a last-hour turn and its release can lie above the mark; a
+// refused release is decided again from a new read. Once the stream's age has taken the mark and the fence,
+// or a release names them, the subject is Open with no write: the lease bucket's mark alone still closes
+// the role, and the caller clears it. A commit mark shows a lease, so no release opens that role, and it
+// refuses with ErrRecordState.
+func DecideMarkRelease(role string, log FenceLog, writer string) (FenceRelease, error) {
+	if err := log.check(role); err != nil {
+		return FenceRelease{}, err
+	}
+	s := log.standing()
+	names := s.unknown
+	switch {
+	case s.commit != nil:
+		return FenceRelease{}, fmt.Errorf("%w: a commit mark stands on %s at %d, and no release opens a role that has a lease", ErrRecordState, log.Subject, s.commit.Sequence)
+	case names == nil && s.fence == nil:
+		return FenceRelease{Open: true}, nil
+	case names == nil:
+		names = s.fence
+	}
+	body, err := EncodeRoleTurn(RoleTurn{Kind: TurnRelease, Writer: writer, Releases: names.Sequence})
+	if err != nil {
+		return FenceRelease{}, err
+	}
+	write := NewPublish(WriteTurnRelease, log.Subject, "", nil, body).WithExpectedLastSubjectSequence(log.Last().Sequence)
+	return FenceRelease{Write: &write}, nil
 }
 
 // ErrLeaseLost is a commit mark's attempt whose activation no longer holds the role: its lease does

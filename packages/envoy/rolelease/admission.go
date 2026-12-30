@@ -162,11 +162,14 @@ type DaemonNotice struct {
 }
 
 // ImportAnchor is an imported copy's deadline anchor: the earliest retained source occurrence, by
-// stream identity, sequence and stored time.
+// stream identity, sequence and stored time. Fence is the place on F(R) of the fence of the activation
+// that stored the copy. Fences, notices and deliveries lie in one stream, so it says without a clock which
+// of them belong to an earlier attempt of the message (StreamHistory.After).
 type ImportAnchor struct {
 	StreamID string
 	Sequence uint64
 	StoredAt time.Time
+	Fence    StreamPosition
 }
 
 // ActionKind is the kind of a legacy action.
@@ -307,7 +310,7 @@ type sendWire struct {
 	WakePending   *bool       `json:"wake_pending,omitzero"`
 	WakeID        *string     `json:"wake_id,omitzero"`
 	ReadState     *string     `json:"read_state,omitzero"`
-	Anchor        *copyWire   `json:"import_anchor,omitzero"`
+	Anchor        *anchorWire `json:"import_anchor,omitzero"`
 	Retired       *copyWire   `json:"retired_to,omitzero"`
 	Converted     *bool       `json:"converted,omitzero"`
 
@@ -593,9 +596,7 @@ func sendToWire(r SendRecord) *sendWire {
 	if r.ReadUnknown {
 		wire.ReadState = new(readStateUnknown)
 	}
-	if r.Anchor != nil {
-		wire.Anchor = copyToWire(&StoredCopy{StreamID: r.Anchor.StreamID, Sequence: r.Anchor.Sequence, StoredAt: r.Anchor.StoredAt})
-	}
+	wire.Anchor = anchorToWire(r.Anchor)
 	return wire
 }
 
@@ -663,10 +664,7 @@ func sendFromWire(c *recordCheck, w sendWire) SendRecord {
 		}
 		r.ReadUnknown = true
 	}
-	if w.Anchor != nil {
-		anchor := copyFromWire(c, "import_anchor", *w.Anchor, keepAbsent)
-		r.Anchor = &ImportAnchor{StreamID: anchor.StreamID, Sequence: anchor.Sequence, StoredAt: anchor.StoredAt}
-	}
+	r.Anchor = anchorFromWire(c, w.Anchor)
 	if w.Retired != nil {
 		r.Retired = copyFromWire(c, "retired_to", *w.Retired, keepAbsent)
 	}
@@ -964,6 +962,43 @@ func copyFromWire(c *recordCheck, member string, w copyWire, keep keepRule) *Sto
 		copy.KeepUntil = c.time(member+".keep_until", w.KeepUntil)
 	}
 	return copy
+}
+
+type anchorWire struct {
+	StreamID *string    `json:"stream_id,omitzero"`
+	Sequence *uint64    `json:"sequence,omitzero"`
+	StoredAt *string    `json:"stored_at,omitzero"`
+	Fence    *fenceWire `json:"fence,omitzero"`
+}
+
+type fenceWire struct {
+	StreamID *string `json:"stream_id,omitzero"`
+	Sequence *uint64 `json:"sequence,omitzero"`
+}
+
+func anchorToWire(a *ImportAnchor) *anchorWire {
+	if a == nil {
+		return nil
+	}
+	return &anchorWire{
+		StreamID: new(a.StreamID), Sequence: new(a.Sequence), StoredAt: new(formatFixedTime(a.StoredAt)),
+		Fence: &fenceWire{StreamID: new(a.Fence.StreamID), Sequence: new(a.Fence.Sequence)},
+	}
+}
+
+func anchorFromWire(c *recordCheck, w *anchorWire) *ImportAnchor {
+	if w == nil {
+		return nil
+	}
+	a := &ImportAnchor{
+		StreamID: c.stream("import_anchor.stream_id", w.StreamID),
+		Sequence: c.counter("import_anchor.sequence", w.Sequence, 1),
+		StoredAt: c.time("import_anchor.stored_at", w.StoredAt),
+	}
+	if c.present("import_anchor.fence", w.Fence != nil) {
+		a.Fence = StreamPosition{StreamID: c.stream("import_anchor.fence.stream_id", w.Fence.StreamID), Sequence: c.counter("import_anchor.fence.sequence", w.Fence.Sequence, 1)}
+	}
+	return a
 }
 
 func actionToWire(action *LegacyAction) *actionWire {

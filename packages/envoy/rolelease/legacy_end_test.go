@@ -455,6 +455,59 @@ func nlRotatesAPreemptedNotice(impl s3Impl) error {
 	})
 }
 
+func nlFinishesUnderAMark(impl s3Impl) error {
+	return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+		open := s3Key(2)
+		w.exec.always = rolelease.ExecutionNoResponders
+		if err := w.openAction(ctx, open, "pub-2", rolelease.ActionKeep, rolelease.CallerSession); err != nil {
+			return err
+		}
+		key, err := nlOwed(ctx, w)
+		if err != nil {
+			return err
+		}
+		put := func(active *rolelease.Active) error {
+			lease := rolelease.Lease{Generation: s3Gen, Role: recRole, Active: active, Undecided: &rolelease.Undecided{StreamID: s3MailboxStream, Sequence: 88}}
+			value, err := rolelease.EncodeLease(lease)
+			if err == nil {
+				w.leases.Put(nlLeaseRead(w).Key, value)
+			}
+			return err
+		}
+		owed, read, err := w.record(key)
+		if err := errors.Join(err, put(s2Lease(true).Active)); err != nil {
+			return err
+		}
+		leased, leasedErr := w.impl.owedNonce(key, read, nlLeaseRead(w), owed.Decision.Nonce)
+		if err := put(nil); err != nil {
+			return err
+		}
+		marked := nlLeaseRead(w)
+		ended, endErr := w.impl.endAction(open, w.entry(open), marked, rolelease.ActionRead{Complete: true, CapturedAt: time.Now()}, nil, time.Now())
+		replaced, err := w.impl.owedNonce(key, read, marked, owed.Decision.Nonce)
+		if err != nil {
+			return fmt.Errorf("a pre-empted notice under the mark: %w", err)
+		}
+		if err := w.applyOptional(ctx, replaced); err != nil {
+			return err
+		}
+		next, _, err := w.record(key)
+		if err != nil {
+			return err
+		}
+		older, olderErr := w.impl.owedNonce(key, w.entry(key), marked, next.Decision.Nonce)
+		if err := w.nlNotify(ctx, key); err != nil {
+			return fmt.Errorf("the owed notice under the mark: %w", err)
+		}
+		done, _, err := w.record(key)
+		return s3Check(err,
+			s3Expect(leased == nil && errors.Is(leasedErr, rolelease.ErrRecordState), "beside an Active lease that is undecided the record's own notice writes %t and answers %v", leased != nil, leasedErr),
+			s3Expect(ended == nil && errors.Is(endErr, rolelease.ErrRecordState), "under the mark the end of an open action writes %t and answers %v", ended != nil, endErr),
+			s3Expect(older == nil && errors.Is(olderErr, rolelease.ErrAbsenceUnconfirmed), "on a mark that is older than the record its nonce's replacement writes %t and answers %v", older != nil, olderErr),
+			s3Expect(!done.Decision.Owed && done.Decision.Nonce == next.Decision.Nonce && next.Decision.Nonce != owed.Decision.Nonce, "under the mark the loss is owed %t under the nonce %s", done.Decision.Owed, done.Decision.Nonce))
+	})
+}
+
 func nlOneOfLeaseAndDischargeWins(impl s3Impl) error {
 	var errs []error
 	for _, first := range []string{"lease", "discharge"} {
@@ -888,6 +941,7 @@ func TestALegacyActionFinishesWithNoLease(t *testing.T) {
 		{"end-beside-a-lease", nlEndMeetsALease},
 		{"absence-older-than-the-record", nlRefusesAnOlderAbsence},
 		{"preempted-notice", nlRotatesAPreemptedNotice},
+		{"under-an-undecided-mark", nlFinishesUnderAMark},
 		{"first-use-lease-races-the-discharge", nlOneOfLeaseAndDischargeWins},
 		{"settle", nlSettlesOnEvidence},
 		{"wake", nlWakesOnce},
@@ -948,6 +1002,30 @@ func TestALegacyActionFinishesWithNoLease(t *testing.T) {
 		})},
 		{"keep-the-preempted-nonce", "preempted-notice", s3With(real, func(i *s3Impl) {
 			i.owedNonce = func(string, rolelease.Entry, rolelease.LeaseRead, string) (*rolelease.Batch, error) { return nil, nil }
+		})},
+		{"hold-an-owed-notice-until-the-role-is-decided", "under-an-undecided-mark", s3With(real, func(i *s3Impl) {
+			i.owedNonce = func(key string, read rolelease.Entry, lease rolelease.LeaseRead, nonce string) (*rolelease.Batch, error) {
+				if held, err := lease.Record(); err == nil && held.State == rolelease.RecordUndecided {
+					return nil, rolelease.ErrRecordState
+				}
+				return rolelease.ReplaceOwedNonce(key, read, lease, nonce)
+			}
+		})},
+		{"end-an-action-of-an-undecided-role", "under-an-undecided-mark", s3With(real, func(i *s3Impl) {
+			i.endAction = func(key string, read rolelease.Entry, lease rolelease.LeaseRead, found rolelease.ActionRead, forward *rolelease.ForwardRead, now time.Time) (*rolelease.Batch, error) {
+				if held, err := lease.Record(); err == nil && held.State == rolelease.RecordUndecided {
+					lease = rolelease.LeaseRead{Key: lease.Key, Absent: true, UpTo: max(lease.UpTo, lease.Entry.Revision)}
+				}
+				return rolelease.EndAction(key, read, lease, found, forward, now)
+			}
+		})},
+		{"take-an-undecided-lease-for-a-bare-mark", "under-an-undecided-mark", s3With(real, func(i *s3Impl) {
+			i.owedNonce = func(key string, read rolelease.Entry, lease rolelease.LeaseRead, nonce string) (*rolelease.Batch, error) {
+				if held, err := lease.Record(); err == nil && held.Lease.Undecided != nil {
+					lease = rolelease.LeaseRead{Key: lease.Key, Absent: true, UpTo: max(lease.UpTo, lease.Entry.Revision)}
+				}
+				return rolelease.ReplaceOwedNonce(key, read, lease, nonce)
+			}
 		})},
 		{"discharge-on-the-record-as-it-stands", "first-use-lease-races-the-discharge", s3With(real, func(i *s3Impl) {
 			i.discharge = func(key string, read rolelease.Entry, lease rolelease.LeaseRead, marker, notice rolelease.MailboxCopy) (*rolelease.Batch, error) {

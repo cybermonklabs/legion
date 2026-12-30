@@ -1269,7 +1269,7 @@ func TestCloseAndStartClaimHaveOneWinner(t *testing.T) {
 }
 
 type s3Fence struct {
-	turn   func(rolelease.FenceRead, rolelease.LeaseRead, time.Time) rolelease.TurnDecision
+	turn   func(rolelease.OldPathRead, rolelease.FenceRead, rolelease.LeaseRead, time.Time) rolelease.TurnDecision
 	first  func(rolelease.FenceRead, rolelease.Listing, time.Time) rolelease.TurnDecision
 	fence  func(rolelease.FenceRead, *rolelease.Lease, string, rolelease.FenceWriter) rolelease.TurnDecision
 	mark   func(rolelease.FenceLog, rolelease.RoleRecord, string) (rolelease.MarkDecision, error)
@@ -1288,6 +1288,9 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 	turn := &rolelease.RoleTurn{Kind: rolelease.TurnTake, Writer: "listener-1", Duration: 2 * time.Second}
 	release := &rolelease.RoleTurn{Kind: rolelease.TurnRelease, Writer: "listener-1", Releases: 41}
 	marked := rolelease.FenceRead{Subject: classFenceSubject, Sequence: 43, Message: &rolelease.RoleTurn{Kind: rolelease.TurnCommit, ActivationID: recActivation}, StoredAt: at}
+	unknown := rolelease.FenceRead{Subject: classFenceSubject, Sequence: 43, Message: &rolelease.RoleTurn{Kind: rolelease.TurnUnknown, Generation: s3Gen}, StoredAt: at}
+	noKey := confirmedAbsent(rolelease.RebuiltClosedKey, 40)
+	open := rolelease.OldPathRead{Closing: noKey, Stamp: stampAt(t, servingAt(s3Gen), 30, 41)}
 	activating := &rolelease.Lease{Generation: s3Gen, Role: recRole, Activating: new(s3ListenerFree(recActivation, 7))}
 	guarded := &rolelease.Lease{Generation: s3Gen, Role: recRole, Activating: &rolelease.Activating{ActivationID: recActivation, Phase: rolelease.PhaseGuard, GuardedAt: rolelease.RecordTime(at), Recovery: &rolelease.RecoveryRef{Generation: s3Gen, RecoveryID: "advance-3"}}}
 	leaseRead := func(l rolelease.Lease) rolelease.LeaseRead {
@@ -1303,6 +1306,7 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 		return rolelease.LeaseRead{Key: key, Found: true, Entry: rolelease.Entry{Key: key, Value: value, Revision: 9}}
 	}
 	activeRead, activatingRead, guardedRead := leaseRead(s2Lease(false)), leaseRead(*activating), leaseRead(*guarded)
+	undecidedRead := leaseRead(rolelease.Lease{Generation: s3Gen, Role: recRole, Undecided: &rolelease.Undecided{StreamID: recStream, Sequence: 88}})
 	absent := rolelease.LeaseRead{Key: activeRead.Key, Absent: true}
 	vectors := map[string]string{
 		"repeat":                `{"digest":"` + recDigest + `","kind":"repeat","copy":{"stream_id":"` + recStream + `","sequence":77,"stored_at":"2026-12-24T17:33:01.762298000Z","keep_until":"2026-12-27T17:33:01.762298000Z"}}`,
@@ -1320,6 +1324,9 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 	}
 	rows := []recRow[s3Fence]{
 		{"turn-admission", func(f s3Fence) error {
+			on := func(read rolelease.FenceRead, lease rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
+				return f.turn(open, read, lease, now)
+			}
 			read := rolelease.FenceRead{Subject: classFenceSubject, Sequence: 41, Message: turn, StoredAt: at}
 			released := rolelease.FenceRead{Subject: classFenceSubject, Sequence: 42, Message: release, StoredAt: at.Add(time.Second)}
 			empty := rolelease.FenceRead{Subject: classFenceSubject, Sequence: 40}
@@ -1327,16 +1334,18 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 			elsewhere := empty
 			elsewhere.Subject = "notifications.envoy.kept.fence.INFRA.tester"
 			errs := []error{
-				s3Expect(f.turn(empty, absent, at) == rolelease.TurnDecision{Admit: true, ExpectLastSequence: 40}, "a turn over an absent lease is refused"),
-				s3Expect(f.turn(empty, deleted, at) == rolelease.TurnDecision{Admit: true, ExpectLastSequence: 40}, "a turn over a deleted lease is refused"),
-				s3Expect(!f.turn(empty, activatingRead, at).Admit, "a turn over Activating is admitted"),
-				s3Expect(!f.turn(empty, activeRead, at).Admit, "a turn over Active is admitted"),
-				s3Expect(!f.turn(read, absent, at.Add(time.Second)).Admit, "a turn over a live turn is admitted"),
-				s3Expect(f.turn(released, absent, at.Add(time.Second)) == rolelease.TurnDecision{Admit: true, ExpectLastSequence: 42}, "a turn after the release is refused"),
-				s3Expect(f.turn(read, absent, at.Add(2*time.Second)).Admit, "a turn after the live turn's end is refused"),
-				s3Expect(!f.turn(marked, absent, at.Add(time.Hour)).Admit, "a turn over a commit mark with the lease lost is admitted"),
-				s3Expect(!f.turn(empty, guardedRead, at).Admit, "a turn beside a recovery's guard is admitted"),
-				s3Expect(!f.turn(elsewhere, absent, at).Admit, "a turn on another role's fence is admitted over this role's absent lease"),
+				s3Expect(on(empty, absent, at) == rolelease.TurnDecision{Admit: true, ExpectLastSequence: 40}, "a turn over an absent lease is refused"),
+				s3Expect(on(empty, deleted, at) == rolelease.TurnDecision{Admit: true, ExpectLastSequence: 40}, "a turn over a deleted lease is refused"),
+				s3Expect(!on(empty, activatingRead, at).Admit, "a turn over Activating is admitted"),
+				s3Expect(!on(empty, activeRead, at).Admit, "a turn over Active is admitted"),
+				s3Expect(!on(read, absent, at.Add(time.Second)).Admit, "a turn over a live turn is admitted"),
+				s3Expect(on(released, absent, at.Add(time.Second)) == rolelease.TurnDecision{Admit: true, ExpectLastSequence: 42}, "a turn after the release is refused"),
+				s3Expect(on(read, absent, at.Add(2*time.Second)).Admit, "a turn after the live turn's end is refused"),
+				s3Expect(!on(marked, absent, at.Add(time.Hour)).Admit, "a turn over a commit mark with the lease lost is admitted"),
+				s3Expect(!on(unknown, absent, at.Add(time.Hour)).Admit, "a turn over an unknown mark is admitted"),
+				s3Expect(!on(empty, undecidedRead, at).Admit, "a turn of an undecided role is admitted"),
+				s3Expect(!on(empty, guardedRead, at).Admit, "a turn beside a recovery's guard is admitted"),
+				s3Expect(!on(elsewhere, absent, at).Admit, "a turn on another role's fence is admitted over this role's absent lease"),
 			}
 			for name, lease := range map[string]rolelease.LeaseRead{
 				"no read at all":              {},
@@ -1344,7 +1353,29 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 				"an unreadable lease":         {Key: absent.Key, Unreadable: true},
 				"a lease that does not parse": {Key: absent.Key, Found: true, Entry: rolelease.Entry{Key: absent.Key, Value: []byte("{}"), Revision: 9}},
 			} {
-				errs = append(errs, s3Expect(!f.turn(empty, lease, at).Admit, "a turn over %s is admitted", name))
+				errs = append(errs, s3Expect(!on(empty, lease, at).Admit, "a turn over %s is admitted", name))
+			}
+			return s3Check(errs...)
+		}},
+		{"turn-on-a-closed-path", func(f s3Fence) error {
+			empty := rolelease.FenceRead{Subject: classFenceSubject, Sequence: 40}
+			late := absent
+			late.UpTo = 60
+			var errs []error
+			for name, c := range map[string]struct {
+				path   rolelease.OldPathRead
+				lease  rolelease.LeaseRead
+				admits bool
+			}{
+				"an open path":                          {open, late, true},
+				"the closing key":                       {rolelease.OldPathRead{Closing: closingAt(t, s3Gen, 20), Stamp: open.Stamp}, late, false},
+				"a stamp that moves":                    {rolelease.OldPathRead{Closing: noKey, Stamp: stampAt(t, movingAt(s3Gen), 30, 41)}, late, false},
+				"no read of the path":                   {rolelease.OldPathRead{}, late, false},
+				"a lease of the generation before":      {rolelease.OldPathRead{Closing: noKey, Stamp: stampAt(t, servingAt(s3Gen+1), 30, 41)}, late, false},
+				"a lease from before the key's absence": {open, rolelease.LeaseRead{Key: absent.Key, Absent: true, UpTo: 39}, false},
+			} {
+				got := f.turn(c.path, empty, c.lease, at)
+				errs = append(errs, s3Expect(got.Admit == c.admits, "over %s the turn is %+v, want it admitted: %t", name, got, c.admits))
 			}
 			return s3Check(errs...)
 		}},
@@ -1378,12 +1409,14 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 				"another role's keys":                       {b: held(elsewhere...), filters: filters, admits: true},
 				"a stamp":                                   {b: held(rolelease.StampKey), filters: filters},
 				"a deleted stamp":                           {b: dropped(rolelease.StampKey), filters: filters},
+				"the closing key":                           {b: held(rolelease.RebuiltClosedKey), filters: filters},
 				"the role's lease in generation 3":          {b: held("lease.3." + recRole), filters: filters},
 				"the role's lease in generation 900":        {b: held("lease.900." + recRole), filters: filters},
 				"the role's deleted lease":                  {b: dropped("lease.3." + recRole), filters: filters},
 				"a listing behind the tail":                 {b: held(elsewhere...), filters: filters, change: func(l *rolelease.Listing) { l.LastSequence-- }},
-				"a listing that was asked for no stamp":     {b: held(rolelease.StampKey), filters: filters[1:]},
-				"a listing that was asked for no lease":     {b: held("lease.3." + recRole), filters: filters[:1]},
+				"a listing that was asked for no stamp":     {b: held(rolelease.StampKey), filters: []string{filters[0], filters[2]}},
+				"a listing that was asked for no lease":     {b: held("lease.3." + recRole), filters: filters[:2]},
+				"a listing that was asked for no key":       {b: held(rolelease.RebuiltClosedKey), filters: filters[1:]},
 				"a listing of a new bucket with no filters": {b: held()},
 			} {
 				listing, err := c.b.List(ctx, c.filters...)
@@ -1411,6 +1444,7 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 				s3Expect(!f.first(taken, fresh, at.Add(time.Second)).Admit, "a turn over a live turn is admitted before the stamp"),
 				s3Expect(f.first(taken, fresh, at.Add(2*time.Second)) == rolelease.TurnDecision{Admit: true, ExpectLastSequence: 41}, "a turn after the live turn's end is refused before the stamp"),
 				s3Expect(!f.first(marked, fresh, at.Add(time.Hour)).Admit, "a turn over a commit mark is admitted before the stamp"),
+				s3Expect(!f.first(unknown, fresh, at.Add(time.Hour)).Admit, "a turn over an unknown mark is admitted before the stamp"),
 				s3Expect(!f.first(outside, fresh, at).Admit, "a turn on a subject that is no fence is admitted before the stamp"))...)
 		}},
 		{"fence-admission", func(f s3Fence) error {
@@ -1422,6 +1456,8 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 			return s3Check(
 				s3Expect(f.fence(over(turn), activating, recActivation, rolelease.FenceMove) == admitted, "the move's fence over a live turn is refused"),
 				s3Expect(!f.fence(marked, activating, recActivation, rolelease.FenceMove).Admit, "a move's fence over a commit mark is admitted"),
+				s3Expect(!f.fence(unknown, activating, recActivation, rolelease.FenceMove).Admit, "a move's fence over an unknown mark is admitted"),
+				s3Expect(f.fence(unknown, guarded, recActivation, rolelease.FenceRecovery).Admit, "a guarded recovery's fence over an unknown mark is refused"),
 				s3Expect(!f.fence(over(turn), activating, recOtherMove, rolelease.FenceMove).Admit, "a fence of another activation is admitted"),
 				s3Expect(!f.fence(over(turn), nil, recActivation, rolelease.FenceMove).Admit && !f.fence(over(turn), active, recActivation, rolelease.FenceMove).Admit, "a move's fence with no Activating value of its own is admitted"),
 				s3Expect(!f.fence(over(turn), guarded, recActivation, rolelease.FenceMove).Admit && !f.fence(over(turn), activating, recActivation, rolelease.FenceRecovery).Admit, "a move and a recovery take each other's fence"),
@@ -1497,38 +1533,71 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 	}
 	faults := []recFault[s3Fence]{
 		{"admit-over-activating", "turn-admission", real.with(func(f *s3Fence) {
-			f.turn = func(r rolelease.FenceRead, l rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
+			f.turn = func(p rolelease.OldPathRead, r rolelease.FenceRead, l rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
 				if held, err := l.Record(); err == nil && held.Lease.Activating != nil {
 					l = absent
 				}
-				return rolelease.DecideTurn(r, l, now)
+				return rolelease.DecideTurn(p, r, l, now)
 			}
 		})},
 		{"admit-on-a-lease-that-was-not-read", "turn-admission", real.with(func(f *s3Fence) {
-			f.turn = func(r rolelease.FenceRead, l rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
+			f.turn = func(p rolelease.OldPathRead, r rolelease.FenceRead, l rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
 				if _, err := l.Record(); err != nil {
 					l = absent
 				}
-				return rolelease.DecideTurn(r, l, now)
+				return rolelease.DecideTurn(p, r, l, now)
 			}
 		})},
 		{"admit-on-another-roles-absence", "turn-admission", real.with(func(f *s3Fence) {
-			f.turn = func(r rolelease.FenceRead, l rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
+			f.turn = func(p rolelease.OldPathRead, r rolelease.FenceRead, l rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
 				r.Subject = classFenceSubject
-				return rolelease.DecideTurn(r, l, now)
+				return rolelease.DecideTurn(p, r, l, now)
 			}
 		})},
 		{"admit-over-a-live-turn", "turn-admission", real.with(func(f *s3Fence) {
-			f.turn = func(r rolelease.FenceRead, l rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
-				return rolelease.DecideTurn(r, l, now.Add(time.Hour))
+			f.turn = func(p rolelease.OldPathRead, r rolelease.FenceRead, l rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
+				return rolelease.DecideTurn(p, r, l, now.Add(time.Hour))
 			}
 		})},
 		{"admit-a-turn-over-a-mark", "turn-admission", real.with(func(f *s3Fence) {
-			f.turn = func(r rolelease.FenceRead, l rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
+			f.turn = func(p rolelease.OldPathRead, r rolelease.FenceRead, l rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
 				if r.Message != nil && r.Message.Kind == rolelease.TurnCommit {
 					r.Message = nil
 				}
-				return rolelease.DecideTurn(r, l, now)
+				return rolelease.DecideTurn(p, r, l, now)
+			}
+		})},
+		{"admit-a-turn-over-an-unknown-mark", "turn-admission", real.with(func(f *s3Fence) {
+			f.turn = func(p rolelease.OldPathRead, r rolelease.FenceRead, l rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
+				if r.Message != nil && r.Message.Kind == rolelease.TurnUnknown {
+					r.Message = nil
+				}
+				return rolelease.DecideTurn(p, r, l, now)
+			}
+		})},
+		{"keep-an-undecided-role-closed-by-its-unknown-mark-alone", "turn-admission", real.with(func(f *s3Fence) {
+			f.turn = func(p rolelease.OldPathRead, r rolelease.FenceRead, l rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
+				if held, err := l.Record(); err == nil && held.State == rolelease.RecordUndecided {
+					l = absent
+				}
+				return rolelease.DecideTurn(p, r, l, now)
+			}
+		})},
+		{"take-a-turn-on-a-closed-path", "turn-on-a-closed-path", real.with(func(f *s3Fence) {
+			f.turn = func(_ rolelease.OldPathRead, r rolelease.FenceRead, l rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
+				return rolelease.DecideTurn(open, r, l, now)
+			}
+		})},
+		{"take-a-lease-read-of-any-age", "turn-on-a-closed-path", real.with(func(f *s3Fence) {
+			f.turn = func(p rolelease.OldPathRead, r rolelease.FenceRead, l rolelease.LeaseRead, now time.Time) rolelease.TurnDecision {
+				l.UpTo = 0
+				return rolelease.DecideTurn(p, r, l, now)
+			}
+		})},
+		{"admit-beside-the-closing-key", "turn-before-the-stamp", real.with(func(f *s3Fence) {
+			f.first = func(r rolelease.FenceRead, l rolelease.Listing, now time.Time) rolelease.TurnDecision {
+				l.Entries = slices.DeleteFunc(slices.Clone(l.Entries), func(e rolelease.Entry) bool { return e.Key == rolelease.RebuiltClosedKey })
+				return rolelease.DecideTurnBeforeStamp(r, l, now)
 			}
 		})},
 		{"count-a-marker-as-no-generation", "turn-before-the-stamp", real.with(func(f *s3Fence) {
@@ -1545,7 +1614,7 @@ func TestRoleFenceTurnAndBinding(t *testing.T) {
 		})},
 		{"admit-beside-a-lease-with-no-stamp", "turn-before-the-stamp", real.with(func(f *s3Fence) {
 			f.first = func(r rolelease.FenceRead, l rolelease.Listing, now time.Time) rolelease.TurnDecision {
-				l.Entries = slices.DeleteFunc(slices.Clone(l.Entries), func(e rolelease.Entry) bool { return e.Key != rolelease.StampKey })
+				l.Entries = slices.DeleteFunc(slices.Clone(l.Entries), func(e rolelease.Entry) bool { return strings.HasPrefix(e.Key, "lease.") })
 				return rolelease.DecideTurnBeforeStamp(r, l, now)
 			}
 		})},

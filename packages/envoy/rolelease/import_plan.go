@@ -27,15 +27,18 @@ type ImportCandidate struct {
 }
 
 // ImportPlanInput supplies complete retained records and copies for one role's import scan by
-// ActivationID: Copies is one mailbox read, markers included. Lease is read again for each plan and
-// holds the activation, as Activating or as its pending import. Restored is a recovery's import into a
-// lease that a restore brought back, which names no activation of the recovery yet: the recovery's pin
-// shows that it stands.
+// ActivationID: Copies is one mailbox read, markers included, and Records is whole for the role
+// (RoleFilters). Lease is read again for each plan and holds the activation, as Activating or as its
+// pending import. Restored is a recovery's import into a lease that a restore brought back, which names no
+// activation of the recovery yet: the recovery's pin shows that it stands. Fence is the place of a
+// recovery's own fence, which its guard does not name. A move's is the one that its quiesced lease
+// acknowledges, whatever Fence says.
 type ImportPlanInput struct {
 	Generation   uint64
 	ActivationID string
 	Lease        RoleRecord
 	Restored     bool
+	Fence        StreamPosition
 	Candidates   []ImportCandidate
 	Records      Listing
 	Copies       []MailboxCopy
@@ -56,9 +59,12 @@ type ImportPlanInput struct {
 // another activation may have stored this message since, so the caller plans again from a new read, of
 // the lease too, and never replaces Predecessor alone. PlanImports refuses where the activation has
 // ended, and the import is then over with nothing stored.
+//
+// Fence is the place of the activation's own fence, which the copy's anchor names.
 type PlannedImport struct {
 	Candidate     ImportCandidate
 	ActivationID  string
+	Fence         StreamPosition
 	PublicationID string
 	Key           string
 	Predecessor   uint64
@@ -99,6 +105,8 @@ func importOccurrences(e ImportEvidence) (ImportFields, ImportOccurrence, []Impo
 		case o.Left == ImportEnded && (o.Kind == OccurrenceForward || !o.EndRead || o.EndSequence == 0 || o.EndSequence > MaxCounter):
 			return ImportFields{}, ImportOccurrence{}, nil, ErrIncompleteEvidence
 		case o.Left != "" && o.Left != ImportWithdrawn && o.Left != ImportEnded:
+			return ImportFields{}, ImportOccurrence{}, nil, ErrIncompleteEvidence
+		case !o.DeliveryRead && o.DeliverySequence != 0 || o.DeliverySequence > MaxCounter:
 			return ImportFields{}, ImportOccurrence{}, nil, ErrIncompleteEvidence
 		}
 		eligible = eligible || o.Left == ""
@@ -158,7 +166,7 @@ type importRetainedSend struct {
 type importRetained struct {
 	records  []importRetainedSend
 	groups   []ImportGroup
-	disposed map[uint64]bool
+	excluded map[uint64]bool
 }
 
 func readImportRetained(in ImportPlanInput) (importRetained, error) {
@@ -166,7 +174,11 @@ func readImportRetained(in ImportPlanInput) (importRetained, error) {
 	if err != nil {
 		return importRetained{}, err
 	}
-	held, present := importRetained{disposed: map[uint64]bool{}}, map[string]bool{}
+	copied, err := ReadCopyRecords(in.Generation, lease.Role, in.Records)
+	if err != nil {
+		return importRetained{}, err
+	}
+	held, present := importRetained{excluded: map[uint64]bool{}}, map[string]bool{}
 	for _, entry := range in.Records.Entries {
 		info, err := ParseKey(entry.Key)
 		if err != nil {
@@ -196,7 +208,7 @@ func readImportRetained(in ImportPlanInput) (importRetained, error) {
 			if err != nil {
 				return importRetained{}, err
 			}
-			held.disposed[info.Sequence] = index.Disposed
+			held.excluded[info.Sequence] = index.Disposed
 		case KindImportGroup:
 			if info.Generation != in.Generation {
 				continue
@@ -211,6 +223,13 @@ func readImportRetained(in ImportPlanInput) (importRetained, error) {
 	for _, copy := range in.Copies {
 		project, ok := copyProjectOf(lease.Role, copy)
 		if !ok {
+			continue
+		}
+		switch own, err := copied.Of(copy); {
+		case err != nil:
+			return importRetained{}, err
+		case own != nil:
+			held.excluded[copy.Sequence] = true
 			continue
 		}
 		key, send, err := readRoleCopy(in.Generation, lease.Role, project, copy)
@@ -293,7 +312,7 @@ func importNames(send SendRecord, copy MailboxCopy) bool {
 	return original != nil && importCopyAt([]MailboxCopy{copy}, *original) != nil
 }
 
-func importTarget(in ImportPlanInput, p PlannedImport, disposed map[uint64]bool) *StoredCopy {
+func importTarget(in ImportPlanInput, p PlannedImport, excluded map[uint64]bool) *StoredCopy {
 	if p.Join {
 		if original := p.Existing.OriginalCopy(); original != nil {
 			return original
@@ -304,7 +323,7 @@ func importTarget(in ImportPlanInput, p PlannedImport, disposed map[uint64]bool)
 	var target *StoredCopy
 	for _, c := range in.Copies {
 		project, ok := copyProjectOf(send.Role, c)
-		if !ok || project != send.Project || c.PublicationID != p.PublicationID || disposed[c.Sequence] ||
+		if !ok || project != send.Project || c.PublicationID != p.PublicationID || excluded[c.Sequence] ||
 			importPassed(in.Lease, project, c.Sequence) || !importTakes(in.ActivationID, c, p.Existing) {
 			continue
 		}
@@ -315,7 +334,16 @@ func importTarget(in ImportPlanInput, p PlannedImport, disposed map[uint64]bool)
 	return target
 }
 
-// PlanImports selects retained associations before allocating sender-key collision identities.
+func (in ImportPlanInput) fence() StreamPosition {
+	if a := in.Lease.Lease.Activating; a != nil && a.Quiesced != nil {
+		return a.Quiesced.FenceAck
+	}
+	return in.Fence
+}
+
+// PlanImports selects retained associations before allocating sender-key collision identities. A copy with
+// a record of its own (CopyRecord) reaches nobody, whatever that record says: no plan reads it, joins it or
+// binds it, and an original of its message is imported as a copy of its own.
 func PlanImports(in ImportPlanInput) ([]PlannedImport, error) {
 	if in.Generation == 0 || !isNonce(in.ActivationID) {
 		return nil, ErrInvalidRequest
@@ -358,7 +386,7 @@ func PlanImports(in ImportPlanInput) ([]PlannedImport, error) {
 	}
 	plans := make([]PlannedImport, 0, len(candidates))
 	for _, c := range candidates {
-		p := PlannedImport{Candidate: c.value, ActivationID: in.ActivationID}
+		p := PlannedImport{Candidate: c.value, ActivationID: in.ActivationID, Fence: in.fence()}
 		var matched *ImportGroup
 		for _, g := range held.groups {
 			if !sameImportGroup(c.value.Evidence, g) {
@@ -411,7 +439,7 @@ func PlanImports(in ImportPlanInput) ([]PlannedImport, error) {
 		if p.Join && p.Existing.Copy == nil {
 			p.Group = nil
 		}
-		p.Target = importTarget(in, p, held.disposed)
+		p.Target = importTarget(in, p, held.excluded)
 		used[p.PublicationID] = true
 		plans = append(plans, p)
 	}
@@ -446,7 +474,7 @@ func (p PlannedImport) Copy(mailboxStreamID string) (Publish, error) {
 	if origin == "" {
 		origin = first.Subject
 	}
-	d := ImportDecision{Anchor: ImportAnchor{StreamID: first.StreamID, Sequence: first.Sequence, StoredAt: first.StoredAt}, OriginSubject: origin}
+	d := ImportDecision{Anchor: ImportAnchor{StreamID: first.StreamID, Sequence: first.Sequence, StoredAt: first.StoredAt, Fence: p.Fence}, OriginSubject: origin}
 	send := p.Candidate.Send
 	send.PublicationID = p.PublicationID
 	return d.Copy(send, p.ActivationID, mailboxStreamID, p.Predecessor)

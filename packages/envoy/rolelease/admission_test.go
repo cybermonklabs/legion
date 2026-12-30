@@ -97,7 +97,7 @@ func TestAStagedImportRecordKeepsOnlyTheEndsOfAStage(t *testing.T) {
 	staged := storedSend()
 	staged.Caller, staged.StatedSender, staged.ReadUnknown, staged.WakePending, staged.WakeID = nil, "", true, false, ""
 	staged.OriginSubject = importSubject
-	staged.Anchor = &rolelease.ImportAnchor{StreamID: recOtherStream, Sequence: 12, StoredAt: recAt(-60 * time.Hour)}
+	staged.Anchor = &rolelease.ImportAnchor{StreamID: recOtherStream, Sequence: 12, StoredAt: recAt(-60 * time.Hour), Fence: rolelease.StreamPosition{StreamID: recOtherStream, Sequence: 57}}
 	staged.StagedBy, staged.StageDebt = recActivation, true
 	expired := staged
 	expired.Decision = &rolelease.SendDecision{Reason: rolelease.NoticeExpired, Nonce: leaseNonce, ReadState: rolelease.ReadUnknown, Owed: true}
@@ -230,7 +230,7 @@ func sendForms() []sendForm {
 	imported := storedSend()
 	imported.Caller, imported.StatedSender, imported.ReadUnknown, imported.WakePending, imported.WakeID = nil, "", true, false, ""
 	imported.OriginSubject = importSubject
-	imported.Anchor = &rolelease.ImportAnchor{StreamID: recOtherStream, Sequence: 12, StoredAt: recAt(-60 * time.Hour)}
+	imported.Anchor = &rolelease.ImportAnchor{StreamID: recOtherStream, Sequence: 12, StoredAt: recAt(-60 * time.Hour), Fence: rolelease.StreamPosition{StreamID: recOtherStream, Sequence: 57}}
 	direct := canonicalSend()
 	direct.Route, direct.OriginSubject = rolelease.RouteDirect, recDirectOrigin
 	retired := keep
@@ -687,6 +687,8 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("open-action-with-an-answer", formKeys["converted-to-canonical"], string(recSet(t, forms["converted-to-canonical"], "send.converted", false)))
 		admissions.malformed("keep-deadline-on-a-retirement", formKeys["legacy-keep-retired"], string(recSet(t, forms["legacy-keep-retired"], "send.retired_to.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
 		admissions.malformed("keep-deadline-on-an-import-anchor", formKeys["imported-read-unknown"], string(recSet(t, importedValue, "send.import_anchor.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
+		admissions.malformed("import-anchor-without-its-fence", formKeys["imported-read-unknown"], string(recSet(t, importedValue, "send.import_anchor.fence", recDelete)))
+		admissions.malformed("import-anchor-with-a-fence-at-0", formKeys["imported-read-unknown"], string(recSet(t, importedValue, "send.import_anchor.fence.sequence", 0)))
 		admissions.malformed("keep-deadline-in-seconds", formKeys["legacy-keep-bound-copy"], string(recSet(t, forms["legacy-keep-bound-copy"], "send.copy.keep_until", "2026-12-27T17:33:01Z")))
 		admissions.malformed("imported-record-under-its-ids-control-key", rolelease.AdmissionKey(3, rolelease.ControlKeyHash("pub-imported-read-unknown")), string(importedValue))
 		admissions.malformed("no-notice-source-on-a-stored-record", storedKey, string(recSet(t, storedValue, "send.notice_source", recDelete)))
@@ -728,7 +730,7 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("a-bound-record-with-a-decision", joinedKey, string(recSet(t, joined, "send.decision", map[string]any{"reason": "expired", "nonce": leaseNonce, "read_state": "unread", "owed": true})))
 		admissions.malformed("a-bound-record-with-a-notice-source", joinedKey, string(recSet(t, joined, "send.notice_source", map[string]any{"event_id": "e-1", "source": "dispatch", "naming": map[string]any{"form": "dispatch_event"}})))
 		admissions.malformed("a-bound-record-with-a-stage", joinedKey, string(recSet(t, joined, "send.staged_by", recActivation)))
-		admissions.malformed("a-bound-record-with-an-import-anchor", rolelease.AdmissionKey(3, rolelease.ImportedKeyHash("pub-bound-to-an-owner")), string(recSet(t, recSet(t, joined, "send.caller", recDelete), "send.import_anchor", coordinate)))
+		admissions.malformed("a-bound-record-with-an-import-anchor", rolelease.AdmissionKey(3, rolelease.ImportedKeyHash("pub-bound-to-an-owner")), string(recSet(t, recSet(t, recSet(t, joined, "send.caller", recDelete), "send.import_anchor", coordinate), "send.import_anchor.fence", map[string]any{"stream_id": recOtherStream, "sequence": 57})))
 		admissions.malformed("a-binding-with-no-group", joinedKey, string(recSet(t, joined, "send.binding.group_id", recDelete)))
 		admissions.malformed("a-binding-with-a-short-owner", joinedKey, string(recSet(t, joined, "send.binding.owner", "c0ffee00")))
 		admissions.malformed("a-binding-with-no-target", joinedKey, string(recSet(t, joined, "send.binding.target", recDelete)))
@@ -896,10 +898,11 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		}{
 			{"turn", rolelease.RoleTurn{Kind: rolelease.TurnTake, Writer: "listener-a/executor", Duration: 1500 * time.Millisecond}},
 			{"release", rolelease.RoleTurn{Kind: rolelease.TurnRelease, Writer: "listener-a/executor", Releases: 41}},
-			{"fence", rolelease.RoleTurn{Kind: rolelease.TurnFence, ActivationID: recActivation}},
+			{"fence", rolelease.FenceTurn(rolelease.FenceMove, recActivation)},
 			{"commit", rolelease.RoleTurn{Kind: rolelease.TurnCommit, ActivationID: recActivation}},
 			{"commit-of-a-recovery", rolelease.RoleTurn{Kind: rolelease.TurnCommit, Generation: 5}},
 			{"unknown", rolelease.RoleTurn{Kind: rolelease.TurnUnknown, Generation: rolelease.MaxGeneration}},
+			{"fence-of-a-recovery", rolelease.FenceTurn(rolelease.FenceRecovery, recActivation)},
 		} {
 			data, err := rolelease.EncodeRoleTurn(named.turn)
 			turns.valid(named.name, "", data, err)
@@ -910,7 +913,9 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		turns.malformed("turn-without-writer", "", string(recSet(t, turn, "writer", recDelete)))
 		turns.malformed("turn-naming-a-release", "", string(recSet(t, turn, "releases", 3)))
 		turns.malformed("release-without-turn", "", string(recSet(t, []byte(turns.Valid[1].Value), "releases", recDelete)))
-		turns.malformed("fence-with-writer", "", string(recSet(t, []byte(turns.Valid[2].Value), "writer", "x")))
+		turns.malformed("fence-without-writer", "", string(recSet(t, []byte(turns.Valid[2].Value), "writer", recDelete)))
+		turns.malformed("fence-of-another-writer", "", string(recSet(t, []byte(turns.Valid[2].Value), "writer", "listener-a/executor")))
+		turns.malformed("commit-with-writer", "", string(recSet(t, []byte(turns.Valid[3].Value), "writer", string(rolelease.FenceMove))))
 		turns.malformed("fence-of-a-generation", "", string(recSet(t, recSet(t, []byte(turns.Valid[2].Value), "activation_id", recDelete), "generation", 5)))
 		turns.malformed("turn-of-a-generation", "", string(recSet(t, turn, "generation", 5)))
 		turns.malformed("release-of-a-generation", "", string(recSet(t, []byte(turns.Valid[1].Value), "generation", 5)))

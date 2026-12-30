@@ -68,15 +68,18 @@ func importGroupDebt(group ImportGroup, snapshot importSnapshot) bool {
 // Only then does Copies name it, and a delete that is executed late, by whatever helper, removes
 // nothing that a move took. Once the copies are gone, Write deletes the exact inactive key revisions,
 // the claims included: a mailbox read that did not reach a claimed copy does not show it gone.
-// Debt records and their original-association groups survive until their loss has been decided.
+// A debt keeps its record, its import group and its copy until its loss has been decided: the copy alone
+// can say who is owed the notice, should the bucket be lost first. DeliverCopy withholds it meanwhile.
 //
-// A stage of the activation itself goes the same way where the old path ended the message: read.Lanes
-// holds an exact end notice for every attempt that the scan or an import group of the listing names, and
-// no live occurrence. Its sender was told, so nobody may receive it any more, and ImportCommitOps refuses
-// while the stage is left. Those notices discharge a record that owed its report too. It ends as lost with
-// nothing owed, so a retry gets that answer. An attempt that left the lanes with no end was told to
-// nobody, so the stage stays, and the message is mail until its deadline. A forward gets no end notice of
-// its own, so none is asked of it.
+// A stage of the activation itself goes the same way where the old path ended the message: read.Lanes holds
+// an exact end notice after the fence of the activation that stored the copy (stagedMessage.look), and no
+// occurrence that stands. Its sender was told, so nobody may receive it any more, and ImportCommitOps refuses
+// while the stage is left. That notice discharges a record that owed its report too. It ends as lost with
+// nothing owed, so a retry gets that answer. A notice before the fence is an earlier attempt's, so the stage
+// stays, and the message is mail until its deadline.
+//
+// A copy with a record of its own (CopyRecord) is passed over, with every key that names it: that record
+// alone says when the copy goes, and only its bytes can say who is owed a notice.
 //
 // One answer deletes at most what one batch holds beside the lease and a recovery's pin, and first the
 // index entries, which only the stage's other keys lead to, so the caller decides again on a new read
@@ -112,11 +115,22 @@ func decideDisposal(lease RoleRecord, activation string, read ImportStageRead, p
 	var targets []StoredCopy
 	inactiveAdmissions := map[string]bool{}
 	inactiveTargets := map[uint64]bool{}
-	var keys []KeyOp
+	var keys, sendKeys []KeyOp
 	for _, s := range snapshot.sends {
-		ended, err := snapshot.endedWithoutCommit(read, s.send.Anchor, s.send.OriginalCopy())
-		if err != nil {
-			return StageDisposal{}, err
+		if s.send.StageDebt && s.send.Decision == nil && s.send.StagedBy != activation && s.send.Copy != nil {
+			preservedAdmissions[s.entry.Key] = true
+			preservedCopies = append(preservedCopies, *s.send.Copy)
+		}
+	}
+	for _, s := range snapshot.sends {
+		if s.send.Copy != nil && snapshot.hasRecord(*s.send.Copy) {
+			continue
+		}
+		ended := false
+		if s.send.Anchor != nil {
+			if ended, err = snapshot.endedWithoutCommit(read, stagedMessageOf(s.send)); err != nil {
+				return StageDisposal{}, err
+			}
 		}
 		if !ended && preservedAdmissions[s.entry.Key] && !(s.send.Copy != nil && disposed[s.send.Copy.Sequence]) {
 			continue
@@ -132,16 +146,19 @@ func decideDisposal(lease RoleRecord, activation string, read ImportStageRead, p
 		switch {
 		case s.send.Decision != nil:
 		case !s.send.StageDebt:
-			keys = append(keys, DeleteOp(s.entry.Key, s.entry.Revision))
+			sendKeys = append(sendKeys, DeleteOp(s.entry.Key, s.entry.Revision))
 		case s.send.StagedBy == endedStage:
 			op, err := dischargeStage(s.entry, s.send)
 			if err != nil {
 				return StageDisposal{}, err
 			}
-			keys = append(keys, op)
+			sendKeys = append(sendKeys, op)
 		}
 	}
 	for _, g := range snapshot.groups {
+		if snapshot.hasRecord(g.group.Target) {
+			continue
+		}
 		ended, err := snapshot.groupEnded(read, g.group)
 		if err != nil {
 			return StageDisposal{}, err
@@ -160,6 +177,8 @@ func decideDisposal(lease RoleRecord, activation string, read ImportStageRead, p
 			keys = append(keys, DeleteOp(g.entry.Key, g.entry.Revision))
 		}
 	}
+	// A group shows its end by the fence that its target's record names, so no batch deletes the record first.
+	keys = append(keys, sendKeys...)
 	for _, c := range snapshot.coverage {
 		if c.coverage.StagedBy != "" && c.coverage.StagedBy != activation && !lease.Commits(c.coverage.StagedBy) {
 			keys = append(keys, DeleteOp(c.entry.Key, c.entry.Revision))
@@ -171,19 +190,27 @@ func decideDisposal(lease RoleRecord, activation string, read ImportStageRead, p
 		}
 	}
 	for _, c := range read.Copies {
-		if _, ok := copyProjectOf(snapshot.role, c); !ok {
+		target := StoredCopy{StreamID: storedStreamID(c), Sequence: c.Sequence, StoredAt: c.StoredAt}
+		if _, ok := copyProjectOf(snapshot.role, c); !ok || snapshot.hasRecord(target) {
 			continue
 		}
 		_, wrapper, err := DecodeStoredRoleCopy(c.Body)
 		if err != nil {
 			return StageDisposal{}, err
 		}
-		target := StoredCopy{StreamID: storedStreamID(c), Sequence: c.Sequence, StoredAt: c.StoredAt}
-		ended, err := snapshot.endedWithoutCommit(read, wrapper.Anchor, &target)
+		if wrapper.Anchor == nil {
+			continue
+		}
+		project, _ := copyProjectOf(snapshot.role, c)
+		_, send, err := readRoleCopy(snapshot.generation, snapshot.role, project, c)
 		if err != nil {
 			return StageDisposal{}, err
 		}
-		if wrapper.Anchor == nil || read.Proved && !ended && !disposed[c.Sequence] {
+		ended, err := snapshot.endedWithoutCommit(read, stagedMessageOf(send))
+		if err != nil {
+			return StageDisposal{}, err
+		}
+		if read.Proved && !ended && !disposed[c.Sequence] {
 			continue
 		}
 		if !preserved(target) && !stageTargetTaken(lease, activation, snapshot, target) {
@@ -215,6 +242,10 @@ func decideDisposal(lease RoleRecord, activation string, read ImportStageRead, p
 	if len(out.Copies) != 0 {
 		return out, nil
 	}
+	recorded := map[uint64]bool{}
+	for at := range snapshot.recorded {
+		recorded[at.Sequence] = true
+	}
 	var indexes []KeyOp
 	for _, entry := range read.Listing.Entries {
 		if entry.Deleted {
@@ -224,7 +255,7 @@ func decideDisposal(lease RoleRecord, activation string, read ImportStageRead, p
 		if err != nil {
 			return StageDisposal{}, err
 		}
-		if info.Generation != snapshot.generation || info.Kind != KindIndex || info.Role != snapshot.role {
+		if info.Generation != snapshot.generation || info.Kind != KindIndex || info.Role != snapshot.role || recorded[info.Sequence] {
 			continue
 		}
 		index, err := DecodeIndexEntry(entry.Key, entry.Value)
