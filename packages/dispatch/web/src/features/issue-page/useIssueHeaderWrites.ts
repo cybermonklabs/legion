@@ -56,6 +56,7 @@ export interface IssueHeaderWrites {
   readonly labels: KeyedWriteResult<Issue, IssueLabelsSave, unknown>;
   readonly pin: KeyedWriteResult<UserIssueState, IssuePinSave, PinRollback>;
   readonly pinGuard: SubmitGuard;
+  readonly togglePin: () => void;
   readonly releaseClaim: KeyedWriteResult<Issue, string, unknown>;
   readonly pendingStatus: string | undefined;
   readonly statusSaving: boolean;
@@ -216,6 +217,8 @@ export function useIssueHeaderWrites(
     requestStatus,
     statusMove,
     statusSaving,
+    togglePin: () =>
+      pinGuard.guard(() => pin.mutate({ issueKey: issue.key, pinned: !state.pinned })),
     titleRefusal:
       updateIssue.isError &&
       updateIssue.variables?.input.title !== undefined &&

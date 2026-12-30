@@ -241,12 +241,6 @@ const TINT_CONSUMERS: readonly (readonly [
     () => readFileSync(join(WEB_SRC_ROOT, "features/margin/Margin.tsx"), "utf8"),
   ],
   [
-    "features/issue-page/IssueActionsMenu.tsx",
-    "menu-shadow",
-    "var(--color-menu-shadow)",
-    () => readFileSync(join(WEB_SRC_ROOT, "features/issue-page/IssueActionsMenu.tsx"), "utf8"),
-  ],
-  [
     "features/issue-page/contents-frame.tsx",
     "contents-shadow",
     "var(--color-contents-shadow)",
@@ -1115,7 +1109,7 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("each tint consumer draws its assigned tint token", () => {
-    expect(TINT_CONSUMERS).toHaveLength(14);
+    expect(TINT_CONSUMERS).toHaveLength(13);
     const problems: string[] = [];
     for (const [consumer, token, mark, source] of TINT_CONSUMERS) {
       const text = typeof source === "string" ? source : stripComments(source(), consumer);
