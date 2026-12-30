@@ -55,6 +55,18 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
+func cutPackGitConfig(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	hook := filepath.Join(dir, "cut-pack")
+	writeExecutable(t, hook, "#!/bin/sh\n\"$@\" | head -c 20\n")
+	config := filepath.Join(dir, "gitconfig")
+	if err := os.WriteFile(config, []byte("[uploadpack]\n\tpackObjectsHook = "+hook+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return "GIT_CONFIG_GLOBAL=" + config
+}
+
 const testInstallationToken = "test-installation-token"
 
 func fetchRequest(t *testing.T) FetchRequest {
