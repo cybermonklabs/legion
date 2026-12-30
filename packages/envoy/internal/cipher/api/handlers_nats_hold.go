@@ -70,10 +70,7 @@ func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller,
 		s.refuseHoldCaller(w, "verify the operator's platform token", err)
 		return caller{}, false
 	}
-	if s.refuseEndedCaller(w, r, verified) {
-		return caller{}, false
-	}
-	return caller{operator: verified.Account.Address}, true
+	return s.admitOperator(w, r, verified)
 }
 
 func (h NATSHold) namesOperator(c identity.Caller) bool {
@@ -137,8 +134,8 @@ func holdRowAnswer(row natshold.Row) holdRow {
 // operator's client read it, and what was refused, with the hold row it was refused against.
 type holdRefusal struct {
 	// The refusal's code: bad_request, too_large, bad_signature, bad_transition, not_operator,
-	// no_row, gen_mismatch, hold_mismatch, row_exists, below_floor, clock_skew, kubernetes_account,
-	// cut_off or issuer_unavailable.
+	// service_ended, no_row, gen_mismatch, hold_mismatch, row_exists, below_floor, clock_skew,
+	// kubernetes_account, cut_off or issuer_unavailable.
 	Error string `json:"error"`
 	// What was refused.
 	Message string `json:"message"`

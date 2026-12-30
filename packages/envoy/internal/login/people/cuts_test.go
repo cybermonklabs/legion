@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/login/people"
 	"github.com/sjawhar/envoy/internal/login/people/rights"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 const nightlyJob = "example-org/example-repo/nightly.yaml@refs/heads/main"
@@ -125,6 +126,7 @@ func TestLossResolutionUsesAdmittedAuthority(t *testing.T) {
 		{"P-lost", people.KindProject, "lost", []string{list(lists["lost"])}, true},
 		{"Q-kept", people.KindProject, "q-only", []string{list(lists["q-only"])}, false},
 		{"other-person-P-kept", people.KindProject, "kept", []string{list(lists["kept"])}, false},
+		{"kept-beside-its-login-level", people.KindProject, "kept", []string{natslevel.Tag(natslevel.Newest()), list(lists["kept"])}, false},
 		{"unnamed-job", people.KindProject, "job", []string{list(lists["job"])}, true},
 		{"named-job", people.KindProject, "named-job", []string{list(lists["named-job"])}, false},
 		{"machines-own-service-that-P-names", people.KindProject, "named-machine", []string{list(lists["named-machine"])}, true},

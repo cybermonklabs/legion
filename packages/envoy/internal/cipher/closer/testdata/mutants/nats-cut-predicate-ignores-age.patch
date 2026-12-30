@@ -3,12 +3,12 @@
 # must fail: TestPredicateCutLeavesStaticUsersAndNewerConnectionsAlone
 --- a/packages/envoy/internal/cipher/closer/look.go
 +++ b/packages/envoy/internal/cipher/closer/look.go
-@@ -417,7 +417,7 @@
+@@ -421,7 +421,7 @@
  	}
  	if each.SignedInBy != "" && strings.HasPrefix(each.User, sessionUserPrefix) {
  		for _, i := range l.predicates {
--			if age > l.ageAt(i, asked) && l.rows[i].Holds(Connection{User: each.User, Labels: each.Labels}) {
-+			if l.rows[i].Holds(Connection{User: each.User, Labels: each.Labels}) {
+-			if age > l.ageAt(i, asked) && l.rows[i].Holds(Connection{User: each.User, Labels: each.Tags}) {
++			if l.rows[i].Holds(Connection{User: each.User, Labels: each.Tags}) {
  				found = append(found, i)
  			}
  		}

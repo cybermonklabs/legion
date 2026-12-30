@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslevel"
 )
 
 const (
@@ -136,6 +137,7 @@ func (h *hub) judge(issuer nkeys.KeyPair, request string) (string, error) {
 	user := jwt.NewUserClaims(claims.UserNkey)
 	user.Audience = in.account
 	user.Name = in.name
+	user.Tags.Add(natslevel.Tag(natslevel.Newest()))
 	user.Tags.Add(in.labels...)
 	user.Pub.Allow.Add(in.pub...)
 	user.Sub.Allow.Add(in.sub...)

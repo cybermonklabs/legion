@@ -3,10 +3,10 @@
 # must fail: TestALookCutsWhatARowNamesAndNothingElse
 --- a/packages/envoy/internal/cipher/closer/look.go
 +++ b/packages/envoy/internal/cipher/closer/look.go
-@@ -424,7 +424,7 @@
+@@ -428,7 +428,7 @@
  	}
- 	for _, label := range each.Labels {
- 		for _, i := range l.byLabel[label] {
+ 	for _, tag := range each.Tags {
+ 		for _, i := range l.byLabel[tag] {
 -			if age > l.rows[i].Age {
 +			if age > l.rows[i].Age || true {
  				found = append(found, i)
