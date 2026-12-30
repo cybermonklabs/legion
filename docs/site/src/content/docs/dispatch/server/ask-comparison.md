@@ -52,8 +52,10 @@ A comparison with 20 earlier questions reserves about 18,000 tokens: about 15,00
 So set `DISPATCH_ASK_COMPARE_MODEL_TOKENS_PER_MINUTE` to at least 18,000 times the questions of your busiest minute.
 Where the setting is too small, a comparison waits for its turn inside its 15 seconds, and more questions are created without one, for the reason `time`.
 
-Rewrite, Define and the command bar can use the same model at the same provider.
-Each has its own setting and none knows of the others, so the provider's quota must cover their sum.
+Rewrite, Define and the command bar can use the same model.
+Dispatch then paces them all together, at the largest of their limits, so a caller with a large limit can hold back the comparison.
+To keep the comparison's part, give the model a quota in `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` that is at least the sum of all their limits.
+Each process paces its own calls, so the provider must allow that quota once for each process.
 
 ### The record
 
@@ -87,15 +89,18 @@ A `not_made` row has one of these reasons:
   `id` is the row's.
   A comparison has a second line where the create changed its outcome, as from `no_match` to `not_made` for a result that the command could not read: the last line is the row's.
 
-- `dispatch: an ask comparison failed` gives the error behind the reasons `search` and `model`.
+- `dispatch: an ask comparison failed` gives the error behind the reasons `search` and `model`, and behind a `time` that the quota caused.
 
 - `dispatch: could not save the outcome of an ask comparison` means that the database took no result.
   The command then waits out its 15 seconds and creates the question.
 
+- `dispatch: could not tie an ask comparison to its question` means that the question was created and its row does not say so.
+
 - `dispatch: model aid run` with `aid=ask-compare` gives the tokens and the times of each model call.
 
-Alert on the share of `not_made` among all outcomes, without the reasons `private` and `off`.
-Nobody else reports that failure: the questions still arrive.
+Alert on the share of comparisons whose last line says `not_made`, because nobody else reports that failure: the questions still arrive.
+Leave the reason `private` and the outcome `forced` out of both numbers.
+Count `off`, which on a server that should compare means that its model group is gone.
 
 ### Counting the refusals
 
@@ -132,6 +137,7 @@ Where it names none, it counts for the last refusal of the same session in the h
 Where it names an id that is no refusal of the session, it counts for none.
 
 A forced question can be right: the agent read the answer, and the answer did not settle the question.
+A program that asks with nobody to read a refusal can force each refused question by rule, and `forced_later` counts those too.
 Where more than half of the refusals are forced, the comparison mostly costs the agents a second call, so switch it off.
 
 ### Judging the refusals

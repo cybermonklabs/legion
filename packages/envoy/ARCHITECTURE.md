@@ -159,6 +159,24 @@ The three share one module, which pins their dependency versions, and one image;
   It holds no SQL and no handle on the database: it calls `asks` and the use cases, and takes from the web server, through one interface (`Kit`), what a request and its caller are, and whether that caller may read the ask that a write names.
   `api`'s table of routes still names each of these routes, who may call it and what it answers, so the tests that walk that table hold them too.
 
+- `dispatch ask` has a new question compared with earlier answers before the question exists (`internal/dispatch/asks/compare`), because a person must not get a repeat first and see it withdrawn later.
+  One short request starts the comparison and others read its result, and the run goes on in the server's own time: the model needs seconds, and no route waits for it.
+  The command refuses a likely repeat, and the create does not: a create that refused a late result would stop a question after the command had given up waiting.
+  So nothing that a create says of its comparison makes it fail, and a program that calls the API without a comparison creates questions as before.
+  The create fixes the outcome in its own transaction, and a verdict that comes after it changes nothing.
+  Only an answer that the person gave themselves refuses a question: an agent's record of what a person meant would else stop the very question that could correct it.
+  The package finds nothing and judges nothing itself, because a subject imports neither the search nor `internal/dispatch/reviewer`: `api/core` gives it both.
+  It keeps one row for each question that the command sends, and a refused question stands nowhere else.
+  `docs/site/src/content/docs/dispatch/server/ask-comparison.md` says how an operator runs it and counts its refusals.
+
+- The comparison reads the answered questions of the project and of the parent issue exactly, and never walks the graph that all projects share: there, a question that the agent may not read can change which readable ones it finds.
+  Its time therefore grows with the project's answered questions.
+
+- `internal/dispatch/reviewer` holds each call that asks a model about one record: Rewrite, Define, and the comparison's `Settle`.
+  `Settle` sends exactly the request whose error rates were measured, with no effort, no thinking and no cache mark, and it asks for one reply.
+  Its model group is its own, so that a change of Rewrite's model changes no refusal.
+  A change of its prompt, of its cuts, of what `internal/dispatch/credentialtext` replaces or of the number of earlier questions needs a new measurement.
+
 - A change that no single subject can make is a use case (`internal/dispatch/usecases`).
   It opens the transaction and takes the owner's lock, or runs under its caller's where the change is a part of a larger one, as the asks of a closing issue are.
   It calls each subject and returns the events to publish; it names no table and imports no database driver.

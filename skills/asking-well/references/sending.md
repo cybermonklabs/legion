@@ -20,6 +20,18 @@ Keep that text at or below 1,000 UTF-16 code units, counting raw Markdown and li
 Use `dispatch ask` and repeat `--option 'Label: consequence'` for each real choice.
 For example, use `--option 'Keep: no downtime' --option 'Replace: one restart'`.
 
+### A refused ask
+
+`dispatch ask` first compares the question with earlier answers.
+`Not asked:` means that a person may already have answered it: nothing was created, and the command shows those answers and exits 1.
+
+1. Act on an answer that settles the question, and ask nothing.
+   An earlier approval allows only what it named.
+
+2. If none settles it, say in the question what is different, and run the same command with `--force --refusal <id>`, as the refusal prints it.
+
+Send no `--force` before a refusal, because Dispatch then compares nothing.
+
 ## Recipient
 
 Dispatch asks the person explicitly assigned to answer, if any.
