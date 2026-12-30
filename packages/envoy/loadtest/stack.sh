@@ -1242,6 +1242,7 @@ seed_step() {
       [ -d "$2" ] && [ -f "$2.json" ] || die "no corpus dump at $2 with its $2.json beside it"
       local pg_restore
       pg_restore=$(pg_tool "$PGBIN" pg_restore) || return 1
+      make_request_roles sql dispatch
       note "restoring the corpus from $2 ($(jq -c . "$2.json"), $(nproc) jobs); log $LOGS/corpus-restore.log"
       env -i "${base_env[@]}" PGOPTIONS="-c max_parallel_maintenance_workers=0" "$pg_restore" --no-owner --no-privileges --exit-on-error -j "$(nproc)" -d "$(seed_database_url)" "$2" \
         >"$LOGS/corpus-restore.log" 2>&1 || die "pg_restore of the corpus from $2 failed; see $LOGS/corpus-restore.log"
