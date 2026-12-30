@@ -122,6 +122,21 @@ func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThr
 	return consumer.Bound && (consumer.AckFloor >= through.seq || consumer.Pending == 0 && consumer.AckPending == 0)
 }
 
+func (r *WindowReconcile) keepReadAtWhileCaughtUp(ctx context.Context, full string, through *windowEventsThrough, readErr error) error {
+	ctx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	if !r.caughtUp(ctx, through) {
+		return readErr
+	}
+	_, err := duty.ExecFenced(ctx, r.pool, `
+		update merge_window_repositories w set read_at = $2
+		where w.repo = $1 and w.read_at < $2 and w.complete_read_at is not null
+			and not coalesce(w.base_moved_at >= w.complete_read_at, false)
+			and not exists (select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo) and g.recorded_at >= w.complete_read_at)`,
+		full, through.at)
+	return errors.Join(readErr, err)
+}
+
 // Repair is one repair pass over the repositories (sweep): each repository's cold start or slow
 // reconcile where one is owed (windowColdStartOwed), and its repair otherwise. With no event feed
 // it reads each repository whole.
@@ -298,6 +313,7 @@ func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRep
 	if err != nil {
 		return left, err
 	}
+	missing := cost.missingPullAliases
 	readErr := r.readDirect(ctx, repo, due, cost)
 	if err := r.endWindowRepairs(ctx, repo.full, owed); err != nil {
 		return left, errors.Join(readErr, err)
@@ -307,6 +323,8 @@ func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRep
 			return left, readErr
 		}
 		r.logger.Warn("dispatch: merge window: a repair read failed; the pull request stays owed", "repo", repo.full, "error", readErr)
+	}
+	if readErr != nil || cost.missingPullAliases > missing {
 		left = append(left, windowLeftFailed)
 	}
 	return left, nil
@@ -315,7 +333,7 @@ func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRep
 func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo) ([]int, bool, error) {
 	const statement = `
 		with due as (
-			select number, 0 as rank, owed_at from merge_window_repairs where repo = $1
+			select number, 0 as rank, owed_at from merge_window_repairs where repo = $1 and reason <> $5
 			union all
 			select h.number, 1, null from pull_request_heads h join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 				where lower(h.repo) = lower($1) and h.state = 'open' and f.head_sha <> h.head_sha
@@ -332,7 +350,7 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo)
 		order by min(rank), min(owed_at) nulls last, number
 		limit $4`
 	rows, err := r.pool.Query(ctx, statement, repo.full, slices.Contains(r.every, repo.full),
-		windowNames(mergewindow.UnreadState, mergewindow.UnreadStack), windowRepairReads+1)
+		windowNames(mergewindow.UnreadState, mergewindow.UnreadStack), windowRepairReads+1, windowRepairMergeable)
 	if err != nil {
 		return nil, false, err
 	}
@@ -356,8 +374,8 @@ func (r *WindowReconcile) owedWindowRepairs(ctx context.Context, repo string, nu
 	var owed windowRepairsOwed
 	err := r.pool.QueryRow(ctx, `
 		select clock_timestamp(), array_agg(number), array_agg(owed_at)
-		from merge_window_repairs where repo = $1 and ($2::int[] is null or number = any($2))`,
-		repo, numbers).Scan(&owed.at, &owed.numbers, &owed.owedAt)
+		from merge_window_repairs where repo = $1 and reason <> $3 and ($2::int[] is null or number = any($2))`,
+		repo, numbers, windowRepairMergeable).Scan(&owed.at, &owed.numbers, &owed.owedAt)
 	return owed, err
 }
 
