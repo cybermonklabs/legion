@@ -2,7 +2,13 @@ import { randomUUID } from "node:crypto";
 import { envoyCall } from "./host-records-envoy-call";
 import { type Json, record, text } from "./host-records-runtime";
 
+/** Words of the request in which Claude Code asks for the summary that a compaction puts in place of the conversation. */
+export const COMPACTING = "create a detailed summary";
+const WINDOW_TOKENS = 180_000;
+
 export class Model {
+  /** A prompt that names one of these gets an answer whose usage fills the context window. */
+  readonly fillsTheWindow = new Set<string>();
   readonly requests: Json[] = [];
   readonly held = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
   private readonly silent = new Set<string>();
@@ -116,7 +122,12 @@ export class Model {
           role: "assistant",
           model: input.model,
           stop_sequence: null,
-          usage: { input_tokens: 10, output_tokens: 5 },
+          usage: {
+            input_tokens: [...this.fillsTheWindow].some((each) => words.includes(each))
+              ? WINDOW_TOKENS
+              : 10,
+            output_tokens: 5,
+          },
         };
         if (input.stream !== true) {
           if (hold) await hold.promise;

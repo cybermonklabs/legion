@@ -62,7 +62,7 @@ function openTerminal(scenarios: Scenarios, dir: string): Host {
 }
 
 /** Ten messages of other sessions come during one tool call. The newest eight stay open, and the text of the two before them is saved. */
-async function tenInACall(scenarios: Scenarios, { by, at }: Terminal): Promise<InACall> {
+export async function tenInACall(scenarios: Scenarios, { by, at }: Terminal): Promise<InACall> {
   const { model, relay } = scenarios;
   const call = randomUUID();
   const from = model.requests.length;

@@ -21,7 +21,7 @@ const WITHDRAWAL_NOTE = "The person withdrew ";
 type End = "stop" | "escape" | "close" | "close-in-the-first-turn";
 
 /** The rows that hold `words` in the conversation that the session goes on with: its newest row, and each row before that. */
-function inConversation(raw: string, session: string, words: string): Json[] {
+export function inConversation(raw: string, session: string, words: string): Json[] {
   const rows = jsonl(raw).filter(({ uuid }) => typeof uuid === "string");
   const byId = new Map(rows.map((row) => [row.uuid as string, row]));
   const chain: Json[] = [];

@@ -851,6 +851,11 @@ export class Host {
     const answer = await this.request("/escape", {});
     assert(answer.ok, await answer.clone().text());
   }
+  /** Presses keys in the session's terminal, by tmux's names for them. */
+  async press(...keys: string[]): Promise<void> {
+    const answer = await this.request("/keys", { keys });
+    assert(answer.ok, await answer.clone().text());
+  }
   async closeTerminal(): Promise<void> {
     const answer = await this.request("/close", {});
     assert(answer.ok, await answer.clone().text());

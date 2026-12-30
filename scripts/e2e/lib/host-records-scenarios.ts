@@ -63,6 +63,12 @@ import {
   claudeOtherModeAfterTheUpgrade,
   claudeRetryWithItsOwnKey,
 } from "./host-records-claude-later-copies";
+import {
+  claudeCardsBesideASideQuestion,
+  claudeEndedInTheCompaction,
+  claudeEndedInTheHook,
+  claudeLeftByTheConversation,
+} from "./host-records-claude-early-end";
 import { claudeRetriedThenStopped, claudeStoppedOnItsLine } from "./host-records-claude-retry-stop";
 import { claudeKilledAfterAcceptBeforeNote } from "./host-records-claude-accepted-before-note";
 import { claudeKilledAfterAcceptedCommand } from "./host-records-claude-accepted-command";
@@ -999,6 +1005,10 @@ export class Scenarios {
       "retry-with-its-own-key": claudeRetryWithItsOwnKey,
       "late-while-dispatch-is-away": claudeLateWhileDispatchIsAway,
       "other-mode-after-the-upgrade": claudeOtherModeAfterTheUpgrade,
+      "ended-before-its-request": claudeEndedInTheHook,
+      "ended-in-a-compaction": claudeEndedInTheCompaction,
+      "left-by-the-conversation": claudeLeftByTheConversation,
+      "cards-beside-a-side-question": claudeCardsBesideASideQuestion,
       "retried-then-stopped": claudeRetriedThenStopped,
       "stopped-on-its-line": claudeStoppedOnItsLine,
     }[schedule.name.replace(BY_BRIDGE, "")];
