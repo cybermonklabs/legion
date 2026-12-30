@@ -82,10 +82,10 @@ export function newSession(inputs: {
 }
 
 export function heartbeatFence(state: Session): HeartbeatFence {
-  const { listAnswers, savedNews } = state.follows;
+  const { answeredCall, savedNews } = state.follows;
   return {
     connection: state.version,
-    list: { listAnswers, savedNews },
+    list: { answeredCall, savedNews },
     receipts: state.receipts,
   };
 }

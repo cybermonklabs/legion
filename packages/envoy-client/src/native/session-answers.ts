@@ -108,7 +108,8 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
       attempt.list,
       "list_too_large",
       turn.now,
-      turn.random
+      turn.random,
+      undefined
     );
     if (follows === turn.state.follows) {
       defer(turn, attempt, paceOf(turn, attempt));
@@ -195,7 +196,7 @@ function listAnswered(
     turn.random,
     saving?.until === undefined ? saving?.id : undefined
   );
-  const isNew = follows.listAnswers !== turn.state.follows.listAnswers;
+  const isNew = follows.answeredCall !== turn.state.follows.answeredCall;
   const isLost = result.status === "no_list";
   settle(turn, "list", isNew ? Infinity : call, !(isLost && attempt.list.whole));
   if (!isNew) return;
