@@ -196,46 +196,44 @@ func requireHeadAge(t *testing.T, db *store.Store, from time.Time, identity stri
 	requireAgedFrom(t, "head coverage", counts(report).OldestLackingSeconds, from, before, time.Now())
 }
 
-// TestAnIssueWaitsFromItsEditWhileTheKeptTriggersStand: the issue and its vector are from 2025, so an age that is not the
-// edit's differs by months, before the worker applies the edit and after it.
+// TestAnIssueWaitsFromItsEditWhileTheKeptTriggersStand: the issue is from 2025, so an age from its creation is wrong by
+// months. The kept triggers stamp the vector's row at each edit, so only the mark is moved back to tell the two apart.
 func TestAnIssueWaitsFromItsEditWhileTheKeptTriggersStand(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	issue := func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.Issue }
-	start := headCoverageWorker(t, db, nil)
-	stop := start()
-	waitForHeadCoverage(t, db)
 	seedIssue(t, db, "WAIT", "WAIT-1", "The first text")
 	spec := seedSpec(t, db.Pool, "WAIT", "WAIT-1", "The first spec")
 	mustExec(t, db.Pool, `update issues set created_at = '2025-01-01' where key = 'WAIT-1'`)
+	start := headCoverageWorker(t, db, nil)
+	stop := start()
 	waitForHeadCoverage(t, db)
-	edit := func(sql string, args ...any) (at time.Time) {
+	edit := func(change func(pgx.Tx)) (at time.Time) {
 		t.Helper()
 		withCoverageWrite(t, db, func(tx pgx.Tx) {
 			saveHeadIssueVector(t, tx, "WAIT-1", configuredIdentity)
-			mustExec(t, tx, `update embeddings set pending_since = '2025-02-01' where kind = 'issue' and id = 'WAIT-1'`)
-		})
-		withCoverageWrite(t, db, func(tx pgx.Tx) {
-			mustExec(t, tx, sql, args...)
+			change(tx)
 			if err := tx.QueryRow(t.Context(), `select now()`).Scan(&at); err != nil {
 				t.Fatal(err)
 			}
 		})
 		return at
 	}
+	retitle := func(title string) func(pgx.Tx) {
+		return func(tx pgx.Tx) { mustExec(t, tx, `update issues set title = $1 where key = 'WAIT-1'`, title) }
+	}
 
-	titled := edit(`update issues set title = 'A second text' where key = 'WAIT-1'`)
+	titled := edit(retitle("A second text"))
 	waitForHeadCoverage(t, db)
 	requireHeadAge(t, db, titled, configuredIdentity, issue)
-	respecified := edit(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'A second spec', '[]')`, spec)
+	respecified := edit(func(tx pgx.Tx) { addVersion(t, tx, spec, 2, "A second spec") })
 	waitForHeadCoverage(t, db)
 	requireHeadAge(t, db, respecified, configuredIdentity, issue)
 
 	stop()
-	unapplied := edit(`update issues set title = 'A third text' where key = 'WAIT-1'`)
+	unapplied := edit(retitle("A third text"))
 	requireHeadAge(t, db, unapplied, configuredIdentity, issue)
 	backdated := time.Date(2025, 6, 1, 0, 0, 0, 0, time.UTC)
-	mustExec(t, db.Pool, `update embeddings set pending_since = $1 where kind = 'issue' and id = 'WAIT-1'`, backdated)
 	mustExec(t, db.Pool, `update search_upkeep_marks set written_at = $1 where source = any($2) and key = 'WAIT-1'`, backdated, upkeep.OwnSources)
 	requireHeadAge(t, db, backdated, configuredIdentity, issue)
 	start()

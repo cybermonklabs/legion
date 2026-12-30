@@ -334,7 +334,7 @@ func TestNoWriteOfTheQueueWritesAVectorRow(t *testing.T) {
 				t.Fatalf("failure: %d stored, %d failed, blocked %t, throttled %t, %v", n, failed, blocked, throttled, err)
 			}
 			assertUnchanged("a failed call")
-			mustExec(t, db.Pool, `update embedding_queue set next_attempt_at = now() where kind = 'issue' and id = 'NOWR-2'`)
+			forceEligible(t, db, "issue", "NOWR-2")
 			if n, failed, blocked, throttled, err := ProcessBatch(t.Context(), deps); err != nil || n != 0 || failed != 1 || blocked || !throttled {
 				t.Fatalf("retry: %d stored, %d failed, blocked %t, throttled %t, %v", n, failed, blocked, throttled, err)
 			}
