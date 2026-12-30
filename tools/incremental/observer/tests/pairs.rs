@@ -559,6 +559,8 @@ fn what_another_unit_did_to_ones_own_place_is_not_ones_own() {
     if unsafe { libc::geteuid() } != 0 {
         let of_rights = [
             "a chmod 400 r/d1/f; b chmod 644 r/l/f; a may r/d1/f",
+            // The two are names of one file.
+            "a may r/d1/x; b chmod 444 r/d1/y; a may r/d1/x; b chmod 644 r/d1/y",
             // The kernel refuses to take the link away, for the rights of its directory, and it still leads there.
             "a symlink ../z r/d1/s/z; a chmod 555 r/d1/s; a remove r/d1/s/z; b new r/d1/z; a stat r/d1/s/z; b remove r/d1/z; \
              a chmod 755 r/d1/s; a remove r/d1/s/z",

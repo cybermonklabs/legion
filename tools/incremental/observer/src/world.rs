@@ -128,6 +128,8 @@ struct State {
     at: HashMap<Vec<u8>, Vec<usize>>,
     /// The places whose content is not read yet, by the device and the inode of the file.
     by_file: HashMap<(u64, u64), Vec<usize>>,
+    /// The versions of the rights at a file, by its device and inode, since it has the same under each of its names.
+    by_right: HashMap<(u64, u64), Vec<usize>>,
     owned: Owned,
     /// The directories that got another name, by that: which span moved it, and how many versions of answers there were then.
     moved: HashMap<Vec<u8>, (usize, usize)>,
@@ -192,6 +194,7 @@ impl World {
             places: HashMap::new(),
             at: HashMap::new(),
             by_file: HashMap::new(),
+            by_right: HashMap::new(),
             owned: Owned::default(),
             moved: HashMap::new(),
             bound: BTreeMap::new(),
@@ -529,6 +532,13 @@ impl World {
         state.note_leads(place, kind, &to);
         state.answers[place].by = target;
         let was_listed = state.answers[place].names.is_some();
+        if state.answers[place].right != 0
+            && state.answers[place].may.is_none()
+            && let Ok(there) = answer::stat(path, true)
+            && there.st_mode & S_IFMT != S_IFDIR
+        {
+            state.by_right.entry((there.st_dev, there.st_ino)).or_default().push(place);
+        }
         let gap = look(self, &mut state.answers[place]);
         if !was_listed && state.answers[place].names.is_some() {
             state.answers[place].listed = state.owned.tick();
@@ -559,9 +569,19 @@ impl World {
 
     /// The same, for a call that changes what is at a path. Gives where the path leads.
     fn way(&self, tid: i32, path: &[u8], follow: bool) -> Place {
-        let to = self.state().owned.place(path, follow);
-        self.by_way_of(tid, &to);
-        to
+        self.way_with(tid, path, follow).1
+    }
+
+    /// The same for whoever goes on with the state.
+    fn way_with(&self, tid: i32, path: &[u8], follow: bool) -> (MutexGuard<'_, State>, Place) {
+        let mut state = self.state();
+        let to = state.owned.place(path, follow);
+        if !to.by.is_empty() {
+            drop(state);
+            self.by_way_of(tid, &to);
+            state = self.state();
+        }
+        (state, to)
     }
 
     /// Asks what is at the end of a path and what is in it.
@@ -625,6 +645,9 @@ impl World {
             for at in ups(path).take_while(|at| !(is_inside && below(root, at))) {
                 self.itself(tid, at);
             }
+            if to.name == path {
+                break;
+            }
         }
     }
 
@@ -666,19 +689,12 @@ impl World {
         self.means(tid, path, true);
         let Ok(there) = answer::stat(path, true) else { return };
         let me = unsafe { geteuid() };
-        let name = self.way(tid, path, true).name;
-        let mut state = self.state();
+        let (mut state, Place { name, .. }) = self.way_with(tid, path, true);
         let target = state.spans.target(tid);
         self.close_rights(&mut state, &name);
         if there.st_nlink > 1 {
             // The file has them under its other names too.
-            let is_it = |place: &&usize| {
-                let had = &state.answers[**place];
-                had.right != 0
-                    && answer::stat(&had.path, true)
-                        .is_ok_and(|one| (one.st_dev, one.st_ino) == (there.st_dev, there.st_ino))
-            };
-            let others: Vec<usize> = state.places.values().filter(is_it).copied().collect();
+            let others = state.by_right.remove(&(there.st_dev, there.st_ino)).unwrap_or_default();
             others.into_iter().for_each(|place| self.end(&mut state, place));
         }
         if me == 0 || there.st_uid == me {
@@ -915,8 +931,7 @@ impl World {
 
     /// The same, where that is known and what is there was asked.
     fn make_new(&self, tid: i32, path: &[u8], is_link: bool) {
-        let name = self.way(tid, path, false).name;
-        let mut state = self.state();
+        let (mut state, Place { name, .. }) = self.way_with(tid, path, false);
         let Some(who) = state.doer(tid) else { return };
         self.close(&mut state, &name);
         self.close_listing(&mut state, &name);
@@ -935,8 +950,7 @@ impl World {
             return;
         }
         // The file can be read by its real name afterwards, so by what the path leads there is asked for too.
-        let name = self.way(tid, path, true).name;
-        let mut state = self.state();
+        let (mut state, Place { name, .. }) = self.way_with(tid, path, true);
         let Some(who) = state.doer(tid) else { return };
         let mut names = vec![name.clone()];
         for place in self.settle_file(&mut state, &name) {
@@ -979,8 +993,7 @@ impl World {
 
     /// The call is to change what is at a path, whatever the recorder finds there ([`races::Races::means`]).
     fn means(&self, tid: i32, path: &[u8], follow: bool) {
-        let to = self.way(tid, path, follow);
-        let mut state = self.state();
+        let (mut state, to) = self.way_with(tid, path, follow);
         let Some(who) = state.doer(tid) else { return };
         state.owned.races.means(&to, who.span);
     }
@@ -1000,8 +1013,7 @@ impl World {
         if is_dir != is_rmdir || is_dir && is_full() {
             return;
         }
-        let name = self.way(tid, path, false).name;
-        let mut state = self.state();
+        let (mut state, Place { name, .. }) = self.way_with(tid, path, false);
         let Some(who) = state.doer(tid) else { return };
         self.close(&mut state, &name);
         self.close_listing(&mut state, &name);
@@ -1206,8 +1218,10 @@ impl World {
             Peer::Unix(path) => {
                 let is_there = answer::stat(path, true).is_ok();
                 let mut state = self.state();
-                let end = state.owned.place(path, true).name;
-                let by = state.bound.get(&Peer::Unix(end)).copied();
+                // Most work has no such socket at all, and then nobody asks where the path leads.
+                let has_any = state.bound.keys().any(|one| matches!(one, Peer::Unix(_)));
+                let end = has_any.then(|| state.owned.place(path, true).name);
+                let by = end.and_then(|end| state.bound.get(&Peer::Unix(end)).copied());
                 drop(state);
                 match by {
                     // The name of a socket that the work made can be another one at the next run, and says nothing.
@@ -1460,7 +1474,9 @@ impl World {
     /// read.
     pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
+        crate::span::stops(Some(call.tid));
         self.surely(call, || self.read(call));
+        crate::span::stops(None);
     }
 
     fn surely(&self, call: &Call, what: impl FnOnce()) {
