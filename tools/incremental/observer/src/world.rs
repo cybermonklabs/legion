@@ -295,13 +295,19 @@ impl World {
     }
 
     fn host_of(&self, target: usize, what: Cow<'static, str>) {
+        self.host_as(target, what, None);
+    }
+
+    /// The same, where `found` is what a look already found at the moment that counts, such as the look at a call: no later
+    /// look stands in for it.
+    fn host_as(&self, target: usize, what: Cow<'static, str>, found: Option<Got>) {
         let mut state = self.state();
         // Which processors there are stays the same, and that question takes long where they are many.
         let is_steady = what == "processors" || self.accepts("host", &what);
         let is_known = state.spans.targets[target].hosts.contains_key(&what);
         state.spans.note(target, Item::Host(what.clone()), UNKNOWN);
         if !is_steady && !is_known {
-            let now = host_now(&state, &what);
+            let now = found.unwrap_or_else(|| host_now(&state, &what));
             state.spans.targets[target].hosts.insert(what, Some(now));
         }
     }
@@ -1270,8 +1276,11 @@ impl World {
                             // Whether anybody listens at loopback in the recorder's own network is a fact of the machine,
                             // and a refusal is all that the call can get there.
                             None if port.0 == IPPROTO_TCP && ip.is_loopback() && has_ours(call.tid) == Ok(true) => {
+                                // The look at the call found nobody, and that is the answer, whoever comes before a later look.
+                                let target = state.spans.target(call.tid);
                                 drop(state);
-                                self.host(call.tid, answer::listens(SocketAddr::new(ip, address.port())));
+                                let what = answer::listens(SocketAddr::new(ip, address.port()));
+                                self.host_as(target, what.into(), Some(Got::Found(answer::NOBODY.to_owned())));
                                 Ok(Vec::new())
                             }
                             None => Err("nobody listens there, and that is in no record".to_owned()),
