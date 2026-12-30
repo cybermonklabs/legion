@@ -17,6 +17,7 @@ go_library(
         "kinds.go",
         "lanes.go",
         "level.go",
+        "login.go",
         "natsgrant.go",
         "privatehub.go",
         "protected.go",

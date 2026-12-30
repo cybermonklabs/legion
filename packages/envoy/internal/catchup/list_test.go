@@ -56,14 +56,32 @@ var refusesEachBuild = natsversion.HubRule{
 }
 
 type fakeCalls struct {
-	list   func(caller calls.Caller, request native.SessionListRequest, writePresence func() error) (native.SessionListResult, error)
-	stands func(session string) (native.HeartbeatMail, error)
-	asked  atomic.Int64
+	list    func(caller calls.Caller, request native.SessionListRequest, writePresence func() error) (native.SessionListResult, error)
+	mail    func(caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error)
+	receipt func(caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
+	refuse  func(caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
+	stands  func(session string) (native.HeartbeatMail, error)
+	asked   atomic.Int64
 }
 
 func (f *fakeCalls) List(ctx context.Context, _ *natsgo.Conn, caller calls.Caller, request native.SessionListRequest, writePresence func(context.Context) error) (native.SessionListResult, error) {
 	f.asked.Add(1)
 	return f.list(caller, request, func() error { return writePresence(ctx) })
+}
+
+func (f *fakeCalls) Mail(_ context.Context, _ *natsgo.Conn, caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
+	f.asked.Add(1)
+	return f.mail(caller, request)
+}
+
+func (f *fakeCalls) Receipt(_ context.Context, _ *natsgo.Conn, caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error) {
+	f.asked.Add(1)
+	return f.receipt(caller, request)
+}
+
+func (f *fakeCalls) Refuse(_ context.Context, _ *natsgo.Conn, caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error) {
+	f.asked.Add(1)
+	return f.refuse(caller, request)
 }
 
 func (f *fakeCalls) MailStands(_ context.Context, _ *natsgo.Conn, session string) (native.HeartbeatMail, error) {
@@ -82,6 +100,7 @@ type benchWith struct {
 	grant    *natsgrant.Permissions
 	prepare  func(*catchup.Service)
 	notReady string
+	asksEnd  bool
 }
 
 type bench struct {
@@ -130,6 +149,9 @@ func startBench(t *testing.T, with benchWith) *bench {
 
 	b.service = catchup.New(catchup.Values{NATSURLs: []string{url}, TokenFile: tokenFile(t, benchToken)}, slog.New(slog.NewJSONHandler(b.logs, nil)), waveClock{b.clock})
 	b.service.AnswerBy(b.calls)
+	if !with.asksEnd {
+		b.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
+	}
 	b.service.KeepDutiesBy(func(ctx context.Context, _ duties.Settings, _ string, _ duties.Work) { <-ctx.Done() })
 	if with.prepare != nil {
 		with.prepare(b.service)
@@ -414,8 +436,8 @@ func TestCallsThatTheClientDropsAreCounted(t *testing.T) {
 		return listEnded, nil
 	}}})
 	own := stating(t, native.RoleRequestAuthority{Scope: &benchScope})
-	release := b.service.FillCalls()
-	dropped, err := b.service.CallsPending(1)
+	release := b.service.FillCalls(native.SessionCallVerbList)
+	dropped, err := b.service.CallsPending(native.SessionCallVerbList, 1)
 	require.NoError(t, err)
 	const sent = 8
 	for range sent {
@@ -436,13 +458,19 @@ func TestCallsThatTheClientDropsAreCounted(t *testing.T) {
 func TestARefusedBuildStopsTheMailAloneAndTheReplicaIsNotReady(t *testing.T) {
 	t.Parallel()
 	b := startBench(t, benchWith{
+		calls:    givesMail(),
 		prepare:  func(s *catchup.Service) { s.GateBy(t, refusesEachBuild) },
 		notReady: "LoadLastSeq",
 	})
-	refusal := b.list(t, endsItsList, stating(t, native.RoleRequestAuthority{Scope: &benchScope})).Refusal
-	require.NotNil(t, refusal)
-	require.Equal(t, native.SessionCallRefusalUnavailable, refusal.Code)
-	requireWait(t, refusal.RetryAfterMs, calls.RetryMin, calls.RetryMax)
+	refusals := []*native.SessionCallRefusal{
+		b.list(t, endsItsList, stating(t, native.RoleRequestAuthority{Scope: &benchScope})).Refusal,
+		b.mail(t).Refusal, b.receipt(t).Refusal, b.refuse(t).Refusal,
+	}
+	for _, refusal := range refusals {
+		require.NotNil(t, refusal)
+		require.Equal(t, native.SessionCallRefusalUnavailable, refusal.Code)
+		requireWait(t, refusal.RetryAfterMs, calls.RetryMin, calls.RetryMax)
+	}
 
 	answer := b.beat(t, "c1", &native.HeartbeatMailRequest{})
 	require.Equal(t, native.HeartbeatPresenceStands, answer.Presence)
@@ -451,7 +479,7 @@ func TestARefusedBuildStopsTheMailAloneAndTheReplicaIsNotReady(t *testing.T) {
 	requireWait(t, answer.Mail.RetryAfterMs, calls.RetryMin, calls.RetryMax)
 	require.Equal(t, "c1", b.presence(t, "c1").ClientInstanceID)
 	require.Zero(t, b.calls.asked.Load())
-	require.EqualValues(t, 2, b.metric(t, `envoy_catchup_cases_total{case="build_refused"}`))
+	require.EqualValues(t, len(refusals)+1, b.metric(t, `envoy_catchup_cases_total{case="build_refused"}`))
 	status, _ := b.get("/healthz")
 	require.Equal(t, http.StatusOK, status, "a refused build does not end the process")
 }

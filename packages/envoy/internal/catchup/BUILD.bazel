@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
 
@@ -7,9 +7,14 @@ go_library(
     srcs = [
         "apart.go",
         "attendance.go",
+        "duties.go",
         "heartbeat.go",
+        "heartbeat_mail.go",
+        "list.go",
         "logins.go",
+        "mail.go",
         "metrics.go",
+        "receipt.go",
         "record.go",
         "service.go",
         "settings.go",
@@ -19,16 +24,25 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/calls",
+        "//packages/envoy/internal/catchup/chains",
+        "//packages/envoy/internal/catchup/duties",
+        "//packages/envoy/internal/catchup/lists",
         "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/catchup/topics",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/serviceboot",
+        "//packages/envoy/internal/session",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
+        "//packages/envoy/natsversion",
         "//packages/envoy/presence",
+        "//packages/envoy/rolecaller",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@org_golang_x_sync//singleflight",
@@ -44,33 +58,47 @@ go_test(
         "attendance_test.go",
         "export_test.go",
         "heartbeat_live_test.go",
+        "heartbeat_reads_live_test.go",
         "heartbeat_test.go",
         "lifecycle_live_test.go",
+        "list_test.go",
         "login_life_live_test.go",
+        "mail_test.go",
         "record_live_test.go",
         "record_places_live_test.go",
         "renewal_live_test.go",
         "rig_test.go",
         "rights_live_test.go",
+        "served_mail_live_test.go",
         "settings_test.go",
         "silence_live_test.go",
         "silent_cut_live_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":catchup"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup/calls",
+        "//packages/envoy/internal/catchup/duties",
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/catchup/lists",
         "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
         "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natsversion",
         "//packages/envoy/presence",
+        "//packages/envoy/rolecaller",
+        "//packages/envoy/topology",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -80,12 +108,38 @@ go_test(
     ],
 )
 
+_LIVE_PARTS = {
+    "served_mail": ["TestASessionReadsConfirmsAndRefusesItsMail"],
+}
+
 # keep
 go_tagged_test(
     name = "catchup_natslive_test",
     size = "small",
     of = "catchup_test",
-    args = ["-test.parallel=8"],
+    args = [
+        "-test.parallel=8",
+        "-test.skip",
+        anchored([name for part in _LIVE_PARTS.values() for name in part]),
+    ],
     deadline = 60,
+    shared_inner = True,
     tag = "natslive",
 )
+
+# keep
+[
+    go_test_part(
+        name = "catchup_natslive_%s_test" % part,
+        size = "small",
+        of = "catchup_natslive_test",
+        args = [
+            "-test.parallel=8",
+            "-test.run",
+            anchored(names),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for part, names in _LIVE_PARTS.items()
+]

@@ -1,0 +1,14 @@
+# nats-catchup-text-on-a-new-connection: a page that was judged on one connection goes out on the next one, which may have another end and other rights.
+# package: ./internal/catchup/
+# must fail: TestATextGoesOutOnlyOnItsConnection
+--- a/packages/envoy/internal/catchup/mail.go
++++ b/packages/envoy/internal/catchup/mail.go
+@@ -38,7 +38,7 @@
+ }
+ 
+ func (s *Service) sendText(p *logins, reply string, text []byte, judged judgedOn) bool {
+-	if judged.answer == 0 || judged.store == 0 || p.connections() != judged {
++	if judged.answer == 0 || judged.store == 0 {
+ 		return false
+ 	}
+ 	return p.answer.Publish(reply, text) == nil
