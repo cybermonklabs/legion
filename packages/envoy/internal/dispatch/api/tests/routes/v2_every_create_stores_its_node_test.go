@@ -164,6 +164,8 @@ var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text": {postCall: noObject},
 	"POST /api/v2/artifacts/{id}/plan-reviews":                         {postCall: noObject},
 	"POST /api/v2/artifacts/{id}/reviews":                              {postCall: noObject},
+	"POST /api/v2/artifacts/{id}/ask-comparisons":                      {postCall: noObject},
+	"POST /api/v2/issues/{key}/ask-comparisons":                        {postCall: noObject},
 	"POST /api/v2/asks/{id}/instructed-rewrites":                       {postCall: noObject},
 	"POST /api/v2/asks/{id}/rewrites":                                  {postCall: noObject},
 	"POST /api/v2/comments/{id}/deliveries":                            {postCall: noObject},
