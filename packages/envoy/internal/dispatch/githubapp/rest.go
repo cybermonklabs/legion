@@ -101,6 +101,55 @@ func restRequestPermit(ctx context.Context) func(context.Context) error {
 	return permit
 }
 
+// ErrRepairRateCeiling reports a receipt repair request that the local rate reading held back.
+var ErrRepairRateCeiling = errors.New("CI receipt repair reached 60% of the installation's GitHub rate limit")
+
+type repairRateCeilingKey struct{}
+
+// WithRepairRateCeiling opts a receipt repair into the local rate guard.
+// resource names the object read that would follow a cold token mint.
+func WithRepairRateCeiling(ctx context.Context, resource string) context.Context {
+	return context.WithValue(ctx, repairRateCeilingKey{}, resource)
+}
+
+func repairResource(ctx context.Context) string {
+	resource, _ := ctx.Value(repairRateCeilingKey{}).(string)
+	return resource
+}
+
+type graphQLRepairKey struct{}
+
+type graphQLRepair struct {
+	scope    string
+	noteSent func()
+}
+
+func (c *Client) admitRepair(req *http.Request, scope, resource string) (*githubrate.RepairTicket, error) {
+	installation, isInstallation := strings.CutPrefix(scope, installationScopePrefix)
+	if !isInstallation || repairResource(req.Context()) == "" || req.Header.Get("Authorization") == "" {
+		return nil, nil
+	}
+	ticket, ok := c.rate.AdmitRepair(installation, resource)
+	if !ok {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, fmt.Errorf("%w (%s, %s)", ErrRepairRateCeiling, scope, resource)
+	}
+	return ticket, nil
+}
+
+func spendRequest(ctx context.Context, req *http.Request, ticket *githubrate.RepairTicket) error {
+	if err := githubreads.Spend(ctx); err != nil {
+		ticket.Cancel()
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return err
+	}
+	return nil
+}
+
 type restTransport func(*http.Request) (*http.Response, error)
 
 func (t restTransport) RoundTrip(req *http.Request) (*http.Response, error) { return t(req) }
@@ -172,12 +221,30 @@ func (c *Client) buildREST() error {
 			}
 		}
 		if call == nil {
+			if repair, ok := req.Context().Value(graphQLRepairKey{}).(graphQLRepair); ok {
+				path := strings.TrimPrefix(req.URL.EscapedPath(), prefix)
+				resource := restResource(path)
+				if path == "/graphql" {
+					resource = githubrate.GraphQL
+				}
+				ticket, err := c.admitRepair(req, repair.scope, resource)
+				if err != nil {
+					return nil, err
+				}
+				if err := spendRequest(req.Context(), req, ticket); err != nil {
+					return nil, err
+				}
+				req = req.WithContext(ticket.Context(req.Context()))
+				repair.noteSent()
+			}
 			return counted.RoundTrip(req)
 		}
-		if err := githubreads.Spend(call.caller); err != nil {
-			if req.Body != nil {
-				_ = req.Body.Close()
-			}
+		ticket, err := c.admitRepair(req, call.scope, restResource(strings.TrimPrefix(req.URL.EscapedPath(), prefix)))
+		if err != nil {
+			call.refused = &restPermitRefusal{err}
+			return nil, call.refused
+		}
+		if err := spendRequest(call.caller, req, ticket); err != nil {
 			return nil, err
 		}
 		if call.bounded == nil {
@@ -189,7 +256,7 @@ func (c *Client) buildREST() error {
 		if c.rate != nil && call.scope == c.appScope && req.Header.Get("Authorization") != "" && c.isAPIOrigin(req.URL) {
 			bounded = githubrate.WithApp(bounded, c.rateApp)
 		}
-		response, err := c.conditionalRoundTrip(call, counted, req.WithContext(bounded))
+		response, err := c.conditionalRoundTrip(call, counted, req.WithContext(ticket.Context(bounded)))
 		if call.answer != nil && call.answer.limited != nil {
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
 			c.recordRESTLimit(call.caller, call.scope, call.answer.limited, call.answer.primary)

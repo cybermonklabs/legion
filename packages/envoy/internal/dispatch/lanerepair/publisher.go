@@ -81,6 +81,11 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 // independent of token requests.
 func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string, epoch int64,
 	claim func(uint64) (bool, error)) (Read, bool, error) {
+	resource := githubrate.Core
+	if o.Kind == contracts.GithubStatusKind {
+		resource = githubrate.GraphQL
+	}
+	ctx = githubapp.WithRepairRateCeiling(ctx, resource)
 	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim)
 }
 

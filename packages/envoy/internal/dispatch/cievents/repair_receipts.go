@@ -197,7 +197,7 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 }
 
 func unreadReceiptResult(status int, err error) string {
-	if _, limited := githubapp.AsRateLimit(err); limited || status == http.StatusTooManyRequests {
+	if _, limited := githubapp.AsRateLimit(err); limited || status == http.StatusTooManyRequests || errors.Is(err, githubapp.ErrRepairRateCeiling) {
 		return "rate_limited"
 	}
 	var refused *githubapp.StatusError

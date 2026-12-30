@@ -91,6 +91,7 @@ type Counter struct {
 	tokens           map[[sha256.Size]byte]registration
 	counts           map[window]*counted
 	resets           map[window][]*resetUsed
+	repairCharges    map[window]*repairCharges
 	secondary        map[string]time.Time
 	appJWT           map[string]int
 	recorder         atomic.Pointer[func(Call)]
@@ -129,6 +130,133 @@ type counted struct {
 type resetUsed struct {
 	reset       time.Time
 	used, limit int
+}
+
+type repairCharges struct {
+	inFlight int
+	pending  []time.Time
+}
+
+type repairTicketKey struct{}
+
+// RepairTicket holds one admission until the transport sees how the request was charged.
+type RepairTicket struct {
+	counter *Counter
+	key     window
+	reset   time.Time
+	settled bool
+}
+
+// RepairBlocked checks the repair ceiling without making a reservation or reading GitHub.
+func (c *Counter) RepairBlocked(installation, resource string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, blocked := c.repairWindowLocked(window{installation: installation, counter: resource}, c.now())
+	return blocked
+}
+
+// AdmitRepair reserves one request against the installation's live observations.
+// Where the sampler has no reading for the resource, the request needs no reservation.
+// A response without a rise can belong to a reset the sampler has not seen, so the reservation
+// counts for at least one hour unless the response proves it was free.
+func (c *Counter) AdmitRepair(installation, resource string) (*RepairTicket, bool) {
+	if c == nil {
+		return nil, true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := window{installation: installation, counter: resource}
+	now := c.now()
+	reset, blocked := c.repairWindowLocked(key, now)
+	if blocked || reset.IsZero() {
+		return nil, !blocked
+	}
+	charges := c.repairCharges[key]
+	if charges == nil {
+		if c.repairCharges == nil {
+			c.repairCharges = make(map[window]*repairCharges)
+		}
+		for other := range c.repairCharges {
+			c.repairOutstandingLocked(other, now)
+		}
+		charges = &repairCharges{}
+		c.repairCharges[key] = charges
+	}
+	charges.inFlight++
+	return &RepairTicket{counter: c, key: key, reset: reset}, true
+}
+
+// Context attaches an admission to the request that spends it.
+func (t *RepairTicket) Context(ctx context.Context) context.Context {
+	if t == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, repairTicketKey{}, t)
+}
+
+// Cancel releases an admission when a later local check refuses to send the request.
+func (t *RepairTicket) Cancel() {
+	if t == nil {
+		return
+	}
+	t.counter.mu.Lock()
+	defer t.counter.mu.Unlock()
+	t.finishLocked(true, time.Time{})
+}
+
+func (c *Counter) repairOutstandingLocked(key window, now time.Time) int {
+	charges := c.repairCharges[key]
+	if charges == nil {
+		return 0
+	}
+	charges.pending = slices.DeleteFunc(charges.pending, func(until time.Time) bool {
+		return !now.Before(until)
+	})
+	outstanding := charges.inFlight + len(charges.pending)
+	if outstanding == 0 {
+		delete(c.repairCharges, key)
+	}
+	return outstanding
+}
+
+func (c *Counter) repairWindowLocked(key window, now time.Time) (time.Time, bool) {
+	outstanding := c.repairOutstandingLocked(key, now)
+	var latest time.Time
+	for _, w := range c.resets[key] {
+		if w.limit <= 0 || !now.Before(w.reset) {
+			continue
+		}
+		ceiling := w.limit/5*3 + w.limit%5*3/5
+		if w.used >= ceiling-outstanding {
+			return time.Time{}, true
+		}
+		if w.reset.After(latest) {
+			latest = w.reset
+		}
+	}
+	return latest, false
+}
+
+func (t *RepairTicket) finishLocked(freeOrReflected bool, now time.Time) {
+	if t.settled {
+		return
+	}
+	t.settled = true
+	charges := t.counter.repairCharges[t.key]
+	charges.inFlight--
+	if !freeOrReflected {
+		until := now.Add(time.Hour)
+		if t.reset.After(until) {
+			until = t.reset
+		}
+		charges.pending = append(charges.pending, until)
+	}
+	if charges.inFlight == 0 && len(charges.pending) == 0 {
+		delete(t.counter.repairCharges, t.key)
+	}
 }
 
 func NewCounter() *Counter {
@@ -244,6 +372,14 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	request = request.WithContext(context.WithValue(request.Context(), callSpanKey{}, span))
 	sent := time.Now()
 	response, err := t.base.RoundTrip(request)
+	if ticket, _ := request.Context().Value(repairTicketKey{}).(*RepairTicket); ticket != nil && ticket.counter == t.counter {
+		defer func() {
+			t.counter.mu.Lock()
+			defer t.counter.mu.Unlock()
+			ticket.finishLocked(span.free || errors.Is(err, errReceiptStreamClosed) ||
+				response != nil && response.StatusCode == http.StatusNotModified, t.counter.now())
+		}()
+	}
 	took := time.Since(sent)
 	if !span.answered.IsZero() {
 		took = span.answered.Sub(span.sent)
@@ -426,6 +562,13 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	case digest.present && registered && held.installationAt(now):
 		call.Installation = held.installation
 		if paid && headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
+			ticket, _ := ctx.Value(repairTicketKey{}).(*RepairTicket)
+			if ticket != nil && ticket.counter == c && ticket.key == (window{installation: held.installation, counter: call.Resource}) &&
+				answer.Limit > 0 && now.Before(answer.Reset) {
+				if previous := ownReset(c.resets[ticket.key], answer.Reset); previous != nil && answer.Used > previous.used {
+					ticket.finishLocked(true, now)
+				}
+			}
 			call.Points = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
 		}
 	case app != "":

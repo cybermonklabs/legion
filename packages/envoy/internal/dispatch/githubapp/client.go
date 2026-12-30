@@ -1104,7 +1104,7 @@ func (c *Client) repositoryTokenGrants(ctx context.Context, owner, repo string) 
 	minted, err := c.token(ctx, installationID)
 	if err != nil {
 		var refused *restPermitRefusal
-		if !errors.As(err, &refused) {
+		if !errors.As(err, &refused) && !errors.Is(err, ErrRepairRateCeiling) {
 			c.repositories.forget(name)
 		}
 		return "", cachedToken{}, err
@@ -1451,6 +1451,14 @@ func (c *Client) Token(ctx context.Context, installationID int64) (string, error
 	return minted.token, err
 }
 
+func (c *Client) repairMintError(ctx context.Context, installationID int64) error {
+	resource := repairResource(ctx)
+	if resource != "" && c.rate.RepairBlocked(strconv.FormatInt(installationID, 10), resource) {
+		return fmt.Errorf("%w (installation %d, %s)", ErrRepairRateCeiling, installationID, resource)
+	}
+	return nil
+}
+
 func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, error) {
 	if c == nil || c.key == nil {
 		return cachedToken{}, ErrNoAppKey
@@ -1460,6 +1468,9 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	c.mu.Unlock()
 	if ok && c.now().Before(cached.expires.Add(-tokenExpirySlack)) {
 		return cached, nil
+	}
+	if err := c.repairMintError(ctx, installationID); err != nil {
+		return cachedToken{}, err
 	}
 	jwt, err := c.appJWT()
 	if err != nil {
@@ -1484,6 +1495,9 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	}{asked})
 	if err != nil {
 		return cachedToken{}, fmt.Errorf("encode installation token permissions: %w", err)
+	}
+	if err := c.repairMintError(ctx, installationID); err != nil {
+		return cachedToken{}, err
 	}
 	call, err := c.newRESTRequest(ctx, http.MethodPost, target, jwt,
 		restOptions{scope: c.appScope, wantStatus: http.StatusCreated}, requestBody)
@@ -1730,8 +1744,11 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 		c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
 		return nil, 0, nil, held
 	}
-	if err := githubreads.Spend(ctx); err != nil {
-		return nil, 0, nil, err
+	repair := repairResource(ctx) != ""
+	if !repair {
+		if err := githubreads.Spend(ctx); err != nil {
+			return nil, 0, nil, err
+		}
 	}
 	const method = http.MethodPost
 	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
@@ -1746,8 +1763,15 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	if err := bounded.Err(); err != nil {
 		return nil, 0, nil, err
 	}
-	githubreads.NoteSent(ctx)
-	times.Sent = true
+	noteSent := func() {
+		githubreads.NoteSent(ctx)
+		times.Sent = true
+	}
+	if !repair {
+		noteSent()
+	} else {
+		request = request.WithContext(context.WithValue(request.Context(), graphQLRepairKey{}, graphQLRepair{scope: scope, noteSent: noteSent}))
+	}
 	began := c.limitClock.Now()
 	response, err := c.http.Do(request)
 	if err != nil {
