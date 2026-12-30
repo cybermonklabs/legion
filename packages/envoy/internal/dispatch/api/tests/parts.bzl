@@ -311,6 +311,11 @@ _PARTS = {
         check = _CASES_CHECK,
         plain = True,
     ),
+    "edit_time_rows_test": _part(
+        ["edit_time_rows"],
+        check = _CASES_CHECK,
+        plain = True,
+    ),
     "edit_time_servers_test": _part(
         ["edit_time_servers"],
         check = _CASES_CHECK,
@@ -459,6 +464,7 @@ _KEPT_BY_THE_GO_TEST = [
     "bm25_ranker",
     "continued_walk",
     "edit_time_rig",
+    "edit_time_rows",
     "edit_time_servers",
     "either_ranker",
     "norace",
