@@ -1317,12 +1317,14 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	body, status, header, err := c.send(sending, installation, target, c.bearer(as), payload, limit, &times)
 	retainAnswer(body, err == nil)
 	if err != nil {
-		if limited, secondary := c.cutOffGraphQLLimit(status, header, body); limited != nil {
+		if limited, secondary := c.cutOffGraphQLLimit(status, header, body); limited != nil && !limited.Answered {
 			notes.Drop()
 			limited.Incomplete = true
 			c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
 			noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
 			return nil, status, header, times, limited
+		} else if limited != nil {
+			c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
 		}
 		notes.Keep()
 		return body, status, header, times, err
@@ -1343,6 +1345,10 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		limited, secondary = graphQLRateLimitAt(status, header, body, c.limitNow())
 	}
 	if limited == nil {
+		return body, status, header, times, nil
+	}
+	if limited.Answered {
+		c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
 		return body, status, header, times, nil
 	}
 	if unfinished {

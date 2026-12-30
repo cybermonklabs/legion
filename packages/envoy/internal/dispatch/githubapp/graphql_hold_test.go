@@ -32,7 +32,8 @@ type queryToday struct {
 // (githubrate.ReadAnswer, the census class). An answer held before is held still, for no shorter a
 // wait and in no narrower a scope; an answer the rule reads as a refusal is held, for at least the
 // wait GitHub names (githubrate.LimitWait); and an answer neither held before nor read as a refusal
-// by the rule is not held.
+// by the rule is not held. A 422 is the exception the rule's reading does not decide: it is GitHub's
+// answer to its caller, as on main (TestAQuerys422IsGitHubsAnswer).
 func TestEachQueryAnswerIsHeldAtLeastAsBeforeAndWhereverTheRuleReadsARefusal(t *testing.T) {
 	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	reset := strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10)
@@ -102,6 +103,56 @@ func TestEachQueryAnswerIsHeldAtLeastAsBeforeAndWhereverTheRuleReadsARefusal(t *
 			}
 			if !row.today.held && class == "" && limited != nil {
 				t.Errorf("the client holds an answer it did not hold and the rule reads as no refusal: %v", limited)
+			}
+		})
+	}
+}
+
+// TestAQuerys422IsGitHubsAnswer reads a query's 422, whole and cut off, as the client reads it
+// (graphQLRateLimitAt, cutOffGraphQLRateLimitAt). A 422 goes back to the caller as GitHub gave it,
+// as on main, whatever the rule reads it as: its Retry-After holds nothing, and nor does wording that
+// mentions a rate limit outside a documented message. Only authoritative rate headers,
+// X-RateLimit-Remaining 0 and a reset, record a hold, of the queries after it until the reset, and
+// that hold does not replace the caller's answer (Answered). An envelope typed RATE_LIMITED is the
+// limit at any status, as the client held it before.
+func TestAQuerys422IsGitHubsAnswer(t *testing.T) {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	reset := strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10)
+	const (
+		validation  = `{"message":"Validation Failed","errors":[{"message":"the input is not valid"}]}`
+		mentions    = `{"message":"Validation Failed","errors":[{"message":"rate limit is not a field of this input"}]}`
+		rateLimited = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7."}]}`
+	)
+	exhausted := http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}
+	for _, row := range []struct {
+		name     string
+		header   http.Header
+		body     string
+		cut      bool
+		limit    bool
+		answered time.Duration
+	}{
+		{"a whole 422 with a Retry-After", http.Header{"Retry-After": {"60"}}, validation, false, false, 0},
+		{"a 422 cut off with a Retry-After", http.Header{"Retry-After": {"60"}}, validation, true, false, 0},
+		{"a whole 422 whose errors mention a rate limit", http.Header{}, mentions, false, false, 0},
+		{"a 422 cut off whose errors mention a rate limit", http.Header{}, mentions, true, false, 0},
+		{"a whole 422 with no request remaining and a reset", exhausted, validation, false, false, 10 * time.Minute},
+		{"a 422 cut off with no request remaining and a reset", exhausted, validation, true, false, 10 * time.Minute},
+		{"a whole 422 with a RATE_LIMITED error", http.Header{}, rateLimited, false, true, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := []byte(row.body)
+			limited, _ := graphQLRateLimitAt(http.StatusUnprocessableEntity, row.header, body, now)
+			if row.cut {
+				limited, _ = cutOffGraphQLRateLimitAt(http.StatusUnprocessableEntity, row.header, body[:len(body)/2], now)
+			}
+			switch {
+			case row.limit && (limited == nil || limited.Answered):
+				t.Errorf("the 422 reads %+v; want the limit", limited)
+			case row.answered > 0 && (limited == nil || !limited.Answered || limited.Wait != row.answered):
+				t.Errorf("the 422 reads %+v; want GitHub's answer, with a hold of %s recorded behind it", limited, row.answered)
+			case !row.limit && row.answered == 0 && limited != nil:
+				t.Errorf("the 422 reads %+v; want GitHub's answer and no hold", limited)
 			}
 		})
 	}

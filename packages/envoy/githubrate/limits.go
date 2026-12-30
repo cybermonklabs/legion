@@ -220,14 +220,21 @@ type QueryHold struct {
 	// and each error ("<type>: <message>") that the rule reads as a limit, that is typed
 	// RATE_LIMITED, or that carries GitHub's secondary or abuse wording.
 	Texts []string
+	// Answered is whether the caller gets GitHub's answer as it came and the hold binds only the
+	// queries after it: a 422 held by its authoritative rate headers alone (X-RateLimit-Remaining 0
+	// and a reset), which no floor holds as a limit.
+	Answered bool
 }
 
 // QueryHoldOf is the hold of a GraphQL query's answer: the status, header and body (the body's first
 // bytes, all of them when whole) GitHub answered at now. It holds for the longest of:
-//  1. HoldOf's hold, for an answer of a status the refusal rule reads (isRuleRefusalStatus): the
-//     shared rule's hold of a refusal. An answer of any other status refused nothing, a 404 with a
-//     Retry-After among them: it holds by the floors below alone, as the client held it before, and
-//     its caller gets GitHub's answer;
+//  1. HoldOf's hold, for an answer of a status the refusal rule reads (isRuleRefusalStatus) but a
+//     422: the shared rule's hold of a refusal. An answer of any other status refused nothing, a 404
+//     with a Retry-After among them: it holds by the floors below alone, as the client held it
+//     before, and its caller gets GitHub's answer. A 422 is GitHub's answer to its caller too, as on
+//     main: its Retry-After and its wording hold nothing, and its authoritative rate headers
+//     (X-RateLimit-Remaining 0 and a reset) hold the queries after it until the reset, Answered,
+//     unless a floor below holds the answer itself;
 //  2. the rule's own reading of a query's 200 (the census's: readGraphQLRule and ruleKind), whose
 //     errors name a limit, for LimitWait;
 //  3. the envelope floor: an envelope whose top-level message or errors name a limit, an error typed
@@ -254,7 +261,13 @@ func QueryHoldOf(status int, header http.Header, body []byte, whole bool, now ti
 		}
 		hold.Wait = max(hold.Wait, wait)
 	}
-	if isRuleRefusalStatus(status) {
+	var answered time.Duration
+	switch {
+	case status == http.StatusUnprocessableEntity:
+		if until, reset := resetWait(header, now); reset && until > 0 {
+			answered = until
+		}
+	case isRuleRefusalStatus(status):
 		if kind, wait := HoldOf(status, header, body, whole, now); kind != NoLimit {
 			held(kind, wait)
 		}
@@ -282,8 +295,12 @@ func QueryHoldOf(status int, header http.Header, body []byte, whole bool, now ti
 		held(floor, LimitWait(header, now))
 	}
 	if hold.Kind == NoLimit {
+		if answered > 0 {
+			return QueryHold{Kind: PrimaryLimit, Wait: answered, Answered: true}
+		}
 		return QueryHold{}
 	}
+	hold.Wait = max(hold.Wait, answered)
 	hold.Texts = envelope.texts
 	return hold
 }

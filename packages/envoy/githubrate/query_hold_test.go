@@ -71,6 +71,50 @@ func TestEachQueryAnswerIsHeldByTheRuleOrAFloor(t *testing.T) {
 			if !slices.Equal(hold.Texts, row.texts) {
 				t.Errorf("the hold shows %q, want %q", hold.Texts, row.texts)
 			}
+			if hold.Answered {
+				t.Error("the hold hands the caller GitHub's answer; want the limit, or no hold")
+			}
+		})
+	}
+}
+
+// TestAQuerys422HoldsByItsRateHeadersAlone reads a query's 422, whole and cut short, by
+// QueryHoldOf. A 422 is GitHub's answer to its caller, as on main: its Retry-After holds nothing,
+// and nor does wording that mentions a rate limit outside a documented message. Its authoritative
+// rate headers, X-RateLimit-Remaining 0 and a reset, hold the queries after it until the reset
+// (Answered), and an envelope typed RATE_LIMITED is the limit at any status, as before.
+func TestAQuerys422HoldsByItsRateHeadersAlone(t *testing.T) {
+	now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	reset := strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10)
+	const (
+		validation  = `{"message":"Validation Failed","errors":[{"message":"the input is not valid"}]}`
+		mentions    = `{"message":"Validation Failed","errors":[{"message":"rate limit is not a field of this input"}]}`
+		rateLimited = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7."}]}`
+	)
+	exhausted := http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}
+	for _, row := range []struct {
+		name     string
+		header   http.Header
+		body     string
+		whole    bool
+		kind     LimitKind
+		wait     time.Duration
+		answered bool
+	}{
+		{"a 422 with a Retry-After", http.Header{"Retry-After": {"60"}}, validation, true, NoLimit, 0, false},
+		{"a 422 cut short with a Retry-After", http.Header{"Retry-After": {"60"}}, validation, false, NoLimit, 0, false},
+		{"a 422 whose errors mention a rate limit", http.Header{}, mentions, true, NoLimit, 0, false},
+		{"a 422 cut short whose errors mention a rate limit", http.Header{}, mentions, false, NoLimit, 0, false},
+		{"a 422 with no request remaining and a reset", exhausted, validation, true, PrimaryLimit, 10 * time.Minute, true},
+		{"a 422 cut short with no request remaining and a reset", exhausted, validation, false, PrimaryLimit, 10 * time.Minute, true},
+		{"a 422 with a RATE_LIMITED error", http.Header{}, rateLimited, true, PrimaryLimit, time.Minute, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			hold := QueryHoldOf(http.StatusUnprocessableEntity, row.header, []byte(row.body), row.whole, now)
+			if hold.Kind != row.kind || hold.Wait != row.wait || hold.Answered != row.answered {
+				t.Errorf("the hold is %s for %s (answered %v), want %s for %s (answered %v)",
+					hold.Kind.RefusalClass(), hold.Wait, hold.Answered, row.kind.RefusalClass(), row.wait, row.answered)
+			}
 		})
 	}
 }

@@ -365,6 +365,12 @@ func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response)
 	if kind == NoLimit {
 		return
 	}
+	// Only a 403 or a 429, the statuses GitHub documents a secondary limit with, holds the readings
+	// as a secondary limit: a 404 or a 422 with a Retry-After refused nothing for a rate, so the
+	// rate readings still read, as on main.
+	if kind != PrimaryLimit && response.StatusCode != http.StatusForbidden && response.StatusCode != http.StatusTooManyRequests {
+		return
+	}
 	until := at.Add(wait)
 	holds, cause := c.secondary, CauseSecondaryLimit
 	if kind == PrimaryLimit {

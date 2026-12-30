@@ -175,6 +175,10 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 // the Client records that hold for its next calls and hands the call GitHub's own status, and
 // RateRefusal reads no limit in it. A held error never reached GitHub, and a GraphQL limit is read
 // by the rule's hold of a query; both leave Refusal false and are always errors.
+//
+// Answered marks a GraphQL hold that binds only the queries after the answer
+// (githubrate.QueryHold's Answered, a 422's authoritative rate headers): the Client records it, and
+// the query's caller gets GitHub's answer as it came, never this error.
 type RateLimitError struct {
 	Status     int
 	Wait       time.Duration
@@ -184,6 +188,7 @@ type RateLimitError struct {
 	Incomplete bool
 	Recorded   time.Time
 	Refusal    bool
+	Answered   bool
 	wording    string
 }
 
@@ -270,7 +275,10 @@ func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *Ra
 func classifyLimitAt(status int, header http.Header, body []byte, whole bool, now time.Time) (*RateLimitError, githubrate.LimitKind) {
 	kind, wait := githubrate.HoldOf(status, header, body, whole, now)
 	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
-		if text := limitText(body); !bytes.Equal(text, body) {
+		// The decoded text holds by its wording alone (HoldOf's wording floor). Read as a body cut
+		// short, the rule would class it by its headers alone and lose the non-rate exclusion: a
+		// permission 403 with an empty Retry-After would hold, where main holds nothing.
+		if text := limitText(body); !bytes.Equal(text, body) && githubrate.ReadBody(status, header, text, false).MentionsRateLimit {
 			if decodedKind, decodedWait := githubrate.HoldOf(status, header, text, false, now); decodedKind != githubrate.NoLimit &&
 				(kind == githubrate.NoLimit || decodedWait > wait) {
 				kind, wait = decodedKind, decodedWait
@@ -365,7 +373,7 @@ func graphQLLimitFromHold(status int, header http.Header, body []byte, hold gith
 	if hold.Kind == githubrate.NoLimit {
 		return nil, false
 	}
-	limited := &RateLimitError{Status: status, Wait: hold.Wait}
+	limited := &RateLimitError{Status: status, Wait: hold.Wait, Answered: hold.Answered}
 	if status/100 == 2 {
 		limited.wording = limitWording(hold.Texts, header)
 	} else {

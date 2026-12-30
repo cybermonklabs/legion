@@ -768,6 +768,8 @@ func TestASecondaryLimitIsNotedForItsInstallationFromGitHubsAnswer(t *testing.T)
 		{"a 403 with no requests remaining", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}}, primary, "ghs_first", time.Minute, true},
 		{"a 429 with no requests remaining", http.StatusTooManyRequests, http.Header{"X-Ratelimit-Remaining": {"0"}}, primary, "ghs_first", time.Minute, true},
 		{"a 403 that refuses and is no limit", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"4000"}}, refusal, "ghs_first", 0, false},
+		{"a 404 with Retry-After", http.StatusNotFound, http.Header{"Retry-After": {"120"}, "X-Ratelimit-Remaining": {"4000"}}, `{"message":"Not Found"}`, "ghs_first", 0, false},
+		{"a 422 with Retry-After", http.StatusUnprocessableEntity, http.Header{"Retry-After": {"120"}, "X-Ratelimit-Remaining": {"4000"}}, `{"message":"Validation Failed"}`, "ghs_first", 0, false},
 		{"a 403 with Retry-After to a token nobody registered", http.StatusForbidden, http.Header{"Retry-After": {"120"}, "X-Ratelimit-Remaining": {"4000"}}, secondary, "ghs_someone_else", 0, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
