@@ -1,0 +1,184 @@
+package logindb_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	exampleChange = "9001_example.up.sql"
+	exampleText   = "alter table session_path_changes add column example text"
+)
+
+func openWithTheChange(t *testing.T, databaseURL string) *logindb.Database {
+	t.Helper()
+	login := open(t, databaseURL)
+	require.NoError(t, login.AddMigration(exampleChange, exampleText))
+	return login
+}
+
+func requireNoLock(t *testing.T, watch *logindb.Database, when string) {
+	t.Helper()
+	rows, err := watch.Pool.Query(t.Context(), `select format('%s of %s by %s', mode, coalesce(relation::regclass::text, locktype), pid) from pg_locks
+		where database = (select oid from pg_database where datname = current_database()) and pid <> pg_backend_pid()
+			and (locktype = 'advisory' or relation >= 16384)`)
+	require.NoError(t, err)
+	locks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	require.Empty(t, locks, "the locks "+when)
+}
+
+func TestAChangeOfAnOldTableNeverWaitsForItsClient(t *testing.T) {
+	t.Parallel()
+	changed := func(t *testing.T, watch *logindb.Database) (changed bool) {
+		t.Helper()
+		require.NoError(t, watch.Pool.QueryRow(t.Context(), `select exists (select from nats_login_schema_migrations where version = 9001)
+			and exists (select from pg_attribute where attrelid = 'session_path_changes'::regclass and attname = 'example')`).Scan(&changed))
+		return changed
+	}
+	t.Run("its-answer-is-lost", func(t *testing.T) {
+		t.Parallel()
+		databaseURL := storetest.URL(t)
+		login, watch := openWithTheChange(t, lostAnswers(t, databaseURL, exampleText)), openWithTheChange(t, databaseURL)
+		ended := make(chan error, 1)
+		go func() { ended <- login.Migrate(testwait.Context(t)) }()
+		testwait.Eventually(t, "the change to be made and recorded", func() bool { return changed(t, watch) })
+		requireNoLock(t, watch, "after a change whose client says nothing more")
+		require.Empty(t, ended, "the client went on, so it had the answer")
+		require.NoError(t, testwait.Receive(t, "the copy to go on over a new connection", ended))
+	})
+	t.Run("it-never-reaches-the-server", func(t *testing.T) {
+		t.Parallel()
+		databaseURL := storetest.URL(t)
+		address, silent, endRelay := silentFrom(t, databaseURL, exampleText)
+		defer endRelay()
+		login, watch := openWithTheChange(t, address), openWithTheChange(t, databaseURL)
+		ended := make(chan error, 1)
+		go func() { ended <- login.Migrate(testwait.Context(t)) }()
+		testwait.Receive(t, "the connection of the change to go silent", silent)
+		requireNoLock(t, watch, "before a change whose client went silent")
+		require.False(t, changed(t, watch))
+		require.NoError(t, watch.Migrate(testwait.Context(t)))
+		require.Empty(t, ended, "the other copy waited until the silent one went on")
+		require.NoError(t, testwait.Receive(t, "the silent copy to go on over a new connection", ended))
+	})
+}
+
+func TestAMigrationsLostConnectionGivesItsPlaceUpAtOnce(t *testing.T) {
+	t.Parallel()
+	const text = "create table examples_of_a_place (id integer)"
+	databaseURL := storetest.URL(t)
+	watch := open(t, databaseURL)
+	broker, err := store.New(t.Context(), setting, lostAnswers(t, databaseURL, text)+"&pool_max_conns=1")
+	require.NoError(t, err)
+	t.Cleanup(broker.Close)
+	requireConnections := func(want int, when string) {
+		t.Helper()
+		testwait.Until(t, when, func() (connections int, as bool) {
+			require.NoError(t, watch.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity
+				where datname = current_database() and pid <> pg_backend_pid() and position($1 in query) > 0`, text).Scan(&connections))
+			return connections, connections == want
+		})
+	}
+	ended := make(chan error, 1)
+	go func() {
+		ended <- broker.MigrateSet(testwait.Context(t), store.MigrationSet{
+			Files: fstest.MapFS{"migrations/0001_place.up.sql": &fstest.MapFile{Data: []byte(text)}}, Table: "examples_schema_migrations", OneQuery: true,
+		})
+	}()
+	requireConnections(1, "the migration's connection to go silent")
+	requireConnections(0, "the server to end that connection")
+	began := time.Now()
+	require.NoError(t, testwait.Receive(t, "the migration to go on over the pool's one place", ended))
+	require.Less(t, time.Since(began), 10*time.Second, "the time until that place had another connection")
+}
+
+func TestACopyWhoseChangeAnotherOneMadeFirstGoesOn(t *testing.T) {
+	t.Parallel()
+	databaseURL := storetest.URL(t)
+	watch := open(t, databaseURL)
+	reader, err := watch.Pool.Begin(t.Context())
+	require.NoError(t, err)
+	defer func() { _ = reader.Rollback(context.WithoutCancel(t.Context())) }()
+	_, err = reader.Exec(t.Context(), `select from session_path_changes`)
+	require.NoError(t, err)
+
+	const copies = 3
+	ended := make(chan error, copies)
+	for range copies {
+		login := openWithTheChange(t, databaseURL)
+		go func() { ended <- login.Migrate(testwait.Context(t)) }()
+	}
+	testwait.Until(t, "each copy to have sent its change, which the reader keeps out", func() (int, bool) {
+		var trying int
+		require.NoError(t, watch.Pool.QueryRow(t.Context(), `select count(distinct pid) from pg_stat_activity where datname = current_database() and backend_type = 'client backend'
+			and pid <> pg_backend_pid() and (query like '%add column example%' or query = 'rollback' or query like '%pg_locks h%')`).Scan(&trying))
+		return trying, trying == copies
+	})
+	require.Empty(t, ended, "a copy ended while the table was held")
+	require.NoError(t, reader.Rollback(t.Context()))
+	for range copies {
+		require.NoError(t, testwait.Receive(t, "each copy to go on", ended))
+	}
+}
+
+func TestEachMigrationOfTheLoginIsOneShortQuery(t *testing.T) {
+	t.Parallel()
+	migrations, err := pgmigrate.Load(logindb.Migrations().Files, "migrations")
+	require.NoError(t, err)
+	const why = "a sign-in at every running copy waits while a migration holds its tables, so the runner sends each one as one query and bounds it: "
+	for _, migration := range migrations {
+		require.False(t, migration.NonTransactional, why+"%s needs more than one", migration.Name)
+		require.Zero(t, migration.StatementTimeout, why+"%s asks for a time of its own", migration.Name)
+		for _, setting := range []string{"lock_timeout", "statement_timeout"} {
+			require.NotContains(t, strings.ToLower(migration.SQL), setting, why+"%s sets one itself", migration.Name)
+		}
+	}
+}
+
+func TestAnotherCopyServesForTenSecondsAfterItSaidSo(t *testing.T) {
+	t.Parallel()
+	login := open(t, storetest.URL(t))
+	serves := func(want bool, when string) {
+		t.Helper()
+		got, err := login.AnotherServes(t.Context(), "this")
+		require.NoError(t, err)
+		require.Equal(t, want, got, when)
+	}
+	at := func(process string, ago time.Duration) {
+		t.Helper()
+		_, err := login.Pool.Exec(t.Context(), `insert into login_copies (copy, served_at) values ($1, clock_timestamp() - $2::interval)
+			on conflict (copy) do update set served_at = excluded.served_at`, process, ago)
+		require.NoError(t, err)
+	}
+	serves(false, "where no copy has said that it serves")
+	require.NoError(t, login.Serve(t.Context(), "this"))
+	serves(false, "where this copy alone has")
+	require.NoError(t, login.Serve(t.Context(), "other"))
+	require.NoError(t, login.Serve(t.Context(), "other"))
+	serves(true, "just after another one has")
+	at("other", 11*time.Second)
+	serves(false, "11 seconds after another one has")
+	at("gone", 25*time.Hour)
+	require.NoError(t, login.Serve(t.Context(), "this"))
+	var copies []string
+	require.NoError(t, login.Pool.QueryRow(t.Context(), `select array_agg(copy order by copy) from login_copies`).Scan(&copies))
+	require.Equal(t, []string{"other", "this"}, copies, "the copies that are kept")
+
+	_, err := login.Pool.Exec(t.Context(), `drop table login_copies`)
+	require.NoError(t, err)
+	_, err = login.AnotherServes(t.Context(), "this")
+	require.Error(t, err, "without its table nobody can say whether another copy serves")
+}

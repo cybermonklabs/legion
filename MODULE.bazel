@@ -639,6 +639,10 @@ dispatch_release_sources.release(
     commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",
 )
 dispatch_release_sources.release(
+    name = "dispatch_cipherd_before_source",
+    commit = "05735efc380e0f49bba233080a6a4621d60c2c3f",
+)
+dispatch_release_sources.release(
     name = "dispatch_composed_source",
     commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
 )
@@ -650,6 +654,7 @@ dispatch_release_sources.release(
 use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
+    "dispatch_cipherd_before_source",
     "dispatch_composed_source",
     "dispatch_issue_create_source",
     "dispatch_owner_source",
