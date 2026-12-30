@@ -326,11 +326,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	if exists {
 		defer unpin()
-		if !outsideTask {
-			if err := w.placeTaskClaim(ctx, m, snapshot.Issue, tree); err != nil {
-				return err
-			}
-		}
 		c := m.View().Claim
 		if !found && podPlacement != nil && (c.Locator != nil && c.ProcessEndedAt().IsZero() ||
 			c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil) {
