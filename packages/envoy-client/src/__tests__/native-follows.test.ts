@@ -24,6 +24,7 @@ import {
 import {
   change,
   endSent,
+  type Follows,
   heartbeat,
   isHostAsked,
   newFollows,
