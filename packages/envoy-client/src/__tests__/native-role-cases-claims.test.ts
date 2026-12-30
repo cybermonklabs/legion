@@ -112,10 +112,11 @@ describe("claims", () => {
   test("K4: a hard claim repeats only with its seen epoch and cannot steal a later hold", async () => {
     for (const [isSeen, calls] of [
       [true, ["claim reviewer hard seen", "claim reviewer hard seen"]],
-      [false, ["claim reviewer hard", "read reviewer"]],
+      [false, ["read reviewer", "claim reviewer hard", "read reviewer"]],
     ] as const) {
       const bench = newBench();
       const { epoch } = bench.service.give("reviewer", OTHER_SESSION);
+      if (!isSeen) free(bench);
       bench.start({ roles: [] });
       await bench.run(1);
       bench.service.plan("claim", { answer: "lost" });
@@ -126,7 +127,7 @@ describe("claims", () => {
       const asked = bench.asked("claim", "read").map((text) => text.replace(` ${epoch}`, ""));
       expect(asked).toEqual([...calls]);
       await bench.run(20 * MINUTE);
-      expect(bench.asked("claim")).toHaveLength(calls.length === 2 && isSeen ? 2 : 1);
+      expect(bench.asked("claim")).toHaveLength(isSeen ? 2 : 1);
       expect(bench.service.role("reviewer").hold).toBe(third);
       expect(bench.hears()).toEqual([LOST + NEXT_SESSION]);
     }
@@ -810,7 +811,6 @@ describe("claims", () => {
     expect(bench.asked("claim", "read", "release")).toEqual([
       "claim reviewer soft",
       "read reviewer",
-      "read reviewer",
     ]);
     expect(bench.hears()).toEqual([`${LOST}${OTHER_SESSION}`]);
   });
@@ -862,14 +862,15 @@ describe("claims", () => {
   test("K15: a hard wish survives lost while the library's own renewal does not", async () => {
     for (const [isSeen, answer, calls] of [
       [true, { lateBy: 8_000 }, ["hard", "hard"]],
-      [false, { lateBy: 8_000 }, ["hard", "soft", "soft"]],
-      [true, "lost", ["hard", "hard", "hard"]],
-      [false, "lost", ["hard", "soft", "soft"]],
+      [false, { lateBy: 8_000 }, ["hard"]],
+      [true, "lost", ["hard", "hard", "soft"]],
+      [false, "lost", ["hard", "soft"]],
     ] as const) {
       const bench = await heldWithOpen("m1");
       const other = bench.service.give("reviewer", OTHER_SESSION);
+      if (!isSeen) free(bench);
       bench.service.plan("claim", { answer }, { answer });
-      bench.service.plan("read", { answer: { lateBy: 6_000 } });
+      bench.service.plan("read", ...(isSeen ? [] : [{}]), { answer: { lateBy: 6_000 } });
       bench.program.mail.take(REVIEWER, isSeen ? other.epoch : undefined);
       await bench.run(1);
       bench.answer("m1", "handled");
@@ -883,15 +884,18 @@ describe("claims", () => {
       );
     }
     const late = await heldWithOpen("m1");
-    late.service.give("reviewer", OTHER_SESSION);
+    const { epoch } = late.service.give("reviewer", OTHER_SESSION);
     late.service.plan("claim", { answer: "lost" });
     late.service.plan("read", { answer: { lateBy: 4_000 } });
-    late.program.mail.take(REVIEWER);
+    late.program.mail.take(REVIEWER, epoch);
     await late.run(1);
     late.answer("m1", "handled");
     await late.run(20 * MINUTE);
     expect(late.hears()).toEqual(["reviewer held"]);
-    expect(late.asked("claim")).toEqual(["claim reviewer hard", "claim reviewer soft"]);
+    expect(late.asked("claim")).toEqual([
+      `claim reviewer hard seen ${epoch}`,
+      "claim reviewer soft",
+    ]);
     expect(late.asked("release")).toEqual([]);
     const own = await heldWithOpen("m1");
     own.program.break();
@@ -913,11 +917,13 @@ describe("claims", () => {
   test("K16: a soft wish replaces a hard wish without stealing another holder", async () => {
     for (const names of [true, false]) {
       const bench = newBench();
-      const other = bench.service.give("reviewer", OTHER_SESSION);
       bench.service.plan("claim", { request: "lost" });
       bench.start({ roles: [] });
       await bench.run(1);
-      bench.program.mail.take(REVIEWER, names ? other.epoch : undefined);
+      if (!names) bench.program.mail.take(REVIEWER);
+      await bench.run(1);
+      const other = bench.service.give("reviewer", OTHER_SESSION);
+      if (names) bench.program.mail.take(REVIEWER, other.epoch);
       await bench.run(1);
       void bench.program.mail.release(REVIEWER, "release");
       bench.program.mail.want(REVIEWER);
