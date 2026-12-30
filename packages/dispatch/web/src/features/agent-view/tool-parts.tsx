@@ -12,7 +12,6 @@ import { createContext, type ReactNode, useContext, useId, useMemo, useState } f
 import { ScrollingText } from "../../components/ScrollingText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
-  pressClearanceAbove,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
@@ -72,7 +71,7 @@ function RawArguments({ argsText }: { argsText: string }): ReactNode {
           raw
         </DisclosureButton>
       </div>
-      <div className={open ? pressClearanceAbove : undefined} id={id}>
+      <div id={id}>
         {open ? (
           <ScrollingText className={preClasses} name={RAW_ARGUMENTS_NAME}>
             {argsText === "" ? "(no arguments)" : argsText}
