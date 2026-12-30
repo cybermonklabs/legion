@@ -7,6 +7,7 @@ import {
   C,
   HOUR,
   openLost,
+  Program,
   SESSION,
   TRY_AGAIN,
 } from "../../test/native/session-mail/bench";
@@ -199,4 +200,44 @@ test("a receipt and a refusal are answered while a list goes back", async () => 
   expect(await program.receipt({ place: at(1, 2) })).toEqual(at(1, 2));
   expect(await program.refuse(2)).toBe("refused");
   expect(service.moment().log.last).toBe(3n);
+});
+
+test("a base above a list that goes back in waits like every other call", async () => {
+  const { service, program, clock } = bench();
+  const base = await program.signIn();
+  const { log, records, fanout } = service.moment();
+  const { list: second } = await program.stored({ start: false, base, add: [B] });
+  service.growLog(10n);
+  const later = service.moment();
+  const { list: third } = await program.stored({ start: false, base: second, add: [C] });
+  service.restore({ log, records, fanout });
+  await new Program(service, clock, "program-2").stored({ base, add: [C] });
+  service.restore({ fanout: later.fanout });
+  expect((await program.beat()).mail).toEqual({ state: "unknown", retry_after_ms: 1_000 });
+  expect(await program.list({ start: false, base: third })).toEqual(TRY_AGAIN);
+  service.growLog(third.list_seq);
+  expect(await program.list({ start: false, base: third })).toMatchObject({
+    status: "changed",
+    list: { list_seq: third.list_seq + 1n, topics: [A, C] },
+  });
+  expect(service.gaps(SESSION)).toMatchObject([{ kind: "lost", open_start: true }]);
+});
+
+test("while the session's own end goes back in, its calls wait", async () => {
+  const { service, program } = bench();
+  const base = await program.signIn();
+  const { log, records, fanout } = service.moment();
+  await program.stored({ start: false, base, add: [B] });
+  service.growLog(5n);
+  const later = service.moment();
+  service.restore({ log, records, fanout });
+  await program.end(base.list_id);
+  service.restore({ fanout: later.fanout });
+  for (let call = 0; call < 2; call += 1) {
+    expect(await program.mail()).toEqual(TRY_AGAIN);
+    expect(await program.list({ start: false, base })).toEqual(TRY_AGAIN);
+  }
+  service.growLog(5n);
+  expect(await program.mail()).toEqual({ code: "no_list" });
+  expect(await program.list({ start: false, base })).toEqual({ status: "no_list" });
 });

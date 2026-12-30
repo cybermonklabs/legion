@@ -1,6 +1,6 @@
 import type { SessionList } from "@legion/contracts/envoy-native";
-import { A, B, C, type Program, SESSION } from "./bench";
-import type { Moment, StoredList } from "./types";
+import { scatteredBits } from "../random";
+import { A, B, C, HOUR, type Program } from "./bench";
 
 export type Mode = "public" | "fanout-events";
 export type Store = "log" | "records" | "mailboxes" | "fanout";
@@ -20,9 +20,19 @@ export interface ServiceOrderOptions {
   count: number;
   steps: number;
   mode: Mode;
+  check?: ServiceOrderFinding["check"];
 }
 export interface ServiceOrderFinding {
-  check: "write-floor" | "confirmed-loss" | "execution";
+  check:
+    | "write-floor"
+    | "pending-floor"
+    | "confirmed-loss"
+    | "message-loss"
+    | "later-list"
+    | "repeated-gap"
+    | "pending-absent"
+    | "write-before"
+    | "execution";
   detail: string;
 }
 export interface ServiceOrderResult {
@@ -34,6 +44,7 @@ export interface GeneratorState {
   programs: number;
   behind: bigint;
   checkpoints: readonly number[];
+  last?: ServiceOrderEvent;
 }
 export interface ServiceCaller {
   readonly program: Program;
@@ -46,7 +57,24 @@ export interface ServiceCaller {
 export interface ServiceAnswer {
   readonly gives: boolean;
   readonly absent: boolean;
+  readonly waits: boolean;
+  readonly isStored?: boolean;
   readonly confirmed?: bigint;
+}
+
+export const isListCall = (event: ServiceOrderEvent): event is ServiceCall =>
+  "program" in event && event.kind !== "heartbeat" && event.kind !== "mail";
+
+export function checked(options: ServiceOrderOptions): ServiceOrderOptions {
+  const { seed, count, steps } = options;
+  if (
+    ![seed, count, steps].every(Number.isSafeInteger) ||
+    seed < 0 ||
+    seed > 0xffff_ffff ||
+    Math.min(count, steps) < 1
+  )
+    throw new RangeError("seed must be uint32; count and steps must be positive safe integers");
+  return options;
 }
 
 /** @internal Each order begins with a list that a heartbeat has confirmed. */
@@ -67,7 +95,7 @@ export async function askService(
   const { program, saved } = caller;
   if (event.kind === "heartbeat") {
     const { mail } = await program.beat();
-    if (mail?.state !== "known") return { gives: false, absent: false };
+    if (mail?.state !== "known") return { gives: false, absent: false, waits: true };
     const isOwn = saved?.log_id === mail.log_id && saved.list_seq === mail.list_seq;
     if (saved !== undefined && saved.log_id !== mail.log_id) {
       caller.nullBase = true;
@@ -77,12 +105,18 @@ export async function askService(
     return {
       gives: mail.list_seq !== null,
       absent: mail.list_seq === null,
+      waits: false,
       ...(isOwn && mail.list_read ? { confirmed: saved.list_seq } : {}),
     };
   }
   if (event.kind === "mail") {
     const answer = await program.mail();
-    return { gives: !("code" in answer), absent: "code" in answer && answer.code === "no_list" };
+    const code = "code" in answer ? answer.code : undefined;
+    return {
+      gives: code === undefined,
+      absent: code === "no_list",
+      waits: code === "unavailable",
+    };
   }
   const whole = event.kind === "list" && caller.whole;
   const added = event.kind === "add-topic" ? [event.topic] : [];
@@ -96,7 +130,8 @@ export async function askService(
   });
   const absent = "status" in answer && answer.status === "no_list";
   if (absent) caller.whole = true;
-  if (!("list" in answer)) return { gives: false, absent };
+  if (!("list" in answer))
+    return { gives: false, absent, waits: "code" in answer && answer.code === "unavailable" };
   caller.saved = answer.list;
   caller.whole = false;
   caller.nullBase = false;
@@ -104,17 +139,12 @@ export async function askService(
     caller.start = false;
     caller.fresh = false;
   }
-  return { gives: true, absent };
+  return { gives: true, absent, waits: false, isStored: answer.status === "stored" };
 }
 
 export function random(seed: number) {
-  let state = seed >>> 0;
-  return (length: number) => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let value = Math.imul(state ^ (state >>> 15), state | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) % length;
-  };
+  const bits = scatteredBits(seed);
+  return (length: number) => bits() % length;
 }
 
 export function choose(
@@ -122,6 +152,8 @@ export function choose(
   pick: (length: number) => number,
   id: number
 ): ServiceOrderEvent {
+  const { last } = state;
+  if ((last?.kind === "heartbeat" || last?.kind === "mail") && pick(4) === 0) return last;
   const kinds = [
     "list",
     "add-topic",
@@ -147,7 +179,8 @@ export function choose(
   if (kind === "second-program" || kind === "fanout-held" || kind === "fanout-reads")
     return { kind };
   if (kind === "stored-message" || kind === "checkpoint") return { kind, id };
-  if (kind === "pass-time") return { kind, ms: [59_999, 60_000, 21_600_000][pick(3)] as number };
+  if (kind === "pass-time")
+    return { kind, ms: [59_999, 60_000, 6 * HOUR, 66 * HOUR][pick(4)] as number };
   if (kind === "grow-log")
     return {
       kind,
@@ -167,35 +200,6 @@ export function choose(
     fresh,
     id,
   };
-}
-
-/** @internal A list that a heartbeat confirmed, with every entry that was written on it. */
-export interface Watch {
-  writes: Set<string>;
-  renewed: boolean;
-  pending?: { log_seq: bigint; copiedTo: bigint };
-}
-export const lists = ({ log, records }: Moment) =>
-  [log.lists.get(SESSION), records.lists.get(SESSION)].filter((entry) => entry !== undefined);
-export const survives = (moment: Moment, watch: Watch) =>
-  lists(moment).some((entry) => watch.writes.has(entry.write_id));
-export const gaps = ({ records }: Moment) =>
-  new Set((records.sessions.get(SESSION)?.gaps ?? []).map((gap) => text(gap)));
-
-export function newest({ log, records }: Moment): StoredList | undefined {
-  const logged = log.lists.get(SESSION);
-  const copy = records.lists.get(SESSION);
-  if (logged === undefined || copy === undefined) return logged ?? copy;
-  return copy.writtenRecords !== records.id || logged.count > copy.count ? logged : copy;
-}
-
-export function inherit(watches: readonly Watch[], before: Moment, after: Moment): void {
-  for (const read of after.log.entries) {
-    if (read.kind !== "list" || read.entry.log_seq <= before.log.last) continue;
-    const { write_before, write_id } = read.entry;
-    for (const { writes } of watches)
-      if (write_before !== undefined && writes.has(write_before)) writes.add(write_id);
-  }
 }
 
 /** @internal The order with every event left out that the failure does not need. */
