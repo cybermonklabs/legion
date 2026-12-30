@@ -375,9 +375,54 @@ describe("a card that today's release showed", () => {
     });
   });
 
-  test("names the sender by its session's address, also beside a title", () => {
-    const { content } = arrives(mail({ sender: { title: "Reviewer" } }));
-    expect(identityFromCard(BINDING, content)?.sender).toBe(SENDER);
+  const SENDERS: [what: string, fields: Fields, sender: string][] = [
+    [
+      "a source session before a conflicting sender stamp",
+      { sender: { session_id: "legion-daemon:CORE", title: "Coordinator (primary)" } },
+      SENDER,
+    ],
+    [
+      "a daemon stamp without a source session",
+      { source_session: undefined, sender: { session_id: "legion-daemon:CORE" } },
+      "legion-daemon:CORE",
+    ],
+    [
+      "a titled daemon stamp without a source session",
+      {
+        source_session: undefined,
+        sender: { session_id: "legion-daemon:CORE", title: "Coordinator (primary)" },
+      },
+      "legion-daemon:CORE",
+    ],
+    [
+      "a daemon stamp under a non-agent source",
+      {
+        source: "human",
+        source_session: undefined,
+        sender: { session_id: "legion-daemon:CORE" },
+      },
+      "legion-daemon:CORE",
+    ],
+  ];
+
+  test.each(SENDERS)("keeps %s as the card-takeover repeat identity", (_, fields, sender) => {
+    const { content, identity } = arrives(mail(fields));
+    expect(identity.sender).toBe(sender);
+    expect(identityFromCard(BINDING, content)?.sender).toBe(sender);
+    expect(decideDelivery(upgraded(content), identity, undefined, T0 + 100 * HOUR).kind).toBe(
+      "handled"
+    );
+  });
+
+  test("a handled daemon message does not hide the same event from another daemon", () => {
+    const held = arrives(
+      mail({ source_session: undefined, sender: { session_id: "legion-daemon:CORE" } })
+    );
+    const next = arrives(
+      mail({ source_session: undefined, sender: { session_id: "legion-daemon:OTHER" } })
+    ).identity;
+    expect(afterItWasSeen(held.identity, next)).toBe("unseen");
+    expect(decideDelivery(upgraded(held.content), next, undefined, T0 + HOUR).kind).toBe("unseen");
   });
 });
 
