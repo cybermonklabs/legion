@@ -38,6 +38,7 @@ go_test(
         "handler_errors_test.go",
         "hidden_agent_names_rig_test.go",
         "hidden_agent_names_test.go",
+        "hidden_event_agents_test.go",
         "iap_socket_test.go",
         "identity_cache_test.go",
         "main_test.go",
