@@ -38,7 +38,7 @@ if (root === null) {
   throw new Error("Dispatch could not find its root element.");
 }
 
-installChunkFailureRecovery();
+window.setTimeout(installChunkFailureRecovery, 15_000);
 
 if (routeAt(window.location.pathname)?.markdown) void warmMarkdownRenderer().catch(() => undefined);
 
