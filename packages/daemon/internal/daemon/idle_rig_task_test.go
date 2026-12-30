@@ -314,8 +314,18 @@ func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw 
 		return
 	}
 	row := rows[at]
-	if result != "" && (row.Placement == nil || req.Header.Get("X-Dispatch-Task-Binding") != row.BindingID || row.Retired && row.EndResult != result) {
-		w.refuse(rw, req, http.StatusConflict, fmt.Sprintf("the retirement of launch %d names another binding or result", number))
+	stale := ""
+	switch binding := req.Header.Get("X-Dispatch-Task-Binding"); {
+	case result == "":
+	case row.Placement == nil:
+		stale = fmt.Sprintf("launch %d has no placement, so the retirement with the result %q is stale", number, result)
+	case binding != row.BindingID:
+		stale = fmt.Sprintf("the retirement of launch %d names the binding %q, not the launch's %q", number, binding, row.BindingID)
+	case row.Retired && row.EndResult != result:
+		stale = fmt.Sprintf("launch %d is retired with the result %q, so the retirement with the result %q is stale", number, row.EndResult, result)
+	}
+	if stale != "" {
+		w.refuse(rw, req, http.StatusConflict, stale)
 		return
 	}
 	if row.Retired {
