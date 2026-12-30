@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import { onlineManager, QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -15,8 +15,7 @@ import {
   answerThreadReads,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import { dismissedThreadsQuery, myAnswersQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
+import { dismissedThreadsQuery, myAgreementsKey, myAnswersQuery } from "../../api/queries";
 import type {
   AnswerAskInput,
   Ask,
@@ -1107,25 +1106,18 @@ function donePages(list: "answers" | "dismissed threads") {
   };
 }
 
-function appClient(): DispatchQueryClient {
-  return new DispatchQueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-}
-
 test.each(["answers", "dismissed threads"] as const)(
   "a failed refresh of the %s in Done keeps its line and Retry when Show more brings the next page, until the list is read again",
   async (list) => {
     const user = userEvent.setup();
     const widthWas = widenToReadingPane();
     const pages = donePages(list);
-    const client = appClient();
-    const { unmount } = renderInbox("/?show=done", { client });
+    const { queryClient, unmount } = renderInbox("/?show=done");
     try {
       await waitFor(() => expect(pages.listed()).toBe("51"));
       expect(pages.line()).toBeNull();
       pages.state.first = "down";
-      await act(() => client.invalidateQueries({ queryKey: pages.queryKey }));
+      await act(() => queryClient.invalidateQueries({ queryKey: pages.queryKey }));
       await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
 
       await user.click(screen.getByRole("button", { name: "Show more" }));
@@ -1151,7 +1143,7 @@ test.each(["answers", "dismissed threads"] as const)(
     const widthWas = widenToReadingPane();
     const pages = donePages(list);
     pages.state.first = "down";
-    const { unmount } = renderInbox("/?show=done", { client: appClient() });
+    const { unmount } = renderInbox("/?show=done");
     try {
       await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
       await waitFor(() => expect(rowIds()).toEqual([pages.otherRow]));
@@ -1174,6 +1166,72 @@ test.each(["answers", "dismissed threads"] as const)(
     }
   }
 );
+
+async function retryWithoutConnection(line: () => HTMLElement | null): Promise<void> {
+  const retry = within(line() as HTMLElement).getByRole("button", { name: "Retry" });
+  act(() => {
+    onlineManager.setOnline(false);
+    retry.focus();
+  });
+  await userEvent.keyboard("{Enter}");
+  await afterFrameAndTasks();
+  expect(retry).toBeInTheDocument();
+  expect(retry).toHaveAttribute("aria-disabled", "true");
+  expect(document.activeElement).toBe(retry);
+
+  act(() => onlineManager.setOnline(true));
+  await waitFor(() => expect(line()).toBeNull());
+  await afterFrameAndTasks();
+  expect(document.activeElement).not.toBe(document.body);
+}
+
+test.each(
+  (["answers", "dismissed threads"] as const).flatMap((list) => [
+    { failed: "first read", list },
+    { failed: "refresh", list },
+  ])
+)(
+  "Retry of a failed $failed of the $list in Done, pressed without a connection, is held and then hands the focus on",
+  async ({ failed, list }) => {
+    const widthWas = widenToReadingPane();
+    const pages = donePages(list);
+    if (failed === "first read") pages.state.first = "down";
+    const { queryClient, unmount } = renderInbox("/?show=done", { main: true });
+    try {
+      if (failed === "refresh") {
+        await waitFor(() => expect(pages.listed()).toBe("51"));
+        pages.state.first = "down";
+        await act(() => queryClient.invalidateQueries({ queryKey: pages.queryKey }));
+      }
+      await waitFor(() => expect(pages.line()).toHaveTextContent("Dispatch is down"));
+      pages.state.first = "loads";
+      await retryWithoutConnection(pages.line);
+      expect(pages.listed()).toBe("51");
+    } finally {
+      onlineManager.setOnline(true);
+      unmount();
+      widthWas();
+    }
+  }
+);
+
+test("Retry of a failed refresh of the Agree marks, pressed without a connection, is held and then hands the focus on", async () => {
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  const { queryClient, unmount } = renderInbox("/?show=done", { main: true });
+  const line = () => document.querySelector<HTMLElement>("[data-done-marks-failed]");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const marks = spyOn(api, "listMyAgreements").mockRejectedValue(new Error("Dispatch is down"));
+    await act(() => queryClient.invalidateQueries({ queryKey: myAgreementsKey }));
+    await waitFor(() => expect(line()).toHaveTextContent("Dispatch is down"));
+    marks.mockResolvedValue(NO_MARKS);
+    await retryWithoutConnection(line);
+  } finally {
+    onlineManager.setOnline(true);
+    unmount();
+  }
+});
 
 test("Done narrowed to another person waits for the answers read before it says that nothing matches", async () => {
   const answers = Promise.withResolvers<MyAnswersResponse>();

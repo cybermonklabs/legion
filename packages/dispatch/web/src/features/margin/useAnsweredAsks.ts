@@ -3,7 +3,7 @@ import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import { issueAsksQuery, issueDocumentAsksQuery, issueOpenAsksQuery } from "../../api/queries";
-import { DispatchQueryClient, failedRead } from "../../api/query-client";
+import { DispatchQueryClient, useFailedRead } from "../../api/query-client";
 import type { AskWithTrees } from "../../api/types";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
@@ -72,6 +72,8 @@ export function useAnsweredAsks(
     ...freshness,
     notifyOnChangeProps: "all",
   });
+  const scopedFailed = useFailedRead(scopedKey) !== undefined;
+  const everyFailed = useFailedRead(everyKey) !== undefined;
   const scopedAsks = query.data ?? NO_ASKS;
   const everyAsk = reachedEvery === undefined ? undefined : every.data;
   const readTime = (read: AsksRead | undefined) =>
@@ -154,12 +156,7 @@ export function useAnsweredAsks(
   return {
     all,
     asks,
-    error:
-      failedRead(client, scopedKey) !== undefined
-        ? query
-        : failedRead(client, everyKey) !== undefined
-          ? every
-          : undefined,
+    error: scopedFailed ? query : everyFailed ? every : undefined,
     listed,
     listedAnswered,
     listedReadAt,

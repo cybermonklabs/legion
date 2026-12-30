@@ -19,7 +19,9 @@ import {
   type RefetchOptions,
   type RefetchQueryFilters,
   type Updater,
+  useQueryClient,
 } from "@tanstack/react-query";
+import { useCallback, useSyncExternalStore } from "react";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import {
@@ -358,20 +360,16 @@ export class DispatchQueryClient extends QueryClient {
 }
 
 export interface FailedRead {
-  readonly error: unknown;
+  readonly error: Error;
   readonly nextPage: boolean;
 }
 
 const failedReads = new WeakMap<Query, FailedRead>();
 
-function readsNextPage(query: Query): boolean {
-  return query.state.fetchMeta?.fetchMore !== undefined;
-}
-
 function noteRead(event: QueryCacheNotifyEvent): void {
   if (event.type !== "updated" || !answersAFetch(event)) return;
   const { action, query } = event;
-  const nextPage = readsNextPage(query);
+  const nextPage = query.state.fetchMeta?.fetchMore !== undefined;
   if (nextPage && failedReads.get(query)?.nextPage === false) return;
   if (action.type === "error") failedReads.set(query, { error: action.error, nextPage });
   else failedReads.delete(query);
@@ -379,20 +377,20 @@ function noteRead(event: QueryCacheNotifyEvent): void {
 
 export function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
   const query = client.getQueryCache().find({ exact: true, queryKey });
-  if (query === undefined) return undefined;
-  const noted = failedReads.get(query);
-  if (noted !== undefined || query.state.status !== "error") return noted;
-  return { error: query.state.error, nextPage: readsNextPage(query) };
+  return query === undefined ? undefined : failedReads.get(query);
 }
 
-export function onReadEnd(
-  client: QueryClient,
-  queryHash: string,
-  listener: () => void
-): () => void {
-  return client.getQueryCache().subscribe((event) => {
-    if (event.query.queryHash === queryHash && answersAFetch(event)) listener();
-  });
+export function useFailedRead(queryKey: QueryKey): FailedRead | undefined {
+  const client = useQueryClient();
+  const queryHash = hashKey(queryKey);
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      client.getQueryCache().subscribe((event) => {
+        if (event.query.queryHash === queryHash && answersAFetch(event)) onChange();
+      }),
+    [client, queryHash]
+  );
+  return useSyncExternalStore(subscribe, () => failedRead(client, queryKey));
 }
 
 const waitingForPaused = new WeakSet<QueryClient>();

@@ -24,7 +24,7 @@ import {
   issueResultsQuery,
   issueStepsQuery,
 } from "../../api/queries";
-import { failedRead } from "../../api/query-client";
+import { useFailedRead } from "../../api/query-client";
 import type { IssueDetails, UserState } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
@@ -87,14 +87,13 @@ function HistoryReadLine({
   read: UseQueryResult<unknown>;
   unread: string;
 }): ReactNode {
-  const queryClient = useQueryClient();
   const handOff = useRetryHandOff(() => heading.current);
-  const failure = read.errorUpdateCount;
+  const failed = useFailedRead(queryKey);
   const neverRead = standsFailed(read);
-  if (!neverRead && failedRead(queryClient, queryKey) === undefined) return null;
+  if (!neverRead && failed === undefined) return null;
   return (
     <DetailsErrorLine
-      failure={failure}
+      failure={read.errorUpdateCount}
       message={neverRead ? unread : notRefreshed}
       onRetry={retryRead(read)}
       {...handOff}

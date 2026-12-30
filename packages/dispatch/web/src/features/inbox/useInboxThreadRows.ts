@@ -1,19 +1,5 @@
-import {
-  hashKey,
-  type QueryKey,
-  useInfiniteQuery,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import {
-  type RefObject,
-  useCallback,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useSyncExternalStore,
-} from "react";
+import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
+import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 
 import {
   dismissedThreadsQuery,
@@ -22,7 +8,7 @@ import {
   myAnswersQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import { failedRead, onReadEnd } from "../../api/query-client";
+import { useFailedRead } from "../../api/query-client";
 import type { MyAgreementRow, MyReplyRow } from "../../api/types";
 import { isHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
@@ -71,7 +57,7 @@ function marksByAnswer(
       onRetry: () => {
         for (const result of failed) void result.refetch();
       },
-      retrying: failed.some((result) => result.fetchStatus === "fetching"),
+      retrying: failed.some((result) => result.fetchStatus !== "idle"),
     },
   };
 }
@@ -122,17 +108,6 @@ interface ThreadOutcome {
   readonly refused: boolean;
 }
 
-function useReadError(queryKey: QueryKey): Error | undefined {
-  const client = useQueryClient();
-  const queryHash = hashKey(queryKey);
-  const subscribe = useCallback(
-    (onChange: () => void) => onReadEnd(client, queryHash, onChange),
-    [client, queryHash]
-  );
-  const error = useSyncExternalStore(subscribe, () => failedRead(client, queryKey)?.error);
-  return error as Error | undefined;
-}
-
 export function useInboxThreadRows({
   asksOnly,
   keptAt,
@@ -144,9 +119,9 @@ export function useInboxThreadRows({
   listRef: RefObject<HTMLElement | null>;
   show: InboxShow;
 }): InboxThreadRows {
-  const threadsError = useReadError(inboxThreadsQuery().queryKey);
-  const dismissedError = useReadError(dismissedThreadsQuery().queryKey);
-  const answersError = useReadError(myAnswersQuery().queryKey);
+  const threadsError = useFailedRead(inboxThreadsQuery().queryKey)?.error;
+  const dismissedError = useFailedRead(dismissedThreadsQuery().queryKey)?.error;
+  const answersError = useFailedRead(myAnswersQuery().queryKey)?.error;
   const principal = useQuery(whoAmIQuery()).data;
   const human = isHuman(principal);
   const threads = useQuery({
@@ -237,9 +212,15 @@ export function useInboxThreadRows({
     adopting: read !== adoptedRows || outcome !== shownOutcome,
     answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,
     answersError: done ? answersError : undefined,
-    answersRetry: { onRetry: () => void answers.refetch(), retrying: answers.isFetching },
+    answersRetry: {
+      onRetry: () => void answers.refetch(),
+      retrying: answers.fetchStatus !== "idle",
+    },
     dismissedError: done ? dismissedError : undefined,
-    dismissedRetry: { onRetry: () => void dismissed.refetch(), retrying: dismissed.isFetching },
+    dismissedRetry: {
+      onRetry: () => void dismissed.refetch(),
+      retrying: dismissed.fetchStatus !== "idle",
+    },
     asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
     marks,
     marksRetry,
