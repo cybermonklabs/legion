@@ -1,8 +1,10 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
-import { waitFor } from "@testing-library/react";
+import { act, waitFor, within } from "@testing-library/react";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 import { renderWithQueries } from "../../__tests__/query-provider";
+import { api } from "../../api/client";
+import type { IssueReferenceSummary } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { drawnSources } from "./drawn-sources";
 import { MarkdownBody } from "./MarkdownBody";
@@ -331,3 +333,88 @@ for (const [name, [initial, final]] of mutatingCases) {
     }
   });
 }
+
+for (const [variant, preservePaintedNodes] of [
+  ["block", false],
+  ["inline", false],
+  ["block", true],
+] as const) {
+  test(`a ${variant} body ${preservePaintedNodes ? "that keeps its nodes" : "that paints anew"} keeps a focused link focused when a reference it names resolves`, async () => {
+    const held = Promise.withResolvers<IssueReferenceSummary>();
+    const summary = spyOn(api, "getIssueSummary").mockImplementation(() => held.promise);
+    const view = renderWithQueries(
+      <MarkdownBody
+        markdown="Read [a page elsewhere](https://example.com/a) and CORE-1."
+        preservePaintedNodes={preservePaintedNodes}
+        taskComments={WHOLE_TEXT}
+        variant={variant}
+      />
+    );
+    try {
+      const link = await within(view.container).findByRole("link", { name: "a page elsewhere" });
+      await waitFor(() => expect(summary).toHaveBeenCalled());
+      expect(view.container.querySelector("a[data-dispatch-ref]")).toBeNull();
+      link.focus();
+      expect(document.activeElement).toBe(link);
+      await act(async () => {
+        held.resolve({
+          documents: [],
+          key: "CORE-1",
+          project: "CORE",
+          status: "in_progress",
+          title: "Core one",
+        });
+        await held.promise;
+      });
+      await waitFor(() =>
+        expect(
+          view.container.querySelector('a[data-dispatch-ref="dispatch://CORE-1"]')
+        ).not.toBeNull()
+      );
+      const focused = document.activeElement;
+      expect({
+        connected: focused?.isConnected,
+        href: focused?.getAttribute("href"),
+        inBody: view.container.contains(focused),
+        text: focused?.textContent,
+      }).toEqual({
+        connected: true,
+        href: "https://example.com/a",
+        inBody: true,
+        text: "a page elsewhere",
+      });
+    } finally {
+      view.unmount();
+      summary.mockRestore();
+    }
+  });
+}
+
+test("a large body that paints anew across tasks keeps a focused link focused when its text grows", async () => {
+  const text = (tail: string) =>
+    `${list(300)}\n\nRead [a page elsewhere](https://example.com/a).${tail}`;
+  const view = mountPaint(text(""), MarkdownBody);
+  try {
+    await view.waitForPaint(0);
+    const link = view.body.querySelector<HTMLElement>('a[href="https://example.com/a"]');
+    if (link === null) throw new Error("The link was not drawn.");
+    link.focus();
+    expect(document.activeElement).toBe(link);
+    await view.waitForPaint(view.rerender(text(" More.")));
+    expect(view.body.textContent).toContain("More.");
+    const focused = document.activeElement;
+    expect({
+      connected: focused?.isConnected,
+      href: focused?.getAttribute("href"),
+      inBody: view.body.contains(focused),
+      replaced: focused !== link,
+    }).toEqual({
+      connected: true,
+      href: "https://example.com/a",
+      inBody: true,
+      replaced: true,
+    });
+  } finally {
+    view.unmount();
+  }
+});

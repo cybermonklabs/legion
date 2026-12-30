@@ -265,6 +265,35 @@ function prepareDraftMarkdown(body: ParentNode): void {
   }
 }
 
+function focusKey(node: Element): string {
+  const reference = node.getAttribute("data-dispatch-ref");
+  return JSON.stringify(
+    reference === null
+      ? [node.tagName, node.getAttribute("href"), node.getAttribute("type"), node.textContent]
+      : [node.tagName, reference]
+  );
+}
+
+function holdFocus(element: HTMLElement): (() => void) | undefined {
+  const page = element.ownerDocument;
+  const focused = page.activeElement;
+  if (!(focused instanceof HTMLElement) || focused === element || !element.contains(focused)) {
+    return undefined;
+  }
+  const key = focusKey(focused);
+  const twins = (): HTMLElement[] =>
+    Array.from(element.querySelectorAll<HTMLElement>(focused.tagName)).filter(
+      (node) => focusKey(node) === key
+    );
+  const at = twins().indexOf(focused);
+  return () => {
+    const now = page.activeElement;
+    if (now === focused || (now !== null && now !== page.body && now.isConnected)) return;
+    const twin = element.contains(focused) ? focused : twins()[at];
+    twin?.focus({ preventScroll: true });
+  };
+}
+
 function portalAnchors(
   element: HTMLElement,
   decorate: DecorateMarkdown | undefined,
@@ -618,6 +647,7 @@ export function useRenderedMarkdown(
       const replacesPending = wasPending.current;
       if (runner === undefined) wasPending.current = owed();
       const first = painted.current !== markdown || !sameDisplayTree(paintedTree.current, tree);
+      let restoreFocus: (() => void) | undefined;
       let releaseTheirPlace: (() => void) | undefined;
       const releasePlace = (): void => {
         const release = releaseTheirPlace;
@@ -696,6 +726,7 @@ export function useRenderedMarkdown(
           startDecorations.current = undefined;
           stopDecorations?.();
         };
+        restoreFocus?.();
         notifyRendered();
       };
       const layoutBatch = (): void => {
@@ -703,6 +734,7 @@ export function useRenderedMarkdown(
       };
       if (retained === undefined) {
         blockPaint.current = undefined;
+        restoreFocus = holdFocus(element);
         const replaceInSlices =
           first && paintInSlices !== undefined && paintsAcrossTasks(parsed)
             ? paintInSlices
