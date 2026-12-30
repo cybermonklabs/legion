@@ -8,7 +8,13 @@ import (
 
 // GitHubItemLinkPattern matches a GitHub issue or pull-request address in lower case, capturing
 // owner ($1), repository name ($2) and positive item number ($3), regardless of subpage or fragment.
-const GitHubItemLinkPattern = `^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$`
+const GitHubItemLinkPattern = `^` + gitHubAddress + `([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$`
+
+// GitHubItemAddressPattern matches what GitHubItemLinkPattern matches, capturing what stands before the repository's
+// owner/name ($1), that owner/name ($2) and what stands after it ($3).
+const GitHubItemAddressPattern = `^(` + gitHubAddress + `)([^/?#]+/[^/?#]+)(/(?:issues|pull)/[1-9][0-9]*(?:[/?#\s].*)?)$`
+
+const gitHubAddress = `\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/`
 
 // GitHubItemLinkIssueKeysSQL returns the SQL expression matching every issue_external_links row
 // that links the item named repoExpr with the positive integer number numberExpr. The name is in

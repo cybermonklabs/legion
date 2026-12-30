@@ -479,7 +479,8 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // a close takes it after a reversal's reviewed writes' lock. An issue's PATCH of a status or a
 // parent takes its project's proven-sessions lock, shared, after a reversal's reviewed writes'
 // lock, and a write of the setting takes it exclusive first in its transaction
-// (api.lockProvenSessions). An issue's create
+// (api.lockProvenSessions). A repository's name comes after every lock that a save holds when a trigger settles its pull
+// requests, and the worker that marks a renamed repository only tries it, with no other lock. An issue's create
 // and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
 // after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks).
 // This package's README.md states it between its order markers
@@ -549,6 +550,7 @@ var Order = []string{
 	HNSWFreezeWork.Name,
 	ProcessRegistry.Name,
 	BuildAnnounce.Name,
+	PullRequestRepositoryName.Name,
 	MeaningVectorsOwner.Name,
 	PriorityMembers.Name,
 	ClickHouseMigration.Name,
