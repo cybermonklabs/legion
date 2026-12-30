@@ -469,6 +469,12 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	switch {
+	case subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
+		decided.LegionOwner = legionOwner(p.exchange.Registry, session.Principal)
+	case session.Registrar != "":
+		decided.LegionOwner = legionOwner(p.exchange.Registry, p.exchange.Registry.PodPrincipal(session.Registrar))
+	}
 	var placeholderAnswer map[string]any
 	var resp oauth2.AccessResponder
 	switch {
@@ -508,6 +514,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return
 	}
+	stateAuthority(resp, request, decided)
 	if credentialID != "" {
 		resp.SetExtra(oauthwire.ExtraCredentialID, credentialID)
 		resp.SetExtra(oauthwire.ExtraCredentialExpiresAt, credential.Expires.UTC().Format(time.RFC3339))
@@ -523,6 +530,15 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		resp.SetExtra(oauthwire.ExtraApproveRequest, answer)
 	}
 	p.oauth.WriteAccessResponse(ctx, w, request, resp)
+}
+
+func stateAuthority(response oauth2.AccessResponder, request oauth2.Requester, claims oauthwire.Claims) {
+	authority, err := oauthwire.Authority(claims, request.GetGrantedScopes())
+	if err != nil {
+		slog.Error("broker: a token was answered without its authority, so its session can send to no role", "session", claims.Session, "error", err)
+		return
+	}
+	response.SetExtra(oauthwire.ExtraAuthority, authority)
 }
 
 func (p *Provider) approveFlag(form url.Values) (bool, error) {

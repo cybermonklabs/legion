@@ -16,6 +16,18 @@ It verifies raw signatures and writes `ENVOY_INTAKE_DELIVERIES`, putting bodies 
 The listener's existing webhook routes remain available until ingress moves to the receiver.
 The receiver's settings, health policy, metrics and shutdown order are in `cmd/intake-receiver/README.md`.
 
+The standalone `cmd/role-service` takes role sends over NATS from the callers that the auth callout proves.
+It checks each against its caller and passes it on, over one NATS request on `envoy.roles.v1.pass.send`, to a listener, which serves it as its own publish route serves that caller's message.
+The service stores nothing.
+Its settings, answers, metrics and stop are in `cmd/role-service/README.md`.
+
+A listener takes such sends only where it connects to NATS with a service credential of its own, on a server that asks for one.
+An edge listener takes none, and a listener that receives webhooks takes them like any other.
+Where the auth service does not give the grant, the listener stays ready, serves everything else and logs `role pass refused`.
+It takes role sends within 15 minutes of an upgrade of the auth service, when it signs in to NATS again, or at once after a restart.
+It loses them within the same time after the auth service goes back a release.
+At a stop it takes no new one and answers each that runs.
+
 ## Core pieces
 
 - `packages/contracts`
@@ -742,6 +754,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a relay on this listener finds no consumer for its session | sum |
 | `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each recreation of a session consumer, by its reason | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
+| `envoy_listener_role_pass_subscribed` | listener | gauge | none | 1 while the listener's subscription for the role service's sends stands, 0 otherwise, on every listener; the log says why | maximum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
 | `envoy_probe_overdue_messages_total` | probe | counter | `path` | each message with no receipt 60 s after its send, by the probe's own clock, once; served at 0 for each path from the start | sum |
