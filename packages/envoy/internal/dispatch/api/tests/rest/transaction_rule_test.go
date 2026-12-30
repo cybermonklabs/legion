@@ -543,7 +543,7 @@ func (p *postgresProxy) Serve(client net.Conn) {
 			dropping.Store(true)
 			close(p.closeAnswerDropped)
 		}
-		if _, err := upstream.Write(message); err != nil {
+		if _, err := upstream.Write(message); err != nil || message[0] == 'X' {
 			return
 		}
 	}
