@@ -124,31 +124,58 @@ func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, 
 	return bounds, rows, nil
 }
 
+// catchUpRoomFromPool never waits for the lock of the room's catch-ups and for a connection at once.
+// The callers that wait for one busy room would otherwise hold the few connections that every other
+// room needs, and a settlement, which waits for that lock inside its transaction, would wait for a
+// connection too.
 func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, room string, live *crdt.Doc) (catchUpOutcome, error) {
-	conn, err := rooms.Acquire(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("take a connection to read the document's stored updates past its room: %w", err)
-	}
-	defer conn.Release()
-	return s.catchUpRoomReading(ctx, room, live, func(through int64) (storedBounds, []storedRow, error) {
-		defer conn.Release()
-		return readCatchUp(ctx, conn, room, through)
-	})
-}
-
-func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
-	return s.catchUpRoomReading(ctx, room, live, func(through int64) (storedBounds, []storedRow, error) {
-		return readCatchUp(ctx, q, room, through)
-	})
-}
-
-func (s *Service) catchUpRoomReading(ctx context.Context, room string, live *crdt.Doc, read func(through int64) (storedBounds, []storedRow, error)) (catchUpOutcome, error) {
 	instance := s.instanceOf(live)
 	if instance == nil {
 		return catchUpGone, nil
 	}
-	instance.catchUp.Lock()
-	defer instance.catchUp.Unlock()
+	for {
+		conn, err := rooms.Acquire(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("take a connection to read the document's stored updates past its room: %w", err)
+		}
+		if instance.catchUp.TryAcquire(1) {
+			defer instance.catchUp.Release(1)
+			defer conn.Release()
+			return s.catchUpRoomLocked(ctx, room, live, instance, func(through int64) (storedBounds, []storedRow, error) {
+				defer conn.Release()
+				return readCatchUp(ctx, conn, room, through)
+			})
+		}
+		conn.Release()
+		if err := awaitCatchUp(ctx, instance); err != nil {
+			return 0, err
+		}
+		instance.catchUp.Release(1)
+	}
+}
+
+func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
+	instance := s.instanceOf(live)
+	if instance == nil {
+		return catchUpGone, nil
+	}
+	if err := awaitCatchUp(ctx, instance); err != nil {
+		return 0, err
+	}
+	defer instance.catchUp.Release(1)
+	return s.catchUpRoomLocked(ctx, room, live, instance, func(through int64) (storedBounds, []storedRow, error) {
+		return readCatchUp(ctx, q, room, through)
+	})
+}
+
+func awaitCatchUp(ctx context.Context, instance *roomInstance) error {
+	if err := instance.catchUp.Acquire(ctx, 1); err != nil {
+		return fmt.Errorf("wait for the room's other catch-up: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) catchUpRoomLocked(ctx context.Context, room string, live *crdt.Doc, instance *roomInstance, read func(through int64) (storedBounds, []storedRow, error)) (catchUpOutcome, error) {
 	if s.srv.GetDoc(room) != live {
 		return catchUpGone, nil
 	}
@@ -181,7 +208,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	}
 	batch, guarded, err := cutStoredRows(rows)
 	if err != nil {
-		err = fmt.Errorf("prepare the stored updates a catch-up applies: %w", err)
+		err = fmt.Errorf("prepare the stored updates: %w", err)
 		s.failRoom(room, err)
 		return 0, err
 	}

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -295,13 +296,11 @@ func TestABusyRoomDoesNotBlockRelayedDeliveryToAnotherRoom(t *testing.T) {
 	otherBob := other.openReader(t, pair.serverB, "bob")
 	awaitRelayRoom(t, pair.taskB, other.artifactID)
 	instance := pair.taskB.instanceOf(pair.taskB.srv.GetDoc(pair.artifactID))
-	instance.catchUp.Lock()
-	held := true
-	testcleanup.Add(t, func() {
-		if held {
-			instance.catchUp.Unlock()
-		}
-	})
+	if err := awaitCatchUp(testwait.Context(t), instance); err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { instance.catchUp.Release(1) })
+	testcleanup.Add(t, release)
 
 	editAsBrowser(t, pair.taskA, pair.artifactID, alice, "First.\n\nSecond.\n\nThe busy room's edit.\n")
 	waitForLandedAppends(t, pair.taskA, pair.artifactID)
@@ -311,8 +310,7 @@ func TestABusyRoomDoesNotBlockRelayedDeliveryToAnotherRoom(t *testing.T) {
 	if strings.Contains(peerMarkdown(bob), "The busy room's edit.") {
 		t.Fatal("the busy room applied its relay while its catch-up lock was held")
 	}
-	instance.catchUp.Unlock()
-	held = false
+	release()
 	awaitStoredText(t, pair, bob, "after the busy room's catch-up was released")
 }
 

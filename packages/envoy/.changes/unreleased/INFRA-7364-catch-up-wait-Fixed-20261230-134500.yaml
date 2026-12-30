@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An edit of a document answers in time while the server still takes in another server's changes to that document.
+  It waits at most 10 seconds, and its answer then says that Dispatch cannot tell whether a page deleted the edit's text.
+  Edits that wait for one busy document no longer keep database connections from other documents.
+time: 2026-12-30T13:45:00Z
+custom:
+  Issue: INFRA-7364
