@@ -46,9 +46,13 @@ def postgres_server(
       shm_mib: the MiB that the server reserves in /dev/shm. A server that takes about 1 GiB or more
         names more than the default, so that it uses the disk where /dev/shm is that small.
       visibility: the service's visibility.
-      medium_shm_mib: the MiB that a medium test's server reserves in /dev/shm. Choose a value
-        from a measured peak. The default leaves the server in the test's directory.
+      medium_shm_mib: the positive whole number of MiB that a medium test's server reserves in
+        /dev/shm. Choose it from a measured peak. None leaves the server in the test's directory.
     """
+    max_shm_mib = 0x3fffffffffffffff
+    if medium_shm_mib != None and (type(medium_shm_mib) != "int" or medium_shm_mib <= 0 or medium_shm_mib > max_shm_mib):
+        fail("%s: medium_shm_mib must be None or an integer from 1 through %d MiB, got %r" % (name, max_shm_mib, medium_shm_mib))
+
     data = [
         "//bazel/postgres:bin_pg_isready",
         "//bazel/postgres:locale_ctype",
@@ -60,7 +64,7 @@ def postgres_server(
         "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
         "PG_SHM": "/dev/shm",
         "PG_SHM_MIB": str(shm_mib),
-        "PG_SHM_MEDIUM_MIB": str(medium_shm_mib) if medium_shm_mib else "",
+        "PG_SHM_MEDIUM_MIB": str(medium_shm_mib) if medium_shm_mib != None else "",
         "PORT": "$${PORT}",
         "POSTGRES": "$(rlocationpath %s)" % postgres,
     }
