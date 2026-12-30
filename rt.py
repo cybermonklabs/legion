@@ -145,7 +145,7 @@ if __name__ == '__main__':
             own = [str(x.get('Filter')) for plan in plans.values() for x in nodes(plan[0]['Plan']) if x.get('Relation Name') == 'issues']; under = sum(bool(re.search(r'project_key = \(?(hashed )?SubPlan \d+', f)) for f in own); print(f'POLICY row {n}: {under} of {len(own)} reads of issues in its plans are under the policy')
             if want and own and not under: bad = 1; print(f'PROVES NOTHING: no read of issues in the plans of row {n} is under the policy')
             if want and any(x['role'] != want or not x['row_security'] for x in roles.values()): bad = 1; print(f'PROVES NOTHING: the plans of row {n} do not run as {want} under row security')
-            for name, plan in plans.items(): explained(f'row {n} {name}', plan)
+            for name, plan in plans.items(): print(f"SETTINGS row {n} {name}: {plan[0].get('Settings')}"); explained(f'row {n} {name}', plan)
             if 'page' in plans:
                 status, text, _ = get(port, '/_nested?name=page'); said = [x.split('plan:', 1) for x in json.loads(text) if 'plan:' in x] if status == 200 else []; inside = [dict(json.loads(x[1]), ms=float(x[0].split()[1])) for x in said]
                 if len(inside) < 2: bad |= not inside; print(f"NESTED row {n}: {len(inside)} plans, {text[:200] if not inside else 'so nothing ran inside a function'}")
