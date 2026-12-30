@@ -133,6 +133,14 @@ type GrantSource interface {
 	// runtime, so the proxy reads them on each request and each CONNECT rather than once at
 	// boot (requests.Machine.AirlockRules).
 	AirlockRules() proxyrules.Rules
+	// AirlockHandoffLive waits for every writer that holds the row of a grant of grants, which
+	// maps each grant id to the enrollment that holds it, such as a revoke that has not committed,
+	// and reads that grant again: requests.ErrGrantNotLive unless each is still live and held by
+	// that enrollment (requests.Machine.AirlockHandoffLive). The handoff check asks it of the grant
+	// a request is handled for and of the grant its connection presented, after it reads the
+	// connection's grant again and before the credential goes out, so a revoke or an enrollment
+	// end that held either row by then refuses the request.
+	AirlockHandoffLive(ctx context.Context, grants map[string]string) error
 }
 
 // Options is what a Server is built from.
