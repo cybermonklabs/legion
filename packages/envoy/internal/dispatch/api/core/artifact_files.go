@@ -64,14 +64,17 @@ func (s *Server) refuseUploadBeforeItsObject(ctx context.Context, q Queryer, tar
 		if artifact.Kind != kind {
 			return artifactKindMismatch(name, artifact, kind)
 		}
-		if input.precondition == nil {
+		if input.precondition == nil && input.expectedPictureRef == "" {
 			return nil
 		}
 		standing, err := newestFileVersion(ctx, q, kind, artifact.ID)
 		if err != nil {
 			return err
 		}
-		return fileBaseRefusal(kind, name, input.precondition, standing)
+		if refusal := fileBaseRefusal(kind, name, input.precondition, standing); refusal != nil {
+			return refusal
+		}
+		return pictureUploadRefusal(target, artifact.Slug, standing.Number+1, input.expectedPictureRef)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
@@ -94,7 +97,7 @@ func (s *Server) refuseUploadBeforeItsObject(ctx context.Context, q Queryer, tar
 	if input.precondition != nil {
 		return uploadNoTokenRefusal(name)
 	}
-	return nil
+	return pictureUploadRefusal(target, slug, 1, input.expectedPictureRef)
 }
 
 func fleetServesFilesFromRows(ctx context.Context, db store.Queryer) (bool, error) {

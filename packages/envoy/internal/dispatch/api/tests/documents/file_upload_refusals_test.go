@@ -3,6 +3,7 @@
 package documents_test
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -66,6 +67,50 @@ func TestAFileNamedDecisionsMdOnAnIssueIsRefusedBeforeItsObjectIsWritten(t *test
 		}
 		if memory != nil && memory.Len() != 0 {
 			t.Errorf("the file store holds %d objects after the refused upload of decisions.md, want none: no row names them", memory.Len())
+		}
+	})
+}
+
+// A picture upload whose expected_picture_ref names another address than the upload would create is refused
+// 412 PRECONDITION_FAILED before its object is written (refuseUploadBeforeItsObject), both for a new file and for
+// the next version of a stored one; an upload that names its own address is stored.
+func TestAPictureUploadNamingAnotherAddressIsRefusedBeforeItsObjectIsWritten(t *testing.T) {
+	t.Parallel()
+	forEachFileStore(t, func(t *testing.T, handler http.Handler, _ *store.Store, issueKey string, memory *filestest.Memory) {
+		objects := func() int {
+			if memory == nil {
+				return 0
+			}
+			return memory.Len()
+		}
+		address := "dispatch://" + issueKey + "/artifact/shot-png@v"
+		for index, step := range []struct {
+			name, expected string
+			status         int
+		}{
+			{"a new file that names its second version", address + "2", http.StatusPreconditionFailed},
+			{"a new file that names its first version", address + "1", http.StatusCreated},
+			{"the next version that names the first", address + "1", http.StatusPreconditionFailed},
+			{"the next version that names itself", address + "2", http.StatusCreated},
+		} {
+			before := objects()
+			answered := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issueKey+"/artifacts",
+				map[string]string{"name": "shot.png", "expected_picture_ref": step.expected}, "shot.png", "image/png",
+				apitest.PngBytes(fmt.Sprintf("picture %d", index)), "alice")
+			if answered.Code != step.status {
+				t.Fatalf("%s: status=%d body=%s, want %d", step.name, answered.Code, answered.Body.String(), step.status)
+			}
+			switch {
+			case step.status != http.StatusCreated:
+				if code := apitest.ResponseCode(t, answered); code != apicode.PreconditionFailed.V1Name() {
+					t.Errorf("%s: refused %s, want %s", step.name, code, apicode.PreconditionFailed.V1Name())
+				}
+				if after := objects(); after != before {
+					t.Errorf("%s: the file store holds %d objects after the refusal, %d before; no row names the new one", step.name, after, before)
+				}
+			case memory != nil && objects() != before+1:
+				t.Errorf("%s: the file store holds %d objects after the upload, want %d", step.name, objects(), before+1)
+			}
 		}
 	})
 }

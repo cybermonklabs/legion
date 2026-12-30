@@ -1015,13 +1015,7 @@ describe("the Dispatch command surface", () => {
       runs.push(await runCommand(spec.name, "valid", { ...spec.example }));
     }
     for (const refusal of refusals) {
-      const run = await runCommand(refusal.tool, `refusal: ${refusal.call}`, refusal.args);
-      runs.push({
-        ...run,
-        text: run.text.filter(
-          (line) => !line.startsWith("- Allowed flags: ") && !line.startsWith("- Example: ")
-        ),
-      });
+      runs.push(await runCommand(refusal.tool, `refusal: ${refusal.call}`, refusal.args));
     }
     runs.sort(compare);
     const record = { runs };
@@ -1034,20 +1028,15 @@ describe("the Dispatch command surface", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("refuses each refusal run before any request, with one problem and help", async () => {
-    for (const refusal of refusals) {
-      const run = await runCommand(refusal.tool, refusal.call, refusal.args);
+  test("refuses each refusal run before any request, naming one problem", () => {
+    const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as {
+      runs: RecordedRun[];
+    };
+    const refused = golden.runs.filter((run) => run.call.startsWith("refusal: "));
+    for (const run of refused) {
       expect(run.outcome, run.call).toBe("error");
       expect(run.requests, run.call).toEqual([]);
       expect(run.text[0], run.call).toEndWith("1 problem");
-      expect(
-        run.text.some((line) => line.startsWith("- Allowed flags: --")),
-        run.call
-      ).toBe(true);
-      expect(
-        run.text.some((line) => line.startsWith("- Example: dispatch ")),
-        run.call
-      ).toBe(true);
     }
   });
 });
