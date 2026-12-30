@@ -1530,6 +1530,28 @@ run_cmd do
      {"Used": "lists the directory where the files of the modules are"})
 
 
+# `Used` lists a directory that no build tool knows, and `Give` writes one more entry there after the edit. `Used` imports `Give`, so
+# every build tool compiles `Give` first, and the case has one result from nothing. `Give` writes after its definition, so its files
+# are the same ones after the edit, and nothing that `Used` gets by the import changes: only the listing says that it has to compile.
+case("lists-a-directory-of-its-import", "made", "compile-time code writes one more entry into a directory that compile-time code of an importer lists", """
+== Give
+import Lean.Elab.Command
+def give : Nat := 1
+run_cmd do
+  IO.FS.createDirAll "shared"
+  IO.FS.writeFile "shared/one" "one"
+== Used
+import Give
+run_cmd do
+  let names ← System.FilePath.readDir "shared"
+  Lean.logInfo m!"two: {names.any (fun one => one.fileName == "two")}"
+== Beside
+import Give
+def beside : Nat := give
+""", [("Give", '  IO.FS.writeFile "shared/one" "one"\n', '  IO.FS.writeFile "shared/one" "one"\n  IO.FS.writeFile "shared/two" "two"\n')],
+     {"Used": "lists the directory that `Give` writes to"})
+
+
 case("import-by-hand-gone", "deleted", "a module is gone that compile-time code of another one looks for by itself", """
 == Give
 def give : Nat := 1
