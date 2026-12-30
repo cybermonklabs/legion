@@ -1362,3 +1362,8 @@ export function AuthGate(): ReactNode {
 export function App(): ReactNode {
   return <AuthGate />;
 }
+
+// PLANT, not for merge (INFRA-9347, #16231): a design-rule violation in a file the design lint reads.
+export function PlantDesignViolation(): ReactNode {
+  return <div className="z-50" style={{ color: "#ff0000" }} />;
+}
