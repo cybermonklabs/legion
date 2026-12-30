@@ -3786,7 +3786,7 @@ function* acceptPersonTurn(
       const shown = yield* awaited(shownAttemptOf(owner, delivery).catch(() => undefined));
       if (held.cancellation.signal.aborted) return undefined;
       if (held.mayBeRepeat !== "yes") {
-        held.mayBeRepeat = shown === undefined || wasTaken(shown) ? "yes" : "no";
+        held.mayBeRepeat = "no";
       }
     }
     if (relayOpen(owner) && owner.attempts.has(key)) {
