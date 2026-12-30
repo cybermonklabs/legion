@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -278,13 +277,6 @@ func TestTaskStartDoesNotWaitOnTheLegacyProjectBarrier(t *testing.T) {
 				t.Errorf("take for %s carried %+v, decode error %v", issue, take, err)
 				w.WriteHeader(http.StatusBadRequest)
 				return true
-			}
-			if team == "" {
-				r.board.mu.Lock()
-				r.board.appendEvent(issue, report.TaskChangedEvent, map[string]string{"kind": "session", "id": dispatch.DaemonSession(issue)}, func() map[string]any {
-					return map[string]any{"task": taskID}
-				})
-				r.board.mu.Unlock()
 			}
 			team = take.Team
 			answer = map[string]any{"task": block, "attempt": run, "team_run": team}
