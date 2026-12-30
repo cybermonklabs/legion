@@ -441,14 +441,10 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			attemptErr = errCloseLocksContended
 		}
 	}()
-	var pool *store.Pool
-	if s.Deps.Store != nil {
-		pool = s.Deps.Store.Pool
-	}
 	var read issueWriteRead
 	var err error
 	if AdmittedIssueWriteProject(ctx) == "" {
-		read, err = ReadIssueWrite(ctx, pool, call)
+		read, err = ReadIssueWrite(ctx, s.Database(), call)
 	} else {
 		err = s.ReadIssueWritePreflight(ctx, func(q Queryer) (err error) {
 			read, err = ReadIssueWrite(ctx, q, call)
@@ -458,7 +454,8 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
-	if pool, err = s.ReadyPool(); err != nil {
+	pool, err := s.ReadyPool()
+	if err != nil {
 		return IssueWriteResult{}, err
 	}
 	if err := s.ReadIssueWritePreflight(ctx, func(q Queryer) error {
@@ -870,13 +867,8 @@ func (s *Server) PrepareIssueWrite(
 	if err := issueSequenceRefusal(input.ExpectedSeq, before, call.Step != nil); err != nil {
 		return IssueWriteResult{}, err
 	}
-	if input.CheckAdmission {
-		if input.ExpectedSeq == nil {
-			return IssueWriteResult{}, Errorf(apicode.StatusWriteInput, "expected_sequence is required to check issue admission")
-		}
-		if err := checkIssueAdmission(ctx, tx, before, call.Writer); err != nil {
-			return IssueWriteResult{}, err
-		}
+	if err := checkIssueAdmission(ctx, tx, call, before); err != nil {
+		return IssueWriteResult{}, err
 	}
 	if step != nil && step.Leaves != nil {
 		leaves, err := step.Leaves(ctx, tx, before)

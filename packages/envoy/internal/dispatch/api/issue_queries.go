@@ -167,6 +167,7 @@ var listingValuesWalked = core.ListingValues{
 	Parent:          `i.parent_key`,
 	PriorityColumns: refs.IssuePriorityColumns,
 	RepoColumns:     refs.IssueRepoColumns,
+	RankRevision:    store.StoredIssueRankRevision("i.key"),
 	Joins: core.IssueComponentsJoin + `
 	` + refs.IssueRepoJoin + `
 	` + refs.IssuePriorityJoin,

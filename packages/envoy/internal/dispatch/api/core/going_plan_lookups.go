@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -31,7 +33,35 @@ type PlanBackend struct {
 	writer     IssueWriter
 	Lookups    goingplan.Lookups `json:"-" dispatch:"private"`
 	issues     map[string]model.Issue
+	Holders    map[string]PlanHolder `json:"-" dispatch:"private"`
+	Unjudged   []PlanClaim           `json:"-" dispatch:"private"`
 	inherits   bool
+}
+
+type PlanHolder struct {
+	judged Judgement
+	err    error
+}
+
+type PlanClaim struct {
+	issue  string
+	holder model.IssueClaim
+}
+
+type PlanClaimsUnjudged struct {
+	Claims []PlanClaim `json:"-" dispatch:"private"`
+}
+
+func (PlanClaimsUnjudged) Error() string {
+	return "the plan's claims have holders the call has not read"
+}
+
+func (b *PlanBackend) build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal) (goingplan.Plan, error) {
+	plan, err := goingplan.Build(ctx, run, proposal, b)
+	if len(b.Unjudged) != 0 {
+		return goingplan.Plan{}, PlanClaimsUnjudged{Claims: b.Unjudged}
+	}
+	return plan, err
 }
 
 func (s *Server) GoingPlanBackend(ctx context.Context, q Queryer, person model.Actor) (*PlanBackend, error) {
@@ -122,7 +152,14 @@ func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 			return err
 		}
 		if change.Tool == "dispatch_claim" {
-			return b.claimPermitted(ctx, issue, args.Release)
+			err := b.claimPermitted(ctx, issue, args.Release)
+			if errors.Is(err, ErrHolderUnjudged) && b.Holders != nil {
+				if !slices.ContainsFunc(b.Unjudged, func(claim PlanClaim) bool { return claim.issue == issue.Key }) {
+					b.Unjudged = append(b.Unjudged, PlanClaim{issue: issue.Key, holder: *issue.Claim})
+				}
+				return nil
+			}
+			return err
 		}
 		if change.Tool == "dispatch_issue_update" && !b.writer.Credential.Holds(model.ScopeP0) {
 			var fields map[string]json.RawMessage
@@ -191,7 +228,11 @@ func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 	judge := Judgement{Holder: issue.Claim}
 	err := ClaimBlockedBy(issue.Claim, b.writer.Actor, rule, judge, time.Now())
 	if errors.Is(err, ErrHolderUnjudged) {
-		judge.Live, err = b.server.FetchHolderLiveness(ctx, *issue.Claim)
+		if b.Holders == nil {
+			judge.Live, err = b.server.FetchHolderLiveness(ctx, *issue.Claim)
+		} else if held, read := b.Holders[issue.Key]; read && sameHolder(held.judged.Holder, issue.Claim) {
+			judge, err = held.judged, held.err
+		}
 		if err == nil {
 			err = ClaimBlockedBy(issue.Claim, b.writer.Actor, rule, judge, time.Now())
 		}

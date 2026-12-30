@@ -1113,7 +1113,11 @@ open to anyone else, rather than binding in it, and a session whose environment 
 its own gets no link at all, with the reason on stderr. The name is the session id's hash
 because the whole path has 100 bytes to fit in (Claude Code's bound on `HttpInit.socketPath`):
 a macOS `/Users/<name>/.claude` comes to 62 bytes and a Legion pod's `CLAUDE_CONFIG_DIR` to 78,
-where the id spelled out passed 100 on a macOS temp directory. A base whose path passes that bound
+where the id spelled out passed 100 on a macOS temp directory. In a Legion issue pod the base is
+the first of the three: the runtime tells a role on Claude Code
+`XDG_RUNTIME_DIR=/var/run/legion/state/claude-run`, a directory of the role's own off the issue
+volume, whose 9p reports two links for every socket where Claude Code binds one and holds to one.
+A base whose path passes that bound
 is passed over for the next, and the server says on stderr which path it passed over and where
 the socket is: a Legion pane under tmux, whose `CLAUDE_CONFIG_DIR` is
 `<state_dir>/claude/<claim token>`, passes the bound once the state directory and the claim token
@@ -1126,6 +1130,10 @@ conversation is in the live view and a person's Send has one place to go.
 The mod starts separate event and request workers from `session.start`.
 Hooks queue events and wake the event worker, so HTTP calls do not inherit a cancelled turn's context.
 The event worker sends batches in order and can reconnect while the request worker holds its existing poll.
+Claude Code refuses a request body over 4,194,304 characters (`MOD_POST_CHARS_MAX`), so the event worker ends a batch before it passes that limit.
+An event over the limit alone goes without the bytes of its pictures and documents, which no reader of the event uses: each such `source` names its size in `bytes` in place of its `data`.
+An event that is still over the limit keeps the first 65,536 and the last 1,024 characters of each long text, with the count of the characters left out between them.
+If even that is too large, the event carries one text that names its size.
 Both workers share one bounded reconnect attempt.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
 The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).

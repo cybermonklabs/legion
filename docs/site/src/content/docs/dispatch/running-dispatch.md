@@ -266,8 +266,8 @@ To move from one address to another, such as from a tailnet address to a load ba
    The component builds no front door, so this apply deletes the front door's objects.
    With `deletionProtection` true, its default, the Tailscale Service `svc:<hostname>` is protected, and Pulumi refuses to delete a protected resource: unprotect that one resource first, with `pulumi state unprotect` and its URN.
 
-A server closes its listener when its stop signal arrives, and then has 30 seconds to answer the requests it holds and stop.
-So a connection that a load balancer opens after the signal is refused.
+A server has 30 seconds from its stop signal to answer the requests it holds and stop.
+During that drain, `/metrics` remains available on the original address; new application requests receive `503 NOT_READY` and their connections close.
 On `gcp:Dispatch`, two inputs set how the server's pod stops:
 
 - `preStopSeconds`, 5 by default, is how long the pod waits before the signal.
@@ -1303,7 +1303,7 @@ A second server also costs connections: each server opens its own, under Postgre
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
 for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds and the keyword fill's hold,
 for saving what people type in documents, for loading documents, for compacting documents,
-for the background fill of documents' display trees, for the health check, for publishing notifications,
+for the background fill of display trees, for the health check, for publishing notifications,
 for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
 which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.

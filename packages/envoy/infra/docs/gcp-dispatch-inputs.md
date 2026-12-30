@@ -541,8 +541,9 @@ lowercase letter, then lowercase letters, digits and underscores, at most 63 cha
 component registers neither on that instance: the program that owns the instance makes the
 database and the login, and these two inputs name them. Changing either on a running stack points
 Dispatch at that other database or login on its next roll, and deletes nothing.
-`databaseUser` cannot be `dispatch_app`, `dispatch_row_limited` or `dispatch_reader`: Dispatch's
-migrations use these roles, and the login that owns the tables is none of them.
+`databaseUser` cannot be `dispatch_app`, `dispatch_open`, `dispatch_row_limited` or
+`dispatch_reader`: Dispatch's migrations use these roles, and the login that owns the tables is none
+of them.
 
 Without `existingDatabaseInstance` the component refuses both inputs, set at all, the name
 `dispatch` included. Its own instance holds Dispatch's tables in the database `dispatch`, owned by
@@ -568,25 +569,32 @@ naming the input and never echoing the value. `clusterOnly` refuses all three in
 ### Database roles on an instance of your own
 
 A Dispatch release that holds the migration `20261225163000_request_roles` needs the roles `dispatch_app` and `dispatch_row_limited`.
-When `databaseUser` on an `existingDatabaseInstance` lacks `CREATEROLE`, a database administrator must provision `dispatch_app`, `dispatch_row_limited` and the read role `dispatch_reader`, and grant `SET` membership in `dispatch_app`, before the migration Job or first server startup (connected to `databaseName` with psql variable `dispatch_service` set to `databaseUser`):
+One that holds the migration `20261229080401_open_role` also needs `dispatch_open`.
+Where `databaseUser` holds `CREATEROLE`, each migration makes the role that is missing; where it doesn't, the start stops at that migration.
+When `databaseUser` on an `existingDatabaseInstance` lacks `CREATEROLE`, a database administrator must provision `dispatch_app`, `dispatch_open`, `dispatch_row_limited` and the read role `dispatch_reader`, and grant `SET` membership in `dispatch_app` and `dispatch_open`, before the migration Job or first server startup (connected to `databaseName` with psql variable `dispatch_service` set to `databaseUser`):
 
 ```sql
 BEGIN;
 SET LOCAL search_path = pg_catalog, pg_temp;
 SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS %s', role_name, inheritance)
-FROM (VALUES ('dispatch_app', 'NOINHERIT'), ('dispatch_row_limited', 'INHERIT'), ('dispatch_reader', 'INHERIT')) AS roles (role_name, inheritance)
+FROM (VALUES ('dispatch_app', 'NOINHERIT'), ('dispatch_open', 'NOINHERIT'), ('dispatch_row_limited', 'INHERIT'), ('dispatch_reader', 'INHERIT')) AS roles (role_name, inheritance)
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) \gexec
-SELECT format('GRANT dispatch_app TO %I WITH SET TRUE, INHERIT FALSE', :'dispatch_service') \gexec
+SELECT format('GRANT %I TO %I WITH SET TRUE, INHERIT FALSE', role_name, :'dispatch_service')
+FROM (VALUES ('dispatch_app'), ('dispatch_open')) AS request_roles (role_name)
+WHERE NOT pg_has_role(:'dispatch_service', role_name, 'SET') \gexec
 COMMIT;
 ```
 
 Keep the `SET LOCAL` line: without it, a function `format` that another login made in the schema `public` would choose the statements that the administrator runs.
 
-Before running that SQL on a server that already has `dispatch_app` or `dispatch_row_limited`, inspect its attributes, memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: `OpenRequestPool` refuses any of those on `dispatch_app` at startup, and does not check `dispatch_row_limited`.
+`dispatch_open` sees every row by design, so grant it to `databaseUser` and to no other login.
 
-**More than one Dispatch database on an instance.** `dispatch_app` belongs to the whole instance, and each Dispatch database grants it that database's tables.
+Before running that SQL on a server that already has `dispatch_app`, `dispatch_open` or `dispatch_row_limited`, inspect its attributes (none of them may log in), memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: row security does not hold a role with any of those, and the migrations do not check for them.
+At startup, `OpenRequestPool` refuses each of them on `dispatch_app` except `LOGIN`, and does not check the other two roles.
+
+**More than one Dispatch database on an instance.** `dispatch_app` and `dispatch_open` belong to the whole instance, and each Dispatch database grants them that database's tables.
 PostgreSQL lets every login connect to every database until `PUBLIC` loses `CONNECT`.
-So the login of one Dispatch could connect to another's database, take `dispatch_app` there and read and write its rows.
+So the login of one Dispatch could connect to another's database, take one of these roles there and read and write its rows.
 Before a second Dispatch database on an instance holds these roles, let only its own logins connect to each of them, the read login and the export login included:
 
 ```sql
@@ -602,11 +610,11 @@ So end the ones that any other login already holds to each of these databases (`
 Pass `--enable-row-security`, and the dump holds every row.
 A dump by the tables' owner needs no option.
 
-On AWS, the administrator bootstrap creates `dispatch_app` and `dispatch_row_limited` where they are missing and lets `databaseUser` take `dispatch_app`.
+On AWS, the administrator bootstrap creates `dispatch_app`, `dispatch_open` and `dispatch_row_limited` where they are missing and lets `databaseUser` take the first two.
 Apply the component version that makes these roles before moving `image` to a Dispatch release that needs them.
-The bootstrap refuses a pre-existing `dispatch_app` that holds, or can switch into, `SUPERUSER`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`, rather than altering that role.
-It grants `dispatch_app` with `SET TRUE, INHERIT FALSE` where the login cannot switch into it yet; a membership that already allows the switch stays as it is.
-The AWS component refuses `dispatch_app`, `dispatch_row_limited` and `dispatch_reader` as `databaseUser` too.
+The bootstrap refuses a pre-existing `dispatch_app` or `dispatch_open` that holds, or can switch into a role that holds, `LOGIN`, `SUPERUSER`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`, rather than altering that role.
+It grants each of the two with `SET TRUE, INHERIT FALSE` where the login cannot switch into it yet; a membership that already allows the switch stays as it is.
+The AWS component refuses `dispatch_app`, `dispatch_open`, `dispatch_row_limited` and `dispatch_reader` as `databaseUser` too.
 
 ### Replicas and graceful shutdown
 

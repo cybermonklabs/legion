@@ -536,8 +536,8 @@ func RespellVerification(t *testing.T, database *store.Store, artifactID string,
 	ctx := context.Background()
 	var written, paragraph string
 	if err := database.Pool.QueryRow(ctx, `
-		select (select text from document_block_texts where artifact_id = $1 and block_id = 'k1' and version = $2),
-		       (select block_id from document_block_texts where artifact_id = $1 and version = $2 and text = $3)
+		select (select text from document_block_history where artifact_id = $1 and block_id = 'k1' and version = $2),
+		       (select block_id from document_block_history where artifact_id = $1 and version = $2 and text = $3)
 	`, artifactID, number, checkParagraph).Scan(&written, &paragraph); err != nil {
 		t.Fatalf("read check k1 and its paragraph at version %d: %v", number, err)
 	}

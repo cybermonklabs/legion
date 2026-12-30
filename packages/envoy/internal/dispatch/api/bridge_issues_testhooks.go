@@ -136,6 +136,8 @@ type IssuePullRequestV2ForTest = issuePullRequestV2
 
 var IssueRowsQueryForTest = issueRowsQuery
 
+var IssueRunFillForTest = (*issueRun).fill
+
 func IssueRunPartsForTest(v *issueRun) [][issueFactCount]core.IssueFactRows { return v.parts }
 
 var IssueRunQueueForTest = (*issueRun).queue
@@ -393,6 +395,7 @@ var ServerOwnerIssueReadForTest = (*server).OwnerIssueRead
 
 func ServerPriorityPageOffForTest(v *server) *bool { return &v.PriorityPageOff }
 
+var ServerPublishPendingRankOrderForTest = (*server).publishPendingRankOrder
 var ServerProjectStatusChangeKeysForTest = (*server).projectStatusChangeKeys
 
 func ServerPutNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
