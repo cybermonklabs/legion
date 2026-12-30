@@ -886,19 +886,21 @@ func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 		[]mergewindow.QueueEntry{{Number: 7, Position: 1, Head: "head-7", Group: "group-7", State: "AWAITING_CHECKS"}, {Number: 8, Position: 2, Head: "head-8", Group: "group-8", State: "AWAITING_CHECKS", AgainstHeld: true}}) {
 		t.Fatalf("a later read recorded %+v; want #8 still put in against a held verdict, its group built", again)
 	}
-	for _, unread := range []struct {
+	for _, row := range []struct {
 		head, conclusion, title string
+		againstHeld             bool
 	}{
-		{"head-9", "action_required", "Not judged: the checks of #8"},
-		{"head-10", "failure", "Not judged: the code owners of #8"},
-		{"head-11", "failure", "Could not judge: the merge queue"},
-		{"head-12", "success", "Could not judge, holds nothing: GitHub is unread"},
+		{"head-9", "action_required", "Not judged: the checks of #8", false},
+		{"head-10", "failure", "Not judged: the code owners of #8", false},
+		{"head-11", "failure", "Could not judge: the merge queue", false},
+		{"head-12", "success", "Could not judge, holds nothing: GitHub is unread", false},
+		{"head-13", "failure", "Waiting for the queue cap: #8 waits for a place in a queue capped at 1", true},
 	} {
-		posted(unread.head, unread.conclusion, unread.title)
-		got := read("a read of #8 at a head with an unread verdict", entry(nil, 8, unread.head, "QUEUED", 1))
-		want := []mergewindow.QueueEntry{{Number: 8, Position: 1, Head: unread.head, State: "QUEUED"}}
+		posted(row.head, row.conclusion, row.title)
+		got := read("a read of #8 at a new head", entry(nil, 8, row.head, "QUEUED", 1))
+		want := []mergewindow.QueueEntry{{Number: 8, Position: 1, Head: row.head, State: "QUEUED", AgainstHeld: row.againstHeld}}
 		if !slices.Equal(got, want) {
-			t.Errorf("#8 entered at %s with %s %q: recorded %+v, want no held verdict", unread.head, unread.conclusion, unread.title, got)
+			t.Errorf("#8 entered at %s with %s %q: recorded %+v, want %+v", row.head, row.conclusion, row.title, got, want)
 		}
 	}
 	if empty := read("a read of an empty queue"); len(empty) != 0 {
