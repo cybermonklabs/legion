@@ -559,7 +559,7 @@ test.each([
     const control = replyRow("c9");
     const initial = [thread, control];
     const client = seeded(initial, [], answersPage([answerEntry()]));
-    const mark = spyOn(api, "getInboxMuteStatus").mockResolvedValue({ muted: false });
+    const mark = spyOn(api, "isInboxThreadMuted").mockResolvedValue(false);
     restores.push(mark);
     client.setQueryData(inboxThreadsQuery().queryKey, {
       ...threadsRead(initial),
@@ -583,7 +583,7 @@ test.each([
     expect(mark.mock.calls[0]?.slice(0, 2)).toEqual([markKind, id]);
     await waitFor(() => expect(rowIds().sort()).toEqual(both));
 
-    mark.mockResolvedValue({ muted: true });
+    mark.mockResolvedValue(true);
     await act(async () => {
       await client.invalidateQueries({ queryKey: [...myRepliesKey, "held-mute-status"] });
     });

@@ -1817,31 +1817,22 @@ export class DispatchApiClient {
     return this.read("/api/v1/people/{login}/nodes", { login }, page);
   }
 
-  async listMyReplies(
+  listMyReplies(
     page: Omit<Query<"/api/v1/me/replies", "get">, "kind"> & {
       kind?: readonly InboxThreadKind[];
     }
   ) {
-    const kind = page.kind?.join(",");
-    if (page.state === "dismissed") {
-      try {
-        return await this.read(
-          "/api/v2/me/inbox/dismissed",
-          {},
-          { artifact: page.artifact, cursor: page.cursor, issue: page.issue, kind }
-        );
-      } catch (error) {
-        if (!isNotOfferedYet(error)) throw error;
-        const legacy = await this.read("/api/v1/me/replies", {}, { ...page, kind });
-        delete legacy.mute_held;
-        return legacy;
-      }
-    }
-    return this.read("/api/v1/me/replies", {}, { ...page, kind });
+    return this.read("/api/v1/me/replies", {}, { ...page, kind: page.kind?.join(",") });
   }
 
-  getInboxMuteStatus(kind: InboxThreadKind, id: string, signal: AbortSignal) {
-    return this.get("/api/v2/me/inbox/dismissed/{kind}/{id}", { id, kind }, undefined, { signal });
+  async isInboxThreadMuted(kind: InboxThreadKind, id: string, signal: AbortSignal) {
+    const mark = await this.get(
+      "/api/v2/me/marks/{kind}/{id}",
+      { id, kind: kind === "agent" ? "message" : "thread" },
+      undefined,
+      { signal }
+    );
+    return mark.muted === true;
   }
 
   async markThreadRead(threadId: string, readThrough: string, bounds: WriteBounds): Promise<void> {

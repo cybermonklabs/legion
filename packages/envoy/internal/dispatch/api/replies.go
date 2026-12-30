@@ -277,26 +277,20 @@ func parseMyRepliesPage(query url.Values, state string) (limit *int, offset int,
 }
 
 func (s *server) listMyReplies(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	s.listMyRepliesInState(w, r, query, "")
-}
-
-func (s *server) listMyRepliesInState(w http.ResponseWriter, r *http.Request, query url.Values, state string) {
 	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
+	query := r.URL.Query()
 	wantReply, wantAgent, err := parseMyRepliesKinds(query)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if state == "" {
-		state, err = parseMyRepliesState(query)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	state, err := parseMyRepliesState(query)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	limit, offset, from, err := parseMyRepliesPage(query, state)
 	if err != nil {

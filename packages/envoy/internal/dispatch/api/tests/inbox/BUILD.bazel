@@ -16,6 +16,7 @@ go_test(
         "inbox_dismissed_scale_plan_test.go",
         "inbox_dismissed_scale_seed_test.go",
         "inbox_dismissed_scale_test.go",
+        "inbox_mute_reads_test.go",
         "inbox_mute_test.go",
         "inbox_read_test.go",
         "inbox_rows_test.go",
@@ -27,7 +28,6 @@ go_test(
         "thread_page_etag_test.go",
         "thread_page_walk_test.go",
         "thread_pages_test.go",
-        "v2_me_inbox_dismissed_test.go",
         "v2_me_unreadable_targets_test.go",
     ],
     args = skipped_tests(),  # keep

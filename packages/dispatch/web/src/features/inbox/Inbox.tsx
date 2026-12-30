@@ -2025,10 +2025,10 @@ function InboxBody({
     queryFn:
       absentThread === undefined
         ? skipToken
-        : ({ signal }) => api.getInboxMuteStatus(markKind, absentThread.thread_id, signal),
+        : ({ signal }) => api.isInboxThreadMuted(markKind, absentThread.thread_id, signal),
     staleTime: 0,
   });
-  const handMuted = muteStatus.isSuccess && !muteStatus.isFetching && muteStatus.data.muted;
+  const handMuted = muteStatus.isSuccess && !muteStatus.isFetching && muteStatus.data;
   const canMute = threads.muteHeld === false;
 
   const mode: InboxMode = columns

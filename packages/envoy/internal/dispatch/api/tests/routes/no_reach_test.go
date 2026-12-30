@@ -578,7 +578,6 @@ func seededProbePath(pattern string, owned crossProject) string {
 		{"/near-copy-checks/{id}", "/near-copy-checks/" + owned.nearCopyCheck},
 		{"{block_id}", owned.documentBlock},
 		{"/me/marks/{kind}/{id}", "/me/marks/issue/" + owned.issue},
-		{"/me/inbox/dismissed/{kind}/{id}", "/me/inbox/dismissed/reply/" + owned.comment},
 		{"/source-maps/{file}", "/source-maps/" + apitest.StoredSourceMapName},
 		{"/going-runs/{id}", "/going-runs/" + owned.goingRun},
 		{"/agents/{session_id}/stream/history", "/agents/" + apitest.PlannerSessionID + "/stream/history"},
