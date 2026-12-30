@@ -1,8 +1,7 @@
 // Package legionfacts computes one issue's stored Legion facts and writes them to issue_facts
 // (dispatch://INFRA-2915), with the issues Legion sessions filed, which it writes to
-// issue_filings (dispatch://INFRA-2916). The facts are computed once and stored as rows, so a
-// reader of them reads rows and computes nothing but the growth of each open part to its own
-// clock (metrics.IssueFacts.Grown).
+// issue_filings (dispatch://INFRA-2916). The facts are computed once and stored as rows, each with
+// how fast its open parts grow (metrics.Growth).
 //
 // The computation holds no loop and no lease: facts.go answers the rows and the filings of a key
 // set (computeKeys) or of a whole project (ComputeProject), and store.go writes them (WriteProject,
@@ -192,10 +191,8 @@ func filingsOf(population *metrics.Population, project string) []Filing {
 }
 
 // DefaultRepo is the repository ReadRepos answers for an issue whose own chain names none: the
-// project's default repository, whichever it is. A reader takes it as the project's default at
-// read time, so a write of a project's default repository rewrites no stored row: only the cut of
-// the issues that reach a repository through the default moves, at read time
-// (dispatch://INFRA-2916, plan D1 (vi)). No repository name starts with ':'.
+// project's default repository, whichever it is, so a write of a project's default repository
+// rewrites no stored row (dispatch://INFRA-2916, plan D1 (vi)). No repository name starts with ':'.
 const DefaultRepo = ":default"
 
 // reposStatement resolves the repository of every issue its one argument names, by the server's
@@ -211,11 +208,10 @@ var reposStatement = `
 // ReadRepos is the repository each of the keys resolves to, by key: the nearest repository its
 // own chain names (the issue's, or an ancestor's), else DefaultRepo, which stands for its
 // project's default repository; no entry for a key that is no issue. It is the repository a pass
-// stores in a row of issue_facts, which a reader cuts an issue and a filing by. A parent chain the
-// walk could not finish names no answer either: the issue page refuses
-// such an issue rather than answer its project's default, which would be a wrong one, and a
-// refusal here would stop every pass of the project's facts for good. The row holds no repository
-// for it.
+// stores in a row of issue_facts. A parent chain the walk could not finish names no answer either:
+// the issue page refuses such an issue rather than answer its project's default, which would be a
+// wrong one, and a refusal here would stop every pass of the project's facts for good. The row
+// holds no repository for it.
 func ReadRepos(ctx context.Context, q store.Queryer, keys []string) (map[string]string, error) {
 	repos := map[string]string{}
 	if len(keys) == 0 {

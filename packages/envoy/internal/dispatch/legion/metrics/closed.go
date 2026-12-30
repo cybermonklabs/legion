@@ -9,8 +9,8 @@ import (
 
 // closed.go is the facts as a stored row holds them (dispatch://INFRA-2916, R21): each issue's
 // facts closed at the moment of the newest input they read, with how fast each grows after it,
-// so a row that no input moved is the same row whatever the clock says, and a reader gives each
-// fact at its own clock (Grown) with no second rule.
+// so a row that no input moved is the same row whatever the clock says, and Grown gives each fact
+// at a later clock with no second rule.
 //
 // What makes that possible is the shape of the computation. Every fact is span algebra over the
 // issue's inputs (timeline.go's normalize, intersect and subtract, with no length that decides a
@@ -20,8 +20,7 @@ import (
 // of a bar still open is the clock itself, and every count and every moment else stands still.
 // The stored row is therefore two numbers a fact, its value at that moment and its rate, and
 // ProjectFactsClosed measures both from the one computation (factsOf) run at two moments after
-// it. It is the one caller of that computation: a reader of the facts takes them closed and
-// grows them to its own clock (Grown).
+// it. It is the one caller of that computation.
 
 // growthSpan is how far apart the two moments are that each fact's growth is measured between.
 // An hour makes each whole-number rate an exact number of the four decimals every hours value is

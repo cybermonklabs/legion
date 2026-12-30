@@ -43,7 +43,11 @@ type repairRig struct {
 }
 
 func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read, error) {
-	r, _, err := p.ReadInEpoch(ctx, o, callerKind, 0, func(uint64) (bool, error) { return true, nil })
+	stream, err := p.Bus.CIStreamInfo(ctx, p.CopyStream())
+	if err != nil {
+		return Read{}, err
+	}
+	r, _, err := p.ReadInEpoch(ctx, o, callerKind, stream.Epoch, func(uint64) (bool, error) { return true, nil })
 	return r, err
 }
 
@@ -290,7 +294,7 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 	rig.publisher.Readers[SuiteRuns] = func(_ context.Context, _ *githubapp.Client, _ string, o Object) ([]Answer, error) {
 		var answers []Answer
 		for id := int64(1); id <= 3; id++ {
-			answers = append(answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(checkRunAnswer(id))})
+			answers = append(answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Body: json.RawMessage(checkRunAnswer(id))})
 		}
 		return answers, nil
 	}
@@ -343,6 +347,38 @@ func TestTheRepairPublisherDoesNotPublishACutOffTokenRefusal(t *testing.T) {
 	}
 }
 
+func TestReadInEpochRefusesAnotherEpochBeforeItsClaimAndItsRead(t *testing.T) {
+	rig := newRepairRig(t, nil)
+	rig.runs[7001] = checkRunAnswer(7001)
+	rig.seed(t, 1)
+	_, current := rig.state(t)
+	object := Object{Kind: contracts.GithubCheckRun, Repo: repairRepo, HeadSHA: repairSHA, ID: 7001}
+	for _, row := range []struct {
+		name  string
+		epoch int64
+		reads int
+	}{
+		{"no epoch", 0, 0},
+		{"an earlier epoch", current - 1, 0},
+		{"the stream's epoch", current, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			claims := 0
+			_, sent, err := rig.publisher.ReadInEpoch(testwait.Context(t), object, "ci_repair", row.epoch, func(uint64) (bool, error) {
+				claims++
+				return true, nil
+			})
+			rig.mu.Lock()
+			reads := len(rig.reads)
+			rig.mu.Unlock()
+			if (err == nil) != (row.reads == 1) || sent != (row.reads == 1) || claims != row.reads || reads != row.reads {
+				t.Errorf("ReadInEpoch with epoch %d of a stream of epoch %d: error %v, sent %t, %d claims and %d reads of GitHub, want %d of each",
+					row.epoch, current, err, sent, claims, reads, row.reads)
+			}
+		})
+	}
+}
+
 // A listing is read with nothing published, then published by PublishRead with the need on each
 // message and the boundary's epoch, and only the last message carries listing_last true and the
 // listing's outcome.
@@ -352,7 +388,7 @@ func TestPublishReadSetsNeedOnEachAnswerAndTheListingOutcomeOnTheLast(t *testing
 	rig.publisher.Readers[SuiteRuns] = func(_ context.Context, _ *githubapp.Client, _ string, o Object) ([]Answer, error) {
 		var answers []Answer
 		for id := int64(1); id <= 3; id++ {
-			answers = append(answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(checkRunAnswer(id))})
+			answers = append(answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Body: json.RawMessage(checkRunAnswer(id))})
 		}
 		return answers, nil
 	}
@@ -396,7 +432,7 @@ func listing(n int) Read {
 	read := Read{Object: Object{Kind: SuiteRuns, Repo: repairRepo, HeadSHA: repairSHA, ID: 900, Attempt: 1}, Boundary: 1, BoundaryEpoch: 1_796_083_200_000_000,
 		ReadAt: time.Date(2026, 12, 19, 3, 41, 7, 500_000_000, time.UTC)}
 	for id := int64(1); id <= int64(n); id++ {
-		read.Answers = append(read.Answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(`{"id":` + strconv.FormatInt(id, 10) + `}`)})
+		read.Answers = append(read.Answers, Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Body: json.RawMessage(`{"id":` + strconv.FormatInt(id, 10) + `}`)})
 	}
 	return read
 }

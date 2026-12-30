@@ -28,7 +28,7 @@ func TestAStoredRowGrownToAMomentIsTheComputationAtThatMomentToATenThousandthOfA
 	largest, largestAt := 0.0, ""
 	for _, later := range []time.Duration{time.Minute, 90 * time.Minute, 30 * time.Hour} {
 		moment := run.now.Add(later)
-		rows, _, err := ReadOpen(t.Context(), pool, project, moment)
+		rows, err := readStored(t.Context(), pool, project, moment)
 		if err != nil {
 			t.Fatalf("read the stored rows at %s: %v", moment, err)
 		}

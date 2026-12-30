@@ -150,21 +150,6 @@ func segmentsOf(counts map[string]float64) Segments {
 	return segments
 }
 
-func IdleTimeDay(day time.Time, finished []IssueFacts) []measures.DayPart {
-	parts := make([]measures.DayPart, 0, len(Cuts)*(len(bars)-1))
-	for _, bar := range bars {
-		if bar.Role == barNoRole {
-			continue
-		}
-		parts = append(parts, perIssue(day, bar.Role, finished, func(facts IssueFacts) float64 { return facts.IdleByRole[bar.Role] })...)
-	}
-	return parts
-}
-
-func SlotWaitDay(day time.Time, finished []IssueFacts) []measures.DayPart {
-	return perIssue(day, SeriesHours, finished, func(facts IssueFacts) float64 { return facts.SlotWaitHours })
-}
-
 func ReworkDay(day time.Time, finished []IssueFacts) []measures.DayPart {
 	parts := perIssue(day, SeriesReviewRounds, finished, func(facts IssueFacts) float64 { return float64(facts.ReviewRounds) })
 	parts = append(parts, perIssue(day, SeriesHoursAfterFirstReview, finished, func(facts IssueFacts) float64 {
@@ -258,28 +243,6 @@ func sampleFoldOf(parts []measures.DayPart, series string, folded measures.Folde
 
 func FoldWorkTime(parts []measures.DayPart, cut Scope) *SampleFold {
 	return foldSamples(parts, CutSeries(SeriesHours, cut))
-}
-
-func FoldSlotWait(parts []measures.DayPart, cut Scope) *SampleFold {
-	return foldSamples(parts, CutSeries(SeriesHours, cut))
-}
-
-func FoldIdleTime(parts []measures.DayPart, cut Scope) map[string]SampleFold {
-	var roles map[string]SampleFold
-	for _, bar := range bars {
-		if bar.Role == barNoRole {
-			continue
-		}
-		fold := foldSamples(parts, CutSeries(bar.Role, cut))
-		if fold == nil {
-			continue
-		}
-		if roles == nil {
-			roles = map[string]SampleFold{}
-		}
-		roles[bar.Role] = *fold
-	}
-	return roles
 }
 
 type BarFold struct {

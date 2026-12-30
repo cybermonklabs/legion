@@ -166,15 +166,12 @@ func projectionMetricResultsOf(population *Population) projectionMetricResults {
 			result.Days["work"] = append(result.Days["work"], WorkTimeDay(day, rows)...)
 			result.Days["phase"] = append(result.Days["phase"], PhaseTimeDay(day, rows)...)
 			result.Days["rework"] = append(result.Days["rework"], ReworkDay(day, rows)...)
-			result.Days["slot_wait"] = append(result.Days["slot_wait"], SlotWaitDay(day, rows)...)
-			result.Days["idle"] = append(result.Days["idle"], IdleTimeDay(day, rows)...)
 		}
 		result.Days["splitting"] = append(result.Days["splitting"], SplittingDay(day, rows, filed[day])...)
 	}
 	for _, scope := range []Scope{ScopeAll, ScopeRoots, ScopeChildren} {
 		result.Folds[scope] = []any{FoldWorkTime(result.Days["work"], scope), FoldPhaseTime(result.Days["phase"], scope),
-			FoldRework(result.Days["rework"], scope), FoldSplitting(result.Days["splitting"], scope),
-			FoldSlotWait(result.Days["slot_wait"], scope), FoldIdleTime(result.Days["idle"], scope)}
+			FoldRework(result.Days["rework"], scope), FoldSplitting(result.Days["splitting"], scope)}
 	}
 	return result
 }
@@ -280,7 +277,7 @@ func TestProjectionHistoryProducesTheCommittedMetrics(t *testing.T) {
 	}
 	population, got := read(actual)
 	wantPopulation, want := read(oracle)
-	if len(got.Facts) == 0 || len(got.Filings) == 0 || len(got.Days) != 6 {
+	if len(got.Facts) == 0 || len(got.Filings) == 0 || len(got.Days) != 4 {
 		t.Fatalf("empty metric proof: facts=%d filings=%d day families=%d", len(got.Facts), len(got.Filings), len(got.Days))
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -309,5 +306,5 @@ func TestProjectionHistoryProducesTheCommittedMetrics(t *testing.T) {
 	if reflect.DeepEqual(mutated.Facts, want.Facts) || reflect.DeepEqual(mutated.Days, want.Days) {
 		t.Fatal("whole-trace last-value collapse did not change both the full facts and metric day parts")
 	}
-	t.Logf("%d producer commits: complete facts, filings, six metric day families and all cuts equal the independent committed oracle; HTTP reads=0", len(fixture.Commits))
+	t.Logf("%d producer commits: complete facts, filings, four metric day families and all cuts equal the independent committed oracle; HTTP reads=0", len(fixture.Commits))
 }

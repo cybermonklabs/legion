@@ -67,7 +67,7 @@ func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string
 	if err != nil {
 		return Read{}, false, fmt.Errorf("lanerepair: read the boundary of %s %d of %s: %w", o.Kind, o.ID, o.Repo, err)
 	}
-	if epoch != 0 && stream.Epoch != epoch {
+	if stream.Epoch != epoch {
 		return Read{}, false, fmt.Errorf("lanerepair: %s changed before the object read", p.CopyStream())
 	}
 	if mintErr != nil {

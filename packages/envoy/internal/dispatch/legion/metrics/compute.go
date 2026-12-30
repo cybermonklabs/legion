@@ -54,8 +54,8 @@ func (b bar) spansOf(timeline []PhaseSpan) []Span {
 
 // bars are the seven bars of Legion's six roles and of no role, each with the phases it holds:
 // the six roles' bars, then the no-role bar. A bar of a role the issue's plan defines stands
-// between the two where a step of that role was worked (barsOf), and legion-idle-time reads the six
-// roles' bars alone (idleByRole).
+// between the two where a step of that role was worked (barsOf), and idleByRole reads the six
+// roles' bars alone.
 var bars = []bar{
 	{Role: "architect", Phases: []string{phaseDesign, legion.PhaseAccepting}},
 	{Role: "planner", Phases: []string{legion.PhasePlanning}},
