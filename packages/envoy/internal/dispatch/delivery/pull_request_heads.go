@@ -323,9 +323,9 @@ func markHeadNotStored(err error) error {
 // credits of the same kind. An incomplete merged write clears a certified cut-list credit,
 // a negative one included, and so does a failed delivery history read (applyHistoryFailure),
 // whether or not the pull request's ids are known. A write that the guard refuses as older clears
-// one only where it read the commits, that read failed or its event's body was cut: its old title or
-// body, which can name an issue without an id, says nothing of the newer row. The write that clears
-// one stamps the row read
+// one only where it read the commits, that read failed or its event's body was cut: a trailer of
+// its old body, which can name an issue without an id and so stop that read, says nothing of the
+// newer row. The write that clears one stamps the row read
 // only where it carries a read and the row stands read after its upsert, applied or refused, so an
 // event that does not settle the row leaves its unread mark. A permanently refused delivery history
 // read also stamps the row read, but only a merged row at the head and base of the merge GitHub

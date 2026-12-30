@@ -3179,11 +3179,11 @@ func TestACertifiedCutCreditWaitsForQualifiedRepositoryIDs(t *testing.T) {
 			r.wantOneMoveToNobody(t, "after the backfill", moves)
 			r.recoverOnceTheIDIsRecorded(t)
 		}},
-		{name: "a late, older event names an issue without an id", run: func(t *testing.T, r *wholeHistoryRig) {
+		{name: "a late, older event whose body trailer names an issue without an id", run: func(t *testing.T, r *wholeHistoryRig) {
 			old := storeOldOwner(t, r)
 			r.storeCutCredit(t)
 			r.loseRepositoryID(t, "ZZOL", false)
-			r.h.retitle(old + ": a step")
+			r.h.body = "Dispatch: " + old
 			r.labeled(t, "late", "2026-11-28T10:00:00Z")
 			r.wantCredit(t, "after the late event", r.issues.bystander)
 			r.wantHeadState(t, "after the late event",
