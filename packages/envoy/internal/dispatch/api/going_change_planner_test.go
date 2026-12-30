@@ -76,7 +76,7 @@ func startChangePlanner(t *testing.T, served *server, first *scriptedDecisions, 
 				t.Errorf("read the options of %s: %v", id, err)
 			}
 			answer.Choice = script.picks[id]
-			for _, usual := range []string{"none", "unchanged", "nobody", "any", "open"} {
+			for _, usual := range []string{"none", "unchanged", "nobody", "any", "open", "same"} {
 				if _, offered := options[usual]; offered && answer.Choice == "" {
 					answer.Choice = usual
 				}
@@ -256,12 +256,12 @@ func TestCommandBarStopsPlanningWhenThePersonStopsTheRun(t *testing.T) {
 	}
 }
 
-func TestCommandBarAnswersNoQuestion(t *testing.T) {
+func TestCommandBarFilesNoNewIssueYet(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
 	createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
 	startChangePlanner(t, w.server, &scriptedDecisions{}, "")
-	path := w.ask(t, goingRunInput{Words: "what changed this week?", Line: "ask"})
+	path := w.ask(t, goingRunInput{Words: "the ferry ramp sticks in frost", Line: "file"})
 	w.reaches(t, path, "done")
 	if got := w.replies(t, path); got != changeOnlyReply {
 		t.Fatalf("reply = %q, want %q", got, changeOnlyReply)

@@ -61,7 +61,8 @@ def repository_cache(rctx, what, lock, go_work, bazelversion, ci_tools, archives
       rctx: the repository context.
       what: the caller's name, which each failure starts with.
       lock: the tree's MODULE.bazel.lock, decoded.
-      go_work: the tree's go.work, whose go line names the SDK the tree's go commands run.
+      go_work: the tree's go.work, or the root go.mod of a tree that has none, whose go line names the
+        SDK the tree's go commands run.
       bazelversion: the tree's .bazelversion.
       ci_tools: the tree's .github/ci-tools.yaml.
       archives: (URL, SHA-256) pairs of the other files the tree's Bazel downloads, those its

@@ -7,8 +7,12 @@ function firstCriterion(words: string): string {
   return `:::check{}\n${words}\n:::\n`;
 }
 
+function titleAndSpec(words: string): { readonly spec: string; readonly title: string } {
+  const [title = "", ...rest] = words.trim().split(/\r?\n/u);
+  return { spec: rest.join("\n").trim(), title: title.trim() };
+}
+
 export interface NewIssueWrite {
-  readonly firstMessage: boolean;
   readonly project: string;
   readonly settings: NewIssueSettings;
   readonly words: string;
@@ -17,7 +21,6 @@ export interface NewIssueWrite {
 export type RefusedWrite = UnconfirmedWrite & { readonly what: string };
 
 export interface FiledIssue {
-  readonly firstMessage: boolean;
   readonly issue: Issue;
   readonly session: string;
   readonly refused?: RefusedWrite;
@@ -40,11 +43,17 @@ async function writeOnto<T>(
 
 export async function fileNewIssue(
   writes: Writes,
-  { firstMessage, project, settings, words }: NewIssueWrite
+  { project, settings, words }: NewIssueWrite
 ): Promise<FiledIssue | undefined> {
-  const issue = await press(writes, `New issue “${words}”`, "POST", (bounds) =>
+  const { spec, title } = titleAndSpec(words);
+  const issue = await press(writes, `New issue “${title}”`, "POST", (bounds) =>
     api.createIssue(
-      { project, title: words, ...(settings.label === "" ? {} : { labels: [settings.label] }) },
+      {
+        project,
+        title,
+        ...(spec === "" ? {} : { spec }),
+        ...(settings.label === "" ? {} : { labels: [settings.label] }),
+      },
       bounds
     )
   );
@@ -52,7 +61,6 @@ export async function fileNewIssue(
     return undefined;
   }
   const filed = (refused?: RefusedWrite): FiledIssue => ({
-    firstMessage,
     issue,
     refused,
     session: settings.session,
@@ -80,16 +88,5 @@ export async function fileNewIssue(
     "PATCH",
     (bounds) => api.patchIssue(issue.key, { route: target }, bounds)
   );
-  if (route !== undefined || !firstMessage) {
-    return filed(route);
-  }
-  return filed(
-    await writeOnto(
-      writes,
-      "its first message",
-      `The first message on ${issue.key}`,
-      "POST",
-      (bounds) => api.createMessage(issue.key, { body: words, delivery: "aside", target }, bounds)
-    )
-  );
+  return filed(route);
 }

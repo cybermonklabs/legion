@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { PlanDrawingPage } from "../../going/page/Planned";
 import { DocumentAdmissionProvider } from "../document-admission";
 import { FocusedNodeProvider } from "../focused-node";
 import { NoTooltips } from "../NoTooltips";
@@ -23,7 +24,7 @@ export function ProvidersSlot({
               <DocumentToolbarsProvider>
                 <DocumentAdmissionProvider>
                   {}
-                  {children}
+                  <PlanDrawingPage>{children}</PlanDrawingPage>
                 </DocumentAdmissionProvider>
               </DocumentToolbarsProvider>
             </ViewPressProvider>

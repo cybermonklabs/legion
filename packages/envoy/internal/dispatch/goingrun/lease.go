@@ -66,6 +66,11 @@ type SavedStep struct {
 // So a server that dies counts against each run it held, unlike ReleaseInstance, which counts a
 // crash only against a run its process held alone. A run that HoldClaim set aside waits out its hold.
 func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) (*Claimed, error) {
+	return claim(ctx, pool, instance, limit, savedHistory)
+}
+
+func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
+	read func(context.Context, pgx.Tx, string) ([]SavedStep, bool, error)) (*Claimed, error) {
 	if instance == "" {
 		return nil, errors.New("a claim must name its instance")
 	}
@@ -155,7 +160,7 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 		if err := ensureGoingRunInteraction(ctx, tx, c.id); err != nil {
 			return nil, err
 		}
-		history, tooLarge, err := savedHistory(ctx, tx, c.id)
+		history, tooLarge, err := read(ctx, tx, c.id)
 		if err != nil {
 			return nil, err
 		}
@@ -214,6 +219,32 @@ func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool,
 		}
 	}
 	return history, false, rows.Err()
+}
+
+// ClaimSteps claims as Claim does, for a worker that goes on from the number of its last step and
+// reads nothing that the steps hold: the History it gives has each step's number and kind alone, so
+// the size of the saved bodies ends no run.
+func ClaimSteps(ctx context.Context, pool *store.Pool, instance string, limit int64) (*Claimed, error) {
+	return claim(ctx, pool, instance, limit, savedSteps)
+}
+
+func savedSteps(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool, error) {
+	rows, err := tx.Query(ctx, `
+		select step, kind from going_run_steps where run_id = $1::uuid
+		union all
+		select distinct l.step, 'plan-row' from going_plan_landings l where l.run_id = $1::uuid
+		and not exists (select from going_run_steps s where s.run_id = l.run_id and s.step = l.step)
+		order by step
+	`, id)
+	if err != nil {
+		return nil, false, fmt.Errorf("read the saved steps: %w", err)
+	}
+	steps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (SavedStep, error) {
+		var step SavedStep
+		err := row.Scan(&step.Number, &step.Kind)
+		return step, err
+	})
+	return steps, false, err
 }
 
 // Renew extends a still-live lease belonging to instance. Expiry cannot be undone by renewal.

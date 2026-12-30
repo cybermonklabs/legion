@@ -11,6 +11,7 @@ export interface OfferRow {
   readonly kind: "offer";
   readonly label: string;
   readonly select: () => void;
+  readonly step?: { readonly verb: string; readonly words: string };
 }
 
 export interface Offer {

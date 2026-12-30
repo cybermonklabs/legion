@@ -91,7 +91,7 @@ The pod's kernel stopped one of your processes because the pod ran out of memory
 
 A report with no cause, the guard's, gets the guard's note above.
 
-An `eval` cell that answers `Kernel died during execution; completion is uncertain` beside such a notice is that kill: the process stopped was the cell's kernel.
+An `eval` cell that answers `Kernel died during execution` or `kernel died mid-cell` beside such a notice is that kill: the process stopped was the cell's kernel.
 The report-loss cases in "The report and the note" in [The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod) also apply to controller notices:
 
 - The launcher drops the report.

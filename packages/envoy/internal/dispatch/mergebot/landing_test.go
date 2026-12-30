@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -14,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type landingGitHub struct {
@@ -55,7 +54,10 @@ type landingGitHub struct {
 	failPrepare   bool
 	texts         map[string]string
 	messages      []string
+	runs          map[postedRun]int64
 }
+
+type postedRun struct{ head, externalID, conclusion string }
 
 func (g *landingGitHub) PrepareMerge(ctx context.Context, _ string, workflows bool) (context.Context, error) {
 	g.mu.Lock()
@@ -191,6 +193,7 @@ func (g *landingGitHub) PostCheck(_ context.Context, _ string, post githubapp.Ch
 	g.record("post #%d %s %s", g.numberOf(post.HeadSHA), post.HeadSHA, post.Conclusion)
 	g.checks[post.HeadSHA] = post.Conclusion
 	g.texts[post.HeadSHA] = post.Title + "\n" + post.Summary
+	g.runs[postedRun{post.HeadSHA, post.ExternalID, post.Conclusion}] = int64(len(g.calls))
 	if n := g.numberOf(post.HeadSHA); post.Conclusion == "success" && g.autoMerge[n] && !g.pulls[n].merged {
 		g.record("auto-merge #%d", n)
 		g.apply(n)
@@ -201,8 +204,10 @@ func (g *landingGitHub) PostCheck(_ context.Context, _ string, post githubapp.Ch
 	return int64(len(g.calls)), nil
 }
 
-func (g *landingGitHub) CheckRunForPost(context.Context, string, githubapp.CheckRunPost) (int64, error) {
-	return 0, nil
+func (g *landingGitHub) CheckRunForPost(_ context.Context, _ string, post githubapp.CheckRunPost) (int64, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.runs[postedRun{post.HeadSHA, post.ExternalID, post.Conclusion}], nil
 }
 
 func (g *landingGitHub) text(head string) string {
@@ -359,7 +364,7 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 	g := &landingGitHub{stagingReads: r.g, main: "base", commits: map[string]mergebot.Commit{"base": {Tree: "base-tree"}},
 		pulls: map[int]*landingPull{}, stacks: map[int][]int{}, checks: map[string]string{}, requests: map[string]*stackRequest{},
 		refuse: map[int]string{}, fail: map[int]bool{}, lose: map[int]bool{}, failPostFor: map[string]bool{}, failPostAt: map[string]bool{},
-		autoMerge: map[int]bool{}, checkReadFail: map[string]bool{}, unpaged: map[string]bool{}, texts: map[string]string{}}
+		autoMerge: map[int]bool{}, checkReadFail: map[string]bool{}, unpaged: map[string]bool{}, texts: map[string]string{}, runs: map[postedRun]int64{}}
 	for _, layers := range stacks {
 		g.stacks[layers[len(layers)-1]] = layers
 	}
@@ -373,12 +378,15 @@ func wireLandingGitHub(r *stagingRig, stacks ...[]int) *landingGitHub {
 	}
 	g.members = len(r.group.Members)
 	r.b.StagingGitHub, r.b.Writes = g, g
-	r.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
-		var callErr error
-		ran := duty.Exclusive(ctx, slog.Default(), r.p, "merge-window", time.Time{}, 0, func(ctx context.Context) { callErr = fn(ctx) })
-		return ran, callErr
-	}
+	r.b.WindowLease = landingLease(r.p)
 	return g
+}
+
+func landingLease(p *store.Pool) func(context.Context, func(context.Context) error) (bool, error) {
+	window := &mergewindow.Evaluator{}
+	return func(ctx context.Context, pass func(context.Context) error) (bool, error) {
+		return window.LeasedPass(ctx, p, pass)
+	}
 }
 
 func newLandingRig(t *testing.T, layers ...int) (*stagingRig, *landingGitHub) {

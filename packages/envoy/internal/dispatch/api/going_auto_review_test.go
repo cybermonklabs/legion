@@ -651,7 +651,7 @@ func TestAutoReviewJudgesOnlyThePersonsOwnWords(t *testing.T) {
 		from going_run_events where run_id = $1::uuid`, first.ID, reply)
 	seedExec(t, w.db, "end the first run", `update going_runs set state = 'done', finished_at = now() where id = $1`, first.ID)
 	follow := start("name an item", goingRunInput{Words: "FERRY-3", Continues: first.ID})
-	turns, err := goingrun.EarlierTurns(t.Context(), w.db.Pool, follow.ID, commandWitnessAlice, changeEarlierTurns)
+	turns, err := goingrun.EarlierTurns(t.Context(), w.db.Pool, follow.ID, commandWitnessAlice, goingEarlierTurns)
 	if err != nil || len(turns) != 1 || turns[0].Reply != reply {
 		t.Fatalf("the conversation's earlier turns are %+v (%v), want the first run with the assistant's reply", turns, err)
 	}
@@ -846,7 +846,7 @@ func TestAutoReviewPassesAChangeOnlyWhenEveryJudgmentIsSure(t *testing.T) {
 			t.Errorf("question %s is a %s that does not name the change: %s", id, question.Type, question.Instructions)
 		}
 	}
-	if words := goingRowWords(plan.Rows[0], plan.Titles); words != `set the status to "done" (now "open") on issue FERRY-3 ("Paint the stern")` {
+	if words := goingReviewRowWords(plan.Rows[0], plan.Titles); words != `set the status to "done" (now "open") on issue FERRY-3 ("Paint the stern")` {
 		t.Errorf("the field change reads %q", words)
 	}
 	sure := func(choice string, directed, now, decided float64) map[string]agentloop.Decision {

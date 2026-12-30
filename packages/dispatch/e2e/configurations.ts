@@ -76,6 +76,12 @@ export const stubSpecs = /\.stub\.e2e\.ts$/;
 
 export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
+export const crossBuildSpec = "cross-build.multiprocess.e2e.ts";
+
+export const sameBuildStoreSuffix = " with both servers from this tree";
+
+export const sameBuildStoreTitle = new RegExp(`${sameBuildStoreSuffix}$`);
+
 export const verifiedGithubSpecNames: readonly string[] = [
   "github-line-snippets",
   "github-account-link.multiprocess",
@@ -128,6 +134,7 @@ const clockSpecNames: readonly string[] = [
   "model-aid-latency",
   "nested-directive",
   "textarea-list-newline-timing",
+  "threads-large",
 ];
 
 export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts$`);

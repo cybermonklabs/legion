@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -94,8 +96,10 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return false
 	}
+	said := []string{plan.Summary}
 	for i := range plan.Rows {
 		row := &plan.Rows[i]
+		said = append(said, row.Reason)
 		before, after := row.Before, row.After
 		err := reader.releaseRow(r.Context(), row)
 		var hidden goingplan.Refusal
@@ -111,7 +115,49 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			return false
 		}
 	}
+	keys := slices.Collect(maps.Keys(plan.Titles))
+	for _, row := range plan.Rows {
+		if row.Created != "" {
+			keys = append(keys, row.Created)
+		}
+	}
+	titles, err := reader.visibleTitles(r.Context(), keys)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	for _, key := range keys {
+		if _, visible := titles[key]; !visible {
+			writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+			return false
+		}
+	}
+	written, err := goingRowWords(plan.Rows)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	hides, err := reader.namesHidden(r.Context(), "", append(said, written...))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	lost, err := s.hidesRunWords(r.Context(), reader.writer.actor, id)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	without := planWithoutWords(&plan)
+	if slices.Contains(hides, true) || lost && (plan.Summary != without.Summary || !slices.EqualFunc(plan.Rows, without.Rows, sameRowWords)) {
+		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+		return false
+	}
 	return true
+}
+
+func sameRowWords(a, b goingplan.Row) bool {
+	return a.Reason == b.Reason && goingplan.SameValue(a.Arguments, b.Arguments) &&
+		goingplan.SameValue(a.Before, b.Before) && goingplan.SameValue(a.After, b.After)
 }
 
 func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
@@ -129,9 +175,14 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.GoingPlanReviewInput, "send the displayed plan and version with an approve or reject decision")
 		return
 	}
+	hidden, err := s.hidesRunWords(r.Context(), person, id)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var plan *goingplan.Plan
-	err := s.withinReviewLimit(r.Context(), goingCallTime, func(ctx context.Context) (err error) {
-		plan, err = s.keepGoingReview(ctx, goingCallTime, id, person, signIn, input)
+	err = s.withinReviewLimit(r.Context(), goingCallTime, func(ctx context.Context) (err error) {
+		plan, err = s.keepGoingReview(ctx, goingCallTime, id, person, signIn, input, hidden)
 		return err
 	})
 	var refused goingplan.Refusal
@@ -144,6 +195,9 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 	default:
 		s.goingRunEvents.NotifyRunChanged(id)
+		if hidden {
+			plan = planWithoutWords(plan)
+		}
 		WriteJSON(w, http.StatusOK, plan)
 	}
 }
@@ -166,7 +220,7 @@ func (s *server) withinReviewLimit(ctx context.Context, limit time.Duration, rev
 		"the review ran past its limit of %s and was stopped before its commit, so nothing was written, and sending it again is safe", limit)
 }
 
-func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
+func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn goingGrant, input goingReviewInput, lost bool) (*goingplan.Plan, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -189,6 +243,10 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	}
 	if plan.Number != input.Plan || plan.Version != input.Version || plan.State != "waiting" || (state != "waiting" && state != "working") {
 		return nil, errorf(apicode.GoingPlanChanged, "read the current plan before reviewing it")
+	}
+	if lost && input.Decision != "reject" {
+		return nil, errorf(apicode.GoingPlanSourceLost,
+			"you can no longer see something this plan was made from, so you cannot approve it; reject it, or ask again")
 	}
 	if input.Decision != "reject" && !s.worksRuns() {
 		return nil, errorf(apicode.GoingChangesOff, "this deployment carries out no command-bar changes now: it sets no decision "+

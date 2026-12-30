@@ -479,7 +479,7 @@ func (s *server) autoReviewHeard(ctx context.Context, subjects []string) bool {
 	return false
 }
 
-func goingRowWords(row goingplan.Row, titles map[string]string) string {
+func goingReviewRowWords(row goingplan.Row, titles map[string]string) string {
 	named := row.Item
 	if title := titles[row.Item]; title != "" {
 		named = fmt.Sprintf("%s (%q)", row.Item, title)
@@ -547,7 +547,7 @@ const goingAutoReviewReading = "The person's words are `request`. `earlier` hold
 func goingAutoReviewQuestions(plan goingplan.Plan, candidates []int) map[string]agentloop.Question {
 	questions := make(map[string]agentloop.Question, 4*len(candidates))
 	for _, index := range candidates {
-		words := goingRowWords(plan.Rows[index], plan.Titles)
+		words := goingReviewRowWords(plan.Rows[index], plan.Titles)
 		id := fmt.Sprintf("row_%d", index)
 		questions[id] = agentloop.Question{Type: "choice", Instructions: fmt.Sprintf("%s The change: %s. Is it one of the "+
 			"changes the words ask for: the same item (named, or one of a set the words describe), the same action and "+
@@ -621,7 +621,7 @@ type goingAutoReviewState struct {
 
 func goingAutoReviewWords(ctx context.Context, q store.Queryer, run goingrun.Run, login string) (json.RawMessage, error) {
 	state := goingAutoReviewState{Request: run.Words}
-	turns, err := goingrun.EarlierTurns(ctx, q, run.ID, login, changeEarlierTurns)
+	turns, err := goingrun.EarlierTurns(ctx, q, run.ID, login, goingEarlierTurns)
 	if err != nil {
 		return nil, err
 	}

@@ -72,7 +72,7 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 	}
 	refusal = nil
 	if _, err := w.server.keepGoingReview(ctx, goingCallTime, plan.Run, model.Actor{Kind: "user", ID: session.Login}, grant,
-		goingReviewInput{Decision: "approve", Plan: plan.Number, Version: plan.Version}); !errors.As(err, &refusal) || refusal.code != apicode.GoingPlanChanged {
+		goingReviewInput{Decision: "approve", Plan: plan.Number, Version: plan.Version}, false); !errors.As(err, &refusal) || refusal.code != apicode.GoingPlanChanged {
 		t.Fatalf("review of a run whose person's membership lapsed: %v, want GOING_PLAN_CHANGED", err)
 	}
 	generation, found, err := cookieIdentity.Sessions.CurrentSessionGeneration(ctx, session.Login)

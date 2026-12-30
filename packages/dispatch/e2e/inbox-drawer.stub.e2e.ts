@@ -16,7 +16,7 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses({
   project: "stub-phone",
   request:
-    "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2Ff776ed7a-9df4-4e10-8a0e-fd396356cc5e",
+    "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F24cb2278-47c8-4dbe-960e-93c18a76efc5",
   row: "on a phone the inbox drawer opens from the compact top bar and covers the screen @phone @phone-only",
 });
 

@@ -72,6 +72,7 @@ const (
 	FieldPriority         = "priority"
 	FieldResolvedPriority = "resolved_priority"
 	FieldPriorityFrom     = "priority_from"
+	FieldProject          = "project"
 )
 
 var priorityNow = []string{FieldResolvedPriority, FieldPriorityFrom}

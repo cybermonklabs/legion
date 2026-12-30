@@ -1,79 +1,14 @@
--- 20261223055212_ci_stub_rows.up.sql
---
--- Stub rows of Dispatch's CI record, and the repair step's view of what the record owes a read.
---
--- A stub row records a repair answer about an object the record does not hold (a 403, 404, 410,
--- 429 or 5xx answer, or a read with no body): stub true, the key, the head, first_stored_at,
--- last_message_at, the stream position and claim of the answer, its read facts (read_at,
--- read_status, read_phase) and gone. Every other column is null, or holds its default where it has
--- one. A reader of the record leaves stub rows out of a head's objects (cievents.Read); the repair
--- reads their read facts, so an object read and still lacking waits before it is read again, and
--- an object GitHub answered 404 or 410 to is not read again (gone). A GitHub delivery of the
--- object, or a 200 answer to a read of it, replaces the stub whole and clears stub.
---
--- So each table drops not null from exactly the columns it held not null with no default other
--- than its key, repo, head_sha, first_stored_at, last_message_at, stream_seq, stream_epoch and
--- delivery, and a check holds those columns not null on every row that is not a stub. The checks
--- are added not valid: every stored row was written under not null, so none can fail them, and a
--- validation would read every row under the table's ACCESS EXCLUSIVE lock. ci_workflow_runs gains
--- gone, which ci_check_runs and ci_check_suites hold already.
---
--- ci_repair_needs is the repair step's view (cievents.RepairStep): one row for each need of an
--- object, worked out at read time from the facts the intake writes. It stores nothing and holds no
--- due time: the step computes each due time from origin and the read facts with its waits. The
--- columns:
---   kind                 the object's kind: check_run, check_suite, workflow_run (an attempt where
---                        attempt is above 0, the run's newest otherwise), suite_runs (the suite's
---                        newest-attempt runs, listed with filter=latest) or status.
---   object_id            GitHub's id of the object (the suite for suite_runs, the run for
---                        workflow_run); 0 for a status.
---   object_name          a status's context; '' for every other object.
---   repo, head_sha       the head, repo as a row of the object spells it.
---   suite_id             the suite the object is of, 0 where none is known.
---   attempt              the attempt read: a workflow run's attempt, a listing's newest attempt.
---   need                 the need (1 to 10) that owes the read.
---   origin               the time a later event proved the object owed (each need says which).
---   head_last_delivery_at
---                        the newest GitHub delivery of any object at the head.
---   read_at, read_status the newest repair answer of the object, null where none was recorded.
---   can_hold             the object is of a suite that can hold the listener's settlement:
---                        GitHub Actions' (App 15368) or one that names no App.
---   gave_up_at           origin plus 24 hours where a read was recorded at or after origin: the
---                        need gives up once that time passes.
---   requests             the GitHub requests the read spends: a listing's pages, 1 otherwise.
--- Needs 1 to 8 are of the heads someone can still ask about: an open pull request's head or former
--- head, or the final head of a pull request merged in the last 30 days. Need 9 is of an open pull
--- request's head, a merged pull request's final head, and the merge-group and default-branch push
--- heads of a workflow run stored in the last 30 days, never a former head of an open pull request.
--- Need 10 is of any head. An object that is gone is no need's.
---
--- Its shared parts are not materialized, each DISTINCT ON key names the head first, and quiet_heads
--- leaves the former heads out with not exists, never EXCEPT, so the head filter of a reader of one
--- head's needs (cievents.Read's gave-up gap) reaches each scan: Postgres moves the filter into a
--- DISTINCT ON subquery only where its keys name every column the filter does, and into no set
--- operation that holds EXCEPT, which it then builds whole for each of need 9's three arms: every
--- open or recently merged head, every merge-group and default-branch push run of 30 days, and every
--- former head. The record's tables, pull_request_heads and pull_request_former_heads are then read
--- through their head indexes (20261221084215_pull_request_former_heads_repo_head builds
--- pull_request_former_heads'), or by the ids of the head's own rows
--- (TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows). A suite or a run belongs to one head, so the
--- head in the key changes no row, but for an id stored under two spellings of a repository name,
--- which gives one row a spelling; the step and the reader lower the name and keep one.
---
--- Three functions give the suite facts the needs share, and the record's reader serves the same
--- two (cievents.Suite.Current and Short), so one rule decides both: ci_suite_newest_attempt, the
--- newest workflow-run attempt naming the suite; ci_suite_current, whether the suite's completion is
--- its newest attempt's; and ci_suite_short, whether a completed suite holds fewer check runs of its
--- newest attempt than its latest_check_runs_count.
+-- replaces: 20261223055212_ci_stub_rows.up.sql sha256:56b883ee386f80aa00c8fc7c78c9f59c79dddf1a6ae618a79622babe41e267d4
+-- replaces: 20261223055212_ci_stub_rows.up.sql sha256:702a8c90e7cb139f01b61fd9231254629eeeebf5253a3ddc151554efd2855d4d
 --
 -- Columns dropped to nullable, not valid checks, a column with a constant default, functions and a
 -- view: catalog changes alone, reading and rewriting no row. The release before this one writes no
 -- stub, so it rolls beside this one, and an image rollback past it leaves the schema: an earlier
 -- build writes every column and ignores the new ones. It reads a held row into a whole row,
 -- though, and refuses a stub's nulls, which parks each later delivery of that object; so before
--- the image moves back past this release the operator removes the stub rows, as the CI repair
--- guide's rollback says (docs/site/src/content/docs/dispatch/server/ci-repair.md). A stub holds
--- only read facts, so the repair reads those objects again.
+-- the image moves back past this release the operator removes the stub rows. Deleting those rows
+-- leaves the receipts and the evidence of raw-copy loss that RepairStep uses to select reads
+-- unchanged.
 alter table ci_check_runs add column stub boolean not null default false;
 
 alter table ci_check_suites add column stub boolean not null default false;
@@ -83,9 +18,9 @@ alter table ci_workflow_runs
     add column gone boolean not null default false;
 
 -- ok_read_at: the read time of the newest repair answer GitHub answered 200 about the object.
--- read_at and read_status hold the newest read whatever its status, which the repair's waits need;
--- a completion's proof time needs the newest read that held it, which a later failed read must not
--- erase (the need origins below).
+-- read_at and read_status hold the newest read whatever its status. A completion's proof time
+-- uses the newest successful read that held it and survives a later failed read (the need
+-- origins below).
 alter table ci_check_suites add column ok_read_at timestamptz;
 
 alter table ci_workflow_runs add column ok_read_at timestamptz;
