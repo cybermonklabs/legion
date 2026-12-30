@@ -20,18 +20,11 @@ func hookBoth(name string, status int) Code {
 	return code
 }
 
-// ByName and a Set know a hook's code as they know a code of All.
-func init() {
-	declared := ordinals()
-	for index, code := range hookCodes {
-		byName[code.Name()] = code
-		declared[code] = len(all) + index
-	}
-}
-
 var (
 	DurationInput   = hookBoth("DURATION_INPUT", http.StatusBadRequest)
 	FrameInput      = hookBoth("FRAME_INPUT", http.StatusBadRequest)
+	_               = hookBoth("FRAME_INPUT", http.StatusBadRequest)
+	_               = hookBoth("SIGNIN_FAILED", http.StatusBadRequest)
 	NothingToAge    = hookBoth("NOTHING_TO_AGE", http.StatusNotFound)
 	PauseArmed      = hookBoth("PAUSE_ARMED", http.StatusConflict)
 	PauseNotArmed   = hookBoth("PAUSE_NOT_ARMED", http.StatusNotFound)
