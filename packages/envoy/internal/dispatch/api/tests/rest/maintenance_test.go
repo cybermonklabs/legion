@@ -61,7 +61,7 @@ func (c maintenanceTickClock) WithDeadline(ctx context.Context, at time.Time) (c
 
 func TestAMaintenancePassStartsNoSweepStatementAfterItsCutoff(t *testing.T) {
 	t.Parallel()
-	for _, after := range []string{"delete from request_keys", "delete from dpop_proofs", "from going_requests r", "delete from going_requests"} {
+	for _, after := range []string{"delete from request_keys", "delete from request_invocation_steps", "delete from request_invocations", "delete from dpop_proofs", "from going_requests r", "delete from going_requests"} {
 		t.Run(after, func(t *testing.T) {
 			t.Parallel()
 			_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -115,6 +115,9 @@ func TestEachSweepDeletesAtMostOneThousandRowsAStatement(t *testing.T) {
 				from generate_series(1, $1) returning id, created_at
 			) insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 			select id, 'role', 'reviewer', 'route', 1, true, true, created_at from published`},
+		{"request_invocations", `insert into request_invocations (login, invocation_id, generation, digest, created_at)
+			select 'alice', 'call-' || n, gen_random_uuid(), repeat('a', 64), now() - interval '25 hours' from generate_series(1, $1) n`},
+		{"request_invocation_steps", apitest.SeedExpiredInvocationSteps},
 	} {
 		t.Run(test.table, func(t *testing.T) {
 			t.Parallel()
