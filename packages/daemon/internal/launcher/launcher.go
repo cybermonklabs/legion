@@ -360,7 +360,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, AgentPrograms: agentPrograms,
+		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -437,6 +437,9 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			answer = m.check.receive(ctx, command, m.logf)
 		case shimwire.WorkspaceWork:
 			go m.readWorkspace(ctx, writer, command)
+			continue
+		case shimwire.LauncherCancelTurn, shimwire.LauncherCompact:
+			go m.controllerOrder(ctx, writer, command)
 			continue
 		default:
 			return true, fmt.Errorf("command: got %T", next.frame)
@@ -703,6 +706,7 @@ type child struct {
 	pid          int
 	agent        string
 	agentRun     *shimwire.LauncherAgent
+	orders       agentrun.Orders
 	agentSecrets *shimwire.AgentSecretsHello
 	login        *AgentLogin
 	agentSpawned chan struct{}
@@ -770,6 +774,7 @@ type manager struct {
 	log                *roleLog
 	writer             *shimwire.Writer
 	mu                 sync.Mutex
+	stateSend          sync.Mutex
 	child              *child
 	lastExit           *shimwire.LauncherExit
 	lastStop           uint64
@@ -852,7 +857,11 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 	return nil
 }
 
+// state sends what is true now. Two calls send in the order in which they looked, because the daemon
+// believes the last state that it reads, and an agent at rest sends no other.
 func (m *manager) state() error {
+	m.stateSend.Lock()
+	defer m.stateSend.Unlock()
 	m.mu.Lock()
 	state := shimwire.LauncherState{LastExit: m.lastExit}
 	var login *AgentLogin
