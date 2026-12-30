@@ -454,7 +454,7 @@ var backgroundOutLoops = []backgroundOut{
 	{"shutdown", "runs once while the process stops: the NATS close, the HTTP drain, the pool's close (cmd/dispatch/shutdown.go's closeNATSOnExit, shutdown and closePool) and the CI verify watch's end, a read bounded by the exit deadline (cmd/dispatch/cireconcile.go's endCIVerifyWatch)"},
 	{"/healthz file store probe", "runs inside one /healthz request, which waits for it (cmd/dispatch/startup_healthz.go's healthzHandler)"},
 	{"listener hub", "this process's one LISTEN connection, which wakes its loops (cmd/dispatch/startup_http.go's prepareServer); it owes no stored work"},
-	{"room sync", "catches this process's open rooms up from stored updates at another process's announce, in memory (cmd/dispatch/startup_store_loops.go's startStoreLoops); no owed work stands"},
+	{"room sync", "catches this process's open rooms up from stored updates at another process's announce, which comes over the bus and over PostgreSQL, and every ten seconds reads the stored state of all the rooms it holds in one statement, in memory (cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/docs/room_reread.go); no owed work stands"},
 	{"schema installer", "reads the stored block schema again at each supertag write's announce (cmd/dispatch/startup_store_loops.go's startStoreLoops), one read however many announces; no owed work stands"},
 	{"schema admission", "checks this process's open document sockets against the live processes' schema numbers (cmd/dispatch/startup_store_loops.go's startStoreLoops); per-process state"},
 	{"startup announcer", "announces this process's build once the registry admits it (cmd/dispatch/startup_http.go's startAnnouncer); per-process"},
