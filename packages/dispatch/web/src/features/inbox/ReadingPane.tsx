@@ -267,7 +267,7 @@ function MarkingLine({
       {mayOffer ? (
         <span className="inline-grid shrink-0 *:col-start-1 *:row-start-1">
           <StripMeasure
-            className="whitespace-nowrap border-x border-transparent px-3 text-sm font-medium"
+            className="whitespace-nowrap border-x px-3 text-sm font-medium"
             text={NEXT_CHANGE}
           />
           {offered ? (
