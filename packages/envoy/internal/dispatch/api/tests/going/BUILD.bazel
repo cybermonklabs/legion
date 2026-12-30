@@ -33,6 +33,7 @@ go_test(
         "going_interaction_test.go",
         "going_items_test.go",
         "going_link_words_test.go",
+        "going_operations_test.go",
         "going_plan_store_test.go",
         "going_routes_test.go",
         "going_run_corrections_test.go",
@@ -46,6 +47,7 @@ go_test(
         "going_withdrawn_test.go",
         "going_writes_test.go",
         "main_test.go",
+        "scratch_inventory_test.go",
     ],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/going/going_test.tsv",  # keep
@@ -81,6 +83,9 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/app/scratch/inventoryhandlers",
+        "//packages/envoy/internal/dispatch/app/scratch/inventoryops",
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/displaymodel",

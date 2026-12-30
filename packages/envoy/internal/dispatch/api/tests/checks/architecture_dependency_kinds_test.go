@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -427,7 +428,7 @@ func TestTheReferencesRoutesPublishDependencyKind(t *testing.T) {
 					} `json:"get"`
 				} `json:"paths"`
 			}
-			if err := json.Unmarshal(testserver.RenderOpenAPI(t, read.version), &document); err != nil {
+			if err := json.Unmarshal(testserver.RenderOpenAPI(t, apptest.RenderedOpenAPI, read.version), &document); err != nil {
 				t.Fatalf("read the rendered /api/v%d document: %v", read.version, err)
 			}
 			get := document.Paths[read.path].Get
