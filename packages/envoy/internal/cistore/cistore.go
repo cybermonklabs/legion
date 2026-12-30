@@ -376,6 +376,9 @@ func (s State) snapshot() [sha256.Size]byte {
 		runs := s.ChecksByApp[name]
 		for _, app := range slices.Sorted(maps.Keys(runs)) {
 			run := runs[app]
+			if run.Verification {
+				continue
+			}
 			h.Write([]byte("app run\x00" + name + "\x00" + app + "\x00" + strconv.FormatUint(uint64(run.CheckRunID), 10) + "\x00" + run.Status + "\x00" + run.Conclusion + "\x01"))
 		}
 	}
@@ -590,9 +593,11 @@ func WithVerdictApp(id string) Option {
 
 // WithVerificationApps names the GitHub Apps whose run named checknames.DispatchVerificationCheck
 // is Dispatch's own check (ENVOY_VERIFICATION_APP_ID, contracts.ParseVerificationAppIDs): such a run
-// is written into the head's record marked (Check.Verification), and a run of that name from any
-// other App is dropped and never stored. A marked run re-arms a settled head as the window's run
-// does, and so does a conclusion update of it. Empty, the default, marks nothing and drops nothing:
+// is written into the head's record marked (Check.Verification), and each named App's newest such
+// run is kept by App (State.ChecksByApp, AppRun.Verification) outside the snapshot. A run of that
+// name from any other App is dropped: only its id is kept under its suite (State.DroppedRuns), so
+// the suite still counts it. A marked run re-arms a settled head as the window's run does, and so
+// does a conclusion update of it. Empty, the default, marks nothing and drops nothing:
 // a Dispatch verification run is ordinary CI, as before.
 func WithVerificationApps(ids []string) Option {
 	return func(o *openOpts) { o.verifyApps = slices.Clone(ids) }
@@ -1645,9 +1650,11 @@ const (
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) (Decision, error) {
 	var decision Decision
 	var marked bool
+	dropped := observation
 	mark := s.firstMark(observation)
 	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
 		before, held := st.Checks[observation.CheckName]
+		dropped = st.withHeldApp(observation)
 		applied, decided := s.applyCheckRun(st, observation)
 		decision = decided
 		after := st.Checks[observation.CheckName]
@@ -1664,8 +1671,8 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 	if line := mark.markedLine(); err == nil && changed && marked && line != "" {
 		s.logger.Info(line, head...)
 	}
-	if s.dropsRun(observation) {
-		s.logger.Info(verificationRunDropped, append(head, slog.String("app_id", observation.AppID))...)
+	if s.dropsRun(dropped) {
+		s.logger.Info(verificationRunDropped, append(head, slog.String("app_id", dropped.AppID))...)
 	}
 	if err != nil {
 		return "", err
@@ -1882,20 +1889,9 @@ func (s *Store) foldCheckRun(st *State, observation contracts.CIObservation) (ch
 	}
 	key := observation.CheckName
 	current, held := st.Checks[key]
-	if observation.AppID == "" && id != 0 {
-		if current.CheckRunID == id {
-			observation.AppID = current.AppID
-		} else {
-			for app, run := range st.ChecksByApp[key] {
-				if run.CheckRunID == id {
-					observation.AppID = app
-					break
-				}
-			}
-		}
-	}
+	observation = st.withHeldApp(observation)
 	if s.dropsRun(observation) {
-		return false, DecisionRepeat
+		return st.noteDroppedRun(observation), DecisionRepeat
 	}
 	defer func() {
 		if changed && s.reconcileAppRuns(st, key, current) {
@@ -2041,32 +2037,59 @@ func (s *Store) reconcileAppRuns(st *State, name string, before Check) bool {
 	if !found {
 		return st.reconcileLegacyApps(name, before)
 	}
-	return st.reconcileOwnAppRuns(name, before, rule.apps)
+	return st.reconcileOwnAppRuns(name, before, rule.apps, rule.mark == markVerification)
 }
 
-func (st *State) reconcileOwnAppRuns(name string, before Check, apps []string) bool {
+func (st *State) reconcileOwnAppRuns(name string, before Check, apps []string, keepsMarked bool) bool {
 	ownApp := func(app string) bool { return slices.Contains(apps, app) }
+	kept := func(app string, run AppRun) bool { return keepsMarked && run.Verification && ownApp(app) }
 	primary := st.Checks[name]
 	runs := st.ChecksByApp[name]
-	changed := false
+	moved := false
 	for app, run := range runs {
-		if ownApp(app) || app == primary.AppID || run.CheckRunID == primary.CheckRunID {
+		if app == primary.AppID || run.CheckRunID == primary.CheckRunID || ownApp(app) && !kept(app, run) {
 			delete(runs, app)
-			changed = true
+			moved = moved || !run.Verification
 		}
 	}
-	if !ownApp(before.AppID) && before.own() == markNone {
-		changed = st.keepLegacyApp(name, before.AppID, before.appRun()) || changed
-	}
-	for _, run := range st.Runs[name] {
-		if !ownApp(run.AppID) && run.own() == markNone {
-			changed = st.keepLegacyApp(name, run.AppID, run.appRun()) || changed
+	for _, check := range append([]Check{before}, st.Runs[name]...) {
+		run := check.appRun()
+		switch {
+		case kept(check.AppID, run):
+			st.keepLegacyApp(name, check.AppID, run)
+		case !ownApp(check.AppID) && check.own() == markNone:
+			moved = st.keepLegacyApp(name, check.AppID, run) || moved
 		}
 	}
 	if len(st.ChecksByApp[name]) == 0 {
 		delete(st.ChecksByApp, name)
 	}
-	return changed
+	return moved
+}
+
+func (st *State) withHeldApp(observation contracts.CIObservation) contracts.CIObservation {
+	id := checkRunID(observation.CheckRunID)
+	if observation.AppID != "" || id == 0 {
+		return observation
+	}
+	key := observation.CheckName
+	if current, held := st.Checks[key]; held && current.CheckRunID == id {
+		observation.AppID = current.AppID
+		return observation
+	}
+	for app, run := range st.ChecksByApp[key] {
+		if run.CheckRunID == id {
+			observation.AppID = app
+			return observation
+		}
+	}
+	for _, run := range st.Runs[key] {
+		if run.CheckRunID == id {
+			observation.AppID = run.AppID
+			return observation
+		}
+	}
+	return observation
 }
 
 func concludes(c Check) bool {
@@ -2495,7 +2518,7 @@ func MergeStates(states ...State) State {
 	}
 	for name := range merged.Runs {
 		if ownCheckName(name) {
-			merged.reconcileOwnAppRuns(name, Check{}, nil)
+			merged.reconcileOwnAppRuns(name, Check{}, nil, false)
 		} else {
 			merged.reconcileLegacyApps(name, Check{})
 		}

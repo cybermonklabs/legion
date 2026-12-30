@@ -4,8 +4,10 @@ import (
 	"slices"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -183,11 +185,11 @@ func TestTheReconcileWriterFirstMarksNoOtherCheck(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	store := openStore(t, conn)
-	writer := dispatchWriter(t, conn, WithWriterVerificationApps([]string{windowApp}))
+	writer := dispatchWriter(t, conn, WithWriterMergeApps(windowApp, botApp), WithWriterVerificationApps([]string{windowApp}))
 	legacy := windowRun(1, "failure", "2026-11-22T00:07:00Z", windowApp)
 	order := windowRun(2, "failure", "2026-11-22T00:07:00Z", windowApp)
 	order.CheckName = checknames.MergeOrderCheck
-	bot := botRun(3, "failure", "2026-11-22T00:07:00Z", windowApp)
+	bot := botRun(3, "failure", "2026-11-22T00:07:00Z", botApp)
 	recordVerificationWriterRuns(t, writer, legacy, order, bot)
 	st, _ := recordRunsStored(t, store)
 	for _, run := range []contracts.CIObservation{legacy, order, bot} {
@@ -338,4 +340,113 @@ func TestAConclusionUpdateOfAMarkedVerificationRunSettlesAgain(t *testing.T) {
 
 func sameCheckRuns(a, b []CheckRunRef) bool {
 	return len(a) == len(b) && !slices.ContainsFunc(a, func(run CheckRunRef) bool { return !slices.Contains(b, run) })
+}
+
+// With both Apps of a cutover named, each App's newest Dispatch verification run is published by
+// App (CheckRunsByApp), so a ruleset pinned to either App finds its run, whether the listener's
+// deliveries or one reconcile listing brought them; neither run moves the snapshot or a group.
+func TestEachListedAppsVerificationRunIsPublishedByApp(t *testing.T) {
+	ciOK := recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")
+	pinned := verificationObservation(3, "completed", "success", "2026-11-22T00:06:00Z", windowApp)
+	newer := verificationObservation(4, "completed", "failure", "2026-11-22T00:07:00Z", botApp)
+	apps := []string{windowApp, botApp}
+	for _, row := range []struct {
+		name   string
+		record func(t *testing.T, conn *natsgo.Conn) *Store
+	}{
+		{name: "listener", record: func(t *testing.T, conn *natsgo.Conn) *Store {
+			store := openStore(t, conn, WithVerificationApps(apps))
+			for _, run := range []contracts.CIObservation{ciOK, pinned, newer} {
+				if _, err := store.Record(t.Context(), run); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return store
+		}},
+		{name: "reconcile listing", record: func(t *testing.T, conn *natsgo.Conn) *Store {
+			store := openStore(t, conn)
+			recordVerificationWriterRuns(t, dispatchWriter(t, conn, WithWriterVerificationApps(apps)), ciOK, pinned, newer)
+			return store
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			st, _ := recordRunsStored(t, row.record(t, conn))
+			var ciOnly State
+			ciOnly.Checks = map[string]Check{"ci-ok": st.Checks["ci-ok"]}
+			if st.Hash() != ciOnly.Hash() {
+				t.Fatalf("the record with both Apps' Dispatch verification runs hashes as %s, want %s, the hash of ci-ok alone: by App %+v", st.Hash(), ciOnly.Hash(), st.ChecksByApp)
+			}
+			sum := SummaryOf(st)
+			for _, want := range []CheckRunRef{{Name: verificationName, ID: 3, Conclusion: "success", AppID: 5341305}, {Name: verificationName, ID: 4, Conclusion: "failure", AppID: 5341240}} {
+				if !slices.Contains(sum.CheckRunsByApp, want) {
+					t.Errorf("check runs by App = %+v, want %+v among them", sum.CheckRunsByApp, want)
+				}
+			}
+			if sum.Failed.Count != 0 || len(sum.FailingChecks) != 0 {
+				t.Errorf("failed = %+v, failing = %+v; want none", sum.Failed, sum.FailingChecks)
+			}
+		})
+	}
+}
+
+// A Dispatch verification run of another App that the store drops still counts in its GitHub
+// Actions suite (State.DroppedRuns), so the suite's run count is met without the run's evidence.
+func TestADroppedVerificationRunStillCountsInItsSuite(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store := openStore(t, conn, WithVerificationApps([]string{windowApp}))
+	ciOK := recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")
+	ciOK.AppID, ciOK.SuiteID = contracts.GithubActionsAppID, "9000"
+	spoof := verificationObservation(2, "completed", "failure", "2026-11-22T00:06:00Z", contracts.GithubActionsAppID)
+	spoof.SuiteID = "9000"
+	for _, run := range []contracts.CIObservation{ciOK, spoof} {
+		if _, err := store.Record(t.Context(), run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	suite := contracts.CIObservation{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA,
+		SuiteID: "9000", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "failure", ObservedAt: "2026-11-22T00:07:00Z", SuiteLatestRuns: 2}
+	if _, err := store.RecordSuite(t.Context(), suite); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := recordRunsStored(t, store)
+	if _, held := st.Checks[verificationName]; held {
+		t.Fatalf("checks = %+v, want no Dispatch verification run of GitHub Actions", st.Checks)
+	}
+	if !slices.Equal(st.DroppedRuns["9000"], []checkRunID{2}) {
+		t.Fatalf("dropped runs = %+v, want run 2 under suite 9000", st.DroppedRuns)
+	}
+	if gaps := suiteGaps(st, ""); len(gaps) != 0 {
+		t.Fatalf("suite gaps = %+v, want none: the suite's two runs are ci-ok and the dropped run", gaps)
+	}
+}
+
+// A completion update that names no App, of an older Dispatch verification run of a named App that
+// the record keeps among the name's runs, takes that run's App and is recorded, not dropped.
+func TestAnUpdateWithNoAppOfAKeptVerificationRunIsRecorded(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	logs := &logtest.Buffer{}
+	store := openStoreLogging(t, conn, logging.NewWithWriter("listener", logs), WithVerificationApps([]string{windowApp}))
+	older := verificationObservation(3, "completed", "success", "2026-11-22T00:06:00Z", windowApp)
+	newer := verificationObservation(4, "completed", "success", "2026-11-22T00:07:00Z", windowApp)
+	update := verificationObservation(3, "completed", "failure", "2026-11-22T00:08:00Z", "")
+	for _, run := range []contracts.CIObservation{older, newer, update} {
+		if _, err := store.Record(t.Context(), run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, _ := recordRunsStored(t, store)
+	if !slices.ContainsFunc(st.Runs[verificationName], func(run Check) bool {
+		return run.CheckRunID == 3 && run.Conclusion == "failure" && run.AppID == windowApp
+	}) {
+		t.Fatalf("kept runs = %+v, want run 3 of App %s with the update's conclusion failure", st.Runs[verificationName], windowApp)
+	}
+	for _, line := range logtest.JSONLines(t, logs.String()) {
+		if line["msg"] == "dispatch verification run of another app dropped" {
+			t.Fatalf("the listener logged %v for a run of a named App", line)
+		}
+	}
 }

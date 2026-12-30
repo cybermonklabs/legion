@@ -13,14 +13,15 @@ func appIDNumber(app string) uint64 {
 
 // AppRun keeps the existing per-App wire shape for other Dispatch and listener replicas.
 type AppRun struct {
-	CheckRunID checkRunID `json:"check_run_id"`
-	Status     string     `json:"status"`
-	Conclusion string     `json:"conclusion"`
-	ObservedAt string     `json:"observed_at"`
+	CheckRunID   checkRunID `json:"check_run_id"`
+	Status       string     `json:"status"`
+	Conclusion   string     `json:"conclusion"`
+	ObservedAt   string     `json:"observed_at"`
+	Verification bool       `json:"verification,omitempty"`
 }
 
 func (c Check) appRun() AppRun {
-	return AppRun{CheckRunID: c.CheckRunID, Status: c.Status, Conclusion: c.Conclusion, ObservedAt: c.ObservedAt}
+	return AppRun{CheckRunID: c.CheckRunID, Status: c.Status, Conclusion: c.Conclusion, ObservedAt: c.ObservedAt, Verification: c.own() == markVerification}
 }
 
 func appRunTakes(next, current AppRun) bool {
