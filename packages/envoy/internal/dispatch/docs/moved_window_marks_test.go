@@ -233,7 +233,7 @@ func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, 
 // ticks and the queue, and after a rebuild, which marks every comment. A post of an issue beside
 // them has its window. The window the base made of its own direct message stays.
 //
-// Production change that fails it: comment_block_state_owner (20261230170031) dropped.
+// Production change that fails it: comment_block_state_owner (20261230200031) dropped.
 func TestAPostOfNoIssueGetsNoWindow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

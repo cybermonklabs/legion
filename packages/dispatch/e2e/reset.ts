@@ -401,7 +401,7 @@ const kept: Readonly<Record<string, string>> = {
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   moved_posts_copy:
-    "the one row of the moved posts' copy (migration 20261230170110), which its migration inserts and a release pass moves: without it readiness finds no copy that is done, and a process started later serves nothing (internal/dispatch/readiness)",
+    "the one row of the moved posts' copy (migration 20261230200110), which its migration inserts and a release pass moves: without it readiness finds no copy that is done, and a process started later serves nothing (internal/dispatch/readiness)",
   session_projects_filled: "marks a fill done",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:

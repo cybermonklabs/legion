@@ -583,10 +583,10 @@ No source of `search_items` reads the kind `message`: a queue row of that kind, 
 A row of that kind beside the comment's would count the post's words twice in `search_word_counts` and in the bm25 indexes' statistics, so `search_items` holds none once a process of release 1 serves.
 The trigger `search_items_no_message` drops each write of one whose comment stands and deletes the row that holds the words of before, because the worker of a build before release 1 writes them, and the release pass gives the rows that are left to their comments (`store.FileMovedPosts`).
 A message that the copy has not reached has no comment, so its row is written until then.
-It is made after the bridge (`20261230170105_search_items_no_message`), so a build before release 1 on a database that the bridge refuses still finds its messages by those rows.
+It is made after the bridge (`20261230200105_search_items_no_message`), so a build before release 1 on a database that the bridge refuses still finds its messages by those rows.
 A build before release 1 then finds a moved post by its words as its comment alone, beside release 1 and after a rollback.
-A comment with no issue and no document is in no search source: the `comments_search` trigger's condition leaves its `search` null and `search_items_queue_by_id` queues nothing for it (`20261230170014_comments_search_owned`).
-The trigger `search_items_comment_owner` drops each write of a `search_items` row for such a comment, because the worker of a build before release 1 files every comment that `search_items_queue` names, and an operator can queue any (`20261230170015_search_items_comment_owner`).
+A comment with no issue and no document is in no search source: the `comments_search` trigger's condition leaves its `search` null and `search_items_queue_by_id` queues nothing for it (`20261230200014_comments_search_owned`).
+The trigger `search_items_comment_owner` drops each write of a `search_items` row for such a comment, because the worker of a build before release 1 files every comment that `search_items_queue` names, and an operator can queue any (`20261230200015_search_items_comment_owner`).
 
 **Joins of the bm25 indexes' segments.**
 A write that finds an index's list of new entries full writes them out as a segment (a spill), and pg_textsearch then joins several segments into one.
@@ -784,7 +784,7 @@ The Inbox's mark-all, dismissal and `/api/v2/me/marks` writes end each statement
 The build before release 1 writes messages, beside release 1 during a rollout and after a rollback.
 Release 1 reads and writes comments alone.
 The keys that a comment's sends go under come from its mention and the attempt's number alone (`model.CommentMentionIdempotencyKey`), whether the comment was a message or not.
-Migration `20261230170104_message_bridge` holds every function and trigger that knows both.
+Migration `20261230200104_message_bridge` holds every function and trigger that knows both.
 It first counts the messages that have no issue and name no session, which no build writes and no comment can be made of, and stops where one stands, having changed nothing.
 `message_comments_make` makes the comment of a message, whole and with its thread, under the message's id, and marks it `comments.moved`.
 The copy calls it for the messages already stored, and each trigger calls it for a message that has no comment yet.
@@ -815,7 +815,7 @@ An attempt has one number: `message_deliveries.attempt` is `comment_deliveries.a
 Where both builds open an attempt under one number at one moment, the unique key refuses the later writer, whose caller gets an error, and nothing of that write is stored.
 `comment_acceptances` lets a post be taken once, whichever build's attempt carried it.
 
-The bridge sets the transaction-local setting `dispatch.mirroring` to `on` while it makes a comment, so the comment's triggers owe nothing the message did not owe (`20261230170021`) and count no reply twice (`20261230170022`), and while it writes an attempt, so the other side's trigger writes nothing back.
+The bridge sets the transaction-local setting `dispatch.mirroring` to `on` while it makes a comment, so the comment's triggers owe nothing the message did not owe (`20261230200021`) and count no reply twice (`20261230200022`), and while it writes an attempt, so the other side's trigger writes nothing back.
 Each function names every table, function and type by its schema, since a data-only restore runs the triggers of the rows it writes with an empty `search_path`.
 
 The copy of the moved posts (`store.CopyMovedPosts`, `moved_posts_copy.go`) is the release pass `moved-posts-copy`, the first that `envoy-dispatch migrate` or a step-off boot runs after every migration.
@@ -826,7 +826,7 @@ A batch takes the copy's one record, `moved_posts_copy`, `for update` before any
 The record holds the step and the last key, never a post's content.
 A batch's `lock_timeout` is 500 ms, below `deadlock_timeout`, so a lock cycle ends the batch with a lock timeout (55P03) or a deadlock (40P01).
 Its one write statement, with the waits for all its locks, has 500 ms in all (`store.MovedPostsLockBound`), which the server enforces, since a write to a post the batch has locked waits for the rest of its locks too.
-`comments_search` files each comment as it is written (`fastupdate = off`, `20261230170018`), so no batch files the pending entries of the batches before it while it holds its rows.
+`comments_search` files each comment as it is written (`fastupdate = off`, `20261230200018`), so no batch files the pending entries of the batches before it while it holds its rows.
 A batch that meets one of these rolls back and runs again from the last commit, up to `copyBatchRetries` (10) times, with half the rows after each time the 500 ms passed, and, where one row alone took longer than that, under the `lock_timeout` alone; any other error fails the pass, so the release fails and the build before serves on.
 A post still held after the last attempt stays pending with the cursor unchanged; the error names the post and its issue or session, and the next migrate run retries it.
 A step's first batch and largest batch is its size in `movedPostsCopySteps`: 200 messages, which took about 3 ms each on 2 CPUs.
