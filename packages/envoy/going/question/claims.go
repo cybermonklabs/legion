@@ -90,7 +90,7 @@ func refusalOf(refused []claim) string {
 var (
 	bareMarker = regexp.MustCompile(`(?m)^[ \t]*(?:[-*+]|\d+[.)])[ \t]*(?:\n|\z)`)
 	bareTable  = regexp.MustCompile(`(?:\A|\n)\|[^\n]*\|[ \t]*\n\|[-:| \t]+\|\s*\z`)
-	refersBack = regexp.MustCompile(`(?i)\A[\s*_>-]*(?:(?:[\p{L}\p{N}]+\s+)?of\s+(?:those|these|them|which)|those|these|they|both|the\s+rest|the\s+others?)\b`)
+	refersBack = regexp.MustCompile(`(?i)\A[\s*_>-]*(?:(?:[\p{L}\p{N}]+\s+)?of\s+(?:those|these|them|which)|(?:those|these|both)\s+(?:\p{N}+|are|were|have|had)|they|the\s+rest|the\s+others?)\b`)
 	bareLeadIn = regexp.MustCompile(`(\A|\n|[.!?]["')\]*_]*\s)[^\n.!?]*:\s*\z`)
 )
 
