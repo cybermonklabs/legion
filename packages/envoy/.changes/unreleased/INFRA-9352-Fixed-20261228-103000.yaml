@@ -1,0 +1,27 @@
+kind: Fixed
+body: |-
+  The listener can refuse an older `POST /v1/interests/subscribe` or `/v1/interests/unsubscribe`
+  that reaches it after a newer one of its session, so a late subscribe no longer puts back a topic
+  the session removed once clients number their calls. Both routes take an optional
+  `interest_order`; the session's interest row stores the newest one applied, in the
+  compare-and-swap that writes its topics, and a call below it is refused `409` with reason
+  `interest_order_superseded` and the stored number in `stored_order`. A call whose
+  `interest_order` is above 2^53-1 (`listenerwire.MaxInterestOrder`), the largest integer every
+  JSON reader holds exactly, is refused `400` naming `interest_order` before anything is stored, a
+  registration under the refusal cause `interest_order`. A registration is judged against the row
+  its plan read, before it writes the row or calls the session's consumer; where the listener's copy
+  of the row lags a newer write, the full path can still change the consumer before the row's
+  compare-and-swap refuses the registration, since it calls the consumer before it writes the row.
+  Under an edge or private-project hold, a role claim of a project the token no longer lists is
+  released before that judgement. An unsubscribe that carries a number is judged on a read of the
+  row from the bucket stream's leader before it releases any role claim, and a read that gets no
+  answer is answered `503` with `Retry-After: 1` before any release. An equal number is a retry of
+  the same call and is applied, and a call with no number, as every client of this release sends,
+  is applied unchanged. A registration whose number is above the stored one takes the full path,
+  which stores it. `envoy_registrations_refused_total` counts the refusal under the cause
+  `interest_order_superseded`. A listener of an earlier release keeps the stored number when it
+  rewrites the row but neither checks nor raises it, so the fence holds once every listener that
+  writes the bucket runs this release.
+time: 2026-12-28T10:30:00Z
+custom:
+  Issue: INFRA-9352

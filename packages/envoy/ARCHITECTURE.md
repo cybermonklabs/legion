@@ -607,6 +607,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So a row missing while the session is not gone is one the bucket lost, or one this build could not decode, and a rebuild of the session consumer's filter holds on it: the filter stays and no pull starts until the row is stored again or the session is gone.
   The hold sends the session's next registration to the full path, which stores the row: the unchanged path decides from the listener's copy of the bucket, and a copy that missed the loss would keep the row unstored and the hold open.
 
+- A numbered subscribe or unsubscribe does not undo a newer one of its session that the session's interest row applied: the row stores the newest `interest_order` applied, in the compare-and-swap that writes its topics, and the listener refuses one below it (`409 interest_order_superseded`), while one with no number is applied as before.
+  A registration whose number is above the stored one takes the full path, which stores it, so the stored number is always the newest applied; only an equal number or none takes the unchanged path, which writes no interest row.
+  No client of this release sends a number, so the fence refuses none of their calls.
+  A client that numbers its calls draws the number when it sends, so two processes of one session are ordered by when they sent, which holds while a new pod's clock lags the old pod's by less than the gap between the old process's last send and the new one's first.
+  Two cases fall outside that order.
+  An unsubscribe of a session that has no row, or a row this build cannot decode, stores no number, so an older registration that lands after it is applied.
+  Two processes of one session that send within the same millisecond can send one number, and the listener applies an equal number as a retry of the same call.
+
 - A session is told of mail that expired unread by the lost message itself, not by the stream's first sequence, which passes a quiet session's place with nothing lost.
   The listener records each old message a session still owes on that session's known-session record while the stream holds it, since a consumer's floor moves past an expired message as if it had been read, and nothing afterwards can tell the two apart.
   It keeps one message for each set of facts the access rules read, and judges the session's access only when it tells, so a project made private between the two is neither told nor lost.

@@ -158,6 +158,7 @@ func (r *Registry) planInterest(ctx context.Context, sessionID string, requested
 		Topics:     MergedTopics(sessionID, roles, cur.Topics, requested),
 		Revision:   revision,
 		WasStopped: cur.Stopped,
+		Order:      cur.InterestOrder,
 		read:       read,
 	}, nil
 }
@@ -348,6 +349,7 @@ func mergeForUpsert(cur Interest, getErr error, item Interest, now int64, plan I
 	requested := item
 	if getErr == nil {
 		item = cur
+		item.InterestOrder = max(cur.InterestOrder, requested.InterestOrder)
 	}
 	item.MachineID = first(requested.MachineID, cur.MachineID)
 	item.Dir = first(requested.Dir, cur.Dir)
@@ -446,19 +448,45 @@ func (h LaneHolders) Keeps(sessionID, topic string) bool {
 }
 
 func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority, sent kvchunk.Sent) (InterestRemoval, error) {
+	return r.RemoveOrdered(ctx, sessionID, topics, 0, release, sent)
+}
+
+// RemoveOrdered is Remove for an unsubscribe that carries an interest order
+// (listenerwire.UnsubscribeRequest.InterestOrder; 0 for none). A request below the order the
+// session's row stores is refused with an *InterestOrderSuperseded and removes no topic: it is
+// judged on a read of the row from the bucket stream's leader (bus.KeyValue.ReadFromLeader), which
+// no copy one write behind answers as it can a direct get, before any role claim is released, so a
+// refused request frees no claim and marks none handed back, and again in each compare-and-swap of
+// the removal, which stores the larger of the two orders. A newer write that lands between the two
+// gets the refusal after the release ran, which the process the request states and its holder
+// epochs fence on their own (RoleReleaseAuthority). A read that fails ends the request with its
+// error before any release, as a refusal does, while a key that holds no row and a row this build
+// cannot decode store no order and refuse nothing.
+func (r *Registry) RemoveOrdered(ctx context.Context, sessionID string, topics []string, order uint64, release RoleReleaseAuthority, sent kvchunk.Sent) (InterestRemoval, error) {
 	if kvchunk.IsChunkKey(sessionID) {
 		return InterestRemoval{}, kvchunk.ReservedKey(sessionID)
 	}
-	if len(topics) == 0 {
-		record, _, err := r.getWithRevision(ctx, sessionID, readBucket)
+	var record Interest
+	if len(topics) == 0 || order > 0 {
+		read := readBucket
+		if order > 0 {
+			read = readLeader
+		}
+		var err error
+		record, _, err = r.getWithRevision(ctx, sessionID, read)
 		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, ErrMalformedInterest) {
 			return InterestRemoval{}, err
 		}
+		if refused := SupersededOrder(sessionID, record.InterestOrder, order); refused != nil {
+			return InterestRemoval{}, refused
+		}
+	}
+	if len(topics) == 0 {
 		weighed, superseded, err := r.releaseAllRoleClaims(ctx, sessionID, record.Topics, release)
 		if err != nil {
 			return InterestRemoval{}, err
 		}
-		if err := r.deregisterInterests(ctx, sessionID, record.Topics, weighed, superseded, sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+		if err := r.deregisterInterests(ctx, sessionID, record.Topics, weighed, superseded, order, sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 			return InterestRemoval{}, err
 		}
 		return InterestRemoval{Superseded: superseded}, nil
@@ -473,7 +501,7 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		return InterestRemoval{Removed: removed, Superseded: superseded}, nil
 	}
 	others := r.otherFormsHeld(ctx, sessionID, removed)
-	err = r.removeInterestTopics(ctx, sessionID, removed, sent)
+	err = r.removeInterestTopics(ctx, sessionID, removed, order, sent)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return InterestRemoval{Superseded: superseded}, nil
 	}
@@ -488,15 +516,15 @@ type InterestRemoval struct {
 	Superseded []string
 }
 
-func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, weighed, superseded []string, sent kvchunk.Sent) error {
+func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, weighed, superseded []string, order uint64, sent kvchunk.Sent) error {
 	keep := func(topic string) bool {
 		role, ok := roleOfTopic(topic)
 		return ok && (slices.Contains(superseded, role) || !slices.Contains(weighed, role))
 	}
 	if !slices.ContainsFunc(topics, keep) {
-		return r.removeInterestTopics(ctx, sessionID, nil, sent)
+		return r.removeInterestTopics(ctx, sessionID, nil, order, sent)
 	}
-	return r.removeInterestTopicsExcept(ctx, sessionID, keep, sent)
+	return r.removeInterestTopicsExcept(ctx, sessionID, keep, order, sent)
 }
 
 func (r *Registry) otherFormsHeld(ctx context.Context, sessionID string, topics []string) []string {
@@ -536,13 +564,18 @@ var ErrInterestTopicsNotRemoved = errors.New("the interest record changed under 
 
 var ErrInterestTopicsNotMerged = errors.New("the interest record changed under every attempt to merge topics into it")
 
-func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) error {
+func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, order uint64, sent kvchunk.Sent) error {
 	for attempt := range interestWriteAttempts {
 		from := readCache
 		if attempt > 0 {
 			from = readLeader
 		}
 		read, revision, err := r.readRow(ctx, sessionID, from)
+		if err == nil {
+			if refused := SupersededOrder(sessionID, read.InterestOrder, order); refused != nil {
+				return refused
+			}
+		}
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound) && from != readLeader:
 			continue
@@ -563,7 +596,9 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		case err != nil:
 			return err
 		}
-		if written, err := r.writeRemovedRow(ctx, sessionID, Remove(read.Interest, topics), revision, read.layout, sent); err != nil || written {
+		item := Remove(read.Interest, topics)
+		item.InterestOrder = max(item.InterestOrder, order)
+		if written, err := r.writeRemovedRow(ctx, sessionID, item, revision, read.layout, sent); err != nil || written {
 			return err
 		}
 	}
@@ -571,13 +606,18 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		sessionID, ErrInterestTopicsNotRemoved, interestWriteAttempts)
 }
 
-func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID string, keep func(topic string) bool, sent kvchunk.Sent) error {
+func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID string, keep func(topic string) bool, order uint64, sent kvchunk.Sent) error {
 	for attempt := range interestWriteAttempts {
 		from := readCache
 		if attempt > 0 {
 			from = readLeader
 		}
 		read, revision, err := r.readRow(ctx, sessionID, from)
+		if err == nil {
+			if refused := SupersededOrder(sessionID, read.InterestOrder, order); refused != nil {
+				return refused
+			}
+		}
 		ends := errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, ErrMalformedInterest)
 		kept := []string{}
 		switch {
@@ -602,6 +642,7 @@ func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID str
 		}
 		item := read.Interest
 		item.Topics = kept
+		item.InterestOrder = max(item.InterestOrder, order)
 		if written, err := r.writeRemovedRow(ctx, sessionID, item, revision, read.layout, sent); err != nil || written {
 			return err
 		}

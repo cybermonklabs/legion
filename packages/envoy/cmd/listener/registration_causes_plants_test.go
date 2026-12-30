@@ -85,6 +85,7 @@ func plantFieldChanged(t *testing.T) {
 		"delivery.consumer":  false,
 		"delivery.epoch":     "epoch-2",
 		"dir":                "/work/causes-elsewhere",
+		"interest_order":     1000,
 		"title":              "a session whose title changed",
 		"topics":             []string{"notifications.team.causes", "notifications.team.causes-more"},
 	}

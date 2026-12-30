@@ -56,7 +56,7 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		{name: "a listener whose NATS refuses", causes: []registrationRefusal{refusedNotReady}, run: notReadyRefusals},
 		{name: "an open listener and an edge listener beside it", causes: []registrationRefusal{
 			refusedHostNotAllowed, refusedContentTypeNotJSON, refusedMethod, refusedBodyTooLarge, refusedInvalidJSON,
-			refusedSessionIDMissing, refusedSessionIDReserved, refusedPort, refusedNotRequested, refusedInvalidSessionID,
+			refusedSessionIDMissing, refusedSessionIDReserved, refusedPort, refusedInterestOrder, refusedNotRequested, refusedInvalidSessionID, refusedInterestOrderSuperseded,
 			refusedCallerAddressMissing, refusedProxiedWithoutBrokerToken, refusedEdgeCredential, refusedTokenNotAdmitted, refusedTopicNotInProject,
 			refusedRepositoryNotInProject, refusedRepositoriesUnknown, refusedEdgeReleaseFailed,
 		}, run: openAndEdgeRefusals},
@@ -379,6 +379,11 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 		requireAnswer(t, "a registration naming a port", status, body, http.StatusBadRequest, "port is not supported")
 		return oneRefusal(refusedPort)
 	})
+	rows.row(t, refusedInterestOrder, func(t *testing.T) map[registrationRefusal]int {
+		status, body := postRegistration(t, origin, http.MethodPost, `{"session_id":"ses_refused_order","interest_order":9007199254740992}`)
+		requireAnswer(t, "a registration whose interest_order is above 2^53-1", status, body, http.StatusBadRequest, `"expected":["interest_order"]`)
+		return oneRefusal(refusedInterestOrder)
+	})
 	rows.row(t, refusedNotRequested, func(t *testing.T) map[registrationRefusal]int {
 		status, body := postRegistration(t, origin, http.MethodPost, `{"session_id":"ses_refused_unasked","self_subscribed":true,"topics":[]}`)
 		requireAnswer(t, "a registration asking for no consumer", status, body, http.StatusConflict, `"reason":"not_requested"`)
@@ -388,6 +393,16 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 		status, body := postRegistration(t, origin, http.MethodPost, consumerRegistration("ses.refused.dotted", "epoch-1"))
 		requireAnswer(t, "a registration of a dotted session id", status, body, http.StatusConflict, `"reason":"invalid_session_id"`)
 		return oneRefusal(refusedInvalidSessionID)
+	})
+	const superseded = "ses_refused_superseded"
+	ordered := func(order string) string {
+		return strings.TrimSuffix(consumerRegistration(superseded, "epoch-1"), "}") + `,"interest_order":` + order + `}`
+	}
+	registerAsTheClientDoes(t, open.port, ordered("2"))
+	rows.row(t, refusedInterestOrderSuperseded, func(t *testing.T) map[registrationRefusal]int {
+		status, body := postRegistration(t, origin, http.MethodPost, ordered("1"))
+		requireAnswer(t, "a registration below the interest order the row stores", status, body, http.StatusConflict, `"reason":"interest_order_superseded"`)
+		return oneRefusal(refusedInterestOrderSuperseded)
 	})
 
 	const releasing, infraRole = "ses_refused_release", "legion-infra-infra-6-reviewer"

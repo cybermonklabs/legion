@@ -62,7 +62,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		return registeredSession{}, nil, nil
 	}
 	plan, err := d.registry.PlanInterest(ctx, body.SessionID, requested)
-	if err != nil {
+	if err != nil || (body.InterestOrder != 0 && body.InterestOrder != plan.Order) {
 		return registeredSession{}, nil, nil
 	}
 	plan, dropped, err := hold.holdPlan(ctx, plan)

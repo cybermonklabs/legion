@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -13,8 +14,9 @@ import (
 // Interest is one session's persisted interest record, the value the interest bucket stores. The
 // listener's interest routes answer it as the listener's wire package declares it
 // (listenerwire.Interest, which Wire builds), and the two name the same JSON keys
-// (TestAnInterestAnswersEveryKeyTheWireDeclares). It is a type of its own rather than that one
-// because of unknown, which no answer carries.
+// (TestAnInterestAnswersEveryKeyTheWireDeclares) save InterestOrder, which Wire leaves out. The
+// POST /v1/roles/set answer embeds Interest itself, so it carries InterestOrder where the row
+// stores one. It is a type of its own rather than that one because of unknown and InterestOrder.
 //
 // A row is the session's subscriptions for the session's life, not for one of its processes. A
 // session whose process ends keeps them: the interest reaper stops the row of a session gone past
@@ -27,13 +29,20 @@ import (
 // the row's last write and the session's last heartbeat, the time the stop writes as the row's
 // UpdatedAt (the stop's own time where the listener knew no heartbeat). An unsubscribe from a
 // stopped row does not restart that clock.
+//
+// InterestOrder is the newest interest order of a subscribe or unsubscribe the row applied
+// (listenerwire.SubscribeRequest.InterestOrder), written in the compare-and-swap that writes its
+// topics, and a call below it changes nothing (SupersededOrder). Every write that rewrites the
+// row from the row it read keeps it, and a write that carries an order stores the larger of the
+// two.
 type Interest struct {
-	SessionID string   `json:"session_id"`
-	MachineID string   `json:"machine_id"`
-	Dir       string   `json:"dir"`
-	Topics    []string `json:"topics"`
-	UpdatedAt int64    `json:"updated_at"`
-	Stopped   bool     `json:"stopped,omitempty"`
+	SessionID     string   `json:"session_id"`
+	MachineID     string   `json:"machine_id"`
+	Dir           string   `json:"dir"`
+	Topics        []string `json:"topics"`
+	UpdatedAt     int64    `json:"updated_at"`
+	Stopped       bool     `json:"stopped,omitempty"`
+	InterestOrder uint64   `json:"interest_order,omitempty"`
 
 	unknown map[string]json.RawMessage
 }
@@ -156,5 +165,35 @@ type InterestPlan struct {
 	LeftOut    []string
 	Revision   uint64
 	WasStopped bool
-	read       interestRead
+	// Order is the interest order the row the plan read stores (Interest.InterestOrder), which
+	// the registration route judges its own order against before it acts on the plan
+	// (SupersededOrder). UpsertPlanned writes only over the revision the plan read, so a row
+	// whose order rose since refuses the write as a plan conflict.
+	Order uint64
+	read  interestRead
+}
+
+// InterestOrderSuperseded is the refusal of a subscribe or unsubscribe whose interest order is
+// below the one the session's interest row stores: a newer call of the session is already
+// applied, so this one changes nothing.
+type InterestOrderSuperseded struct {
+	SessionID string
+	Stored    uint64
+	Requested uint64
+}
+
+func (e *InterestOrderSuperseded) Error() string {
+	return fmt.Sprintf("%s's interest record stores interest order %d, above this call's %d: a newer subscribe or unsubscribe of the session is already applied",
+		e.SessionID, e.Stored, e.Requested)
+}
+
+// SupersededOrder is the refusal of a call at interest order requested against a row that stores
+// stored: an *InterestOrderSuperseded where requested is above 0 and below stored, and nil
+// otherwise, since an equal order is a retry of the same call and a call with no order orders
+// nothing.
+func SupersededOrder(sessionID string, stored, requested uint64) error {
+	if requested == 0 || requested >= stored {
+		return nil
+	}
+	return &InterestOrderSuperseded{SessionID: sessionID, Stored: stored, Requested: requested}
 }

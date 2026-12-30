@@ -181,6 +181,21 @@ func writeJSONError(w http.ResponseWriter, status int, message string, expected 
 	writeJSON(w, status, listenerwire.APIError{Error: message, Expected: expected})
 }
 
+func interestOrderRefusal(superseded *store.InterestOrderSuperseded) listenerwire.InterestOrderRefusal {
+	return listenerwire.InterestOrderRefusal{
+		Error:       "envoy: " + superseded.Error(),
+		Reason:      listenerwire.InterestOrderSuperseded,
+		StoredOrder: superseded.Stored,
+	}
+}
+
+func interestOrderBoundRefusal(order uint64) *listenerwire.APIError {
+	if order <= listenerwire.MaxInterestOrder {
+		return nil
+	}
+	return &listenerwire.APIError{Error: fmt.Sprintf("interest_order may be at most %d", listenerwire.MaxInterestOrder), Expected: []string{"interest_order"}}
+}
+
 func writeRoleClaimNotWritten(w http.ResponseWriter, message string) {
 	w.Header().Set("Retry-After", "1")
 	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: message, Code: listenerwire.CodeRoleClaimNotWritten})
@@ -2967,6 +2982,9 @@ func (d *listenerDeps) registerSession(
 			plan, err = d.registry.PlanInterestAfterConflict(ctx, body.SessionID, planned)
 		}
 		if err == nil {
+			err = store.SupersededOrder(body.SessionID, plan.Order, body.InterestOrder)
+		}
+		if err == nil {
 			plan, dropped, err = hold.holdPlan(ctx, plan)
 		}
 		if err != nil {
@@ -3068,9 +3086,10 @@ func (d *listenerDeps) registerPass(
 	registered := registeredSession{plan: plan, delivery: outcome}
 	locked := bus.WithLockHeld(ctx)
 	row, revision, err := d.registry.UpsertPlanned(locked, store.Interest{
-		SessionID: body.SessionID,
-		MachineID: machineID,
-		Dir:       body.Dir,
+		SessionID:     body.SessionID,
+		MachineID:     machineID,
+		Dir:           body.Dir,
+		InterestOrder: body.InterestOrder,
 	}, plan, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "interests"))
 	if err != nil {
 		return registered, false, nil, err
@@ -3269,6 +3288,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			refusals.writeError(w, r, refusedPort, http.StatusBadRequest, "port is not supported: this listener delivers nothing to a session's port. Register with no port (port 0) and receive the session's messages from its own consumer (delivery.consumer).", "port")
 			return
 		}
+		if refusal := interestOrderBoundRefusal(body.InterestOrder); refusal != nil {
+			refusals.writeJSON(w, r, refusedInterestOrder, http.StatusBadRequest, refusal)
+			return
+		}
 		clk := d.clk()
 		budgetEnds := clk.Now().Add(d.registrationBudgetOr())
 		budget, cancelBudget := clk.WithDeadline(r.Context(), budgetEnds)
@@ -3370,6 +3393,13 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		defer move.refused()
 		renewed := false
 		answerFailure := func(err error) {
+			var superseded *store.InterestOrderSuperseded
+			if errors.As(err, &superseded) {
+				logger.Warn("listener refused a registration below the interest order the session's row stores",
+					slog.String("session_id", body.SessionID), slog.Uint64("interest_order", superseded.Requested), slog.Uint64("stored_order", superseded.Stored))
+				refusals.writeJSON(w, r, refusedInterestOrderSuperseded, http.StatusConflict, interestOrderRefusal(superseded))
+				return
+			}
 			if !renewed {
 				d.registry.RecordRenewalFailures(body.SessionID, err)
 			}
@@ -3789,6 +3819,10 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
 			return
 		}
+		if refusal := interestOrderBoundRefusal(body.InterestOrder); refusal != nil {
+			writeJSON(w, http.StatusBadRequest, refusal)
+			return
+		}
 		logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
@@ -3800,7 +3834,14 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 			return
 		}
 		release := store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID, Stated: store.NewHolderStatement(epochs, holderShown(r, d, body.SessionID)), Rule: rule}
-		removal, err := d.registry.Remove(ctx, body.SessionID, body.Topics, release, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"))
+		removal, err := d.registry.RemoveOrdered(ctx, body.SessionID, body.Topics, body.InterestOrder, release, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"))
+		var superseded *store.InterestOrderSuperseded
+		if errors.As(err, &superseded) {
+			logger.Warn("listener refused an unsubscribe below the interest order the session's row stores",
+				slog.String("session_id", body.SessionID), slog.Uint64("interest_order", superseded.Requested), slog.Uint64("stored_order", superseded.Stored))
+			writeJSON(w, http.StatusConflict, interestOrderRefusal(superseded))
+			return
+		}
 		if errors.Is(err, errPrivateProjectsUnknown) {
 			writePrivateHoldError(w, err)
 			return

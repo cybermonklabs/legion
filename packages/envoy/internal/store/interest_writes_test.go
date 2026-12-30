@@ -11,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -196,6 +197,150 @@ func TestARemovalFromASessionWithNoRowStoresNone(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type failingRowReads struct {
+	*countedKeyValue
+	leader bus.KeyValue
+}
+
+func (kv failingRowReads) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if kv.failGets.Load() {
+		return nil, errClaimReadFailed
+	}
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+// An unsubscribe that names its topics and carries an interest order judges that order on a read
+// of its session's row from the bucket stream's leader before it releases any role claim, so a
+// read that fails stops it with that read's failure and the claim it names stands, not handed
+// back. Control: with the read answering, the same unsubscribe above the order the row stores
+// frees the claim.
+func TestAnOrderedUnsubscribeWhoseRowReadFailsFreesNoClaim(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "held-unsubscribe-role"
+		holder = "ses_unsubscribe_held_on_failed_read"
+	)
+	lane := contracts.RoleTopicPrefix + role
+	for _, tc := range []struct {
+		name  string
+		fails bool
+		order uint64
+	}{
+		{name: "the row read fails, at order 4 below the row's 5", fails: true, order: 4},
+		{name: "control: the row read answers, at order 6 above the row's 5", order: 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRepairRig(t, nil)
+			if _, err := rig.reg.Upsert(Interest{SessionID: holder, MachineID: "m1", InterestOrder: 5}, []string{releaseKeptTopic}); err != nil {
+				t.Fatalf("register %s at order 5: %v", holder, err)
+			}
+			claimRoleAs(t, rig.reg, holder, "m1", role, roleClaimInstance)
+			claimed := storedRoleClaim(t, rig.reg, role)
+			interests := &countedKeyValue{KeyValue: rig.reg.watcher.KV().Legacy()}
+			useKV(t, rig.reg, failingRowReads{countedKeyValue: interests, leader: rig.reg.watcher.KV()})
+			interests.failGets.Store(tc.fails)
+
+			_, err := rig.reg.RemoveOrdered(t.Context(), holder, []string{lane}, tc.order, releasedByItsProcess, nil)
+			interests.failGets.Store(false)
+			stored := storedRoleClaim(t, rig.reg, role)
+			if !tc.fails {
+				if err != nil || stored.Revision != 0 {
+					t.Fatalf("with the row read answering, the unsubscribe of %s at order %d answered %v and left the claim %+v; want no error and the claim released", lane, tc.order, err, stored)
+				}
+				assertInterestTopicsForSession(t, rig.reg, holder, releaseKeptTopic)
+				return
+			}
+			if !errors.Is(err, errClaimReadFailed) || !reflect.DeepEqual(stored, claimed) {
+				t.Fatalf("the unsubscribe of %s at order %d whose read of %s's row failed answered %v and left the claim %+v; want the read's failure (%v) and the claim as it stood, %+v",
+					lane, tc.order, holder, err, stored, errClaimReadFailed, claimed)
+			}
+			assertInterestTopicsForSession(t, rig.reg, holder, releaseKeptTopic, lane)
+		})
+	}
+}
+
+// An unsubscribe that names a role's lane and carries an interest order judges that order on a
+// read of its session's row from the bucket stream's leader before it releases any role claim. A
+// copy one write behind the leader, whose direct get answers the row from before a newer subscribe
+// raised its order, does not let an unsubscribe below the leader's order free the claim. Controls:
+// through a current copy the same unsubscribe frees no claim, and through the copy behind an
+// unsubscribe above the leader's order frees it.
+func TestAStaleUnsubscribeFreesNoClaimThroughACopyOneWriteBehindTheLeader(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "copy-behind-unsubscribe-role"
+		holder = "ses_unsubscribe_through_a_copy_behind"
+	)
+	lane := contracts.RoleTopicPrefix + role
+	orderOf := func(t *testing.T, entry natsgo.KeyValueEntry) uint64 {
+		t.Helper()
+		var row struct {
+			InterestOrder uint64 `json:"interest_order"`
+		}
+		if err := json.Unmarshal(entry.Value(), &row); err != nil {
+			t.Fatalf("decode %s's row at revision %d: %v", holder, entry.Revision(), err)
+		}
+		return row.InterestOrder
+	}
+	for _, tc := range []struct {
+		name    string
+		current bool
+		order   uint64
+		frees   bool
+	}{
+		{name: "a copy one write behind answers order 5 while the leader holds 7, at order 6", order: 6},
+		{name: "control: a current copy answers the leader's 7, at order 6", current: true, order: 6},
+		{name: "control: a copy one write behind answers order 5, at order 8 above the leader's 7", order: 8, frees: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRepairRig(t, nil)
+			if _, err := rig.reg.Upsert(Interest{SessionID: holder, MachineID: "m1", InterestOrder: 5}, []string{releaseKeptTopic}); err != nil {
+				t.Fatalf("register %s at order 5: %v", holder, err)
+			}
+			claimRoleAs(t, rig.reg, holder, "m1", role, roleClaimInstance)
+			behind, err := rig.interests.Get(holder)
+			if err != nil || orderOf(t, behind) != 5 {
+				t.Fatalf("read %s's row after the claim = %v (%v), want it at order 5", holder, behind, err)
+			}
+			if _, err := rig.reg.Upsert(Interest{SessionID: holder, MachineID: "m1", InterestOrder: 7}, []string{releaseKeptTopic, lane}); err != nil {
+				t.Fatalf("subscribe %s again at order 7: %v", holder, err)
+			}
+			latest, err := rig.interests.Get(holder)
+			if err != nil || latest.Revision() <= behind.Revision() || orderOf(t, latest) != 7 {
+				t.Fatalf("read %s's latest row = %v (%v), want it at order 7 at a revision past %d", holder, latest, err, behind.Revision())
+			}
+			assertInterestTopicsForSession(t, rig.reg, holder, releaseKeptTopic, lane)
+			answered := behind
+			if tc.current {
+				answered = latest
+			}
+			useKV(t, rig.reg, interestCopyBehindKV{KeyValue: rig.reg.watcher.KV().Legacy(), key: holder, older: answered})
+			if read, err := rig.reg.watcher.KV().Get(holder); err != nil || read.Revision() != answered.Revision() {
+				t.Fatalf("a direct get of %s through the copy = %v (%v), want revision %d: the copy is not as the row needs it", holder, read, err, answered.Revision())
+			}
+			claimed := storedRoleClaim(t, rig.reg, role)
+
+			_, err = rig.reg.RemoveOrdered(t.Context(), holder, []string{lane}, tc.order, releasedByItsProcess, nil)
+			stored := storedRoleClaim(t, rig.reg, role)
+			if tc.frees {
+				if err != nil || stored.Revision != 0 {
+					t.Fatalf("the unsubscribe of %s at order %d answered %v and left the claim %+v; want no error and the claim released", lane, tc.order, err, stored)
+				}
+				assertInterestTopicsForSession(t, rig.reg, holder, releaseKeptTopic)
+				return
+			}
+			var superseded *InterestOrderSuperseded
+			if !errors.As(err, &superseded) || superseded.Stored != 7 || !reflect.DeepEqual(stored, claimed) {
+				t.Fatalf("the unsubscribe of %s at order %d, below the leader's 7, answered %v and left the claim %+v; want the refusal at stored order 7 and the claim as it stood, %+v",
+					lane, tc.order, err, stored, claimed)
+			}
+			assertInterestTopicsForSession(t, rig.reg, holder, releaseKeptTopic, lane)
+		})
 	}
 }
 
