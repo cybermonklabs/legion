@@ -184,10 +184,10 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		l.note("control: the tester's handoff_complete {verdict fail, failed_tasks [t]} %s; a's report %s still stands", outcome, aReceipt.ID)
 	})
 
-	var failure clientOutcome
+	var failed report.Receipt
 	l.check("client-return-to", func() {
-		failure = l.client(tester.worker, "handoff_complete", l.completion(tester, "a criterion fails", "fail", l.reportOf(planned, "test"), "a"), clientCall{})
-		failed := l.receiptOf(failure, tester, aReceipt.Commit)
+		failure := l.client(tester.worker, "handoff_complete", l.completion(tester, "a criterion fails", "fail", l.reportOf(planned, "test"), "a"), clientCall{})
+		failed = l.receiptOf(failure, tester, aReceipt.Commit)
 		tester.worker.endTurn()
 		var returned dispatch.WorkflowSnapshot
 		testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the tester's failure to return a", func() bool {
@@ -208,6 +208,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 
 	var cancelledTester attestationTask
 	var cancelledPlan string
+	var done report.Receipt
 	l.check("control-client-cancel-absent-task", func() {
 		l.on(cancelled)
 		cancelledPlan = l.document("plan.md", clientPlanOf(cancelled))
@@ -216,7 +217,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		}
 		approveTypedPlan(l.tasksRig)
 		a := l.take("a", claim.RoleImplementer, issuePlacement)
-		done := l.receiptOf(l.client(a.worker, "handoff_complete", l.completion(a, "implemented", "", l.reportOf(cancelled, "implement")), clientCall{}), a, l.heads[cancelled])
+		done = l.receiptOf(l.client(a.worker, "handoff_complete", l.completion(a, "implemented", "", l.reportOf(cancelled, "implement")), clientCall{}), a, l.heads[cancelled])
 		a.worker.endTurn()
 		cancelledTester = l.take("t", claim.RoleTester, done.Commit)
 		if v2 := l.upload("plan.md", clientLonePlan, l.live(cancelledPlan).Token); v2.id != cancelledPlan || v2.version != 2 {
@@ -247,18 +248,38 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		}
 		l.note("planRegister of version 2 with cancellations [{t}] with the architect's grant: %s; Dispatch holds t cancelled for %q", cancellation, *slot.CancelReason)
 	})
-	l.check("client-cancelled-report-refused", func() {
+	// Dispatch keeps a cancelled task's late report as authored evidence (historicalTaskReport in
+	// packages/envoy/internal/dispatch/api/workflow_tasks.go): the receipt says historical, the task
+	// snapshot reads only accepted and applied reports, and the plan, the cancelled slot and a's
+	// standing result do not change.
+	l.check("client-cancelled-report-historical", func() {
 		outcome := l.client(cancelledTester.worker, "handoff_complete", l.completion(cancelledTester, "every criterion holds", "pass", l.reportOf(cancelled, "test")), clientCall{})
-		if outcome.OK || !strings.HasPrefix(outcome.Code, "RUN_REPORT_") || outcome.Status < 400 || outcome.Status >= 500 {
-			t.Fatalf("the cancelled task's report through the current client %s, want a refusal by Dispatch", outcome)
+		if !outcome.OK {
+			t.Fatalf("the cancelled task's report through the current client %s, want Dispatch's historical receipt", outcome)
 		}
-		if attempt := attestationAttempt(t, readTypedPlan(t, l.reads, cancelled), cancelledTester.start.Run); attempt.Report != nil {
-			t.Fatalf("the cancelled task's report was recorded: %+v", attempt.Report)
+		var kept report.Receipt
+		if err := json.Unmarshal(outcome.Answer, &kept); err != nil || kept.ID == "" {
+			t.Fatalf("decode the receipt %s: %v", outcome.Answer, err)
 		}
-		if !failure.OK {
-			t.Fatalf("control: the tester's failure on %s was not taken, so it cannot show this check fails on a report of a task nobody cancelled: %s", planned, failure)
+		if !kept.ForLaunch(cancelled, cancelledTester.start.Run, cancelledTester.start.Launch, cancelledTester.worker.session) ||
+			kept.Commit != done.Commit || kept.Status != report.Historical {
+			t.Fatalf("Dispatch answered the cancelled task's report with %+v, want it kept as %s for %s's launch %d at %s",
+				kept, report.Historical, cancelledTester.start.Run, cancelledTester.start.Launch, done.Commit)
 		}
-		l.note("the cancelled tester's handoff_complete through the current client %s; control: the same report shape on %s's uncancelled tester was taken (%s)", outcome, planned, failure)
+		view := readTypedPlan(t, l.reads, cancelled)
+		slot := typedPlanSlot(t, view, "t")
+		if !slot.Cancelled || slot.Attempt != cancelledTester.start.Run || view.Plan == nil || view.Plan.Version == nil || *view.Plan.Version != 2 {
+			t.Fatalf("the cancelled task's report changed %s: plan %+v, t %+v", cancelled, view.Plan, slot)
+		}
+		if attempt := attestationAttempt(t, view, cancelledTester.start.Run); attempt.Report != nil || attempt.PassStands {
+			t.Fatalf("the cancelled task's historical report stands as its result: %+v", attempt)
+		}
+		requireAttestationResult(t, view, "a", done)
+		if failed.Status == report.Historical {
+			t.Fatalf("control: the check of the status passed on %s's uncancelled tester's failure %+v", planned, failed)
+		}
+		l.note("the cancelled tester's handoff_complete through the current client: Dispatch receipt %s, status %s; %s keeps version 2 with t cancelled and a's result %s; control: %s's uncancelled tester's failure %s has status %s",
+			kept.ID, kept.Status, cancelled, done.ID, planned, failed.ID, failed.Status)
 	})
 	l.check("control-client-stale-plan-read", func() {
 		stale := l.client(l.worker(claim.RoleArchitect), "register_plan", map[string]any{"issue": cancelled, "artifactId": cancelledPlan, "version": 1}, clientCall{})
