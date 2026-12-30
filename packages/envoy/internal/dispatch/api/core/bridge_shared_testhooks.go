@@ -141,6 +141,8 @@ func CallerKindFactsRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.R
 
 type CallerKindForTest = callerKind
 
+const CallerFenceRaiserForTest = CallerFenceRaiserForAPI
+
 const CallerLegionDaemonForTest = CallerLegionDaemonForAPI
 
 const CallerNamedSessionForTest = CallerNamedSessionForAPI

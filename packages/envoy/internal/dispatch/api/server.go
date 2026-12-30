@@ -604,6 +604,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		deps.Notices.OnConnected(s.SocketAccess.Invalidate)
 		deps.Notices.OnConnected(s.SessionRecords.Forget)
 	}
+	s.LegionFenceChecks, s.LegionFenceRaises = registerLegionFenceMetrics(deps.Metrics)
 	s.wireDeliveryCommitHook()
 	registerDocumentsState(s, deps)
 	registerResultsMetrics(s, deps)
@@ -703,17 +704,17 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	if route.StatusChangeForm {
 		handler = addChangedToRefusals(handler)
 	}
-	// The access-log line is outermost but for the authentication time (timeAuth), the mount and,
-	// on /api/v1, the Link writer (linkSuccessor), none of which answers anything itself, so it
-	// records what every layer answered - a keyed replay, a refused login, an early answer the
-	// drain held - and the caller the first of them resolved. Compression sits just inside it,
-	// with nothing between them but the conditional-read layer and the answers read's timing
-	// below, so every one of those answers is compressed for a caller that takes gzip and the line
-	// counts the bytes that went on the wire. The two websockets register mounts beside the table
-	// carry no compressed answer: the upgrade is not a body, and the frames after it are the
-	// socket's (compressAnswers). The route and its version are put on the request before any of
-	// them, so every layer that refuses answers for the version, and the code behind reads the
-	// route rather than the path (withMountedRoute).
+	// The access-log line is outermost but for the authentication time (timeAuth), the mount and
+	// the writers that answer nothing themselves - on /api/v1 the Link writer (linkSuccessor), and
+	// the caller's (NameCaller) - so it records what every layer answered - a keyed replay, a
+	// refused login, an early answer the drain held - and the caller the first of them resolved.
+	// Compression sits just inside it, with nothing between them but the conditional-read layer and
+	// the answers read's timing below, so every one of those answers is compressed for a caller that
+	// takes gzip and the line counts the bytes that went on the wire. The two websockets register
+	// mounts beside the table carry no compressed answer: the upgrade is not a body, and the frames
+	// after it are the socket's (compressAnswers). The route and its version are put on the request
+	// before any of them, so every layer that refuses answers for the version, and the code behind
+	// reads the route rather than the path (withMountedRoute).
 	served := compressAnswers(handler)
 	if route.TagsItsAnswers() {
 		// Just outside compression, so the ETag of a tagged read's JSON answer - each /api/v2
@@ -735,12 +736,12 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	// its line is written, once, however many layers inside resolved its caller (timeAuth).
 	served = s.timeAuth(served)
 	if route.Version == core.ApiV1 {
-		// Outermost of the writers, so the Link it sets when the status is written follows every
-		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
-		// reads whatever value the handler resolved for it (v1_successor.go).
+		// Outermost of the writers but the caller's, so the Link it sets when the status is
+		// written follows every layer's answer - a refusal before the handler, a keyed replay, the
+		// handler's own - and reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	return withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, served)
+	return withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, NameCaller(served))
 }
 
 // routeLayers is the part of routeHandler's chain that decides what one route answers: the
@@ -793,6 +794,9 @@ func routeLayerTable() []routeLayer {
 		// approval request is refused before the layer looks its key up, claims it or replays what
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		{applies: core.KeyedMethod, wrap: (*server).gateApproveOnlyAskAnswer, judge: (*server).judgeApproveOnlyAskAnswer},
+		{applies: func(route core.ApiRoute) bool { return callerRuleRaisesFence(route.Caller) }, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.refuseFenceInput(next)
+		}, judge: (*server).judgesNothing},
 		{applies: func(route core.ApiRoute) bool { return route.RefusesClosedOwner }, wrap: (*server).refuseUploadToAClosedIssue, judge: (*server).judgeClosedOwner},
 		{applies: everyRoute, wrap: (*server).gateCallerRuleLate, judge: (*server).judgeCallerRuleLate},
 		{applies: func(route core.ApiRoute) bool { return !route.Decoded() }, wrap: (*server).checkOwnerlessCommentAtBodyRead, judge: (*server).judgesNothing},
@@ -831,12 +835,8 @@ func routeLayerTable() []routeLayer {
 			}
 			return s.gateDelegatedWrite(route, decoder, next)
 		}, judge: (*server).judgeDelegatedWrite},
-		// Just inside the project check, once the project the row writes is known and a
-		// credential named for another project was refused it, and outside the keyed layer, so a
-		// row that names the controller rule admits its project's controller there, or refuses
-		// a credential that lacks the row's scopes before it claims an idempotency key
-		// (gateControllerRule).
 		{applies: routeUsesControllerRule, wrap: (*server).gateControllerRule, judge: (*server).judgeControllerRule},
+		{applies: routeWrites, wrap: (*server).fenceDaemonWrites, judge: (*server).judgesNothing},
 		{applies: routeWrites, wrap: (*server).withinProjectScope, judge: (*server).judgeProjectScope},
 		// The sight gate, just inside the prefix layer, so the row it reads is the whole id the
 		// handler reads (sight.go).
@@ -892,8 +892,8 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	admitted := s.RefuseLimitedToken(core.SocketRoute(core.LiveSocketPattern), trackTransactions(s.socketGate(core.LiveSocketPattern,
 		s.holdUntilPrivate("GET "+core.LiveSocketPattern, s.liveSocketViewer, s.WriteAuthenticationError,
 			s.refuseUnstorableParameters(core.LiveSocketPattern, serve)))))
-	return accesslog.HandlerOn(core.LiveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
-		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.Clock(), s.Deps.Logger, s.Deps.Shares)
+	return NameCaller(accesslog.HandlerOn(core.LiveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
+		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.Clock(), s.Deps.Logger, s.Deps.Shares))
 }
 
 // liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). The
@@ -1084,7 +1084,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
 		end := &socketCheckEnd{}
-		check := r.WithContext(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)))
+		check := r.WithContext(core.WithHeldCaller(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)), nil))
 		closeFor := func(err error) {
 			// Only a close the loop decides is held: a check the client's own close cut answers
 			// as one with no answer in time would, which is no answer to give that client.
