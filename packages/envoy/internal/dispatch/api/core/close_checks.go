@@ -134,19 +134,15 @@ func (s *Server) proposedCloseBasis(ctx context.Context, q Queryer, key string, 
 			return false, false, err
 		}
 	}
-	err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
-		repo, err := refs.IssueRepositoryAfter(ctx, q, key, edit.namesRepo, edit.repo, edit.namesParent, edit.parent)
-		if err != nil {
-			return err
-		}
-		heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links}, nil)
-		if err != nil {
-			return err
-		}
-		moves = hasMergedCloseHead(heads) && !before.basis.equal(closeCheckBasisOf(repo, heads))
-		return nil
-	})
-	return moves, true, err
+	repo, err := refs.IssueRepositoryAfter(ctx, q, key, edit.namesRepo, edit.repo, edit.namesParent, edit.parent)
+	if err != nil {
+		return false, false, err
+	}
+	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links}, nil)
+	if err != nil {
+		return false, false, err
+	}
+	return hasMergedCloseHead(heads) && !before.basis.equal(closeCheckBasisOf(repo, heads)), true, nil
 }
 
 func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
@@ -155,22 +151,18 @@ func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
 
 func (s *Server) readCloseCheckBasis(ctx context.Context, q Queryer, key string, includeUnmerged bool) (closeCheckBasis, error) {
 	var basis closeCheckBasis
-	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
-		heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil, nil)
-		if err != nil {
-			return err
-		}
-		if !includeUnmerged && !hasMergedCloseHead(heads) {
-			return nil
-		}
-		repo, err := refs.IssueRepository(ctx, q, key)
-		if err != nil {
-			return err
-		}
-		basis = closeCheckBasisOf(repo, heads)
-		return nil
-	})
-	return basis, err
+	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil, nil)
+	if err != nil {
+		return basis, err
+	}
+	if !includeUnmerged && !hasMergedCloseHead(heads) {
+		return basis, nil
+	}
+	repo, err := refs.IssueRepository(ctx, q, key)
+	if err != nil {
+		return basis, err
+	}
+	return closeCheckBasisOf(repo, heads), nil
 }
 
 func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheckBasis {
