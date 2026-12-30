@@ -22,8 +22,8 @@ type MailboxPlace struct {
 	Position Position
 }
 
-// ReceiptMailbox separates a replaced session's own and others' progress. A receipt leaves
-// NotedLost as it is, since a copy beside the chain can name a number that the place has passed.
+// ReceiptMailbox separates a replaced session's own and others' progress. It holds no noted
+// losses, since no receipt changes them.
 type ReceiptMailbox struct {
 	Session     string
 	Place       Position
@@ -31,7 +31,6 @@ type ReceiptMailbox struct {
 	Newest      uint64
 	Read        bool
 	Replaced    bool
-	NotedLost   []NumberRange
 }
 
 // ReceiptFacts are the leader facts on which a conditional receipt write rests.

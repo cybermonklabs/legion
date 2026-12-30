@@ -39,8 +39,10 @@ func factsOf(topic, session string, scope native.CanonicalScope, allowed []strin
 	projects := contracts.SubjectProjects(topic)
 	namesNone := len(projects) == 0
 	others := slices.DeleteFunc(projects, func(project string) bool { return slices.Contains(scope.Projects, project) })
+	parent, subagent := contracts.TaskSubagentTopicOwner(topic)
 	return mailrules.TopicFacts{
 		Session:        session,
+		OwnSubagent:    subagent && parent == session,
 		Allowed:        allowed,
 		ProjectAccess:  accessTo(others, private),
 		NoProjectTopic: namesNone && !leavesProjectOpen(topic),

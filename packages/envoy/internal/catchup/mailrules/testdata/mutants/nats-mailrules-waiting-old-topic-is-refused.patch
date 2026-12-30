@@ -3,7 +3,7 @@
 # must fail: TestALaterListNamesTheOldTopicsAndTakesNone/waiting
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -292,10 +292,6 @@
+@@ -295,10 +295,6 @@
  			out.Added = append(out.Added, topic)
  			continue
  		}
@@ -11,6 +11,6 @@
 -			out.Later = append(out.Later, topic)
 -			continue
 -		}
- 		if before != nil && slices.ContainsFunc(before.TakenOff, func(v TopicRefusal) bool { return v.Topic == topic }) {
+ 		if reasonSaid(topic) {
  			continue
  		}

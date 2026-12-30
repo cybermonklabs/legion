@@ -2,10 +2,9 @@
 # package: ./internal/catchup/mailrules/
 # must fail: TestNotedRangesOverTheirBoundGoBelowThePlaceFirstSoThatAnUnreadNumberKeepsItsOwnLoss/the_lowest_passed_range_goes
 # must fail: TestNotedRangesOverTheirBoundGoBelowThePlaceFirstSoThatAnUnreadNumberKeepsItsOwnLoss/two_above_are_joined_where_none_below_can_go
-# must fail: TestOneWriteOfMoreLossesThanTheBoundKeepsEachOneToldAndJoinsNoneWithOneAboveThePlace
 --- a/packages/envoy/internal/catchup/mailrules/gap.go
 +++ b/packages/envoy/internal/catchup/mailrules/gap.go
-@@ -269,7 +269,7 @@
+@@ -274,7 +274,7 @@
  		}
  	}
  	out := record

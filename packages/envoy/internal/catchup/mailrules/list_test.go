@@ -111,7 +111,7 @@ func TestALaterListNamesTheOldTopicsAndTakesNone(t *testing.T) {
 		refused []TopicRefusal
 	}{
 		{name: "followed", old: "kept", added: []string{"kept"}},
-		{name: "waiting", old: "waits", later: []string{"waits"}},
+		{name: "waiting", old: "waits", verdict: &TopicVerdict{}, later: []string{"waits"}},
 		{name: "missing", old: "gone", verdict: &TopicVerdict{}, refused: missing("gone")},
 		{name: "missing_and_closed_now", old: "gone", verdict: &TopicVerdict{Reason: "raw_ci", Instead: "ci.>"}, refused: []TopicRefusal{{"gone", "raw_ci", "ci.>"}}},
 		{name: "missing_and_not_judged", old: "gone", verdict: &TopicVerdict{Later: true}, refused: missing("gone")},
@@ -161,9 +161,20 @@ func TestALaterListNeedsAVerdictForAMissingOldTopic(t *testing.T) {
 
 func TestALaterWholeListTakesNoOldTopic(t *testing.T) {
 	ended := List{LogID: "l", Name: 5, WriteID: "end", Kind: "session_end", CameBy: 7, TopicList: TopicList{TakenOff: []TopicRefusal{{"gone", "private_project", ""}}}}
-	got := ChangeList(ListFacts{LogID: "l", Current: &ended, LastWrite: "end", AllSlicesPlaced: true, OldTopics: []string{"kept", "gone"}}, ListChange{Start: true, Whole: true, LastWrite: "end", CameBy: 7, Add: []string{"kept"}}, []TopicVerdict{{Topic: "kept"}, {Topic: "gone"}})
-	if got.Status != "stored" || !reflect.DeepEqual(got.List.Topics, []string{"kept"}) || got.Added != nil || !reflect.DeepEqual(got.Refused, []TopicRefusal{{"gone", "not_taken_over", ""}}) {
-		t.Fatalf("a whole list after the first one took an old topic, or hid it: %+v", got)
+	for _, tc := range []struct {
+		name    string
+		saved   []string
+		refused []TopicRefusal
+	}{
+		{"reason_not_saved", nil, []TopicRefusal{{"gone", "not_taken_over", ""}}},
+		{"reason_saved", []string{"gone"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ChangeList(ListFacts{LogID: "l", Current: &ended, LastWrite: "end", AllSlicesPlaced: true, OldTopics: []string{"kept", "gone"}}, ListChange{Start: true, Whole: true, LastWrite: "end", CameBy: 7, Add: []string{"kept"}, Saved: tc.saved}, []TopicVerdict{{Topic: "kept"}, {Topic: "gone"}})
+			if got.Status != "stored" || !reflect.DeepEqual(got.List.Topics, []string{"kept"}) || got.Added != nil || !reflect.DeepEqual(got.Refused, tc.refused) {
+				t.Fatalf("a whole list after the first one took an old topic, hid it, or told it again: %+v", got)
+			}
+		})
 	}
 }
 

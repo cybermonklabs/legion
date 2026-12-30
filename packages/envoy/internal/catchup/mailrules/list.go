@@ -109,7 +109,8 @@ func CheckListRequestSize(r ListChange) string {
 
 // ChangeList uses the base already judged by ClassifyListBase or ReconcileList.
 // Only the first list after a move takes the topics of the old path; each later one says how each of them stands.
-// One that the service took off is named in TakenOff alone, and no more once the host has saved that reason.
+// One that the service took off is named in TakenOff alone, or in Refused by a whole list, which takes no TakenOff over.
+// Once the host has saved that reason, it is named nowhere.
 func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision {
 	if !f.AllSlicesPlaced {
 		return ListDecision{Status: "unavailable"}
@@ -279,14 +280,16 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 	if topicBytes(next.TopicList) > topicListMaxBytes {
 		return ListDecision{Status: "list_too_large"}
 	}
-	if !f.FirstAfterMove && !nameOldTopics(&out, current, old, verdicts) {
+	reasonSaid := func(topic string) bool {
+		return f.Current != nil && (current != nil || slices.Contains(r.Saved, topic)) && slices.ContainsFunc(f.Current.TakenOff, func(v TopicRefusal) bool { return v.Topic == topic })
+	}
+	if !f.FirstAfterMove && !nameOldTopics(&out, old, verdicts, reasonSaid) {
 		return ListDecision{Status: "unavailable"}
 	}
 	return out
 }
 
-// nameOldTopics takes in before the list that out continues, or nil where out holds a whole one.
-func nameOldTopics(out *ListDecision, before *List, old []string, verdicts []TopicVerdict) bool {
+func nameOldTopics(out *ListDecision, old []string, verdicts []TopicVerdict, reasonSaid func(topic string) bool) bool {
 	for _, topic := range old {
 		if slices.Contains(out.List.Topics, topic) {
 			out.Added = append(out.Added, topic)
@@ -296,7 +299,7 @@ func nameOldTopics(out *ListDecision, before *List, old []string, verdicts []Top
 			out.Later = append(out.Later, topic)
 			continue
 		}
-		if before != nil && slices.ContainsFunc(before.TakenOff, func(v TopicRefusal) bool { return v.Topic == topic }) {
+		if reasonSaid(topic) {
 			continue
 		}
 		verdict := verdictOn(verdicts, topic)
