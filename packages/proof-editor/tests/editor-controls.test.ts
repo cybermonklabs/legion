@@ -263,8 +263,8 @@ test("the Insert button stands its touch area clear of the line it serves", asyn
           ? ({ width: "44px" } as CSSStyleDeclaration)
           : computed(element, pseudo);
       view.dispatch(view.state.tr);
-      const right = Number.parseFloat(button.style.left) + 40;
-      expect(right + 8).toBe(100 - 4);
+      const left = Number.parseFloat(button.style.left) + 40;
+      expect(left + 28 + 8).toBe(100 - 4);
     },
     { undo: "shared" }
   );

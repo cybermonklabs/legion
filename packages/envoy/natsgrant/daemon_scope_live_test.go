@@ -41,7 +41,7 @@ func TestEveryDaemonGrantRowIsAcceptedByFreshNaming(t *testing.T) {
 		"legion-go-ACME1-dispatch", "legion-go-ACME1-project", "legion-go-ACME1-project-access",
 		"legion-go-ACME1-github", "legion-go-ACME1-wake", "legion-go-ACME1-kept", "legion-go-ACME1-private-dispatch",
 		"legion-go-ACME1-private-project", "legion-go-ACME1-private-wake",
-		"legion-go-ACME1-wake-project", "legion-go-ACME1-wake-project%2", "legion-go-acme1-answers",
+		"legion-go-ACME1-wake-project", "legion-go-acme1-answers",
 		"legion-go-ACME1-repository-cache",
 	}, names)
 }
@@ -52,7 +52,8 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 	const create = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."
 	const get = "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
 	const info = "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"
-	const foreign = "private.PEER.notifications.legion.peer.wake"
+	const own = "private.ACME.notifications.legion.wake"
+	const foreign = "private.PEER.notifications.legion.wake"
 	const foreignInbox = "_INBOX.other.daemon"
 	const rateSubject = "notifications.envoy.github_rate._none.legion-daemon"
 	const rateFilter = "notifications.envoy.github_rate.>"
@@ -170,7 +171,7 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			refused(bareCreate)
 			oldJS, err := jetstream.New(legacyConn)
 			require.NoError(t, err)
-			_, err = oldJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-PEER-wake-project", FilterSubject: foreign, AckPolicy: jetstream.AckExplicitPolicy})
+			_, err = oldJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-PEER-private-wake", FilterSubject: foreign, AckPolicy: jetstream.AckExplicitPolicy})
 			require.NoError(t, err)
 			direct := "$JS.API.DIRECT.GET.ENVOY_NOTIFICATIONS."
 			got, err = peer.RequestWithContext(ctx, direct+foreign, nil)
@@ -181,14 +182,19 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			require.Contains(t, string(got.Data), `"name":"OTHER"`)
 			t.Log("legacy control created the peer consumer, read its wake by sequence and received its reply")
 
-			foreignCreate := create + "legion-go-ACME-wake-project." + foreign
-			const peerDurable = "ENVOY_NOTIFICATIONS.legion-go-PEER-wake-project"
-			for _, subject := range []string{foreignCreate, create + "legion-go-PEER-wake-project." + foreign,
+			foreignCreate := create + "legion-go-ACME-private-wake." + foreign
+			const peerDurable = "ENVOY_NOTIFICATIONS.legion-go-PEER-private-wake"
+			const kept, peerKept = "legion-go-ACME-kept", "legion-go-PEER-kept"
+			ownNotice, peerNotice := bus.KeptDaemonSubject("ACME", "legion-acme-controller"), bus.KeptDaemonSubject("PEER", "legion-peer-controller")
+			for _, subject := range []string{foreignCreate, create + "legion-go-PEER-private-wake." + foreign,
+				create + "legion-go-ACME-wake-project%2." + own, create + "legion-go-ACME-wake-project%2.notifications.legion.acme.wake",
 				get, direct + foreign, direct + "notifications.legion.peer.wake", "$JS.API.STREAM.INFO.OTHER", foreign,
 				"$JS.API.CONSUMER.INFO." + peerDurable, "$JS.API.CONSUMER.MSG.NEXT." + peerDurable,
 				"$JS.API.CONSUMER.DELETE." + peerDurable, "$JS.ACK." + peerDurable + ".1.1.1.1.0",
 				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications",
 				"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+				create + kept + "." + bus.KeptDaemonPrefix + "PEER.>", create + kept + "." + bus.KeptDaemonPrefix + ">",
+				create + peerKept + "." + bus.KeptDaemonPrefix + "PEER.>", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS." + peerKept, direct + peerNotice,
 				"envoy.roles.v1.send.daemon.peer", "envoy.roles.v1.read.daemon.peer", "envoy.roles.v1.send.daemon",
 				"envoy.roles.v1.send.session.ses_a.ctx_a", "envoy.roles.v1.send.dispatch.dispatch-a", "envoy.roles.v1.read.dispatch.dispatch-a",
 				"_INBOX_envoy.daemon.acme.roles.answer"} {
@@ -215,19 +221,18 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			}
 			ownJS, err := jetstream.New(conn)
 			require.NoError(t, err)
-			const own = "private.ACME.notifications.legion.acme.wake"
 			for _, filter := range []string{
 				`"filter_subject":"` + foreign + `"`,
 				`"filter_subject":"` + own + `","filter_subjects":["` + foreign + `"]`,
 			} {
-				body := `{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"legion-go-ACME-wake-project%2","ack_policy":"explicit",` + filter + `}}`
-				got, err := conn.RequestWithContext(ctx, create+"legion-go-ACME-wake-project%2."+own, []byte(body))
+				body := `{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"legion-go-ACME-private-wake","ack_policy":"explicit",` + filter + `}}`
+				got, err := conn.RequestWithContext(ctx, create+"legion-go-ACME-private-wake."+own, []byte(body))
 				require.NoError(t, err)
 				var answer struct{ Error *jetstream.APIError }
 				require.NoError(t, json.Unmarshal(got.Data, &answer))
 				require.NotNil(t, answer.Error, "JetStream must reject a different filter in the body")
 			}
-			consumer, err := ownJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-wake-project%2", FilterSubject: own, AckPolicy: jetstream.AckExplicitPolicy})
+			consumer, err := ownJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-private-wake", FilterSubject: own, AckPolicy: jetstream.AckExplicitPolicy})
 			require.NoError(t, err)
 			_, err = js.Publish(ctx, own, []byte("own wake body"))
 			require.NoError(t, err)
@@ -235,11 +240,21 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "own wake body", string(m.Data()))
 			require.NoError(t, m.DoubleAck(ctx))
+			for _, notice := range []string{peerNotice, ownNotice} {
+				_, err = js.Publish(ctx, notice, nil)
+				require.NoError(t, err)
+			}
+			notices, err := ownJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: kept, FilterSubject: bus.KeptDaemonPrefix + "ACME.>", AckPolicy: jetstream.AckExplicitPolicy})
+			require.NoError(t, err)
+			m, err = notices.Next(jetstream.FetchMaxWait(10 * time.Second))
+			require.NoError(t, err)
+			require.Equal(t, ownNotice, m.Subject())
 			_, err = js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-wake-project", FilterSubject: "notifications.legion.acme.wake", AckPolicy: jetstream.AckExplicitPolicy})
 			require.NoError(t, err)
 			_, err = js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-wake", FilterSubject: bus.LegionWakeTopic, AckPolicy: jetstream.AckExplicitPolicy})
 			require.NoError(t, err)
 			for _, subject := range []string{
+				"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-private-wake",
 				"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake-project",
 				"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake-project%2",
 				"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake",
