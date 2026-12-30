@@ -242,3 +242,67 @@ func TestTheCloseOfATeamWithoutItsPlanKeepsNoRetro(t *testing.T) {
 		t.Fatalf("the close wrote %d suspensions of the retro's pod and %d processes started, want one suspension and no process", suspensions, spawns)
 	}
 }
+
+func TestThePodOfAClosedChildStaysUntilItsRetroReported(t *testing.T) {
+	t.Parallel()
+	running := func(p *pacedLaunchRig) {
+		launch := p.launch()
+		if _, err := p.st.Pool().Exec(p.ctx, `update claims set state = 'idle', session = 'ses-retro', activity_at = now() + interval '1 second',
+			activity_background = false, activity_kinds = '' where token = $1`, launch.Claim); err != nil {
+			p.t.Fatal(err)
+		}
+		p.dispatch.change(func() {
+			p.dispatch.snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: "ses-retro"}}
+		})
+	}
+	for name, tc := range map[string]struct {
+		refused bool
+		then    func(*pacedLaunchRig)
+		kept    bool
+	}{
+		"the retro is queued":                      {refused: true, then: func(*pacedLaunchRig) {}, kept: true},
+		"the retro runs and is idle between turns": {then: running, kept: true},
+		"Dispatch does not answer": {kept: true, then: func(p *pacedLaunchRig) {
+			running(p)
+			p.dispatch.change(func() { p.dispatch.unread = contradictedLaunch })
+		}},
+		"the retro has reported": {then: func(p *pacedLaunchRig) {
+			running(p)
+			p.dispatch.change(func() { p.dispatch.snapshot.Attempts[0].Report = &report.Receipt{} })
+		}},
+		"the child is parked": {then: func(p *pacedLaunchRig) {
+			running(p)
+			p.dispatch.change(func() { p.dispatch.snapshot.Open, p.dispatch.snapshot.Status = true, "backlog" })
+			if _, err := p.st.Pool().Exec(p.ctx, `update issues set status = 'backlog', dispatch_status = 'backlog' where key = $1`, p.issue); err != nil {
+				p.t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newRetroRig(t)
+			p.asChildOf(closedRetroRoot)
+			if tc.refused {
+				p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
+				p.deliverSettled()
+			}
+			p.takeTheVerifiedClose()
+			p.runTheClosesStops()
+			tc.then(p)
+			if _, err := p.st.Pool().Exec(p.ctx, `delete from outbox where issue = $1`, p.issue); err != nil {
+				t.Fatal(err)
+			}
+			p.rt.ScriptIssuePod(p.issue, releasedPodUID)
+			p.w.idleStore, p.w.idleRuntime = p.st, &releaseRuntime{Runtime: p.rt, sandboxName: "the-pod-of-the-child"}
+			p.w.idlePass(p.ctx)
+			var stops []string
+			if err := p.st.Pool().QueryRow(p.ctx, `select coalesce(array_agg(case kind when 'supervise' then payload->>'op' else kind end order by id), '{}')
+				from outbox where issue = $1`, p.issue).Scan(&stops); err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool][]string{true: {}, false: {"end_session", "issue_suspend"}}[tc.kept]; !slices.Equal(stops, want) {
+				t.Fatalf("the pass over the closed child's pod queued %v, want %v", stops, want)
+			}
+		})
+	}
+}

@@ -97,11 +97,17 @@ func (w *workflowRuntime) closeLeftPods(ctx context.Context) {
 }
 
 func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
+	retro, err := w.retroOfClosedIssueStands(ctx, issue)
+	if err != nil {
+		w.log.Warn("left pod close: could not read whether the issue's retro still stands; the pod is kept", "issue", issue, "error", err)
+		return
+	}
 	now := w.clockNow().UTC()
 	var decision workflow.IdleDecision
 	var holding bool
 	var gone bool
 	closed, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+		view.RetroHolds = view.RetroHolds || retro
 		decision = workflow.LeftPodClose(view)
 		holding = view.Holding
 		gone = false
@@ -129,6 +135,22 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 			"detail", strings.Join(decision.HoldKinds, ","))
 		w.recordKeptPod(ctx, issue, decision.Hold, strings.Join(decision.HoldKinds, ","), holding, now)
 	}
+}
+
+func (w *workflowRuntime) retroOfClosedIssueStands(ctx context.Context, issue string) (bool, error) {
+	if w.taskIssues == nil {
+		return false, nil
+	}
+	team, err := w.idleStore.TaskTeamRun(ctx, issue)
+	if err != nil || team == "" {
+		return false, err
+	}
+	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, issue)
+	if err != nil || snapshot.Open || snapshot.Status != record.DoneStatus {
+		return false, err
+	}
+	retros, err := w.heldTaskCloseRetros(snapshot)
+	return len(retros) != 0, err
 }
 
 func (w *workflowRuntime) closedLeftPod(ctx context.Context, issue string, decision workflow.IdleDecision, holding bool) error {
