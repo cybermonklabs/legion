@@ -52,6 +52,7 @@ func (f *roleForward) sendThroughRoleService(ctx context.Context, deps Deps, ite
 	}
 	answer := make(chan error, 1)
 	go func() {
+		sentAt := deps.now()
 		answered := deps.RoleSender.Send(ctx, rolesend.Request{
 			Role: send.role, Envelope: item, PublicationID: publicationID,
 			Projects: send.projects, ConnectedOnly: send.connectedOnly, Deadline: deps.holdDeadline,
@@ -61,8 +62,10 @@ func (f *roleForward) sendThroughRoleService(ctx context.Context, deps Deps, ite
 		switch answered.Outcome {
 		case rolesend.Delivered:
 			deps.observeSend(sendRoleForward, eventCreatedAt(item), at)
+			deps.RoundTrips.observe(sendRoleForward, at.Sub(sentAt))
 		case rolesend.Stored:
 			deps.observeSend(sendRoleKept, eventCreatedAt(item), at)
+			deps.RoundTrips.observe(sendRoleKept, at.Sub(sentAt))
 		}
 		answer <- send.judge(ctx, answered)
 	}()

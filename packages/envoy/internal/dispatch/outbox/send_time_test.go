@@ -266,6 +266,8 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(begin)
 			rig := newTimedRig(fake)
+			rig.deps.RoundTrips = NewRoundTrips(rig.registry, metrics.DefaultBuckets)
+			fake.Set(begin.Add(3 * time.Second))
 			rig.deps.RoleSender = sendsRoles(func(rolesend.Request) rolesend.Answer {
 				fake.Set(begin.Add(8 * time.Second))
 				return rolesend.Answer{Outcome: outcome}
@@ -279,6 +281,10 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 				}
 				if count, sum, _ := sendSeries(t, rig.registry, series, "1"); count != want || sum != want*8 {
 					t.Errorf("%s is observed %v times summing %v s, want %v at 8 s", series, count, sum, want)
+				}
+				label := `{destination="` + series + `"}`
+				if count, sum := metricValue(t, rig.registry, RoundTripMetric+"_count"+label), metricValue(t, rig.registry, RoundTripMetric+"_sum"+label); count != want || sum != want*5 {
+					t.Errorf("%s took %v round trips summing %v s, want %v of 5 s", series, count, sum, want)
 				}
 			}
 		})
