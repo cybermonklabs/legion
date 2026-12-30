@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -154,7 +155,8 @@ func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released re
 // reason does not, and command=<the argument vector the session said the release starts, as
 // loggedCommand records it: empty from a client from before the field>; or, for the proxy's
 // (AirlockValues), airlock=true, since that release starts no command. It is the operator's line
-// for what each grant was spent on and why.
+// for what each grant was spent on and why. A release withdrawn after its grant.used row commits
+// logs none (auditGrantUsed).
 //
 // What the command does not hold is what loggedCommand redacts (redact.go): each value this
 // release handed out of eight bytes or more, each string of eight bytes or more inside a stored
@@ -826,11 +828,34 @@ var errPoolBusy = errors.New("the pool has no free connection")
 func (m *Machine) beginUnwaited(ctx context.Context) (pgx.Tx, error) {
 	acquire, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
 	defer cancel()
-	tx, err := m.Store.Pool.BeginTx(acquire, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil && ctx.Err() == nil && acquire.Err() != nil {
-		return nil, errPoolBusy
+	conn, err := m.Store.Pool.Acquire(acquire)
+	if err != nil {
+		if ctx.Err() == nil && acquire.Err() != nil {
+			return nil, errPoolBusy
+		}
+		return nil, err
 	}
-	return tx, err
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		conn.Release()
+		return nil, err
+	}
+	return pooledTx{Tx: tx, release: conn.Release}, nil
+}
+
+type pooledTx struct {
+	pgx.Tx
+	release func()
+}
+
+func (t pooledTx) Commit(ctx context.Context) error {
+	defer t.release()
+	return t.Tx.Commit(ctx)
+}
+
+func (t pooledTx) Rollback(ctx context.Context) error {
+	defer t.release()
+	return t.Tx.Rollback(ctx)
 }
 
 func (m *Machine) awaitPoolConn(ctx context.Context) error {
@@ -842,21 +867,13 @@ func (m *Machine) awaitPoolConn(ctx context.Context) error {
 	return nil
 }
 
-func (m *Machine) beginReleaseFenced(ctx context.Context, set *policy.Set, dry bool) (*fencedTx, error) {
-	var tx pgx.Tx
-	var err error
-	if dry {
-		tx, err = m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	} else {
-		tx, err = m.beginUnwaited(ctx)
-	}
+func (m *Machine) beginReleaseFenced(ctx context.Context, set *policy.Set) (*fencedTx, error) {
+	tx, err := m.beginUnwaited(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var held int
-	if !dry {
-		_, err = tx.Exec(ctx, `select set_config('lock_timeout', '10ms', true)`)
-	}
+	_, err = tx.Exec(ctx, `select set_config('lock_timeout', '10ms', true)`)
 	if err == nil {
 		err = tx.QueryRow(ctx, `select 1 from policy_head where singleton for share skip locked`).Scan(&held)
 	}
@@ -896,6 +913,7 @@ func (m *Machine) awaitAuditLocks(ctx context.Context, read []releasedName) erro
 		`lock table enrollments in access share mode`,
 		`lock table broker_serving in access share mode`,
 		`lock table audit in row exclusive mode`,
+		`select nextval(pg_get_serial_sequence('audit', 'id'))`,
 	}
 	if slices.ContainsFunc(read, func(released releasedName) bool { return released.reservation.id != "" }) {
 		locks = append(locks, `lock table google_account_live_tokens in row exclusive mode`)
@@ -912,9 +930,20 @@ func (m *Machine) awaitAuditLocks(ctx context.Context, read []releasedName) erro
 	return nil
 }
 
-func (m *Machine) awaitAuditStatements(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName, legacyUntil time.Time) error {
-	_ = m.auditGrantUsed(ctx, grantID, checked, use, read, legacyUntil, true)
-	return ctx.Err()
+const auditLockTries = 5
+
+func pauseAuditRetry(ctx context.Context, tries int) error {
+	if tries < 2 {
+		return nil
+	}
+	pause := time.NewTimer(time.Duration(tries)*10*time.Millisecond + rand.N(10*time.Millisecond))
+	defer pause.Stop()
+	select {
+	case <-pause.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // auditGrantUsed writes the one grant.used row a release writes and then its ReleasedMessage
@@ -939,7 +968,8 @@ func (m *Machine) awaitAuditStatements(ctx context.Context, grantID string, chec
 // are compared with clock_timestamp(), the statement's own moment. It locks no enrollment row: an end of a
 // claim's pod hands what it held to a live pod of the claim that no other transaction holds
 // (enroll's handOver), and a pod in the middle of a release must stay one it can hand to. The line
-// follows the commit, so a release whose row or commit failed logs nothing.
+// follows the commit and the last read of the deadline, so a release whose row or commit failed,
+// or that was withdrawn after its commit, logs nothing.
 //
 // The transaction's first read takes the policy head for share without waiting and compares it
 // with the set the release captured, needing its shared full validation too (fence): a head that
@@ -953,13 +983,18 @@ func (m *Machine) awaitAuditStatements(ctx context.Context, grantID string, chec
 // errGoogleTokenBusy, as one that holds the grant's row answers errGrantRowBusy, and the caller
 // waits for that writer outside any transaction and checks the recipient and the legacy owner's
 // deadline again before it comes back here. The transaction waits at most 10 milliseconds for a
-// connection of the pool: a pool with none free by then answers errPoolBusy, and the caller waits
-// for a free connection outside any transaction and checks the recipient and the deadline again.
+// connection of the pool, and no longer than ctx for its BEGIN and its statements on that
+// connection, so a slow round trip does not end it: a pool with none free by then answers
+// errPoolBusy, and the caller waits for a free connection outside any transaction, which leaves
+// that connection idle for the next try, and checks the recipient and the deadline again.
 // Its first statement sets lock_timeout to 10 milliseconds, so no statement of it waits longer
 // than that for any one lock after that check: a lock it cannot take in that time answers SQLSTATE
-// 55P03, and the caller waits for the locks of the transaction's tables outside any transaction
-// (awaitAuditLocks), then for every lock its statements take, in a run of them with dry set
-// (awaitAuditStatements), and checks the recipient and the deadline again. Once the transaction
+// 55P03, and the caller waits outside any transaction for the locks of the transaction's tables
+// and for the audit ids' sequence, each in a transaction that holds nothing else
+// (awaitAuditLocks), and checks the recipient and the deadline again. A lock those waits do not
+// free answers 55P03 again: the caller tries again after a pause that grows and is jittered from
+// its second try on (pauseAuditRetry), and at its auditLockTries-th 55P03 answers that error
+// wrapped, so its own caller gives back what it minted and refuses. Once the transaction
 // holds its connection and has passed its fence, it reads the legacy owner's deadline,
 // legacyUntil, by the clock legacyOwnerEnded reads, before it writes anything, and once more after
 // its last statement and before its commit, since each statement can wait for each lock it takes;
@@ -969,10 +1004,12 @@ func (m *Machine) awaitAuditStatements(ctx context.Context, grantID string, chec
 // every lock the transaction takes is held, so a grant or a lease that ended during the
 // transaction writes no row and answers ErrGrantNotLive.
 //
-// With dry set the transaction sets no lock_timeout and waits for its connection and for every
-// lock for as long as they take, and it commits nothing, an end of the grant included, and logs
-// nothing: it answers what its statements met.
-func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName, legacyUntil time.Time, dry bool) error {
+// The commit can itself wait, for the disk or for a synchronous replica, so the deadline is read a
+// third time once the commit has returned: a deadline that has passed by then answers
+// ErrGrantNotLive though the grant.used row is committed, the caller gives back what it minted, and
+// a grant.withdrawn row in a transaction of its own records that the release that row names was
+// not handed over (auditWithdrawn).
+func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName, legacyUntil time.Time) error {
 	fields := use.recorded(checked.reason)
 	if revision := revisionText(checked.set.Head.Revision); revision != "" {
 		fields = append(fields, recordedField{"policy_revision", revision})
@@ -984,7 +1021,7 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		detail[field.key] = field.value
 		attrs = append(attrs, field.key, field.value)
 	}
-	tx, err := m.beginReleaseFenced(ctx, checked.set, dry)
+	tx, err := m.beginReleaseFenced(ctx, checked.set)
 	if err != nil {
 		return err
 	}
@@ -998,9 +1035,6 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		}
 	}
 	if err := m.recheckStoredSources(ctx, tx, grantID, checked.granted); err != nil {
-		if dry {
-			return err
-		}
 		return tx.finish(ctx, err)
 	}
 	var held int
@@ -1023,14 +1057,27 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if m.legacyOwnerEnded(legacyUntil) {
 		return ErrGrantNotLive
 	}
-	if dry {
-		return nil
-	}
 	if err := tx.commit(ctx); err != nil {
 		return err
 	}
+	if m.legacyOwnerEnded(legacyUntil) {
+		m.auditWithdrawn(ctx, grantID, checked, use)
+		return ErrGrantNotLive
+	}
 	m.logger().Info(ReleasedMessage, attrs...)
 	return nil
+}
+
+func (m *Machine) auditWithdrawn(ctx context.Context, grantID string, checked grantRelease, use grantUse) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	err := pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		return audit(ctx, tx, "grant.withdrawn", checked.enrollmentID, checked.requestID, &grantID, GrantEndedActor,
+			auditDetail{"names": use.names, "reason": "the legacy owner's hard end passed during the commit of its grant.used row"})
+	})
+	if err != nil {
+		m.logger().Warn("broker: could not record a release withdrawn after its grant.used row", "grant", grantID, "error", err)
+	}
 }
 
 var errGrantRowBusy = errors.New("a writer holds the grant's row")

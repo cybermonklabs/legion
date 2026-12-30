@@ -708,6 +708,7 @@ func (m *Machine) auditRelease(ctx context.Context, grantID string, checked gran
 	if err := checkRecipient(); err != nil {
 		return err
 	}
+	locked := 0
 	for {
 		if err := m.awaitGrantWriters(ctx, grantID, checked.enrollmentID); err != nil {
 			return err
@@ -715,7 +716,7 @@ func (m *Machine) auditRelease(ctx context.Context, grantID string, checked gran
 		if err := checkRecipient(); err != nil {
 			return err
 		}
-		switch err := m.auditGrantUsed(ctx, grantID, checked, use, read, legacyUntil, false); {
+		switch err := m.auditGrantUsed(ctx, grantID, checked, use, read, legacyUntil); {
 		case errors.Is(err, errGrantRowBusy):
 		case errors.Is(err, errPoolBusy):
 			if err := m.awaitPoolConn(ctx); err != nil {
@@ -730,10 +731,13 @@ func (m *Machine) auditRelease(ctx context.Context, grantID string, checked gran
 				return err
 			}
 		case lockTimedOut(err):
+			if locked++; locked == auditLockTries {
+				return fmt.Errorf("requests: the release audit met a lock it could not take %d times: %w", locked, err)
+			}
 			if err := m.awaitAuditLocks(ctx, read); err != nil {
 				return err
 			}
-			if err := m.awaitAuditStatements(ctx, grantID, checked, use, read, legacyUntil); err != nil {
+			if err := pauseAuditRetry(ctx, locked); err != nil {
 				return err
 			}
 		default:
