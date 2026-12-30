@@ -45,6 +45,15 @@ func TestAnOldAnswerIsToldFromARealLossByWhenAMessageWasStored(t *testing.T) {
 			{first: 1, last: 22, epoch: 7, copies: 3, place: at(21, 25), old: true},
 			{first: 1, last: 30, epoch: 7, copies: 3, place: at(21, 25), read: 25, storedAfter: serverClocksApart + 1, start: 21, wentBack: true},
 		}},
+		{"one end before the position is enough to move the start back, though a later one passed it", []answer{
+			{first: 1, last: 10, epoch: 7, copies: 3, place: at(21, 25), old: true},
+			{first: 1, last: 22, epoch: 7, copies: 3, place: at(21, 25), read: 22, storedAfter: serverClocksApart, old: true},
+			{first: 1, last: 30, epoch: 7, copies: 3, place: at(21, 25), read: 25, storedAfter: serverClocksApart + 1, start: 1, wentBack: true},
+		}},
+		{"the messages before the position are new ones where the stream was created again", []answer{
+			{first: 1, last: 22, epoch: 7, copies: 3, place: streamPlace{start: 21, handed: 25}, old: true},
+			{first: 1, last: 30, epoch: 8, copies: 3, place: streamPlace{start: 21, handed: 25}, read: 25, storedAfter: serverClocksApart + 1, start: 1, wentBack: true},
+		}},
 		{"another position starts another comparison", []answer{
 			{first: 1, last: 10, epoch: 7, copies: 3, place: at(21, 20), old: true},
 			{first: 1, last: 30, epoch: 7, copies: 3, place: at(26, 25), start: 26},

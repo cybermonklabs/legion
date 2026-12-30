@@ -20,6 +20,7 @@ type streamPlace struct {
 
 type oldEnd struct {
 	place    streamPlace
+	epoch    int64
 	lowest   uint64
 	answered time.Time
 	said     time.Time
@@ -36,9 +37,12 @@ func (o *oldEnd) startAt(ctx context.Context, place streamPlace, stream bus.Noti
 		if !behind {
 			return place.start, false, nil
 		}
-		o.place, o.lowest, o.answered = place, stream.LastSeq, stream.Now
+		o.place, o.epoch, o.lowest, o.answered = place, stream.Epoch, stream.LastSeq, stream.Now
 	}
 	o.lowest = min(o.lowest, stream.LastSeq)
+	if olderStream || stream.Epoch != o.epoch {
+		o.lowest = 0
+	}
 	cut := behind && stream.Replicas == 1
 	if read := min(place.handed, stream.LastSeq); !cut && !first && read != 0 {
 		stored, err := storedAt(ctx, read)
@@ -48,7 +52,7 @@ func (o *oldEnd) startAt(ctx context.Context, place streamPlace, stream bus.Noti
 		cut = stored.After(o.answered.Add(serverClocksApart))
 	}
 	switch {
-	case cut && !olderStream && place.start <= o.lowest+1:
+	case cut && place.start <= o.lowest+1:
 		return place.start, true, nil
 	case cut:
 		return min(max(stream.FirstSeq, 1), stream.LastSeq+1), true, nil

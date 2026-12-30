@@ -150,12 +150,13 @@ The take-over then stores nothing and deletes nothing, logs an ERROR line that n
 The process remembers the time of the first such answer until it has a start for the durable or until the position changes.
 Each later attempt reads when the stream stored one event: the last one that was handed out, or the stream's last one where the stream still ends before that.
 Where that time is more than 5 seconds after the first answer, the stream lost events and gave their numbers to new ones, so the durable starts at the first event that the stream holds.
-Where the stream never ended before the last event that was handled, the durable starts right after that one instead.
+Where each answer since then was about the same stream and none named an end before the last event that was handled, the durable starts right after that event instead, so that a loss of the newest few events does not replay the rest.
 An ERROR line names the position and the chosen start, which the hold's row records before the durable is created.
 A stream of one copy has no copy that can be behind, so there the first such answer decides.
 The 5 seconds are Dispatch's own choice: the server that stores an event and the server that answers each name their own time, so an event from before the answer can carry a later one.
 They cost the events stored since a real loss where the stream passes the position within those 5 seconds: the durable then starts at the position.
 The same happens where the process ends before it has chosen a start and the stream passes the position before another process looks.
+No answer shows a loss that the stream had made good past the last handled event before the first old answer: the new events up to that number are then passed over.
 When a recorded position precedes the stream's first retained message, the take-over records a merge-window gap because the missing events cannot be replayed.
 
 An intake that stops hands its waiting messages back only after its running handlers have ended, so that the next holder cannot start a pull request's next message while this process still works on the one before it.

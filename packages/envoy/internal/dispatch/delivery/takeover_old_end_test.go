@@ -38,6 +38,7 @@ type threeCopies struct {
 	last       uint64
 	answeredIn time.Duration
 	laterFrom  uint64
+	laterAt    time.Time
 }
 
 func startThreeCopies(t *testing.T, target string) *threeCopies {
@@ -96,7 +97,7 @@ func (s *threeCopies) nameTrueEnd() { s.nameEnd(0, pastServerClocks) }
 func (s *threeCopies) storeLaterFrom(seq uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.laterFrom = seq
+	s.laterFrom, s.laterAt = seq, time.Now().Add(pastServerClocks)
 }
 
 func shifted(value any, by time.Duration) (string, error) {
@@ -121,7 +122,7 @@ func (s *threeCopies) state(_ []byte, answer map[string]any) (err error) {
 	return err
 }
 
-func (s *threeCopies) message(request []byte, answer map[string]any) (err error) {
+func (s *threeCopies) message(request []byte, answer map[string]any) error {
 	message, held := answer["message"].(map[string]any)
 	var asked struct {
 		Seq uint64 `json:"seq"`
@@ -132,9 +133,9 @@ func (s *threeCopies) message(request []byte, answer map[string]any) (err error)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if asked.Seq >= s.laterFrom {
-		message["time"], err = shifted(message["time"], pastServerClocks)
+		message["time"] = s.laterAt.Format(time.RFC3339Nano)
 	}
-	return err
+	return nil
 }
 
 func recordPosition(t *testing.T, ctx context.Context, pool *store.Pool, start uint64) {
@@ -256,9 +257,9 @@ func TestATakeOverAfterARealLossStartsAtTheFirstMessageOfTheStream(t *testing.T)
 			pool, ctx := deliveryTestPool(t)
 			publisher, position := streamCreatedAgain(t, ctx, pool)
 			natsURL := testnats.URL(t)
+			var copies *threeCopies
 			if row.copies > 1 {
-				copies := startThreeCopies(t, natsURL)
-				copies.storeLaterFrom(1)
+				copies = startThreeCopies(t, natsURL)
 				natsURL = copies.url
 			}
 			process := newTakeOverProcess(t, pool, natsURL)
@@ -267,6 +268,7 @@ func TestATakeOverAfterARealLossStartsAtTheFirstMessageOfTheStream(t *testing.T)
 				if process.delivers() != "" || recordedStart(t, ctx, pool) != position {
 					t.Fatalf("the first take-over after the loss delivers from %q with the recorded start %d, want nothing changed before a second answer", process.delivers(), recordedStart(t, ctx, pool))
 				}
+				copies.storeLaterFrom(1)
 				if row.grows {
 					passPosition(t, publisher, position)
 				}
@@ -321,7 +323,6 @@ func TestAStartChosenAfterARealLossOutlivesTheAttemptWhoseCreateFails(t *testing
 	pool, ctx := deliveryTestPool(t)
 	publisher, position := streamCreatedAgain(t, ctx, pool)
 	copies := startThreeCopies(t, testnats.URL(t))
-	copies.storeLaterFrom(1)
 	var failing atomic.Bool
 	failing.Store(true)
 	failCreatesWhile(t, failing.Load)
@@ -332,6 +333,7 @@ func TestAStartChosenAfterARealLossOutlivesTheAttemptWhoseCreateFails(t *testing
 	tuningFor(t).retrying.Store(&retrying)
 
 	process.intake.attempt(ctx)
+	copies.storeLaterFrom(1)
 	passPosition(t, publisher, position)
 	process.intake.attempt(ctx)
 	if !createGivenUp(logs) || deliveryDurable(t, publisher) != nil {
@@ -355,20 +357,28 @@ func TestAStartChosenAfterARealLossOutlivesTheAttemptWhoseCreateFails(t *testing
 	}
 }
 
-func TestAProcessThatWaitedOutAnOldEndKeepsItsConsumerAtTheNextOne(t *testing.T) {
-	t.Parallel()
-	logs := captureIntakeLogs(t)
-	pool, ctx := deliveryTestPool(t)
+type openQueue struct {
+	publisher *envoybustest.Client
+	copies    *threeCopies
+	process   *takeOverAttempt
+	position  uint64
+	answer    func()
+}
+
+func queueWithAnOpenMessage(t *testing.T, ctx context.Context) *openQueue {
+	t.Helper()
+	pool, _ := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
-	publisher := intakeTestClient(t)
-	const acknowledged, open, more = 5, 6, 3 * intakeMaxAckPending
-	durablePartWayThrough(t, ctx, publisher, acknowledged, 1)
-	position := deliveryDurable(t, publisher).AckFloor.Stream + 1
-	copies := startThreeCopies(t, testnats.URL(t))
-	process := newTakeOverProcess(t, pool, copies.url)
+	q := &openQueue{publisher: intakeTestClient(t)}
+	const acknowledged, open = 5, 6
+	durablePartWayThrough(t, ctx, q.publisher, acknowledged, 1)
+	q.position = deliveryDurable(t, q.publisher).AckFloor.Stream + 1
+	q.copies = startThreeCopies(t, testnats.URL(t))
+	q.process = newTakeOverProcess(t, pool, q.copies.url)
 	fake := newFakeGitHub(t)
 	held := make(chan struct{})
-	t.Cleanup(sync.OnceFunc(func() { close(held) }))
+	q.answer = sync.OnceFunc(func() { close(held) })
+	t.Cleanup(q.answer)
 	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		if r.PathValue("number") == fmt.Sprint(open) {
 			select {
@@ -378,50 +388,90 @@ func TestAProcessThatWaitedOutAnOldEndKeepsItsConsumerAtTheNextOne(t *testing.T)
 		}
 		w.WriteHeader(http.StatusNotFound)
 	})
-	process.intake.github = fake.newHoldingClient()
+	q.process.intake.github = fake.newHoldingClient()
+	return q
+}
 
-	copies.nameEnd(2, 0)
-	process.intake.attempt(ctx)
-	copies.nameEnd(0, 0)
-	process.intake.attempt(ctx)
-	kept := deliveryDurable(t, publisher)
-	if kept == nil || kept.Config.OptStartSeq != position {
-		t.Fatalf("control: the process that waited out the old end left the consumer %+v, want it created at %d", kept, position)
-	}
-	copies.storeLaterFrom(position + 1)
-	var last uint64
-	for number := open + 1; number <= open+more; number++ {
-		last = publishMergedPullRequest(t, publisher, number)
+func (q *openQueue) handlePastTheOpenMessage(t *testing.T, ctx context.Context) (last *natsgo.ConsumerInfo) {
+	t.Helper()
+	var end uint64
+	for number := 100; number < 100+3*intakeMaxAckPending; number++ {
+		end = publishMergedPullRequest(t, q.publisher, number)
 	}
 	handled := func() bool {
-		info := deliveryDurable(t, publisher)
-		return info != nil && info.Delivered.Stream == last && info.NumAckPending == 1 && info.AckFloor.Stream == position-1
+		info := deliveryDurable(t, q.publisher)
+		return info != nil && info.Delivered.Stream == end && info.NumAckPending == 1 && info.AckFloor.Stream == q.position-1
 	}
 	waitFor(t, handled, func() string {
-		return fmt.Sprintf("the process has not handled each message past the open one at %d: %s", position, consumerState(publisher))
+		return fmt.Sprintf("the process has not handled each message past the open one at %d: %s", q.position, consumerState(q.publisher))
 	})
-
 	stopped, cancel := context.WithCancel(ctx)
 	cancel()
-	process.intake.StopDelivering(stopped)
-	process.intake.subject = ""
-	waitFor(t, func() bool { return !deliveryDurable(t, publisher).PushBound }, func() string {
-		return "the process never let its consumer go: " + consumerState(publisher)
+	q.process.intake.StopDelivering(stopped)
+	q.process.intake.subject = ""
+	waitFor(t, func() bool { return !deliveryDurable(t, q.publisher).PushBound }, func() string {
+		return "the process never let its consumer go: " + consumerState(q.publisher)
 	})
-	delivered := deliveryDurable(t, publisher).Delivered.Consumer
-	copies.nameEnd(position+2, pastServerClocks)
-	process.intake.attempt(ctx)
-	if process.delivers() != "" {
-		t.Fatalf("the take-over on an old end among the handled messages delivers from %q, want nothing changed: %v", process.delivers(), logs())
+	return deliveryDurable(t, q.publisher)
+}
+
+func TestAProcessThatWaitedOutAnOldEndKeepsItsConsumerAtTheNextOne(t *testing.T) {
+	t.Parallel()
+	logs, ctx := captureIntakeLogs(t), testwait.Context(t)
+	q := queueWithAnOpenMessage(t, ctx)
+	q.copies.nameEnd(2, 0)
+	q.process.intake.attempt(ctx)
+	q.copies.nameEnd(0, 0)
+	q.process.intake.attempt(ctx)
+	if kept := deliveryDurable(t, q.publisher); kept == nil || kept.Config.OptStartSeq != q.position {
+		t.Fatalf("control: the process that waited out the old end left the consumer %+v, want it created at %d", kept, q.position)
 	}
-	copies.nameTrueEnd()
-	process.intake.attempt(ctx)
-	after := deliveryDurable(t, publisher)
-	if process.delivers() == "" || after == nil || !after.PushBound || !after.Created.Equal(kept.Created) {
+	q.copies.storeLaterFrom(q.position + 1)
+	kept := q.handlePastTheOpenMessage(t, ctx)
+
+	q.copies.nameEnd(q.position+2, pastServerClocks)
+	q.process.intake.attempt(ctx)
+	if q.process.delivers() != "" {
+		t.Fatalf("the take-over on an old end among the handled messages delivers from %q, want nothing changed: %v", q.process.delivers(), logs())
+	}
+	q.copies.nameTrueEnd()
+	q.process.intake.attempt(ctx)
+	after := deliveryDurable(t, q.publisher)
+	if q.process.delivers() == "" || after == nil || !after.PushBound || !after.Created.Equal(kept.Created) {
 		t.Fatalf("the take-over left the consumer %+v, want the one created at %s kept: %v", after, kept.Created, logs())
 	}
-	if again := after.Delivered.Consumer - delivered; again > 1 {
-		t.Errorf("the take-over had %d messages delivered again, want the open one alone: %s", again, consumerState(publisher))
+	if again := after.Delivered.Consumer - kept.Delivered.Consumer; again > 1 {
+		t.Errorf("the take-over had %d messages delivered again, want the open one alone: %s", again, consumerState(q.publisher))
+	}
+}
+
+func TestATakeOverAfterALossPastItsPositionHandsOutEachMessageStoredSince(t *testing.T) {
+	t.Parallel()
+	logs, ctx := captureIntakeLogs(t), testwait.Context(t)
+	q := queueWithAnOpenMessage(t, ctx)
+	q.process.intake.attempt(ctx)
+	before := q.handlePastTheOpenMessage(t, ctx)
+	handed, end := before.Delivered.Stream, q.position+2
+
+	q.copies.nameEnd(end, 0)
+	q.process.intake.attempt(ctx)
+	if got := deliveryDurable(t, q.publisher); q.process.delivers() != "" || got == nil || !got.Created.Equal(before.Created) {
+		t.Fatalf("the take-over on the end %d, before the last message %d that the consumer was handed, left %s, want nothing changed: %v", end, handed, consumerState(q.publisher), logs())
+	}
+	q.copies.storeLaterFrom(end + 1)
+	q.copies.nameTrueEnd()
+	q.process.intake.attempt(ctx)
+	created := deliveryDurable(t, q.publisher)
+	if created == nil || !created.PushBound || created.Created.Equal(before.Created) || created.Config.OptStartSeq != q.position {
+		t.Fatalf("after the loss the take-over left the consumer %+v, want a new one at the position %d: %v", created, q.position, logs())
+	}
+	if got := errorLines(logs(), consumernames.DispatchDeliveryDurable, map[string]uint64{"handed_seq": handed, "created_at": q.position}); got != 1 {
+		t.Errorf("the take-over wrote %d ERROR lines that name the last message %d it was handed and the chosen start %d, want 1: %v", got, handed, q.position, logs())
+	}
+	q.answer()
+	awaitEverythingAcknowledged(t, q.publisher)
+	if got, want := deliveryDurable(t, q.publisher).Delivered.Consumer, handed-q.position+1; got < want {
+		t.Errorf("the new consumer delivered %d messages, want each of the %d from the position on, those stored since the loss among them", got, want)
 	}
 }
 
@@ -544,11 +594,11 @@ func TestACIIntakeAfterARealLossStartsAtTheFirstMessageOfTheStream(t *testing.T)
 				t.Fatalf("move the position past the stream's end: %v", err)
 			}
 			direct, copies := r.url, r.throughThreeCopies()
-			copies.storeLaterFrom(1)
 			lane, client := r.newLane(cievidence.NotificationsDurable)
 			if hold := lane.tryBind(t.Context()); hold != nil || r.laneDurable(cievidence.NotificationsDurable) != nil {
 				t.Fatalf("the first take-over after the loss bound, want nothing changed before a second answer: %s", r.logs.String())
 			}
+			copies.storeLaterFrom(1)
 			last := held
 			for i := 0; row.grows && last <= fetched; i++ {
 				last = r.publishDelivery(contracts.GithubCIRepair, fmt.Sprintf("since-%d", i), repairOfARead)
