@@ -6,6 +6,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1550,9 +1552,54 @@ func TestEngineeringRolePodEnrollment(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(github.Close)
+	const checkoutHost = "github.com"
+	const checkoutPath = "/acme-org/checkout.git/info/refs"
+	const checkoutTokenValue = "ghs_fixture_engineering_checkout"
+	const checkoutResponse = "001e# service=git-upload-pack\n0000"
 	github.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
 		Installations: map[string]int64{"acme-org": 7}, Repositories: map[string][]string{"acme-org": {"checkout"}},
+		Token: checkoutTokenValue,
 	}).Answer)
+	origin, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{checkoutHost}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(origin.Close)
+	origin.AnswerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
+		if seen.Method != http.MethodGet || seen.Path != checkoutPath || r.URL.Query().Get("service") != "git-upload-pack" {
+			w.WriteHeader(http.StatusNotFound)
+			return true
+		}
+		if seen.Header.Get("Authorization") != "Bearer "+checkoutTokenValue {
+			w.WriteHeader(http.StatusUnauthorized)
+			return true
+		}
+		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+		_, _ = w.Write([]byte(checkoutResponse))
+		return true
+	})
+	dir := t.TempDir()
+	upstreamCA := filepath.Join(dir, "upstream-ca.pem")
+	writeWhole(t, upstreamCA, string(origin.Authority().CertificatePEM()))
+	releaseCA, err := proxyrulestest.NewAuthority("Engineering fixture Airlock release CA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	certFile, keyFile, err := releaseCA.WriteFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, leafPEM, err := releaseCA.Leaf([]string{"localhost"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKeyDER, err := x509.MarshalPKCS8PrivateKey(leaf.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listenerCert, listenerKey := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+	writeWhole(t, listenerCert, string(leafPEM))
+	writeWhole(t, listenerKey, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: leafKeyDER})))
 	secrets := &requesterStore{path: filepath.Join(t.TempDir(), "memory-secrets.json"), rows: []memory.Secret{
 		requesterRow("CHECKOUT_APP", policy.OwnerShared, policy.TierAgent, policytest.TypeValue(policy.TypeGitHubApp), map[string]string{
 			policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: "acme-org",
@@ -1560,7 +1607,9 @@ func TestEngineeringRolePodEnrollment(t *testing.T) {
 	}}
 	secrets.write(t)
 	profiles := profilesFile(t, `{"profiles":[
-		{"name":"GITHUB_READ","source":"CHECKOUT_APP","github":{"accounts":["acme-org"],"permissions":{"contents":"read","metadata":"read"},"value":"token"}},
+		{"name":"GITHUB_READ","source":"CHECKOUT_APP","tier":"agent",
+		 "github":{"accounts":["acme-org"],"permissions":{"contents":"read","metadata":"read"},"value":"token"},
+		 "proxy":{"hosts":["github.com"],"headers":["Authorization"]}},
 		{"name":"GITHUB_ADMIN_READ","source":"CHECKOUT_APP","github":{"accounts":["acme-org"],"permissions":{"contents":"read","metadata":"read"},"value":"token"}}
 	]}`)
 	binary, giveUp := brokerGivingUp(t)
@@ -1577,16 +1626,36 @@ func TestEngineeringRolePodEnrollment(t *testing.T) {
 		"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader, "BROKER_DIRECTORY_URL=" + startPodPersonDirectory(t),
 		"BROKER_MANAGED_PERSON_PODS=" + string(settings),
 		"BROKER_PROFILES_FILE=" + profiles, "BROKER_AIRLOCK_TEST_GITHUB_API_BASE=" + github.URL(),
+		"BROKER_AIRLOCK_PROXY_URL=http://127.0.0.1:13381", "BROKER_AIRLOCK_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_AIRLOCK_TLS_LISTEN_ADDR=127.0.0.1:0", "BROKER_AIRLOCK_TLS_CERT_FILE=" + listenerCert,
+		"BROKER_AIRLOCK_TLS_KEY_FILE=" + listenerKey, "BROKER_AIRLOCK_CA_CERT_FILE=" + certFile,
+		"BROKER_AIRLOCK_CA_KEY_FILE=" + keyFile, "BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE=" + upstreamCA,
+		"BROKER_AIRLOCK_TEST_RESOLVE=" + checkoutHost + "=" + origin.Addr(), "BROKER_AIRLOCK_TEST_DIAL_ALLOW=" + checkoutHost + ":443",
 		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience, "BROKER_EXCHANGE_K8S_ISSUER=" + podPersonCluster,
 	}, startFakeGoogle(t).env()...)})
 	base, cli := "http://"+broker.Addr, buildAgentSecrets(t)
 	tokenFile, keyDir := filepath.Join(t.TempDir(), "checkout-token"), filepath.Join(t.TempDir(), "keys")
 	writeWhole(t, tokenFile, checkoutToken)
+	listener := broker.AwaitRecord(t, "airlock TLS proxy listening", nil)
+	addr, _ := listener["addr"].(string)
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatalf("read the fixture TLS listener port: %v", err)
+	}
+	proxyURL := "https://" + net.JoinHostPort("localhost", port)
+	runWithProxy := func(t *testing.T, proxy string, args ...string) (int, string, string) {
+		t.Helper()
+		env := slices.DeleteFunc(agentSecretsEnv(base, keyDir), func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return name == "CIPHER_AIRLOCK_TLS_URL" || strings.HasSuffix(strings.ToLower(name), "_proxy")
+		})
+		result := runAtStart(t, "agent-secrets "+strings.Join(args, " "), cli,
+			append(env, "AGENT_SECRETS_POD_PROOF_TOKEN_FILE="+tokenFile, "CIPHER_AIRLOCK_TLS_URL="+proxy), args...)
+		return result.exit, result.stdout, result.stderr
+	}
 	run := func(args ...string) (int, string, string) {
 		t.Helper()
-		result := runAtStart(t, "agent-secrets "+strings.Join(args, " "), cli,
-			append(agentSecretsEnv(base, keyDir), "AGENT_SECRETS_POD_PROOF_TOKEN_FILE="+tokenFile), args...)
-		return result.exit, result.stdout, result.stderr
+		return runWithProxy(t, proxyURL, args...)
 	}
 	args := []string{"enroll", "--pod", "--pod-token-file", tokenFile, "--out", keyDir}
 	if code, stdout, stderr := run(append(slices.Clone(args), "--service", "fixture-launcher")...); code == 0 ||
@@ -1621,9 +1690,21 @@ func TestEngineeringRolePodEnrollment(t *testing.T) {
 	if grant.State != "granted" || grant.GrantID == nil {
 		t.Fatalf("Engineering role checkout request = %s; want a grant", stdout)
 	}
-	if code, _, stderr := run("GITHUB_READ=FIXTURE_TOKEN", "--target", "acme-org/checkout", "--", "sh", "-c", `test -n "$FIXTURE_TOKEN"`); code != 0 {
-		t.Fatalf("Engineering role checkout exited %d with stderr %q", code, stderr)
-	}
+	t.Run("proxied checkout needs the TLS route", func(t *testing.T) {
+		if code, _, stderr := runWithProxy(t, "", "GITHUB_READ=FIXTURE_TOKEN", "--target", "acme-org/checkout", "--", "true"); code == 0 || !strings.Contains(stderr, "CIPHER_AIRLOCK_TLS_URL") || len(origin.Requests()) != 0 {
+			t.Fatalf("checkout without its TLS route exited %d with stderr %q; want refusal before reaching GitHub", code, stderr)
+		}
+	})
+	t.Run("proxied checkout with current Pod proof", func(t *testing.T) {
+		code, stdout, stderr := runWithProxy(t, proxyURL, "GITHUB_READ=FIXTURE_TOKEN", "--target", "acme-org/checkout", "--", "sh", "-c",
+			`test -n "$HTTPS_PROXY" && exec curl --fail --silent --show-error --max-time 15 --noproxy "" --proxy "$HTTPS_PROXY" -H "Authorization: Bearer $FIXTURE_TOKEN" "$1"`,
+			"checkout", "https://"+checkoutHost+checkoutPath+"?service=git-upload-pack")
+		seen := origin.Requests()
+		if code != 0 || stdout != checkoutResponse || len(seen) != 1 || authorizationOf(seen) != "Bearer "+checkoutTokenValue ||
+			seen[0].Header.Get(oauthwire.ManagedPodProofHeader) != "" {
+			t.Fatalf("proxied checkout exited %d and reached GitHub %d times with stderr %q; want the ref advertisement and only the minted token", code, len(seen), stderr)
+		}
+	})
 	if !slices.ContainsFunc(github.Requests(), func(r proxyrulestest.Request) bool {
 		return r.Method == http.MethodPost && strings.HasSuffix(r.Path, "/access_tokens")
 	}) {
