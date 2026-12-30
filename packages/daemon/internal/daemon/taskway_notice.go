@@ -44,7 +44,7 @@ type taskNoticeState struct {
 }
 
 func (s *taskNoticeState) due(now time.Time) bool {
-	return !s.done && (s.sent == 0 || !now.Before(s.nextAt))
+	return !s.done && !now.Before(s.nextAt)
 }
 
 // taskwayNotices tells the agent of a run that a task waits for it. A launcher of an agent run never
@@ -106,7 +106,9 @@ func (n *taskwayNotices) shorten(token claim.Token) {
 			continue
 		}
 		held.gap = taskNoticeFirstRepeat
-		held.nextAt = now.Add(taskNoticeFirstRepeat)
+		if soon := now.Add(taskNoticeFirstRepeat); soon.Before(held.nextAt) {
+			held.nextAt = soon
+		}
 	}
 	n.mu.Unlock()
 	select {
@@ -152,7 +154,7 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 		switch {
 		case taskCustodyRefusal(err), dispatchForbidden(err):
 			n.refusals.note(n.log, row.TaskLaunch, err)
-			n.later(token, row.TaskLaunch)
+			n.askLater(token, row.TaskLaunch)
 			continue
 		case err != nil:
 			return err
@@ -210,20 +212,12 @@ func (n *taskwayNotices) finished(token claim.Token, launch claim.TaskLaunch) {
 	}
 }
 
-// later counts one more notice of the launch, or one more refusal of it, and lets the time to the next
-// one grow.
-func (n *taskwayNotices) later(token claim.Token, launch claim.TaskLaunch) {
+func (n *taskwayNotices) askLater(token claim.Token, launch claim.TaskLaunch) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	state, ok := n.told[token][launch]
-	if !ok {
-		return
+	if state, ok := n.told[token][launch]; ok {
+		state.nextAt = n.now().Add(taskNoticeFirstRepeat)
 	}
-	state.sent++
-	if state.sent > 1 {
-		state.gap = min(state.gap*2, taskNoticeLongest)
-	}
-	state.nextAt = n.now().Add(state.gap)
 }
 
 func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row store.SavedTaskLaunch) error {
@@ -231,11 +225,13 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 		return fmt.Errorf("the daemon cannot tell %s of its task without a session sender", row.Session)
 	}
 	n.mu.Lock()
-	_, ok := n.told[token][row.TaskLaunch]
-	n.mu.Unlock()
+	state, ok := n.told[token][row.TaskLaunch]
 	if !ok {
+		n.mu.Unlock()
 		return nil
 	}
+	n.mu.Unlock()
+
 	payload, err := json.Marshal(taskWaitingNotice{Kind: "task-waiting", Issue: row.Issue, Task: row.Task,
 		Attempt: row.Attempt, Launch: row.Launch})
 	if err != nil {
@@ -247,6 +243,12 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 	key := fmt.Sprintf("legion-task-waiting/%s/%s/%d/%d", row.Issue, row.Attempt, row.Launch, now.UnixNano())
 	err = n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project),
 		Text: text, Payload: string(payload), IdempotencyKey: key, LiveOnly: true})
-	n.later(token, row.TaskLaunch)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	state.sent++
+	if state.sent > 1 {
+		state.gap = min(state.gap*2, taskNoticeLongest)
+	}
+	state.nextAt = now.Add(state.gap)
 	return err
 }

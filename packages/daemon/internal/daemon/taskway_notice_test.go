@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -123,31 +124,52 @@ func TestAPassAsksDispatchNothingAboutALaunchWhoseNoticeIsNotDue(t *testing.T) {
 	}
 }
 
-func TestDispatchIsAskedEverMoreRarelyAboutALaunchThatItRefused(t *testing.T) {
+func TestDispatchIsAskedLessOftenAboutALaunchThatItRefused(t *testing.T) {
 	t.Parallel()
-	for name, refused := range map[string]*dispatch.Error{
-		"another session holds it": {Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN"},
-		"it is not current":        {Status: http.StatusConflict, Code: "TASK_LAUNCH_NOT_CURRENT"},
+	const passes = 120
+	for name, tc := range map[string]struct {
+		err         error
+		least, most int
+	}{
+		"another session holds it": {&dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN"}, 10, passes / 4},
+		"its inputs are not ready": {&dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_STALE"}, 10, passes / 4},
+		"it does not exist yet":    {&dispatch.Error{Status: http.StatusNotFound, Code: "RUN_NOT_FOUND"}, 10, passes / 4},
+		"Dispatch does not answer": {errors.New("connection refused"), passes, passes},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newNoticeRigOf(t)
-			rig.authority.err = refused
-			for end := rig.at.Add(10 * time.Minute); rig.at.Before(end); rig.at = rig.at.Add(taskNoticePace) {
+			rig.authority.err = tc.err
+			for range passes {
 				rig.pass()
+				rig.at = rig.at.Add(taskNoticePace)
 			}
-			if rig.authority.asked < 2 || rig.authority.asked > 6 {
-				t.Fatalf("Dispatch was asked %d times in ten minutes, want the gaps of a notice", rig.authority.asked)
+			if asked := rig.authority.asked; asked < tc.least || asked > tc.most {
+				t.Fatalf("Dispatch was asked %d times in %d passes, want %d to %d", asked, passes, tc.least, tc.most)
 			}
-
 			rig.authority.err = nil
-			rig.notices.shorten(rig.token)
-			rig.at = rig.at.Add(taskNoticeFirstRepeat)
+			rig.at = rig.at.Add(30 * time.Second)
 			rig.pass()
 			if len(rig.sent) != 1 {
-				t.Fatalf("the agent got %d notices half a minute after its turn ended, want one: Dispatch takes the launch again", len(rig.sent))
+				t.Fatalf("the agent got %d notices half a minute after Dispatch took its launch, want one", len(rig.sent))
 			}
 		})
+	}
+}
+
+func TestTurnsThatEndSoonAfterEachOtherDoNotHoldTheFirstNoticeBack(t *testing.T) {
+	t.Parallel()
+	rig := newNoticeRigOf(t)
+	rig.authority.err = &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_STALE"}
+	rig.pass()
+	rig.authority.err = nil
+	for range 3 {
+		rig.at = rig.at.Add(20 * time.Second)
+		rig.notices.shorten(rig.token)
+		rig.pass()
+	}
+	if len(rig.sent) != 1 {
+		t.Fatalf("a turn ended every 20 seconds, and the agent got %d notices of its task in a minute, want one", len(rig.sent))
 	}
 }
 

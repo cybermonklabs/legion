@@ -246,7 +246,7 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 	var current store.SavedTaskLaunch
 	var text *report.SavedTaskText
 	var found bool
-	var forbidden error
+	var forbidden, unread error
 	for _, row := range open {
 		word, err := authority.TaskLaunchText(ctx, row.TaskLaunch, ask.Session, row.TaskLaunchProof)
 		switch {
@@ -258,7 +258,8 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 			forbidden = err
 			continue
 		case err != nil:
-			return wait("Dispatch did not answer about this task. Ask again.")
+			unread = err
+			continue
 		case !word.Eligible:
 			continue
 		case found:
@@ -271,10 +272,12 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 		}
 		current, text, found = row, word.TaskText, true
 	}
-	if !found && forbidden != nil {
-		return wait("Dispatch refused this start of your task, and asking again does not change that. " +
-			"Tell your architect, then end your turn. You get a message when a task waits for you. The refusal: " +
-			storetext.FarSideError(forbidden.Error()))
+	switch {
+	case !found && forbidden != nil:
+		return wait("Dispatch refused this start of your task. Tell your architect why, then end your turn and do not ask again in it. " +
+			"You get a message when a task waits for you. The refusal: " + storetext.FarSideError(forbidden.Error()))
+	case unread != nil:
+		return wait("Dispatch did not answer about this task. Ask again.")
 	}
 	if !found {
 		c, held := claimOf(token)

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -28,11 +29,35 @@ func TestAForbiddenStartTaskNamesDispatchsRefusal(t *testing.T) {
 	if !strings.Contains(answer.Reason, refused.Code) || !strings.Contains(answer.Reason, refused.Message) {
 		t.Fatalf("the agent hears %q, want Dispatch's code and words", answer.Reason)
 	}
-	if strings.Contains(answer.Reason, "Ask again") {
-		t.Fatalf("the agent is sent to ask about a refused launch again: %q", answer.Reason)
+	if strings.Contains(answer.Reason, "Ask again") || !strings.Contains(answer.Reason, "architect") {
+		t.Fatalf("the agent hears %q, want it sent to its architect, and not to ask about a refused launch again", answer.Reason)
 	}
 	if strings.Count(logged.String(), refused.Message) != 1 {
 		t.Fatalf("Dispatch's refusal was not logged once: %s", logged.String())
+	}
+}
+
+func TestTheAgentHearsOfARefusalAlsoWhenDispatchDoesNotAnswerAboutAnotherLaunch(t *testing.T) {
+	t.Parallel()
+	const words = "the binding does not hold this launch"
+	refused := startTaskLaunchRow(mustClaimToken(t, startTaskIssue, claim.RoleImplementer), startTaskSession, startTaskGeneration)
+	other := refused
+	other.Launch, other.BindingID = 2, "binding-2"
+	for name, rows := range map[string][]store.SavedTaskLaunch{
+		"the refusal comes first": {refused, other},
+		"the refusal comes last":  {other, refused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			authority := &startTaskAuthority{eligible: true, current: rows, errOf: map[string]error{
+				refused.BindingID: &dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN", Message: words},
+				other.BindingID:   errors.New("connection refused"),
+			}}
+			answer := newStartTaskRig(t, workingClaim(), true, startTaskLaunches{rows: rows}, authority).ask(t, startTaskGeneration, startTaskSession)
+			if answer.State != shimwire.StartTaskWait || !strings.Contains(answer.Reason, words) {
+				t.Fatalf("got the answer %+v, want wait with the words of the refusal", answer)
+			}
+		})
 	}
 }
 
