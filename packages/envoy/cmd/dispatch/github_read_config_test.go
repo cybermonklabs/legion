@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"maps"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -126,8 +129,8 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 	malformedTokenFile := writeFile(t, "malformed-projected-token", "pod-hostname")
 	const contents, distinctProfile = "DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE", "EXAMPLE_GITHUB_CONTENTS"
 	for _, row := range []struct {
-		name, want, first string
-		settings          map[string]string
+		name, want, first, unset string
+		settings                 map[string]string
 	}{
 		{
 			name:     "merge bot on",
@@ -176,6 +179,76 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 			settings: map[string]string{"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": malformedTokenFile},
 			want:     "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: invalid\n" + contents + ": invalid\n",
 			first:    contents,
+		},
+		{
+			name:     "refused broker address beside a malformed projection",
+			settings: map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example/path", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": malformedTokenFile, contents: distinctProfile},
+			want:     "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: invalid\nDISPATCH_AGENT_SECRETS_URL: invalid\n",
+			first:    "DISPATCH_AGENT_SECRETS_URL",
+		},
+		{
+			name:     "refused broker address beside no projection",
+			settings: map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example/path", contents: distinctProfile},
+			unset:    "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE",
+			want:     "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: required\nDISPATCH_AGENT_SECRETS_URL: invalid\n",
+			first:    "DISPATCH_AGENT_SECRETS_URL",
+		},
+		{
+			name:     "missing broker beside a malformed projection",
+			settings: map[string]string{"DISPATCH_AGENT_SECRETS_URL": "", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": malformedTokenFile, contents: distinctProfile},
+			want:     "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: invalid\nDISPATCH_AGENT_SECRETS_URL: required\n",
+			first:    "DISPATCH_AGENT_SECRETS_URL",
+		},
+		{
+			name:     "missing broker beside no projection",
+			settings: map[string]string{"DISPATCH_AGENT_SECRETS_URL": "", contents: distinctProfile},
+			unset:    "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE",
+			want:     "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: required\nDISPATCH_AGENT_SECRETS_URL: required\n",
+			first:    "DISPATCH_AGENT_SECRETS_URL",
+		},
+		{
+			name:     "no reader beside a refused broker address and no projection",
+			settings: map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example/path", "DISPATCH_GITHUB_READ_BROKER_PROFILE": "", "DISPATCH_GITHUB_READ_REPOSITORY": "", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "", contents: ""},
+			unset:    "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE",
+			want:     "DISPATCH_AGENT_SECRETS_URL: invalid\n",
+			first:    "DISPATCH_AGENT_SECRETS_URL",
+		},
+		{
+			name:     "no reader beside no broker and no projection",
+			settings: map[string]string{"DISPATCH_AGENT_SECRETS_URL": "", "DISPATCH_GITHUB_READ_BROKER_PROFILE": "", "DISPATCH_GITHUB_READ_REPOSITORY": "", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "", contents: ""},
+			unset:    "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE",
+		},
+		{
+			name:     "only a refused target beside an untrusted API",
+			settings: map[string]string{"DISPATCH_GITHUB_API_BASE": "http://example.invalid", "DISPATCH_AGENT_SECRETS_URL": "", "DISPATCH_MERGE_WINDOW_REPOS": "", "DISPATCH_GITHUB_READ_BROKER_PROFILE": "", "DISPATCH_GITHUB_READ_REPOSITORY": "not-a-repository", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "", contents: ""},
+			unset:    "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE",
+			want:     "DISPATCH_GITHUB_READ_BROKER_PROFILE: required\nDISPATCH_GITHUB_READ_BROKER_SERVICE: required\nDISPATCH_GITHUB_READ_REPOSITORY: invalid\n",
+			first:    "DISPATCH_GITHUB_READ_BROKER_PROFILE",
+		},
+		{
+			name:     "only a refused target and service beside a malformed projection",
+			settings: map[string]string{"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": malformedTokenFile, "DISPATCH_GITHUB_READ_BROKER_PROFILE": "", "DISPATCH_GITHUB_READ_REPOSITORY": "not-a-repository", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "bad/service", contents: distinctProfile},
+			want:     "DISPATCH_GITHUB_READ_BROKER_PROFILE: required\nDISPATCH_GITHUB_READ_BROKER_SERVICE: invalid\nDISPATCH_GITHUB_READ_REPOSITORY: invalid\n",
+			first:    "DISPATCH_GITHUB_READ_BROKER_PROFILE",
+		},
+		{
+			name:     "only a refused target beside a writing window",
+			settings: map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=print", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=4", "DISPATCH_MERGE_WINDOW_CI_GATE": comparisonTestRepo, "DISPATCH_AGENT_SECRETS_URL": "", "DISPATCH_GITHUB_READ_BROKER_PROFILE": "", "DISPATCH_GITHUB_READ_REPOSITORY": "not-a-repository", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "", contents: ""},
+			unset:    "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE",
+			want:     "DISPATCH_GITHUB_READ_BROKER_PROFILE: required\nDISPATCH_GITHUB_READ_BROKER_SERVICE: required\nDISPATCH_GITHUB_READ_REPOSITORY: invalid\n",
+			first:    "DISPATCH_GITHUB_READ_BROKER_PROFILE",
+		},
+		{
+			name:     "only a refused target beside Contents without a window",
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "", "DISPATCH_GITHUB_READ_BROKER_PROFILE": "", "DISPATCH_GITHUB_READ_REPOSITORY": "not-a-repository", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "", contents: distinctProfile},
+			want:     "DISPATCH_GITHUB_READ_BROKER_PROFILE: required\nDISPATCH_GITHUB_READ_BROKER_SERVICE: required\nDISPATCH_GITHUB_READ_REPOSITORY: invalid\n" + contents + ": invalid\n",
+			first:    "DISPATCH_GITHUB_READ_BROKER_PROFILE",
+		},
+		{
+			name:     "only a refused target beside Contents with NATS disabled",
+			settings: map[string]string{"DISPATCH_NATS_DISABLED": "1", "DISPATCH_MERGE_WINDOW_WORKER_URL": "", "DISPATCH_GITHUB_READ_BROKER_PROFILE": "", "DISPATCH_GITHUB_READ_REPOSITORY": "not-a-repository", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "", contents: distinctProfile},
+			want:     "DISPATCH_GITHUB_READ_BROKER_PROFILE: required\nDISPATCH_GITHUB_READ_BROKER_SERVICE: required\nDISPATCH_GITHUB_READ_REPOSITORY: invalid\n" + contents + ": invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
 			name:     "malformed merge bot mode with distinct Contents",
@@ -465,6 +538,7 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 				contents:                                    comparisonTestProfile,
 			}
 			maps.Copy(settings, row.settings)
+			delete(settings, row.unset)
 			code, out, errOut := runReleaseCommand(t, settings, "config", "check")
 			boot, _, found := collectConfig(bootEnvironment(settings), nil)
 			_, served := resolveBootConfig(bootEnvironment(settings))
@@ -472,7 +546,7 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 				if code != 0 || out != "config check: OK\n" || errOut != "" {
 					t.Errorf("config check: exit %d, stdout %q, stderr %q; want exit 0 and only the OK line", code, out, errOut)
 				}
-				if boot.ResultsGitHubTokenSource == nil || (boot.MergeWindowContentsTokens != nil) != (settings[contents] != "") || served != nil {
+				if (boot.ResultsGitHubTokenSource != nil) != (settings["DISPATCH_GITHUB_READ_BROKER_PROFILE"] != "") || (boot.MergeWindowContentsTokens != nil) != (settings[contents] != "") || served != nil {
 					t.Errorf("reader configured = %v, Contents reader configured = %v, serving boot error = %v; want the requested readers and a boot",
 						boot.ResultsGitHubTokenSource != nil, boot.MergeWindowContentsTokens != nil, served)
 				}
@@ -506,6 +580,64 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 	}
 	if got := calls.Load(); got != 0 {
 		t.Errorf("config check and boot made %d broker, GitHub, worker or database connections, want none", got)
+	}
+}
+
+// The token file is a FIFO whose writer gets through only once a reader opens it, so the row with
+// an accepted address shows that a read is seen.
+func TestAServingBootReadsNoTokenFileBesideARefusedBrokerAddress(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, url, refused string
+		reads              bool
+	}{
+		{name: "refused address", url: "https://broker.example/path", refused: "DISPATCH_AGENT_SECRETS_URL="},
+		{name: "accepted address", url: "https://broker.example", refused: "configure the broker-backed GitHub comparison reader: ", reads: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fifo := filepath.Join(t.TempDir(), "projected-token.fifo")
+			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+				t.Fatalf("mkfifo: %v", err)
+			}
+			opened := make(chan error, 1)
+			go func() {
+				f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+				opened <- err
+				if err == nil {
+					_, _ = f.WriteString("pod-hostname")
+					_ = f.Close()
+				}
+			}()
+			t.Cleanup(func() {
+				if r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+					_ = r.Close()
+				}
+			})
+			_, err := resolveBootConfig(bootEnvironment(map[string]string{
+				"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
+				"DISPATCH_GITHUB_READ_REPOSITORY":           comparisonTestRepo,
+				"DISPATCH_GITHUB_READ_BROKER_SERVICE":       comparisonTestService,
+				"DISPATCH_AGENT_SECRETS_URL":                row.url,
+				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": fifo,
+			}))
+			if err == nil || !strings.HasPrefix(err.Error(), row.refused) {
+				t.Errorf("serving boot refused with %v, want the refusal that starts %q", err, row.refused)
+			}
+			select {
+			case err := <-opened:
+				if err != nil {
+					t.Fatalf("open the FIFO to write: %v", err)
+				}
+				if !row.reads {
+					t.Error("the serving boot read the token file after it refused the broker's address")
+				}
+			default:
+				if row.reads {
+					t.Error("the serving boot read no token file beside an accepted address")
+				}
+			}
+		})
 	}
 }
 
@@ -548,14 +680,16 @@ func TestGitHubComparisonReaderConfigCheckRefusesMixedCredentialModes(t *testing
 	tokenFile := writeFile(t, "projected-token", comparisonPodToken("example-reader"))
 	_, pem := githubtest.Key(t)
 	for _, row := range []struct {
-		name, appID, wantProblem string
-		app, reader              bool
-		settings                 map[string]string
+		name, appID, pem, wantProblem string
+		app, reader                   bool
+		settings                      map[string]string
 	}{
 		{name: "App only", app: true},
 		{name: "reader only", reader: true},
 		{name: "both modes", app: true, reader: true, wantProblem: "DISPATCH_GITHUB_READ_BROKER_PROFILE: conflict\n"},
-		{name: "App refused before repair", app: true, reader: true, appID: "invalid-app-id", wantProblem: "DISPATCH_APP_ID: invalid\n"},
+		{name: "App ID refused", app: true, reader: true, appID: "invalid-app-id",
+			wantProblem: "DISPATCH_APP_ID: invalid\nDISPATCH_GITHUB_READ_BROKER_PROFILE: conflict\n"},
+		{name: "App key refused", app: true, reader: true, pem: "not a key", wantProblem: "DISPATCH_APP_PEM_B64: invalid\n"},
 		{name: "both modes beside malformed merge bot mode", app: true, reader: true,
 			settings:    map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=bogus"},
 			wantProblem: "DISPATCH_GITHUB_READ_BROKER_PROFILE: conflict\nDISPATCH_MERGE_BOT_MODES: invalid\n"},
@@ -565,15 +699,15 @@ func TestGitHubComparisonReaderConfigCheckRefusesMixedCredentialModes(t *testing
 		{name: "reader only beside malformed mode", reader: true,
 			settings:    map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=bogus"},
 			wantProblem: "DISPATCH_MERGE_BOT_MODES: invalid\n"},
-		{name: "App refused beside malformed mode", app: true, reader: true, appID: "invalid-app-id",
+		{name: "App ID refused beside malformed mode", app: true, reader: true, appID: "invalid-app-id",
 			settings:    map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=bogus"},
-			wantProblem: "DISPATCH_APP_ID: invalid\nDISPATCH_MERGE_BOT_MODES: invalid\n"},
+			wantProblem: "DISPATCH_APP_ID: invalid\nDISPATCH_GITHUB_READ_BROKER_PROFILE: conflict\nDISPATCH_MERGE_BOT_MODES: invalid\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			settings := map[string]string{"DISPATCH_GITHUB_API_BASE": upstream.URL, "XDG_CONFIG_HOME": home}
 			if row.app {
 				settings["DISPATCH_APP_CLIENT_ID"] = "Iv1.app-config-check"
-				settings["DISPATCH_APP_PEM_B64"] = pem
+				settings["DISPATCH_APP_PEM_B64"] = cmp.Or(row.pem, pem)
 				settings["DISPATCH_APP_ID"] = row.appID
 			}
 			if row.reader {
