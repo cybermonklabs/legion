@@ -3,10 +3,13 @@
 package checks_test
 
 import (
+	"encoding/json"
+	"net/http"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // TestAResultsReadListsOnlyTheSubjectsRepository: the fork's own pull request acme/widgets#70 is
@@ -114,4 +117,97 @@ func assertCreditedAtH1(t *testing.T, r *parentMatrixRig, want int) {
 		r.Issue, apitest.EachHeadH1).Scan(&credited); err != nil || credited != want {
 		t.Fatalf("control: %d rows at H1 are credited to %s (%v), want %d", credited, r.Issue, err, want)
 	}
+}
+
+// TestAForkScopedReadListsTheForkWhereTheListenerHoldsNoRecordBesideAnOpenParent: a check whose
+// ci_repo names the fork, at H1, where the parent's pull request acme-upstream/widgets#70, keyed
+// under the installed parent with the fork as its head's repository, is open, and the fork's own
+// pull request acme/widgets#71 is merged. Main matched the scope by a row's own repository, so it
+// decided the check at #71 and listed the fork's check runs once. This branch also matches #70 by
+// its head's repository, decides the check at the open #70, and reads the listener's record of the
+// fork: where the listener holds it, the read asks GitHub nothing (fewer requests than main, the
+// same answer); where it holds none, the read lists the fork's check runs once and answers as main.
+// The control is the same read without #70, main's rows: it lists the fork once in both cases.
+//
+// Mutant: no fallback (mainScopedListings returns nil), so with no record the read lists nothing
+// and answers from the absent record, not from GitHub's runs.
+func TestAForkScopedReadListsTheForkWhereTheListenerHoldsNoRecordBesideAnOpenParent(t *testing.T) {
+	t.Parallel()
+	check := apitest.CheckStatesBlock("unit", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`" ci_repo="`+matrixFork+`"`, "The fork runs the unit job.")
+	read := func(t *testing.T, parentRow, recorded bool) (line string, fork, parent int) {
+		t.Helper()
+		r, github := newPreSwitchParentRig(t, check, true, map[string][]map[string]any{
+			matrixFork:   {apitest.CompletedRun(902, apitest.CheckStatesJob, "failure")},
+			matrixParent: {apitest.CompletedRun(901, apitest.CheckStatesJob, "success")},
+		})
+		testserver.SetDefaultRepository(t, r.Handler, apitest.CiJobProject, matrixFork)
+		apitest.WriteHead(t, r.Database, matrixFork, 71, apitest.EachHeadH1, "merged", r.Issue)
+		credited := 1
+		if parentRow {
+			apitest.WriteHead(t, r.Database, matrixParent, 70, apitest.EachHeadH1, "open", r.Issue)
+			r.Exec(t, `update pull_request_heads set head_repo = $2, head_repo_id = $3, issue_key = $4 where repo = $1 and number = 70`,
+				matrixParent, matrixFork, apitest.TestRepositoryIDOf(matrixFork), r.Issue)
+			credited = 2
+		}
+		if recorded {
+			r.Listener.Webhook("acme", "widgets", 71, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "failure", apitest.CiRunCompletedAt)
+		}
+		assertCreditedAtH1(t, r, credited)
+		line, made := subjectLineAtH1(t, r, github, "unit")
+		return line, githubRequestsTo(made, "/repos/"+matrixFork+"/commits/"+apitest.EachHeadH1+"/check-runs"),
+			githubRequestsTo(made, "/repos/"+matrixParent+"/commits/"+apitest.EachHeadH1+"/check-runs")
+	}
+	for _, recorded := range []bool{true, false} {
+		name := "the listener holds no record"
+		if recorded {
+			name = "the listener holds the fork's record"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mainLine, mainFork, mainParent := read(t, false, recorded)
+			if mainFork != 1 || mainParent != 0 {
+				t.Fatalf("control: main's rows listed the fork %d times and the parent %d times, want 1 and 0", mainFork, mainParent)
+			}
+			line, fork, parent := read(t, true, recorded)
+			want := 1
+			if recorded {
+				want = 0
+			}
+			if fork != want || parent != 0 {
+				t.Errorf("the read listed the fork's check runs %d times and the parent's %d times, want %d and 0", fork, parent, want)
+			}
+			if line != mainLine {
+				t.Errorf("the check reads %q, main's rows read %q", line, mainLine)
+			}
+		})
+	}
+}
+
+// subjectLineAtH1 reads r's results once and gives check blockID's answer at its subject at H1,
+// whichever row that is, and the requests GitHub took during the read.
+func subjectLineAtH1(t *testing.T, r *parentMatrixRig, github *githubtest.Counter, blockID string) (string, []githubtest.Request) {
+	t.Helper()
+	before := len(github.Requests())
+	response := apitest.DispatchRequest(t, r.route, http.MethodGet, "/api/v1/issues/"+r.Issue+"/results", nil, "alice")
+	made := github.Requests()[before:]
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the results of %s: status=%d body=%s", r.Issue, response.Code, response.Body.String())
+	}
+	var read parentEachHeadAnswer
+	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+		t.Fatalf("decode the results of %s: %v", r.Issue, err)
+	}
+	for _, check := range read.Checks {
+		if check.BlockID != blockID {
+			continue
+		}
+		for index := range check.PassStands.Subjects {
+			if subject := &check.PassStands.Subjects[index]; subject.Basis.Commit == apitest.EachHeadH1 {
+				return routeLine(subject, check.PassStands.Answer, check.PassStands.Reason), made
+			}
+		}
+		return routeLine(nil, check.PassStands.Answer, check.PassStands.Reason), made
+	}
+	t.Fatalf("the results of %s hold no check %s", r.Issue, blockID)
+	return "", nil
 }

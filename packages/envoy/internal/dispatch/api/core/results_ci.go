@@ -160,6 +160,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 				}
 				p.reason, p.unordered = compared.reason, compared.unordered
 				p.heads, p.listings = ciHeadsOf(compared.subjects)
+				p.mainListings = compared.mainListings
 			}
 			if generation == reader.fills.generation {
 				break
@@ -170,6 +171,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 	headIndex := make(map[ciRecordReadKey]int)
 	names := make(map[string]struct{})
 	ordinaryHeads := make(map[ciHeadKey]bool)
+	unrecordedHeads := make(map[ciHeadKey]bool)
 	var bridgeSubjects map[ciHeadKey]CheckStateHead
 	for _, p := range proved {
 		if slices.ContainsFunc(p.check.Results, func(result displaymodel.CheckResult) bool { return result.CIAbsent }) {
@@ -239,13 +241,20 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 		// A record lists GitHub's check runs where main lists them: in the ordinary CI repository of
 		// a pull request row the check is decided at (p.listings). Another row at the same commit,
 		// such as a merged fork's pull request beside the parent's open one, reads its stored record.
+		// Where main decided a scoped check at another row (p.mainListings), such as the fork's merged
+		// pull request beside the parent's open one whose head is the fork's commit, the record lists
+		// only where the listener holds none of it (withUnrecordedHeads).
 		for index, head := range p.heads {
 			subject := ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)
 			for _, record := range p.records[index] {
 				key := record.readKey()
-				if record.ordinary && !p.fallbackHeads[subject] && !cichecks.IsWholeSuiteJob(p.name) &&
-					p.listings.lists(subject, record.CommitRepo()) {
-					ordinaryHeads[key.head] = true
+				if record.ordinary && !p.fallbackHeads[subject] && !cichecks.IsWholeSuiteJob(p.name) {
+					switch {
+					case p.listings.lists(subject, record.CommitRepo()):
+						ordinaryHeads[key.head] = true
+					case p.mainListings.lists(subject, record.CommitRepo()):
+						unrecordedHeads[key.head] = true
+					}
 				}
 				if _, held := headIndex[key]; !held {
 					headIndex[key] = len(heads)
@@ -267,7 +276,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, asked, gate, bridgeSubjects)
 		gate.ListenerHeads = len(heads)
 	default:
-		atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, asked, ordinaryHeads, listenerPulls)
+		atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, asked, ordinaryHeads, unrecordedHeads, listenerPulls)
 	}
 	if err != nil {
 		return nil, err
@@ -744,20 +753,21 @@ func CiRecordedSelectionInput(recorded ciRecordedHead, ciMap cichecks.Map, names
 		RunsWhole: recorded.RunsWhole, Repo: head.CommitRepo(), Place: ciHeadPlace(head)}, byID
 }
 
-func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, issueKey string, records []ciRecordSelection, asked []string, ordinaryHeads map[ciHeadKey]bool, recordPulls CiRecordPullRequests) ([]ciAtHead, error) {
+func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, issueKey string, records []ciRecordSelection, asked []string, ordinaryHeads, unrecordedHeads map[ciHeadKey]bool, recordPulls CiRecordPullRequests) ([]ciAtHead, error) {
 	atHeads, ciMaps, _, err := s.ciAtHeadsOf(ctx, reader.at, records, nil)
 	if err != nil {
 		return atHeads, nil
 	}
+	attributed, err := reader.attributedHeads(ctx, issueKey)
+	if err != nil {
+		return nil, err
+	}
+	ordinaryHeads = s.withUnrecordedHeads(ctx, records, attributed, ordinaryHeads, unrecordedHeads, recordPulls)
 	heads := make([]delivery.NewestHead, len(records))
 	for index, record := range records {
 		heads[index] = record.NewestHead
 	}
 	reads := s.readCIHeads(ctx, heads, asked, ciMaps, ordinaryHeads)
-	attributed, err := reader.attributedHeads(ctx, issueKey)
-	if err != nil {
-		return nil, err
-	}
 	var wholeReads []delivery.CIWholeRead
 	primaryReads := make(map[ciHeadKey]bool)
 	for index, head := range heads {
@@ -818,6 +828,45 @@ func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, is
 	}
 	reader.wholeReads = wholeReads
 	return atHeads, nil
+}
+
+// withUnrecordedHeads is ordinaryHeads with each head of unrecorded whose listener record the read
+// cannot take: none held at the head's pull requests, a failed read, or no CI bucket. Those heads
+// list GitHub's check runs, once each (readCIHeads), as main listed them where it decided the check
+// at another row (mainScopedListings); a head whose record the listener holds reads it and asks
+// GitHub nothing. The listener reads ask GitHub nothing.
+func (s *Server) withUnrecordedHeads(ctx context.Context, records []ciRecordSelection, attributed []delivery.AttributedHead, ordinaryHeads, unrecordedHeads map[ciHeadKey]bool, recordPulls CiRecordPullRequests) map[ciHeadKey]bool {
+	if len(unrecordedHeads) == 0 {
+		return ordinaryHeads
+	}
+	listed := maps.Clone(ordinaryHeads)
+	if listed == nil {
+		listed = make(map[ciHeadKey]bool)
+	}
+	probed := make(map[ciHeadKey]bool)
+	for _, record := range records {
+		head := record.NewestHead
+		key := ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)
+		if !record.ordinary || !unrecordedHeads[key] || listed[key] || probed[key] {
+			continue
+		}
+		probed[key] = true
+		rows := slices.DeleteFunc(slices.Clone(attributed), func(row delivery.AttributedHead) bool {
+			return !strings.EqualFold(row.Repo, head.CommitRepo()) && !record.choice.HasPull(row.Repo, row.Number)
+		})
+		pulls := ciPullsAt(head, rows)
+		numbers := ciRecordNumbers(pulls.numbers, CheckStateHead{PullRequests: recordPulls[key]})
+		owner, repo, err := refs.SplitGitHubRepo(head.CommitRepo())
+		if err != nil || s.Deps.CIRecords == nil {
+			listed[key] = true
+			continue
+		}
+		reads, err := ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, numbers, head.HeadSHA)
+		if err != nil || !CiRecordedHeadOf(reads).Found {
+			listed[key] = true
+		}
+	}
+	return listed
 }
 
 func ciOrdinaryRepo(row delivery.AttributedHead) string {
@@ -1440,6 +1489,7 @@ type provedCI struct {
 	scope         string
 	heads         []delivery.NewestHead
 	listings      ciListings
+	mainListings  ciListings
 	records       [][]ciRecordSelection
 	fallbackHeads map[ciHeadKey]bool
 	reason        string

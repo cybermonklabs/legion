@@ -506,16 +506,19 @@ func checkStatesListenerRecordAt(ctx context.Context, records delivery.CIRecords
 		state, found := held[pr.Number]
 		settled := found && state.RunsWhole && state.HoldsEverySuite()
 		row := checkStatePRRow{repo: pr.RowRepo, number: pr.Number}
-		if row.repo != "" && !strings.EqualFold(row.repo, head.Repo) && pr.WholeRead != head.Sha {
-			scope := pr.ScopedRead
+		// A row keyed under another repository holds a scoped read per record repository, beside
+		// its own whole read, as main held a whole read on each of the rows it kept: each is asked
+		// and answered on its own.
+		if row.repo != "" && !strings.EqualFold(row.repo, head.Repo) {
+			scope := pr.ScopedReads.Of(record)
 			webhookAt := state.WebhookAt
 			if state.Webhook && webhookAt == 0 {
 				webhookAt = state.LastEventAt
 			}
 			switch {
 			case scope.Repo != "" && !scope.Done:
-				if settled && strings.EqualFold(scope.Repo, record) {
-					whole.clear = append(whole.clear, checkStateAnsweredRead{checkStatePRRow: row, asks: pr.WholeAsks, recordRepo: scope.Repo})
+				if settled {
+					whole.clear = append(whole.clear, checkStateAnsweredRead{checkStatePRRow: row, asks: scope.Asks, recordRepo: scope.Repo})
 				}
 			case !settled && needsRead && (scope.Repo == "" || webhookAt > scope.WebhookAt):
 				whole.ask = append(whole.ask, row)

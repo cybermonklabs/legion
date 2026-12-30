@@ -378,7 +378,7 @@ func TestACIReconcileReadsAMixedCaseForkAsMainDid(t *testing.T) {
 			t.Fatalf("ask a scoped whole read of %s#%d in %s: %v", parent, forked.number, webhook, err)
 		}
 		var key string
-		if err := h.pool.QueryRow(h.ctx, `select coalesce(ci_read_whole_scoped->>'repo', '') from pull_request_heads where repo = $1 and number = $2`,
+		if err := h.pool.QueryRow(h.ctx, `select coalesce((select string_agg(k, ',' order by k) from jsonb_object_keys(ci_read_whole_scoped) k), '') from pull_request_heads where repo = $1 and number = $2`,
 			parent, forked.number).Scan(&key); err != nil || key != strings.ToLower(webhook) {
 			t.Fatalf("control: the scoped read is keyed %q (%v), want %q", key, err, strings.ToLower(webhook))
 		}
@@ -393,7 +393,9 @@ func TestACIReconcileReadsAMixedCaseForkAsMainDid(t *testing.T) {
 			t.Parallel()
 			want, got := mainRun(t, spellings.asked, spellings.webhook), branchRun(t, spellings.asked, spellings.webhook)
 			for i := range want.passes {
-				if len(want.passes[i].lookups) == 0 || !want.passes[i].spellings[spellings.asked] {
+				// The App client keeps an installation it looked up, so only main's first pass looks
+				// one up; each pass reads GitHub under the asked spelling.
+				if (i == 0 && len(want.passes[i].lookups) == 0) || !want.passes[i].spellings[spellings.asked] {
 					t.Fatalf("control: main's pass %d looked up %v and named %v, want a read of %s", i+1, want.passes[i].lookups, want.passes[i].spellings, spellings.asked)
 				}
 				if !reflect.DeepEqual(got.passes[i], want.passes[i]) {
@@ -411,5 +413,107 @@ func TestACIReconcileReadsAMixedCaseForkAsMainDid(t *testing.T) {
 				t.Errorf("the branch keeps the fork's record of #%d under %v, main under %v", forked.number, got.records, want.records)
 			}
 		})
+	}
+}
+
+// An installed parent's pull request whose head is the fork's commit, which this branch keeps as
+// one row under the parent (head_repo the fork, a CI repair that names the fork beside the parent),
+// is repaired in both repositories in one pass, as main repaired the two rows it kept for that pull
+// request: the parent-keyed row and the fork-keyed row, each with its own whole read. The row holds
+// its own whole read (the parent) and a scoped whole read of the fork at once, and the pass lists
+// each repository's check runs once, writes each repository's record, and answers both requests.
+// The control is main's two rows, each asked a whole read, read in the same one pass: each
+// repository's check runs listed once and both requests cleared. The branch sends GitHub no more
+// requests in the pass than main does.
+//
+// Mutant: a scoped read waits while the row's own whole read stands (one scoped read per row,
+// 28dc6f5e): the pass lists the parent alone, and the fork's check runs wait for a later pass.
+func TestACIReconcileRepairsBothRepositoriesOfAParentsForkHeadInOnePass(t *testing.T) {
+	t.Parallel()
+	const parent, parentID = "acme-upstream/widgets", 4343
+	pull := fakePull{number: 22422, sha: fmt.Sprintf("%040x", 22422)}
+	type outcome struct {
+		listed   map[string]int
+		requests int
+		records  map[string]bool
+	}
+	harnessOf := func(t *testing.T) *harness {
+		h := newHarness(t, verdictAppID)
+		h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+		h.github.setRepository(parent, parent, parentID)
+		h.github.setCheckRuns(gitHubRepository, pull.sha, atHead(gitHubRepository, pull.sha, checkRun(1, "ci", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")))
+		h.github.setCheckRuns(parent, pull.sha, atHead(parent, pull.sha, checkRun(2, "ci", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")))
+		return h
+	}
+	outcomeOf := func(h *harness, from int) outcome {
+		o := outcome{listed: map[string]int{}, requests: h.github.count() - from, records: map[string]bool{}}
+		for _, repository := range []string{parent, gitHubRepository} {
+			o.listed[repository] = len(h.github.sincePath(from, "/repos/"+repository+"/commits/"+pull.sha+"/check-runs"))
+			o.records[repository] = h.stateAt(repository, pull.number, pull.sha) != nil
+		}
+		return o
+	}
+	wholeAsked := func(t *testing.T, h *harness, repository string) string {
+		t.Helper()
+		var sha *string
+		if err := h.pool.QueryRow(h.ctx, `select ci_read_whole_sha from pull_request_heads where repo = $1 and number = $2`, repository, pull.number).Scan(&sha); err != nil {
+			t.Fatalf("read the whole-read request of %s#%d: %v", repository, pull.number, err)
+		}
+		if sha == nil {
+			return ""
+		}
+		return *sha
+	}
+
+	mainH := harnessOf(t)
+	for _, repository := range []string{parent, gitHubRepository} {
+		mainH.seedHead(repository, pull.number, pull.sha, "open", mainH.databaseTime(time.Hour))
+	}
+	if err := delivery.RequestCIWholeReads(mainH.ctx, mainH.pool, []delivery.CIWholeRead{
+		{Repo: parent, Number: int(pull.number), SHA: pull.sha}, {Repo: gitHubRepository, Number: int(pull.number), SHA: pull.sha},
+	}); err != nil {
+		t.Fatalf("control: ask whole reads of both of main's rows: %v", err)
+	}
+	from := mainH.github.count()
+	mainH.pass()
+	want := outcomeOf(mainH, from)
+	if want.listed[parent] != 1 || want.listed[gitHubRepository] != 1 || !want.records[parent] || !want.records[gitHubRepository] {
+		t.Fatalf("control: main's one pass listed check runs %v and kept records %v, want each repository listed once and recorded", want.listed, want.records)
+	}
+	for _, repository := range []string{parent, gitHubRepository} {
+		if got := wholeAsked(t, mainH, repository); got != "" {
+			t.Fatalf("control: after main's pass %s#%d still asks a whole read at %.7s", repository, pull.number, got)
+		}
+	}
+
+	h := harnessOf(t)
+	h.seedHead(parent, pull.number, pull.sha, "open", h.databaseTime(time.Hour))
+	h.exec(`update pull_request_heads set head_repo = $3, head_repo_id = $4, pull_request_id = $2,
+			ci_fork_repair = jsonb_build_object('repo', lower($3), 'spelling', $3::text, 'sha', head_sha, 'pull_id', $2::bigint, 'only_fork', false)
+		where repo = $1 and number = $2`, parent, pull.number, gitHubRepository, repositoryID)
+	if err := delivery.RequestCIWholeReads(h.ctx, h.pool, []delivery.CIWholeRead{{Repo: parent, Number: int(pull.number), SHA: pull.sha}}); err != nil {
+		t.Fatalf("ask the parent's whole read of %s#%d: %v", parent, pull.number, err)
+	}
+	if err := delivery.RequestScopedCIWholeReads(h.ctx, h.pool, []delivery.ScopedCIWholeRead{{
+		CIWholeRead: delivery.CIWholeRead{Repo: parent, Number: int(pull.number), SHA: pull.sha}, RecordRepo: gitHubRepository, WebhookAt: 1,
+	}}); err != nil {
+		t.Fatalf("ask a scoped whole read of %s#%d in %s: %v", parent, pull.number, gitHubRepository, err)
+	}
+	from = h.github.count()
+	h.pass()
+	got := outcomeOf(h, from)
+	if !reflect.DeepEqual(got.listed, want.listed) || !reflect.DeepEqual(got.records, want.records) {
+		t.Errorf("the branch's one pass listed check runs %v and kept records %v; main's listed %v and kept %v", got.listed, got.records, want.listed, want.records)
+	}
+	if got.requests > want.requests {
+		t.Errorf("the branch's pass sent GitHub %d requests, main's %d", got.requests, want.requests)
+	}
+	if asked := wholeAsked(t, h, parent); asked != "" {
+		t.Errorf("after the pass %s#%d still asks its own whole read at %.7s, want it cleared", parent, pull.number, asked)
+	}
+	var done string
+	if err := h.pool.QueryRow(h.ctx, `select coalesce(ci_read_whole_scoped->lower($3::text)->>'done', '') from pull_request_heads where repo = $1 and number = $2`,
+		parent, pull.number, gitHubRepository).Scan(&done); err != nil || done != "true" {
+		t.Errorf("after the pass the scoped read of %s on %s#%d is done=%q (%v), want answered", gitHubRepository, parent, pull.number, done, err)
 	}
 }

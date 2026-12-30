@@ -1,5 +1,6 @@
--- A scoped whole CI read carries its repository, head and request generation.
--- Once answered, it keeps the webhook watermark that the automatic read covered.
+-- Scoped whole CI reads, one per repository: a jsonb object keyed by the lowercased repository,
+-- each entry carrying its head, its own request count and, once answered, the webhook watermark
+-- that the automatic read covered.
 set local lock_timeout = '3s';
 alter table pull_request_heads
     add column ci_read_whole_scoped jsonb,

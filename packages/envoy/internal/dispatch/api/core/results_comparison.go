@@ -89,13 +89,16 @@ type comparisonKey struct {
 const NoCommitNamed = ""
 
 type comparison struct {
-	bases        []model.CheckBasis
-	branchMerge  mergeAnswer
-	linked       []model.CheckBasis
-	reason       string
-	unread       string
-	mergeUnread  string
-	subjects     []headSubject
+	bases       []model.CheckBasis
+	branchMerge mergeAnswer
+	linked      []model.CheckBasis
+	reason      string
+	unread      string
+	mergeUnread string
+	subjects    []headSubject
+	// mainListings is, for a check scoped to a repository, the listings main made where this read's
+	// subjects differ from main's (mainScopedListings); nil elsewhere.
+	mainListings ciListings
 	unordered    bool
 	headReadErr  error
 	ci           map[ciHeadKey]*model.CheckCI

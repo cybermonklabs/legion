@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -32,10 +33,39 @@ type unreadHead struct {
 	readCarried bool
 	wholeAsked  bool
 	wholeAsks   int64
-	wholeRepo   string
+	scoped      []scopedRead
 	expired     bool
 	via         string
 	recordRepo  string
+	openPass    bool
+}
+
+// scopedRead is one unanswered scoped whole read of a row: its key (the lowercased repository),
+// the repository as the row spells it (ScopedCIReadRepo), and its own count of requests.
+type scopedRead struct {
+	key, repo string
+	asks      int64
+}
+
+// whole reports whether h carries a whole read: its own (ci_read_whole_sha) or a scoped one.
+func (h unreadHead) whole() bool { return h.wholeAsked || len(h.scoped) > 0 }
+
+// splitScoped splits h's scoped reads into those its own read answers, which name the repository
+// that read lists (read_via, else its ordinary CI record repository), and the others, each read on
+// its own in the same pass, as main read each of the rows this row stands for.
+func (h unreadHead) splitScoped() (own, others []scopedRead) {
+	repo := h.via
+	if repo == "" {
+		repo = h.ordinaryRecordRepo()
+	}
+	for _, read := range h.scoped {
+		if strings.EqualFold(read.repo, repo) || read.key == strings.ToLower(repo) {
+			own = append(own, read)
+		} else {
+			others = append(others, read)
+		}
+	}
+	return own, others
 }
 
 const (
@@ -43,12 +73,14 @@ const (
 		and h.ci_read_version is not distinct from h.ci_head_version
 		and coalesce(h.ci_read_version, 0) > 0)`
 	wholeReadVia     = `(h.ci_read_whole_sha = h.head_sha and h.read_via is not null)`
-	wholeReadPending = `(h.ci_read_whole_sha is not distinct from h.head_sha or coalesce(` + delivery.PendingScopedCIRead + `, false))`
-	scopedReadVia    = `(` + delivery.PendingScopedCIRead + ` and h.ci_read_whole_scoped->>'repo' <> lower(h.repo))`
+	wholeReadPending = `(h.ci_read_whole_sha is not distinct from h.head_sha or ` + delivery.PendingScopedCIRead + `)`
+	scopedReadVia    = `exists (select 1 from unnest(` + delivery.PendingScopedCIReadsOf("e.key", "text") + `) k where k <> lower(h.repo))`
 	headsQuerySelect = `
 	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
-	  ` + wholeReadPending + `, h.ci_read_whole_asks, coalesce(h.ci_record_expires_at <= now(), false),
-	  case when ` + delivery.PendingScopedCIRead + ` then ` + delivery.ScopedCIReadRepo + ` else '' end,
+	  h.ci_read_whole_sha is not distinct from h.head_sha, h.ci_read_whole_asks, coalesce(h.ci_record_expires_at <= now(), false),
+	  ` + delivery.PendingScopedCIReadsOf("e.key", "text") + `,
+	  ` + delivery.PendingScopedCIReadsOf(delivery.ScopedCIReadRepo("e.key"), "text") + `,
+	  ` + delivery.PendingScopedCIReadsOf("(e.value->>'asks')::bigint", "bigint") + `,
 	  case when ` + wholeReadVia + ` then h.read_via else '' end,
 	  ` + delivery.CIOrdinaryRecordRepo + `
 	from pull_request_heads h
@@ -95,10 +127,19 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
+		var keys, repos []string
+		var asks []int64
 		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt,
-			&head.wholeAsked, &head.wholeAsks, &head.expired, &head.wholeRepo, &head.via, &head.recordRepo); err != nil {
+			&head.wholeAsked, &head.wholeAsks, &head.expired, &keys, &repos, &asks, &head.via, &head.recordRepo); err != nil {
 			return nil, err
 		}
+		if len(keys) != len(repos) || len(keys) != len(asks) {
+			return nil, fmt.Errorf("the scoped whole reads of %s#%d came back as %d keys, %d repositories and %d counts", head.repo, head.number, len(keys), len(repos), len(asks))
+		}
+		for i := range keys {
+			head.scoped = append(head.scoped, scopedRead{key: keys[i], repo: repos[i], asks: asks[i]})
+		}
+		head.openPass = stamped
 		heads = append(heads, head)
 	}
 	return heads, rows.Err()
@@ -475,10 +516,17 @@ func (r *Reconciler) clearWholeRead(ctx context.Context, head unreadHead) {
 }
 
 func finishWholeRead(ctx context.Context, tx pgx.Tx, head unreadHead) error {
-	if head.wholeRepo != "" {
-		return delivery.AnswerScopedCIWholeRead(ctx, tx, head.repo, head.number, head.sha, head.wholeRepo, head.wholeAsks)
+	if head.wholeAsked {
+		if err := delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha, head.wholeAsks); err != nil {
+			return err
+		}
 	}
-	return delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha, head.wholeAsks)
+	for _, read := range head.scoped {
+		if err := delivery.AnswerScopedCIWholeRead(ctx, tx, head.repo, head.number, head.sha, read.key, read.asks); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *Reconciler) Pass(ctx context.Context) {
@@ -567,10 +615,57 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 	return nil, ""
 }
 
+// takeUpHead reads head: its own read where main would read the row this row is keyed as, then each
+// scoped whole read of another repository it carries, in the same pass, as main read each of the
+// rows this row stands for. A head with no scoped read of another repository is read as before
+// (takeUpOwnHead).
 func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
-	if head.wholeRepo != "" && !strings.EqualFold(head.wholeRepo, head.ordinaryRecordRepo()) {
-		head.via = head.wholeRepo
+	own, others := head.splitScoped()
+	if len(others) == 0 {
+		return r.takeUpOwnHead(ctx, writer, head, c)
 	}
+	key := head.key()
+	var ownWait headWait
+	var ownWaits bool
+	// The pass lists this row for its own read where main listed its own row: every open head in a
+	// pass over open heads, else an unstamped head, one whose record expired, or one with its own
+	// whole read or a scoped read of its own repository.
+	if head.openPass || !head.stamped || head.wholeAsked || head.expired || len(own) > 0 {
+		ownHead := head
+		ownHead.scoped = own
+		if at := r.takeUpOwnHead(ctx, writer, ownHead, c); at != nil {
+			return at
+		}
+		ownWait, ownWaits = r.headWaits[key]
+	}
+	for _, read := range others {
+		if r.cutShort(ctx, c) {
+			break
+		}
+		via := head
+		via.via, via.wholeAsked, via.scoped = read.repo, false, []scopedRead{read}
+		if at := r.takeUpWholeReadVia(ctx, writer, via, c); at != nil {
+			r.keepOwnWait(key, ownWait, ownWaits)
+			return at
+		}
+	}
+	r.keepOwnWait(key, ownWait, ownWaits)
+	return nil
+}
+
+// keepOwnWait puts back the wait the row's own read left (held), where a read of another repository
+// in the same pass cleared it: main kept each row's wait apart, so a read of the fork's row that
+// lands does not end the wait of the parent's row that failed. A wait the other read left stays.
+func (r *Reconciler) keepOwnWait(key headKey, wait headWait, held bool) {
+	if _, still := r.headWaits[key]; held && !still {
+		remember(&r.headWaits, key, wait)
+	}
+}
+
+// takeUpOwnHead reads head in the repository its own read lists: read_via for a whole read through
+// it, else its ordinary CI record repository. It answers the scoped reads head carries, which name
+// that repository (splitScoped).
+func (r *Reconciler) takeUpOwnHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
 	if head.via != "" {
 		return r.takeUpWholeReadVia(ctx, writer, head, c)
 	}
@@ -587,7 +682,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.leftUnstamped(ctx, writer, head, false)
 		return nil
 	}
-	if carried && !head.readCarried && !head.wholeAsked && !head.expired {
+	if carried && !head.readCarried && !head.whole() && !head.expired {
 		c.recorded++
 		r.stampRead(ctx, writer, head, c.marks, first.Created, false)
 		return nil
@@ -703,7 +798,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			return nil
 		}
 	}
-	if head.wholeAsked && answer.workflowsUnread {
+	if head.whole() && answer.workflowsUnread {
 		c.failed++
 		if head.stamped {
 			r.leaveUnread(ctx, head)
@@ -723,7 +818,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		}
 		return nil
 	}
-	if head.wholeAsked {
+	if head.whole() {
 		if err := r.answerWholeRead(ctx, head); err != nil {
 			r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head it read whole, so its whole-read request stands",
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)

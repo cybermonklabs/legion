@@ -1415,7 +1415,7 @@ type AttributedHead struct {
 	CIOrdinaryRepo   string
 	CIReadWholeSHA   string
 	CIReadWholeAsks  int64
-	CIReadWholeScope ScopedCIReadState
+	CIReadWholeScope ScopedCIReads
 }
 
 // ApplicabilityBranch is the branch a check can name in the pull request's repository.
@@ -1867,7 +1867,7 @@ var headsAttributedQuery = `
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, repo) as merge_rank,
 		lower(head_repo) = lower(repo) and pull_request_head_in_repo(repo, number) as in_repo,
 		ci_ordinary_repo, coalesce(ci_read_whole_sha, ''), ci_read_whole_asks,
-		case when ` + CurrentScopedCIRead + ` then h.ci_read_whole_scoped end from (
+		` + CurrentScopedCIReads + ` from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at)
 			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, head_repo, merged_at, attribution_rule,
 			ci_ordinary_repo, ` + headCIReadWholeColumns + `
@@ -1974,7 +1974,7 @@ func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]Attribute
 	var heads []AttributedHead
 	for rows.Next() {
 		var head AttributedHead
-		var scope *ScopedCIReadState
+		var scope *ScopedCIReads
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
 			&head.LinkedRepo, &head.HeadRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo,
 			&head.CIOrdinaryRepo, &head.CIReadWholeSHA, &head.CIReadWholeAsks, &scope); err != nil {
