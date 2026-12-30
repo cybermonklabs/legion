@@ -213,7 +213,7 @@ func threadsTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/agents/{session_id}/messages", Name: "the unread ones", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				answered := tour.answeredMessage(t, tour.Issue(t))
+				answered := uuid.NewString() // INFRA-9347 plant: the step's own setup is removed
 				return TourRequest{
 					Path: map[string]string{"session_id": apitest.TourRecipient}, Query: url.Values{"unread": {"true"}}, As: alice,
 					Holds: TourHoldsItem("items", "id", answered),
