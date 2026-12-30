@@ -112,7 +112,7 @@ func (k *claudeKeeper) settleOpening(conversation string) error {
 		return k.markList(conversation, ompsessions.KeeperSourcesPath(found))
 	}
 	list, _, err := readList(k.sources.path)
-	if errors.Is(err, os.ErrNotExist) || err == nil && len(list) <= ompsessions.KeeperSourcesMaxBytes && bytes.HasPrefix(list, k.sources.seen) {
+	if errors.Is(err, os.ErrNotExist) || err == nil && bytes.HasPrefix(list, k.sources.seen) {
 		return nil
 	}
 	return k.markList(conversation, k.sources.path)
