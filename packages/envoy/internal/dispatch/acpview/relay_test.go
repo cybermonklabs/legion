@@ -28,9 +28,15 @@ func (r registration) Session(context.Context, string) (envoy.Session, error) {
 	return envoy.Session{Capabilities: r.words}, r.err
 }
 
+func over(conn *nats.Conn) Dial {
+	return func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+		return acprelay.Dial(ctx, conn, sessionID)
+	}
+}
+
 func overNATS(t *testing.T, conn *nats.Conn, r registration) *Source {
 	t.Helper()
-	source := New(OverRelay(conn, r), agentstream.NewNATS(conn), clocktest.Held())
+	source := New(OverRelay(over(conn), r), agentstream.NewNATS(conn), clocktest.Held())
 	t.Cleanup(source.Close)
 	return source
 }

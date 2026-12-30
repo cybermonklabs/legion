@@ -121,6 +121,10 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		cause = "timeout"
 		writeAgentInterruptNoAnswer(w, r, "the session did not answer the stop request in time. The turn may still stop.", cause)
 		return
+	case errors.Is(err, agentstream.ErrTooManyViews):
+		cause = "too_many_views"
+		core.WriteError(w, r, apicode.StreamUnavailable, tooManyViews)
+		return
 	case err != nil:
 		cause = "transport"
 		core.WriteError(w, r, apicode.StreamUnavailable, "the agent stream relay could not request a stop")

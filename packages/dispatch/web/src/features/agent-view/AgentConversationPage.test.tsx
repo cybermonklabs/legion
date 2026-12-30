@@ -118,6 +118,7 @@ import {
   NOT_ANSWERING_EMPTY_TEXT,
   NOT_ANSWERING_NOTICE,
   NOTHING_YET_TEXT,
+  TOO_MANY_VIEWS_TEXT,
 } from "./AgentConversationPage";
 import { useAgentWorkspace } from "./agent-workspace";
 import { liveViewsOf } from "./live-views";
@@ -1560,6 +1561,7 @@ const CONNECTION_LABELS = [
   "Connecting to the session",
   "Live",
   "Not answering",
+  "Too many open views",
   "Not in the session list",
   "Reconnecting",
   "This session's conversation is unavailable",
@@ -6580,6 +6582,38 @@ test("a session not answering the live view keeps the empty transcript's explana
   expect(screen.getByTitle("Connection to the session's conversation: Not answering")).toBeTruthy();
 });
 
+test("a view that waits because too many are open says so, and not that the session is silent", async () => {
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: false,
+  });
+  await screen.findByTestId("agent-thread-empty");
+  const socket = sockets.latest();
+  const wait = () =>
+    act(() =>
+      socket.receive({
+        type: "agent",
+        sub: agentSubscription(socket, SESSION),
+        event: "responder",
+        data: { reason: "too_many_views", responding: false, v: 1 },
+      })
+    );
+  wait();
+  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(TOO_MANY_VIEWS_TEXT);
+  expect(connectionStatus()).toEqual(["Too many open views"]);
+
+  view.respond(true);
+  expect(screen.queryByText(TOO_MANY_VIEWS_TEXT)).not.toBeInTheDocument();
+  expect(connectionStatus()).toEqual(["Live"]);
+
+  await view.storeThread(conversation);
+  await within(await screen.findByTestId("agent-thread")).findByText("Where is the dashboard?");
+  wait();
+  expect(screen.getByTestId("agent-silence-line").textContent).toBe(TOO_MANY_VIEWS_TEXT);
+});
+
 test("a session not answering the live view shows Dispatch's messages under a line that says so", async () => {
   const view = renderLiveView({
     agentState: {},
@@ -7114,9 +7148,7 @@ test("a pick for an agent over ACP is a request to change the setting and never 
   expect(held(picker("Model"))).toBe(true);
   expect(held(picker("Thinking level"))).toBe(true);
   answers[0]?.resolve();
-  await waitFor(() =>
-    expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument()
-  );
+  await waitFor(() => expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument());
   expect(held(picker("Model"))).toBe(false);
   expect(picker("Model").value).toBe("anthropic/model-a");
   view.frame(settingsFrame(3, { model: "custom/model@v2:high", settable: true }));
@@ -7127,9 +7159,7 @@ test("a pick for an agent over ACP is a request to change the setting and never 
     "Switching thinking level to high…"
   );
   answers[1]?.resolve();
-  await waitFor(() =>
-    expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument()
-  );
+  await waitFor(() => expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument());
   expect(changes.mock.calls.map(([session]) => session)).toEqual([SESSION, SESSION]);
   expect(asked).toEqual([
     { setting: "model", value: "custom/model@v2:high" },

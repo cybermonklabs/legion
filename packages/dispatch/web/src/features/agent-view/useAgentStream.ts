@@ -48,6 +48,7 @@ import { readRenderableFrame } from "./renderable-frame";
 
 export type AgentStreamStatus =
   | "connecting"
+  | "crowded"
   | "live"
   | "not-answering"
   | "reconnecting"
@@ -86,6 +87,7 @@ export interface AgentStreamState {
   readonly replays: number;
   readonly hasReplayOrCommands: boolean;
   readonly responding: boolean | undefined;
+  readonly crowded: boolean;
   readonly history: AgentHistoryView;
   readonly rowsSince: number | undefined;
   readonly pictureReports: PictureReadReports;
@@ -97,6 +99,7 @@ interface Heard {
   readonly replayedIds: ReadonlySet<string>;
   readonly replays: number;
   readonly responding: boolean | undefined;
+  readonly crowded: boolean;
   readonly answered: boolean;
   readonly refused: boolean;
   readonly history: AgentHistory;
@@ -106,6 +109,7 @@ const NOTHING_HEARD: Heard = {
   answered: false,
   conversation: EMPTY_CONVERSATION,
   conversationId: undefined,
+  crowded: false,
   history: EMPTY_HISTORY,
   replayedIds: new Set<string>(),
   refused: false,
@@ -116,7 +120,7 @@ const NOTHING_HEARD: Heard = {
 function streamStatus(heard: Heard, connection: LiveSocketConnection): AgentStreamStatus {
   if (heard.refused) return "unavailable";
   if (connection === "reconnecting") return "reconnecting";
-  if (heard.responding === false) return "not-answering";
+  if (heard.responding === false) return heard.crowded ? "crowded" : "not-answering";
   if (heard.answered) return "live";
   return "connecting";
 }
@@ -226,18 +230,19 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       if (replaced) handledUnwatchedThrough = next.seq;
       return replaced;
     };
-    const pauseForReplay = (responding: boolean, newSubscription = false) => {
+    const pauseForReplay = (responding: boolean, newSubscription = false, crowded = false) => {
       stopRead();
       update((previous) => {
         const history = pauseHistory(previous, newSubscription);
         if (
           previous.answered &&
           previous.responding === responding &&
+          previous.crowded === crowded &&
           history === previous.history
         ) {
           return previous;
         }
-        return { ...previous, answered: true, history, responding };
+        return { ...previous, answered: true, crowded, history, responding };
       });
     };
     const pauseAsNewSubscription = () => {
@@ -249,7 +254,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     };
     const subscribe = () =>
       scope.live.subscribeAgent(scope.sessionID, {
-        onResponder: ({ responding }) => pauseForReplay(responding),
+        onResponder: ({ reason, responding }) =>
+          pauseForReplay(responding, false, reason === "too_many_views"),
         onEnded: pauseAsNewSubscription,
         onReplay: (replay) => {
           if (
@@ -585,6 +591,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   );
   return {
     conversation: heard.conversation,
+    crowded: heard.responding === false && heard.crowded,
     hasReplayOrCommands: replays > 0 || heard.conversation.commands !== undefined,
     history: {
       control,

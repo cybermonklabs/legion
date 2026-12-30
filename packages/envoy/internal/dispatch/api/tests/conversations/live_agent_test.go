@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -272,6 +274,91 @@ func TestAgentStreamReportsASessionNobodyAnswersFor(t *testing.T) {
 	source.Publish(apitest.PlannerSessionID, agentstream.Frame(`{"v":1,"kind":"message","seq":1}`))
 	if data := client.AgentFrame(t, "agent", "frame"); data != `{"v":1,"kind":"message","seq":1}` {
 		t.Fatalf("the live frame's data is %s, want the published frame", data)
+	}
+}
+
+type crowdedSource struct {
+	*agentstream.Memory
+	crowded atomic.Bool
+}
+
+func (s *crowdedSource) err() error {
+	if s.crowded.Load() {
+		return fmt.Errorf("over the relay: %w", agentstream.ErrTooManyViews)
+	}
+	return nil
+}
+
+func (s *crowdedSource) Replay(ctx context.Context, sessionID string) (agentstream.Frame, error) {
+	if err := s.err(); err != nil {
+		return nil, err
+	}
+	return s.Memory.Replay(ctx, sessionID)
+}
+
+func (s *crowdedSource) History(context.Context, string, string) (agentstream.Frame, error) {
+	return nil, s.err()
+}
+
+func (s *crowdedSource) Interrupt(_, _ context.Context, _, _, _ string) (agentstream.Frame, error) {
+	return nil, s.err()
+}
+
+func (s *crowdedSource) Set(_ context.Context, _, _, _, _ string) error { return s.err() }
+
+func TestAViewPastTheLimitOfOpenViewsSaysSoAndOpensWhenThereIsRoom(t *testing.T) {
+	t.Parallel()
+	source := &crowdedSource{Memory: agentstream.NewMemory()}
+	source.crowded.Store(true)
+	source.SetResponder(apitest.PlannerSessionID, false)
+	fake := clocktest.New(time.Now())
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{AgentStream: source, Clock: fake}, nil)
+	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
+	client.SubscribeAgent(t, "agent", apitest.PlannerSessionID)
+	next := func(want string) {
+		t.Helper()
+		if data := client.AgentFrame(t, "agent", "responder"); data != want {
+			t.Fatalf("the page was told %s, want %s", data, want)
+		}
+	}
+	again := func() {
+		t.Helper()
+		at := fake.Now().Add(api.AgentStreamWatchIntervalForTest)
+		fake.AwaitArmedAt(t, "the view's next try", at)
+		fake.Set(at)
+	}
+	next(`{"v":1,"responding":false,"reason":"too_many_views"}`)
+	again()
+	source.crowded.Store(false)
+	again()
+	next(`{"v":1,"responding":false}`)
+	source.crowded.Store(true)
+	again()
+	next(`{"v":1,"responding":false,"reason":"too_many_views"}`)
+	source.SetReplay(apitest.PlannerSessionID, agentstream.Frame(`{"v":1,"kind":"late-replay"}`))
+	source.crowded.Store(false)
+	again()
+	next(`{"v":1,"responding":true}`)
+	if data := client.AgentFrame(t, "agent", "replay"); data != `{"v":1,"kind":"late-replay"}` {
+		t.Fatalf("the frame after the responder has data %s, want the session's replay", data)
+	}
+}
+
+func TestARequestPastTheLimitOfOpenViewsSaysThatNothingWasSent(t *testing.T) {
+	t.Parallel()
+	source := &crowdedSource{Memory: agentstream.NewMemory()}
+	source.crowded.Store(true)
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source})
+	agent := "/api/v2/agents/" + apitest.InterruptTestSession
+	for name, response := range map[string]*httptest.ResponseRecorder{
+		"a stop":       apitest.DispatchRequest(t, handler, http.MethodPost, agent+"/interrupts", map[string]string{"turn_id": "t1"}, "alice"),
+		"a setting":    pick(t, handler, "model", "opus"),
+		"earlier rows": apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2"+apitest.AgentHistoryPath+"?before=cursor", nil, "alice"),
+	} {
+		got := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
+		if response.Code != http.StatusServiceUnavailable || got.Code != "STREAM_UNAVAILABLE" || !strings.Contains(got.Error, "too many live views are open") {
+			t.Errorf("%s answered %d %s", name, response.Code, response.Body)
+		}
 	}
 }
 

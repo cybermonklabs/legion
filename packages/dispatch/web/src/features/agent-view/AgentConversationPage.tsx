@@ -113,6 +113,7 @@ function connectionPresence(dot: string, label: string): PresenceView {
 
 const STATUS: Record<Presence, PresenceView> = {
   connecting: connectionPresence(connectionDotConnecting, "Connecting to the session"),
+  crowded: connectionPresence(connectionDotFailed, "Too many open views"),
   live: connectionPresence(liveDotBg, "Live"),
   "not-answering": connectionPresence(connectionDotFailed, "Not answering"),
   "not-listed": {
@@ -155,6 +156,9 @@ export const NOT_ANSWERING_NOTICE = `${NOT_ANSWERING_WHY} No new turns arrive un
 
 export const NOT_ANSWERING_GAP_NOTICE = `${NOT_ANSWERING_WHY} Records may be missing. Nothing the session streams appears here until it answers.`;
 
+export const TOO_MANY_VIEWS_TEXT =
+  "Too many live views are open in Dispatch, so this one waits. New turns appear here when there is room.";
+
 export const MISSED_HEARTBEATS_TEXT =
   "This session has missed its heartbeats, so the live session list marks it unresponsive. It has not ended.";
 
@@ -174,19 +178,20 @@ const LIST_FACT_TEXT: Record<ListFact, string> = {
 
 function silenceTexts(
   relaySilent: boolean,
+  crowded: boolean,
   streamed: boolean,
   listFact: ListFact | undefined
 ): SilenceTexts | undefined {
   const listed = listFact === undefined ? undefined : LIST_FACT_TEXT[listFact];
   if (!relaySilent) return listed === undefined ? undefined : { empty: listed, notice: listed };
-  const notice = streamed ? NOT_ANSWERING_GAP_NOTICE : NOT_ANSWERING_NOTICE;
-  if (listed === undefined) {
-    return { empty: NOT_ANSWERING_EMPTY_TEXT, notice };
-  }
-  return {
-    empty: `${NOT_ANSWERING_EMPTY_TEXT} ${listed}`,
-    notice: `${notice} ${listed}`,
-  };
+  const { empty, notice } = crowded
+    ? { empty: TOO_MANY_VIEWS_TEXT, notice: TOO_MANY_VIEWS_TEXT }
+    : {
+        empty: NOT_ANSWERING_EMPTY_TEXT,
+        notice: streamed ? NOT_ANSWERING_GAP_NOTICE : NOT_ANSWERING_NOTICE,
+      };
+  if (listed === undefined) return { empty, notice };
+  return { empty: `${empty} ${listed}`, notice: `${notice} ${listed}` };
 }
 
 const MODE_ORDER: Record<MessageDeliveryMode, number> = { aside: 1, btw: 2, steer: 0 };
@@ -228,6 +233,7 @@ export function AgentConversationPage({
 
   const {
     conversation,
+    crowded,
     hasReplayOrCommands,
     history,
     pictureReports,
@@ -294,7 +300,12 @@ export function AgentConversationPage({
         ? "gone"
         : undefined;
   const shown = livePresence(status, listFact);
-  const texts = silenceTexts(responding === false, conversation.messages.length > 0, listFact);
+  const texts = silenceTexts(
+    responding === false,
+    crowded,
+    conversation.messages.length > 0,
+    listFact
+  );
   const settings = sessionSettingsView(conversation, responding, replays);
   const modes = useMemo(
     () => deliveryModes(current ? (agent?.capabilities ?? []) : DELIVERY_CAPABILITIES),
@@ -586,7 +597,9 @@ export function AgentConversationPage({
           commands={commands}
           conversation={conversation}
           empty={texts?.empty ?? NOTHING_YET_TEXT}
-          firstScreenReady={replays > 0 || status === "not-answering" || status === "unavailable"}
+          firstScreenReady={
+            replays > 0 || ["crowded", "not-answering", "unavailable"].includes(status)
+          }
           front={threadFront}
           history={history}
           lineHold={lineHold}

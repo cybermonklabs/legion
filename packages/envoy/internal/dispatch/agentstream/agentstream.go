@@ -35,6 +35,9 @@ type Source interface {
 
 var ErrNoResponder = errors.New("agent stream: no responder on the session's control subject")
 
+// ErrTooManyViews: Dispatch has as many live views open as it can, so nothing was sent to the session.
+var ErrTooManyViews = errors.New("agent stream: too many live views are open")
+
 var ErrNoAnswer = errors.New("agent stream: no answer before the deadline")
 
 // The settings that Source.Set changes.

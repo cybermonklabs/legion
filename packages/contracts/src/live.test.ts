@@ -90,7 +90,7 @@ const CLIENT_FRAME_KEYS = {
 const DELIVERY_RESUME_KEYS = allOf<keyof DeliveryLiveResume>()(["seq", "revs"]);
 const EVENTS_RESUME_KEYS = allOf<keyof EventsLiveResume>()(["since"]);
 const AGENT_EVENTS = allOf<LiveAgentFrame["event"]>()(["responder", "replay", "frame"]);
-const RESPONDER_KEYS = allOf<keyof AgentStreamResponder>()(["v", "responding"]);
+const RESPONDER_KEYS = allOf<Exclude<keyof AgentStreamResponder, "reason">>()(["v", "responding"]);
 const ENDED_REASONS = allOf<LiveEnded["reason"]>()(["behind", "dropped"]);
 const EVENT_KEYS = allOf<
   Exclude<keyof DispatchEvent, "question_document" | "ask_question_document">

@@ -108,8 +108,8 @@ func (s *server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 		return stream.SendWait(ctx, frame) == nil
 	}
 	replay := s.replayAgentStream(ctx, source, sessionID)
-	state := replay.state
-	if !send(agentEventResponder, responderEvent(state != replayNoResponder)) {
+	state, crowded := replay.state, replay.crowded
+	if !send(agentEventResponder, replay.responderEvent()) {
 		return
 	}
 	if len(replay.frame) > 0 && !send(agentEventReplay, replay.frame) {
@@ -136,6 +136,9 @@ func (s *server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 		case state == replayUnanswered && reply.state == replayNoResponder:
 			_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
 			return false
+		case reply.state == state && reply.crowded != crowded:
+			crowded = reply.crowded
+			return send(agentEventResponder, reply.responderEvent())
 		case reply.state <= state:
 			return true
 		}

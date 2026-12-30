@@ -67,6 +67,9 @@ func (s *server) createAgentSetting(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
 		writeAgentInterruptNoAnswer(w, r, "the session did not answer the change in time. The setting may still change.", cause)
+	case errors.Is(err, agentstream.ErrTooManyViews):
+		cause = "too_many_views"
+		core.WriteError(w, r, apicode.StreamUnavailable, tooManyViews)
 	default:
 		cause = "transport"
 		core.WriteError(w, r, apicode.StreamUnavailable, "the agent stream relay could not request the change")

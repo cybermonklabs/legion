@@ -7,14 +7,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -84,7 +83,7 @@ type startupState struct {
 	outboxLaneWindow int
 	presence         *streamPresence
 	agentStream      agentstream.Source
-	agentRelay       *natsgo.Conn
+	agentRelay       acpview.Dial
 	agentPublisher   core.AgentPublisher
 
 	database                  *store.Store

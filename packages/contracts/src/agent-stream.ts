@@ -556,6 +556,7 @@ export function parseAgentStreamInterruptAnswer(value: unknown): AgentStreamInte
 export interface AgentStreamResponder {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly responding: boolean;
+  readonly reason?: "too_many_views";
 }
 
 export interface AgentStreamReplay {

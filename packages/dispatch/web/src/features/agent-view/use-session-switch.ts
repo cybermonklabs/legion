@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-
 import type { AgentSettingResponse } from "@legion/contracts/dispatch-api-v2";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
 import {
   acceptedAttemptFailure,

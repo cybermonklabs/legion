@@ -134,6 +134,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/dispatch",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/acprelay",
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/cievidence",
@@ -153,6 +154,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/acpview",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/core",

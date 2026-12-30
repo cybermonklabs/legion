@@ -6,6 +6,7 @@ import {
   type AgentStreamHistoryPage,
   type AgentStreamReplay,
   type AgentStreamReplayNeededFrame,
+  type AgentStreamResponder,
 } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_AGENT_HISTORY_PROBE_HEADER } from "@legion/contracts/dispatch-api-limits";
@@ -105,13 +106,18 @@ function pressEarlier(stream: AgentStreamState): Promise<void> {
   return control.load(() => {});
 }
 
-function responder(socket: FakeLiveSocket, session: string, responding: boolean): void {
+function responder(
+  socket: FakeLiveSocket,
+  session: string,
+  responding: boolean,
+  why: Pick<AgentStreamResponder, "reason"> = {}
+): void {
   act(() =>
     socket.receive({
       type: "agent",
       sub: subscription(socket, session),
       event: "responder",
-      data: { responding, v: 1 },
+      data: { responding, v: 1, ...why },
     })
   );
 }
@@ -467,6 +473,21 @@ test("a session nobody answers reads not-answering until it speaks, under a lost
     )
   );
   expect(result.current).toMatchObject({ responding: false, status: "unavailable" });
+});
+
+test("a view that waits for room reads crowded until it opens or the session is silent", () => {
+  const { result } = renderStream(PLANNER);
+  const socket = sockets.latest();
+  act(() => socket.open());
+
+  responder(socket, PLANNER, false, { reason: "too_many_views" });
+  expect(result.current).toMatchObject({ crowded: true, status: "crowded" });
+  responder(socket, PLANNER, false);
+  expect(result.current).toMatchObject({ crowded: false, status: "not-answering" });
+  responder(socket, PLANNER, false, { reason: "too_many_views" });
+  expect(result.current.status).toBe("crowded");
+  responder(socket, PLANNER, true);
+  expect(result.current).toMatchObject({ crowded: false, status: "live" });
 });
 
 test("a settled replay can probe history without treating a relay failure as an old plugin", async () => {
