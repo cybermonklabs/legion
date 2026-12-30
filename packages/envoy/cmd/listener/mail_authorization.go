@@ -39,6 +39,10 @@ func (a *mailAuthorization) names(sessionID string) bool {
 	return err == nil && !hidden
 }
 
+func (a *mailAuthorization) reads(topic string) bool {
+	return a == nil || a.deps.privateProjects.holdOf(a.request).publishRefusal(topic) == nil
+}
+
 func (a *mailAuthorization) roles(held []string) []string {
 	if a == nil {
 		return held

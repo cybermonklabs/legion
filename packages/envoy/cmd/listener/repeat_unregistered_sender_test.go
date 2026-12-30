@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -104,6 +105,40 @@ func TestASenderThatNeverRegisteredLearnsThatItsRepeatIsStored(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+func TestARepeatInASendersNameThroughAPublicRoleShowsNoMessageToItsPrivateRole(t *testing.T) {
+	t.Parallel()
+	r := newCipherMailRig(t)
+	const holder, public, member = "ses_mail_repeat_holder", "mail-repeat-held", "ses_mail_repeat_member"
+	r.registerSender(t, holder, r.mint(t, holder, true), privRole, public)
+	token := r.mintPerson(t, mailPerson, member, "INFRA", "PRIV")
+	r.registerSender(t, member, token)
+	place := func(role string) map[string]any { return map[string]any{"topic": contracts.RoleTopicPrefix + role} }
+	const words = "for PRIV's role"
+	itself := r.tokenSender(t, "the sender itself", member, token)
+	for _, row := range []struct {
+		sender repeatSender
+		shown  bool
+	}{
+		{r.sharedKeySender("the shared key in the sender's name", member), false},
+		{r.tokenSender(t, "a token of INFRA in the sender's name", member, r.mintOutsider(t, member, "INFRA")), false},
+		{itself, true},
+	} {
+		for _, reads := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, reads the key-taken answer %t", row.sender.name, reads), func(t *testing.T) {
+				key := uuid.NewString()
+				first, _ := itself.send(t, publishRoute, place(privRole), key, words, true)
+				answer, raw := row.sender.send(t, publishRoute, place(public), key, "for the public role", reads)
+				if !answer.Duplicate {
+					t.Fatalf("UNKNOWN: the message to the public role answers %s, not the key that %s took, so the case tests nothing", raw, first.EventID)
+				}
+				if shown := strings.Contains(raw, privRole) && answer.PayloadSummary == words; shown != row.shown || !shown && (strings.Contains(raw, privRole) || strings.Contains(raw, words)) {
+					t.Errorf("the message to the public role answers %s, want the message to the private role in it %t", raw, row.shown)
+				}
+			})
 		}
 	}
 }

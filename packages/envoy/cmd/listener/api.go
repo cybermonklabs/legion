@@ -954,11 +954,7 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		outcome, err := d.sessions.StopWithin(ctx, sessionID, conditions, copyScope)
 		if err != nil {
-			status := listenerwire.FaultStatus
-			if errors.Is(err, session.ErrKnownSessionsUnavailable) {
-				status = http.StatusServiceUnavailable
-			}
-			writeStoreError(ctx, w, err, status)
+			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return
 		}
 		deleting := context.WithoutCancel(r.Context())

@@ -12,8 +12,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAnAgentThatLostItsProjectTakesAPublicRoleWithoutTheKnownSessions(t *testing.T) {
@@ -111,35 +109,4 @@ func TestAnOutsiderNeitherLearnsOfNorStopsAnAgentThatLostItsProject(t *testing.T
 			}
 		})
 	}
-}
-
-func TestAStopKeepsTheEntryThatAloneHoldsDispatchsNo(t *testing.T) {
-	t.Parallel()
-	r := newCipherMailRig(t)
-	const id = "ses_mail_lost_unrecorded_stop"
-	token := r.mint(t, id, true)
-	r.register(t, id, token)
-	r.loseProject(t)
-	opened := r.deps.known
-	mailAuthorizationKnownStore(t, r.privateRig, knownStoreNotOpen)
-	requireStatus(t, r.claimAs(t, token, id, "mail-lost-unrecorded-stop"), http.StatusOK, "the claim of a public role while the known sessions cannot be read")
-	r.requireCheckedNow(t, id)
-	stop := func() *httptest.ResponseRecorder {
-		return r.call(t, http.MethodDelete, token, "/v1/sessions/"+id, "")
-	}
-	requireStatus(t, stop(), http.StatusServiceUnavailable, "the stop while the known sessions cannot be read")
-	if _, found, err := r.deps.sessions.StoredByWriter(testwait.Context(t), id); err != nil || !found {
-		t.Errorf("the failed stop left an entry %t, %v, want the entry that holds Dispatch's no", found, err)
-	}
-	r.deps.known = opened
-	r.rebuildRoutes()
-	requireStatus(t, stop(), http.StatusOK, "the stop once the known sessions can be read")
-	testwait.Eventually(t, id+" to be gone", func() bool {
-		_, state := r.harness.sessions.Lookup(id)
-		return state == session.Gone
-	})
-	awaitConsumerDeletes(t, r.deps.consumers, "the stopped agent's wakes")
-	wakes := startFollowedWakeRig(t, r.harness, r.deps.known, r.private)
-	wakes.handEvent(t, privEvent)
-	wakes.handEvent(t, infraEvent, id)
 }

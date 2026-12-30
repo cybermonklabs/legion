@@ -772,9 +772,6 @@ func (s *KnownSessions) RecordStopScopeWithin(ctx context.Context, sessionID str
 		}
 		return stopping.Entry, stopping.Record, nil
 	}
-	if stopping.Record && len(stopping.Entry.RefusedProjects) > 0 && s.Unreadable() {
-		return fmt.Errorf("session: record the projects Dispatch refused %s on its known-session record: %w", sessionID, ErrKnownSessionsUnavailable)
-	}
 	return s.rewriteScopeWithin(ctx, sessionID, "the stopping registration's scope", false, live, func(held KnownSession, entry SessionEntry, found bool) (*KnownScope, error) {
 		if !found || (len(entry.Projects) == 0 && !entry.CredentialRecorded()) {
 			return nil, nil

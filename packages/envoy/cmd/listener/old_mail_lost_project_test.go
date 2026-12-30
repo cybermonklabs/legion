@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -230,12 +232,21 @@ func loseAProjectAndRead(t *testing.T, runsOut bool) {
 		}
 	}
 	read("before the removal", true)
-	for _, agent := range agents {
-		sessions, interests := ofPRIV.call(http.MethodGet, "/v1/sessions", ""), ofPRIV.call(http.MethodGet, "/v1/interests/"+agent.id, "")
-		if roles := listed(t, sessions)[agent.id].Roles; !slices.Contains(roles, agent.privateRole) || !strings.Contains(interests.Body.String(), privTopics) {
-			t.Fatalf("before the removal %s reads %s with the roles %v and the interests %s, want its private role and PRIV's topic", ofPRIV.name, agent.id, roles, interests.Body)
+	requirePrivateParts := func(when string, registeredAgain bool) {
+		t.Helper()
+		for _, reader := range []agentReader{ofPRIV, dispatch} {
+			sessions := listed(t, reader.call(http.MethodGet, "/v1/sessions", ""))
+			interests := readInterestRows(t, reader.call(http.MethodGet, "/v1/interests/", ""), "/v1/interests/")
+			for _, agent := range agents {
+				row, followed := sessions[agent.id], interests[agent.id].Topics
+				want := !registeredAgain || !agent.register
+				if slices.Contains(row.Roles, agent.privateRole) != want || slices.Contains(row.Topics, privTopic) != want || slices.Contains(followed, privTopic) != want {
+					t.Errorf("%s %s reads %s with the roles %v, the topics %v and the interests %v, want its private role and PRIV's topic in them %t", when, reader.name, agent.id, row.Roles, row.Topics, followed, want)
+				}
+			}
 		}
 	}
+	requirePrivateParts("before the removal", false)
 	r.requireView(t, samePerson, registering, agentShown, true)
 
 	r.loseProject(t)
@@ -251,6 +262,7 @@ func loseAProjectAndRead(t *testing.T, runsOut bool) {
 		}
 	}
 	read("after the removal", true)
+	requirePrivateParts("after the removal", true)
 	t.Run("after the removal/the agent itself", func(t *testing.T) {
 		for _, agent := range agents {
 			r.requireView(t, r.tokenReader(t, "the agent itself", agent.id, agent.token), agent.lostAgent, agentShown, true)
@@ -461,38 +473,48 @@ func TestAnAgentThatLostAProjectIsRenewedWhileTheListOfPrivateProjectsCannotBeRe
 
 func TestARefusedRegistrationWithoutAnInterestRowTakesDispatchsNo(t *testing.T) {
 	t.Parallel()
-	r := newCipherMailRig(t)
-	const id = "ses_mail_lost_rowless"
-	token := r.mintPerson(t, mailPerson, id, "INFRA", "PRIV")
-	stand := startSessionStandIn(t, r.url, id, answerDone)
-	r.register(t, id, token)
-	r.loseProject(t)
-	interests, err := r.harness.client.JS().KeyValue(bus.InterestBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := interests.Delete(id); err != nil {
-		t.Fatalf("delete %s's interest row: %v", id, err)
-	}
-	requireStatus(t, r.subscribe(t, token, id, privTopic), http.StatusForbidden, "the registration that asks for PRIV's topic after the removal")
-	want := session.TokenProjects{Named: []string{"INFRA", "PRIV"}, Refused: []string{"PRIV"}}
-	if entry := leaderEntry(t, r.privateRig, id); !entry.TokenProjects().Same(want) {
-		t.Errorf("after the refusal the entry holds %+v, want %+v", entry.TokenProjects(), want)
-	}
-	r.requireCheckedNow(t, id)
-	testwait.Eventually(t, "the relay's copy of the entry to hold Dispatch's no", func() bool {
-		entry, err := r.deps.sessions.Get(id)
-		return err == nil && slices.Equal(entry.RefusedProjects, want.Refused)
-	})
-	r.storeEvent(t, privEvent)
-	public, _ := r.storeEvent(t, infraEvent)
-	requireMarkerFirst(t, id+" after the refusal", stand, public)
+	for id, named := range map[string][]string{"ses_mail_lost_rowless": {"INFRA", "PRIV"}, "ses_mail_lost_rowless_alone": {"PRIV"}} {
+		t.Run(strings.Join(named, " and "), func(t *testing.T) {
+			t.Parallel()
+			r := newCipherMailRig(t)
+			token := r.mintPerson(t, mailPerson, id, named...)
+			stand := startSessionStandIn(t, r.url, id, answerDone)
+			r.register(t, id, token)
+			r.loseProject(t)
+			interests, err := r.harness.client.JS().KeyValue(bus.InterestBucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := interests.Delete(id); err != nil {
+				t.Fatalf("delete %s's interest row: %v", id, err)
+			}
+			requireStatus(t, r.subscribe(t, token, id, privTopic), http.StatusForbidden, "the registration that asks for PRIV's topic after the removal")
+			want := session.TokenProjects{Named: named, Refused: []string{"PRIV"}}
+			if entry := leaderEntry(t, r.privateRig, id); !entry.TokenProjects().Same(want) {
+				t.Fatalf("after the refusal the entry holds %+v, want %+v", entry.TokenProjects(), want)
+			}
+			r.requireCheckedNow(t, id)
+			testwait.Eventually(t, "the relay's copy of the entry to hold Dispatch's no", func() bool {
+				entry, err := r.deps.sessions.Get(id)
+				return err == nil && slices.Equal(entry.RefusedProjects, want.Refused)
+			})
+			r.storeEvent(t, privEvent)
+			public, publicSeq := r.storeEvent(t, infraEvent)
+			requireMarkerFirst(t, id+" after the refusal", stand, public)
+			if got := r.withheld(t, withheldPrivateProject); got != 1 {
+				t.Fatalf("private frames dropped after the refusal = %d, want the one of PRIV", got)
+			}
+			awaitConsumer(t, "the private message to leave the agent's consumer", r.privateRig, id, func(info *natsgo.ConsumerInfo) bool {
+				return info.AckFloor.Stream >= publicSeq && info.NumAckPending == 0
+			})
 
-	before := leaderEntry(t, r.privateRig, id)
-	r.at(t, r.clock.Now().Add(time.Minute))
-	r.private.view.Store(nil)
-	requirePrivateProjectsUnknown(t, r.subscribe(t, token, id, issueWild), "a registration while the list of private projects cannot be read")
-	if after := leaderEntry(t, r.privateRig, id); after.UpdatedAt <= before.UpdatedAt {
-		t.Errorf("the entry was last renewed at %d, as before the registration", after.UpdatedAt)
+			before := leaderEntry(t, r.privateRig, id)
+			r.at(t, r.clock.Now().Add(time.Minute))
+			r.private.view.Store(nil)
+			requirePrivateProjectsUnknown(t, r.subscribe(t, token, id, issueWild, privTopic), "a registration while the list of private projects cannot be read")
+			if after := leaderEntry(t, r.privateRig, id); after.UpdatedAt <= before.UpdatedAt {
+				t.Errorf("the entry was last renewed at %d, as before the registration", after.UpdatedAt)
+			}
+		})
 	}
 }
