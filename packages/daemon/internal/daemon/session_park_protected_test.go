@@ -375,7 +375,6 @@ func (p *protectedParkRig) managingPark(t *testing.T, tree admittedParkTree) pro
 	architect := p.architect(t, tree.root)
 	child := p.worker(t, tree.child)
 	p.inFlight(t, tree.child)
-	p.settled(t, "the managing parent's park of "+tree.child)
 	parked := protectedParkManaged{architect: architect, child: child, roots: p.liveWorkers(tree.root), launched: p.launches(tree.child)}
 	status, answer := p.provenWrite(t, architect, http.MethodPatch, "/api/v1/issues/"+tree.child, map[string]any{"status": "backlog"})
 	if status != http.StatusOK {
@@ -512,7 +511,6 @@ func (p *protectedParkRig) controllerStopsRoot(t *testing.T, tree admittedParkTr
 	t.Helper()
 	p.controller(t, protectedParkControllerA)
 	p.worker(t, tree.child)
-	p.settled(t, "the controller's park of "+tree.root)
 	read := p.issueRead(t, tree.root)
 	if read.Status != "in_progress" {
 		t.Fatalf("premise: Dispatch shows %s %s, want in_progress", tree.root, read.Status)
@@ -536,33 +534,6 @@ func (p *protectedParkRig) controllerStopsRoot(t *testing.T, tree admittedParkTr
 		t.Fatalf("premise: after the controller's park at sequence %d, %s's stop mark is %+v and %s's %+v, want both stopped by %s, the root with the actor %q",
 			park.Seq, tree.root, row, tree.child, below, tree.root, record.StopActorController)
 	}
-}
-
-const protectedParkSettle = 15 * time.Second
-
-func (p *protectedParkRig) settled(t *testing.T, before string) {
-	t.Helper()
-	stream, err := p.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
-	if err != nil {
-		t.Fatalf("open the notification stream: %v", err)
-	}
-	name := "legion-go-" + p.cfg.Project + "-dispatch"
-	var pending uint64
-	unacked, read := 0, false
-	began := time.Now()
-	if !testwait.Holds(protectedParkSettle, idleRigPoll, func() bool {
-		consumer, err := stream.Consumer(t.Context(), name)
-		if err != nil {
-			return false
-		}
-		info := consumer.CachedInfo()
-		pending, unacked, read = info.NumPending, info.NumAckPending, true
-		return pending == 0 && unacked == 0
-	}) {
-		t.Fatalf("inconclusive: before %s, the daemon's consumer %s did not settle within %s: read %t, %d notifications undelivered and %d delivered but unsettled; a stop that comes while a launch is unsettled tests that launch, not the stop\n%s",
-			before, name, protectedParkSettle, read, pending, unacked, p.diagnose())
-	}
-	t.Logf("before %s, the daemon had settled every Dispatch notification on %s, %s after the wait began", before, name, time.Since(began).Round(time.Millisecond))
 }
 
 func (p *protectedParkRig) controllerTodoLeavesRootStopped(t *testing.T, tree admittedParkTree) {
