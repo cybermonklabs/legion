@@ -4,6 +4,7 @@ import type {
   AgentStreamFrame,
   AgentStreamSettings,
   AgentStreamSettingsReported,
+  AgentStreamSubagentState,
   AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
@@ -1479,6 +1480,45 @@ describe("the subagents a call's line remembers from the session's list", () => 
     expect(shown(newer)).toEqual(["completed"]);
     expect(newer.results.c1).toEqual({ ...held, view: newer.results.c1?.view });
     expect(mergeHistory(state, [result(4, [["Scout", "completed"]])])).toBe(state);
+  });
+
+  test("each child of a call reads its own newest state, whichever frame brings it", () => {
+    const states = (
+      outer: number,
+      rows: readonly (readonly [id: string, seq: number, state: string])[],
+      isError = false
+    ) => {
+      const frame = result(outer, [], isError);
+      const children = rows.map(([id, seq, state]) => ({ id, seq, state, title: id }));
+      return { ...frame, result: { ...frame.result, view: { children, kind: "subagent" } } };
+    };
+    const held = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      states(9, [
+        ["Scout", 20, "completed"],
+        ["Writer", 11, "running"],
+      ]),
+    ]);
+    const other = [
+      ["Scout", 12, "running"],
+      ["Writer", 18, "completed"],
+    ] as const;
+    const newest: AgentStreamSubagentState[] = ["completed", "completed"];
+    expect(shown(mergeReplay(held, [states(9, other)]))).toEqual(newest);
+    expect(shown(mergeHistory(held, [states(1, other)]))).toEqual(newest);
+    expect(shown(mergeHistory(held, [states(1, other, true)]))).toEqual(newest);
+    const later = [
+      ["Scout", 12, "running"],
+      ["Writer", 21, "completed"],
+    ] as const;
+    expect(shown(mergeReplay(held, [states(9, later)]))).toEqual(newest);
+    expect(shown(mergeHistory(held, [states(1, later)]))).toEqual(newest);
+    const older = [
+      ["Scout", 12, "running"],
+      ["Writer", 10, "failed"],
+    ] as const;
+    expect(mergeReplay(held, [states(9, older)])).toBe(held);
+    expect(mergeHistory(held, [states(1, older)])).toBe(held);
   });
 
   test("a failed result an earlier page puts in place of a live one says its children as the newest of page and list", () => {

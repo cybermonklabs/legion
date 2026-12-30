@@ -454,7 +454,7 @@ export function mergeReplay(
       const known = state.results[id];
       const seq = replay.applied[key];
       if (known === undefined || seq === undefined || seq !== state.applied[key]) return [];
-      const pictured = withNewImages(known, result);
+      const pictured = withNewImages(withNewerChildren(known, result), result);
       return pictured === known ? [] : [[id, pictured]];
     }
   );
@@ -487,16 +487,25 @@ export function mergeReplay(
   };
 }
 
-function childrenSeq({ view }: AgentStreamToolResult): number {
-  const read = readAgentStreamToolResultView(view);
-  return read?.kind === "subagent" ? Math.max(0, ...read.children.map(({ seq }) => seq)) : 0;
-}
-
 function withNewerChildren(
   held: AgentStreamToolResult,
   read: AgentStreamToolResult
 ): AgentStreamToolResult {
-  return childrenSeq(read) > childrenSeq(held) ? { ...held, view: read.view } : held;
+  const own = readAgentStreamToolResultView(held.view);
+  const other = readAgentStreamToolResultView(read.view);
+  if (other?.kind !== "subagent") return held;
+  if (own?.kind !== "subagent") return { ...held, view: other };
+  const newest = ({ children }: typeof own) => Math.max(0, ...children.map(({ seq }) => seq));
+  const [latest, rest] = newest(other) > newest(own) ? [other, own] : [own, other];
+  const again = new Map(rest.children.map((child) => [child.id, child]));
+  const children = latest.children.map((child) => {
+    const known = again.get(child.id);
+    return known !== undefined && known.seq > child.seq ? known : child;
+  });
+  if (latest === own && children.every((child, index) => child === own.children[index])) {
+    return held;
+  }
+  return { ...held, view: { ...latest, children } };
 }
 
 function pageResultShows(state: AgentConversation, result: AgentStreamToolResult): boolean {
@@ -531,8 +540,13 @@ export function mergeHistory(
       }
     } else if (frame.kind === "tool-result") {
       const result = state.results[frame.result.toolCallId];
-      if (result === undefined || pageResultShows(state, frame.result)) {
+      if (result === undefined) {
         older = applyRenderableFrame(older, frame);
+        continue;
+      }
+      if (pageResultShows(state, frame.result)) {
+        const shown = withNewerChildren(frame.result, result);
+        older = applyRenderableFrame(older, { ...frame, result: shown });
         continue;
       }
       const next = withNewImages(withNewerChildren(result, frame.result), frame.result);
