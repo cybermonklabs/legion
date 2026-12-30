@@ -14,6 +14,21 @@ load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
 load(":lastseqfault.bzl", "lastseqfault_tests")
 
+harness_test(
+    name = "scoped_daemon_proof_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/scripts",
+        "scoped_daemon_proof_test",
+    ],
+    data = [
+        "scoped-daemon-proof.py",
+        "scoped_daemon_proof_test.py",
+    ],
+    tags = ["block-network"],
+)
+
 tool_harness_test(
     name = "daemon_release_gate_test",
     size = "small",
@@ -27,8 +42,8 @@ tool_harness_test(
         "daemon_release_gate_test.py",
         "lib/daemon-release-gate-read-developer-box.sh",
         "lib/daemon-release-gate-read-image-clients.sh",
+        "lib/daemon-release-gate-read-running-daemon.sh",
         "lib/daemon-release-gate-read-vm-hub.sh",
-        "scoped-daemon-proof.py",
     ],
     tags = ["block-network"],
     tools = [
@@ -53,25 +68,6 @@ harness_test(
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
     tags = ["block-network"],
-)
-
-tool_harness_test(
-    name = "legacy_subjects_gate_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "packages/envoy/scripts",
-        "legacy_subjects_gate_test",
-    ],
-    data = [
-        "legacy_subjects_gate_test.py",
-        "lib/legacy-subjects-gate-callout-publishers.json",
-        "lib/legacy-subjects-gate-forms.jq",
-        "lib/legacy-subjects-gate-judge.jq",
-        "lib/legacy-subjects-gate-publishers.jq",
-    ],
-    tags = ["block-network"],
-    tools = ["jq"],
 )
 
 sh_binary(
@@ -157,6 +153,7 @@ filegroup(
 filegroup(
     name = "reads_pi_legion",
     srcs = [
+        "fixtures/pg-url.json",
         "lib/nats-host.sh",
         "lib/pg-url.sh",
     ],
@@ -192,10 +189,7 @@ filegroup(
 
 filegroup(
     name = "reads_scripts_search_measure",
-    srcs = [
-        "corpus-copy-tables.txt",
-        "fixtures/pg-url.json",
-    ],
+    srcs = ["fixtures/pg-url.json"],
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
@@ -263,6 +257,39 @@ exports_files(
     ],
 )
 
+_AIRLOCK_MUTANTS_APPLY_PARTS = 4
+
+# keep
+[
+    tool_harness_test(
+        name = "airlock_mutants_apply_part_%d_test" % part,
+        size = "small",
+        src = "airlock-mutants.sh",
+        args = [
+            "--apply-only",
+            "--part=%d/%d" % (part, _AIRLOCK_MUTANTS_APPLY_PARTS),
+        ],
+        data = ["//packages/envoy:tree"],
+        tags = ["block-network"],
+        tools = ["patch"],
+    )
+    for part in range(
+        1,
+        _AIRLOCK_MUTANTS_APPLY_PARTS + 1,
+    )
+]
+
+test_suite(
+    name = "airlock_mutants_apply_test",
+    tests = [
+        ":airlock_mutants_apply_part_%d_test" % part
+        for part in range(
+            1,
+            _AIRLOCK_MUTANTS_APPLY_PARTS + 1,
+        )
+    ],
+)
+
 # keep
 exports_files(
     [
@@ -304,7 +331,10 @@ with_tools_test(
     name = "legacy_subjects_gate_reader_test",
     size = "small",
     args = ["$(rootpath lib/legacy-subjects-gate-publishers.jq)"] + ["$(rootpath %s)" % golden for golden in _GATE_READER_GOLDENS],
-    data = ["lib/legacy-subjects-gate-publishers.jq"] + _GATE_READER_GOLDENS,
+    data = [
+        "lib/hub-file.sh",
+        "lib/legacy-subjects-gate-publishers.jq",
+    ] + _GATE_READER_GOLDENS,
     test = ":legacy-subjects-gate-reader.test.sh",
     tools = ["jq"],
 )
@@ -546,7 +576,7 @@ with_tools_test(
         ":forced_order_v2_10_29_binaries",
         "//bazel/go:test2json",
     ],
-    env = {"GO_TEST_TIMEOUT": "10m"},
+    env = {"GO_TEST_TIMEOUT": "55s"},
     shard_count = 5,
     tags = ["cpu:2"],
     test = ":forced-order-run.sh",
@@ -949,12 +979,14 @@ sh_binary(
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/infra/census/integration:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/docs:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
         "//packages/envoy/internal/dispatch/githubreads:__pkg__",
         "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",
         "//packages/envoy/internal/dispatch/issues:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
+        "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],
 )
@@ -968,7 +1000,13 @@ sh_binary(
         ":pinned_jq",
         "//bazel/go:test2json",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//packages/envoy/internal/session:__pkg__",
+    ],
 )
 
 tool_harness_test(
@@ -990,7 +1028,7 @@ sh_binary(
     name = "api_no_database_skips_check",
     srcs = ["api-no-database-skips.sh"],
     data = ["database-skips.sh"],
-    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
 )
 
 exports_files(

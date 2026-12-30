@@ -38,7 +38,6 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 		back     bool
 		retryOn  lateRetryOn
 		later    time.Duration
-		handed   bool
 	}{
 		{name: "(1) the role moved from A to B"},
 		{name: "(2) the role moved from A to B and back to A", back: true},
@@ -46,9 +45,6 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 		{name: "(4) as (2), the retry on the withdrawing listener started again", back: true, retryOn: retryOnTheListenerStartedAgain},
 		{name: "(5) as (2), the retry on another listener", back: true, retryOn: retryOnAnotherListener},
 		{name: "(6) as (2), the retry more than an hour after the withdrawal", back: true, later: roleKeepWindow + time.Minute},
-		{name: "(7) as (1), a post of Dispatch that the role service hands over", handed: true},
-		{name: "(8) as (2), a post of Dispatch that the role service hands over", back: true, handed: true},
-		{name: "(9) as (3), a post of Dispatch that the role service hands over", noHolder: true, back: true, handed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -59,13 +55,7 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 			if row.noHolder {
 				holderB = ""
 			}
-			body, sentTo := keyedRoleMessage(t, role, crashSender, message), func(_ *listenerDeps, routes *http.ServeMux) *http.ServeMux { return routes }
-			if row.handed {
-				post := passPost(role)
-				post.PayloadSummary = message
-				body, sentTo = string(encodedPass(t, passOf(t, passDispatch(), post))), rig.handOvers
-			}
-			withdrawn := withdrawLateForwardOf(t, rig, sentTo(rig.deps, rig.mux), body, a, holderB, role, message)
+			withdrawn := withdrawLateForwardTo(t, rig, a, holderB, role, message)
 			toB := withdrawn.toB
 			holder, toHolder := b, toB
 			if row.back && !row.noHolder {
@@ -77,14 +67,14 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 			if row.noHolder {
 				heardOnce(t, toHolder, a+", from the kept copy past the withdrawn frame", message, withdrawn.eventID)
 			}
-			answering, routes := rig.cfg(), sentTo(rig.deps, rig.mux)
+			answering, routes := rig.cfg(), rig.mux
 			switch row.retryOn {
 			case retryOnTheListenerStartedAgain:
 				deps, mux := rig.listenerOn(listenerURL, lateForwardMachine)
-				answering, routes = *deps.delivery, sentTo(deps, mux)
+				answering, routes = *deps.delivery, mux
 			case retryOnAnotherListener:
 				deps, mux := rig.listenerOn(listenerURL, "another-machine")
-				answering, routes = *deps.delivery, sentTo(deps, mux)
+				answering, routes = *deps.delivery, mux
 			}
 			rig.clock.advance(row.later)
 			onHolder := contracts.LegacyAgentSubject(holder)
@@ -121,7 +111,7 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 			}
 			third, thirdRoutes := rig.listenerOn(listenerURL, "a-third-machine")
 			again := requireAnswered(t, "a second retry on a listener started for it",
-				rig.send(sentTo(third, thirdRoutes), http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
+				rig.send(thirdRoutes, http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
 			if again.EventID != answer.EventID {
 				t.Fatalf("the second retry's 200 names event %s, the first's %s", again.EventID, answer.EventID)
 			}

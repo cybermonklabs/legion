@@ -67,6 +67,7 @@ import { gotoIssue, presetChooser, presetMenu } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
+import { inboxRead } from "./pick-writes";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expandedState, settledState, settledValue } from "./settled";
@@ -1411,6 +1412,27 @@ test("a panel with no room under its trigger opens over it, and one with room on
   await expect.poll(place(filter, filterPanel)).toBe("over its trigger, cut, in the window");
 });
 
+async function projectListDrawn(page: Page, rows: number): Promise<void> {
+  const main = page.getByTestId("main-content");
+  await expect(main.getByTestId("issues-table-status")).toContainText("in Legion's queue");
+  await expect(
+    main.getByRole("table", { exact: true, name: "Project issues table" })
+  ).toHaveAttribute("aria-rowcount", String(rows + 1));
+  await expect(main.locator("[data-issue-row]").first()).toBeVisible();
+  await expect(main.getByText("Checking for an architecture…")).toHaveCount(0);
+  await settledValue(
+    "the place of the list's filter button and the height of the page",
+    async () => {
+      await nextFrames(page);
+      return control(controlRow(main), CONTROL.panelTrigger).evaluate((node) => [
+        node.getBoundingClientRect().top,
+        document.documentElement.scrollHeight,
+      ]);
+    },
+    { intervals: [0] }
+  );
+}
+
 // SLOW(>=2s): twenty issues seeded, and a panel opened in a window too low for one of its rows.
 // If this test fails because it is brittle, delete it.
 test("a panel with room for no row on either side of its trigger opens with its first control whole, as the page scrolls to give it that, at 390 @firefox @webkit", async ({
@@ -1420,6 +1442,7 @@ test("a panel with room for no row on either side of its trigger opens with its 
   await createProject({ key: "CORE", name: "Core" });
   for (let row = 0; row < 20; row++) await createIssue({ project: "CORE", title: `Row ${row}` });
   await page.goto("/projects/CORE/issues");
+  await projectListDrawn(page, 20);
   const main = page.getByTestId("main-content");
   const trigger = control(controlRow(main), CONTROL.panelTrigger);
   const at = await trigger.boundingBox();
@@ -1459,6 +1482,7 @@ test("a panel stays in the window with the focus when the page scrolls its trigg
   await createProject({ key: "CORE", name: "Core" });
   for (let row = 0; row < 20; row++) await createIssue({ project: "CORE", title: `Row ${row}` });
   await page.goto("/projects/CORE/issues");
+  await projectListDrawn(page, 20);
   const main = page.getByTestId("main-content");
   const trigger = control(controlRow(main), CONTROL.panelTrigger);
   const panel = await openFilterPanel(page, main);
@@ -3126,13 +3150,17 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
   ] as const) {
     const at = `${name} at 390x664 with narrowings over one line`;
     const firstRow = page.locator(rows).first();
+    const drawn = async () => {
+      await expect(firstRow).toBeVisible();
+      await expect(page.getByText("Checking for an architecture…")).toHaveCount(0);
+    };
     await page.goto(address);
-    await expect(firstRow).toBeVisible();
+    await drawn();
     await resetScroll(page, firstRow);
     // One read is the measure: the list is drawn with no narrowing, scrolled to its top.
     const plain = await topOf(firstRow);
     await page.goto(narrowed);
-    await expect(firstRow).toBeVisible();
+    await drawn();
     if (name === "Inbox") {
       const options = page.getByRole("button", { exact: true, name: "Inbox options" });
       await expect(options).toHaveAccessibleDescription("16 active filters");
@@ -3784,7 +3812,7 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
       const name = `${focused.tagName.toLowerCase()} "${words}"`;
       const row = focused.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
       if (row === undefined) return { body: false, name, place: name };
-      const what = focused.matches('input[type="checkbox"]')
+      const what = focused.matches('[role="checkbox"]')
         ? "the checkbox"
         : `a ${focused.tagName.toLowerCase()}`;
       return { body: false, name, place: `${what} of ${slots[row] ?? "a row no pick seeded"}` };
@@ -4304,7 +4332,7 @@ test("at 390 the selection bar's return to the row marked last, with its checkbo
   await clearAndRead(
     "project List with the checkbox cut by the window's bottom edge",
     issueBar,
-    `[data-issue-row="${issue}"] input[type="checkbox"]`,
+    `[data-issue-row="${issue}"] [role="checkbox"]`,
     "bottom"
   );
 
@@ -4335,7 +4363,7 @@ test("at 390 the selection bar's return to the row marked last, with its checkbo
     await clearAndRead(
       `Inbox with the checkbox cut by the window's ${edge} edge`,
       rowBar,
-      `[data-inbox-row="${upper}"] input[type="checkbox"]`,
+      `[data-inbox-row="${upper}"] [role="checkbox"]`,
       edge
     );
   }
@@ -4402,7 +4430,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
   const checkboxRect = (id: string) =>
     page.evaluate((id) => {
       const own = document
-        .querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`)
+        .querySelector(`[data-inbox-row="${id}"] [role="checkbox"]`)
         ?.getBoundingClientRect();
       return {
         bottom: own?.bottom ?? Number.NaN,
@@ -4514,7 +4542,7 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   const checkboxRect = (id: string) =>
     page.evaluate((id) => {
       const own = document
-        .querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`)
+        .querySelector(`[data-inbox-row="${id}"] [role="checkbox"]`)
         ?.getBoundingClientRect();
       return {
         bottom: own?.bottom ?? Number.NaN,
@@ -4613,7 +4641,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   const held = Promise.withResolvers<void>();
   page.on("requestfinished", (request) => unanswered.delete(request));
   page.on("requestfailed", (request) => unanswered.delete(request));
-  await page.route(/\/api\/v1\/inbox(?:\?|$)/u, async (route) => {
+  await page.route(inboxRead, async (route) => {
     unanswered.add(route.request());
     heldNow += 1;
     await held.promise;
@@ -4633,7 +4661,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   await expect(page.locator(`[data-inbox-row="${lower}"]`)).toHaveCount(0);
   held.resolve();
   await expect.poll(() => heldNow, { timeout: 15_000 }).toBe(0);
-  await page.unroute(/\/api\/v1\/inbox(?:\?|$)/u);
+  await page.unroute(inboxRead);
   await expect.poll(() => unanswered.size, { timeout: 15_000 }).toBe(0);
   await nextFrames(page);
   await expect(landing).toBeFocused();
@@ -4663,7 +4691,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   const checkboxRect = (id: string) =>
     page.evaluate((id) => {
       const own = document
-        .querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`)
+        .querySelector(`[data-inbox-row="${id}"] [role="checkbox"]`)
         ?.getBoundingClientRect();
       return {
         bottom: own?.bottom ?? Number.NaN,
@@ -4777,7 +4805,7 @@ test("at 390 marking while Inbox options holds focus moves it into the list sele
   await expect(options).toBeFocused();
   await inboxRow(page, scene.id)
     .getByRole("checkbox")
-    .evaluate((mark: HTMLInputElement) => mark.click());
+    .evaluate((mark: HTMLElement) => mark.click());
   await expect(bar.getByRole("button", { name: "Snooze selected asks" })).toBeFocused();
 });
 
@@ -4845,7 +4873,7 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
   await expect(strip).toBeHidden();
   await expect.poll(async () => (await bar.boundingBox())?.height).toBe(44);
   await expect(bar.getByRole("button", { name: "Back to the Inbox list" })).toBeVisible();
-  const openMark = inboxRow(page, open).locator('input[type="checkbox"]').first();
+  const openMark = inboxRow(page, open).locator('[role="checkbox"]').first();
   const scroller = paneScroller(page);
   await expect(openMark).not.toBeChecked();
   await expect(bar).toContainText("1 selected");
@@ -5112,7 +5140,7 @@ test("a j while the selection bar's landing is owed leaves the focus on a contro
       const lower = kindRows[9] ?? "";
       for (const id of [lower, upper]) {
         const mark = inboxRow(page, id).getByRole("checkbox").first();
-        await mark.evaluate((node) => (node as HTMLInputElement).click());
+        await mark.evaluate((node: HTMLElement) => node.click());
         await expect(mark).toBeChecked();
       }
       await expect(bar).toBeVisible();
@@ -5191,12 +5219,12 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
   const reader = ids[17] ?? "";
   for (const id of [lower, upper]) {
     const mark = inboxRow(page, id).getByRole("checkbox").first();
-    await mark.evaluate((node) => (node as HTMLInputElement).click());
+    await mark.evaluate((node: HTMLElement) => node.click());
     await expect(mark).toBeChecked();
   }
   await expect(bar).toBeVisible();
   await list.evaluate((box, id) => {
-    const mark = box.querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`);
+    const mark = box.querySelector(`[data-inbox-row="${id}"] [role="checkbox"]`);
     if (mark === null) return;
     const frame = box.getBoundingClientRect();
     box.scrollTop += mark.getBoundingClientRect().top - (frame.top + frame.height * 0.2);
@@ -5402,14 +5430,14 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
   const listBar = page.getByRole("toolbar", { name: "Selected issues" });
   const drawerBar = page.getByRole("toolbar", { name: "Selected rows" });
   const aside = page.getByTestId("inbox-drawer");
-  const markOf = (id: string) => aside.locator(`[data-inbox-row="${id}"] input[type="checkbox"]`);
+  const markOf = (id: string) => aside.locator(`[data-inbox-row="${id}"] [role="checkbox"]`);
   const clearLanding = async (): Promise<{ focused: boolean; moved: number }> => {
     await peekTrigger(page).click();
     await expect(drawer(page)).toBeVisible();
     await expect.poll(() => aside.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(10);
     const ids = await aside.evaluate((node) =>
       [...node.querySelectorAll<HTMLElement>("[data-inbox-row]")]
-        .filter((row) => row.querySelector('input[type="checkbox"]') !== null)
+        .filter((row) => row.querySelector('[role="checkbox"]') !== null)
         .map((row) => row.getAttribute("data-inbox-row") ?? "")
     );
     const last = ids[7] ?? "";

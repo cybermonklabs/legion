@@ -154,8 +154,27 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 				}
 			})
 		}
-		for _, toService := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, no answer and then a restart with the other setting, to the role service: %t", row.name, toService), func(t *testing.T) {
+		t.Run(row.name+", the listener's error 503", func(t *testing.T) {
+			t.Parallel()
+			listener := newListenerStandIn(t, 0, "")
+			listener.answersAsRoleService(answeredBusDown)
+			runner, id, topic := row.queue(t, listener)
+			if role := strings.TrimPrefix(topic, notify.RoleTopicPrefix); row.heldMessage {
+				listener.holds(role, launchSession(t, runner, role))
+			}
+			r := &servedRow{refusalRow: row, runner: runner, id: id}
+			r.run(t, 0)
+			if said := r.lastError(t); !strings.Contains(said, "listener") {
+				t.Fatalf("the row waits for %q, which does not name the listener", said)
+			}
+		})
+		restarts := []time.Duration{5 * time.Minute}
+		if row.kind.KeptForRole() {
+			restarts = append(restarts, 70*time.Minute)
+		}
+		for i := range 2 * len(restarts) {
+			toService, after := i%2 == 0, restarts[i/2]
+			t.Run(fmt.Sprintf("%s, no answer and %s later a restart with the other setting, to the role service: %t", row.name, after, toService), func(t *testing.T) {
 				t.Parallel()
 				listener := newListenerStandIn(t, 0, "")
 				onListener := listener.answersAsRoleService(answeredNot)
@@ -181,7 +200,7 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 				}
 				r.service.Answers(rolestandin.Example("delivered to a holder that the listener hides from the caller"))
 				onListener.holderTakes()
-				r.run(t, 5*time.Minute)
+				r.run(t, after)
 				onTheListener, onTheService := listener.publishes(), r.service.Sends()
 				if runner.release != nil {
 					if len(onTheListener)+len(onTheService) != 1 || r.waits(t) {
@@ -202,16 +221,20 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 
 func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 	t.Parallel()
-	for _, reply := range []rolestandin.Reply{serviceStored, serviceEnded} {
-		for _, row := range refusalRows {
+	rows := slices.Clone(refusalRows)
+	for _, notice := range noticesNobodyHolds {
+		rows = append(rows, notice.refusalRow)
+	}
+	for _, reply := range []rolestandin.Reply{serviceStored, serviceEnded, serviceEndedUnread} {
+		var reasons []any
+		if reply.Answer.Reason != "" {
+			reasons = []any{reply.Answer.Reason}
+		}
+		for _, row := range rows {
 			t.Run(reply.Name+", "+row.name, func(t *testing.T) {
 				t.Parallel()
 				r := row.served(t, reply)
-				var told []workerevent.Event
-				r.runner.queueWorkerEvent = func(_ context.Context, _ pgx.Tx, event workerevent.Event) error {
-					told = append(told, event)
-					return nil
-				}
+				seen := watched(r)
 				if r.runner.release != nil {
 					r.runner.release.recorded(releaseAskHook{id: 7, bound: time.Now().Add(time.Hour), reached: func(token claim.Token) {
 						t.Errorf("the release counts %s as asked, though no session has its ask", token)
@@ -222,10 +245,19 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 				if sends := r.service.Sends(); len(sends) != 1 || r.waits(t) {
 					t.Fatalf("the send went out %d times and the row waits: %t; want one send and the row finished", len(sends), r.waits(t))
 				}
-				for _, event := range told {
+				for _, event := range seen.events {
 					if event.Session != "" {
 						t.Errorf("the worker lane says that %s has the message: %+v", event.Session, event)
 					}
+				}
+				var warned []any
+				for _, line := range loggedMessages(t, seen.logs.String(), "outbox message ended") {
+					if line["level"] == slog.LevelWarn.String() {
+						warned = append(warned, line["reason"])
+					}
+				}
+				if !slices.Equal(warned, reasons) {
+					t.Errorf("the log warns of an end for %v, want %v", warned, reasons)
 				}
 				if got := roleStarts(t, r.runner); got != starts || keptDecisionCount(t, r.runner) != 0 {
 					t.Fatalf("the answer queued %d starts and parked %d decisions, want none", got-starts, keptDecisionCount(t, r.runner))
@@ -825,10 +857,33 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 		}
 	}
 
+	for _, notice := range noticesNobodyHolds {
+		for _, reply := range []rolestandin.Reply{serviceUnavailable, serviceMaybeStored, serviceSilent, serviceBroken, serviceGarbled} {
+			t.Run(notice.name+", "+reply.Name+", and then the answer that nobody holds its role", func(t *testing.T) {
+				t.Parallel()
+				r := notice.served(t, reply)
+				before := roleStarts(t, r.runner)
+				for range 4 {
+					r.run(t, 25*time.Minute)
+				}
+				if parked, starts, sends := keptDecisionCount(t, r.runner), roleStarts(t, r.runner)-before, len(r.service.Keys()); parked != 0 || starts != 0 || sends != 4 || !r.waits(t) {
+					t.Fatalf("%d sends without a decision parked %d decisions and queued %d starts, and the row waits: %t; want four, none, none and the row waiting",
+						sends, parked, starts, r.waits(t))
+				}
+				r.service.Answers(serviceUnclaimed)
+				r.run(t, 25*time.Minute)
+				if parked, starts := keptDecisionCount(t, r.runner), roleStarts(t, r.runner)-before; parked != notice.parked || starts != notice.starts {
+					t.Fatalf("UNKNOWN: the answer that nobody holds the role parked %d decisions and queued %d starts, want %d and %d, or this case tests nothing",
+						parked, starts, notice.parked, notice.starts)
+				}
+			})
+		}
+	}
+
 	t.Run("a message for an agent's phase that the daemon itself holds back ends at its hour", func(t *testing.T) {
 		t.Parallel()
-		runner, id, _, _ := queueForAnUnheldSession(t, func(claim.Token) record.OutboxPayload {
-			return record.PhaseEnded{Role: claim.RoleTester, From: endedByTheWait.From, To: endedByTheWait.To, Reason: endedByTheWait.Reason}
+		runner, id, _, _ := queueForAnUnheldSession(t, func(tester claim.Token) record.OutboxPayload {
+			return record.CapPrompt{Role: claim.RoleTester, Claim: tester, Body: "words"}
 		})
 		service := rolestandin.New(t, "legion", rolestandin.Delivers("ses-shared", 0))
 		runner.notices = service.Client()
@@ -939,7 +994,7 @@ func TestNothingGoesOutBeforeTheTimeThatTheRoleServiceNames(t *testing.T) {
 			r.run(t, 0)
 			enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: r.role, Body: "another message"}, r.runner.now()))
 			ids := outboxIDs(t, r.runner.pool)
-			if err := r.runner.finish(t.Context(), claimedRow(t, r.runner, ids[len(ids)-1])); err != nil {
+			if err := r.runner.finish(t.Context(), claimedRow(t, r.runner, ids[len(ids)-1]), nil); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -954,15 +1009,32 @@ func TestNothingGoesOutBeforeTheTimeThatTheRoleServiceNames(t *testing.T) {
 		})
 	}
 
-	t.Run("control: its architect is ready, and the message waited for a holder", func(t *testing.T) {
-		t.Parallel()
-		r := rowNamed(t, "an architect's notice").served(t, serviceUnclaimed)
-		r.run(t, 0)
-		ready(t, r)
-		if at := rowStateOf(t, r.runner.pool, r.id).nextAt; at.After(r.runner.now()) {
-			t.Fatalf("the message goes out again at %s, want at once", at)
-		}
-	})
+	for name, answers := range map[string][]rolestandin.Reply{
+		"control: its architect is ready, and the message waited for a holder":             {serviceUnclaimed},
+		"its architect is ready, and nobody held its role at the send after that answer":   {limited(tenMinutes), serviceUnclaimed},
+		"its architect is ready, and the setup was at fault at the send after that answer": {limited(tenMinutes), serviceCaller},
+		"its architect is ready, and no answer came to the send after that answer":         {limited(tenMinutes), serviceSilent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := rowNamed(t, "an architect's notice").served(t, answers[0])
+			for _, answer := range answers {
+				r.service.Answers(answer)
+				r.run(t, 11*time.Minute)
+			}
+			if sends := len(r.service.Sends()); sends != len(answers) || !r.waits(t) {
+				t.Fatalf("UNKNOWN: %d sends, and the row waits: %t; want %d and the row waiting, or this case tests nothing", sends, r.waits(t), len(answers))
+			}
+			ready(t, r)
+			var named bool
+			if err := r.runner.pool.QueryRow(t.Context(), `select coalesce(send_fault ? 'not_before', false) from outbox where id = $1`, r.id).Scan(&named); err != nil {
+				t.Fatal(err)
+			}
+			if at := rowStateOf(t, r.runner.pool, r.id).nextAt; named || at.After(r.runner.now()) {
+				t.Fatalf("the row keeps the time that an earlier answer named: %t, and the message goes out again at %s; want it dropped, and the message sent at once", named, at)
+			}
+		})
+	}
 }
 
 type alertRig struct {
@@ -1019,6 +1091,14 @@ func (a *alertRig) wantClosed(when, fault string) {
 	a.alerts.Close(alert, "")
 }
 
+func (a *alertRig) wantStillOpen(when, fault string) {
+	a.t.Helper()
+	alert, _ := sendFaultAlert(fault)
+	if a.alerts.Open(alert, "", "probe", true) {
+		a.t.Fatalf("%s the alert for %s is closed", when, fault)
+	}
+}
+
 type faultsUnreadOnce struct {
 	record.Store
 	failed bool
@@ -1048,8 +1128,8 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 			t.Parallel()
 			r := rowNamed(t, "a hook prompt").served(t, reply)
 			for i, role := range []claim.Role{claim.RoleReviewer, claim.RoleTester} {
-				enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-208", record.PhaseEnded{Role: role, From: endedByTheWait.From,
-					To: endedByTheWait.To, Reason: endedByTheWait.Reason}, time.Now().Add(time.Duration(i)*time.Second)))
+				enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-208", record.CapPrompt{Role: role,
+					Claim: mustClaimToken(t, "LEGION-208", role), Body: "words"}, time.Now().Add(time.Duration(i)*time.Second)))
 			}
 			a := r.alerting(t)
 			a.at(time.Minute)
@@ -1104,10 +1184,11 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 		})
 	}
 
-	startOn := func(t *testing.T, service *rolestandin.Service) (ended chan error, logs *syncBuffer) {
+	const normal, short = 0, 300 * time.Millisecond
+	startOn := func(t *testing.T, service *rolestandin.Service, limit time.Duration) (ended chan error, logs *syncBuffer) {
 		t.Helper()
 		ended, logs = make(chan error, 1), &syncBuffer{}
-		ctx, pool := withBootTimeout(t.Context(), 300*time.Millisecond), isolatedOutboxPool(t)
+		ctx, pool := withBootTimeout(t.Context(), limit), isolatedOutboxPool(t)
 		p := plan{project: "legion", roleService: service.Client()}
 		go func() {
 			ended <- p.askRoleService(ctx, "", pool, slog.New(slog.NewJSONHandler(logs, nil)))
@@ -1125,7 +1206,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 			t.Parallel()
 			service := rolestandin.New(t, "legion", serviceStored)
 			service.Trusts(row)
-			ended, _ := startOn(t, service)
+			ended, _ := startOn(t, service, normal)
 			if err := testwait.Receive(t, "the start to end", ended); err == nil || !strings.Contains(err.Error(), "ENVOY_ROLE_TRUSTED_SCOPES") || !strings.Contains(err.Error(), "role_service") {
 				t.Fatalf("the start = %v, want it ended with an error that names both settings", err)
 			}
@@ -1174,7 +1255,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 			t.Parallel()
 			service := rolestandin.New(t, "legion", serviceStored)
 			silence(service, true)
-			ended, logs := startOn(t, service)
+			ended, logs := startOn(t, service, short)
 			testwait.Eventually(t, "the start to say what it waits for", func() bool {
 				said := logs.String()
 				return strings.Contains(said, "envoy.roles.v1.read.daemon.legion") && strings.Contains(said, "no role service answers there") && strings.Contains(said, "the auth service gives this daemon no right")
@@ -1195,7 +1276,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 			t.Parallel()
 			service := rolestandin.New(t, "legion", serviceStored)
 			service.AnswersEachQuestion(lease)
-			ended, _ := startOn(t, service)
+			ended, _ := startOn(t, service, normal)
 			if err := testwait.Receive(t, "the start to go on", ended); err != nil || service.Asked() != 1 {
 				t.Fatalf("the start = %v after %d questions, want it to go on after one", err, service.Asked())
 			}

@@ -231,7 +231,7 @@ func theStartKeepsEachEpoch(t *testing.T) {
 	service := rolestandin.New(t, "legion", rolestandin.Delivers("ses_live", 9))
 	s, err := openSupervision(t.Context(), cfg, quietLogger(), plan{project: project, stream: "unix://" + filepath.Join(cfg.StateDir, streamSocket),
 		newRuntime: fakeRuntime(fake.NewRuntime(), &built{}).runtime, clock: stillClock{}, release: &projectRelease{}, roleService: service.Client()},
-		st, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
+		st, nil, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
 	if err != nil {
 		t.Fatalf("open the supervision: %v", err)
 	}

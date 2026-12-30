@@ -44,9 +44,10 @@ const (
 )
 
 const (
-	pausePausedLine   = "pause: the project is paused"
-	pauseStoppedLine  = "outbox pause stop ended its stop row"
-	pauseReleasedLine = pause.HeldRowReleasedMessage
+	pausePausedLine     = "pause: the project is paused"
+	pauseStoppedLine    = "outbox pause stop ended its stop row"
+	pauseOwedLaunchLine = "supervise: the pause owes this claim its launch at the pause's end; the record committed with the claim's end"
+	pauseReleasedLine   = pause.HeldRowReleasedMessage
 )
 
 const pauseRigReason = "the model provider is refusing every request"
@@ -352,8 +353,8 @@ type pauseEnvoy struct {
 }
 
 type pauseEnvoyPublish struct {
-	topic, message string
-	at             time.Time
+	topic, message, payload string
+	at                      time.Time
 }
 
 func newPauseEnvoy(t *testing.T, clock *waveClock) *pauseEnvoy {
@@ -372,6 +373,7 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Topic   string `json:"topic"`
 			Message string `json:"message"`
+			Payload string `json:"payload"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -389,7 +391,7 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprintf(w, `{"error":"the role's holder is not live","reason":"holder_lapsed","holder":"a-stopped-session","holder_state":%q}`, state)
 			return
 		}
-		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, at: e.clock.Now()})
+		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, payload: body.Payload, at: e.clock.Now()})
 		_, _ = io.WriteString(w, `{}`)
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
 		_, _ = io.WriteString(w, `{"deleted":true}`)
@@ -421,6 +423,18 @@ func (e *pauseEnvoy) publishedTo(token claim.Token) []pauseEnvoyPublish {
 		}
 	}
 	return to
+}
+
+func (e *pauseEnvoy) acceptedOn(topic string) []listenerPublish {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var accepted []listenerPublish
+	for _, sent := range e.sent {
+		if sent.topic == topic {
+			accepted = append(accepted, listenerPublish{Topic: sent.topic, Message: sent.message, Payload: sent.payload})
+		}
+	}
+	return accepted
 }
 
 type pauseDaemonRig struct {
@@ -578,6 +592,8 @@ func (r *pauseDaemonRig) seed(root record.Issue, claims ...supervise.Claim) {
 		}
 	}
 	r.rt.holdPod(root.Key)
+	pod, _ := r.rt.IssuePod(root.Key)
+	r.rt.ScriptIssuePod(root.Key, pod)
 }
 
 func (r *pauseDaemonRig) boot() {
@@ -906,28 +922,9 @@ func (r *pauseDaemonRig) deliver(token claim.Token, task string) {
 	}
 }
 
-// state reads the daemon's state. The API answers 503 "state changed while reading" when a write lands
-// between the reads its answer joins; that read is taken again, as blockers_scratch_dispatch_test.go does.
 func (r *pauseDaemonRig) state() api.State {
 	r.t.Helper()
-	var body []byte
-	for deadline := time.Now().Add(30 * time.Second); ; {
-		var status int
-		status, body = r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
-		if status == http.StatusOK {
-			break
-		}
-		if status != http.StatusServiceUnavailable || strings.TrimSpace(string(body)) != `{"error":"state changed while reading"}` ||
-			time.Now().After(deadline) {
-			r.t.Fatalf("GET the state = %d; body %s", status, body)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	var state api.State
-	if err := json.Unmarshal(body, &state); err != nil {
-		r.t.Fatalf("decode the state %s: %v", body, err)
-	}
-	return state
+	return r.d.state()
 }
 
 func (r *pauseDaemonRig) count(sql string, args ...any) int {

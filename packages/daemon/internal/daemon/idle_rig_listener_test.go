@@ -42,7 +42,13 @@ func startIdleRigListener(t *testing.T, natsURL, machine string, env ...string) 
 
 func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
 	t.Helper()
-	testbuild.ProvisionFixtureBuckets(t, natsURL)
+	var seedFile string
+	for _, entry := range env {
+		if file, ok := strings.CutPrefix(entry, "NATS_NKEY_SEED_FILE="); ok {
+			seedFile = file
+		}
+	}
+	testbuild.ProvisionFixtureBucketsAs(t, natsURL, seedFile)
 	return startProvisionedListener(t, natsURL, machine, socket, port, env...)
 }
 

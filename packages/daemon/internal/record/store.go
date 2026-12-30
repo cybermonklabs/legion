@@ -47,7 +47,7 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
 	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "retained_task_roles", "claims", "step_starts", "admission_rank",
-	"admission_blockers"}
+	"dispatch_recovery_generations", "dispatch_recovery_rows", "admission_blockers"}
 
 func (s *Postgres) JudgedWrites(ctx context.Context, tx pgx.Tx) (count int64, ok bool, err error) {
 	if err = tx.QueryRow(ctx, `select current_setting('track_counts')::boolean,
@@ -459,12 +459,21 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
+	return taskActs(ctx, tx, project, "i.project = $1")
+}
+
+// TaskActsOfIssue reads of one issue what TaskActsOf reads of a project.
+func (s *Postgres) TaskActsOfIssue(ctx context.Context, tx pgx.Tx, issue string) (map[string]map[string]RunningStep, error) {
+	return taskActs(ctx, tx, issue, "i.key = $1")
+}
+
+func taskActs(ctx context.Context, tx pgx.Tx, what, of string) (map[string]map[string]RunningStep, error) {
 	rows, err := tx.Query(ctx, `select i.key, `+pods.ActsColumn("i.key", "i.generation")+`
-		from issues i where i.project = $1 and exists (
+		from issues i where `+of+` and exists (
 			select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation and t.running_kind <> ''
-		)`, project)
+		)`, what)
 	if err != nil {
-		return nil, fmt.Errorf("list the task acts of %s: %w", project, err)
+		return nil, fmt.Errorf("list the task acts of %s: %w", what, err)
 	}
 	defer rows.Close()
 	acts := make(map[string]map[string]RunningStep)
@@ -472,7 +481,7 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 		var key string
 		var raw []byte
 		if err := rows.Scan(&key, &raw); err != nil {
-			return nil, fmt.Errorf("read the task acts of %s: %w", project, err)
+			return nil, fmt.Errorf("read the task acts of %s: %w", what, err)
 		}
 		steps, _, err := pods.DecodeRunning(raw)
 		if err != nil {
@@ -488,7 +497,7 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 		acts[key] = byTask
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the task acts of %s: %w", project, err)
+		return nil, fmt.Errorf("list the task acts of %s: %w", what, err)
 	}
 	return acts, nil
 }
@@ -631,7 +640,6 @@ func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string,
 	return nil
 }
 
-// DropReadmittedApprovalOf drops the approval kept for root where it is of one of steps.
 func (s *Postgres) DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root string, steps []DesignStep) error {
 	if _, err := tx.Exec(ctx, "delete from readmitted_approvals where issue = $1 and coalesce(nullif(step, ''), $2) = any($3::text[])",
 		root, string(DesignStepSpec), steps); err != nil {
@@ -1002,7 +1010,7 @@ var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
-	OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue}
+	OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindSelectedClaimRefresh}
 
 var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
 

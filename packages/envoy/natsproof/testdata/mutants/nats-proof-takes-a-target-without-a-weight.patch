@@ -1,0 +1,14 @@
+# nats-proof-takes-a-target-without-a-weight: a mapping to several targets is compared whatever stands for their weights.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_target_without_a_weight
+# must fail: TestLiveAccountsOfAFileOfAnotherFormAreNotCompared/a_weight_that_is_a_text
+--- a/packages/envoy/natsproof/forms.go
++++ b/packages/envoy/natsproof/forms.go
+@@ -180,7 +180,6 @@
+ 			o.keys(where, target, "destination", "weight")
+ 			o.text(where, "a target of another form", target["destination"], targetForm)
+ 			if _, whole := target["weight"].(int64); !whole {
+-				o.add(where + ": weight")
+ 			}
+ 		}
+ 	}

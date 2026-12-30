@@ -270,7 +270,7 @@ func TestARoleClaimTheGuardDidNotWriteCanBeRetriedWithoutAHolderCondition(t *tes
 					if fault.err == bus.ErrUnreadableSubject {
 						url, _ = testnats.StartRefusingAtZero(t, "$KV."+bus.RoleClaimBucket+"."+role)
 					}
-					proxy := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO.KV_"+bus.RoleClaimBucket)
+					proxy := testnats.StartUnansweredSubjectInfoRelayOn(t, url, "KV_"+bus.RoleClaimBucket, "$KV."+bus.RoleClaimBucket+"."+role)
 					rig := newRoleClaimRetryRig(t, proxy.URL(), nil, claimant)
 					if fault.err == bus.ErrNoLeaderAnswer {
 						conn := testnats.Connect(t, url)
@@ -342,7 +342,7 @@ func TestAConditionalRoleClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeC
 					t.Parallel()
 					url := testnats.URL(t)
 					infoSubject := "$JS.API.STREAM.INFO.KV_" + bus.RoleClaimBucket
-					guardProxy := testnats.StartUnansweredRelayOn(t, url, infoSubject)
+					guardProxy := testnats.StartUnansweredSubjectInfoRelayOn(t, url, "KV_"+bus.RoleClaimBucket, "$KV."+bus.RoleClaimBucket+"."+role)
 					writeProxy := testnats.StartUnansweredRelayOn(t, guardProxy.URL(), "$KV."+bus.RoleClaimBucket+"."+role)
 					rig := newRoleClaimRetryRig(t, writeProxy.URL(), nil, claimant, other)
 					for _, sessionID := range []string{claimant, other} {

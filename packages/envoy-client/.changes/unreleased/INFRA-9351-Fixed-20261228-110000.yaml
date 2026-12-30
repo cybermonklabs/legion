@@ -8,6 +8,9 @@ body: |-
   With several servers in the list, each server's own refusal of the session's broker token counts at
   the first connection too, so the token is dropped at the second refusal. Before, a refusal was missed
   when another server of the list failed after it.
+
+  A first connection to several servers is dialled again where any of them failed for a reason that can
+  pass, such as one that is down for a moment or whose name cannot be looked up now. Before, only the last server's failure decided.
 time: 2026-12-28T11:00:00Z
 custom:
   Issue: INFRA-9351

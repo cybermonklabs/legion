@@ -47,10 +47,9 @@ var todayStaticKinds = map[string]string{
 // stream that captures them, whose count rises; a core publish reaches another CLIENTS subscriber;
 // each JetStream request is answered with no API error and names what it asked for, a stream
 // create the stream it made, a stream update, sent with the stream's own configuration, the stream
-// it updated, a leader step-down as requireStepDownAnswer says, a batched direct get is answered with
-// each message of its batch and then its end, a pull delivers a message of its consumer, and an
-// acknowledgement is confirmed and takes its message from the consumer's pending count.
-// Each static user of the listener's kind also writes and reads back, as its grant admits,
+// it updated, a leader step-down as requireStepDownAnswer says, a pull delivers a message of its
+// consumer, and an acknowledgement is confirmed and takes its message from the consumer's pending
+// count. Each static user of the listener's kind also writes and reads back, as its grant admits,
 // the keys that name its machine or a session, which no reviewed row can carry (todayOwnKeys), its
 // refusal record among them, and is refused another machine's refusal record. Between two test
 // users of CLIENTS a nested request, answered after a stream info of the responder's own, carries
@@ -159,7 +158,7 @@ func todayServices(t *testing.T, step string) []todayClient {
 
 func todayCaptures() map[string][]string {
 	return map[string][]string{
-		bus.Stream:                bus.StreamCarriedSubjects(),
+		bus.Stream:                append(bus.StreamCarriedSubjects(), native.NoticePrefix+">"),
 		topology.CIEventsStream:   {topology.CIEventsSubjects},
 		topology.CICopiesStream:   {topology.CICopiesSubjects},
 		topology.CIReceiptsStream: {topology.CIReceiptsSubjects},
@@ -749,14 +748,7 @@ func (d *todayRig) request(t *testing.T, c *rigClient, subject string, call toda
 		require.NoError(t, json.Unmarshal(answer.Data, &got), "%s", answer.Data)
 		require.Equal(t, last, got.Message.Seq, "%s's message", subject)
 	case "DIRECT.GET":
-		if call.rest == "" {
-			keys := []string{d.seed(t, call.stream) + ".batch-a", d.seed(t, call.stream) + ".batch-b"}
-			for _, key := range keys {
-				storeOn(t, d.sides[call.stream].Conn, key, "batched")
-			}
-			requireWholeBatch(t, c.Conn, subject, keys)
-			return
-		}
+		require.NotEmpty(t, call.rest, "the test makes no direct get by sequence (%s)", subject)
 		answer := requireAPIAnswer(t, c.Conn, subject, nil)
 		require.Empty(t, answer.Header.Get("Status"), "%s found no message: %v", subject, answer.Header)
 		require.Equal(t, call.rest, answer.Header.Get("Nats-Subject"), "%s's message", subject)

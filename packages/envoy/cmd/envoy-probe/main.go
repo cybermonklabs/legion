@@ -4,12 +4,9 @@
 // which never did, on its own clock. README.md has its settings, its standard output, its series
 // and the observation build's control; package probe is its logic.
 //
-// The probe takes no command-line argument: every setting is a variable of its environment. It
-// exits 2 for settings parsing or refused observation settings, 1 for runtime setup or run failures
+// It takes no command-line argument: every setting is a variable of its environment. It exits 2
+// for settings parsing or refused observation settings, 1 for runtime setup or run failures
 // (token-file reads, socket binds and NATS setup among them), and 0 at SIGTERM or an interrupt.
-//
-// envoy-probe role-send is a command of its own: it makes one role send through the role service as
-// the session that its environment signs in, prints the answer and ends (envoy-probe role-send --help).
 package main
 
 import (
@@ -21,7 +18,6 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 )
 
@@ -32,20 +28,14 @@ const (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.LookupEnv, os.Getenv, os.Stdout, os.Stderr))
+	os.Exit(run(os.LookupEnv, os.Getenv, os.Stdout, os.Stderr))
 }
 
-func run(args []string, lookup func(string) (string, bool), getenv func(string) string, stdout, stderr io.Writer) int {
+func run(lookup func(string) (string, bool), getenv func(string) string, stdout, stderr io.Writer) int {
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	refused := func(err error) int {
 		fmt.Fprintf(stderr, "envoy-probe: %v\n", err)
 		return exitRefused
-	}
-	if len(args) > 0 {
-		if args[0] == roleSendCommand {
-			return roleSend(clock.Real(), args[1:], lookup, stdout, stderr)
-		}
-		return refused(fmt.Errorf("%q: the probe starts with no argument, and its one command is %s", args[0], roleSendCommand))
 	}
 	clk, control, err := observation(lookup)
 	if err != nil {

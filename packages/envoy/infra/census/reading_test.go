@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/stretchr/testify/require"
 )
@@ -29,16 +30,13 @@ func fixtureBody(t *testing.T) string {
 }
 
 func framed(body string) string {
-	var compressed bytes.Buffer
-	zw := gzip.NewWriter(&compressed)
-	_, _ = zw.Write([]byte(body))
-	_ = zw.Close()
-	return "census-gzip-base64 begin\n" + base64.StdEncoding.EncodeToString(compressed.Bytes()) + "\ncensus-gzip-base64 end lines=1\nverdict session-user FAIL\nverdict static-users FAIL\n"
+	return censusfixturetest.FramedLog(body, "FAIL")
 }
 
 func fixtureReading(t *testing.T) Reading {
 	t.Helper()
 	return Reading{
+		Hub:       Hub{Namespace: "hub", StatefulSet: "hub", UID: "hub-uid", Generation: 1},
 		StartedAt: "2026-12-23T11:59:58Z", FinishedAt: "2026-12-23T12:00:00Z", GuardLookbackNanos: "2000000000",
 		Servers: []ServerReading{{
 			Name: "hub-2", ID: "SERVER2",
@@ -62,7 +60,7 @@ func TestCensusLogPreservesAuthorizedIdentityAndRejectsPartialEvidence(t *testin
 	parsed, health, err := parseLog(framed(body))
 	require.NoError(t, err)
 	want := fixtureReading(t)
-	want.GuardLookbackNanos = ""
+	want.GuardLookbackNanos, want.Hub.UID, want.Hub.Generation = "", "", 0
 	require.Equal(t, want, parsed)
 	require.Equal(t, map[string]Health{"hub-2": {OK: true, Message: "ok"}}, health)
 	legacy, err := os.ReadFile("testdata/legacy-capture.txt")

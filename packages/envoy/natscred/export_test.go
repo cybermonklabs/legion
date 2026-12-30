@@ -38,6 +38,15 @@ func ServiceOn(reader TokenReader, clk clock.Clock) (nats.Option, Keeper) {
 	return option, keeper
 }
 
+// ServiceLivingOn is Service on a hub that ends each login life after it began, whose keeper starts
+// to log in again renewBefore its end.
+func ServiceLivingOn(reader TokenReader, life, renewBefore time.Duration) (nats.Option, Keeper) {
+	option, keeper := Service(reader)
+	credential := keeper.(*serviceCredential)
+	credential.life, credential.renewBefore = life, renewBefore
+	return option, keeper
+}
+
 func StepDownOn(reader TokenReader, clk clock.Clock) (nats.Option, Keeper) {
 	option, keeper := StepDown(reader)
 	keeper.(*serviceCredential).clock = clk
@@ -49,6 +58,8 @@ var Probe = probe
 const ServicePoll = servicePoll
 
 const PlaceholderJWT = placeholderJWT
+
+var ExpiryOf = expiryOf
 
 func HoldsSeedWork(text string) (found bool, work uint64) {
 	found = holdsSeed(text, &work)

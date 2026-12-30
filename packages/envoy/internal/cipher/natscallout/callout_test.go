@@ -553,6 +553,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	const limit = 900 * time.Second
 	const longest = 3660 * time.Second
 	const late = time.Minute
+	const early = 20 * time.Second
 	keys := testnats.NewCalloutKeys(t)
 	wire := newAuthWire(t, keys)
 	url := startPatientCallout(t, keys, wire.static)
@@ -564,13 +565,13 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	short := newSession(t, "ses_short", 7*time.Minute)
 	deadline := newSession(t, "ses_deadline", time.Hour)
 	deadline.answer.NotHeldUntil = time.Now().Add(5 * time.Minute).Unix()
-	more, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount+" role-service/-/*="+roleServiceAccount+" role-storage/-/*="+roleServiceAccount, boot.Settings{})
+	edge, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount, boot.Settings{})
 	require.NoError(t, err)
 
 	capped := func(time.Time) time.Duration { return limit }
-	tenMinutes := func(time.Time) time.Duration { return 10*time.Minute - late }
+	tenMinutes := func(time.Time) time.Duration { return 10 * time.Minute }
 	at := func(expiry time.Time) func(time.Time) time.Duration {
-		return func(decided time.Time) time.Duration { return expiry.Sub(decided) - late }
+		return func(received time.Time) time.Duration { return expiry.Sub(received) }
 	}
 	long := func(account string) platformToken {
 		return platformToken{account: account, issued: issued, expiry: issued.Add(longest)}
@@ -579,7 +580,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		name  string
 		user  string
 		token platformToken
-		want  func(decided time.Time) time.Duration
+		want  func(received time.Time) time.Duration
 	}
 	kinds := []kindRow{
 		{"dispatch", natscred.ServiceUser, long("system:serviceaccount:dispatch:dispatch"), capped},
@@ -587,8 +588,6 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"webhook-listener", natscred.ServiceUser, long(webhookListenerAccount), capped},
 		{"edge-listener", natscred.ServiceUser, long(edgeAccount), capped},
 		{"daemon", natscred.ServiceUser, long(daemonAccount), capped},
-		{"catchup-store", natscred.CatchupStoreUser, long(catchupAccount), tenMinutes},
-		{"catchup-answer", natscred.CatchupAnswerUser, long(catchupAccount), tenMinutes},
 		{"broker-wake", natscred.ServiceUser, long("system:serviceaccount:example-ns:broker-wake"), capped},
 		{"measure", natscred.ServiceUser, platformToken{account: measureAccount, google: true, issued: issued, expiry: issued.Add(longest)}, capped},
 		{"jsread", natscred.ServiceUser, long(jsreadAccount), capped},
@@ -597,10 +596,6 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"ossv-find-consumers", natscred.ServiceUser, long(ossvFindConsumersAccount), capped},
 		{"probe", natscred.ServiceUser, long(probeAccount), capped},
 		{"operator", natscred.ServiceUser, long(operatorAccount), tenMinutes},
-		{"role-service", natscred.RoleServiceUser, long(roleServiceAccount), tenMinutes},
-		{"role-storage", natscred.RoleStorageUser, long(roleServiceAccount), tenMinutes},
-		{"a role service whose token expires in 7 minutes", natscred.RoleServiceUser,
-			platformToken{account: roleServiceAccount, issued: issued, expiry: issued.Add(7 * time.Minute)}, at(issued.Add(7 * time.Minute))},
 		{"a daemon whose token expires in 12 minutes", natscred.ServiceUser,
 			platformToken{account: daemonAccount, issued: issued, expiry: issued.Add(12 * time.Minute)}, at(issued.Add(12 * time.Minute))},
 	}
@@ -611,13 +606,13 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 
 	clock := clocktest.New(issued)
 	settings := serviceSettings(t, url, keys)
-	settings.Services = append(slices.Clone(holdServices), more...)
+	settings.Services = append(slices.Clone(holdServices), edge...)
 	broker, err := config.ParseNATSServices("broker-wake/-/*=system:serviceaccount:example-ns:broker-wake", boot.Settings{})
 	require.NoError(t, err)
 	settings.Services = append(settings.Services, broker...)
 	introspect := introspector(hour, job, short, deadline)
-	settings.Services = append(settings.Services, catchupLogins(t)...)
 	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		clock.Advance(early)
 		decision, err := Decide(ctx, deps, services, req)
 		clock.Advance(late)
 		return decision, err
@@ -626,7 +621,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	type admission struct {
 		name    string
 		connect func(t *testing.T) (*nats.Conn, error)
-		want    func(decided time.Time) time.Duration
+		want    func(received time.Time) time.Duration
 	}
 	asSession := func(s *session) func(t *testing.T) (*nats.Conn, error) {
 		return func(t *testing.T) (*nats.Conn, error) { return connectSession(t, url, s, nil) }
@@ -649,14 +644,14 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	}
 	for _, row := range admissions {
 		t.Run(row.name, func(t *testing.T) {
-			decided := time.Now().Truncate(time.Second)
-			clock.Set(decided)
+			received := time.Now().Truncate(time.Second)
+			clock.Set(received)
 			nc, err := row.connect(t)
 			require.NoError(t, err, "the hub did not admit %s", row.name)
 			request, user := wire.login(t, nc)
 			lasts := time.Duration(user.Expires-request.IssuedAt) * time.Second
 			require.LessOrEqual(t, lasts, limit, "the user of %s expires %s after the hub's request, past %s", row.name, lasts, limit)
-			require.Equal(t, row.want(decided), lasts, "the user of %s expires %s after the hub's request", row.name, lasts)
+			require.Equal(t, row.want(received), lasts, "the user of %s expires %s after the hub's request", row.name, lasts)
 		})
 	}
 }

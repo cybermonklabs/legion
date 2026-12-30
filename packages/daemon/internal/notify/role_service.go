@@ -99,7 +99,7 @@ func (c *RoleServiceClient) PublishKept(ctx context.Context, topic, message stri
 	return c.Publish(ctx, topic, message, payload, dedupeKey)
 }
 
-// WaitsForAnswer is true: the service keeps the answer to each id, so a send without an answer is asked again.
+// WaitsForAnswer is true: a message waits here for as long as no answer decides about it.
 func (c *RoleServiceClient) WaitsForAnswer() bool { return true }
 
 func (c *RoleServiceClient) request(topic, message string, payload any, dedupeKey string) ([]byte, error) {

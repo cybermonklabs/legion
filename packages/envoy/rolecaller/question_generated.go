@@ -3,8 +3,7 @@
 
 package rolecaller
 
-// AuthorityHeader is the header that states what the caller of the role service may see, as
-// native.EncodeRoleRequestAuthority writes it. Every call but chain needs it. Without it a read of a
-// daemon or of Dispatch is answered not_allowed, and any other call unavailable. Generated from
-// ROLE_AUTHORITY_HEADER.
+// AuthorityHeader is the header of a question who holds a role that states what its caller may see, as
+// native.EncodeRoleRequestAuthority writes it. A question without it is answered unavailable, like one
+// that cannot be read. Generated from ROLE_AUTHORITY_HEADER.
 const AuthorityHeader = "Envoy-Role-Authority"

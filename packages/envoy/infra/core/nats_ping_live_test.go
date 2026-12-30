@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -162,6 +164,15 @@ func awaitSubscriptionGone(t *testing.T, ctx context.Context, monitor, name stri
 		subs := calloutSubscriptions(t, ctx, monitor)
 		return subs, !slices.ContainsFunc(subs, func(s subscription) bool { return s.Cid == cid })
 	})
+}
+
+func pingSettings(t *testing.T, config string) *natsserver.Options {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "nats.conf")
+	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+	opts, err := natsserver.ProcessConfigFile(path)
+	require.NoError(t, err)
+	return opts
 }
 
 func shortPings(t *testing.T, config string) string {

@@ -151,6 +151,10 @@ type outboxDispatch struct {
 	events         []json.RawMessage
 	eventsErr      error
 	issueRead      func()
+	// issueRow and statusWritten, where a test sets them, send this fake's issue reads and status
+	// writes to that test's own Dispatch (the child-architect rig's board). Nil keeps the fake's own.
+	issueRow      func(ctx context.Context, key string) (dispatch.Issue, error)
+	statusWritten func(issue dispatch.Issue, status string) (dispatch.Issue, error)
 }
 
 func (d *outboxDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -159,9 +163,12 @@ func (d *outboxDispatch) ListIssues(context.Context, string, []string) ([]dispat
 func (d *outboxDispatch) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *outboxDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
+func (d *outboxDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	if d.issueRead != nil {
 		d.issueRead()
+	}
+	if d.issueRow != nil && d.getErr == nil {
+		return d.issueRow(ctx, key)
 	}
 	return d.issue, d.getErr
 }
@@ -170,11 +177,14 @@ func (d *outboxDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Is
 	return d.SetStatusAt(ctx, issue, status)
 }
 
-func (d *outboxDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
+func (d *outboxDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.statuses = append(d.statuses, status)
 	if d.statusApplied {
 		d.issue.Status = status
 		d.issue.LastSeq++
+	}
+	if d.statusWritten != nil && d.statusErr == nil {
+		return d.statusWritten(issue, status)
 	}
 	return dispatch.Issue{}, d.statusErr
 }
@@ -2612,7 +2622,7 @@ func queueHookPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, s
 
 func queuePhaseEnded(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
-	runner, _, pool := hookRunner(t, listener.publisher)
+	runner, _, pool := waitingRunner(t, listener.publisher)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now().Add(-time.Minute)))
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
 }
@@ -2630,12 +2640,17 @@ func queueCapPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, st
 
 func queueNotice(t *testing.T, listener *listenerStandIn, state supervise.ClaimState, session string) (*outbox, int64, string) {
 	t.Helper()
+	return queueNoticeOn(t, listener, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, state, session)
+}
+
+func queueNoticeOn(t *testing.T, listener *listenerStandIn, issue string, notice record.Notice, state supervise.ClaimState, session string) (*outbox, int64, string) {
+	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaimOn(t, sup, "LEGION-1", state, session)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, notice, time.Now()))
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher, supervisor: sup,
 		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return runner, noticeRowID(t, pool), architectTopic(t, "LEGION-1")
@@ -4321,6 +4336,12 @@ func (p *outboxPublisher) record(published outboxPublish) error {
 	defer p.mu.Unlock()
 	p.publish = append(p.publish, published)
 	return p.err
+}
+
+func (p *outboxPublisher) answers(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.err = err
 }
 
 func (p *outboxPublisher) publishes() []outboxPublish {
