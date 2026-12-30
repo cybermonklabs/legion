@@ -151,22 +151,23 @@ func TestOnlyARefusalOfItsOwnPublishEndsARequest(t *testing.T) {
 	sent := time.Now()
 	earlier, found, own, last := refused(subject), refused(other), refused(subject), refused(other)
 	for _, row := range []struct {
-		name   string
-		before error
-		read   []orderedRefusal
-		want   error
+		name          string
+		before, after error
+		read          []orderedRefusal
+		want          error
 	}{
-		{"its own, with another after it", nil, []orderedRefusal{{subject, own, sent}, {other, last, sent}}, own},
-		{"its own, before the last one is recorded", nil, []orderedRefusal{{subject, own, sent}}, nil},
-		{"one that the connection had read before the publish", earlier, []orderedRefusal{{subject, earlier, sent}, {other, last, sent}}, nil},
-		{"one from before the refusal that the publish found", found, []orderedRefusal{{subject, earlier, sent}, {other, found, sent}, {other, last, sent}}, nil},
-		{"one recorded before the publish", nil, []orderedRefusal{{subject, earlier, sent.Add(-time.Nanosecond)}, {other, last, sent}}, nil},
-		{"one of a later publish", nil, []orderedRefusal{{other, last, sent}, {subject, own, sent}}, nil},
+		{"its own, with another after it", nil, last, []orderedRefusal{{subject, own, sent}, {other, last, sent}}, own},
+		{"its own, before the last one is recorded", nil, last, []orderedRefusal{{subject, own, sent}}, nil},
+		{"one that the connection had read before the publish", earlier, last, []orderedRefusal{{subject, earlier, sent}, {other, last, sent}}, nil},
+		{"one from before the refusal that the publish found", found, last, []orderedRefusal{{subject, earlier, sent}, {other, found, sent}, {other, last, sent}}, nil},
+		{"one recorded before the publish", nil, last, []orderedRefusal{{subject, earlier, sent.Add(-time.Nanosecond)}, {other, last, sent}}, nil},
+		{"one of a later publish", nil, last, []orderedRefusal{{other, last, sent}, {subject, own, sent}}, nil},
+		{"one after an error of another kind", nil, nats.ErrSlowConsumer, []orderedRefusal{{subject, own, sent}}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			order := &refusalOrder{read: row.read}
-			publish := undecidedPublish{subject: subject, before: connState{at: sent, lastError: row.before}, after: connState{lastError: last}}
+			publish := undecidedPublish{subject: subject, before: connState{at: sent, lastError: row.before}, after: connState{lastError: row.after}}
 			if got := order.refusalOf(publish); !SameError(got, row.want) {
 				t.Fatalf("the request ended with %v, want %v", got, row.want)
 			}

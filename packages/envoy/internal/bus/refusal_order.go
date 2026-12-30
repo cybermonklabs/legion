@@ -66,10 +66,8 @@ func (o *refusalOrder) record(err error) {
 
 func (o *refusalOrder) refusalOf(publish undecidedPublish) error {
 	last := len(o.read) - 1
-	if errors.Is(publish.after.lastError, nats.ErrPermissionViolation) {
-		for last >= 0 && !SameError(o.read[last].err, publish.after.lastError) {
-			last--
-		}
+	for last >= 0 && !SameError(o.read[last].err, publish.after.lastError) {
+		last--
 	}
 	for ; last >= 0; last-- {
 		refusal := o.read[last]
