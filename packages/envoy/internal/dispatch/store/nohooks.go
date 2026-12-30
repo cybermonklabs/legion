@@ -18,6 +18,10 @@ func (requestObservation) observed(tx pgx.Tx, _ *txRole) pgx.Tx { return tx }
 
 func (requestObservation) observeBatch(context.Context, *viewerSettings, []*pgx.QueuedQuery) {}
 
+func unobserved(tx pgx.Tx) pgx.Tx { return tx }
+
+func observeUnnamed(context.Context, pgx.Tx, *pgx.Batch) {}
+
 // NoteMountedRoute does nothing: only a build with the test hooks has an observer of mounted routes.
 func NoteMountedRoute(string) {}
 

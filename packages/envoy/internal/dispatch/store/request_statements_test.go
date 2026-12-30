@@ -93,6 +93,16 @@ func TestTheObserverSeesExactlyTheStatementsThatRunAsTheRequestRole(t *testing.T
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	read(ctx, tx, "a statement of a transaction")
+	for label, send := range map[string]func(context.Context, pgx.Tx, *pgx.Batch) pgx.BatchResults{
+		"a member of a one-trip batch": request.SendTxBatchInOneTrip,
+		"a member of an unnamed batch": request.conn.SendTxBatchUnnamed,
+	} {
+		member := &pgx.Batch{}
+		member.Queue(ask(label)).QueryRow(keep(ask(label)))
+		if err := send(ctx, tx, member).Close(); err != nil {
+			t.Fatalf("send %s: %v", label, err)
+		}
+	}
 	if err := AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error { read(ctx, tx, "an owner step"); return nil }); err != nil {
 		t.Fatalf("run an owner step: %v", err)
 	}
