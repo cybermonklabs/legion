@@ -266,14 +266,16 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 			return held.Requested, err
 		},
 		Judge: func(ctx context.Context, tx pgx.Tx, open *asks.Ask, documents []model.AskApprovalDocument) (string, error) {
-			form, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, nil, documents, specform.ActRequest)
+			var err error
+			formSummary, err = docs.UnderWriteSchema(ctx, func() (*core.SpecFormSummary, error) {
+				form, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, nil, documents, specform.ActRequest)
+				if err != nil || readBack != nil {
+					return nil, err
+				}
+				return form.SummaryFor(ctx, tx, held.artifact.ID)
+			})
 			if err != nil {
 				return "", err
-			}
-			if readBack == nil {
-				if formSummary, err = form.SummaryFor(ctx, tx, held.artifact.ID); err != nil {
-					return "", err
-				}
 			}
 			if open == nil {
 				on := core.OwnerForArtifact(held.artifact)
