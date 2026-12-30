@@ -3022,21 +3022,23 @@ mod tests {
         fs::write(root.join("in"), "1").unwrap();
         fs::write(root.join("late"), "1").unwrap();
         std::thread::sleep(2 * TICK);
-        fs::write(root.join("late"), "2").unwrap();
-        let world = World::new(&root);
-        world.share_looks();
-        world.begin_looks(Moment::now(SystemTime::now()));
-        let ask = |path: &str, what: &str| world.answer(&Question::May(path.to_owned(), what.to_owned()));
-        let yes = Some(Answer::Found("yes".to_owned()));
-        assert_eq!([ask("in", "write"), ask("late", "write"), ask(".", "write")], [yes.clone(), yes.clone(), yes]);
-        assert_eq!(ask("in", "run"), Some(Answer::Found("no".to_owned())));
-        assert_eq!(ask("none", "write"), Some(Answer::Absent));
-        let may = |path: &str| world.seen().files.get(&root.join(path)).map(|known| known.may);
-        assert_eq!(
-            [may("in"), may("late"), may("none")],
-            [Some(2), None, None],
-            "what changed just now can change again"
-        );
+        let tried = (0..50).find_map(|_| {
+            let begun = std::time::Instant::now();
+            fs::write(root.join("late"), "2").unwrap();
+            let world = World::new(&root);
+            world.share_looks();
+            world.begin_looks(Moment::now(SystemTime::now()));
+            let ask = |path: &str, what: &str| world.answer(&Question::May(path.to_owned(), what.to_owned()));
+            let yes = Some(Answer::Found("yes".to_owned()));
+            assert_eq!([ask("late", "write"), ask("in", "write"), ask(".", "write")], [yes.clone(), yes.clone(), yes]);
+            // Where the machine is busy, the look can come so late that the file did not change just now.
+            let is_soon = begun.elapsed() < TICK;
+            assert_eq!(ask("in", "run"), Some(Answer::Found("no".to_owned())));
+            assert_eq!(ask("none", "write"), Some(Answer::Absent));
+            let may = |path: &str| world.seen().files.get(&root.join(path)).map(|known| known.may);
+            is_soon.then(|| [may("in"), may("late"), may("none")])
+        });
+        assert_eq!(tried, Some([Some(2), None, None]), "what changed just now can change again");
         fs::remove_dir_all(&root).unwrap();
     }
 }

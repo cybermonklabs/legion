@@ -460,7 +460,7 @@ fn what_the_engine_writes_is_known_by_what_it_left_there() {
 fn a_path_that_can_not_be_looked_at_starts_no_other_round() {
     let scratch = Scratch::new();
     scratch.write("shut/in", "");
-    fs::set_permissions(scratch.path("shut"), fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(scratch.path("shut"), fs::Permissions::from_mode(0o000)).unwrap();
     let question = file("shut/none");
     let can_look = World::new(scratch.path("")).answer(&question) == Some(Answer::Absent);
     let runs = |name: &str| {
