@@ -403,7 +403,7 @@ func TestNoProofIsAcceptedWhileAnotherPersonsOlderTieStands(t *testing.T) {
 		t.Error("the session is still its former person's after the retry")
 	}
 	apitest.RequireSessionOfAnotherPersonRefused(t, "the former person's token names the session", apitest.AgentRequest(t, rig.Handler, http.MethodPost, path,
-		map[string]any{"body": "Written as the session.", "actor": namedSession(apitest.BrokerTestSession)}, former))
+		map[string]any{"body": "Written as the session.", "actor": apitest.NamedSession(apitest.BrokerTestSession)}, former))
 	wantComments("after the retry and the former person's request", 1)
 }
 

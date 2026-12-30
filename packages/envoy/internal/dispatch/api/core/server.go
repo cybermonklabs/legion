@@ -1378,6 +1378,12 @@ func (s *Server) actingPersonFrom(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
+	if person.Act != nil && strings.TrimSpace(sent) != "" {
+		if err := s.recordNamedSession(r.Context(), actor, person.Act.Session); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return model.Actor{}, false
+		}
+	}
 	if GoingMutation(r.Context()) != nil && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
 		person.Act = actor.Act
 	}
@@ -1415,10 +1421,6 @@ func ActingPersonOf(ctx context.Context, q Queryer, actor model.Actor, sent stri
 				}
 			}
 			session = named
-			if err := s.recordNamedSession(r.Context(), actor, session); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return model.Actor{}, false
-			}
 		}
 	}
 	return personActor(actor, session), nil
