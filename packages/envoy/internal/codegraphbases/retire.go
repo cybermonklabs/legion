@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,12 +118,17 @@ type legacyFile struct {
 }
 
 type retirementStatus struct {
-	IndexPath              string                `json:"indexPath"`
-	Mode                   string                `json:"mode"`
-	State                  string                `json:"state"`
-	ContentCheck           string                `json:"contentCheck"`
-	Unreadable             []string              `json:"unreadable"`
-	VerificationCheckpoint *retirementCheckpoint `json:"verificationCheckpoint,omitempty"`
+	IndexPath              string                 `json:"indexPath"`
+	Mode                   string                 `json:"mode"`
+	State                  string                 `json:"state"`
+	ContentCheck           string                 `json:"contentCheck"`
+	Unreadable             []string               `json:"unreadable"`
+	SandboxOnly            []string               `json:"sandboxOnly"`
+	Records                []json.RawMessage      `json:"records"`
+	Publication            *retirementPublication `json:"publication"`
+	VerificationCheckpoint *retirementCheckpoint  `json:"verificationCheckpoint,omitempty"`
+
+	route string // the reader route that gave this reply; never decoded
 }
 
 type retirementCheckpoint struct {
@@ -276,6 +283,14 @@ func (c Consumer) retirementStatus(ctx context.Context, checkout string) (retire
 	return decodeRetirementStatus(body, checkout, "")
 }
 
+func retirementRequestBudget(ctx context.Context) int64 {
+	budget := retirementReadWindow
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)-retirementReportAllowance)
+	}
+	return max(1, budget.Milliseconds())
+}
+
 func (c Consumer) verifyRetirementContent(ctx context.Context, checkout string, checkoutDir int, target, cursor string) (retirementStatus, error) {
 	name := ""
 	if target != "" {
@@ -284,24 +299,186 @@ func (c Consumer) verifyRetirementContent(ctx context.Context, checkout string, 
 			return retirementStatus{}, fmt.Errorf("%w: cannot scope CodeGraph status to %q", errRetirementUnknown, target)
 		}
 	}
-	budget := retirementReadWindow
-	if deadline, ok := ctx.Deadline(); ok {
-		budget = min(budget, time.Until(deadline)-retirementReportAllowance)
-	}
+	budget := retirementRequestBudget(ctx)
 	binding, err := bindRetirementCheckout(checkout, checkoutDir)
 	if err != nil {
 		return retirementStatus{}, err
 	}
 	defer binding.root.Close()
+	route, err := c.retirementViewRoute(binding)
+	if err != nil {
+		return retirementStatus{}, err
+	}
 	request := retirementRequest{
-		Checkout: checkout, Directory: name, Cursor: cursor, BudgetMS: max(1, budget.Milliseconds()),
+		Checkout: checkout, Directory: name, Cursor: cursor, BudgetMS: budget, Route: route,
 	}
-	if c.retirementVerifier != nil {
-		return c.retirementVerifier(ctx, request, binding)
+	verify := c.retirementVerifier
+	if verify == nil {
+		workers := verifierPool{ctx: ctx, consumer: c}
+		defer workers.close()
+		verify = workers.verify
 	}
-	workers := verifierPool{ctx: ctx, consumer: c}
-	defer workers.close()
-	return workers.verify(ctx, request, binding)
+	if c.retirementNative != nil && request.Route == retirementRouteSandbox {
+		return verifyRetirementOnTwoRoutes(ctx, request, binding, c.retirementNative, verify)
+	}
+	status, err := verify(ctx, request, binding)
+	status.route = request.Route
+	return status, err
+}
+
+// verifyRetirementOnTwoRoutes runs rulings 189 and 189a for a Legion issue pod:
+// the native first pass, then the in-sandbox reader on only the native
+// reader's sandbox-only paths with its own final pass, then the native final
+// pass over the native first-read records. The result is MATCH only when both
+// readers name one publication, their paths split the scope with no gap and no
+// overlap, and both terminal verdicts are MATCH; otherwise MISMATCH or UNKNOWN.
+func verifyRetirementOnTwoRoutes(ctx context.Context, request retirementRequest, binding *retirementCheckoutBinding, native retirementNativeReader,
+	sandbox func(context.Context, retirementRequest, *retirementCheckoutBinding) (retirementStatus, error)) (retirementStatus, error) {
+	nativeRequest := request
+	nativeRequest.Route = retirementRouteNativeRunc
+	roleMounts, err := retirementRoleMounts(request.Checkout)
+	if err != nil {
+		return retirementStatus{}, err
+	}
+	nativeRequest.RoleMounts = roleMounts
+	first, err := native(ctx, nativeRequest, binding)
+	if err != nil {
+		return retirementStatus{}, err
+	}
+	if err := checkRetirementStatus(first, request.Checkout, request.target()); err != nil {
+		return retirementStatus{}, err
+	}
+	first.route = retirementRouteNativeRunc
+	if first.ContentCheck != "sandbox-required" {
+		if len(first.SandboxOnly) != 0 {
+			return retirementStatus{}, fmt.Errorf("%w: the native reader gave %q from a final pass before the in-sandbox reader read %q",
+				errRetirementUnknown, first.ContentCheck, first.SandboxOnly)
+		}
+		return first, nil
+	}
+	if len(first.Unreadable) != 0 {
+		return retirementStatus{}, fmt.Errorf("%w: the native reader could not read %q", errRetirementUnknown, first.Unreadable)
+	}
+	if err := checkRetirementCoverage(first.Publication, first.Records, first.SandboxOnly); err != nil {
+		return retirementStatus{}, err
+	}
+	sandboxRequest := request
+	sandboxRequest.Route = retirementRouteSandbox
+	sandboxRequest.Cursor = ""
+	// Never nil: an empty sandbox-only list is sent as paths: [] (S1's contract).
+	sandboxRequest.Paths = append([]string{}, first.SandboxOnly...)
+	sandboxRequest.Publication = first.Publication
+	sandboxRequest.BudgetMS = retirementRequestBudget(ctx)
+	inSandbox, err := sandbox(ctx, sandboxRequest, binding)
+	if err != nil {
+		return retirementStatus{}, err
+	}
+	inSandbox.route = retirementRouteSandbox
+	if inSandbox.ContentCheck == "sandbox-required" || len(inSandbox.SandboxOnly) != 0 {
+		return inSandbox, nil
+	}
+	if err := sameRetirementReading(first, inSandbox); err != nil {
+		return retirementStatus{}, err
+	}
+	if inSandbox.ContentCheck == "pending" || inSandbox.VerificationCheckpoint != nil {
+		return retirementStatus{}, fmt.Errorf("%w: the in-sandbox reader stopped at its time cap before its last group, so the native final pass did not start",
+			errRetirementUnknown)
+	}
+	if inSandbox.ContentCheck != "match" || len(inSandbox.Unreadable) != 0 {
+		// A mismatch or an UNKNOWN on a sandbox-only path stands (ruling 164).
+		return inSandbox, nil
+	}
+	finalRequest := nativeRequest
+	finalRequest.Cursor = ""
+	finalRequest.FinalPass = true
+	finalRequest.Records = first.Records
+	finalRequest.Publication = first.Publication
+	finalRequest.BudgetMS = retirementRequestBudget(ctx)
+	final, err := native(ctx, finalRequest, binding)
+	if err != nil {
+		return retirementStatus{}, err
+	}
+	if err := checkRetirementStatus(final, request.Checkout, request.target()); err != nil {
+		return retirementStatus{}, err
+	}
+	final.route = retirementRouteNativeRunc
+	if final.ContentCheck == "sandbox-required" || len(final.SandboxOnly) != 0 {
+		return retirementStatus{}, fmt.Errorf("%w: contract fault: the native final pass replied %q naming %q",
+			errRetirementUnknown, final.ContentCheck, final.SandboxOnly)
+	}
+	if final.ContentCheck == "pending" || final.VerificationCheckpoint != nil {
+		return retirementStatus{}, fmt.Errorf("%w: the native final pass stopped at its time cap", errRetirementUnknown)
+	}
+	if err := sameRetirementReading(first, final); err != nil {
+		return retirementStatus{}, err
+	}
+	return final, nil
+}
+
+// sameRetirementReading requires a later reply to describe the same index and
+// the same publication as the native first pass.
+func sameRetirementReading(first, next retirementStatus) error {
+	if first.IndexPath != next.IndexPath || first.Mode != next.Mode || first.State != next.State {
+		return fmt.Errorf("%w: the %s reader read %q (%s, %s) but the %s reader read %q (%s, %s)", errRetirementUnknown,
+			first.route, first.IndexPath, first.Mode, first.State, next.route, next.IndexPath, next.Mode, next.State)
+	}
+	if first.Publication == nil || next.Publication == nil || *next.Publication != *first.Publication {
+		return fmt.Errorf("%w: the %s reader checked publication %+v, not the %s reader's %+v", errRetirementUnknown,
+			next.route, next.Publication, first.route, first.Publication)
+	}
+	return nil
+}
+
+// checkRetirementCoverage accepts a native first pass only when its proven
+// paths and its sandbox-only paths are distinct manifest paths that do not
+// overlap and together give the publication's scope digest (ruling 189a item 2).
+// The in-sandbox reader still refuses a path outside the request scope
+// (ruling 189 item 3).
+func checkRetirementCoverage(publication *retirementPublication, records []json.RawMessage, sandboxOnly []string) error {
+	if !publication.complete() {
+		return fmt.Errorf("%w: the native reader named no complete publication: %+v", errRetirementUnknown, publication)
+	}
+	scope := make([]string, 0, len(records)+len(sandboxOnly))
+	for _, record := range records {
+		var proven struct {
+			Path string `json:"path"`
+		}
+		if err := json.Unmarshal(record, &proven); err != nil {
+			return fmt.Errorf("%w: unreadable native first-read record %s: %v", errRetirementUnknown, record, err)
+		}
+		scope = append(scope, proven.Path)
+	}
+	scope = append(scope, sandboxOnly...)
+	seen := make(map[string]bool, len(scope))
+	for _, name := range scope {
+		if seen[name] || !validRetirementManifestPath(name) {
+			return fmt.Errorf("%w: the native reader named %q twice or as no manifest path", errRetirementUnknown, name)
+		}
+		seen[name] = true
+	}
+	if retirementScopeDigest(scope) != publication.ScopeDigest {
+		return fmt.Errorf("%w: the native reader's %d proven and %d sandbox-only paths do not cover scope %s",
+			errRetirementUnknown, len(records), len(sandboxOnly), publication.ScopeDigest)
+	}
+	return nil
+}
+
+func validRetirementManifestPath(name string) bool {
+	return name != "" && !strings.ContainsRune(name, 0) && !filepath.IsAbs(name) && filepath.Clean(name) == name &&
+		name != ".." && !strings.HasPrefix(name, "../")
+}
+
+// retirementScopeDigest is the lowercase hex SHA-256 of the scope's manifest
+// paths in bytewise order, each followed by one zero byte.
+func retirementScopeDigest(paths []string) string {
+	sorted := slices.Clone(paths)
+	slices.Sort(sorted)
+	sum := sha256.New()
+	for _, name := range sorted {
+		sum.Write([]byte(name))
+		sum.Write([]byte{0})
+	}
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 func decodeRetirementStatus(body []byte, checkout, target string) (retirementStatus, error) {
@@ -309,13 +486,20 @@ func decodeRetirementStatus(body []byte, checkout, target string) (retirementSta
 	if err := decodeStoreRecord(body, &status); err != nil {
 		return retirementStatus{}, fmt.Errorf("read codegraph status in %q: %w", checkout, err)
 	}
-	if !filepath.IsAbs(status.IndexPath) || filepath.Clean(status.IndexPath) != status.IndexPath || filepath.Dir(status.IndexPath) != checkout {
-		return retirementStatus{}, fmt.Errorf("%w: unsupported index path %q", errRetirementUnknown, status.IndexPath)
-	}
-	if target != "" && !sameRetirementIndexPath(status.IndexPath, target) {
-		return retirementStatus{}, fmt.Errorf("%w: scoped CodeGraph status returned %q for %q", errRetirementUnknown, status.IndexPath, target)
+	if err := checkRetirementStatus(status, checkout, target); err != nil {
+		return retirementStatus{}, err
 	}
 	return status, nil
+}
+
+func checkRetirementStatus(status retirementStatus, checkout, target string) error {
+	if !filepath.IsAbs(status.IndexPath) || filepath.Clean(status.IndexPath) != status.IndexPath || filepath.Dir(status.IndexPath) != checkout {
+		return fmt.Errorf("%w: unsupported index path %q", errRetirementUnknown, status.IndexPath)
+	}
+	if target != "" && !sameRetirementIndexPath(status.IndexPath, target) {
+		return fmt.Errorf("%w: scoped CodeGraph status returned %q for %q", errRetirementUnknown, status.IndexPath, target)
+	}
+	return nil
 }
 
 func (c Consumer) retireIndex(ctx context.Context, checkout, pending string, requested bool) error {
@@ -1592,6 +1776,17 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 			return err
 		}
 	}
+	if verified.ContentCheck == "sandbox-required" || len(verified.SandboxOnly) != 0 {
+		// Ruling 189 items 1 and 5: only the native runc reader may leave paths
+		// to the in-sandbox reader. Any other route that does breaks the reader
+		// contract: keep the index, count a coverage failure, and do not retry.
+		c.log("retire-index %q: retirement coverage failure: contract fault: route %q replied %q naming %q",
+			path, verified.route, verified.ContentCheck, verified.SandboxOnly)
+		if err := cancelRemoval(); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: the %s reader broke its contract, so the index stays", errRetirementIneligible, verified.route)
+	}
 	if target != "" {
 		if verified.Mode == "local" {
 			return fmt.Errorf("%w: no shared overlay was verified at %q", errRetirementUnknown, target)
@@ -1619,7 +1814,9 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 	if len(verified.Unreadable) != 0 {
 		return rememberTarget(fmt.Errorf("%w: content verification in %q could not read %q", errRetirementUnknown, path, verified.Unreadable))
 	}
-	if verified.ContentCheck == "pending" {
+	// The reader's time cap: "pending" from today's S1 head, "unknown" with a
+	// checkpoint from S1's next head (ruling 189a item 1 lists four verdicts).
+	if verified.ContentCheck == "pending" || verified.ContentCheck == "unknown" && verified.VerificationCheckpoint != nil {
 		if verified.Mode != "shared" || verified.State != "ready" || !verified.VerificationCheckpoint.valid() {
 			return fmt.Errorf("%w: unverified content checkpoint for %q", errRetirementUnknown, path)
 		}
@@ -2621,7 +2818,9 @@ func (c Consumer) retryRetirement(ctx context.Context, queueDir int, checkout, p
 			c.log("retire-index %q: one-hour retirement deadline at risk, rollback exceeded the %s recovery allowance; deferring fresh verification", checkout, retirementRecoveryAllowance)
 			return stampReadErr
 		}
-		bounded, cancel = context.WithTimeout(ctx, retirementDiscoveryTimeout)
+		retryBounded, retryCancel := context.WithTimeout(ctx, retirementDiscoveryTimeout)
+		defer retryCancel()
+		bounded, cancel = retryBounded, retryCancel
 		verificationStarted = false
 		err = c.retireCheckedOutIndex(bounded, checkout, pending, false, queueDir, "", observation)
 	}

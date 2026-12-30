@@ -2732,7 +2732,7 @@ done
 			t.Fatal(err)
 		}
 		defer binding.root.Close()
-		got, err := pool.verify(t.Context(), retirementRequest{Checkout: path, Directory: ".fixture-index", BudgetMS: 1000}, binding)
+		got, err := pool.verify(t.Context(), retirementRequest{Checkout: path, Directory: ".fixture-index", BudgetMS: 1000, Route: retirementRouteMicroVM}, binding)
 		if err != nil {
 			return err
 		}

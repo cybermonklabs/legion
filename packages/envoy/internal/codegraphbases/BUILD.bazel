@@ -90,6 +90,7 @@ go_test(
         "repair_durability_test.go",
         "retire_descriptor_test.go",
         "retire_identity_test.go",
+        "retire_route_test.go",
         "retire_test.go",
         "store_decode_test.go",
         "store_publication_reds_test.go",

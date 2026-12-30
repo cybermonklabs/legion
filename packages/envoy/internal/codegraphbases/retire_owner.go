@@ -180,12 +180,14 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 		running.Wait()
 	}()
 	c.retirementVerifier = workers.verify
+	c.retirementMicroVM = native != nil
 	var mu sync.Mutex
 	active := make(map[string]<-chan struct{})
-	warmed := make(map[retirementRequest]time.Time)
+	warmed := make(map[[2]string]time.Time)
 	c.retirementHeld = func(checkout, index string, checkoutDir int) {
 		watch.reader(index)
-		key := retirementRequest{Checkout: checkout, Directory: filepath.Base(index), BudgetMS: retirementWarmBudget.Milliseconds()}
+		request := retirementRequest{Checkout: checkout, Directory: filepath.Base(index), BudgetMS: retirementWarmBudget.Milliseconds()}
+		key := [2]string{request.Checkout, request.Directory}
 		mu.Lock()
 		if time.Since(warmed[key]) < retirementWarmRefresh {
 			mu.Unlock()
@@ -207,13 +209,19 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 			c.log("bind warm retirement proof for %q: %v", checkout, err)
 			return
 		}
+		if request.Route, err = c.retirementViewRoute(binding); err != nil {
+			binding.root.Close()
+			unix.Close(slot)
+			c.log("route warm retirement proof for %q: %v", checkout, err)
+			return
+		}
 		running.Go(func() {
 			defer watch.signal()
 			defer unix.Close(slot)
 			defer binding.root.Close()
 			warm, stop := context.WithTimeout(ctx, 2*retirementWarmBudget)
 			defer stop()
-			if _, err := workers.verify(warm, key, binding); err != nil && ctx.Err() == nil {
+			if _, err := workers.verify(warm, request, binding); err != nil && ctx.Err() == nil {
 				c.log("warm retirement proof for %q: %v", checkout, err)
 			}
 		})
@@ -420,12 +428,133 @@ func (w *retirementQueueWatch) close() {
 	}
 }
 
+// Retirement reader routes (rulings 189 and 189b). A route names whose view the
+// reader reads: the gVisor sandbox's own 9p view, the caller's own native view,
+// or a reader pod's view of another pod's claim. Only the native runc reader
+// may reply sandbox-required.
+const (
+	retirementRouteSandbox    = "sandbox"
+	retirementRouteMicroVM    = "microvm"
+	retirementRouteNativeRunc = "native-runc"
+)
+
+// retirementViewRoute picks the route from the caller's own view of the
+// checkout's mount (ruling 189b item 2): gVisor's 9p view is the sandbox, and
+// any native view, the microVM role owner's included, is microvm.
+func (c Consumer) retirementViewRoute(binding *retirementCheckoutBinding) (string, error) {
+	if c.retirementMicroVM {
+		return retirementRouteMicroVM, nil
+	}
+	filesystem := c.retirementFilesystem
+	if filesystem == nil {
+		filesystem = retirementFilesystemType
+	}
+	kind, err := filesystem(binding.root)
+	if err != nil {
+		return "", fmt.Errorf("%w: identify the file system of checkout %q: %v", errRetirementUnknown, binding.root.Name(), err)
+	}
+	if kind == unix.V9FS_MAGIC {
+		return retirementRouteSandbox, nil
+	}
+	return retirementRouteMicroVM, nil
+}
+
+func retirementFilesystemType(root *os.File) (int64, error) {
+	var filesystem unix.Statfs_t
+	err := unix.Fstatfs(int(root.Fd()), &filesystem)
+	return int64(filesystem.Type), err
+}
+
+// retirementRoleMounts lists the checkout-relative mount points that this
+// process's own mount view has inside the checkout (amendment 185b item 5).
+// The list is never nil, so a native-runc request always carries it.
+func retirementRoleMounts(checkout string) ([]string, error) {
+	body, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return nil, fmt.Errorf("%w: read this process's mount view: %v", errRetirementUnknown, err)
+	}
+	mounts := []string{}
+	for line := range strings.Lines(string(body)) {
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			return nil, fmt.Errorf("%w: malformed mount view line %q", errRetirementUnknown, line)
+		}
+		point, err := unescapeMountPath(fields[4])
+		if err != nil {
+			return nil, err
+		}
+		if relative, inside := strings.CutPrefix(point, checkout+"/"); inside && relative != "" && !slices.Contains(mounts, relative) {
+			mounts = append(mounts, relative)
+		}
+	}
+	slices.Sort(mounts)
+	return mounts, nil
+}
+
+// unescapeMountPath undoes the kernel's octal escapes (\040 for a space) in
+// a /proc/self/mountinfo path.
+func unescapeMountPath(field string) (string, error) {
+	var path strings.Builder
+	for i := 0; i < len(field); i++ {
+		if field[i] != '\\' {
+			path.WriteByte(field[i])
+			continue
+		}
+		code, err := strconv.ParseUint(field[min(i+1, len(field)):min(i+4, len(field))], 8, 8)
+		if err != nil || i+4 > len(field) {
+			return "", fmt.Errorf("%w: malformed mount path %q", errRetirementUnknown, field)
+		}
+		path.WriteByte(byte(code))
+		i += 3
+	}
+	return path.String(), nil
+}
+
 type retirementRequest struct {
 	Checkout  string `json:"checkout"`
 	Directory string `json:"directory,omitempty"`
 	Cursor    string `json:"cursor,omitempty"`
 	BudgetMS  int64  `json:"budgetMS"`
+	Route     string `json:"route"`
+	// Paths is the path filter. Absent (nil) means the whole scope; an empty
+	// list is sent as [] and means no named path (S1's contract).
+	Paths []string `json:"paths,omitzero"`
+	// RoleMounts is required on every native-runc request ([] for none).
+	RoleMounts []string `json:"roleMounts,omitzero"`
+	// FinalPass asks the native reader for its terminal verdict over Records,
+	// its own first-read records (ruling 189a item 1).
+	FinalPass   bool                   `json:"finalPass,omitempty"`
+	Records     []json.RawMessage      `json:"records,omitempty"`
+	Publication *retirementPublication `json:"publication,omitempty"`
 }
+
+// retirementPublication names the one authenticated snapshot that a reader
+// checks against (ruling 189a item 2, spec line 669).
+type retirementPublication struct {
+	BaseGeneration  string `json:"baseGeneration"`
+	OverlayRevision int64  `json:"overlayRevision"`
+	OverlayDigest   string `json:"overlayDigest"`
+	ScopeDigest     string `json:"scopeDigest"`
+}
+
+func (p *retirementPublication) complete() bool {
+	return p != nil && ValidGeneration(p.BaseGeneration) && p.OverlayRevision >= 0 && ValidEngineHash(p.OverlayDigest) && ValidEngineHash(p.ScopeDigest)
+}
+
+// target is the index directory that a scoped request names, or "" for the
+// checkout's own index.
+func (r retirementRequest) target() string {
+	if r.Directory == "" {
+		return ""
+	}
+	return filepath.Join(r.Checkout, r.Directory)
+}
+
+// retirementNativeReader is the native runc reader of a Legion issue pod (spec
+// lines 681-683). A first-pass reply of sandbox-required leaves the paths it
+// cannot prove to the in-sandbox reader; after that reader's final pass, the
+// owner sends a final-pass request with the first reply's records (ruling 189a).
+type retirementNativeReader func(context.Context, retirementRequest, *retirementCheckoutBinding) (retirementStatus, error)
 
 type verifierProcess struct {
 	checkout  string
@@ -531,6 +660,11 @@ func (p *verifierPool) verify(ctx context.Context, request retirementRequest, bi
 	if err := ctx.Err(); err != nil {
 		return retirementStatus{}, err
 	}
+	// The local verifier reads this process's own view: never another pod's
+	// claim, and never the sandbox route from a native owner.
+	if request.Route != retirementRouteMicroVM && (request.Route != retirementRouteSandbox || p.native != nil) {
+		return retirementStatus{}, fmt.Errorf("%w: this process's verifier cannot answer a request for route %q", errRetirementUnknown, request.Route)
+	}
 	check := func() error {
 		if p.native != nil && p.native.Path == request.Checkout {
 			identity, err := retirementCheckoutFileIdentity(p.native.Root)
@@ -583,11 +717,7 @@ func (p *verifierPool) verify(ctx context.Context, request retirementRequest, bi
 	if err := check(); err != nil {
 		return retirementStatus{}, err
 	}
-	target := ""
-	if request.Directory != "" {
-		target = filepath.Join(request.Checkout, request.Directory)
-	}
-	status, err := decodeRetirementStatus(worker.output.Bytes(), request.Checkout, target)
+	status, err := decodeRetirementStatus(worker.output.Bytes(), request.Checkout, request.target())
 	if err != nil {
 		return retirementStatus{}, err
 	}

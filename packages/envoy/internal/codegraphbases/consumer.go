@@ -67,6 +67,9 @@ type Consumer struct {
 	retirementSlots       int
 	retirementEnqueueOnly bool
 	retirementVerifier    func(context.Context, retirementRequest, *retirementCheckoutBinding) (retirementStatus, error)
+	retirementNative      retirementNativeReader
+	retirementMicroVM     bool
+	retirementFilesystem  func(*os.File) (int64, error)
 	retirementHeld        func(checkout, index string, checkoutDir int)
 }
 
