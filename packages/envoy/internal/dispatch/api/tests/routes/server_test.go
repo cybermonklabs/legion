@@ -79,6 +79,26 @@ func TestAServerReadsStandingFromItsReaderAndWithNoneHoldsNobody(t *testing.T) {
 	}
 }
 
+func TestNoListenerMeansNoDirectory(t *testing.T) {
+	t.Parallel()
+	deps, err := api.NewDeps(testserver.WithDocumentService(t, api.DepsInput{
+		Identity:    identity.HeaderIdentity{People: apitest.UnrecordedPeople{}},
+		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
+	}))
+	if err != nil {
+		t.Fatalf("new API dependencies: %v", err)
+	}
+	if deps.Envoy != nil {
+		t.Fatalf("without an EnvoyURL the API holds the directory %#v, want none", deps.Envoy)
+	}
+	mux := http.NewServeMux()
+	testserver.RegisterJoined(t, mux, deps)
+	response := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/agents", nil, "alice")
+	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != apicode.EnvoyUnavailable.Name() {
+		t.Fatalf("the agents list without a listener: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", response.Code, response.Body.String())
+	}
+}
+
 func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

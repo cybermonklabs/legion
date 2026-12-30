@@ -48,15 +48,23 @@ var SessionTieWriteStatement = NormalizedStatement(`
 const CallerSessionStatement = "select generation from user_sessions where login = $1"
 
 var CallerTokenStatement = NormalizedStatement(`
-	select id::text, name, owner, scopes, projects, revoked_at is not null, expires_at, expires_at - now(),
-	       last_used_at is null or last_used_at < now() - interval '1 minute', false
-	from agent_tokens
-	where token_hash = $1
-	union all
-	select id::text, name, owner, scopes, null::text[], revoked_at is not null, expires_at, expires_at - now(),
-	       last_used_at is null or last_used_at < now() - interval '1 minute', true
-	from agent_read_tokens
-	where token_hash = $1`)
+	select token.id::text, token.name, token.owner, token.scopes, token.projects,
+	       token.revoked_at is not null, token.expires_at, token.expires_at - now(),
+	       token.last_used_at is null or token.last_used_at < now() - interval '1 minute',
+	       token.read_only, coalesce(people.email, ''), coalesce(people.held_since > people.signed_in_at, false),
+	       coalesce(people.held_earlier_sub, '') <> '', people.refresh_token is not null,
+	       coalesce(now() - people.confirmed_at, interval '0'), now()
+	from (
+		select id, name, owner, scopes, projects, revoked_at, expires_at, last_used_at, false as read_only
+		from agent_tokens where token_hash = $1
+		union all
+		select id, name, owner, scopes, null::text[], revoked_at, expires_at, last_used_at, true
+		from agent_read_tokens where token_hash = $1
+	) as token
+	left join people on people.email = translate(btrim(token.owner, '` +
+	"\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006" +
+	"\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000" +
+	`'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`)
 
 var CallerProofStatement = NormalizedStatement(`insert into dpop_proofs (jti, htu, expires_at) values ($1, $2, $3)
 	on conflict (jti, htu) do update set expires_at = excluded.expires_at

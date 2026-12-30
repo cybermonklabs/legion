@@ -163,7 +163,6 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 		"DISPATCH_OIDC_AUDIENCE":                    brokerAccountAudience,
 		"DISPATCH_ACCESS_ACCOUNTS":                  brokerAccountSubject,
 	}))
-	// Resolve production settings before directing this in-process router to the test issuer.
 	boot.SignInIssuer = google.URL()
 	boot.HoldTimingScale = options.holdTimingScale
 	database := storetest.Open(t)
