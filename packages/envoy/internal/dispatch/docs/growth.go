@@ -14,11 +14,17 @@ import (
 type growth struct {
 	before, after string
 	unchanged     bool
+	margin        *marginWatch
 	anchors       anchorWatch
 	serverState   func() bool
 }
 
 func refuseGrowth(g growth) error {
+	if g.margin != nil {
+		if err := g.margin.refusal(); err != nil {
+			return err
+		}
+	}
 	if g.anchors.after != nil {
 		if err := g.anchors.refusal(); err != nil {
 			return err
@@ -81,9 +87,6 @@ type marginWatch struct {
 }
 
 func (w *marginWatch) refusal() error {
-	if w == nil {
-		return nil
-	}
 	grew := 0
 	for key, wasText := range w.was {
 		text := w.now[key]
