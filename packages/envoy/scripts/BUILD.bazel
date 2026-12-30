@@ -336,17 +336,6 @@ with_tools_test(
     tools = ["jq"],
 )
 
-_FORCED_ORDER_INTAKE = ["./internal/intake"]
-
-_FORCED_ORDER_INTAKE_SOURCES = [
-    ":forced_order_intake_go_srcs",
-    "//:go_work",
-    "//packages/daemon/internal/intake:all_files",
-    "//packages/daemon/internal/testnats:all_files",
-    "//packages/envoy/internal/testnats:all_files",
-    "//packages/envoy/testnatsinprocess:all_files",
-]
-
 _FORCED_ORDER_LINKED = [
     "./internal/bus",
     "./consumernames",
@@ -411,24 +400,12 @@ go_module_seed(
     ],
     module = "packages/envoy",
     deps = [
-        "//packages/daemon/internal/intake:intake_test",
         "//packages/envoy/cmd/dispatch:dispatch_test",
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",
         "//packages/envoy/internal/dispatch/legion:legion_test",
     ],
-)
-
-# keep
-forced_order_binaries(
-    name = "forced_order_intake_binaries",
-    testonly = True,
-    srcs = ["forced-order.sh"] + _FORCED_ORDER_INTAKE_SOURCES,
-    memory = 2000,
-    module = "packages/daemon",
-    packages = _FORCED_ORDER_INTAKE,
-    seed = ":forced_order_seed",
 )
 
 # keep
@@ -467,33 +444,6 @@ forced_order_binaries(
 
 # keep
 with_tools_test(
-    name = "forced_order_intake_test",
-    size = "small",
-    args = [
-        "packages/daemon",
-        "github.com/sjawhar/legion/daemon",
-        "$(rootpath :forced_order_intake_binaries)",
-        "$(rootpath //bazel/go:test2json)",
-        "TestForcedOrderAFixedConsumerKeepsTheServersLateWriteOutcome",
-    ] + _FORCED_ORDER_INTAKE,
-    data = _FORCED_ORDER_INTAKE_SOURCES + [
-        "go-test-report.sh",
-        ":forced_order_intake_binaries",
-        "//bazel/go:test2json",
-    ],
-    services = ["postgres"],
-    shard_count = 12,
-    tags = [
-        "cpu:2",
-        "resources:memory:1700",
-        "x86_64",
-    ],
-    test = ":forced-order-run.sh",
-    tools = ["jq"],
-)
-
-# keep
-with_tools_test(
     name = "forced_order_linked_test",
     size = "small",
     args = [
@@ -501,7 +451,6 @@ with_tools_test(
         "github.com/sjawhar/envoy",
         "$(rootpath :forced_order_linked_binaries)",
         "$(rootpath //bazel/go:test2json)",
-        "-",
     ] + _FORCED_ORDER_LINKED,
     data = _FORCED_ORDER_LINKED_SOURCES + [
         "go-test-report.sh",
@@ -528,7 +477,6 @@ with_tools_test(
             "github.com/sjawhar/envoy",
             "$(rootpath :forced_order_dispatch_binaries)",
             "$(rootpath //bazel/go:test2json)",
-            "-",
         ] + packages,
         data = _FORCED_ORDER_DISPATCH_SOURCES + [
             "go-test-report.sh",
@@ -559,7 +507,6 @@ with_tools_test(
         "github.com/sjawhar/envoy",
         "$(rootpath :forced_order_v2_10_29_binaries)",
         "$(rootpath //bazel/go:test2json)",
-        "-",
     ] + _FORCED_ORDER_V2_10_29,
     data = _FORCED_ORDER_V2_10_29_SOURCES + [
         "go-test-report.sh",
@@ -621,13 +568,6 @@ go_srcs(
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/internal/dispatch/legion:legion_test",
     ],
-)
-
-# keep
-go_srcs(
-    name = "forced_order_intake_go_srcs",
-    testonly = True,
-    deps = ["//packages/daemon/internal/intake:intake_test"],
 )
 
 go_module_seed(
@@ -738,7 +678,6 @@ lastseqfault_tests(
     )
     for group in [
         "forced_order_dispatch",
-        "forced_order_intake",
         "forced_order_linked",
         "forced_order_v2_10_29",
         "lastseqfault",

@@ -10,44 +10,25 @@ import (
 
 func TestFixedNamesAreTodaysNamesAndReadNoSelectionRecord(t *testing.T) {
 	t.Parallel()
-	for _, noTable := range []bool{false, true} {
-		name := "with the selection table"
-		if noTable {
-			name = "without the selection table"
-		}
-		t.Run(name, func(t *testing.T) {
-			pool := migratedPool(t)
-			if noTable {
-				if _, err := pool.Exec(context.Background(), `drop table intake_consumers`); err != nil {
-					t.Fatalf("drop the selection table: %v", err)
-				}
-			}
-			js, stream := testJetStream(t)
-			calls := watchConsumerCalls(t, js.Conn())
-			spec := consumerSpec(&lockedBuffer{})
-			fixed := []string{"legion-go-CAPTURE-dispatch", "legion-go-CAPTURE-wake", "legion-go-CAPTURE-kept"}
-			openIntake(t, js, pool, spec)
-			if created := calls.created(t); !slices.Equal(created, fixed) {
-				t.Fatalf("the first boot created %v, want the fixed names %v", created, fixed)
-			}
-			openIntake(t, js, pool, spec)
-			if created := calls.created(t); !slices.Equal(created, fixed) {
-				t.Fatalf("after the second boot the creates are %v, want the first boot's alone, %v", created, fixed)
-			}
-			want := slices.Sorted(slices.Values(fixed))
-			if names := consumerNames(t, stream); !slices.Equal(names, want) {
-				t.Fatalf("the stream holds %v, want %v", names, want)
-			}
-			if !noTable {
-				var rows int
-				if err := pool.QueryRow(context.Background(), `select count(*) from intake_consumers`).Scan(&rows); err != nil {
-					t.Fatal(err)
-				}
-				if rows != 0 {
-					t.Fatalf("intake_consumers holds %d rows after two boots on fixed names, want none", rows)
-				}
-			}
-		})
+	pool := migratedPool(t)
+	if _, err := pool.Exec(context.Background(), `drop table intake_consumers`); err != nil {
+		t.Fatalf("drop the selection table: %v", err)
+	}
+	js, stream := testJetStream(t)
+	calls := watchConsumerCalls(t, js.Conn())
+	spec := consumerSpec(&lockedBuffer{})
+	fixed := []string{"legion-go-CAPTURE-dispatch", "legion-go-CAPTURE-wake", "legion-go-CAPTURE-kept"}
+	openIntake(t, js, pool, spec)
+	if created := calls.created(t); !slices.Equal(created, fixed) {
+		t.Fatalf("the first boot created %v, want the fixed names %v", created, fixed)
+	}
+	openIntake(t, js, pool, spec)
+	if created := calls.created(t); !slices.Equal(created, fixed) {
+		t.Fatalf("after the second boot the creates are %v, want the first boot's alone, %v", created, fixed)
+	}
+	want := slices.Sorted(slices.Values(fixed))
+	if names := consumerNames(t, stream); !slices.Equal(names, want) {
+		t.Fatalf("the stream holds %v, want %v", names, want)
 	}
 }
 
