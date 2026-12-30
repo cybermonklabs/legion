@@ -1445,7 +1445,7 @@ A shared pool with no configured name shows the ID alone.
 PostgreSQL keeps 63 bytes of a name, so only the last 26 bytes before the space remain: `X/dispatch-github-graphql-targeted` shows as `ch-github-graphql-targeted <process id>`.
 A step of the search index compaction shows `dispatch-search-index-compaction` alone while it runs.
 
-When a `worker` process takes the events outbox from a process whose hold lapsed, because that process froze or died, it first ends every session with that process's ID, in its own database and under its own login.
+When a `worker` process takes the events outbox from a process whose hold lapsed, because that process froze or died, it first ends every session with that process's ID that began before the lapse, in its own database and under its own login.
 A frozen process then holds no lock that the new publisher waits for, and opens new sessions once it runs again.
 The new publisher logs `dispatch outbox: ended the replaced holder's database sessions`, or, when it could not end them within 2 seconds, a warning, and publishes all the same.
 

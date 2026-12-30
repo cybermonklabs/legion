@@ -884,13 +884,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The operator's commands that read in transactions of their own have no limit on their work either: their session may sit idle for 5 minutes and 15 seconds, and holds no lock that a write waits for.
   A lock that a session holds outside a transaction has no such limit.
   A `worker` process that takes the events outbox from a process whose hold lapsed does not wait for that limit: it ends the other process's sessions first.
+  The one exception is a process that froze between its lock of the hold's own row, which a write under the hold takes last (`lockPublisherHold`, `internal/dispatch/outbox/role_expiry.go`), and the commit: the take itself waits for that row until the limit ends the session.
 
 - Each session of a Dispatch server process ends its `application_name` with the process's identity, a random UUID (`store.WithIdentity`), and the events outbox's hold names its holder by it.
   A session that hides the identity (a name set by hand, a connection opened outside `store.Pool`) outlives its process's turn as publisher, so name one through `Pool.SessionName`.
-  When a process takes the hold from another whose hold lapsed, and only then, it ends each session that carries the other's identity, in the same database and under the same login (`internal/dispatch/outbox/replaced_sessions.go`): a process that froze inside a transaction still has its locks, and the first batch would wait on them.
+  When a process takes the hold from another whose hold lapsed, and only then, it ends each session that carries the other's identity and began before the lapse, in the same database and under the same login (`internal/dispatch/outbox/replaced_sessions.go`): a process that froze inside a transaction still has its locks, and the first batch would wait on them.
+  The database's clock gives both times (`duty_holds.expires_at` and `pg_stat_activity.backend_start`), and a process that froze as the holder opened all of its sessions before the lapse.
+  So a process that runs, such as one that lost the hold while the database was away, keeps each session that it opened after the lapse, and goes on with those.
   The statement that ends them also requires this take's own live row in `duty_holds`, so a process that has lost the hold ends nothing.
-  `pg_terminate_backend` only sends a signal, so the ending waits until those backends are gone, and signals no session that the other process opens later, which an old holder that was only slow needs to go on.
+  `pg_terminate_backend` only sends a signal, so the ending waits until those backends are gone.
   It has 2 seconds, less than a frozen session's 15, and a failure costs neither the hold nor the batch: the process logs it, publishes, and tries once more beside its first batch.
+  A turn that ends before that second try is done leaves the ending to the same process's next turn, unless that process finds in between that another one has the hold: the replaced process can be that one.
+  A process knows only the holder that it replaced itself: when A freezes, and B takes the hold and freezes before it ends A's sessions, C ends B's sessions alone, and A's locks go free only when the limits above end its transactions.
   The one exception is a step of the search index compaction, whose exact name other processes compare, which writes no row, and whose join an end would throw away.
 
 - Each Go client of the hub that ships connects through `internal/bus` or `natsconn.Connect`, never through `nats.Connect`.

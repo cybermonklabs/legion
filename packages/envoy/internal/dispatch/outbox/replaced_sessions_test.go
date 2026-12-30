@@ -7,10 +7,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -52,19 +55,10 @@ func TestATakeOverEndsTheSessionsOfTheHolderWhoseLapsedRowItReplaces(t *testing.
 	for _, row := range []struct {
 		name string
 		ends bool
-		give func(*testing.T, *store.Store, *Outbox)
+		end  func(*duty.Hold, context.Context) error
 	}{
-		{name: "the hold lapsed", ends: true, give: func(t *testing.T, database *store.Store, earlier *Outbox) {
-			t.Helper()
-			takeHold(t, earlier)
-			lapseHold(t, database, earlier.instance)
-		}},
-		{name: "the hold was released", give: func(t *testing.T, _ *store.Store, earlier *Outbox) {
-			t.Helper()
-			if err := takeHold(t, earlier).Release(t.Context()); err != nil {
-				t.Fatalf("release the hold: %v", err)
-			}
-		}},
+		{name: "the hold lapsed", ends: true, end: (*duty.Hold).Lapse},
+		{name: "the hold was released", end: (*duty.Hold).Release},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -74,7 +68,6 @@ func TestATakeOverEndsTheSessionsOfTheHolderWhoseLapsedRowItReplaces(t *testing.
 			alike := earlier
 			alike[len(alike)-1] ^= 1
 			earlierStore := openServerStore(t, database, earlier)
-			row.give(t, database, New(Deps{Store: earlierStore, Instance: earlier}))
 
 			open, openPID := openTransaction(t, earlierStore)
 			if _, err := open.Exec(t.Context(), `select from issues where key = 'T-1' for update`); err != nil {
@@ -84,9 +77,13 @@ func TestATakeOverEndsTheSessionsOfTheHolderWhoseLapsedRowItReplaces(t *testing.
 			_, others["a third process"] = openTransaction(t, openServerStore(t, database, uuid.New()))
 			_, others["a process whose identity differs in its last character"] = openTransaction(t, openServerStore(t, database, alike))
 			_, others["a session with no identity"] = openTransaction(t, database)
+			if err := row.end(takeHold(t, New(Deps{Store: earlierStore, Instance: earlier})), t.Context()); err != nil {
+				t.Fatalf("end the earlier hold: %v", err)
+			}
+			_, others["the earlier holder, opened once its hold had ended"] = openTransaction(t, openServerStore(t, database, earlier))
 
 			box := New(Deps{Store: openServerStore(t, database, later), Instance: later})
-			box.endReplacedSessions(t.Context(), takeHold(t, box))()
+			box.endReplacedSessions(t.Context(), takeHold(t, box))
 
 			if stands := sessionStands(t, database, openPID); stands == row.ends {
 				t.Errorf("once the take-over ended the replaced sessions, the earlier holder's session stands: %t, want %t", stands, !row.ends)
@@ -105,22 +102,148 @@ func TestATakeOverEndsTheSessionsOfTheHolderWhoseLapsedRowItReplaces(t *testing.
 	}
 }
 
-type refusedEndings struct {
-	store.Conn
-	tries *atomic.Int32
-}
-
-func (r refusedEndings) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if sql != endSessionsStatement {
-		return r.Conn.QueryRow(ctx, sql, args...)
+func openLapsedHolder(t *testing.T, database *store.Store) (holder *Outbox, session uint32) {
+	t.Helper()
+	identity := uuid.New()
+	opened := openServerStore(t, database, identity)
+	_, session = openTransaction(t, opened)
+	holder = New(Deps{Store: opened, Instance: identity})
+	if err := takeHold(t, holder).Lapse(t.Context()); err != nil {
+		t.Fatalf("lapse the hold of %s: %v", identity, err)
 	}
-	r.tries.Add(1)
-	return refusedEnding{}
+	return holder, session
 }
 
-type refusedEnding struct{}
+func takeHoldForAnHour(t *testing.T, database *store.Store, box *Outbox) *duty.Hold {
+	t.Helper()
+	hold := takeHold(t, box)
+	tag, err := database.Pool.Exec(t.Context(), `
+		update duty_holds set expires_at = now() + interval '1 hour' where name = $1 and token_write = $2
+	`, publisherHold, hold.TakeID())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("keep the row of the take of %s live: %d rows, %v", box.instance, tag.RowsAffected(), err)
+	}
+	return hold
+}
 
-func (refusedEnding) Scan(...any) error { return errors.New("permission denied to terminate process") }
+func TestOnlyATakeOverThatStillHasTheHoldEndsTheReplacedSessions(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                  string
+		takenBack, late, ends bool
+	}{
+		{name: "it has the hold", ends: true},
+		{name: "the replaced process took the hold back, and the deadline is still ahead", takenBack: true},
+		{name: "the deadline has passed, and the row still names the take", late: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			replaced, session := openLapsedHolder(t, database)
+			later, holdClock := uuid.New(), clocktest.New(time.Now())
+			box := New(Deps{Store: openServerStore(t, database, later), Instance: later})
+			box.holdClock = holdClock
+			hold := takeHoldForAnHour(t, database, box)
+			if row.takenBack {
+				lapseHold(t, database, later)
+				takeHold(t, replaced)
+			}
+			if row.late {
+				holdClock.Set(hold.Deadline())
+			}
+			if late := box.pastDeadline(hold); late != row.late {
+				t.Fatalf("setup: the take-over's own clock says that its hold has passed: %t, want %t", late, row.late)
+			}
+
+			box.endReplacedSessions(t.Context(), hold)
+
+			if stands := sessionStands(t, database, session); stands == row.ends {
+				t.Errorf("the replaced process's session stands: %t, want %t", stands, !row.ends)
+			}
+		})
+	}
+}
+
+func TestATurnThatEndedBeforeTheReplacedSessionsLeavesThemToTheNextTurn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name              string
+		late, taken, ends bool
+	}{
+		{name: "the ending failed, and then the read of the prior sends", ends: true},
+		{name: "the deadline had passed before the ending", late: true, ends: true},
+		{name: "another process had the hold since", taken: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			_, session := openLapsedHolder(t, database)
+			var failing atomic.Bool
+			failing.Store(!row.late)
+			later, holdClock := uuid.New(), clocktest.New(time.Now())
+			opened := openServerStore(t, database, later, refusing(func(sql string) error {
+				if failing.Load() && (sql == endSessionsStatement || strings.Contains(sql, "max(id)")) {
+					return errors.New("the test fails this statement")
+				}
+				return nil
+			}))
+			box := New(Deps{Store: opened, Instance: later, Publisher: &recordingPublisher{}, Broker: events.NewBroker()})
+			box.holdClock = holdClock
+			first, want := takeHold(t, box), priorSendsUnread
+			if row.late {
+				holdClock.Set(first.Deadline())
+				want = holdLost
+			}
+			if end := box.publish(t.Context(), first); end != want {
+				t.Fatalf("setup: the first turn ended %q, want %q", end, want)
+			}
+			if !sessionStands(t, database, session) {
+				t.Fatal("setup: the first turn ended the replaced process's session")
+			}
+			failing.Store(false)
+			if row.taken {
+				third := uuid.New()
+				other := takeHold(t, New(Deps{Store: openServerStore(t, database, third), Instance: third}))
+				if hold, _ := box.tryHold(t.Context()); hold != nil {
+					t.Fatal("setup: the outbox took a hold that another process has")
+				}
+				if err := other.Release(t.Context()); err != nil {
+					t.Fatalf("release the other process's hold: %v", err)
+				}
+			}
+			again := takeHoldForAnHour(t, database, box)
+			if replaced := again.Replaced(); replaced.Holder != uuid.Nil {
+				t.Fatalf("setup: the second take replaced %s, want no holder", replaced.Holder)
+			}
+
+			box.endReplacedSessions(t.Context(), again)
+
+			if stands := sessionStands(t, database, session); stands == row.ends {
+				t.Errorf("after the second take, the replaced process's session stands: %t, want %t", stands, !row.ends)
+			}
+		})
+	}
+}
+
+type refusingConn struct {
+	store.Conn
+	refuse func(sql string) error
+}
+
+func (r refusingConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := r.refuse(sql); err != nil {
+		return refusal{err}
+	}
+	return r.Conn.QueryRow(ctx, sql, args...)
+}
+
+type refusal struct{ err error }
+
+func (r refusal) Scan(...any) error { return r.err }
+
+func refusing(refuse func(sql string) error) store.OpenOption {
+	return store.WithDecorator(func(conn store.Conn) store.Conn { return refusingConn{Conn: conn, refuse: refuse} })
+}
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestATakeOverThatCannotEndTheReplacedSessionsKeepsTheHoldAndPublishes(t *testing.T) {
@@ -139,8 +262,12 @@ func TestATakeOverThatCannotEndTheReplacedSessionsKeepsTheHoldAndPublishes(t *te
 	lapseHold(t, database, earlier)
 
 	var tries atomic.Int32
-	opened := openServerStore(t, database, later, store.WithDecorator(func(conn store.Conn) store.Conn {
-		return refusedEndings{Conn: conn, tries: &tries}
+	opened := openServerStore(t, database, later, refusing(func(sql string) error {
+		if sql != endSessionsStatement {
+			return nil
+		}
+		tries.Add(1)
+		return errors.New("permission denied to terminate process")
 	}))
 	stop := runOn(t, New(Deps{
 		Store: opened, Instance: later, Publisher: &recordingPublisher{}, Broker: broker, Listen: opened.Pool.Listener,

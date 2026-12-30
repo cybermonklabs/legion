@@ -187,6 +187,7 @@ type Outbox struct {
 	// cleared once a probe of its connection is answered (answering). Only Run's goroutine reads
 	// and writes it.
 	probeBeforeHold bool
+	unended         duty.ReplacedHold
 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
@@ -514,6 +515,7 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 	var remaining time.Duration
 	held := false
 	if err == nil {
+		o.unended = duty.ReplacedHold{}
 		if o.deps.StoodBy != nil {
 			o.deps.StoodBy()
 		}
@@ -540,7 +542,10 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // Where the take replaced another holder's lapsed row, publish first ends that process's database
 // sessions (endReplacedSessions), since a process that stopped inside a transaction keeps its locks,
 // and the first batch would wait on them. An ending that fails or takes longer than
-// endSessionsTimeout holds the first batch back no longer: one more runs beside the loop below.
+// endSessionsTimeout holds the first batch back no longer: one more runs beside the loop below
+// (endReplacedSessionsAgain). A turn that ends before that one is done leaves it to this process's
+// next turn (unended), unless a try of the hold finds that another process has it by then (tryHold):
+// the replaced process can be that one, and publish through the sessions that it kept.
 //
 // Before it sends anything, publish reads the last event an earlier holder may have sent
 // (readPriorSends), at every take, one of a row that still names this process among them. The read
@@ -620,12 +625,13 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	o.hold.Store(hold)
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
 		"started", started.Format(time.RFC3339Nano))
-	stopEndingSessions := o.endReplacedSessions(ctx, hold)
+	o.endReplacedSessions(ctx, hold)
 	var end holdEnd
 	if o.deps.Publisher != nil {
 		end = o.readPriorSends(ctx)
 	}
 	if end == "" {
+		stopEndingSessions := o.endReplacedSessionsAgain(ctx, hold)
 		// The intent pass and the renewal of the claims it holds run beside the loop below, under
 		// this hold, and are stopped and waited for before it goes back (startIntentWork). passLost
 		// is closed by a pass whose fence was refused: the hold is another's, and the loop gives it up.
@@ -636,8 +642,8 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 			end = o.serve(ctx, hold, passLost)
 		}
 		stopIntentWork()
+		stopEndingSessions()
 	}
-	stopEndingSessions()
 	returned := o.holdTime().Now()
 	o.hold.Store(nil)
 	cleared := o.holdTime().Now()

@@ -77,7 +77,7 @@ func (l *cuttableLeases) afterNextRenewal(then func()) { l.afterRenewal.Store(&t
 
 const holdRenewal = "update duty_holds set expires_at = now() + "
 
-const holdTake = "with previous as (select held.holder from duty_holds "
+const holdTake = "with previous as (select held.holder, held.expires_at from duty_holds "
 
 const holdRowDay = 24 * time.Hour
 

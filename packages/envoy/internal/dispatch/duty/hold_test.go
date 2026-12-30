@@ -93,15 +93,16 @@ func TestATakeNamesTheHolderWhoseLapsedRowItReplaced(t *testing.T) {
 			if err := row.end(mustTakeHold(t, database.Pool, earlier, opts), context.Background()); err != nil {
 				t.Fatalf("end the earlier hold: %v", err)
 			}
-			holder, want := uuid.New(), uuid.Nil
+			holder, want := uuid.New(), duty.ReplacedHold{}
 			if row.own {
 				holder = earlier
 			}
 			if row.replaces {
-				want = earlier
+				want.Holder = earlier
+				_, _, want.ExpiresAt = holdRow(t, database.Pool)
 			}
-			if got := mustTakeHold(t, database.Pool, holder, opts).Replaced(); got != want {
-				t.Fatalf("Replaced() = %s, want %s", got, want)
+			if got := mustTakeHold(t, database.Pool, holder, opts).Replaced(); got.Holder != want.Holder || !got.ExpiresAt.Equal(want.ExpiresAt) {
+				t.Fatalf("Replaced() = %+v, want %+v", got, want)
 			}
 		})
 	}
