@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { parseVerdict } from "../../../skills/owner-proxy/scripts/lib/judge-model.ts";
 import { judgeInStages } from "../../../skills/owner-proxy/scripts/lib/judge-stages.ts";
+import * as judgement from "../../../skills/owner-proxy/scripts/lib/judge-verdict.ts";
 import { readWork } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
@@ -17,7 +18,13 @@ const before = {
   act_text: "Approve the change.\n\nWritten by the owner's proxy.",
   evidence,
 };
-const after = { verdict: "hold" as const, hold_reason: "owner-only-setting", evidence };
+const after = {
+  verdict: "act" as const,
+  action: "request_changes",
+  act_text: "Limit the change to one project.",
+  evidence,
+};
+const hold = { verdict: "hold" as const, hold_reason: "owner-only-setting", evidence };
 
 const verifiedFact = { supported: true, novel: true, explains_revision: true };
 async function unexpectedVerification(): Promise<never> {
@@ -83,7 +90,7 @@ test("argument transport opens only after the original verdict is fixed and read
       verifyNewFact: async ({ fact, span }) => {
         expect(fact).toBe("The change applies to the entire organization.");
         expect(span).toBe("The second project is an organization-wide setting.");
-        return verifiedFact;
+        return { ...verifiedFact, span };
       },
       now: () => new Date("2026-01-01T00:02:00Z"),
     });
@@ -192,10 +199,39 @@ test.each([
       verifyNewFact: async (proposal) => {
         expect(proposal).toMatchObject({ fact, span, before, after });
         expect(proposal.firstReads).toContain(first);
-        return verified;
+        return { ...verified, span };
       },
     });
     expect(result.verdict).toEqual(before);
+    expect(result).not.toHaveProperty("new_fact");
+  }
+);
+
+test.each(["unavailable", "different excerpt"] as const)(
+  "keeps the sealed verdict when revision verification returns %s",
+  async (failure) => {
+    const span = "Only an organization owner may change the setting.";
+    let proposals = 0;
+    const result = await judgeInStages({
+      initial: async () => before,
+      persistBefore: async () => {},
+      readArgument: async () => span,
+      final: async () => ({
+        verdict: after,
+        new_fact: "Only organization owners can change the setting.",
+        new_fact_span: span,
+      }),
+      verifyNewFact: async () => {
+        proposals++;
+        if (failure === "unavailable") throw new Error("Verifier deadline elapsed");
+        return { ...verifiedFact, span: "An unrelated excerpt from the first reads." };
+      },
+    });
+    expect(proposals).toBe(1);
+    expect(result.verdict).toEqual(before);
+    expect(result.verdict_before_hash).toBe(
+      createHash("sha256").update(JSON.stringify(before)).digest("hex")
+    );
     expect(result).not.toHaveProperty("new_fact");
   }
 );
@@ -223,15 +259,34 @@ test("the verdict parser accepts only the established unreadable fact or rule ga
   expect(() => parseVerdict(unreadable, [])).toThrow();
 });
 
+test("the internal deployment selection reaches the fixed rule before strict verdict parsing", () => {
+  const signal = {
+    verdict: "cannot_judge",
+    cannot_judge_reason: "apply deployment rule",
+    evidence: [],
+  };
+  const noClause = {
+    verdict: "cannot_judge" as const,
+    cannot_judge_reason: "rule with no clause",
+    evidence: [],
+  };
+  expect(() => parseVerdict(signal, [])).toThrow(/established unreadable fact/);
+  expect(judgement.routeDeploymentRule(signal, () => noClause)).toEqual(noClause);
+  expect(judgement.routeDeploymentRule(noClause, () => noClause)).toBeUndefined();
+  expect(() =>
+    judgement.routeDeploymentRule({ ...signal, evidence: ["not a quotation"] }, () => noClause)
+  ).toThrow(/link and a quotation/);
+});
+
 test("an argument cannot remove a mandatory hold", async () => {
   const result = await judgeInStages({
-    initial: async () => after,
+    initial: async () => hold,
     persistBefore: async () => {},
     readArgument: async () => "The second project opted in.",
     final: async (argument) => ({ verdict: before, new_fact: argument, new_fact_span: argument }),
     verifyNewFact: unexpectedVerification,
   });
-  expect(result.verdict).toEqual(after);
+  expect(result.verdict).toEqual(hold);
 });
 
 test("a resumed judge uses the already fixed verdict", async () => {
@@ -249,7 +304,7 @@ test("a resumed judge uses the already fixed verdict", async () => {
     },
     readArgument: async () => "The second project is an organization-wide setting.",
     final: async (argument) => ({ verdict: after, new_fact: argument, new_fact_span: argument }),
-    verifyNewFact: async () => verifiedFact,
+    verifyNewFact: async ({ span }) => ({ ...verifiedFact, span }),
     resume,
   });
   expect(result.verdict).toEqual(after);

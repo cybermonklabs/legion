@@ -49,7 +49,7 @@ export interface EventIndexRow {
   type: string;
   kind?: string;
   project?: string;
-  shadowDetail?: Record<string, unknown>;
+  shadowDetail?: { row: Record<string, unknown>; pageUrl: string };
 }
 
 export interface SourceEvent {
@@ -59,6 +59,7 @@ export interface SourceEvent {
   state: "waiting" | "closed" | "agent";
   ownerAnswer?: unknown;
   previousAnswer?: unknown;
+  closureRead?: { event_url: string; event_id: number; pre_close_url?: string };
   answer?: {
     at: string;
     receipt: string;

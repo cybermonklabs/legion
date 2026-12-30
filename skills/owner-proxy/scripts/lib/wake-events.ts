@@ -1,8 +1,14 @@
 import type { EventIndexRow } from "../kinds/registry.ts";
+import {
+  dispatchEventScope,
+  type PrefetchedEventPage,
+  replayBoundary,
+} from "./wake-event-start.ts";
 import { observeDispatchDecision } from "./wake-hooks.ts";
 import { lastOf, type WakeScope, type WakeState } from "./wake-state.ts";
 
-export const DISPATCH_KINDS = ["approvals", "questions"] as const;
+export { DISPATCH_KINDS } from "./wake-event-start.ts";
+
 const EVENT_MAX_AGE_MS = 15 * 60_000;
 const EVENT_REPLAY_BUDGET_MS = 90_000;
 const EVENT_REPLAY_TIMEOUT = "Dispatch event replay reached its time limit";
@@ -42,11 +48,15 @@ async function* eventPages(
   dispatch: NonNullable<WakeState["runtime"]["dispatch"]>,
   initial: number,
   deadline: number,
-  markGap: () => void
+  verified: boolean,
+  markGap: () => void,
+  prefetched?: PrefetchedEventPage
 ) {
   let after = initial;
   while (performance.now() < deadline) {
-    const page = await readBeforeDeadline(deadline, () => dispatch.events(after));
+    const page = await readBeforeDeadline(deadline, () =>
+      prefetched?.after === after ? prefetched.page : dispatch.events(after)
+    );
     let previous = after;
     for (const { id } of page) {
       if (id > previous + 1) {
@@ -62,35 +72,36 @@ async function* eventPages(
     if (dispatch.pageSize === undefined || page.length < dispatch.pageSize) return;
     const tail = checkedId(page.at(-1)?.id);
     if (tail <= after) throw new Error("Dispatch's event page did not advance its cursor");
-    await state.append({ kind: "proxy", type: "cursor", cursor: tail });
+    await state.append({ kind: "proxy", type: "cursor", cursor: tail, verified });
     after = tail;
   }
 }
 
 export async function replayEvents(
-  state: WakeState
-): Promise<{ cursor: number | null; gap: boolean }> {
-  const recorded = lastOf(state.records, "cursor")?.cursor;
-  let cursor = typeof recorded === "number" ? checkedId(recorded) : null;
-  const dispatch = state.runtime.dispatch;
-  if (!dispatch) return { cursor, gap: false };
+  state: WakeState,
+  readGap: () => void,
+  prefetched?: PrefetchedEventPage
+): Promise<number | null> {
+  const { recorded, start, verified } = replayBoundary(state.records);
+  let cursor = typeof recorded?.cursor === "number" ? checkedId(recorded.cursor) : null;
+  const { runtime } = state;
+  const dispatch = runtime.dispatch;
+  if (!dispatch) return cursor;
   const scopes = new Map<string, WakeScope>();
   for (const scope of state.runtime.sources) {
-    if (scope.fromEvent && DISPATCH_KINDS.some((kind) => kind === scope.kind))
-      scopes.set(scope.kind, scope);
+    if (dispatchEventScope(scope)) scopes.set(scope.kind, scope);
   }
-  if (scopes.size === 0) return { cursor, gap: false };
+  if (scopes.size === 0) return cursor;
   const deadline = performance.now() + EVENT_REPLAY_BUDGET_MS;
-  let gap = false;
   let observing: EventIndexRow | undefined;
   try {
     if (cursor === null) {
-      cursor = checkedId(await readBeforeDeadline(deadline, () => dispatch.head()));
-      await state.append({ kind: "proxy", type: "cursor", cursor });
+      if (!start) throw new Error("Dispatch event replay has no recorded start boundary");
+      const boundary = checkedId(start.event_cursor);
+      await state.append({ kind: "proxy", type: "cursor", cursor: boundary, verified });
+      cursor = boundary;
     }
-    const events = eventPages(state, dispatch, cursor, deadline, () => {
-      gap = true;
-    });
+    const events = eventPages(state, dispatch, cursor, deadline, verified, readGap, prefetched);
     for await (const row of events) {
       const id = checkedId(row.id);
       if (id <= cursor) continue;
@@ -103,17 +114,19 @@ export async function replayEvents(
         (!row.project || scope.mode(row.project) !== "off")
       ) {
         const event = await readBeforeDeadline(deadline, () => scope.fromEvent?.(row));
+        const observedAt = (runtime.clock?.() ?? runtime.now).toISOString();
         const mode = event && scope.mode(event.item.project);
         if (event && mode && mode !== "off") {
           if (event.id !== id) throw new Error(`Dispatch returned event ${event.id} for ${id}`);
-          const eventAge = state.runtime.now.getTime() - Date.parse(event.at);
+          const eventAge = Date.parse(observedAt) - Date.parse(event.at);
           if (eventAge >= EVENT_MAX_AGE_MS) {
             await state.report({
               type: "event_unhandled",
+              at: observedAt,
               key: `event_unhandled:${id}`,
               kind: scope.kind,
               item: event.item.item,
-              message: `Dispatch event ${id} for ${event.item.item} arrived at ${event.at} and was still unhandled at ${state.at}.`,
+              message: `Dispatch event ${id} for ${event.item.item} arrived at ${event.at} and was still unhandled at ${observedAt}.`,
             });
           }
           const fields = {
@@ -125,8 +138,11 @@ export async function replayEvents(
             state: event.state,
             event_id: id,
             event_at: event.at,
+            ...(event.closureRead && { closure_read: event.closureRead }),
           };
-          if (event.state === "waiting") await state.discover(scope, event.item, "event", id);
+          if (event.state === "waiting") {
+            await state.discover(scope, event.item, "event", id, observedAt);
+          }
           const observedOwnerAnswer =
             event.state === "closed" && (await observeDispatchDecision(state, event, scope));
           if (
@@ -149,6 +165,7 @@ export async function replayEvents(
     }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
+    const failedAt = runtime.clock?.() ?? runtime.now;
     const first =
       observing &&
       state.records.find(
@@ -156,21 +173,22 @@ export async function replayEvents(
       );
     if (observing && !first) {
       await state.append({ kind: "proxy", type: "event_wait", event_id: observing.id });
-    } else if (first && state.runtime.now.getTime() - Date.parse(first.at) >= EVENT_MAX_AGE_MS) {
+    } else if (first && failedAt.getTime() - Date.parse(first.at) >= EVENT_MAX_AGE_MS) {
       await state.report({
         type: "event_unhandled",
+        at: failedAt.toISOString(),
         key: `event_unhandled:${first.event_id}`,
         message: `Dispatch event ${first.event_id} remains unhandled after its first read at ${first.at}: ${detail}`,
       });
     }
-    await state.report({
-      type: "source_unreadable",
-      key: `event_read:${state.at}`,
-      message: `The Dispatch event log could not be read after ${cursor ?? "startup"}: ${detail}`,
+    state.sourceFailures.add({
+      at: failedAt.toISOString(),
+      cause: detail,
+      read: `The Dispatch event log after ${cursor ?? "startup"}`,
     });
   }
   if (cursor !== null && lastOf(state.records, "cursor")?.cursor !== cursor) {
-    await state.append({ kind: "proxy", type: "cursor", cursor });
+    await state.append({ kind: "proxy", type: "cursor", cursor, verified });
   }
-  return { cursor, gap };
+  return cursor;
 }

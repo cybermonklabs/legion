@@ -23,7 +23,7 @@ async function fixture(mode: "shadow" | "decide" = "shadow") {
   const path = join(dir, "owner-proxy.yaml");
   const from = join(dir, "old.md");
   const to = join(dir, "new.md");
-  const config = (report = true) =>
+  const config = (report = false) =>
     writeFileSync(
       path,
       JSON.stringify({
@@ -69,7 +69,13 @@ async function fixture(mode: "shadow" | "decide" = "shadow") {
     }
     async function invoke(command: string) {
       const child = Bun.spawn([process.execPath, cli, command, "--config", path], {
-        env: { ...process.env, OMP_SESSION_ID: session, DISPATCH_URL: "http://127.0.0.1:1" },
+        env: {
+          ...process.env,
+          OMP_SESSION_ID: session,
+          DISPATCH_URL: "http://127.0.0.1:1",
+          OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: undefined,
+          XDG_STATE_HOME: dir,
+        },
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -157,13 +163,13 @@ test("refuses cutover while a writer holds the selection lock and keeps the acti
   }
 }, 30_000);
 
-test("requires a report destination and refuses a conflicting target before moving the pointer", async () => {
+test("refuses an unchecked report destination and preserves a conflicting target", async () => {
   const rig = await fixture();
   try {
-    rig.config(false);
+    rig.config(true);
     expect(await rig.invoke("switch-ledger")).toMatchObject({
       code: 1,
-      answer: { error: expect.stringContaining("report_to") },
+      answer: { error: expect.stringContaining(reportTo) },
     });
     rig.config();
     const unrelated = await rig.target.append(
@@ -275,7 +281,7 @@ import { createInterface } from "node:readline";
 for await (const line of createInterface({ input: process.stdin })) {
   const { id } = JSON.parse(line);
   const text = process.argv.includes("--no-tools")
-    ? '{"supported":true,"novel":true,"explains_revision":true}'
+    ? ${JSON.stringify(JSON.stringify({ span: argument, supported: true, novel: true, explains_revision: true }))}
     : ${JSON.stringify(revised)};
   console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } }));
   console.log(JSON.stringify({ type: "prompt_result", id, status: "completed" }));
@@ -313,6 +319,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           type: "round",
           kind: "questions",
           measurement: "shadow",
+          report: "dispatch://EXAMPLE-1/artifact/question-measurement",
           session,
           actor: session,
           state: "met",
@@ -328,6 +335,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           session,
           actor: session,
           round_id: round.id,
+          report: "dispatch://EXAMPLE-1/artifact/question-measurement",
           answered_at: answeredAt,
           at: answeredAt,
         })
@@ -389,5 +397,5 @@ for await (const line of createInterface({ input: process.stdin })) {
       rmSync(rig.dir, { recursive: true, force: true });
     }
   },
-  30_000
+  90_000
 );

@@ -1,4 +1,9 @@
-import { captureCommand, type DispatchGet, dispatchApiAnswer } from "./commands.ts";
+import {
+  captureCommand,
+  captureDispatchLedgerCommand,
+  type DispatchGet,
+  dispatchApiAnswer,
+} from "./commands.ts";
 import { datedDays } from "./entry-format.ts";
 import { field, stringField } from "./json.ts";
 import type { LedgerBackend, LedgerSnapshot } from "./ledger.ts";
@@ -34,14 +39,14 @@ const dispatch: DispatchLedgerDeps = {
     return dispatchApiAnswer(result.code, result.stdout, result.stderr);
   },
   async create(project, name, content) {
-    const result = await captureCommand(
+    const result = await captureDispatchLedgerCommand(
       ["dispatch", "artifact", "--project", project, "--name", name, "--content", content],
       { timeoutMs }
     );
     return { ok: result.code === 0, text: (result.stderr || result.stdout).trim() };
   },
   async insert(edit) {
-    const result = await captureCommand(
+    const result = await captureDispatchLedgerCommand(
       [
         "dispatch",
         "doc-edit",

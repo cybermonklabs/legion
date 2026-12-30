@@ -152,12 +152,17 @@ test("a version manager's shim named omp, a link to the manager's own binary, is
   expect(() => resolveJudgeOmp(join(shimDir, "omp"), "")).toThrow("is a launcher or a shim");
 });
 
+function ompPath(name: string): string {
+  mkdirSync(join(dir, name));
+  return join(dir, name, "omp");
+}
+
 function fakeOmp(name: string, advisor: string, declared: string, memory = "off"): string {
   const stream = NO_TOOLS.replace('"declared":[]', `"declared":${declared}`)
     .trim()
     .replaceAll("'", "'\\''");
   return executable(
-    join(dir, name),
+    ompPath(name),
     `#!/bin/sh
 for a in "$@"; do case "$a" in config) mode=config;; esac; done
 if [ "$mode" = config ]; then
@@ -198,7 +203,7 @@ test("the isolation probe reads the judge's effective settings and offered tools
 
 test("the settings check runs in the directory it is given, where the judges run", async () => {
   const omp = executable(
-    join(dir, "project-omp"),
+    ompPath("project-tool"),
     `#!/bin/sh
 on=false
 [ -f .omp-advisor-on ] && on=true
@@ -217,7 +222,7 @@ for a in "$@"; do case "$a" in advisor.enabled) printf '{"value":%s}' "$on";; me
 });
 
 test("a blocked judge reports its timeout rather than a verdict", async () => {
-  const bin = executable(join(dir, "hanging-judge"), "#!/bin/sh\nexec sleep 60\n");
+  const bin = executable(ompPath("hanging-tool"), "#!/bin/sh\nexec sleep 60\n");
   const result = await runJudge(
     { omp: bin, dir, home: join(dir, "home"), settings: join(dir, "s.yml"), model: "unused" },
     "Judge the record.",
@@ -229,7 +234,7 @@ test("a blocked judge reports its timeout rather than a verdict", async () => {
 
 test("a killed judge is a failure even if it printed a verdict before its process died", async () => {
   const bin = executable(
-    join(dir, "killed-judge"),
+    ompPath("killed-tool"),
     `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({
       type: "message_end",
       message: { role: "assistant", content: [{ type: "text", text: '{"verdict":"close"}' }] },

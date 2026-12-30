@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { attestDispatchFixture } from "./dispatch-attestation.ts";
 
 const [judgeSource, coverSource, actSource] = Bun.argv.slice(2);
 const judgeOnly = coverSource === "--judge-only";
@@ -86,6 +87,8 @@ for (const route of routes) {
     const env = {
       PATH: bin,
       XDG_STATE_HOME: state,
+      XDG_CONFIG_HOME: join(dir, "config"),
+      ...attestDispatchFixture(dir, "http://127.0.0.1:32683"),
       OMP_SESSION_ID: "fixture-recovery",
       OWNER_PROXY_CONFIG: config,
       OWNER_PROXY_SKILL_DIR: judgeSkill,

@@ -12,6 +12,13 @@ const DAY_MS = 24 * 60 * 60_000;
 const TIMEOUT_MS = 30_000;
 const run = (command: string[]) => captureCommand(command, { timeoutMs: TIMEOUT_MS });
 
+export function configuredDispatchDecide(kind: "approvals" | "questions", config?: ProxyConfig) {
+  return (
+    config?.kinds[kind] === "decide" ||
+    Object.values(config?.projects ?? {}).some((project) => project.kinds?.[kind] === "decide")
+  );
+}
+
 function expires(grant: GrantReceipt): number {
   return grant.expires_at === null ? Infinity : Date.parse(grant.expires_at);
 }

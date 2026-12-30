@@ -5,9 +5,20 @@ export type DispatchRead = (config: ProxyConfig, path: string, asOf?: string) =>
 
 const REQUEST_TIMEOUT_MS = 60_000;
 
+function submillisecondMicros(value: string): number {
+  const digits = /[.,](\d+)(?:Z|[+-]\d\d:\d\d)$/.exec(value)?.[1] ?? "";
+  return Number(digits.padEnd(6, "0").slice(3, 6));
+}
+
 function cutKey(value: string): string {
-  const subsecond = /[.,](\d+)(?:Z|[+-]\d\d:\d\d)$/.exec(value)?.[1] ?? "";
-  return `${Date.parse(value)}:${subsecond.padEnd(6, "0").slice(3, 6)}`;
+  return `${Date.parse(value)}:${submillisecondMicros(value)}`;
+}
+
+export function precedingDispatchCut(value: string): string {
+  const micros = submillisecondMicros(value);
+  const milliseconds = Date.parse(value) - (micros === 0 ? 1 : 0);
+  const fraction = String(micros === 0 ? 999 : micros - 1).padStart(3, "0");
+  return `${new Date(milliseconds).toISOString().slice(0, -1)}${fraction}Z`;
 }
 
 export const readAsDispatchOwner: DispatchRead = async (config, path, asOf) => {
@@ -15,6 +26,16 @@ export const readAsDispatchOwner: DispatchRead = async (config, path, asOf) => {
   if (!secret) throw new Error("The proxy config has no Dispatch read credential");
   const url = process.env.DISPATCH_URL?.trim();
   if (!url) throw new Error("DISPATCH_URL is required for owner proxy reads");
+
+  // The broker releases the owner's bearer to dispatch. Ignore ambient
+  // routing settings that would make dispatch select a different credential.
+  const env: NodeJS.ProcessEnv = { ...process.env, DISPATCH_URL: url };
+  delete env.DISPATCH_TOKEN_BROKER;
+  delete env.DISPATCH_TOKEN_BROKER_READ;
+  delete env.DISPATCH_TOKEN_BROKER_AS_OF;
+  delete env.DISPATCH_TOKEN_FILE;
+  delete env.DISPATCH_BROKER_TOKEN_FILE;
+  delete env.DISPATCH_BROKER_DPOP_KEY_FILE;
 
   const result = await captureCommand(
     [
@@ -34,7 +55,7 @@ export const readAsDispatchOwner: DispatchRead = async (config, path, asOf) => {
       "--path",
       path,
     ],
-    { timeoutMs: REQUEST_TIMEOUT_MS, env: { ...process.env, DISPATCH_URL: url } }
+    { timeoutMs: REQUEST_TIMEOUT_MS, env }
   );
   if (result.timedOut) throw new Error("Dispatch owner read timed out");
   if (result.code !== 0) {

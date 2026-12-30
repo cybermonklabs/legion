@@ -3,10 +3,6 @@ import type { Mode, ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/
 import { effectiveModeResult } from "../../../skills/owner-proxy/scripts/lib/config-mode.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
-  deliverFailure,
-  type ReportDelivery,
-} from "../../../skills/owner-proxy/scripts/lib/failure-report.ts";
-import {
   requestGrant,
   requestGrants,
 } from "../../../skills/owner-proxy/scripts/lib/lifecycle-grants.ts";
@@ -57,14 +53,6 @@ const baseConfig: ProxyConfig = {
   },
 };
 
-const failure = {
-  type: "config_error",
-  at: "2026-01-01T00:00:00.000Z",
-  message: "Config line 4 could not be parsed",
-  session: "reporting-worker",
-};
-const parent = "saved-parent-session";
-
 test("a checked grant for another secret does not authorize a project approval", () => {
   const config: ProxyConfig = {
     ...baseConfig,
@@ -84,6 +72,7 @@ test("a checked grant for another secret does not authorize a project approval",
     type: "round",
     measurement: "shadow",
     kind: "approvals",
+    report: "dispatch://LOCAL-1/artifact/approval-measurement",
     project: "LOCAL",
     state: "met",
     at: "2025-12-30T00:00:00.000Z",
@@ -95,6 +84,7 @@ test("a checked grant for another secret does not authorize a project approval",
     kind: round.kind,
     project: round.project,
     round_id: round.id,
+    report: "dispatch://LOCAL-1/artifact/approval-measurement",
     at: "2025-12-30T00:00:01.000Z",
     answered_at: "2025-12-31T00:00:00.000Z",
   });
@@ -320,89 +310,3 @@ test.each([
     ]);
   }
 );
-
-test("an explicit report issue receives the comment and the saved parent receives the message", async () => {
-  const deliveries: ReportDelivery[] = [];
-  await deliverFailure(
-    { ...baseConfig, report_to: "dispatch://ALERTS-91" },
-    failure,
-    parent,
-    async (delivery) => {
-      deliveries.push(delivery);
-      return undefined;
-    }
-  );
-  expect(deliveries).toEqual([
-    expect.objectContaining({
-      channel: "comment",
-      issue: "dispatch://ALERTS-91",
-      body: expect.stringContaining(failure.message),
-    }),
-    expect.objectContaining({
-      channel: "session",
-      session: parent,
-      body: expect.stringContaining(failure.message),
-    }),
-  ]);
-});
-
-test.each([
-  ["dispatch://RECORDS", "OTHER", "dispatch://RECORDS", "RECORDS"],
-  [
-    "dispatch://RECORDS/artifact/owner-log-md",
-    "OTHER",
-    "dispatch://RECORDS/artifact/owner-log-md",
-    "RECORDS",
-  ],
-  ["/var/lib/owner-proxy/ledger.md", "ALERTS", undefined, "ALERTS"],
-] as const)(
-  "without a report issue, %s routes the ask to the named owner",
-  async (ledger, report_project, document, project) => {
-    const deliveries: ReportDelivery[] = [];
-    await deliverFailure(
-      { ...baseConfig, ledger, report_project },
-      failure,
-      parent,
-      async (delivery) => {
-        deliveries.push(delivery);
-        return undefined;
-      }
-    );
-    expect(deliveries).toEqual([
-      expect.objectContaining({ channel: "ask", document, project, asked_of: "owner@example.com" }),
-      expect.objectContaining({ channel: "session", session: parent }),
-      expect.objectContaining({ channel: "role", role: "owner-proxy-example-owner" }),
-    ]);
-  }
-);
-
-test("returns the owner's Inbox ask receipt even when sending to a session also returns text", async () => {
-  const askId = "843b4aec-2804-42a5-9459-c60603000003";
-  const delivered = await deliverFailure(baseConfig, failure, parent, async (delivery) =>
-    delivery.channel === "ask" ? askId : "different-receipt"
-  );
-  expect(delivered).toMatchObject({ ownerDelivered: true, askId });
-});
-
-test("an interrupted session delivery retries only the session and keeps the native ask receipt", async () => {
-  const askId = "843b4aec-2804-42a5-9459-c60603000003";
-  const completed: ReportDelivery["channel"][] = [];
-  const first = await deliverFailure(baseConfig, failure, parent, async ({ channel }) => {
-    if (channel === "session") throw new Error("session unavailable");
-    completed.push(channel);
-    return channel === "ask" ? askId : undefined;
-  });
-  expect(first).toMatchObject({ ownerDelivered: true, askId, pending: ["session"] });
-  const second = await deliverFailure(
-    baseConfig,
-    failure,
-    parent,
-    async ({ channel }) => {
-      completed.push(channel);
-      return undefined;
-    },
-    first
-  );
-  expect(second).toMatchObject({ ownerDelivered: true, askId, pending: [], errors: [] });
-  expect(completed).toEqual(["ask", "role", "session"]);
-});

@@ -18,7 +18,7 @@ kinds:
 | Key | Value |
 | --- | --- |
 | `owner.email`, `owner.github` | Required Dispatch email and GitHub login. |
-| `ledger` | A Dispatch project reference `dispatch://<PROJECT>`, a Dispatch document reference, or a file path. A project's ledger uses one document per day. A document or file uses dated sections. Entries are append-only. |
+| `ledger` | A Dispatch project reference `dispatch://<PROJECT>`, a Dispatch document reference, or a file path relative to this config file or absolute. A project's ledger uses one document per day. A document or file uses dated sections. Entries are append-only. |
 | `model` | Required model identifier for judging. |
 | `kinds` | Set each of `approvals`, `questions`, `code_owner_reviews` and `deployments` to `off`, `shadow` or `decide`. These four keys have no default. |
 | `instructions` | Optional prose for the judge to apply to the item. |
@@ -33,15 +33,19 @@ kinds:
 | `sample` | Fraction of eligible items sent to the owner for an independent answer, from zero to one. Defaults to `0.10`. |
 | `shadow_minimum_answers` | Minimum answers by the owner for each kind's measurement. Defaults to 20 for `approvals` and `questions`, and 10 for `code_owner_reviews` and `deployments`. |
 | `review_at` | Daily review time in UTC in `HH:MMZ` form, `"03:00Z"` by default. |
-| `report_to` | Optional Dispatch issue reference for reports. Without it, report to the owner's Dispatch Inbox and notify the proxy session. |
-| `report_project` | Dispatch project key for report asks when `report_to` is absent and the ledger is a document or file. |
+| `report_to` | Optional Dispatch issue for an isolated sink test. The launcher records the exact bound `http://127.0.0.1:<port>` origin in a private `0600` file and sets `OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION` to its absolute path. The subprocess uses that same origin for `DISPATCH_URL`. Leave this setting unset on deployed runs. |
+| `report_project` | Legacy Dispatch project for report asks. Leave this unset on deployed runs. |
 | `due` | Follow-through durations, by key. Defaults to `approval: 4h`, `answer: 4h`, `code_owner_review: 6h` and `deployment: 2h`. |
+
+Run failures are recorded in `${XDG_STATE_HOME:-$HOME/.local/state}/legion/owner-proxy/reports.jsonl`. The isolated sink test records each failure there before attempting its optional comment.
 
 Use positive integers followed by `s`, `m`, `h` or `d` for durations. The parsed config keeps the YAML key names and stores durations in milliseconds.
 
 ### Effective mode
 
-A project mode overrides the owner's mode for that kind. A configured `decide` needs the latest live shadow round for that kind at the scope that supplies the mode. The round must meet the bound, include enough owner answers, and have a matching shadow report the owner answered before the config changed. A project inheriting the owner's mode uses the owner-wide round. An explicit project mode uses a round measured for that project. Approvals and questions also need their separate owner-wide historical bound to be met. When a prerequisite is missing, the effective mode is `shadow`. An active owner hold reaches every project. An active project hold applies within that project. `off` stays `off`.
+A project mode overrides the owner's mode for that kind. A configured `decide` needs the latest live shadow `round` with `measurement: shadow` for that kind at the scope that supplies the mode. The round must be `met` and meet the `owner_answers` minimum. The `shadow_report` receipt must match its kind, project, `round_id` and report reference. Its `answered_at` must follow or equal the round time and predate the config edit. Omit `project` for owner-wide records. A project inheriting the owner's mode uses the owner-wide round. Approvals and questions also need the latest owner-wide `round` with `measurement: historical` for their kind to be `met`. The evaluation writes the rounds and records the owner's acknowledgement of the shadow report.
+
+When a prerequisite is missing, the effective mode is `shadow`. An active owner hold reaches every project. An active project hold applies within that project. `off` stays `off`.
 
 ### Graph items
 

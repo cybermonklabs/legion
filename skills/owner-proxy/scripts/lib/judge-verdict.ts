@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field, stringField } from "./json.ts";
-import type { FixedVerdict, JudgeVerdict } from "./judge-stages.ts";
+import type { Evidence, FixedVerdict, JudgeVerdict } from "./judge-stages.ts";
 
 export function savedFirstVerdict(first?: ProxyEntry): FixedVerdict | undefined {
   if (!first) return;
@@ -24,11 +24,31 @@ const HOLD_CATEGORIES = new Set([
   "waiting-legion-root",
 ]);
 
-export const FIRST_PROMPT = `Judge this item using the owner's proxy skill. Call owner_proxy_facts, dispatch_decision_support, then owner_proxy_instructions. Follow each tool result's artifact:// continuation with read until you have the full result. Return JSON with verdict (act or hold) and evidence (objects with link and quote). For act include action, act_text and selected option labels for a question with choices. Use approve or request_changes for approvals, and answer for questions. For hold include hold_reason, the exact always_ask entry or one of ${[...HOLD_CATEGORIES].join(", ")}.`;
+export const FIRST_PROMPT = `Judge this item using the owner's proxy skill. Call owner_proxy_facts, dispatch_decision_support, then owner_proxy_instructions. Follow each tool result's artifact:// continuation with read until you have the full result. Return JSON with verdict (act or hold) and evidence (objects with link and quote). For act include action and act_text. Use approve or request_changes for approvals, and answer in your own words for questions. For hold include hold_reason, the exact always_ask entry or one of ${[...HOLD_CATEGORIES].join(", ")}.`;
 
 type ConfirmedCannotJudge =
   | { unreadableFact: string; deploymentRuleHasNoClause?: never }
   | { deploymentRuleHasNoClause: true; unreadableFact?: never };
+
+function readEvidence(value: unknown): Evidence[] {
+  if (!Array.isArray(value)) throw new Error("A verdict must carry its evidence list");
+  return value.map((point: unknown) => {
+    const link = stringField(point, "link");
+    const quote = stringField(point, "quote");
+    if (!link || !quote) throw new Error("Evidence requires a link and a quotation");
+    return { link, quote };
+  });
+}
+
+export function routeDeploymentRule(
+  value: unknown,
+  apply: (evidence: Evidence[]) => JudgeVerdict
+): JudgeVerdict | undefined {
+  const raw = asObject(value);
+  if (raw?.verdict === "cannot_judge" && raw.cannot_judge_reason === "apply deployment rule") {
+    return apply(readEvidence(raw.evidence));
+  }
+}
 
 export function parseVerdict(
   value: unknown,
@@ -36,14 +56,8 @@ export function parseVerdict(
   limitation?: ConfirmedCannotJudge
 ): JudgeVerdict {
   const raw = asObject(value);
-  if (!raw || !Array.isArray(raw.evidence))
-    throw new Error("A verdict must carry its evidence list");
-  const evidence = raw.evidence.map((point: unknown) => {
-    const link = stringField(point, "link");
-    const quote = stringField(point, "quote");
-    if (!link || !quote) throw new Error("Evidence requires a link and a quotation");
-    return { link, quote };
-  });
+  if (!raw) throw new Error("A verdict must carry its evidence list");
+  const evidence = readEvidence(raw.evidence);
   switch (raw.verdict) {
     case "act": {
       const text = stringField(raw, "act_text").trim();
@@ -86,6 +100,24 @@ export function parseVerdict(
     default:
       throw new Error("Use act, hold or an established cannot_judge reason");
   }
+}
+
+export function parseLateVerdict(
+  value: unknown,
+  alwaysAsk: readonly string[],
+  late: { argument: string; item: string }
+): JudgeVerdict {
+  const raw = asObject(value);
+  if (raw?.verdict !== "hold") return parseVerdict(value, alwaysAsk);
+  const evidence = (Array.isArray(raw.evidence) ? raw.evidence : []).flatMap((point: unknown) => {
+    const quote = stringField(point, "quote");
+    return quote.trim() && late.argument.includes(quote) ? [{ link: late.item, quote }] : [];
+  });
+  if (evidence.length > 0) {
+    const hold_reason = stringField(raw, "hold_reason").trim() || "Unspecified late hold category";
+    return { verdict: "hold", hold_reason, evidence };
+  }
+  return parseVerdict({ ...raw, evidence }, alwaysAsk);
 }
 
 export async function readFirstJudgement(

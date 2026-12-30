@@ -8,8 +8,8 @@ import type {
 } from "../kinds/registry.ts";
 import type { Mode, ProxyConfig } from "./config.ts";
 import type { ProxyFailure, ReportAttempt, ReportProgress } from "./failure-report.ts";
-import { DEFAULT_LIMIT } from "./wake-queue.ts";
 import { sendWakeReport } from "./wake-reports.ts";
+import { SourceReadFailures } from "./wake-source-failures.ts";
 
 export type Discovery = "event" | "waiting_read" | "reconcile" | "gap";
 
@@ -38,10 +38,12 @@ export interface WakeScope {
 
 export interface WakeRuntime {
   now: Date;
+  clock?(): Date;
   records: readonly WakeEntry[];
   sources: readonly WakeScope[];
   dispatch?: {
     pageSize?: number;
+    prefetch?: boolean;
     head(): Promise<number>;
     events(cursor: number): Promise<readonly EventIndexRow[]>;
   };
@@ -75,26 +77,6 @@ export function lastOf(records: readonly WakeEntry[], type: string): WakeEntry |
   return records.findLast((entry) => entry.type === type);
 }
 
-export function recordedJudgeLimits(records: readonly WakeEntry[]) {
-  return records.flatMap(({ type, at, limit }) => {
-    if (type === "start") return [{ at: Date.parse(at), limit: DEFAULT_LIMIT }];
-    if (type === "stop") return [{ at: Date.parse(at), limit: 0 }];
-    return type === "wake" && typeof limit === "number" ? [{ at: Date.parse(at), limit }] : [];
-  });
-}
-
-export function sourceSnapshot(
-  entry: WakeEntry | undefined,
-  kind: string
-): Record<string, unknown> | undefined {
-  const sources = entry?.sources;
-  if (!sources || typeof sources !== "object") return undefined;
-  const value = (sources as Record<string, unknown>)[kind];
-  return value !== null && typeof value === "object"
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
 const ITEM_STATES = new Set([
   "found",
   "judging",
@@ -119,7 +101,13 @@ export class WakeState {
   readonly found = new Map<string, WakeEntry>();
   readonly handledEvents = new Set<number>();
   readonly reports: ProxyFailure[] = [];
+  readonly sourceFailures = new SourceReadFailures();
   readonly at: string;
+  firstSourceObservation?: (
+    kind: string,
+    item: SourceItem,
+    at: string
+  ) => { path: Discovery; at: string } | undefined;
 
   constructor(readonly runtime: WakeRuntime) {
     this.records = [];
@@ -190,7 +178,8 @@ export class WakeState {
     scope: WakeScope,
     item: SourceItem,
     foundBy: Discovery,
-    eventId?: number
+    eventId?: number,
+    observedAt = (this.runtime.clock?.() ?? this.runtime.now).toISOString()
   ): Promise<void> {
     const mode = scope.mode(item.project);
     if (mode === "off") return;
@@ -210,6 +199,11 @@ export class WakeState {
       (arrived === null && !observation_source)
     )
       throw new Error(`Invalid arrival or observation time for ${item.item}`);
+    const first = this.firstSourceObservation?.(scope.kind, item, observedAt);
+    const { path, at } = first ?? { path: foundBy, at: observedAt };
+    const prior = alreadyFound ? existing : undefined;
+    const hadObservation =
+      typeof prior?.found_at === "string" && typeof prior.found_by === "string";
     const noticeKey = JSON.stringify([key, stableRevision(item.revision)]);
     if (!alreadyFound && foundBy !== "event" && (scope.fromEvent || scope.readGitHubEvent)) {
       await this.report({
@@ -217,7 +211,8 @@ export class WakeState {
         key: `missed_event:${noticeKey}`,
         kind: scope.kind,
         item: item.item,
-        message: `The ${foundBy} read found ${item.item} without a delivered event.`,
+        at,
+        message: `The ${path} read found ${item.item} without a delivered event.`,
       });
     }
     const fields = {
@@ -230,9 +225,9 @@ export class WakeState {
       observed_at,
       observation_source,
       free_at: null,
-      found_at: this.at,
-      found_by: foundBy,
-      event_id: eventId,
+      found_at: hadObservation ? prior.found_at : at,
+      found_by: hadObservation ? prior.found_by : path,
+      event_id: prior?.event_id ?? eventId,
       reason,
       keys: item.keys,
       owner_wait: item.ownerWait || existing?.owner_wait === true,
