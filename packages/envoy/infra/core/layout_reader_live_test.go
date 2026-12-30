@@ -105,7 +105,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 		_, err = buckets[a.Name].PutString(rigContext(t), "aimed", "kept")
 		require.NoError(t, err)
 	}
-	notifications := replicatedNotifications(t, c, natslayout.JetStreamAccount, sides[natslayout.JetStreamAccount].Conn)
+	notifications := replicatedNotifications(t, c, natslayout.GlobalAccount, sides[natslayout.GlobalAccount].Conn)
 	createEpoch(t, sides[natslayout.StoreAccount].Conn)
 	var stepDowns sync.Mutex
 	for i, a := range stores {
@@ -131,7 +131,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 			t.Run("stepdown", func(t *testing.T) {
 				stepDowns.Lock()
 				defer stepDowns.Unlock()
-				if a.Name == natslayout.JetStreamAccount {
+				if a.Name == natslayout.GlobalAccount {
 					notifications.stepDown(t, stepper.Conn)
 					return
 				}
@@ -247,7 +247,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				}
 				require.NoError(t, json.Unmarshal(requireAPIAnswer(t, side.Conn, consumerInfo, nil).Data, &consumer))
 				require.Equal(t, [2]string{stream, "layout-reader"}, [2]string{consumer.Stream, consumer.Name}, "the store side's %s", consumerInfo)
-				requireTheExportersAnswer(t, requireAPIAnswer(t, sides[natslayout.JetStreamAccount].Conn, contextInfoRow.Local, nil))
+				requireTheExportersAnswer(t, requireAPIAnswer(t, sides[natslayout.GlobalAccount].Conn, contextInfoRow.Local, nil))
 				requireAPIAnswer(t, side.Conn, consumerCreate, []byte(`{"stream_name":"`+stream+`","config":{"durable_name":"aimed","ack_policy":"explicit"}}`))
 				listed(t, "aimed")
 				require.True(t, succeeded(t, requireAPIAnswer(t, side.Conn, purge, nil)), "the store side's %s", purge)

@@ -21,7 +21,7 @@ type deliveryFaultRow struct {
 }
 
 func deliveryFaultRows() []deliveryFaultRow {
-	jetStream, store, clients := natslayout.JetStreamAccount, natslayout.StoreAccount, natslayout.ClientsAccount
+	jetStream, store, clients := natslayout.GlobalAccount, natslayout.StoreAccount, natslayout.ClientsAccount
 	second := contextFlowSecondRow.Local
 	info, alias := contextInfoRow.Subject, contextInfoRow.Local
 	reset, resetAlias := contextResetRow.Subject, contextResetRow.Local
@@ -51,8 +51,8 @@ func deliveryFaultRows() []deliveryFaultRow {
 	pair := func(change func(d *natslayout.DisjointPair)) func(*testing.T, *natslayout.Layout, *core.Authorization) {
 		return func(_ *testing.T, l *natslayout.Layout, _ *core.Authorization) { change(&l.Disjoint[0]) }
 	}
-	containment := func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-		*l = declaredStep(t, natslayout.StepContainment, contextInputs())
+	declared := func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
+		*l = declaredStep(t, natslayout.StepSession, contextInputs())
 		require.NotEmpty(t, l.Disjoint, "the fixture rows list the flow-control pair")
 	}
 	const (
@@ -68,9 +68,9 @@ func deliveryFaultRows() []deliveryFaultRow {
 		{name: "pull-next-same-name", layout: serviceInto(pullNext, "")},
 
 		{"pair-unlisted", pair(func(d *natslayout.DisjointPair) { d.Account = store }), nil, verify.RuleDoubleDelivery, "pair-unlisted", jetStream, second},
-		{name: "containment-declaration", layout: containment},
-		{"containment-listing-dropped", func(t *testing.T, l *natslayout.Layout, a *core.Authorization) {
-			containment(t, l, a)
+		{name: "session-declaration", layout: declared},
+		{"session-listing-dropped", func(t *testing.T, l *natslayout.Layout, a *core.Authorization) {
+			declared(t, l, a)
 			l.Disjoint = nil
 		}, nil, verify.RuleDoubleDelivery, "pair-unlisted", jetStream, second},
 
@@ -175,9 +175,9 @@ func deliveryFaultRows() []deliveryFaultRow {
 // alias, and a direct get and a pull's next request under their own names pass. Each fixture
 // context-source row, a stream's subject, the epoch consumer's CONSUMER.INFO and CONSUMER.RESET and
 // both flow-control forms, passes into Notifications and is refused into CLIENTS, naming STORE,
-// which exports it. The containment step's declaration with the fixture context-source rows passes,
+// which exports it. The session step's declaration with the fixture context-source rows passes,
 // and is refused without its disjoint listing, its two flow-control imports then overlapping
-// unlisted. inputs-from-the-layout: the inputs of the containment step with
+// unlisted. inputs-from-the-layout: the inputs of the session step with
 // fixture context rows hold the streams, a declared durable and the captures of the accounts that
 // hold them, the listed pair, the context-source rows' subjects and the reviewed family rows.
 func TestTheRenderCheckRefusesEachDeliveryFault(t *testing.T) {
@@ -185,7 +185,7 @@ func TestTheRenderCheckRefusesEachDeliveryFault(t *testing.T) {
 	for _, row := range deliveryFaultRows() {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			a := stepRenderInput(t, natslayout.StepContainment)
+			a := stepRenderInput(t, natslayout.StepSession)
 			l := fixtureFlowControlLayout()
 			if row.layout != nil {
 				row.layout(t, &l, &a)
@@ -206,12 +206,12 @@ func TestTheRenderCheckRefusesEachDeliveryFault(t *testing.T) {
 
 	t.Run("inputs-from-the-layout", func(t *testing.T) {
 		t.Parallel()
-		in := deliveryInputsOf(declaredStep(t, natslayout.StepContainment, contextInputs()))
-		require.Equal(t, natslayout.StepContainment, in.Step)
+		in := deliveryInputsOf(declaredStep(t, natslayout.StepSession, contextInputs()))
+		require.Equal(t, natslayout.StepSession, in.Step)
 		require.Len(t, in.Disjoint, 1)
-		require.Equal(t, natslayout.JetStreamAccount, in.Disjoint[0].Account)
+		require.Equal(t, natslayout.GlobalAccount, in.Disjoint[0].Account)
 		require.Equal(t, []string{contextFlowFirstRow.Local, contextFlowSecondRow.Local}, []string{in.Disjoint[0].First, in.Disjoint[0].Second})
-		require.Contains(t, in.Streams[natslayout.JetStreamAccount], "ENVOY_NOTIFICATIONS")
+		require.Contains(t, in.Streams[natslayout.GlobalAccount], "ENVOY_NOTIFICATIONS")
 		require.Contains(t, in.Streams[natslayout.StoreAccount], "KV_envoy_context_records")
 		require.Contains(t, in.Consumers[natslayout.StoreAccount], "clickhouse-ci")
 		require.Contains(t, in.Captures[natslayout.StoreAccount], "$KV.envoy_context_records.>")
@@ -227,7 +227,7 @@ func passingVerifier(verify.Input) []verify.Refusal { return nil }
 // each row of TestTheRenderCheckRefusesEachDeliveryFault whose check takes its inputs from the
 // layout alone. Each faulty row gives no text and an InputError naming accountLayout that joins the
 // render's check's refusal of the row's clause, rule, account and subject; each row without a fault
-// renders, the containment step's declaration with the fixture context-source rows among them.
+// renders, the session step's declaration with the fixture context-source rows among them.
 func TestTheRenderRefusesAFaultyTextTheVerifierPassed(t *testing.T) {
 	t.Parallel()
 	for _, row := range deliveryFaultRows() {
@@ -236,7 +236,7 @@ func TestTheRenderRefusesAFaultyTextTheVerifierPassed(t *testing.T) {
 		}
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			a := stepRenderInput(t, natslayout.StepContainment)
+			a := stepRenderInput(t, natslayout.StepSession)
 			l := fixtureFlowControlLayout()
 			if row.layout != nil {
 				row.layout(t, &l, &a)

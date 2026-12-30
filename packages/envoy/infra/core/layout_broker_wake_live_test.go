@@ -26,8 +26,8 @@ func TestTheBrokerWakeGrantStoresOnlyItsLaneAtEveryLayoutStep(t *testing.T) {
 		step          natslayout.Step
 		account, held string
 	}{
-		{"none", natslayout.StepNone, natslayout.SourceGlobal, ""},
-		{"containment", natslayout.StepContainment, "BROKER_WAKE", "JETSTREAM"},
+		{"none", natslayout.StepNone, natslayout.GlobalAccount, ""},
+		{"containment", natslayout.StepSession, "BROKER_WAKE", "JETSTREAM"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

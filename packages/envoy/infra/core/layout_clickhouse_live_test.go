@@ -142,14 +142,14 @@ func TestClickHouseReceivesOnlyItsOwnRepliesAtTheContainmentCut(t *testing.T) {
 	t.Parallel()
 	t.Run("declared", func(t *testing.T) {
 		t.Parallel()
-		d := driveClickHouseReader(t, natslayout.StepContainment, nil)
+		d := driveClickHouseReader(t, natslayout.StepSession, nil)
 		require.Empty(t, described(d.foreign), "ClickHouse's reader received another client's message")
 		require.Equal(t, natslayout.ClickHouseAccount, d.r.s.account(t, d.reader.Conn))
 	})
 	t.Run("in-clients", func(t *testing.T) {
 		t.Parallel()
 		seated := &rigStatic{name: "fixture-clickhouse-in-clients", account: natslayout.ClientsAccount, grant: natsgrant.ClickHouse()}
-		d := driveClickHouseReader(t, natslayout.StepContainment, seated)
+		d := driveClickHouseReader(t, natslayout.StepSession, seated)
 		require.Equal(t, natslayout.ClientsAccount, d.r.s.account(t, d.reader.Conn))
 		listenerPull := "$JS.ACK." + bus.Stream + "." + bus.ListenerDurable(rigListener) + "."
 		require.True(t, slices.ContainsFunc(d.foreign, func(m *natsgo.Msg) bool { return strings.HasPrefix(m.Reply, listenerPull) }),
@@ -190,7 +190,7 @@ func TestAUserInGHasJetStreamOnlyUnderTheDefaultRender(t *testing.T) {
 		user, admin := inG(), adminIn("")
 		s := startRigServer(t, "layout-default", "", inGlobal(t, h.text(t, natslayout.Layout{}), user, admin))
 		c := static(t, s.url, user.name, user.seed)
-		require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
+		require.Equal(t, natslayout.GlobalAccount, s.account(t, c.Conn))
 		createIn(t, c.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
 		requireAPIAnswer(t, c.Conn, create, body)
 		notifications, err := rigJetStream(t, static(t, s.url, admin.name, admin.seed).Conn).Stream(rigContext(t), bus.Stream)
@@ -208,7 +208,7 @@ func TestAUserInGHasJetStreamOnlyUnderTheDefaultRender(t *testing.T) {
 			notifications := createIn(t, static(t, s.url, sides[bus.Stream].name, sides[bus.Stream].seed).Conn, bus.Stream, bus.StreamCarriedSubjects()...)
 			t.Run("global", func(t *testing.T) {
 				c := static(t, s.url, user.name, user.seed)
-				require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
+				require.Equal(t, natslayout.GlobalAccount, s.account(t, c.Conn))
 				requireAPIError(t, c.Conn, create, body, natsserver.JSNotEnabledForAccountErr)
 				require.False(t, consumerExists(t, notifications, durable), "the refused create made a durable")
 			})

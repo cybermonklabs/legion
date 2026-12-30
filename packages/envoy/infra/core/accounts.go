@@ -25,11 +25,6 @@ func renderStep(a Authorization, in natslayout.Inputs) (string, error) {
 	if a.Callout == nil {
 		return "", InputErrorf(layoutInput, "accountLayout %q needs authCallout: a layout step places every client the callout admits, and the hub has no callout", a.Layout)
 	}
-	for i, u := range a.Users {
-		if u.NKey != "" && u.Kind == KindClickHouse {
-			return "", InputErrorf(layoutInput, "accountLayout %q: %s is a static clickHouse user, which no layout step places: in the callout's account its subscription of every reply inbox would receive every other client's replies, so the event store's reader connects through the auth service, which places it", a.Layout, u.label(i))
-		}
-	}
 	l, err := natslayout.Declared(a.Layout, in)
 	if err != nil {
 		return "", InputErrorf(layoutInput, "accountLayout %q: %w", a.Layout, err)
@@ -89,14 +84,13 @@ func (a Authorization) layoutText(l natslayout.Layout) string {
 	var b strings.Builder
 	b.WriteString("accounts {\n")
 	for _, account := range l.Accounts {
-		b.WriteString("  # " + account.Why + "\n  " + account.Name + " {\n")
+		name := account.Name
+		if name == natslayout.GlobalAccount {
+			name = PyJSON(name, PyJSONOptions{EnsureASCII: true})
+		}
+		b.WriteString("  # " + account.Why + "\n  " + name + " {\n")
 		if account.JetStream != nil {
 			b.WriteString("    jetstream: enabled\n")
-		}
-		if account.Name == l.CalloutAccount {
-			b.WriteString("    users: [\n")
-			a.writeUsers(&b, "      ")
-			b.WriteString("    ]\n")
 		}
 		var exports, imports []Object
 		for _, e := range account.ServiceExports {
@@ -133,10 +127,8 @@ func (a Authorization) layoutText(l natslayout.Layout) string {
 		writeEntries(&b, "imports", imports)
 		b.WriteString("  }\n")
 	}
-	block, tail, timeout := a.calloutParts()
-	b.WriteString("}\nauthorization {\n" + block + timeout + "}\n")
-	a.writeFallback(&b)
-	b.WriteString(tail)
+	b.WriteString("}\n")
+	a.writeAuthorization(&b)
 	return b.String()
 }
 
@@ -278,6 +270,11 @@ func deliveryRefusal(text string, in checkInputs) error {
 	users, err := confUsers(parsed, strings.Split(text, "\n"))
 	if err != nil {
 		return err
+	}
+	for i := range users {
+		if users[i].Account == "" {
+			users[i].Account = natslayout.GlobalAccount
+		}
 	}
 	c := deliveryCheck{in: in, accounts: textAccounts(parsed), users: users, context: in.holder(contextStream), notifications: in.holder(bus.Stream)}
 	if c.placeholders(parsed); len(c.faults) > 0 {
