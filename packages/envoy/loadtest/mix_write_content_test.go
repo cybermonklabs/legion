@@ -36,10 +36,13 @@ type contentCopy struct {
 	stop    func()
 }
 
+// writeContentCopy's server settles no document before it stops. A settle that comes due between two
+// replayed writes gives a document one more version, which names the document that first asked the same
+// question, and the tests would count that version as the replay's.
 func writeContentCopy(t *testing.T) contentCopy {
 	t.Helper()
 	database := storetest.Open(t)
-	handler, stop := newStoppableEditTestServer(t, database, 0)
+	handler, stop := newStoppableEditTestServer(t, database, 0, time.Hour)
 	t.Cleanup(stop)
 	c := contentCopy{targetCopy: targetCopy{handler: handler, database: database}, written: map[int]string{}, stop: stop}
 	c.server = httptest.NewServer(c.handler)
@@ -173,7 +176,10 @@ func TestAReplayedUploadWritesTheRowsOfTheDaysDocuments(t *testing.T) {
 	plan := c.documentRows(t, c.value(t, `select id::text from artifacts where issue_key = 'ED-2' and slug = 'plan-md'`))
 	version, holds := 2, 2
 	files, documents, versions := 0, 0, 0
-	for range 40 {
+	for i := range 40 {
+		if i%10 == 9 && i < 39 {
+			time.Sleep(3 * time.Second)
+		}
 		made := c.value(t, `select count(*)::text from artifacts where kind = 'doc'`)
 		req := c.land(t, mr, d, r)
 		if !strings.HasPrefix(req.path, "/api/v1/issues/ED-2/") {
