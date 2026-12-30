@@ -713,11 +713,12 @@
 #       database dispatch; prepares the checksum-matched immutable fixture's project creator,
 #       recording the changed-event count; starts both listeners, then Dispatch, which migrates it
 #       (one fail-fast migrate Job for an image that carries envoy-dispatch migrate); waits for /healthz
-#       (its schema_version), the block-index backfill and the quiet check (Dispatch below 0.05
+#       (its schema_version), the block-index backfill, without the documents that the seed can
+#       never index (common.sh replay_block_index_skip), and the quiet check (Dispatch below 0.05
 #       cores over 30 s in the sampler's cgroup reads); stops both, runs vacuum analyze and
 #       loadgen replay-checksum, and renames the database to dispatch_replay. Writes
-#       <run>/replay-prepared.json, and keeps the manifest as <run>/replay-manifest.json. A
-#       template of the same seed dump is reused.
+#       <run>/replay-prepared.json, whose block_index_excluded names those documents, and keeps the
+#       manifest as <run>/replay-manifest.json. A template of the same seed dump is reused.
 #   cluster.sh replay --namespace NS NAME [--from 0] [--to 39m] [--typing [--typing-peers 2]
 #                     [--typing-rate 5] [--typing-docs 20]] [--open-docs M]
 #       The reset from dispatch_replay (refused without it), the bundle into the runner, then
