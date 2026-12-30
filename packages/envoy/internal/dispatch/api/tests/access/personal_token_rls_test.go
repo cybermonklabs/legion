@@ -77,7 +77,7 @@ func TestAPersonManagesTheirOwnTokensAlone(t *testing.T) {
 			}
 			apitest.WantAccess(t, "change a read-only token", apitest.DispatchRequest(t, handler, http.MethodPatch, path+"/"+reader.ID,
 				map[string]any{"scopes": []string{model.ScopePerson}}, apitest.AccessFull), http.StatusBadRequest, apicode.TokenScopesInput)
-			for what, id := range map[string]string{"another person's token": other.ID, "no token": missingResult} {
+			for what, id := range map[string]string{"another person's token": other.ID, "no token": apitest.MissingResult} {
 				apitest.WantAccess(t, "change "+what, apitest.DispatchRequest(t, handler, http.MethodPatch, path+"/"+id,
 					map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}, apitest.AccessFull), http.StatusNotFound, missing)
 				apitest.WantAccess(t, "revoke "+what, apitest.DispatchRequest(t, handler, http.MethodDelete, path+"/"+id, nil, apitest.AccessFull),
