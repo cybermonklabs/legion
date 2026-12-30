@@ -679,6 +679,86 @@ func TestPlanDependencyMergeChangesWholeIssueMilestone(t *testing.T) {
 	producer.assertSelected(t, producerPlan)
 }
 
+func setIssueBlockers(t *testing.T, tour *routeTour, issue string, blockers ...string) {
+	t.Helper()
+	wantStatus(t, "set the blockers of "+issue, dispatchRequest(t, tour.handler, http.MethodPatch, "/api/v2/issues/"+issue,
+		map[string]any{"blocked_by": append([]string{}, blockers...)}, "alice"), http.StatusOK)
+}
+
+//nolint:paralleltest // it installs a process-wide document writer schema.
+func TestAPlanCycleThroughAHiddenIssueIsRefused(t *testing.T) {
+	useQualifiedPlanWriter(t)
+	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
+	for _, version := range []string{"v1", "v2"} {
+		for _, step := range []struct {
+			name string
+			sees int
+		}{{"the writer sees every issue", http.StatusOK}, {"an issue is hidden from the writer", http.StatusNotFound}} {
+			t.Run(version+"/"+step.name, func(t *testing.T) {
+				waiter := newDependencyPlanIssue(t, tour, "work")
+				needed, between := tour.issue(t).Key, tour.issue(t).Key
+				setIssueBlockers(t, tour, between, waiter.issue.Key)
+				setIssueBlockers(t, tour, needed, between)
+				if step.sees == http.StatusNotFound {
+					makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(between))
+				}
+				wantStatus(t, "read the issue between them as the writer of the plan",
+					taskWorkflowRig{tour, tourIssue{Key: between}, waiter.daemon}.call(t, http.MethodGet, "", waiter.daemon, nil), step.sees)
+				candidate := uuid.NewString()
+				write := func() *httptest.ResponseRecorder {
+					t.Helper()
+					route := apiRoute{routeRow: routeRow{Method: http.MethodPut,
+						Pattern: "/api/" + version + "/issues/" + waiter.issue.Key + "/plans/" + candidate}}
+					return tour.serve(tour.request(t, route, tourRequest{As: waiter.daemon, Body: map[string]any{
+						"source": "owner", "artifact_id": waiter.issue.Document, "version": 1, "generation": 2,
+						"tasks": []map[string]any{graphTask("work", "dispatch://"+needed)},
+					}}, ""))
+				}
+				refused := write()
+				assertPlanDependencyRefusal(t, refused, "would create a dependency cycle")
+				if strings.Contains(refused.Body.String(), between) {
+					t.Errorf("the refusal names %s, which the plan does not name: %s", between, refused.Body)
+				}
+				waiter.assertSelected(t, waiter.plan)
+				setIssueBlockers(t, tour, between)
+				wantStatus(t, "select the same plan after the cycle is gone", write(), http.StatusOK)
+				waiter.assertSelected(t, candidate)
+			})
+		}
+	}
+}
+
+//nolint:paralleltest // it installs a process-wide document writer schema.
+func TestAPlanCycleRefusalHidesANeedItsWriterCannotSee(t *testing.T) {
+	useQualifiedPlanWriter(t)
+	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
+	producer := newDependencyPlanIssue(t, tour, "first", "second")
+	consumer := newDependencyPlanIssue(t, tour, "work")
+	held := uuid.NewString()
+	first, second := graphTask("first"), graphTask("second", consumer.need("work"))
+	first["merges"] = true
+	wantStatus(t, "select a plan that needs the consumer", tour.serve(producer.selection(t, held, 2, first, second)), http.StatusOK)
+	wantStatus(t, "select a consumer of the producer's delivery", tour.serve(consumer.selection(t, uuid.NewString(), 2,
+		graphTask("work", "dispatch://"+producer.issue.Key))), http.StatusOK)
+	second["merges"] = true
+	write := func() *httptest.ResponseRecorder {
+		t.Helper()
+		return tour.serve(producer.selection(t, uuid.NewString(), 3, first, second))
+	}
+	assertPlanDependencyRefusal(t, write(), consumer.need("work"))
+	makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(consumer.issue.Key))
+	wantStatus(t, "read the consumer as the writer of the plan",
+		consumer.call(t, http.MethodGet, "", producer.daemon, nil), http.StatusNotFound)
+	refused := write()
+	assertPlanDependencyRefusal(t, refused, "would create a dependency cycle")
+	if strings.Contains(refused.Body.String(), consumer.issue.Key) {
+		t.Errorf("the refusal names %s, which the writer of the plan cannot see: %s", consumer.issue.Key, refused.Body)
+	}
+	producer.assertSelected(t, held)
+}
+
 func TestQualifiedTaskDependencyUsesOriginalAttempt(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)

@@ -604,6 +604,76 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 	}
 }
 
+//nolint:paralleltest // it installs a process-wide document writer schema.
+func TestAVerifiedCloseJudgesAReviewByAnInputItsCallerCannotSee(t *testing.T) {
+	useQualifiedPlanWriter(t)
+	const number = 73
+	var reasons []string
+	for _, closer := range []struct {
+		name string
+		as   func(taskWorkflowRig) tourCaller
+		sees int
+	}{
+		{"a closer who sees the input", func(taskWorkflowRig) tourCaller { return tourPerson("alice") }, http.StatusOK},
+		{"a closer who cannot see the input", func(rig taskWorkflowRig) tourCaller { return rig.daemon }, http.StatusNotFound},
+	} {
+		t.Run(closer.name, func(t *testing.T) {
+			f := taskSettlementFixture{taskWorkflowRig: newTaskWorkflowRig(t), team: uuid.NewString()}
+			activateQualifiedNeedFixture(t, f.database)
+			rig := closeRig{routeTour: f.routeTour, project: legionProjectOf(f.issue.Key), issue: f.issue.Key, daemon: f.daemon}
+			f.serveRepositoryRead(closeRepo)
+			setDefaultRepository(t, f.handler, rig.project, closeRepo)
+			seedExec(t, f.database, "the default branch of "+closeRepo, `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, closeRepo, originalPullBaseCommit)
+			serveOriginalPull(t, f.taskWorkflowRig, http.StatusOK, closeRepo)
+
+			input := f.routeTour.issue(t).Key
+			rig.patchDone(t, input)
+			request := uuid.NewString()
+			markInput := func(disposition string) {
+				t.Helper()
+				seedExec(t, f.database, "mark the input's close "+disposition, `
+					update events set payload = payload || jsonb_build_object(
+						'close', jsonb_build_object('disposition', $2::text, 'request_id', $3::text, 'actor', actor))
+					where issue_key = $1 and type = 'issue.closed'`, input, disposition, request)
+			}
+			markInput(model.IssueCloseVerified)
+			f.setPlan(t, map[string]any{"id": "review", "role": "reviewer", "needs": []string{"dispatch://" + input},
+				"repository": closeRepo, "pull_request": number, "merges": true})
+			slot := taskSlotIn(t, f.workflow(t), "review")
+			take := takeTaskBody(f.team, uuid.NewString(), slot.ReadinessRevision)
+			take["dependency_inputs"] = slot.DependencyInputs
+			review := decodeBody[taskTakeResult](t, wantStatus(t, "take the review on the input's verified close",
+				f.call(t, http.MethodPost, "/tasks/review/take", f.daemon, take), http.StatusOK)).Attempt
+			reviewer := f.worker(t, "session-reviewer")
+			f.reportReview(t, review, f.confirm(t, review, f.team, reviewer), reviewer, "pass")
+			writeKnownMergeOnBase(t, f.database, closeRepo, number, taskWorkflowHead, rig.issue, "main", mergeCommit)
+			verifyFixturePullRepository(t, f.database, closeRepo, number)
+			makeDependencyNoticeProjectPrivate(t, f.routeTour, legionProjectOf(input))
+			caller := closer.as(f.taskWorkflowRig)
+			wantStatus(t, "read the input as the closer",
+				taskWorkflowRig{f.routeTour, tourIssue{Key: input}, f.daemon}.call(t, http.MethodGet, "", caller, nil), closer.sees)
+
+			markInput(model.IssueCloseOrdinary)
+			response := rig.close(t, caller, uuid.NewString(), rig.revision(t))
+			refusal := wantCloseRefused(t, response, apicode.CloseDeliveryMissing, "review")
+			if strings.Contains(response.Body.String(), input) {
+				t.Errorf("the refusal names the input %s: %s", input, response.Body)
+			}
+			reasons = append(reasons, strings.ReplaceAll(refusal.Reason, rig.issue, "the issue"))
+			markInput(model.IssueCloseVerified)
+			if state := rig.closeState(t, caller); len(state.Blockers) != 0 {
+				t.Errorf("the closer reads blockers %+v, want none while the review's input stands", state.Blockers)
+			}
+			wantClosed(t, rig.close(t, caller, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+		})
+	}
+	if len(reasons) != 2 || reasons[0] != reasons[1] {
+		t.Errorf("the two closers were refused for %q, want one reason for both", reasons)
+	}
+}
+
 func TestTheCloseStateListsEveryBlockerInRuleOrder(t *testing.T) {
 	t.Parallel()
 	rig := newCloseRig(t, "VCLB")

@@ -53,6 +53,55 @@ func TestTaskCutoverCannotIntroduceAnUncertifiedQualifiedNeed(t *testing.T) {
 	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body), importID, planID, 0)
 }
 
+//nolint:paralleltest // it installs a process-wide document writer schema.
+func TestTaskCutoverRefusesACycleThroughAHiddenIssue(t *testing.T) {
+	useQualifiedNeedWriterSchema(t, 26)
+	for _, step := range []struct {
+		name string
+		sees int
+	}{{"the daemon sees every issue", http.StatusOK}, {"an issue is hidden from the daemon", http.StatusNotFound}} {
+		t.Run(step.name, func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			activateQualifiedNeedFixture(t, rig.database)
+			needed, between := rig.routeTour.issue(t).Key, rig.routeTour.issue(t).Key
+			setIssueBlockers(t, rig.routeTour, between, rig.issue.Key)
+			setIssueBlockers(t, rig.routeTour, needed, between)
+			if step.sees == http.StatusNotFound {
+				makeDependencyNoticeProjectPrivate(t, rig.routeTour, legionProjectOf(between))
+			}
+			wantStatus(t, "read the issue between them as the daemon",
+				taskWorkflowRig{rig.routeTour, tourIssue{Key: between}, rig.daemon}.call(t, http.MethodGet, "", rig.daemon, nil), step.sees)
+			reference := "dispatch://" + needed
+			importID, planID := uuid.NewString(), uuid.NewString()
+			write := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, map[string]any{
+					"import_id": importID,
+					"plan": map[string]any{
+						"id": planID, "source": "default", "generation": 2,
+						"tasks": []map[string]any{{
+							"id": "work", "role": "implementer", "needs": []string{reference},
+							"qualified_needs": []map[string]any{{"reference": reference, "issue": needed}},
+						}},
+					},
+					"attempts": []map[string]any{},
+				})
+			}
+			before := rig.snapshot(t)
+			refused := write()
+			assertPlanDependencyRefusal(t, refused, "would create a dependency cycle")
+			if strings.Contains(refused.Body.String(), between) {
+				t.Errorf("the refusal names %s, which the import does not name: %s", between, refused.Body)
+			}
+			if after := rig.snapshot(t); after.Revision != before.Revision {
+				t.Errorf("the refused import moved %s from revision %d to %d", rig.issue.Key, before.Revision, after.Revision)
+			}
+			setIssueBlockers(t, rig.routeTour, between)
+			checkImportReceipt(t, write(), importID, planID, 1)
+		})
+	}
+}
+
 func TestTaskCutoverStartsFromBaseAfterACarriedTaskWithoutACommit(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	importID, planID := uuid.NewString(), uuid.NewString()
