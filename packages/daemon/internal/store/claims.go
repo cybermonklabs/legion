@@ -1073,9 +1073,6 @@ func (s *Store) PutSend(ctx context.Context, token claim.Token, d supervise.Deli
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("read the stop mark of claim %s before the send of %s: %w", token, d.ID, err)
 		}
-		if stop > 0 && stop >= start {
-			return nil
-		}
 		stop = 0
 		return putDelivery(ctx, tx, token, d)
 	})
