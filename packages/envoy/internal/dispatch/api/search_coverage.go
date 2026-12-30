@@ -22,6 +22,7 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	everyProject = everyProject || viewer.Open
 	if !everyProject {
 		writeError(w, r, apicode.NotFound,
 			"no search coverage report is this credential's to read: the report counts the items of every project, and this credential may not read every project")
