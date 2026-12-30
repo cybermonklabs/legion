@@ -719,9 +719,6 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			case "--production-env":
 				name, value, _ := strings.Cut(a[k+1], "=")
 				env[name], production[name] = value, map[string]any{"value": value, "set": true}
-			case "--database-gauge-project":
-				value := a[k+1] + ":example-zone:" + inst
-				env["DISPATCH_DATABASE_GAUGE"], production["DISPATCH_DATABASE_GAUGE"] = value, map[string]any{"value": value, "set": true}
 			}
 		}
 		wave, _ := strconv.Atoi(argAfter(a, "--wave"))

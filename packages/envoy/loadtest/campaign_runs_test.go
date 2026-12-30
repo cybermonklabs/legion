@@ -364,11 +364,7 @@ func TestCampaignRecordsEachRunsProductionSettingsAndTheirRules(t *testing.T) {
 			}
 			continue
 		}
-		inst, err := readCampaignInstance(j.Dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := map[string]string{"DISPATCH_DATABASE_GAUGE": "example-project:example-zone:" + inst.Name}
+		want := map[string]string{}
 		args := tc.cluster.jobs[j.Name].args
 		for k, a := range args {
 			if a == "--production-env" {

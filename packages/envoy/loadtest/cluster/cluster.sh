@@ -1125,7 +1125,7 @@
 #                  [--neighbour-conns N] [--neighbour-start-minute S] | --drop-neighbours)
 #                  --wave N --run-kind first|second|control|control-delay|rerun|ladder
 #                  [--keep-instance] [--base-build] [--dispatch-env NAME=VALUE]... [--graph-bound KIND>N|KIND>=N]... [--graph-kinds FILE]
-#                  [--production-env NAME=VALUE]... [--database-gauge-project P]
+#                  [--production-env NAME=VALUE]...
 #                  [--prewarm-log-pattern TEXT] [--headroom F[,F...]] [--connection-memory-split] [--headroom-duration D]
 #                  [--prewarm STEP[,STEP...] --prewarm-duration D --prewarm-at OFFSET
 #                   [--prewarm-past-60 ID [--prewarm-past-60-size D] --prewarm-scope-bytes N]
@@ -1166,9 +1166,7 @@
 #       and up take) and, given SHAPE flags, its set to them, each verb's request and return times in
 #       verbs.json; up --database cloudsql on the clone's address and its login Secret (the clone's
 #       own, which the tool names), with --dispatch-env and each --production-env the build lists on
-#       every Dispatch Deployment before it serves (--database-gauge-project P adds
-#       DISPATCH_DATABASE_GAUGE=P:<the region of the tool's zone>:<the clone's name>, the clone's
-#       connection name, to them); with --probe, the clone's PROBEA and PROBEB made private, and without
+#       every Dispatch Deployment before it serves; with --probe, the clone's PROBEA and PROBEB made private, and without
 #       it the clone held to no private project and no limited member, before any server starts
 #       (replay-mix holds each of the shape's replays to the same); start --reuse-copy with the copy.json of the copy the run clones (a derived copy's runs,
 #       its prepared copy's); dispatch's settings and
@@ -1188,8 +1186,7 @@
 #       wait's start and end, the void or late step, each prewarm-rate exit, the prewarm gate's read,
 #       the settings, the measured warm-up, and index_upkeep: where state.json's index_upkeep_in_build
 #       holds, the build listing DISPATCH_INDEX_UPKEEP_TABLES, loadgen upkeep-lines' summary of every
-#       step's Dispatch pod logs (final-metrics-, after- and swap-<pod>.log) with tables_set,
-#       gauge_set and, where no DISPATCH_DATABASE_GAUGE was set, gauge_not_set and why; else
+#       step's Dispatch pod logs (final-metrics-, after- and swap-<pod>.log) with tables_set; else
 #       {in_build: false, why}), run.json and related-checks.json to the Job's log; then, taken in the
 #       runner once nothing else runs, the times of one fixed computation (loadgen server-speed) as
 #       server-speed.json, the median and the p95 of 1,000 round trips of SELECT 1 on one open
@@ -2356,7 +2353,7 @@ SHAPE_GRAPH_EXEC_MARGIN=600 SHAPE_GRAPH_NO_DEADLINE_SECONDS=86400
 PREWARM_LOG_PATTERN_DEFAULT='meaning vector'
 GRAPH_BOUND_RE='^[a-z_]+>=?[0-9]+$'
 DISPATCH_ENV_NAME_RE='^[A-Z_][A-Z0-9_]*$'
-DISPATCH_ENV_JSON='{}' PRODUCTION_ENV_JSON='{}' BUILD_SETTINGS="" SHAPE_GAUGE_PROJECT="" SHAPE_UPKEEP=null
+DISPATCH_ENV_JSON='{}' PRODUCTION_ENV_JSON='{}' BUILD_SETTINGS="" SHAPE_UPKEEP=null
 UPKEEP_LINES_FILE=index-upkeep.json
 SHAPE_SEARCH_P95_MAX_S=1
 SHAPE_WARMUP_MIN_SECONDS=1800

@@ -5,7 +5,7 @@ cmd_shape() {
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy private-projects prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes database-gauge-project $SQL_PROXY_FLAGS $PRODUCTION_FLAGS $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured print-requests connection-memory-split prewarm-past-search-limit search-replace-missing" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy private-projects prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes $SQL_PROXY_FLAGS $PRODUCTION_FLAGS $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured print-requests connection-memory-split prewarm-past-search-limit search-replace-missing" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   if [ -n "${OPT[print-requests]:-}" ]; then
     shape_requests
@@ -29,14 +29,6 @@ cmd_shape() {
   shape_headroom_opts
   shape_hub_bytes_opt
   shape_prewarm_opts
-  SHAPE_GAUGE_PROJECT=${OPT[database-gauge-project]:-}
-  if [ -n "$SHAPE_GAUGE_PROJECT" ]; then
-    valid gcp_project "$SHAPE_GAUGE_PROJECT" ||
-      die "shape: --database-gauge-project '$SHAPE_GAUGE_PROJECT' is not a Google project id: the project of the clone, whose connection name DISPATCH_DATABASE_GAUGE is"
-    # shellcheck disable=SC2016
-    jq -en --argjson d "$DISPATCH_ENV_JSON" --argjson p "$PRODUCTION_ENV_JSON" '$d + $p | has("DISPATCH_DATABASE_GAUGE") | not' >/dev/null ||
-      die "shape: --database-gauge-project composes DISPATCH_DATABASE_GAUGE, the clone's connection name, so no --dispatch-env or --production-env gives it"
-  fi
   SHAPE_PAUSE_MAX_SECONDS=0
   if [ -n "${OPT[pause-after-measured]:-}" ]; then
     valid duration "${OPT[pause-max]:-}" ||
@@ -355,7 +347,6 @@ shape_run() {
   name=$SCRATCH_SQL_NAME SCRATCH_DELETE=$SCRATCH_SQL_NAME
   ((${#SHAPE_ARGS[@]} == 0)) || scratch_sql_run set "$name" "${SHAPE_ARGS[@]}"
   scratch_track_io "$name"
-  shape_gauge_env "$name"
   scratch_up "$name"
   ((${#PREWARM_LIST[@]} == 0)) || shape_prewarm_unlisted
   mv -- "$SCRATCH_SQL_RECORD" "$RUN_DIR/verbs.json" || die "shape: moving $SCRATCH_SQL_RECORD into $RUN_DIR failed"
@@ -432,20 +423,9 @@ shape_upkeep_summary() {
   fi
   # shellcheck disable=SC2016 # $pe is jq's variable
   SHAPE_UPKEEP=$(jq -c --argjson pe "$(jq -c '.production_env // {}' "$STATE")" '{in_build: true} + .
-    + {tables_set: ($pe.DISPATCH_INDEX_UPKEEP_TABLES.set // false), gauge_set: ($pe.DISPATCH_DATABASE_GAUGE.set // false)}
-    + (if $pe.DISPATCH_DATABASE_GAUGE.set // false then {} else {gauge_not_set: ($pe.DISPATCH_DATABASE_GAUGE.why // "the run set no DISPATCH_DATABASE_GAUGE")} end)' "$out") ||
+    + {tables_set: ($pe.DISPATCH_INDEX_UPKEEP_TABLES.set // false)}' "$out") ||
     die "shape: reading $out failed"
-  note "shape: index upkeep: $(jq -r '"its loop started in \(.loop_started_pods | length) pods, \(.started | length) statements started, \(.rebuilds | length) rebuilds ended, the rebuilder started \(.rebuilder_started), the gauge \(.gauge.state)\(if .gauge_set then "" else " (no DISPATCH_DATABASE_GAUGE set)" end)"' <<<"$SHAPE_UPKEEP")"
-}
-
-shape_gauge_env() {
-  local zone
-  [ -n "$SHAPE_GAUGE_PROJECT" ] || return 0
-  zone=$(jq -er '.zone | strings' "$CLUSTER_ROOT/instances/instance-$1.json") ||
-    die "shape: the tool's instance line of $1 names no zone, whose region the clone's connection name (DISPATCH_DATABASE_GAUGE) holds"
-  # shellcheck disable=SC2016
-  PRODUCTION_ENV_JSON=$(jq -c --arg g "$SHAPE_GAUGE_PROJECT:${zone%-*}:$1" '. + {DISPATCH_DATABASE_GAUGE: $g}' <<<"$PRODUCTION_ENV_JSON") ||
-    die "shape: recording DISPATCH_DATABASE_GAUGE failed"
+  note "shape: index upkeep: $(jq -r '"its loop started in \(.loop_started_pods | length) pods, \(.started | length) statements started, \(.rebuilds | length) rebuilds ended, the rebuilder started \(.rebuilder_started), the gauge \(.gauge.state)"' <<<"$SHAPE_UPKEEP")"
 }
 
 shape_prewarm_unlisted() {

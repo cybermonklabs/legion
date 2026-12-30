@@ -1019,9 +1019,6 @@ func (c *campaign) productionSettings(shape tableShape) []campaignSetting {
 	}
 	sessions := prewarmSessions(shape.Scope, shape.ReadLimitIOPS, shape.ReadLimitMiBps, cfg.PrewarmSessionMiBps, cfg.PrewarmProbeMs)
 	return []campaignSetting{
-		{Name: tableGaugeEnv, Rule: fmt.Sprintf("the clone's Cloud SQL connection name, <project>:<region>:<instance>: -project %s, "+
-			"the clone's region and its name, which cluster.sh shape composes once the scratch tool names the clone (--database-gauge-project)", cfg.Project)},
-		{Name: tableUpkeepTablesEnv, Value: "public.meaning_vectors_p_*", Rule: "the meaning_vectors partitions, public.meaning_vectors_p_<project>, as one prefix entry"},
 		{Name: tableGraphBuildCPUsEnv, Value: strconv.Itoa(max(1, vcpus/8)), Rule: fmt.Sprintf("an eighth of %s's %d vCPUs, rounded down, at least 1", shape.Tier, vcpus)},
 		{Name: tableGraphBuildMemoryEnv, Value: written, Rule: fmt.Sprintf("min(R/4, 7R/12 - S) in whole MB as PostgreSQL writes it (1GB is 1024MB): "+
 			"R %d MiB, %s's memory, and S %d MiB, its shared_buffers, Cloud SQL's default of a third of R, which every shape keeps; R/4 %d MiB, 7R/12 - S %d MiB",
@@ -2740,7 +2737,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--seed-manifest", "--seed-issue",
 	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
 	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix", "--swap-index", "--swap-index-bytes",
-	"--production-env", "--database-gauge-project", "--graph-kinds", "--production-flags", "--production-flags-no-record",
+	"--production-env", "--graph-kinds", "--production-flags", "--production-flags-no-record",
 	"--sql-proxy-image", "--sql-proxy-service-account", "--sql-proxy-admin-address", "--driver-sql-proxy-cpu", "--driver-sql-proxy-memory"}
 
 func (c *campaign) toolArgs() []string {
@@ -6949,11 +6946,8 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 			args = append(args, "--dispatch-env", name+"="+shape.DispatchEnv[name])
 		}
 		for _, s := range c.productionSettings(shape) {
-			if s.Name != tableGaugeEnv {
-				args = append(args, "--production-env", s.Name+"="+s.Value)
-			}
+			args = append(args, "--production-env", s.Name+"="+s.Value)
 		}
-		args = append(args, "--database-gauge-project", cfg.Project)
 	}
 	size, p := c.sizeArgs(shape, r, store)
 	return append(args, size...), p.sessions, p.step4, nil
@@ -7820,11 +7814,10 @@ In order:
      as --production-env, DISPATCH_MEANING_GRAPH_BUILD_MEMORY min(R/4, 7R/12 - S) of the tier's
      memory R and its shared_buffers S (Cloud SQL's default, a third of R),
      DISPATCH_MEANING_GRAPH_BUILD_CPUS an eighth of its vCPUs (at least 1),
-     DISPATCH_MEANING_GRAPH_BUILD_WORKERS 0, DISPATCH_INDEX_UPKEEP_TABLES public.meaning_vectors_p_*,
-     DISPATCH_MEANING_PREWARM_SCOPE the shape's scope and DISPATCH_MEANING_PREWARM_SESSIONS the
-     session count below at that scope; and --database-gauge-project -project, from which cluster.sh
-     composes the clone's DISPATCH_DATABASE_GAUGE. run.json's production_settings keeps each with its
-     value, its rule and whether the build took it, and why not (shape.json's production_env). The
+     DISPATCH_MEANING_GRAPH_BUILD_WORKERS 0, DISPATCH_MEANING_PREWARM_SCOPE the shape's scope and
+     DISPATCH_MEANING_PREWARM_SESSIONS the session count below at that scope. run.json's
+     production_settings keeps each with its value, its rule and whether the build took it, and why
+     not (shape.json's production_env). The
      table's restarts and stops run in order, each carrying DISPATCH_MEANING_PREWARM_SESSIONS at its
      own scope (the step's own DISPATCH_MEANING_PREWARM_SCOPE, else the shape's) beside its own
      settings, as KIND:NAME=VALUE,NAME=VALUE. The session count is the largest whose reads stay
