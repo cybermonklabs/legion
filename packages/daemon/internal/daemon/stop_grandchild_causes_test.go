@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -428,7 +430,7 @@ func (r *gcRig) start() {
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
 		quietLogger(), workflowtest.Core)
 	w := &workflowRuntime{pool: r.pool, dispatch: r.board, dispatchProject: "LEGION", projectID: "legion", records: r.records,
-		engine: engine, log: quietLogger(), now: time.Now}
+		engine: engine, log: slog.New(slog.NewTextHandler(newGCLogWriter(t), nil)), now: time.Now}
 	queue, err := newTaskIssueQueue(w, r.board, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
 	if err != nil {
 		t.Fatal(err)
@@ -898,4 +900,23 @@ func (b *gcBoard) WorkflowSnapshot(_ context.Context, key string) (dispatch.Work
 		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: issue.parent, TaskKey: "default/child"}
 	}
 	return snapshot, nil
+}
+
+type gcLogWriter struct {
+	t    *testing.T
+	done *atomic.Bool
+}
+
+func newGCLogWriter(t *testing.T) gcLogWriter {
+	done := new(atomic.Bool)
+	t.Cleanup(func() { done.Store(true) })
+	return gcLogWriter{t: t, done: done}
+}
+
+func (w gcLogWriter) Write(p []byte) (int, error) {
+	line := string(p)
+	if !w.done.Load() && (strings.Contains(line, "took a stop") || strings.Contains(line, "missed")) {
+		w.t.Log("DIAG " + strings.TrimSpace(line))
+	}
+	return len(p), nil
 }
