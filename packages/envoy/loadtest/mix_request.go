@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -20,6 +19,9 @@ type mixRequest struct {
 	daemonProject      string
 	reader             string
 	conditional        bool
+	browser            bool
+	trees              bool
+	asks               bool
 	body               any
 	marker             int64
 	target             string
@@ -30,10 +32,12 @@ type mixRequest struct {
 	sender             string
 	topUp              bool
 	search             *searchDraw
+	closing            *mixCloseIssue
 }
 
 type mixDrawer struct {
 	s          *mixSetup
+	entries    []*mixEntry
 	cum        []float64
 	total      float64
 	ids        []string
@@ -49,11 +53,13 @@ type mixDrawer struct {
 }
 
 func newMixDrawer(s *mixSetup, ids []string, nonce int64, marker func() int64) *mixDrawer {
-	d := &mixDrawer{s: s, ids: ids, plannedIDs: s.opt.rosterIDs, nonce: nonce, marker: marker}
-	for _, e := range s.entries {
-		if s.drawn(e) {
-			d.total += e.total
-		}
+	return newEntryDrawer(s, false, ids, nonce, marker)
+}
+
+func newEntryDrawer(s *mixSetup, oneProject bool, ids []string, nonce int64, marker func() int64) *mixDrawer {
+	d := &mixDrawer{s: s, entries: s.drawnEntries(oneProject), ids: ids, plannedIDs: s.opt.rosterIDs, nonce: nonce, marker: marker}
+	for _, e := range d.entries {
+		d.total += e.total
 		d.cum = append(d.cum, d.total)
 	}
 	return d
@@ -72,12 +78,20 @@ func (s *mixSetup) drawn(e *mixEntry) bool {
 	return s.opt.phaseCopies == 0 || e.Kind == kindWrite
 }
 
+func (s *mixSetup) drawnEntries(oneProject bool) []*mixEntry {
+	var out []*mixEntry
+	for _, e := range s.entries {
+		if s.drawn(e) && e.oneProject == oneProject {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 func (s *mixSetup) drawnPerSecond() float64 {
 	var t float64
-	for _, e := range s.entries {
-		if s.drawn(e) {
-			t += e.total
-		}
+	for _, e := range s.drawnEntries(false) {
+		t += e.total
 	}
 	return t
 }
@@ -102,40 +116,18 @@ func (d *mixDrawer) pick(u float64) *mixEntry {
 	x := u * d.total
 	for i, c := range d.cum {
 		if x < c {
-			return d.s.entries[i]
+			return d.entries[i]
 		}
 	}
-	return d.s.entries[len(d.s.entries)-1]
+	return d.entries[len(d.entries)-1]
 }
 
 func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	s := d.s
 	d.search = nil
 	e := d.pick(r.Float64())
-	req := mixRequest{entry: e, method: e.Method, caller: e.callerKind(r.Float64())}
+	req := e.drawCaller(r, d.senders(e), s.pools.people)
 	req.topUp = e.toppedUp
-	switch req.caller {
-	case mixPersonKind:
-		callers := 1
-		if c, ok := e.source.Peers.CallerKinds[mixPersonKind]; ok && c.Callers > 0 {
-			callers = c.Callers
-		}
-		req.who = who{person: "person-" + strconv.Itoa(r.IntN(callers))}
-		req.reader = req.who.person
-		req.conditional = e.Method == "GET" && !e.poll
-	case mixAnonymousKind:
-		req.anonymous = true
-		req.reader = mixAnonymousKind
-	default:
-		req.credential = req.caller
-		if req.caller == accesslog.KindSession {
-			req.credential = e.sessionCredential(r.Float64())
-		}
-		req.reader = "agent"
-		if ids := d.senders(e); len(ids) > 0 {
-			req.reader = ids[r.IntN(len(ids))]
-		}
-	}
 	var b strings.Builder
 	holes := s.holes[e.Name]
 	hi := 0
@@ -150,11 +142,25 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 			return req, false
 		}
 		req.landed = target.landed
+	case correlateWeighed:
+		if target, cvals, csrcs, crem, issueKey = d.correlateWeighed(r, e, &req); target == nil {
+			return req, false
+		}
 	case correlateVersion:
 		var held bool
 		if cvals, csrcs, crem, held = d.correlateVersion(r, e); !held {
 			return req, false
 		}
+	case correlateBoardMove:
+		moved, neighbour := s.drawBoardMove(r)
+		target, issueKey = boardMoveTarget(moved, neighbour), moved
+		cvals, csrcs = map[string]string{"key": moved}, map[string]string{"key": moved}
+	case correlateClose:
+		var held bool
+		if issueKey, held = d.drawClose(r, e, &req); !held {
+			return req, false
+		}
+		cvals, csrcs = map[string]string{"key": issueKey}, map[string]string{"key": issueKey}
 	default:
 		cvals, csrcs, crem, issueKey = d.correlate(r, e)
 	}
@@ -193,7 +199,7 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		case resolveIssue:
 			var remapped, moved bool
 			value, remapped = s.replicaKey(src, r)
-			if value, moved = s.openKey(e, value, r); remapped || moved {
+			if value, moved = s.writeKey(e, h, value, r); remapped || moved {
 				req.remapped++
 			}
 			issueKey = value
@@ -208,7 +214,7 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 			if !pooled && h.held == mixIDReplicated {
 				value = copyReplicaID(src, s.drawReplica(r))
 			}
-		case resolveText:
+		case resolveText, resolveLogin:
 			value = src
 		case resolveNumber:
 			value = cmp.Or(src, "1")
@@ -219,14 +225,14 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		}
 		b.WriteString(url.PathEscape(value))
 	}
-	if e.Kind == kindWrite && issueKey != "" && s.pools.visibleIssues != nil && !s.pools.visibleIssues[issueKey] {
+	if e.Kind == kindWrite && !e.closes && issueKey != "" && s.pools.visibleIssues != nil && !s.pools.visibleIssues[issueKey] {
 		return req, false
 	}
-	if mixOpenIssueWrites[e.Method+" "+e.Route] && s.pools.openIssues != nil && !s.pools.openIssues[issueKey] {
+	if mixOpenIssueWrites[e.Method+" "+e.Route] && !e.closes && s.pools.openIssues != nil && !s.pools.openIssues[issueKey] {
 		return req, false
 	}
 	query := e.Query
-	if modeled := d.modeledQuery(r, e, issueKey, cvals); modeled != "" {
+	if modeled := d.modeledQuery(r, e, issueKey, cvals, req.reader, req.browser); modeled != "" {
 		if query != "" {
 			query += "&"
 		}
@@ -236,13 +242,19 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	if req.search != nil && req.search.Missing != "" {
 		return req, false
 	}
+	if build := mixWriteQueries[e.Method+" "+e.Route]; build != nil {
+		query = build(r)
+	}
 	req.path = b.String()
 	if query != "" {
 		req.path += "?" + query
 	}
-	session := req.writeAs(target, e.Method+" "+e.Route, issueKey)
+	mount := e.Method + " " + e.Route
+	req.trees = req.browser && mixBrowserTrees[mount] != ""
+	req.asks = req.browser && mixAsksReads[mount] && !queryNames(query, "blocks")
+	session := req.writeAs(target, mount, writtenKey(target, issueKey))
 	if e.Kind == kindWrite {
-		if gen := mixBodyGens[e.Method+" "+e.Route]; gen != nil {
+		if gen := e.bodyGen(); gen != nil {
 			if d.marker != nil {
 				req.marker = d.marker()
 			}
@@ -260,18 +272,68 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	return req, true
 }
 
+func (e *mixEntry) drawCaller(r *rand.Rand, ids, people []string) mixRequest {
+	req := mixRequest{entry: e, method: e.Method, caller: e.callerKind(r.Float64())}
+	switch req.caller {
+	case mixPersonKind:
+		callers := 1
+		if c, ok := e.source.Peers.CallerKinds[mixPersonKind]; ok && c.Callers > 0 {
+			callers = c.Callers
+		}
+		if n := min(callers, len(people)); n > 0 {
+			req.who = who{person: people[r.IntN(n)]}
+		}
+		req.reader = req.who.person
+		req.conditional = e.Method == "GET" && !e.poll
+		req.browser = e.drawBrowser(r)
+	case mixAnonymousKind:
+		req.anonymous = true
+		req.reader = mixAnonymousKind
+		req.browser = e.drawBrowser(r)
+	default:
+		req.credential = req.caller
+		if req.caller == accesslog.KindSession {
+			req.credential = e.sessionCredential(r.Float64())
+		}
+		req.reader = "agent"
+		if len(ids) > 0 {
+			req.reader = ids[r.IntN(len(ids))]
+		}
+	}
+	return req
+}
+
+func (e *mixEntry) drawBrowser(r *rand.Rand) bool {
+	return e.browserDraw > 0 && r.Float64() < e.browserDraw
+}
+
+var mixAsksReads = map[string]bool{
+	"GET /api/v1/artifacts/{id}/text":                  true,
+	"GET /api/v1/issues/{key}/artifacts/{slug}/text":   true,
+	"GET /api/v1/projects/{key}/artifacts/{slug}/text": true,
+}
+
+func queryNames(query, name string) bool {
+	for pair := range strings.SplitSeq(query, "&") {
+		if key, _, _ := strings.Cut(pair, "="); key == name {
+			return true
+		}
+	}
+	return false
+}
+
 func (req *mixRequest) writeAs(t *mixTarget, mount, issueKey string) (session string) {
 	switch {
 	case t == nil || t.refused:
-	case t.person != "":
+	case t.person != "" && req.caller == mixPersonKind:
 		req.who, req.reader = who{person: t.person}, t.person
 		req.conditional = false
 	}
-	if req.caller == accesslog.KindSession && req.credential == accesslog.KindBrokerToken && mixDaemonWrites[mount] {
+	if req.caller == accesslog.KindSession && req.credential == accesslog.KindBrokerToken && sentByDaemon(mount) {
 		req.daemonProject, _, _ = strings.Cut(issueKey, "-")
 	}
 	switch {
-	case t != nil && t.session != "" && !t.refused && req.caller == accesslog.KindSession:
+	case t != nil && t.session != "" && !t.refused && req.caller == accesslog.KindSession && req.credential != accesslog.KindBrokerToken:
 		return t.session
 	case req.caller == accesslog.KindSession || req.caller == accesslog.KindSharedToken:
 		return writeSession(mount, req.reader, issueKey, req.credential)
@@ -290,16 +352,19 @@ func writeSession(mount, reader, issueKey, credential string) string {
 	switch {
 	case credential == accesslog.KindBrokerToken:
 		return ""
-	case mixDaemonWrites[mount]:
+	case sentByDaemon(mount):
 		return legionDaemonSessionOf(issueKey)
 	}
 	return reader
 }
 
-func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, correlated map[string]string) string {
+func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, correlated map[string]string, reader string, browser bool) string {
 	s := d.s
 	q := mixReadQueries[e.Method+" "+e.Route]
 	query := q.Query
+	if browser && q.Browser != "" {
+		query = q.Browser
+	}
 	key := func() string {
 		if issueKey == "" {
 			issueKey = s.issueKey(r)
@@ -307,7 +372,7 @@ func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, cor
 		return issueKey
 	}
 	for _, draw := range mixQueryDraws {
-		if !q.uses(draw) {
+		if !strings.Contains(query, string(draw)) {
 			continue
 		}
 		var value string
@@ -327,6 +392,12 @@ func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, cor
 			value = url.QueryEscape(s.deployRepo(r))
 		case drawWords:
 			value = url.QueryEscape(s.twoWords(r))
+		case drawListedSessions:
+			value = d.listedSessions(e, reader)
+		case drawSessionChunk:
+			value = d.sessionChunk(r)
+		case drawItems:
+			value = s.itemQuery(r, e)
 		default:
 			drawn, ok := correlated[string(draw)]
 			if !ok {
@@ -400,7 +471,7 @@ func (d *mixDrawer) searchQuery(r *rand.Rand, e *mixEntry) string {
 			x -= route.SearchShapes[n]
 		}
 	}
-	shape = strings.TrimSuffix(shape, "+broadened")
+	shape = strings.TrimSuffix(strings.TrimSuffix(shape, "+broadened"), searchVectorsMark)
 	if s.opt.searchProfile != nil {
 		scope := "every"
 		if shape == "meaning-scoped" || shape == "meaning-joined" {

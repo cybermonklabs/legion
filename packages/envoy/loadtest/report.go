@@ -29,6 +29,9 @@ type report struct {
 	DisturbedPods      *reportDisturbedPods `json:"disturbed_pods,omitempty"`
 	Sizing             *reportSizing        `json:"sizing,omitempty"`
 	FixturePreparation *fixturePreparation  `json:"fixture_preparation,omitempty"`
+	LoadPlan           *reportLoadPlan      `json:"load_plan,omitempty"`
+	Closes             *reportCloses        `json:"closes,omitempty"`
+	RouteCalls         *reportRouteCalls    `json:"route_calls,omitempty"`
 	Readings           *reportReadings      `json:"readings,omitempty"`
 	SearchSlots        *searchSlotReadings  `json:"search_slots,omitempty"`
 }
@@ -71,6 +74,10 @@ type reportRun struct {
 	CreateProject         string                     `json:"create_project"`
 	CreatesByProject      map[string]int64           `json:"creates_by_project"`
 	MixChanges            []string                   `json:"mix_changes"`
+	OneProject            *mixOneProject             `json:"one_project,omitempty"`
+	Uploads               *mixUploadCounts           `json:"uploads,omitempty"`
+	WriteKinds            map[string][]mixWriteKind  `json:"write_kinds,omitempty"`
+	Differences           *mixDifferences            `json:"differences,omitempty"`
 	CopyRecordSHA256      string                     `json:"copy_record_sha256"`
 	Multiples             reportMultiples            `json:"multiples"`
 	FamiliesVersion       int                        `json:"families_version"`
@@ -92,6 +99,7 @@ func (r reportRun) harnessIdentityNote() string {
 type reportMultiples struct {
 	Corpus  int     `json:"corpus"`
 	Rate    float64 `json:"rate"`
+	Share   float64 `json:"share,omitempty"`
 	Session float64 `json:"session"`
 }
 
@@ -113,6 +121,8 @@ type measureComparison string
 const (
 	compareAtMost  measureComparison = "<="
 	compareAtLeast measureComparison = ">="
+	compareEqual   measureComparison = "="
+	compareWithin  measureComparison = "within 5% of"
 )
 
 type measureValueKind string

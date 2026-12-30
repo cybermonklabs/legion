@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const editRoute = "POST /api/v1/artifacts/{id}/edits"
@@ -518,9 +519,10 @@ func TestAWriteWhoseReplyWasLostCountsOnceAndLeavesItsDocumentEditable(t *testin
 						entry: &mixEntry{Name: editRoute, Method: http.MethodPost, Route: "/api/v1/artifacts/{id}/edits", Kind: kindWrite},
 						path:  "/api/v1/artifacts/" + h.doc + "/edits", body: h.replayed(t, s, uint64(marker))}
 					if upload {
-						req.entry = &mixEntry{Name: mixUploadRoute, Method: http.MethodPost, Route: "/api/v1/issues/{key}/artifacts", Kind: kindWrite}
+						req.entry = &mixEntry{Name: mixIssueUploadRoute, Method: http.MethodPost, Route: "/api/v1/issues/{key}/artifacts", Kind: kindWrite}
 						req.path = "/api/v1/issues/ED-2/artifacts"
-						req.body = &mixDocumentUpload{walks: s.edits, id: h.doc, name: name, marker: markerTag(7159, marker), actor: sessionActor(traceSession), again: true}
+						req.body = &mixNewVersion{walks: s.edits, id: h.doc, unsent: func() { t.Error("the new version was not sent") },
+							upload: mixUpload{Name: name, Type: mixMarkdownType, Summary: markerTag(7159, marker), Actor: sessionActor(traceSession)}}
 					}
 					if marker == lost {
 						lose.Store(true)
@@ -931,5 +933,68 @@ func TestAnEditOfARestoredDocumentCarriesItsCountOfDeletes(t *testing.T) {
 				t.Errorf("the replayed edit of a document deleted %d times carried delete_count %v (%t), want %d, or none for 0", deletes, count, carried, deletes)
 			}
 		})
+	}
+}
+
+func TestReplayDoesNotRemoveASettledOpenAsk(t *testing.T) {
+	t.Parallel()
+	h := writeEditHistory(t, 0, "# Spec\n\nThe service reads the queue.\n",
+		[]map[string]any{{"op": "insert", "after": "The service reads the queue.", "markdown": editAskBlock}},
+		[]map[string]any{{"op": "replace", "find": "reads", "with": "drains"}})
+	ctx := context.Background()
+	settleEditHistoryAsk(t, h)
+	s := &mixSetup{edits: newMixEditWalks(h.url)}
+	t.Cleanup(s.edits.close)
+	for i := range 6 {
+		body := h.replayed(t, s, uint64(i+1)).(*mixEdit)
+		calls := 0
+		res, sent := body.write(ctx, func(payload any) callResult {
+			calls++
+			code, answer := editTestCall(t, h.handler, http.MethodPost, "/api/v1/artifacts/"+h.doc+"/edits", "", payload)
+			return callResult{status: code, body: answer}
+		})
+		if sent && !res.ok() {
+			t.Fatalf("success edit %d sent an infeasible transition: HTTP %d %s", i, res.status, res.body)
+		}
+		if !sent && calls != 0 {
+			t.Fatalf("unavailable edit %d made %d HTTP calls", i, calls)
+		}
+		if _, text := newestVersion(t, h.database.Pool, h.doc); !strings.Contains(text, "retry-limit") {
+			t.Fatalf("success edit %d removed the settled ask: %q", i, text)
+		}
+	}
+}
+
+func settleEditHistoryAsk(t *testing.T, h editHistory) {
+	t.Helper()
+	testwait.Until(t, "the history's ask to settle", func() (bool, bool) {
+		var open bool
+		if err := h.database.Pool.QueryRow(context.Background(), `select exists (select 1 from asks
+			where block_artifact_id = $1::uuid and block_id = 'retry-limit' and state = 'open')`, h.doc).Scan(&open); err != nil {
+			t.Fatal(err)
+		}
+		return open, open
+	})
+}
+
+func TestReplayLeavesAnOnlyAskRemovalUnsent(t *testing.T) {
+	t.Parallel()
+	h := writeEditHistory(t, 0, "# Spec\n\nThe service reads the queue.\n",
+		[]map[string]any{{"op": "insert", "after": "The service reads the queue.", "markdown": editAskBlock}})
+	settleEditHistoryAsk(t, h)
+	ws := newMixEditWalks(h.url)
+	t.Cleanup(ws.close)
+	before, text := newestVersion(t, h.database.Pool, h.doc)
+	if code, answer := editTestCall(t, h.handler, http.MethodPost, "/api/v1/artifacts/"+h.doc+"/edits", "", map[string]any{
+		"ops": []map[string]any{{"op": "delete", "block": "retry-limit"}}, "actor": sessionActor(traceSession),
+	}); code != http.StatusBadRequest || !strings.Contains(string(answer), "INVALID_ASK_BLOCK") {
+		t.Fatalf("the server guard answered %d %s, want 400 INVALID_ASK_BLOCK", code, answer)
+	}
+	_, sent := newMixEdit(ws, h.doc, "lt-unavailable", sessionActor(traceSession), false).write(context.Background(), func(body any) callResult {
+		t.Fatalf("an infeasible success arrival reached HTTP: %+v", body)
+		return callResult{}
+	})
+	if after, now := newestVersion(t, h.database.Pool, h.doc); sent || after != before || now != text {
+		t.Fatalf("unavailable edit sent %t and changed version %d to %d holding %q", sent, before, after, now)
 	}
 }
