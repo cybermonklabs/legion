@@ -209,6 +209,8 @@ type DispatchArgs struct {
 	CallerOwnsNetworkAdmissionAndSeedIam bool                 `pulumi:"callerOwnsNetworkAdmissionAndSeedIam,optional"`
 	NatsSeedGrantsByUid                  *bool                `pulumi:"natsSeedGrantsByUid,optional"`
 
+	AdoptedNetwork *DispatchAdoptedNetworkArgs `pulumi:"adoptedNetwork,optional"`
+
 	ClusterOnly *bool `pulumi:"clusterOnly,optional"`
 
 	Replicas                      *int               `pulumi:"replicas,optional"`
@@ -316,6 +318,7 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 		"Service accounts allowed to consume and assign session moves. "+
 			"Use unique system:serviceaccount:<namespace>:<name>=<issuer name> entries. "+
 			"Requires named oidcIssuer entries and oidcAudience. Unset or empty admits no session move consumers.")
+	an.Describe(&a.AdoptedNetwork, "An externally owned VPC and subnet used by the cluster and Cloud SQL instance managed by this component.")
 }
 
 // DispatchClusterArgs name the GKE cluster existingCluster runs Dispatch in, as the gcp provider's
@@ -328,6 +331,19 @@ type DispatchClusterArgs struct {
 // Annotate names the type gcp:DispatchCluster in the schema, for the reason NATSUserArgs's
 // gives.
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
+
+// DispatchAdoptedNetworkArgs names the external network used by the resources Dispatch manages.
+type DispatchAdoptedNetworkArgs struct {
+	Network    string `pulumi:"network"`
+	Subnetwork string `pulumi:"subnetwork"`
+}
+
+// Annotate describes the adopted network paths in the schema.
+func (n *DispatchAdoptedNetworkArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "DispatchAdoptedNetwork")
+	a.Describe(&n.Network, "The VPC network's project-qualified resource path or Compute self link.")
+	a.Describe(&n.Subnetwork, "The subnet's project- and region-qualified resource path or Compute self link.")
+}
 
 // DispatchConnectionBudgetArgs are connectionBudget's terms: the instance's connections, each
 // role's budget, the other processes that hold some of the instance's connections, and, under each
@@ -668,6 +684,14 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return value.input, true
 		}
 	}
+	if network := args.AdoptedNetwork; network != nil {
+		if bus.HoldsSeed(network.Network) {
+			return "adoptedNetwork.network", true
+		}
+		if bus.HoldsSeed(network.Subnetwork) {
+			return "adoptedNetwork.subnetwork", true
+		}
+	}
 	return "", false
 }
 
@@ -752,6 +776,7 @@ type dispatchSettings struct {
 	existingDatabaseInstance                    bool
 	databaseName, databaseUser                  string
 	existingNetwork                             string
+	adoptedNetwork                              *DispatchAdoptedNetworkArgs
 	regionalNetwork                             bool
 	rbacSecurityGroup                           string
 	callerOwnsNetworkAdmissionAndSeedIam        bool
@@ -1086,6 +1111,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"existingCluster", args.ExistingCluster != nil},
 		{"existingDatabaseInstance", args.ExistingDatabaseInstance != nil},
 		{"existingNetwork", args.ExistingNetwork != nil},
+		{"adoptedNetwork", args.AdoptedNetwork != nil},
 		{"replicas", args.Replicas != nil},
 		{"roles", args.Roles != nil},
 		{"frontDoorReplicas", args.FrontDoorReplicas != nil},
@@ -1654,6 +1680,29 @@ func resolveDispatchExistingNetwork(args *DispatchArgs) (string, error) {
 	return match[2], nil
 }
 
+func resolveDispatchAdoptedNetwork(args *DispatchArgs) (*DispatchAdoptedNetworkArgs, error) {
+	adopted := args.AdoptedNetwork
+	if adopted == nil {
+		return nil, nil
+	}
+	if args.ExistingNetwork != nil || args.ExistingCluster != nil || args.ExistingDatabaseInstance != nil || args.RegionalNetwork != nil {
+		return nil, core.InputErrorf("adoptedNetwork",
+			"adoptedNetwork requires the component's own cluster and database: unset existingNetwork, existingCluster, existingDatabaseInstance and regionalNetwork")
+	}
+	match := existingNetworkRule.FindStringSubmatch(adopted.Network)
+	if match == nil || match[1] == "" {
+		return nil, core.InputErrorf("adoptedNetwork", "adoptedNetwork.network must be a VPC's project-qualified network path or Compute self link")
+	}
+	project, _, _ := strings.Cut(match[1], "/global/networks/")
+	subnet := strings.TrimPrefix(adopted.Subnetwork, computeAPIPrefix)
+	name, ok := strings.CutPrefix(subnet, project+"/regions/"+args.Region+"/subnetworks/")
+	subnetMatch := existingNetworkRule.FindStringSubmatch(name)
+	if !ok || subnetMatch == nil || subnetMatch[2] == "" {
+		return nil, core.InputErrorf("adoptedNetwork", "adoptedNetwork.subnetwork must be a subnet path or Compute self link in the network's project and the cluster's region")
+	}
+	return &DispatchAdoptedNetworkArgs{Network: match[1], Subnetwork: subnet}, nil
+}
+
 func dispatchDeletionProtection(value *bool) bool {
 	if value == nil {
 		return true
@@ -1842,6 +1891,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchRegion(args.Region); err != nil {
 		return dispatchSettings{}, err
 	}
+	adoptedNetwork, err := resolveDispatchAdoptedNetwork(args)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 	existingCluster, err := resolveDispatchExistingCluster(args)
 	if err != nil {
 		return dispatchSettings{}, err
@@ -2011,6 +2064,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.existingDatabaseInstance = existingDatabaseInstance
 	s.databaseName, s.databaseUser = databaseName, databaseUser
 	s.existingNetwork = existingNetwork
+	s.adoptedNetwork = adoptedNetwork
 	s.regionalNetwork = regionalNetwork
 	s.rbacSecurityGroup = rbacSecurityGroup
 	s.images.envoy = args.EnvoyImage
@@ -2598,9 +2652,10 @@ func mebibytes(bytes *big.Rat) string {
 // looking up the cluster existingCluster names, when it names one. The cluster is then that one,
 // which the component registers nothing for, or else the component's own; and the Cloud SQL
 // instance is the one existingDatabaseInstance names, for which the component registers no
-// DatabaseInstance, Database or User, or else the component's own. Whichever they are, the
-// component registers its network, unless existingNetwork names the network both run on, for which
-// it registers nothing (newDispatchNetwork).
+// DatabaseInstance, Database or User, or else the component's own. The component registers its
+// network by default. With adoptedNetwork it uses a caller-owned network and subnet while keeping
+// its own cluster and Cloud SQL instance. With existingNetwork it uses the network that the
+// externally managed cluster and database run on.
 //
 // An apply that creates or updates the app's Deployment, or with roles each entry's Deployment,
 // waits for its rollout up to that Deployment's Create and Update timeouts:
