@@ -41,6 +41,33 @@ go_test(
     ],
 )
 
+# A control cannot run a shard, so the controls run the whole test unsharded. It is manual because
+# copywrite_test runs the same cases.
+# keep
+go_test(
+    name = "copywrite_control_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "copywrite_live_test.go",
+        "gap_floor_live_test.go",
+        "recovery_live_test.go",
+        "refusal_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":copywrite"],
+    gotags = ["natslive"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
 # keep
 exports_files(
     [
@@ -75,7 +102,7 @@ _CONTROLS = [
         patch = "faults/" + fault + ".patch",
         services = [],
         target_compatible_with = ["@platforms//os:linux"],
-        test = ":copywrite_test",
+        test = ":copywrite_control_test",
     )
     for fault, case, message in _CONTROLS
 ]
