@@ -33,7 +33,7 @@ const (
 	sourceAsk      = "ask"
 	sourceMessage  = "message"
 	sourceSession  = "session"
-	sourcePeople   = "people"
+	sourceOpenList = "open_list"
 	sourceUnknown  = "unknown"
 )
 
@@ -75,9 +75,9 @@ var goingReadSources = map[string]goingReadRows{
 	"/api/v1/whoami":                           {nothing: true},
 	"/api/v2/me":                               {nothing: true},
 	"/api/v1/limits":                           {nothing: true},
-	"/api/v1/people":                           {kind: sourcePeople, unheld: true},
+	"/api/v1/people":                           {nothing: true, unheld: true},
 	"/api/v1/agents":                           {kind: sourceSession, id: "session_id", unheld: true},
-	"/api/v2/projects":                         {nothing: true},
+	"/api/v2/projects":                         {nothing: true, unheld: true},
 	"/api/v2/projects/{key}/labels":            {},
 	"/api/v2/projects/{key}/architecture":      {},
 	"/api/v2/projects/{key}/issues":            {},
@@ -113,11 +113,10 @@ func (g goingSources) readFrom(pattern, path string, body []byte) (everyProject 
 		g.add(sourceUnknown, pattern)
 		return false
 	}
-	if rows.nothing {
-		return false
+	if rows.unheld {
+		g.add(sourceOpenList, pattern)
 	}
-	if rows.kind == sourcePeople {
-		g.add(sourcePeople, "all")
+	if rows.nothing {
 		return false
 	}
 	named := strings.Split(asked.Path, "/")
@@ -291,17 +290,25 @@ func (l *goingSourceList) take() (json.RawMessage, error) {
 	return body, err
 }
 
-func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, path string, answer agentwire.CallAnswer) error {
+// recordRead takes what the reader saw before the read, since a project that they lost while it
+// ran is in the answer and is no more in what they see now.
+func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, before model.Viewer, path string, answer agentwire.CallAnswer) error {
 	if answer.Status/100 != 2 {
 		return nil
 	}
 	read, pattern := make(goingSources), w.a.readPattern(ctx, path)
-	if read.readFrom(pattern, path, answer.Body) {
-		viewer, err := w.a.s.viewerOf(ctx, reader)
-		if err != nil {
-			return err
-		}
-		for _, project := range viewer.Sees {
+	everyProject, unheld := read.readFrom(pattern, path, answer.Body), goingReadSources[pattern].unheld
+	if !everyProject && !unheld {
+		w.sources.record(read)
+		return nil
+	}
+	after, err := w.a.s.viewerOf(ctx, reader)
+	if err != nil {
+		return err
+	}
+	sees := slices.Concat(before.Sees, after.Sees)
+	if everyProject {
+		for _, project := range sees {
 			read.add(sourceProject, project)
 		}
 	}
@@ -312,12 +319,10 @@ func (w *changeWork) recordRead(ctx context.Context, reader model.Actor, path st
 		}
 		maps.Copy(read, projects)
 	}
-	if goingReadSources[pattern].unheld {
-		hidden, err := w.a.s.hiddenSources(ctx, reader, read)
-		if err != nil {
-			return err
-		}
-		maps.DeleteFunc(read, func(source goingSource, _ bool) bool { return hidden[source] })
+	if unheld && !access.SeesEveryRow(before) {
+		maps.DeleteFunc(read, func(source goingSource, _ bool) bool {
+			return source.kind == sourceProject && !slices.Contains(sees, source.id)
+		})
 	}
 	w.sources.record(read)
 	return nil
@@ -574,14 +579,16 @@ func hiddenRows(ctx context.Context, q queryer, reader model.Actor, viewer model
 	hidden := make(goingSources)
 	asked := make(map[string][]string)
 	for source := range wanted {
-		asked[source.kind] = append(asked[source.kind], source.id)
-		if source.kind == sourceUnknown {
+		switch source.kind {
+		case sourceProject, sourceDocument, sourceComment, sourceAsk, sourceMessage:
+			asked[source.kind] = append(asked[source.kind], source.id)
+		case sourceSession:
+		case sourceOpenList:
+			if viewer.Restricted {
+				hidden[source] = true
+			}
+		default:
 			hidden[source] = true
-		}
-	}
-	for _, id := range asked[sourcePeople] {
-		if viewer.Restricted {
-			hidden.add(sourcePeople, id)
 		}
 	}
 	rows, err := q.Query(ctx, hiddenSourcesSQL, access.VisibilityArgument(viewer), refs.VisibilityArg(reader),
