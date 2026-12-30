@@ -390,6 +390,51 @@ func readRetired(t *testing.T, database *store.Store, document string) bool {
 	return retired
 }
 
+// A take of the decision step's lock that fails closes its connection's session, the wait and the
+// try alike: the server can grant the lock as the take fails, as when a cancel races the grant, and
+// the shared pool keeps a connection whose request's client ended its statement, so a connection
+// that went back to the pool could hold the lock. Here the wait fails under a lock_timeout while
+// another session holds the lock, and the try on a context that has ended.
+func TestAFailedTakeOfTheDecisionStepsLockClosesItsSession(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	holder, err := database.Pool.Dedicated(ctx, "test-decision-step-holder")
+	if err != nil {
+		t.Fatalf("open the connection that holds the step's lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, advisorystore.DecisionStepKey); err != nil {
+		t.Fatalf("take the step's lock: %v", err)
+	}
+	step := NewDecisionStep(database, catchUpCommit, nil)
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	for _, take := range []struct {
+		name string
+		wait bool
+		ctx  context.Context
+	}{
+		{"a wait that its lock_timeout ends", true, ctx},
+		{"a try on an ended context", false, ended},
+	} {
+		conn, err := step.acquireStepConn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.conn.Exec(ctx, `set lock_timeout = '100ms'`); err != nil {
+			t.Fatalf("bound the step's lock wait: %v", err)
+		}
+		if locked, err := conn.lock(take.ctx, &stepPhasesLock, take.wait); err == nil {
+			t.Fatalf("%s answered locked=%t and no error, want a failure", take.name, locked)
+		}
+		if !conn.conn.Conn().IsClosed() {
+			t.Errorf("%s left its connection's session open, so the pool could take it back holding the lock", take.name)
+		}
+		conn.release(nil)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAPassOfTheThirdPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt(t *testing.T) {
 	t.Parallel()

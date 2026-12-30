@@ -239,7 +239,7 @@ func ExecSessionLockWait(ctx context.Context, conn *pgxpool.Conn, sql string, ar
 		}
 	}
 	if err := sendSessionLockWait(ctx, conn.Conn(), sql, args); err != nil {
-		return closeSession(conn, err)
+		return duty.CloseSession(conn, err)
 	}
 	return nil
 }
@@ -249,15 +249,9 @@ func ExecSessionLockWait(ctx context.Context, conn *pgxpool.Conn, sql string, ar
 func TrySessionLock(ctx context.Context, conn *pgxpool.Conn, sql string, args ...any) (bool, error) {
 	var locked bool
 	if err := conn.QueryRow(ctx, sql, args...).Scan(&locked); err != nil {
-		return false, closeSession(conn, err)
+		return false, duty.CloseSession(conn, err)
 	}
 	return locked, nil
-}
-
-func closeSession(conn *pgxpool.Conn, err error) error {
-	cleanup, cancel := duty.LeaseCall()
-	defer cancel()
-	return errors.Join(err, conn.Conn().Close(cleanup))
 }
 
 // QueueStatementTimeout is QueueStatementTimeout for a write phase's batch: the statement the
