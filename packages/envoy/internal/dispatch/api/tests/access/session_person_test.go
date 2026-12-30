@@ -563,9 +563,21 @@ func TestSessionAnswersValidatesItsQueryWithoutAStore(t *testing.T) {
 // and neither does a broker token of bob's own session that names a project rather than holding
 // the person scope. alice's own token, from another of her machines, reads them, and so does each
 // credential holding the person scope, which reads every direct conversation: bob's token holding
-// it, and the person-scoped broker tokens of alice's session and of bob's.
+// it, and the person-scoped broker tokens of alice's session and of bob's. A later build that keeps
+// a direct message as a comment writes the same conversation to the same log as comment events, and
+// each reader is held to the same rule on them.
 func TestTheEventFeedsCarryNoDirectMessageOfAnotherPersonsSession(t *testing.T) {
 	t.Parallel()
+	for _, kept := range sessionPersonDirectThreads {
+		t.Run(kept.name, func(t *testing.T) {
+			t.Parallel()
+			testTheEventFeedsOfADirectConversation(t, kept)
+		})
+	}
+}
+
+func testTheEventFeedsOfADirectConversation(t *testing.T, kept sessionPersonKeptThread) {
+	t.Helper()
 	p := newSessionPersonRigOn(t, testserver.TestServerOptions{Relay: true})
 	bob, alice := p.tokens(t, []string{})
 	bobPerson := apitest.MintPersonalToken(t, p.rig.Handler, apitest.SessionPersonOther, "bobs person token", []string{model.ScopePerson})
@@ -576,7 +588,7 @@ func TestTheEventFeedsCarryNoDirectMessageOfAnotherPersonsSession(t *testing.T) 
 		{name: "the person-scoped broker token of alice's session", sees: true, request: brokerRequests(p.caller, p.token)},
 		{name: "the person-scoped broker token of bob's session", sees: true, request: p.bobsSession(t, true)},
 		{name: "bob's person-scope token", sees: true, request: personalTokenRequests(bobPerson.Token)},
-	}, p.writeDirectThread)
+	}, func(t *testing.T) sessionPersonDirectThread { return kept.write(p, t) })
 }
 
 // TestABrokerTokenReadsTheDirectEventsItsOwnSessionTookPartIn: a broker-issued token is held to the
@@ -584,21 +596,30 @@ func TestTheEventFeedsCarryNoDirectMessageOfAnotherPersonsSession(t *testing.T) 
 // another person's session that its own session took part in. bob's session, proved by his broker
 // token, took a delivery of alice's message, as a session that replaced hers would: his broker
 // token then reads that message's events, and still none of her reply, which never reached his
-// session. His personal token reads neither.
+// session. His personal token reads neither. The same holds for the comment events of a later build
+// and the delivery of a comment.
 func TestABrokerTokenReadsTheDirectEventsItsOwnSessionTookPartIn(t *testing.T) {
 	t.Parallel()
+	for _, kept := range sessionPersonDirectThreads {
+		t.Run(kept.name, func(t *testing.T) {
+			t.Parallel()
+			testTheDirectEventsOfASessionThatTookPart(t, kept)
+		})
+	}
+}
+
+func testTheDirectEventsOfASessionThatTookPart(t *testing.T, kept sessionPersonKeptThread) {
+	t.Helper()
 	p := newSessionPersonRigOn(t, testserver.TestServerOptions{Relay: true})
 	bob, _ := p.tokens(t, []string{})
 	bobsSession := sessionPersonFeedReader{name: "the project broker token of bob's session", request: p.bobsSession(t, false)}
 	bobsToken := sessionPersonFeedReader{name: "bob's token", request: personalTokenRequests(bob.Token)}
-	written := p.writeDirectThread(t)
-	testserver.AwaitIntentsSettled(t, p.rig.Database, written.message, written.replyID)
+	written := kept.write(p, t)
 	for _, route := range []string{"/api/v1/events/log", "/api/v2/events"} {
 		read, events := written.readLog(t, p, bobsSession, route, 0)
 		written.check(t, bobsSession.name+" on "+route+", before his session took part", false, read, events)
 	}
-	apitest.SeedExec(t, p.rig.Database, "bob's session took the delivery of alice's message",
-		`update message_deliveries set state = 'sent', session_id = $2 where message_id = $1`, written.message, apitest.SessionPersonOtherSession)
+	apitest.SeedExec(t, p.rig.Database, "bob's session took the delivery of alice's message", kept.delivery, written.message, apitest.SessionPersonOtherSession)
 	for _, route := range []string{"/api/v1/events/log", "/api/v2/events"} {
 		read, events := written.readLog(t, p, bobsSession, route, 0)
 		if !strings.Contains(read, written.note) || strings.Contains(read, written.reply) {
@@ -713,6 +734,59 @@ type sessionPersonDirectThread struct {
 	note, reply, message, replyID, marker string
 }
 
+// sessionPersonKeptThread is one form a build keeps a direct conversation in: write writes alice's,
+// and delivery makes the session $2 the one that took the delivery of its first post $1.
+type sessionPersonKeptThread struct {
+	name     string
+	write    func(sessionPersonRig, *testing.T) sessionPersonDirectThread
+	delivery string
+}
+
+var sessionPersonDirectThreads = []sessionPersonKeptThread{
+	{
+		name:     "kept as messages",
+		write:    sessionPersonRig.writeDirectThread,
+		delivery: `update message_deliveries set state = 'sent', session_id = $2 where message_id = $1`,
+	},
+	{
+		name:  "kept as comments by a later build",
+		write: sessionPersonRig.writeDirectComments,
+		delivery: `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			values ($1, 'session:' || $2::text, 1, 'btw', $2::text, 'sent')`,
+	},
+}
+
+// writeDirectComments writes to the log what a build that keeps a direct message as a comment
+// writes of alice's conversation: one comment.created for each post, of no issue and no document,
+// whose direct_session_id names the session. The comments stand on the rig's issue, since this
+// build's schema takes no comment without an issue or a document.
+func (p sessionPersonRig) writeDirectComments(t *testing.T) sessionPersonDirectThread {
+	t.Helper()
+	written := sessionPersonDirectThread{
+		note:    "A note for the agent of alice alone, in the event feeds.",
+		reply:   "A reply in the thread of alice, in the event feeds.",
+		message: "e0000005-0000-4000-8000-000000000001",
+		replyID: "e0000005-0000-4000-8000-000000000002",
+	}
+	for _, post := range []struct {
+		id, body string
+		replyTo  *string
+	}{{written.message, written.note, nil}, {written.replyID, written.reply, &written.message}} {
+		apitest.SeedExec(t, p.rig.Database, "a later build's direct post", `
+			with written as (
+				insert into comments (id, issue_key, author, body, reply_to)
+				values ($1, $2, $3::jsonb, 'A comment.', $4) returning id, author, created_at
+			)
+			insert into events (seq, type, actor, payload, notify)
+			select 0, 'comment.created', author, jsonb_build_object('id', id, 'issue_key', null, 'artifact_id', null,
+				'direct_session_id', $5::text, 'author', author, 'body', $6::text, 'reply_to', $4, 'created_at', created_at), true
+			from written
+		`, post.id, p.key, apitest.IdPrefixAuthor, post.replyTo, apitest.BrokerTestSession, post.body)
+	}
+	written.marker = p.openMarker(t)
+	return written
+}
+
 func (p sessionPersonRig) writeDirectThread(t *testing.T) sessionPersonDirectThread {
 	t.Helper()
 	written := sessionPersonDirectThread{
@@ -733,12 +807,19 @@ func (p sessionPersonRig) writeDirectThread(t *testing.T) sessionPersonDirectThr
 	}
 	written.message = send(written.note, nil)
 	written.replyID = send(written.reply, &written.message)
+	testserver.AwaitIntentsSettled(t, p.rig.Database, written.message, written.replyID)
+	written.marker = p.openMarker(t)
+	return written
+}
+
+// openMarker opens the issue whose issue.created ends a read of a feed, and answers its key.
+func (p sessionPersonRig) openMarker(t *testing.T) string {
+	t.Helper()
 	opened := apitest.WantStatus(t, "alice opens the marker issue", apitest.DispatchRequest(t, p.rig.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]string{"project": "OWN", "title": "After the direct conversation", "spec": "A spec"}, apitest.BrokerTestPerson), http.StatusCreated)
-	written.marker = apitest.DecodeBody[struct {
+	return apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, opened).Key
-	return written
 }
 
 func (w sessionPersonDirectThread) isMarker(event sessionPersonFeedEvent) bool {
@@ -746,12 +827,20 @@ func (w sessionPersonDirectThread) isMarker(event sessionPersonFeedEvent) bool {
 }
 
 // sessionPersonConversationEvents counts the events of a direct conversation with brokerTestSession: a
-// message event on no issue whose payload names the session as its target or its thread's.
+// message event on no issue whose payload names the session as its target or its thread's, or a
+// comment event on no issue.
 func sessionPersonConversationEvents(t *testing.T, events []sessionPersonFeedEvent) int {
 	t.Helper()
 	count := 0
 	for _, event := range events {
-		if !strings.HasPrefix(event.Type, "message.") || event.IssueKey != nil {
+		if event.IssueKey != nil {
+			continue
+		}
+		if strings.HasPrefix(event.Type, "comment.") {
+			count++
+			continue
+		}
+		if !strings.HasPrefix(event.Type, "message.") {
 			continue
 		}
 		var named struct {
@@ -779,7 +868,7 @@ func (w sessionPersonDirectThread) check(t *testing.T, what string, sees bool, r
 	}
 	switch count := sessionPersonConversationEvents(t, events); {
 	case sees && count < 2:
-		t.Errorf("%s reads %d events of the conversation, want its message.created and message.answered: %s", what, count, read)
+		t.Errorf("%s reads %d events of the conversation, want one for each post: %s", what, count, read)
 	case !sees && count != 0:
 		t.Errorf("%s reads %d events of the conversation, want none: %s", what, count, read)
 	}

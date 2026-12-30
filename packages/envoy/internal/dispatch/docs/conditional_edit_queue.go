@@ -32,7 +32,7 @@ const (
 		delete from doc_conditional_edit_queue where artifact_id = $1 and process_id = $2`
 )
 
-type conditionalEditGate struct {
+type editGate struct {
 	admit  chan struct{}
 	turn   chan struct{}
 	mu     sync.Mutex
@@ -41,40 +41,56 @@ type conditionalEditGate struct {
 	write  sync.Mutex
 }
 
-func (g *conditionalEditGate) full() bool {
+func (g *editGate) full() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.queued >= maxQueuedConditionalEdits
 }
 
-func (s *Service) AcquireConditionalEdit(ctx context.Context, artifactID string) (func(), error) {
-	gate := s.joinConditionalGate(artifactID)
-	err := s.admitConditionalEdit(ctx, artifactID, gate)
-	if s.afterConditionalEditAdmission != nil {
-		s.afterConditionalEditAdmission(artifactID)
+func (s *Service) acquireEditTurn(ctx context.Context, artifactID string, conditional bool) (func(), error) {
+	gate := s.joinEditGate(artifactID)
+	if conditional {
+		err := s.admitConditionalEdit(ctx, artifactID, gate)
+		if s.afterConditionalEditAdmission != nil {
+			s.afterConditionalEditAdmission(artifactID)
+		}
+		if err != nil {
+			s.leaveEditGate(artifactID, gate)
+			return nil, err
+		}
 	}
-	if err != nil {
-		s.leaveConditionalGate(artifactID, gate)
-		return nil, err
+	return s.awaitEditTurn(ctx, artifactID, gate, conditional)
+}
+
+func (s *Service) awaitEditTurn(ctx context.Context, artifactID string, gate *editGate, conditional bool) (func(), error) {
+	release := func(held bool) {
+		if conditional {
+			s.releaseConditionalEdit(artifactID, gate, held)
+			return
+		}
+		if held {
+			gate.turn <- struct{}{}
+		}
+		s.leaveEditGate(artifactID, gate)
 	}
 	select {
 	case <-gate.turn:
-		return func() { s.releaseConditionalEdit(artifactID, gate, true) }, nil
+		return sync.OnceFunc(func() { release(true) }), nil
 	case <-ctx.Done():
-		s.releaseConditionalEdit(artifactID, gate, false)
+		release(false)
 		return nil, ctx.Err()
 	}
 }
 
-func (s *Service) joinConditionalGate(artifactID string) *conditionalEditGate {
+func (s *Service) joinEditGate(artifactID string) *editGate {
 	for {
-		created := &conditionalEditGate{admit: make(chan struct{}, 1), turn: make(chan struct{}, 1)}
+		created := &editGate{admit: make(chan struct{}, 1), turn: make(chan struct{}, 1)}
 		created.admit <- struct{}{}
 		created.turn <- struct{}{}
-		value, _ := s.conditionalGates.LoadOrStore(artifactID, created)
-		gate := value.(*conditionalEditGate)
+		value, _ := s.editGates.LoadOrStore(artifactID, created)
+		gate := value.(*editGate)
 		gate.mu.Lock()
-		if current, present := s.conditionalGates.Load(artifactID); present && current == gate {
+		if current, present := s.editGates.Load(artifactID); present && current == gate {
 			gate.users++
 			gate.mu.Unlock()
 			return gate
@@ -83,16 +99,16 @@ func (s *Service) joinConditionalGate(artifactID string) *conditionalEditGate {
 	}
 }
 
-func (s *Service) leaveConditionalGate(artifactID string, gate *conditionalEditGate) {
+func (s *Service) leaveEditGate(artifactID string, gate *editGate) {
 	gate.mu.Lock()
 	gate.users--
 	if gate.users == 0 {
-		s.conditionalGates.CompareAndDelete(artifactID, gate)
+		s.editGates.CompareAndDelete(artifactID, gate)
 	}
 	gate.mu.Unlock()
 }
 
-func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, gate *conditionalEditGate) error {
+func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, gate *editGate) error {
 	if gate.full() {
 		return ErrPreconditionBusy
 	}
@@ -151,14 +167,14 @@ func lockConditionalEditQueue(ctx context.Context, tx pgx.Tx, artifactID string)
 	return nil
 }
 
-func (s *Service) releaseConditionalEdit(artifactID string, gate *conditionalEditGate, heldTurn bool) {
+func (s *Service) releaseConditionalEdit(artifactID string, gate *editGate, heldTurn bool) {
 	gate.mu.Lock()
 	gate.queued--
 	gate.mu.Unlock()
 	if heldTurn {
 		gate.turn <- struct{}{}
 	}
-	defer s.leaveConditionalGate(artifactID, gate)
+	defer s.leaveEditGate(artifactID, gate)
 	ctx, cancel := s.clock.WithTimeout(poolguard.WithTransactionTracking(context.Background()), conditionalEditReleaseTimeout)
 	defer cancel()
 	gate.write.Lock()
