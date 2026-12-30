@@ -137,13 +137,14 @@ export default function ConversationTreeTab({
     (key: string, stored: StoredNode) => created.current(key, stored),
     []
   );
-  const lines = useTreeLines({ issueKey, onCreated, readAgain, treeNow });
+  const lines = useTreeLines({ issueKey, login: reader, onCreated, readAgain, treeNow });
   const { drop } = lines;
   const forget = useCallback((key: string) => drop([key]), [drop]);
   const [cameBack, setCameBack] = useState<string | null>(null);
   const acts = useNodeActs({
     forget,
     issueKey,
+    login: reader,
     onTextRefused: (session, text) => setEditing({ draft: text, row: session.row }),
     onUndone: setCameBack,
     treeNow,
@@ -278,6 +279,7 @@ export default function ConversationTreeTab({
         line.key !== lines.live &&
         line.stored !== undefined &&
         line.failed === undefined &&
+        line.edit === undefined &&
         line.text === line.savedText &&
         !lines.sending.has(line.key) &&
         tree.rows.has(storedRowId(line.stored))
@@ -676,7 +678,6 @@ export default function ConversationTreeTab({
       const node = row.node;
       if (node.kind !== "comment" && node.kind !== "ask") {
         acts.drop(row);
-        acts.say(id, TREE_WORDS.reports.deleted);
         return;
       }
       const key = encodeURIComponent(issueKey);
@@ -710,7 +711,6 @@ export default function ConversationTreeTab({
               }
         );
       acts.drop(row, { again, gone });
-      void again.then(() => acts.say(id, TREE_WORDS.reports.deleted));
     },
     [acts, client, issueKey, mayDelete, select, standingPlace]
   );
