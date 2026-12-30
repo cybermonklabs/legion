@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -64,10 +66,10 @@ func servePodPersonDirectory(t *testing.T, ownerID func() string, includeResearc
 		case "/admin/directory/v1/groups/" + podPersonEngineering + "/members":
 			members = append(members, map[string]string{"email": podPersonTeam, "type": "GROUP"})
 			if r.URL.Query().Get("includeDerivedMembership") == "true" {
-				members = append(members,
-					map[string]string{"email": personPodPerson, "type": "USER", "id": id, "status": "ACTIVE"},
-					map[string]string{"email": "bob@example.com", "type": "USER", "id": "67890", "status": "ACTIVE"},
-				)
+				if id != "" {
+					members = append(members, map[string]string{"email": personPodPerson, "type": "USER", "id": id, "status": "ACTIVE"})
+				}
+				members = append(members, map[string]string{"email": "bob@example.com", "type": "USER", "id": "67890", "status": "ACTIVE"})
 			}
 		case "/admin/directory/v1/groups/" + podPersonEngineering + "/members/" + id:
 			http.Error(w, `{"error":{"code":404,"errors":[{"reason":"notFound"}]}}`, http.StatusNotFound)
@@ -518,6 +520,7 @@ type managedFixture struct {
 	placementStamp    string
 	placementOrigin   string
 	placementWorkload string
+	deleting          bool
 }
 
 func (f managedFixture) launchMetadata() map[string]any {
@@ -529,7 +532,7 @@ func (f managedFixture) launchMetadata() map[string]any {
 	}
 }
 
-func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], tokens map[string]string) *httptest.Server {
+func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], tokens *sync.Map) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+requesterMintedToken {
@@ -554,7 +557,8 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			uid, ok := tokens[request.Spec.Token]
+			bound, ok := tokens.Load(request.Spec.Token)
+			uid, _ := bound.(string)
 			encode(map[string]any{"kind": "TokenReview", "status": map[string]any{
 				"authenticated": ok, "audiences": []string{personPodAudience}, "user": map[string]any{
 					"username": podPersonAccount, "extra": map[string][]string{
@@ -565,6 +569,9 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 		case "/api/v1/namespaces/engineering/pods/" + managedFixturePod:
 			metadata["uid"] = snapshot.podUID
 			metadata["ownerReferences"] = []podperson.OwnerReference{parent}
+			if snapshot.deleting {
+				metadata["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+			}
 			encode(map[string]any{"kind": "Pod", "metadata": metadata, "status": map[string]string{"phase": "Pending"}})
 		case "/apis/" + podperson.SandboxAPIVersion + "/namespaces/engineering/sandboxes/" + managedFixturePod:
 			metadata["uid"] = snapshot.parentUID
@@ -660,9 +667,15 @@ type managedPersonPodBroker struct {
 	state                      *atomic.Pointer[managedFixture]
 	live                       managedFixture
 	oldToken, replacementToken string
+	tokens                     *sync.Map
 }
 
 func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ...string) managedPersonPodBroker {
+	t.Helper()
+	return startManagedPersonPodBrokerWithCutover(t, nil, rows, extraEnv...)
+}
+
+func startManagedPersonPodBrokerWithCutover(t *testing.T, legacyCutover *time.Time, rows []memory.Secret, extraEnv ...string) managedPersonPodBroker {
 	t.Helper()
 	issuer := oidctest.New(t)
 	clusterKey := issuer.PublishKey(t, "worker-key")
@@ -681,7 +694,10 @@ func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ..
 	}
 	state := new(atomic.Pointer[managedFixture])
 	state.Store(&live)
-	worker := managedFixtureAPI(t, state, map[string]string{oldToken: live.podUID, replacementToken: "replacement-pod-uid"})
+	tokens := new(sync.Map)
+	tokens.Store(oldToken, live.podUID)
+	tokens.Store(replacementToken, "replacement-pod-uid")
+	worker := managedFixtureAPI(t, state, tokens)
 	google := startFakeGoogle(t)
 	secrets := &requesterStore{path: filepath.Join(t.TempDir(), "memory-secrets.json"), rows: rows}
 	secrets.write(t)
@@ -697,6 +713,7 @@ func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ..
 			LaunchAPI: "launch.example.com/v1", ReleaseConfig: "engineering-session-launch", ExchangeAudience: exchangeAudience,
 			ServiceAccountUID: "fixture-engineering-account-uid",
 		},
+		LegacyOwnerLabelCutover: legacyCutover,
 		Protection: []podperson.ProtectionPin{
 			{Policy: podperson.ResourcePin{Name: "launch", UID: "launch-uid", Generation: 2}, Binding: podperson.ResourcePin{Name: "launch-binding", UID: "launch-binding-uid", Generation: 2}},
 			{Policy: podperson.ResourcePin{Name: "session", UID: "session-uid", Generation: 2}, Binding: podperson.ResourcePin{Name: "session-binding", UID: "session-binding-uid", Generation: 2}},
@@ -738,8 +755,18 @@ func startManagedPersonPodBroker(t *testing.T, rows []memory.Secret, extraEnv ..
 	return managedPersonPodBroker{
 		podBroker: podBroker{t: t, base: "http://" + broker.Addr, issuer: issuer, key: clusterKey, audience: personPodAudience},
 		process:   broker, secrets: secrets, databaseURL: databaseURL, state: state, live: live,
-		oldToken: oldToken, replacementToken: replacementToken,
+		oldToken: oldToken, replacementToken: replacementToken, tokens: tokens,
 	}
+}
+
+func (b managedPersonPodBroker) expiringToken(uid string, expires time.Time) string {
+	b.t.Helper()
+	claims := b.issuer.Claims(podPersonAccount, personPodAudience)
+	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"name": managedFixturePod, "uid": uid}}
+	claims["exp"] = expires.Unix()
+	token := b.issuer.Mint(b.t, b.key, claims)
+	b.tokens.Store(token, uid)
+	return token
 }
 
 func recordManagedFixtureOwnerSignIn(t *testing.T, databaseURL, subject string) {
@@ -1158,7 +1185,8 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 		t.Fatal("could not read the fixture Airlock's authority")
 	}
 	app := policytest.TypeValue(policy.TypeGitHubApp)
-	b := startManagedPersonPodBroker(t, []memory.Secret{
+	legacyCutover := time.Now().UTC().Truncate(time.Second).Add(-7*24*time.Hour + 10*time.Minute)
+	b := startManagedPersonPodBrokerWithCutover(t, &legacyCutover, []memory.Secret{
 		requesterRow(source, policy.OwnerShared, policy.TierAgent, app, map[string]string{
 			policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: "acme-org", policy.TagProxy: rereadKind,
 		}),
@@ -1327,6 +1355,119 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 	if mints() != beforeMints || len(upstream.Requests()) != beforeOrigin {
 		t.Fatal("the retired owner-label grant minted or reached the origin")
 	}
+
+	if _, err := reread.db.Exec(t.Context(), `update enrollments set legacy_pod_created_at=$2, runtime_id=$3 where id=$1`,
+		ordinary.enrollmentID, legacyCutover.Add(-time.Hour), replacement.podUID); err != nil {
+		t.Fatal(err)
+	}
+	const streamPath = "/v1/stream-past-pod-token-expiry"
+	streamStarted, streamRelease := make(chan struct{}), make(chan struct{})
+	var startStream sync.Once
+	upstream.AnswerWith(func(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
+		if seen.Path != streamPath {
+			return false
+		}
+		_, _ = w.Write([]byte("first\n"))
+		_ = http.NewResponseController(w).Flush()
+		startStream.Do(func() { close(streamStarted) })
+		select {
+		case <-streamRelease:
+			_, _ = w.Write([]byte("last\n"))
+		case <-r.Context().Done():
+		}
+		return true
+	})
+	forwarded := func(client proxied, path string, reused bool) bool {
+		t.Helper()
+		seenBefore := len(upstream.Requests())
+		response, body, joined := cacheCall(t, client, host, path)
+		seen := upstream.Requests()[seenBefore:]
+		if response.StatusCode != http.StatusOK || response.Header.Get("Cipher-Proxy-Forwarded") != "true" || joined != reused ||
+			len(seen) != 1 || seen[0].Path != path || strings.Contains(authorizationOf(seen), client.placeholder) {
+			t.Errorf("GET %s answered %d %s (%s), reused=%t; want a forwarded 200 without the placeholder, reused=%t",
+				path, response.StatusCode, response.Header.Get("Cipher-Proxy-Code"), body, joined, reused)
+			return false
+		}
+		return true
+	}
+	refused := func(client proxied, path string, status int, code string) {
+		t.Helper()
+		seenBefore := len(upstream.Requests())
+		response, body, joined := cacheCall(t, client, host, path)
+		if response.StatusCode != status || response.Header.Get("Cipher-Proxy-Code") != code ||
+			response.Header.Get("Cipher-Proxy-Forwarded") != "false" || len(upstream.Requests()) != seenBefore || !joined {
+			t.Errorf("GET %s answered %d %s (%s), reused=%t; want proxy %d %s on the open connection and zero origin calls",
+				path, response.StatusCode, response.Header.Get("Cipher-Proxy-Code"), body, joined, status, code)
+		}
+	}
+	expires := time.Now().Add(10 * time.Second)
+	expiring := b.expiringToken(replacement.podUID, expires)
+	opened := func(grant managedAirlockGrant, path string) proxied {
+		t.Helper()
+		client := proxyClient(grant, expiring)
+		if !forwarded(client, path, false) {
+			t.FailNow()
+		}
+		return client
+	}
+	kept := opened(fresh, "/v1/kept-before-pod-token-expiry")
+	streaming := opened(fresh, "/v1/streaming-before-pod-token-expiry")
+	keptReplaced := opened(fresh, "/v1/replaced-before-pod-token-expiry")
+	keptDeleting := opened(fresh, "/v1/deleting-before-pod-token-expiry")
+	keptUnrostered := opened(fresh, "/v1/unrostered-before-pod-token-expiry")
+	legacy := opened(ordinaryGrant, "/v1/legacy-before-pod-token-expiry")
+	type streamed struct {
+		status    int
+		forwarded string
+		body      string
+		err       error
+	}
+	stream := make(chan streamed, 1)
+	go func() {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+streamPath, nil)
+		if err != nil {
+			stream <- streamed{err: err}
+			return
+		}
+		request.Header.Set("Authorization", "Bearer "+streaming.placeholder)
+		answer, err := streaming.client.Do(request)
+		if err != nil {
+			stream <- streamed{err: err}
+			return
+		}
+		defer answer.Body.Close()
+		body, err := io.ReadAll(answer.Body)
+		stream <- streamed{status: answer.StatusCode, forwarded: answer.Header.Get("Cipher-Proxy-Forwarded"), body: string(body), err: err}
+	}()
+	select {
+	case <-streamStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream opened before the Pod token expired did not reach the origin")
+	}
+
+	time.Sleep(time.Until(expires.Add(2 * time.Second)))
+	forwarded(kept, "/v1/kept-after-pod-token-expiry", true)
+	refused(legacy, "/v1/legacy-after-pod-token-expiry", http.StatusProxyAuthRequired, "GRANT_NOT_LIVE")
+	time.Sleep(time.Until(expires.Add(16 * time.Second)))
+	close(streamRelease)
+	if got := <-stream; got.err != nil || got.status != http.StatusOK || got.forwarded != "true" || got.body != "first\nlast\n" {
+		t.Errorf("the stream opened before the Pod token expired answered %d, forwarded %q, body %q, error %v; want a forwarded 200 that ran to its end",
+			got.status, got.forwarded, got.body, got.err)
+	}
+	third := replacement
+	third.podUID = "third-pod-uid"
+	b.state.Store(&third)
+	refused(keptReplaced, "/v1/replaced-after-pod-token-expiry", http.StatusForbidden, unverified)
+	deleting := replacement
+	deleting.deleting = true
+	b.state.Store(&deleting)
+	refused(keptDeleting, "/v1/deleting-after-pod-token-expiry", http.StatusForbidden, unverified)
+	unrostered := replacement
+	unrostered.workspace = ""
+	b.state.Store(&unrostered)
+	refused(keptUnrostered, "/v1/unrostered-after-pod-token-expiry", http.StatusForbidden, unverified)
+	b.state.Store(&replacement)
+	refusedCONNECT(fresh, expiring, http.StatusForbidden, unverified)
 }
 
 func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
