@@ -87,10 +87,7 @@ func (rig *closeWordsRig) issueWithResult(t *testing.T, number int, verdict, ver
 	apitest.SettleIssue(t, rig.documents, issue)
 	document = apitest.ReadResults(t, rig.Handler, issue).VerificationArtifactID
 	for _, markdown := range later {
-		number := rig.upload(t, issue, markdown)
-		another := pmdoc.RendererVersion - 1
-		apitest.StoreVersionAs(t, rig.Database, document, number,
-			strings.ReplaceAll(apitest.VersionText(t, rig.Database, document, number), written, respelled), &another)
+		rig.uploadRespelled(t, issue, document, markdown, written, respelled)
 	}
 	if written != "" {
 		apitest.RespellText(t, rig.Database, document, 1, written, respelled)
@@ -106,6 +103,14 @@ func (rig *closeWordsRig) issueWithResult(t *testing.T, number int, verdict, ver
 func (rig *closeWordsRig) upload(t *testing.T, issue, markdown string) int {
 	t.Helper()
 	return apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", markdown).Version.Number
+}
+
+func (rig *closeWordsRig) uploadRespelled(t *testing.T, issue, document, markdown, written, respelled string) int {
+	t.Helper()
+	number, another := rig.upload(t, issue, markdown), pmdoc.RendererVersion-1
+	apitest.StoreVersionAs(t, rig.Database, document, number,
+		strings.ReplaceAll(apitest.VersionText(t, rig.Database, document, number), written, respelled), &another)
+	return number
 }
 
 func (rig *closeWordsRig) evict(t *testing.T, document string) {
@@ -548,6 +553,46 @@ func TestACloseTakesACheckFromTheIndexOrCountsNoResultForIt(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type indexReads struct {
+	core.Queryer
+	read         int
+	beforeSecond func()
+}
+
+func (reads *indexReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "from document_blocks ") {
+		if reads.read++; reads.read == 2 {
+			reads.beforeSecond()
+		}
+	}
+	return reads.Queryer.Query(ctx, sql, args...)
+}
+
+func TestACloseTakesACheckFromOneReadingOfTheIndex(t *testing.T) {
+	t.Parallel()
+	rig := newCloseWordsRig(t)
+	issue, document := rig.passedIssue(t, 1, closeWordsVerification(apitest.CiCheckOrdinary, closeWordsSentence), "", "")
+	version := rig.uploadRespelled(t, issue, document,
+		closeWordsVerification(apitest.CiCheckOrdinary, closeWordsReworded)+"\n"+strings.Repeat("- An item.\n", 20), "each call.", closeWordsAnotherSpelling)
+	if indexed := apitest.BlockIndexVersion(t, rig.Database, document); indexed != nil {
+		t.Fatalf("the block index stands at version %d, want it owed", *indexed)
+	}
+	reads := &indexReads{Queryer: rig.Database.Pool, beforeSecond: func() {
+		testserver.ReconcileBlockIndexPass(t, core.Deps{Docs: rig.documents})
+		apitest.RequireIndexedAt(t, rig.Database, document, version)
+	}}
+	checks, err := core.LiveCloseChecksForTest(t.Context(), reads, rig.documents, document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reads.read < 2 {
+		t.Fatalf("the close read the block index %d times, want the owed index to land before a second read", reads.read)
+	}
+	if got, want := closeWordsStamps(checks)[0], "k1@0 "; got != want {
+		t.Errorf("a close reads the reworded check at %q, want %q: its pass is for the words of version 1", got, want)
 	}
 }
 

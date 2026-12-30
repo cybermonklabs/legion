@@ -316,7 +316,7 @@ func keepIndexedWords(
 	var words CheckWordsMemo
 	for i := range checks {
 		check := &checks[i]
-		if _, held := kept[check.BlockID]; held || !slices.Contains(differing, check.BlockID) {
+		if !slices.Contains(differing, check.BlockID) || kept[check.BlockID] == check.Version {
 			continue
 		}
 		indexed, err := words.recordedCheckText(ctx, q, artifactID, check.BlockID, check.Version, check.SHA256)
