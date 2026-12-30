@@ -109,7 +109,9 @@ func (l *hourListener) driveClock(t *testing.T) *clocktest.Fake {
 func (r *hourRig) driveClocks() {
 	r.t.Helper()
 	for _, l := range r.listeners {
-		l.driveClock(r.t)
+		l.clock = clocktest.New(time.Now())
+		l.cfg.clock = clocktest.TimeoutsAtGiveUp(r.t, l.clock)
+		l.rewire(r.t)
 	}
 }
 
@@ -172,8 +174,8 @@ func (r *hourRig) sweepTogether() {
 		passes[i] = r.startPass(i)
 	}
 	for i, l := range r.listeners {
-		for endedOrPaused(r.t, l.clock, bus.KeptRoleClaimWindow, passes[i]).paused {
-			l.clock.Advance(bus.KeptRoleClaimWindow)
+		for wakes, end := endedOrAsleep(r.t, l.clock, passes[i]); end.paused; wakes, end = endedOrAsleep(r.t, l.clock, passes[i]) {
+			l.clock.Advance(wakes.Sub(l.clock.Now()))
 		}
 	}
 }

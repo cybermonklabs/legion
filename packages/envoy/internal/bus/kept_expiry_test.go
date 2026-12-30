@@ -13,11 +13,11 @@ import (
 
 func TestAKeepCarriesItsReceiptsInItsHeaders(t *testing.T) {
 	t.Parallel()
-	keep := Keep{For: 90 * time.Minute, Key: "publish.legion-outbox:13", Since: time.UnixMilli(1797606912632), Receipts: true,
+	keep := Keep{For: 90 * time.Minute, Key: "publish.legion-outbox:13", Since: time.UnixMilli(1797606912632), Receipts: true, Keyed: true,
 		Receipt: KeptReceipt{ID: "envoy.receipt.architect.m-1", Key: "legion-outbox:13", Role: "architect"}, Origin: "notifications.dispatch.agent.EXAMPLE.ses_a"}
 	header := keep.header()
 	for name, want := range map[string]string{
-		"Envoy-Keep-Receipts": "true", "Envoy-Receipt-Id": "envoy.receipt.architect.m-1", "Envoy-Receipt-Key": "legion-outbox:13",
+		"Envoy-Keep-Receipts": "true", "Envoy-Keep-Keyed": "true", "Envoy-Receipt-Id": "envoy.receipt.architect.m-1", "Envoy-Receipt-Key": "legion-outbox:13",
 		"Envoy-Receipt-Role": "architect", "Envoy-Keep-Since": "1797606912632", "Envoy-Origin-Subject": "notifications.dispatch.agent.EXAMPLE.ses_a",
 	} {
 		if got := header.Get(name); got != want {
@@ -26,6 +26,11 @@ func TestAKeepCarriesItsReceiptsInItsHeaders(t *testing.T) {
 	}
 	if got := KeepOf("notifications.envoy.kept.for.90.role.architect", header); !reflect.DeepEqual(got, keep) {
 		t.Fatalf("the keep read back is %+v, want %+v", got, keep)
+	}
+	for _, subject := range []string{"notifications.agent.ses_a", "notifications.role.architect", "notifications.envoy.kept.cursor.architect"} {
+		if KeepOf(subject, header).Keyed {
+			t.Errorf("a message on %s is read as kept under its caller's key; only a kept role lane says so", subject)
+		}
 	}
 	partial := nats.Header{}
 	partial.Set(KeptReceiptIDHeader, "envoy.receipt.architect.m-1")
@@ -60,6 +65,9 @@ func TestAKeptCopysAttemptIsReadBackFromItsMessageID(t *testing.T) {
 	for attempt := 1; attempt <= 4; attempt++ {
 		if got := KeptCopyAttempt(KeptAttemptMsgID(key, role, attempt), key, role); got != attempt {
 			t.Errorf("attempt %d's id %q reads as attempt %d", attempt, KeptAttemptMsgID(key, role, attempt), got)
+		}
+		if got := KeptCopyAttempt(KeptAttemptMsgID(key, role, attempt)+":after:77", key, role); got != attempt {
+			t.Errorf("attempt %d's id after an ended copy reads as attempt %d", attempt, got)
 		}
 	}
 	for _, id := range []string{
