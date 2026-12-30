@@ -507,6 +507,13 @@ service_test rule {target}
         rejected = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
 
+    def test_a_change_of_a_pin_or_the_tools_selects_the_worker_pin_test(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        for changed, expected in (('', {'//packages/daemon:worker_omp_pin_test'}),
+                                  ('bazel/tools', {'//packages/daemon:worker_omp_pin_test'}), ('pkg', set())):
+            with self.subTest(changed=changed):
+                self.assertEqual(expected, related({changed}, {'packages/daemon': '100644'}, set()))
+
     def test_module_uses_its_own_vets_once_even_without_tests(self):
         self.write('packages/envoy/infra/sub/new')
         self.write('packages/envoy/infra/sub/other')
