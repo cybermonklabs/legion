@@ -107,8 +107,13 @@ func (b *heldBroker) machine(t *testing.T, current *policy.Current) *requests.Ma
 // proxy: its id, the proxy password and HELD_TOKEN's placeholder.
 func (b *heldBroker) grant(t *testing.T) (grantID, password, held string) {
 	t.Helper()
+	return b.grantFor(t, nil)
+}
+
+func (b *heldBroker) grantFor(t *testing.T, lifetime *int) (grantID, password, held string) {
+	t.Helper()
 	signed, err := record.Sign(b.key, heldAudience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: heldName, Actions: []string{"inject"}}},
-		"call the service through the proxy", "", nil, time.Now())
+		"call the service through the proxy", "", lifetime, time.Now())
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
@@ -438,7 +443,7 @@ func TestRoleReaderAirlockDistinguishesAnUnreadGroupFromRevocation(t *testing.T)
 	for _, scenario := range []string{"unread requester group", "revoked grant"} {
 		t.Run(scenario, func(t *testing.T) {
 			b, directory := newRoleReaderBroker(t)
-			grantID, password, placeholder := b.grant(t)
+			grantID, password, placeholder := b.grantFor(t, new(600))
 			stand := newSocketStand(b.rig)
 			dialer := websocket.Dialer{
 				Proxy:           http.ProxyURL(&url.URL{Scheme: "http", User: url.UserPassword("agent", password), Host: b.addr}),
