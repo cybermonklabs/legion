@@ -773,6 +773,109 @@ func TestAProvedRangeWaitsForTheCopyStreamToPassIt(t *testing.T) {
 	}
 }
 
+func TestAPurgeNeedsItsOwnUnbrokenReceiptWindow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		trim, resume  bool
+		requests, get int32
+	}{
+		{"trimmed", true, false, 0, 0},
+		{"intact", false, false, 3, 1},
+		{"resumed", true, true, 4, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := newLaneRepairRig(t)
+			trailingDebt := laneRepairDebt{checkRun: 97, delivery: "kept-18", rawSeq: 18}
+			if tc.resume {
+				trailingDebt = laneRepairDebt{checkRun: 97, delivery: "lost-17", rawSeq: 17}
+			}
+			rig.receive(laneRepairDebt{checkRun: 96, delivery: "lost-16", rawSeq: 16}, trailingDebt)
+			gone := cievidence.CopiesSubjectPrefix + "octo-org.octo-repo.check_run.rerequested"
+			for index, subject := range []string{laneRepairCopyTopic, gone, gone, laneRepairCopyTopic} {
+				want := uint64(15 + index)
+				if ack, err := rig.js.Publish(subject, []byte("copy")); err != nil || ack.Sequence != want {
+					t.Fatalf("store copy %d: %v, %v", want, ack, err)
+				}
+			}
+			rig.exec(`insert into ci_event_gaps (stream_epoch,first_seq,last_seq,gap_from,gap_to,closed_at,operator_purge,unmeasured)
+				values ($1,16,17,$2,now(),now(),true,false)`, rig.epoch, rig.from)
+			if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Subject: gone}); err != nil {
+				t.Fatal(err)
+			}
+			if state, err := rig.client.CIStreamInfo(ctx, cievidence.CopiesStream); err != nil || state.FirstSeq != 15 || state.LastSeq != 18 {
+				t.Fatalf("copy stream after interior loss: %+v, %v; want it to span 15..18", state, err)
+			}
+			proofRepairProve(t, rig.pool, rig.epoch, 16, 17, rig.from)
+			now := time.Now().UTC()
+			if err := pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
+				_, err := CaptureCILossRange(ctx, tx, CILossObservation{
+					Epoch: rig.epoch, First: 16, Last: 17, RetainedThrough: 17, Earliest: rig.from, Observed: now, Now: now,
+				})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := rig.pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			before := rig.row(16, 17)
+			if before.phase != "ready" || before.covered == nil || before.coveredEpoch != rig.receipts || rig.requests.Load() != 0 {
+				t.Fatalf("while copy 15 is retained: range %+v, %d HTTP requests; want receipt coverage and zero requests", before, rig.requests.Load())
+			}
+			removeCopy15 := func() {
+				t.Helper()
+				if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 18}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			delivery := "lost-16"
+			if tc.resume {
+				removeCopy15()
+				rig.step.ReadsPerPass = 1
+				if err := rig.pass(ctx); err != nil {
+					t.Fatal(err)
+				}
+				delivery = trailingDebt.delivery
+				if rig.requests.Load() != 3 || rig.reads.Load() != 1 ||
+					laneRepairClaimed(t, rig.pool, "lost-16") == 0 || laneRepairClaimed(t, rig.pool, delivery) != 0 {
+					t.Fatalf("before trimming an authorized window: %d requests and %d object reads; want three requests and only copy 16 claimed",
+						rig.requests.Load(), rig.reads.Load())
+				}
+			}
+			if tc.trim {
+				if err := rig.js.PurgeStream(cievidence.ReceiptsStream, &natsgo.StreamPurgeRequest{Sequence: 2}); err != nil {
+					t.Fatal(err)
+				}
+				state, err := rig.client.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+				if err != nil || state.FirstSeq != 2 || !state.FirstTime.After(rig.from) || state.FirstTime.After(*before.covered) {
+					t.Fatalf("trimmed receipts: %+v, %v; want first receipt 2 between purge bound %s and prior coverage %s",
+						state, err, rig.from, before.covered)
+				}
+			}
+			if !tc.resume {
+				removeCopy15()
+			}
+			if err := rig.pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := rig.requests.Load(); got != tc.requests {
+				t.Errorf("repair after the stream passed the %s purge sent %d total HTTP requests, want %d", tc.name, got, tc.requests)
+			}
+			if got, claim := rig.reads.Load(), laneRepairClaimed(t, rig.pool, delivery); got != tc.get || (claim != 0) != (tc.get != 0) {
+				t.Errorf("repair sent %d object reads and claimed through %d; want %d reads and a claim only on a read", got, claim, tc.get)
+			}
+			if after := rig.row(16, 17); after.phase != "ready" || after.covered == nil ||
+				after.covered.Before(*before.covered) || after.coveredEpoch != rig.receipts {
+				t.Errorf("receipt coverage after the stream passed the purge = %+v; want the earlier coverage retained", after)
+			}
+			t.Logf("%s purge: %d charged, %d total including credentials", tc.name, rig.requests.Load(), rig.requests.Load())
+		})
+	}
+}
+
 // TestAStageOneUpdateBehindAHeldRangeFailsAtTheRoleDefaultAndChangesNothing pins stage 1's lock
 // wait: under storetest's 200 ms role default, another connection holds the proved work row 11..14
 // for update past it while the pass's stage-1 update (scanProvedRange) waits for it. The update

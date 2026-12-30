@@ -72,6 +72,10 @@ The intake records permission to read GitHub for copies between the persisted ap
 The repair also records that permission for an operator purge once the copy stream's first sequence has passed the entire purge.
 It records the request watermark from the stream's last sequence at that check.
 Receipt coverage and exact proof can narrow a warning before either observation permits a request.
+The first request also needs a retained receipt window that reaches the request's own lower bound.
+After the copy stream passes the authorized range and reaches its request watermark, the repair records that receipt cutoff separately.
+Later requests continue from that cutoff in the same receipt epoch as long as the retained receipts still reach it.
+An incomplete request window leaves the range's delivery proof and earlier receipt coverage available for warnings.
 Recovery waits for the receipt intake to catch up to the retained boundary.
 A range starts `unknown` with reason `publish_bound_unknown` when its copies' lower publish bound is unknown ([CI intake](/legion/dispatch/server/ci-intake/)): it stores the stream's creation time as its earliest copy, which no receipt coverage proves.
 Each pass first moves back to `waiting` every range that a gap row of the same extent bounds with a later sound `gap_from` than the range was judged under, from that bound, with its receipt coverage cleared and its cursor kept; a range that was covered marks every open head owed.
