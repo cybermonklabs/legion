@@ -1,5 +1,5 @@
 kind: Fixed
-body: "A table of the command bar by claim holder counts two agent sessions with one title as two holders, each with its id beside the title. They were counted as one."
+body: "A table of the command bar by claim holder counts each claim to the one who holds it, and no longer to the title. Two agent sessions with one title are two rows, each with the start of its id beside the title; they were one row. A session whose title changed between two claims is one row, under its newest title; it was two. A stored claim that names nobody is under \"unknown holder\"."
 time: 2026-12-30T14:18:29Z
 custom:
   Issue: INFRA-1588

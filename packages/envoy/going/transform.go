@@ -522,7 +522,7 @@ func chainValue(row map[string]any, field string) (any, bool) {
 		return keyProject(row)
 	}
 	if claim, isObject := value.(map[string]any); isObject && field == FieldClaim {
-		return claimHolder(claim)
+		return claimHolder(claim), true
 	}
 	if field != FieldPriority || value != nil {
 		return value, held
@@ -533,52 +533,93 @@ func chainValue(row map[string]any, field string) (any, bool) {
 	return value, held
 }
 
-func claimHolder(claim map[string]any) (any, bool) {
-	if title, _ := fieldValue(claim, "actor.origin.session_title"); title != nil && title != "" {
-		return title, true
+// unknownHolder names the holder of a claim that was stored with neither a title nor an id.
+const unknownHolder = "unknown holder"
+
+func claimHolder(claim map[string]any) string {
+	for _, field := range []string{"actor.origin.session_title", "actor.id"} {
+		value, _ := fieldValue(claim, field)
+		if name, _ := valueText(value); strings.TrimSpace(name) != "" {
+			return name
+		}
 	}
-	return fieldValue(claim, "actor.id")
+	return unknownHolder
 }
 
-// claimHolderShown is the field of a claim where a chain writes the name of its holder, when another
-// holder in the rows has the same name.
+// claimHolderShown is the field of a claim where a chain writes the name it shows for the holder,
+// where that is not the name the claim itself gives.
 const claimHolderShown = "holder_shown"
 
-// holdersApart is the rows with each two holders of one name told apart, such as two sessions with
-// one title: their claims hold the name with the id beside it.
+// holdersApart is the rows with one name for each holder of a claim, whom the id tells: the newest
+// title that the claims of one id hold, and a part of the id beside a name that two ids share.
 func holdersApart(rows []map[string]any) []map[string]any {
-	type holder struct{ name, id string }
-	holders := make([]holder, len(rows))
-	first, shared := map[string]string{}, map[string]bool{}
-	for at, row := range rows {
+	type holding struct {
+		claim    map[string]any
+		name, id string
+	}
+	type title struct {
+		name string
+		at   time.Time
+	}
+	held := make([]holding, len(rows))
+	newest := map[string]title{}
+	for place, row := range rows {
 		claim, isObject := row[FieldClaim].(map[string]any)
 		if !isObject {
 			continue
 		}
-		named, _ := claimHolder(claim)
-		id, _ := fieldValue(claim, "actor.id")
-		held := &holders[at]
-		held.name, _ = valueText(named)
-		held.id, _ = valueText(id)
-		if other, met := first[held.name]; met && other != held.id {
-			shared[held.name] = true
+		value, _ := fieldValue(claim, "actor.id")
+		id, _ := valueText(value)
+		id = strings.TrimSpace(id)
+		held[place] = holding{claim: claim, name: claimHolder(claim), id: id}
+		at, _ := valueTime(claim["at"])
+		name := held[place].name
+		if known, met := newest[id]; id != "" && (!met || name != id && (known.name == id || at.After(known.at))) {
+			newest[id] = title{name: name, at: at}
 		}
-		first[held.name] = held.id
 	}
-	if len(shared) == 0 {
-		return rows
-	}
-	apart := slices.Clone(rows)
-	for at, held := range holders {
-		if !shared[held.name] || held.name == held.id {
+	sharers := map[string][]string{}
+	for place := range held {
+		holder := &held[place]
+		if holder.claim == nil {
 			continue
 		}
-		claim := maps.Clone(rows[at][FieldClaim].(map[string]any))
-		claim[claimHolderShown] = held.name + " (" + held.id + ")"
-		apart[at] = maps.Clone(rows[at])
-		apart[at][FieldClaim] = claim
+		if known, met := newest[holder.id]; met {
+			holder.name = known.name
+		}
+		if !slices.Contains(sharers[holder.name], holder.id) {
+			sharers[holder.name] = append(sharers[holder.name], holder.id)
+		}
+	}
+	apart := slices.Clone(rows)
+	for place, holder := range held {
+		if holder.claim == nil {
+			continue
+		}
+		shown := holder.name
+		if ids := sharers[shown]; len(ids) > 1 && holder.id != "" && holder.id != shown {
+			shown += " (" + shortID(holder.id, ids) + ")"
+		}
+		if shown != claimHolder(holder.claim) {
+			claim := maps.Clone(holder.claim)
+			claim[claimHolderShown] = shown
+			apart[place] = maps.Clone(rows[place])
+			apart[place][FieldClaim] = claim
+		}
 	}
 	return apart
+}
+
+// shortID is the start of an id, as long as it takes to be the start of none of the others: the ids
+// of sessions that began in one minute start alike.
+func shortID(id string, ids []string) string {
+	const shortest = 8
+	for end := shortest; end < len(id); end++ {
+		if !slices.ContainsFunc(ids, func(other string) bool { return other != id && strings.HasPrefix(other, id[:end]) }) {
+			return id[:end]
+		}
+	}
+	return id
 }
 
 // shownValue is the value that a block shows. A filter reads chainValue, so that a holder's name

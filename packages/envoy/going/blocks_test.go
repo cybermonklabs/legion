@@ -131,23 +131,48 @@ func TestATableShowsWhoHoldsTheClaimOfAnIssue(t *testing.T) {
 	}
 }
 
-func TestTwoHoldersOfOneNameAreTwoHolders(t *testing.T) {
-	holder := func(id, title string) map[string]any {
-		return map[string]any{"actor": map[string]any{"kind": "session", "id": id, "origin": map[string]any{"session_title": title}}}
+func TestAClaimIsCountedToTheOneWhoHoldsItAndNotToTheirName(t *testing.T) {
+	holder := func(id, title, at string) map[string]any {
+		return map[string]any{"at": at, "actor": map[string]any{"kind": "session", "id": id, "origin": map[string]any{"session_title": title}}}
 	}
-	issues := issueList(t, 2, "DEMO", []map[string]any{
-		{"key": "DEMO-1", "claim": holder("s-2", "Worker")}, {"key": "DEMO-2", "claim": holder("s-1", "Worker")}, {"key": "DEMO-3", "claim": holder("s-2", "Worker")},
-		{"key": "DEMO-4", "claim": holder("s-3", "Other")}, {"key": "DEMO-5", "claim": holder("s-3", "Other")}, {"key": "DEMO-6", "claim": nil}})
+	const early, late = "2026-12-01T09:00:00Z", "2026-12-01T09:00:00.5Z"
+	const first, second, third = "01a2be39-e8b2-75ca-ad23-721d75814379", "01a2be39-e8b7-7001-9c51-0b8d5e6a1f20", "01a2c0ff-1111-7001-9c51-0b8d5e6a1f20"
 	const steps = `{"kind":"table","title":"Claims","steps":[{"step":2,"call":1}],`
-	for _, c := range []struct{ name, rest, want string }{
-		{"the count of each holder", `"chain":[{"op":"group","field":"claim"},{"op":"count","as":"issues"},{"op":"sort","field":"claim"}]}`,
-			`[{"claim":"Other","issues":2},{"claim":"Worker (s-1)","issues":1},{"claim":"Worker (s-2)","issues":2},{"claim":"none","issues":1}]`},
-		{"the issues in the order of their holders", `"chain":[{"op":"filter","field":"claim","present":true},{"op":"sort","field":"claim"}],"columns":["key","claim"]}`,
-			`[{"claim":"Other","key":"DEMO-4"},{"claim":"Other","key":"DEMO-5"},{"claim":"Worker (s-1)","key":"DEMO-2"},{"claim":"Worker (s-2)","key":"DEMO-1"},{"claim":"Worker (s-2)","key":"DEMO-3"}]`},
-		{"the issues of the holders of one name", `"chain":[{"op":"filter","field":"claim","is":"Worker"}],"columns":["key","claim"]}`,
-			`[{"claim":"Worker (s-2)","key":"DEMO-1"},{"claim":"Worker (s-1)","key":"DEMO-2"},{"claim":"Worker (s-2)","key":"DEMO-3"}]`},
+	const count = `"chain":[{"op":"group","field":"claim"},{"op":"count","as":"issues"},{"op":"sort","field":"claim"}]}`
+	const listed = `"chain":[{"op":"filter","field":"claim","present":true},{"op":"sort","field":"claim"}],"columns":["key","claim"]}`
+	twoWorkers := []map[string]any{
+		{"key": "DEMO-1", "claim": holder(third, "Worker", early)}, {"key": "DEMO-2", "claim": holder(first, "Worker", early)}, {"key": "DEMO-3", "claim": holder(third, "Worker", early)},
+		{"key": "DEMO-4", "claim": holder("s-3", "Other", early)}, {"key": "DEMO-5", "claim": holder("s-3", "Other", early)}, {"key": "DEMO-6", "claim": nil}}
+	renamed := []map[string]any{{"key": "DEMO-1", "claim": holder(first, "Planner", early)}, {"key": "DEMO-2", "claim": holder(first, "Builder", late)}, {"key": "DEMO-3", "claim": holder(first, "Planner", early)}}
+	person := func(id string) map[string]any {
+		return map[string]any{"at": early, "actor": map[string]any{"kind": "user", "id": id}}
+	}
+	for _, c := range []struct {
+		name, rest string
+		issues     []map[string]any
+		want       string
+	}{
+		{"the count of each holder", count, twoWorkers,
+			`[{"claim":"Other","issues":2},{"claim":"Worker (01a2be39)","issues":1},{"claim":"Worker (01a2c0ff)","issues":2},{"claim":"none","issues":1}]`},
+		{"the issues in the order of their holders", listed, twoWorkers,
+			`[{"claim":"Other","key":"DEMO-4"},{"claim":"Other","key":"DEMO-5"},{"claim":"Worker (01a2be39)","key":"DEMO-2"},{"claim":"Worker (01a2c0ff)","key":"DEMO-1"},{"claim":"Worker (01a2c0ff)","key":"DEMO-3"}]`},
+		{"the issues of the holders of one name", `"chain":[{"op":"filter","field":"claim","is":"Worker"}],"columns":["key","claim"]}`, twoWorkers,
+			`[{"claim":"Worker (01a2c0ff)","key":"DEMO-1"},{"claim":"Worker (01a2be39)","key":"DEMO-2"},{"claim":"Worker (01a2c0ff)","key":"DEMO-3"}]`},
+		{"the count of two holders whose ids start alike", count, []map[string]any{{"key": "DEMO-1", "claim": holder(first, "Worker", early)}, {"key": "DEMO-2", "claim": holder(second, "Worker", early)}},
+			`[{"claim":"Worker (01a2be39-e8b2)","issues":1},{"claim":"Worker (01a2be39-e8b7)","issues":1}]`},
+		{"the count of a holder whose title changed", count, renamed, `[{"claim":"Builder","issues":3}]`},
+		{"the count of a holder whose newest claim, and whose first, hold no title", count,
+			[]map[string]any{{"key": "DEMO-1", "claim": holder(first, "", early)}, {"key": "DEMO-2", "claim": holder(first, "Planner", early)}, {"key": "DEMO-3", "claim": holder(first, " ", late)}},
+			`[{"claim":"Planner","issues":3}]`},
+		{"the issues of a holder whose title changed", listed, renamed, `[{"claim":"Builder","key":"DEMO-1"},{"claim":"Builder","key":"DEMO-2"},{"claim":"Builder","key":"DEMO-3"}]`},
+		{"the count of people", count, []map[string]any{{"key": "DEMO-1", "claim": person("ana@example.com")}, {"key": "DEMO-2", "claim": person("ana@example.org")}, {"key": "DEMO-3", "claim": holder("s-1", "ana@example.com", early)}},
+			`[{"claim":"ana@example.com","issues":1},{"claim":"ana@example.com (s-1)","issues":1},{"claim":"ana@example.org","issues":1}]`},
+		{"the count of claims that hold no id", count, []map[string]any{{"key": "DEMO-1", "claim": person("")}, {"key": "DEMO-2", "claim": map[string]any{"at": early}}, {"key": "DEMO-5", "claim": person(" ")}, {"key": "DEMO-3", "claim": holder("", "Worker", early)}, {"key": "DEMO-4", "claim": holder("s-1", "Worker", early)}},
+			`[{"claim":"Worker","issues":1},{"claim":"Worker (s-1)","issues":1},{"claim":"unknown holder","issues":3}]`},
+		{"the issues whose claims hold no id", listed, []map[string]any{{"key": "DEMO-1", "claim": person("")}, {"key": "DEMO-2", "claim": holder("s-1", "Worker", early)}},
+			`[{"claim":"Worker","key":"DEMO-2"},{"claim":"unknown holder","key":"DEMO-1"}]`},
 	} {
-		if got, err := draw(t, steps+c.rest, issues); err != nil || got != c.want {
+		if got, err := draw(t, steps+c.rest, issueList(t, 2, "DEMO", c.issues)); err != nil || got != c.want {
 			t.Errorf("%s drew %s, %v, want %s", c.name, got, err, c.want)
 		}
 	}
