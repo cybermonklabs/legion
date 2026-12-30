@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func openServerStore(t *testing.T, database *store.Store, identity uuid.UUID, options ...store.OpenOption) *store.Store {
@@ -181,7 +183,7 @@ func TestATurnThatEndedBeforeTheReplacedSessionsLeavesThemToTheNextTurn(t *testi
 			var failing atomic.Bool
 			failing.Store(!row.late)
 			later, holdClock := uuid.New(), clocktest.New(time.Now())
-			opened := openServerStore(t, database, later, refusing(func(sql string) error {
+			opened := openServerStore(t, database, later, refusing(func(_ context.Context, sql string) error {
 				if failing.Load() && (sql == endSessionsStatement || strings.Contains(sql, "max(id)")) {
 					return errors.New("the test fails this statement")
 				}
@@ -225,13 +227,100 @@ func TestATurnThatEndedBeforeTheReplacedSessionsLeavesThemToTheNextTurn(t *testi
 	}
 }
 
+func TestATurnThatLostNATSLeavesNoReplacedSessionsToTheNextTurn(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	replaced, session := openLapsedHolder(t, database)
+	var tries atomic.Int32
+	tryingAgain := make(chan struct{})
+	later := uuid.New()
+	opened := openServerStore(t, database, later, refusing(func(ctx context.Context, sql string) error {
+		if sql != endSessionsStatement {
+			return nil
+		}
+		switch tries.Add(1) {
+		case 1:
+			return errors.New("the test fails the first try")
+		case 2:
+			close(tryingAgain)
+			<-ctx.Done()
+			return ctx.Err()
+		default:
+			return nil
+		}
+	}))
+	box := New(Deps{Store: opened, Instance: later, Publisher: &reconnectedQuietly{}, Broker: events.NewBroker()})
+	timers := clocktest.New(time.Time{})
+	box.clock = clocktest.TimeoutsAtGiveUp(t, timers)
+	box.holdClock = clocktest.New(time.Now())
+	hold := takeHold(t, box)
+	graceEnd := timers.Now().Add(natsLossGrace)
+	ended := make(chan holdEnd, 1)
+	go func() { ended <- box.publish(t.Context(), hold) }()
+	testwait.Receive(t, "the second try to end the replaced sessions", tryingAgain)
+	timers.AwaitArmedAt(t, "the end of the NATS loss grace", graceEnd)
+	timers.Set(graceEnd)
+	if end := testwait.Receive(t, "the turn to end at the end of the grace", ended); end != natsLost {
+		t.Fatalf("setup: the turn ended %q, want %q", end, natsLost)
+	}
+
+	box.clock = clock.Real()
+	requireNextTurnLeavesTheRecoveredProcess(t, database, box, replaced, session)
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestATurnWhoseTwoTriesFailedLeavesNoReplacedSessionsToTheNextTurn(t *testing.T) {
+	var logged lockedBuffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	database := storetest.Open(t)
+	replaced, session := openLapsedHolder(t, database)
+	var failing atomic.Bool
+	failing.Store(true)
+	later := uuid.New()
+	opened := openServerStore(t, database, later, refusing(func(_ context.Context, sql string) error {
+		if failing.Load() && sql == endSessionsStatement {
+			return errors.New("the test fails this statement")
+		}
+		return nil
+	}))
+	box := New(Deps{
+		Store: opened, Instance: later, Publisher: &recordingPublisher{}, Broker: events.NewBroker(), Listen: opened.Pool.Listener,
+	})
+	stop := runOn(t, box)
+	defer stop()
+	waitFor(t, "the second try to fail", func() bool {
+		return strings.Contains(logged.String(), "the second try did not end the replaced holder's database sessions")
+	})
+	stop()
+	failing.Store(false)
+
+	requireNextTurnLeavesTheRecoveredProcess(t, database, box, replaced, session)
+}
+
+func requireNextTurnLeavesTheRecoveredProcess(t *testing.T, database *store.Store, box, recovered *Outbox, session uint32) {
+	t.Helper()
+	if err := takeHold(t, recovered).Release(t.Context()); err != nil {
+		t.Fatalf("release the recovered process's hold: %v", err)
+	}
+	next := takeHoldForAnHour(t, database, box)
+	if replaced := next.Replaced(); replaced.Holder != uuid.Nil {
+		t.Fatalf("setup: the next take replaced %s, want no holder", replaced.Holder)
+	}
+
+	box.endReplacedSessions(t.Context(), next)
+
+	if !sessionStands(t, database, session) {
+		t.Error("the next turn ended a session of the recovered process")
+	}
+}
+
 type refusingConn struct {
 	store.Conn
-	refuse func(sql string) error
+	refuse func(ctx context.Context, sql string) error
 }
 
 func (r refusingConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if err := r.refuse(sql); err != nil {
+	if err := r.refuse(ctx, sql); err != nil {
 		return refusal{err}
 	}
 	return r.Conn.QueryRow(ctx, sql, args...)
@@ -241,7 +330,7 @@ type refusal struct{ err error }
 
 func (r refusal) Scan(...any) error { return r.err }
 
-func refusing(refuse func(sql string) error) store.OpenOption {
+func refusing(refuse func(ctx context.Context, sql string) error) store.OpenOption {
 	return store.WithDecorator(func(conn store.Conn) store.Conn { return refusingConn{Conn: conn, refuse: refuse} })
 }
 
@@ -262,7 +351,7 @@ func TestATakeOverThatCannotEndTheReplacedSessionsKeepsTheHoldAndPublishes(t *te
 	lapseHold(t, database, earlier)
 
 	var tries atomic.Int32
-	opened := openServerStore(t, database, later, refusing(func(sql string) error {
+	opened := openServerStore(t, database, later, refusing(func(_ context.Context, sql string) error {
 		if sql != endSessionsStatement {
 			return nil
 		}

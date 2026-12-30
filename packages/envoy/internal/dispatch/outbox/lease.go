@@ -544,8 +544,9 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // and the first batch would wait on them. An ending that fails or takes longer than
 // endSessionsTimeout holds the first batch back no longer: one more runs beside the loop below
 // (endReplacedSessionsAgain). A turn that ends before that one is done leaves it to this process's
-// next turn (unended), unless a try of the hold finds that another process has it by then (tryHold):
-// the replaced process can be that one, and publish through the sessions that it kept.
+// next turn (unended), unless it ended for NATS lost, after which this process tries no hold until
+// NATS answers, or a try of the hold finds that another process has it by then (tryHold): the
+// replaced process can have had the hold since, and publish through the sessions that it kept.
 //
 // Before it sends anything, publish reads the last event an earlier holder may have sent
 // (readPriorSends), at every take, one of a row that still names this process among them. The read
@@ -643,6 +644,9 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 		}
 		stopIntentWork()
 		stopEndingSessions()
+		if end == natsLost {
+			o.unended = duty.ReplacedHold{}
+		}
 	}
 	returned := o.holdTime().Now()
 	o.hold.Store(nil)
