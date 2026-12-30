@@ -106,7 +106,7 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 		return labels
 	}
 
-	first = unsignedToken(time.Now().Add((natscred.ServiceLoginRenewBefore + 2*time.Second) * 10 / 7))
+	first = unsignedToken(time.Now().Add(natscred.ServiceLoginRenewBefore))
 	tokenFile := write("token", first)
 	environment := map[string]string{bus.ServiceTokenFileEnvVar: tokenFile, bus.AllowRemoteEnvVar: "1"}
 	logs := captureBusLogs()

@@ -40,20 +40,18 @@ func ServiceOn(reader TokenReader, clk clock.Clock) (nats.Option, Keeper) {
 }
 
 func ServiceDrawing(reader TokenReader, clk clock.Clock, draw func(n int64) int64) (nats.Option, Keeper) {
-	option, keeper := ServiceDrawingItself(reader, clk)
-	keeper.(*serviceCredential).draw = draw
+	option, keeper := Service(reader)
+	credential := keeper.(*serviceCredential)
+	credential.clock, credential.draw = clk, draw
 	return option, keeper
 }
 
-// ServiceDrawingItself is Service on clk, with the draw that Service gives its keeper.
-func ServiceDrawingItself(reader TokenReader, clk clock.Clock) (nats.Option, Keeper) {
-	option, keeper := Service(reader)
-	keeper.(*serviceCredential).clock = clk
-	return option, keeper
+func RenewalOf(keeper Keeper, loggedIn, expiry time.Time) time.Time {
+	return keeper.(*serviceCredential).renewal(loggedIn, expiry)
 }
 
 // ServiceLivingOn is Service on a hub that ends each login life after it began, whose keeper starts
-// to log in again renewBefore its end.
+// to log in again renewBefore its end at the latest.
 func ServiceLivingOn(reader TokenReader, life, renewBefore time.Duration) (nats.Option, Keeper) {
 	option, keeper := Service(reader)
 	credential := keeper.(*serviceCredential)

@@ -242,9 +242,6 @@ func TestAServiceKeeperLogsInAgainBeforeTheShortestLoginTheHubDraws(t *testing.T
 
 type serviceLogin struct{ at, tokenEnds time.Time }
 
-// serviceLogins runs one keeper for each of draws, all logged in at the same moment, and returns each
-// one's logins over three tokens. Every keeper reads the same tokens: each lives an hour, and the
-// next takes its place replacedBefore its end.
 func serviceLogins(t *testing.T, replacedBefore time.Duration, draws ...func(n int64) int64) [][]serviceLogin {
 	t.Helper()
 	const tokenLife, tokens = time.Hour, 3
@@ -286,8 +283,8 @@ func serviceLogins(t *testing.T, replacedBefore time.Duration, draws ...func(n i
 	}
 }
 
-// Two copies of a service that logged in at the same moment, on tokens that end together, do not log
-// in again in step, so one of them serves while the other reconnects.
+// Two copies of a service that logged in at the same moment, on tokens that end together, do not
+// stay in step.
 func TestTwoServiceKeepersWhoseTokensEndTogetherLogInAgainApart(t *testing.T) {
 	logins := serviceLogins(t, 12*time.Minute, rand.New(rand.NewPCG(1, 1)).Int64N, rand.New(rand.NewPCG(1, 2)).Int64N)
 	for i, each := range logins {
@@ -305,21 +302,18 @@ func TestTwoServiceKeepersWhoseTokensEndTogetherLogInAgainApart(t *testing.T) {
 	require.Empty(t, together, "the two copies logged in again within a second of each other %d times of %d", len(together), len(renewed))
 }
 
-func TestTwoServiceKeepersThatLogInTogetherDrawDifferentMoments(t *testing.T) {
-	seen := &presented{}
-	rig := newRig(t, nil, seen.serviceToken)
-	fake := clocktest.New(time.Now())
-	token := platformToken(daemonAccount, fake.Now().Add(time.Hour))
-	reader := readerFunc(func() (string, error) { return token, nil })
-	for i := range 2 {
-		option, keeper := natscred.ServiceDrawingItself(reader, fake)
-		nc, err := nats.Connect(rig.url, option, nats.Name(fmt.Sprintf("copy %d", i)), nats.Timeout(10*time.Second))
-		require.NoError(t, err, "the service's token was refused:\n%s", rig.log.String())
-		t.Cleanup(nc.Close)
-		go keeper.Keep(t.Context(), nc)
+func TestServiceDrawsEachRenewalFromTheLastTwoFifthsOfItsWait(t *testing.T) {
+	const longest = 8*time.Minute + 30*time.Second
+	_, keeper := natscred.Service(readerFunc(func() (string, error) { return "", nil }))
+	loggedIn := time.Now()
+	drawn := map[time.Duration]bool{}
+	for range 20 {
+		wait := natscred.RenewalOf(keeper, loggedIn, loggedIn.Add(time.Hour)).Sub(loggedIn)
+		require.GreaterOrEqual(t, wait, longest*3/5)
+		require.LessOrEqual(t, wait, longest)
+		drawn[wait] = true
 	}
-	renewals := fake.AwaitArmed(t, "both keepers to wait for their first renewal", 2)
-	require.NotEqual(t, renewals[0], renewals[1], "both keepers renew their login at the same moment")
+	require.Greater(t, len(drawn), 1, "the keeper gave one login the same renewal 20 times")
 }
 
 // Whatever a keeper draws, it logs in again before the hub can end its login, and it leaves the hub
