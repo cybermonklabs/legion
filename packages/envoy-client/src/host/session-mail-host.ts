@@ -89,6 +89,7 @@ import {
   LOST_OR_PUT_BACK,
   type Loss,
   lossWords,
+  mailSilentWords,
   movingWords,
   PUT_BACK,
   RECORD_LOST,
@@ -211,7 +212,7 @@ export interface OpenSessionMail {
   close(): Promise<void>;
 }
 
-type SilentSide = "path" | "presence" | "mail";
+type SilentSide = "path" | "presence" | "mail" | "refusal";
 
 interface RoleSilence {
   readonly role: string;
@@ -571,10 +572,16 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   };
 
   const showing = new Map<string, { readonly placing: Placing; readonly shown: Promise<void> }>();
+  const afterOwed = new Map<string, () => void>();
+  const noLongerOwed = (id: string): void => {
+    afterOwed.get(id)?.();
+    afterOwed.delete(id);
+  };
   const show = async (notice: Notice, placing: Placing): Promise<void> => {
     try {
       const work = noteLine(lineIdentity(notice.id), notice.text, placing);
       const effect = effectOf(await work.effect);
+      noLongerOwed(notice.id);
       await append({ kind: "notice-shown", payload: { noticeId: notice.id, effect } });
     } catch (error) {
       if (!placing.withdrawn.signal.aborted) throw error;
@@ -613,9 +620,10 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     showOwed();
   };
   const oweLine = (id: string, text: string): void => {
-    owe({ notices: [{ id, text }] }).catch((error: unknown) =>
-      failed("a line that the agent is owed was not saved", error)
-    );
+    owe({ notices: [{ id, text }] }).catch((error: unknown) => {
+      failed("a line that the agent is owed was not saved", error);
+      noLongerOwed(id);
+    });
   };
 
   const pause = async (ms: number, signal: AbortSignal): Promise<void> => {
@@ -1415,12 +1423,39 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     note(movingWords());
     for (const [key, waiting] of silentRoles) awaitRole(key, waiting);
   };
-  let isWithoutRights = false;
-  const pendingRoles = new Set<string>();
+  const refusals = new Set<string>();
+  const refuse = (text: string): void => {
+    const isFurther = silent.size > 0 && !refusals.has(text);
+    refusals.add(text);
+    silence("refusal", text);
+    if (isFurther) note(text);
+  };
+  const mailFlows = (): void => {
+    refusals.clear();
+    move("refusal");
+  };
+  const openClaims = new Map<string, "unanswered" | "pending">();
+  const losses = new Map<string, Promise<void>>();
+  const oweLoss = (key: string, text: string): void => {
+    const id = newId();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    losses.set(key, promise);
+    afterOwed.set(id, () => {
+      if (losses.get(key) === promise) losses.delete(key);
+      resolve();
+    });
+    oweLine(id, text);
+  };
+  const noteRole = (key: string, text: string): void => {
+    const loss = losses.get(key);
+    if (loss === undefined) void note(text);
+    else void loss.then(() => note(text));
+  };
+  const heldRoles = new Set<string>();
 
   const host: SessionMailHost = {
     async give(given) {
-      isWithoutRights = false;
+      mailFlows();
       const before = lane;
       const row = rowOf("role" in given ? given.role : undefined);
       const ahead = new Set([...open].map(({ mail }) => mail));
@@ -1453,6 +1488,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       const key = roleKey(role);
       switch (notice.kind) {
         case "silent": {
+          if (!heldRoles.has(key) && !openClaims.has(key)) openClaims.set(key, "unanswered");
           const isTold = givenUpRoles.get(key) === "answered";
           if (isTold) givenUpRoles.set(key, "claimed");
           const waiting: RoleSilence = { role: role.role, since: notice.since, isTold };
@@ -1466,24 +1502,27 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           givenUpRoles.set(key, "answered");
           return;
         case "held":
-          if (pendingRoles.delete(key)) note(roleWords(role, notice));
+          heldRoles.add(key);
+          if (openClaims.delete(key)) noteRole(key, roleWords(role, notice));
           if (endClaim(key)) note(movingWords(role.role));
           return;
         case "pending":
-          if (pendingRoles.has(key)) return;
-          pendingRoles.add(key);
-          return note(roleWords(role, notice));
+          if (openClaims.get(key) === "pending") return;
+          openClaims.set(key, "pending");
+          return noteRole(key, roleWords(role, notice));
         case "newer":
           return oweLine(`newer:${notice.mail.copy}`, roleWords(role, notice));
         case "unreadable":
           return oweLine(`role-unreadable:${notice.copy}`, roleWords(role, notice));
         case "lost":
         case "not-allowed":
-          pendingRoles.delete(key);
+          if (heldRoles.delete(key) && notice.kind === "lost" && notice.holder === undefined)
+            openClaims.set(key, "unanswered");
+          else openClaims.delete(key);
           endClaim(key);
           endRoleSilence(key);
           putOff((mail) => mail.role !== undefined && roleKey(mail.role) === key);
-          return oweLine(newId(), roleWords(role, notice));
+          return oweLoss(key, roleWords(role, notice));
         default:
           return oweLine(newId(), roleWords(role, notice));
       }
@@ -1503,28 +1542,28 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         case "presence-silent":
           return silence("presence", silentWords(notice.since));
         case "mail-silent":
-          return silence("mail", silentWords(notice.since));
+          return silence("mail", mailSilentWords(notice.since));
         case "presence-answers":
-          isWithoutRights = false;
+          mailFlows();
           return move("presence");
         case "mail-answers":
-          isWithoutRights = false;
+          mailFlows();
           return move("mail");
         case "changes-silent":
           return note(changesSilentWords(notice.since, notice.topics));
         case "changes-answered":
           return note(changesAnsweredWords(notice.topics));
         case "no-rights":
-          if (!isWithoutRights) note(statusWords(notice));
-          isWithoutRights = true;
-          return;
+        case "presence-refused":
+        case "sign-in-refused":
+          return refuse(statusWords(notice));
         default:
           return note(statusWords(notice));
       }
     },
 
     async save(saved) {
-      isWithoutRights = false;
+      mailFlows();
       await inOrder(async () => {
         const current = await view();
         if (saved.listWasAsked === true) slept = listGivenBack(current);
@@ -1613,17 +1652,19 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
           silence("path", notice.text);
           silent.delete("presence");
           silent.delete("mail");
+          silent.delete("refusal");
           return;
         case "recovered":
           return move("path");
         default:
-          return note(notice.text);
+          return refuse(notice.text);
       }
     },
     releaseRole(role) {
       const key = roleKey(role);
       givenUpRoles.set(key, "released");
-      pendingRoles.delete(key);
+      heldRoles.delete(key);
+      openClaims.delete(key);
       const ended = silentRoles.get(key);
       if (ended === undefined) return;
       ended.cancel?.();

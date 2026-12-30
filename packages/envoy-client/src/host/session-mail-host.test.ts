@@ -46,10 +46,13 @@ import {
   HANDLED_ELSEWHERE,
   LOST_OR_PUT_BACK,
   leavesOutWords,
+  movingWords,
   PUT_BACK,
   RECORD_LOST,
   refusedWords,
   roleWords,
+  silentWords,
+  statusWords,
   takenOnWords,
 } from "./session-mail-words";
 
@@ -518,16 +521,23 @@ describe("what the agent reads on native", () => {
     }
   );
 
-  test("missing rights are told once until mail arrives", async () => {
+  test.each([
+    { kind: "no-rights" },
+    { kind: "presence-refused", code: "NOT_ADMITTED" },
+    { kind: "sign-in-refused", differs: "projects" },
+  ] as const)("a refusal ($kind) is told once, and its end once mail arrives", async (notice) => {
     const world = new World();
     const process = await world.start();
-    process.mail.host.tellSession({ kind: "no-rights" });
-    process.mail.host.tellSession({ kind: "no-rights" });
-    await process.handle(message("m-1", "hello"));
-    process.mail.host.tellSession({ kind: "no-rights" });
+    const { host } = process.mail;
+    host.tellSession(notice);
+    host.tellSession(notice);
     await world.settle();
-    const line = expect.stringContaining("does not say what this session may see.");
-    expect(world.read).toEqual([line, "hello", line]);
+    await process.handle(message("m-1", "hello"));
+    await process.handle(message("m-2", "and again"));
+    host.tellSession(notice);
+    await world.settle();
+    const line = statusWords(notice);
+    expect(world.read).toEqual([line, movingWords(), "hello", "and again", line]);
   });
 
   test("mail that stands still, and its end, are told once each, whatever stood still", async () => {
@@ -542,7 +552,7 @@ describe("what the agent reads on native", () => {
       mail.host.tellSession(notice);
     await world.settle();
     expect(world.read).toEqual([
-      `No messages have reached this session since ${NOON}. It tries again by itself.`,
+      `Messages may not have reached this session since ${NOON}. It tries again by itself.`,
       "Messages arrive again.",
     ]);
   });
@@ -551,7 +561,7 @@ describe("what the agent reads on native", () => {
     const world = new World();
     const { host, tellPath } = (await world.start()).mail;
     const first = [
-      `No messages have reached this session since ${NOON}. It tries again by itself.`,
+      `Messages may not have reached this session since ${NOON}. It tries again by itself.`,
       "Messages arrive again.",
     ];
     host.tellSession({ kind: "mail-silent", since: T0 });
@@ -584,7 +594,7 @@ describe("what the agent reads on native", () => {
     tellPath({ kind: "silent", text: "The next outage." });
     await world.settle();
     expect(world.read).toEqual([
-      `No messages have reached this session since ${NOON}. It tries again by itself.`,
+      `Messages may not have reached this session since ${NOON}. It tries again by itself.`,
       "Messages arrive again.",
       "The next outage.",
     ]);
@@ -694,6 +704,47 @@ describe("a role that Envoy does not count as free yet", () => {
     mail.host.tell(ROLE, PENDING);
     await world.settle();
     expect(world.read).toEqual([roleWords(ROLE, PENDING), roleWords(ROLE, PENDING)]);
+  });
+
+  test.each([
+    ["another session has it", { kind: "lost", holder: "other-c" }],
+    ["nobody is named", { kind: "lost" }],
+  ] as const)(
+    "is told as lost, then as pending, then as held, where %s at the loss",
+    async (_, loss) => {
+      const world = new World();
+      const { host } = (await world.start()).mail;
+      host.tell(ROLE, HELD);
+      for (const each of [loss, PENDING, HELD]) host.tell(ROLE, each);
+      await world.settle();
+      expect(world.read).toEqual([loss, PENDING, HELD].map((each) => roleWords(ROLE, each)));
+    }
+  );
+});
+
+test("a role that was lost without a name is told as held once it is back", async () => {
+  const world = new World();
+  const { host } = (await world.start()).mail;
+  const notices = [{ kind: "held" }, { kind: "lost" }, { kind: "held" }] as const;
+  for (const notice of notices) host.tell(ROLE, notice);
+  await world.settle();
+  expect(world.read).toEqual(notices.slice(1).map((notice) => roleWords(ROLE, notice)));
+});
+
+describe("a claim that no role service answers", () => {
+  const HELD = { kind: "held" } as const;
+
+  test("is told once as a silent role, and as held once it is granted", async () => {
+    const world = new World();
+    const { host } = (await world.start()).mail;
+    host.tell(ROLE, { kind: "silent", since: T0 });
+    await world.pass(10 * MINUTE);
+    const silence = silentWords(T0, ROLE.role);
+    expect(world.read).toEqual([silence]);
+    host.tell(ROLE, HELD);
+    host.tell(ROLE, { kind: "answers" });
+    await world.settle();
+    expect(world.read).toEqual([silence, roleWords(ROLE, HELD), movingWords(ROLE.role)]);
   });
 });
 
@@ -814,8 +865,12 @@ describe("what the agent reads of a role's silence", () => {
   });
 
   test.each([
-    ["held", { kind: "held" }, "Messages to role deployer arrive again."],
-    ["lost", { kind: "lost" }, "This session no longer holds role deployer."],
+    [
+      "held",
+      { kind: "held" },
+      ["This session holds role deployer.", "Messages to role deployer arrive again."],
+    ],
+    ["lost", { kind: "lost" }, ["This session no longer holds role deployer."]],
   ] as const)(
     "a silent role that is claimed again is told a whole wait after the claim, and no end before it is %s",
     async (_end, end, words) => {
@@ -844,7 +899,7 @@ describe("what the agent reads of a role's silence", () => {
       await world.settle();
       mail.host.tell(ROLE, { kind: "held" });
       await world.settle();
-      expect(world.read).toEqual([told, words]);
+      expect(world.read).toEqual([told, ...words]);
     }
   );
 

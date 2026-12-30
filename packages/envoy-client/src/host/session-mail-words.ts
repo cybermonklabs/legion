@@ -249,9 +249,11 @@ export function sessionWords(word: SessionWord, orEarlier: boolean): string {
 }
 
 export function silentWords(since: number, role?: string): string {
-  return role === undefined
-    ? `No messages have reached this session since ${at(since)}. It tries again by itself.`
-    : `No messages to role ${role} have reached this session since ${at(since)}. It tries again by itself.`;
+  return `No messages${role === undefined ? "" : ` to role ${role}`} have reached this session since ${at(since)}. It tries again by itself.`;
+}
+
+export function mailSilentWords(since: number): string {
+  return `Messages may not have reached this session since ${at(since)}. It tries again by itself.`;
 }
 
 export function movingWords(role?: string): string {

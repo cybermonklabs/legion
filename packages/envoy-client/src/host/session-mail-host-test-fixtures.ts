@@ -204,7 +204,10 @@ export class ReplyRoute {
     readonly key: string | null;
     readonly body: unknown;
   }[] = [];
-  readonly accepted: Pick<DeliveryReplyArgs, "body" | "error">[] = [];
+  readonly accepted: {
+    readonly body: string | undefined;
+    readonly error: string | undefined;
+  }[] = [];
   outages = 0;
   readonly #target: string;
   readonly #successors: readonly string[];

@@ -57,11 +57,16 @@ This package has no `AGENTS.md`.
   A saved list, `repeats`, and completions of the relay or of a role can stand without the check, so they do not count.
   The host remembers in memory who told that no messages arrive: the controller, the library's heartbeat or the library's mail.
   The agent reads one line when the first of them tells it, and that messages arrive again once each has told its end: a heartbeat can be answered while the session's mail still stands still.
+  A refusal of the path, of the sign-in or of the session is told once, also during a silence, and has the same one end.
+  Mail or news from Envoy ends a refusal, since the host sees no connection.
   The controller tells a silence only while no transport runs, so it also ends what the library told: a library that has stopped tells no end.
   One outage silences the roles too, and their own requests go out again up to 60 seconds after the connection is back.
   So a role's silence is told only after 90 seconds without an answer in which no silence of the session stood, and those begin again in full once the session's last one has ended.
   A claim that Envoy answered while it does not count the role as free yet is no silence: the agent reads once that it is pending, and then that the session holds the role.
+  The agent also reads that the session holds the role where the claim had no answer for two minutes.
+  The line on a loss is saved before it shows, so what follows it for that role waits until it has shown.
   A role that is lost, refused or given up ends its silence without a further line.
+  After a loss that names no holder the agent also reads that the session holds the role again.
   If it is claimed again while the library still counts it as silent, its 90 seconds begin with the new claim.
   If a project's return is timed before its loss, the line puts the earlier time first; it changes neither saved time.
   A topic that the library adds back after Envoy's list had lost it is told, although the saved list has it: its messages can be missing, and another program of the agent can have ended it on purpose.
