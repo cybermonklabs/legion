@@ -191,6 +191,7 @@ func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 	defer resume()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		MergeWindowRepos: []string{repo},
+		Settle:           apitest.PastTheRun,
 		AfterIssueLoad: func(context.Context, string) {
 			close(held)
 			<-release
@@ -222,7 +223,7 @@ func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 	moved := make(chan error, 1)
 	head.IssueKey = &to
 	go func() { moved <- delivery.UpsertPullRequestHead(ctx, pool, broker, head) }()
-	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the attribution move", moved); early {
+	if err, early := storetest.AwaitWriterInMemory(t, database, "the attribution move", moved); early {
 		t.Fatalf("head write answered before waiting on PATCH: %v", err)
 	}
 	resume()

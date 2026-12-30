@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -298,6 +299,49 @@ func TestCommandBarKeepsOnlyARefusalThatAnotherTryCannotChange(t *testing.T) {
 			if tc.state == "approved" {
 				w.PlannerCarriesOut(t, 0)
 				w.RequireClosedOnce(t, path, issue)
+			}
+		})
+	}
+}
+
+func TestCommandBarAsksABusyIssueAgainAndKeepsItsLastRefusal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		last bool
+	}{
+		{"the issue is free before the last try", false},
+		{"the issue is busy at the last try", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
+			path := w.ApproveClose(t, issue)
+			before := w.Issues(t)
+			*api.ServerGoingTurnLimitForTest(w.Server) = 200 * time.Millisecond
+			answers := w.RecordWrites()
+			refused := "429 " + apicode.EditQueueFull.Name()
+			hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), issue)
+			w.PlannerCarriesOut(t, 0)
+			w.RequireStillApproved(t, path, before, refused)
+			want := []string{refused, "200 "}
+			if tc.last {
+				apitest.SeedExec(t, w.Db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
+				w.PlannerCarriesOut(t, 0)
+				if row := w.Reaches(t, path, "done").Plan.Rows[0]; row.State != "failed" || !strings.Contains(row.Reason, issue) {
+					t.Fatalf("after its last try on a busy issue the change is %s %q, want it failed with words that name %s", row.State, row.Reason, issue)
+				}
+				w.Unchanged(t, before)
+				want = []string{refused, refused, refused}
+				hold.Release()
+			} else {
+				hold.Release()
+				w.PlannerCarriesOut(t, 0)
+				w.RequireClosedOnce(t, path, issue)
+			}
+			if told := answers(); !slices.Equal(told, want) {
+				t.Fatalf("the route answered %q, want %q", told, want)
 			}
 		})
 	}
