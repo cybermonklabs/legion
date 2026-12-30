@@ -5,11 +5,13 @@ go_library(
     srcs = [
         "connect.go",
         "doc.go",
+        "privacy_answer.go",
         "private_projects.go",
         "private_projects_copies.go",
         "requests.go",
         "role_send_ids.go",
         "rooms.go",
+        "session_access.go",
     ],
     importpath = "github.com/sjawhar/envoy/envoybus",
     visibility = ["//visibility:public"],

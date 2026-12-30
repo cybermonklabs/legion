@@ -30,3 +30,14 @@ func StoredAskResolution(t *testing.T, database *store.Store, askID string) mode
 	}
 	return resolution
 }
+
+func RequireAskState(t *testing.T, database *store.Store, what, askID, state string) {
+	t.Helper()
+	var stored string
+	if err := database.Pool.QueryRow(context.Background(), `select state from asks where id = $1`, askID).Scan(&stored); err != nil {
+		t.Fatalf("read ask %s's state: %v", askID, err)
+	}
+	if stored != state {
+		t.Fatalf("%s: the ask is %q, want it %q", what, stored, state)
+	}
+}
