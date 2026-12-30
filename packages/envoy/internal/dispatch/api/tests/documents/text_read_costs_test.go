@@ -415,7 +415,7 @@ func TestOrdinaryReferencesReadCostsTheSameWithANamedSession(t *testing.T) {
 				serve := func(target string) *httptest.ResponseRecorder {
 					request := caller.Request(target).WithContext(context.WithValue(t.Context(), apitest.ScopedCostRequest{}, true))
 					if trees {
-						request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+						request.Header.Set(texttrees.Header, "1")
 					}
 					response := httptest.NewRecorder()
 					rig.handler.ServeHTTP(response, request)
