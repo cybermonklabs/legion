@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -32,6 +33,7 @@ type scripted struct {
 	under   map[string][]Issue
 	people  []Person
 	shares  map[string]float64
+	reads   map[string]string
 }
 
 func (s scripted) Issue(_ context.Context, key string) (Issue, bool, error) {
@@ -55,6 +57,10 @@ func (s scripted) Write(_ context.Context, _, input string) (string, error) {
 		*s.wrote = input
 	}
 	return s.titles, nil
+}
+func (s scripted) Read(_ context.Context, path string, _ url.Values) (json.RawMessage, bool, error) {
+	raw, found := s.reads[path]
+	return json.RawMessage(raw), found, nil
 }
 func (s scripted) Note(_ context.Context, label string) error {
 	if s.notes != nil {

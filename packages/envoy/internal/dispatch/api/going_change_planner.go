@@ -307,7 +307,7 @@ func (w *changeWork) propose(ctx context.Context, login string) (string, error) 
 	for _, turn := range turns {
 		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Changed, Dropped: turn.Dropped})
 	}
-	outcome, err := changeplan.Plan(ctx, w, asked)
+	outcome, err := changeplan.PlanChosen(ctx, w, asked, w.a.s.goingAPI)
 	if err != nil {
 		return "", err
 	}

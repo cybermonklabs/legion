@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -61,7 +62,9 @@ type Filter struct {
 	Open       bool
 }
 
-// Source reads for the person whose request it is, asks the two models, and shows each step.
+// Source reads for the person whose request it is, asks the two models, and shows each step. Read
+// answers a read the catalogue offers, at path with query, as the person, and whether it found what
+// the path names.
 type Source interface {
 	Issue(ctx context.Context, key string) (Issue, bool, error)
 	Issues(ctx context.Context, filter Filter) (found []Issue, total int, err error)
@@ -70,6 +73,7 @@ type Source interface {
 	Text(ctx context.Context, key string) (string, error)
 	People(ctx context.Context) ([]Person, error)
 	Projects(ctx context.Context) ([]string, error)
+	Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error)
 	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
 	Write(ctx context.Context, system, input string) (string, error)
 	Note(ctx context.Context, label string) error
@@ -149,11 +153,17 @@ func Unfound(key string) string {
 	return "I cannot find " + key + ". Which issue do you mean?"
 }
 
+// Plan plans the issue changes that request asks for: the issues it creates, and the fields and
+// claims of those that exist.
 func Plan(ctx context.Context, source Source, request Request) (Outcome, error) {
+	return planIssues(ctx, source, request, false)
+}
+
+func planIssues(ctx context.Context, source Source, request Request, beside bool) (Outcome, error) {
 	latest, typed := issueKeys(request.Words), request.Words
 	words, said, done := request.whole()
 	request.Words = words
-	p := &planner{ctx: ctx, source: source, request: request, typed: typed, said: said, latest: latest, done: done,
+	p := &planner{ctx: ctx, source: source, request: request, typed: typed, said: said, latest: latest, done: done, beside: beside,
 		issues: map[string]*Issue{}, waits: map[string][]string{}, freed: map[string][]string{}, children: map[string]bool{}, planned: map[string]bool{}}
 	proposal, err := p.plan()
 	var asked askError
@@ -172,6 +182,7 @@ type planner struct {
 	request  Request
 	typed    string
 	said     string
+	beside   bool
 	planned  map[string]bool
 	waits    map[string][]string
 	freed    map[string][]string
@@ -199,11 +210,14 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !asked.changes() && p.beside {
+		return nil, nil
+	}
 	if !asked.changes() {
 		return nil, ask("I can create or split issues, and change their status, priority, assignee, labels, parent, blockers, title, due date or claim. What should change, and on which issue?")
 	}
-	if asked.beyond {
-		if err := p.source.Note(p.ctx, "Left out: I cannot write comments, messages or specs, or delete anything, yet"); err != nil {
+	if asked.beyond && !p.beside {
+		if err := p.source.Note(p.ctx, "Left out: what the request asks beside changes to issues, for which I found no write"); err != nil {
 			return nil, err
 		}
 	}
@@ -229,6 +243,8 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 	switch count := len(p.changes); {
 	case count == 0 && len(p.targets) == 0:
 		return nil, ask("Which issue do you mean?")
+	case count == 0 && p.beside:
+		return nil, p.source.Note(p.ctx, "Left out: I found nothing to change on "+joined(p.targets))
 	case count == 0:
 		return nil, ask("I found nothing to change on %s. What should be different?", joined(p.targets))
 	case count > goingplan.MaxRows:

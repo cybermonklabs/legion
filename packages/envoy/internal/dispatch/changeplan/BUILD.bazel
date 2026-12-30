@@ -4,8 +4,10 @@ go_library(
     name = "changeplan",
     srcs = [
         "blockers.go",
+        "chosen.go",
         "creates.go",
         "drafts.go",
+        "fill.go",
         "intent.go",
         "operations.go",
         "options.go",

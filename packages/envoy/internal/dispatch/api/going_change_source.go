@@ -293,6 +293,12 @@ func (w *changeWork) seenProjects(ctx context.Context) ([]struct{ Key, Name stri
 	})
 }
 
+func (w *changeWork) Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error) {
+	var raw json.RawMessage
+	found, err := w.read(ctx, path, query, &raw)
+	return raw, found, err
+}
+
 func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
 	request := w.request(agentwire.KindDecision)
 	request.Decision = &agentwire.DecisionRequest{State: state, Questions: questions}
