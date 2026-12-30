@@ -30,6 +30,7 @@ var notGitHubLoopSettings = map[string]string{
 	gitHubReadProfileSetting:             "the broker-backed result comparison route alone uses this profile",
 	gitHubReadRepositorySetting:          "the broker-backed result comparison route alone reads this repository",
 	gitHubReadServiceSetting:             "the broker-backed result comparison route alone uses this service identity",
+	"DISPATCH_VERIFICATION":              "GET /api/v2/verification alone reads it; it reads Dispatch's records, no GitHub loop",
 }
 
 var testSuppliedSettings = map[string]string{

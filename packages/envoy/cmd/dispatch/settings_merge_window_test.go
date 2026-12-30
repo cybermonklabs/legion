@@ -20,9 +20,30 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  TestMergeWindowApprovalCheckSetting,
 	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": TestMergeWindowApprovalCheckSetting,
 	"DISPATCH_VERIFICATION_REPOS":           TestVerificationRepositoriesSetting,
+	"DISPATCH_VERIFICATION":                 TestTheVerificationSettingIsOffUnlessOn,
 	"DISPATCH_CLOSE_PULL_REQUESTS":          TestTheCloseSettingIsOffUnlessOn,
 	"DISPATCH_MERGE_BOT_CI":                 retiredMergeBotCISetting,
 })
+
+func TestTheVerificationSettingIsOffUnlessOn(t *testing.T) {
+	t.Parallel()
+	const name = "DISPATCH_VERIFICATION"
+	for _, row := range []struct {
+		env  map[string]string
+		want bool
+	}{
+		{nil, false},
+		{map[string]string{name: "off"}, false},
+		{map[string]string{name: "on"}, true},
+	} {
+		if got := resolveWith(t, row.env).Verification; got != row.want {
+			t.Errorf("%v: Verification = %t, want %t", row.env, got, row.want)
+		}
+	}
+	for _, value := range []string{"yes", "", "ON", "true"} {
+		refusedWith(t, map[string]string{name: value}, name)
+	}
+}
 
 func retiredMergeBotCISetting(t *testing.T) {
 	log := &logtest.Recorder{}

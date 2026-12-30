@@ -54,6 +54,7 @@ type bootConfig struct {
 	ClosePullRequests             bool
 	MergeWindowRepos              []string
 	VerificationRepos             verification.RepoEntries
+	Verification                  bool
 	MergeWindowWorkerURL          string
 	MergeWindowContentsTokens     githubapp.RepositoryTokenSource
 	MergeWindowQueueCaps          mergewindow.QueueCaps

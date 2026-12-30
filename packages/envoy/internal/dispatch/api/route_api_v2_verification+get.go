@@ -1,0 +1,32 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/verification", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:    core.SightOpenOnlyForAPI,
+		Resource: "verification", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
+		Description: "Dispatch verification's decision for the pull request number of repo (owner/name, read in lower case) at the head Dispatch stores for it. " +
+			"The pull request's issue is the one its stored head row names, else the least issue key that links it from another repository. " +
+			"The answer gives repo, number, head, issue, revision (0: a decision made for this read and stored nowhere), pass and legion_pr. " +
+			"counted lists each record the decision counted, with its kind, id, commit, source and detail: a check's result with its recording session, role or CI job; " +
+			"an attestation record with its task, step and session; the acceptance step record with its writer and the session it acted through; and, on a Legion pull request, the open design gate. " +
+			"A check result an agent recorded at the head as carried from an earlier commit names that commit in carried.from. " +
+			"missing lists each item the decision found missing, with its kind and a detail that names it. pass is true when missing is empty. " +
+			"A record at another commit than the head counts nothing. " +
+			"To a caller who cannot see the issue's project, issue is null, and each counted or missing item gives its kind alone, and a counted item its commit. " +
+			"While DISPATCH_VERIFICATION is off, the route returns 404 FEATURE_OFF and reads nothing. " +
+			"A repo that is not owner/name returns 400 INVALID_REPOSITORY, and a number below 1 returns 400 INVALID_QUERY. " +
+			"A pull request with no open or merged stored head, or that no issue owns, returns 404 NOT_FOUND. " +
+			"This route reads Dispatch's stored records and makes no GitHub request.",
+		Handler:  (&server{Server: s}).getVerification,
+		Query:    verificationQuery{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: verificationV2{}, Also: []core.RouteAnswer{{Status: http.StatusNotFound}}},
+		Refusals: verificationRefusals,
+	}
+})

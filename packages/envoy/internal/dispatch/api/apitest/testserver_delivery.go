@@ -14,6 +14,7 @@ type DeliveryTestOptions struct {
 	MergeWindowRepos     []string
 	MergeWindowQueueCaps mergewindow.QueueCaps
 	NoMergeBot           bool
+	Verification         bool
 	ConflictWorker       *conflicts.Client
 	PageWaits            interface {
 		Sleep(ctx context.Context, d time.Duration) error
