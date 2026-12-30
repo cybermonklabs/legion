@@ -621,12 +621,6 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_scripts_search_measure",
-    srcs = ["held-port.py"],
-    visibility = ["//scripts/search-measure:__pkg__"],
-)
-
-filegroup(
     name = "reads_live_daemon_proof",
     srcs = [
         "go-tests-passed.sh",
