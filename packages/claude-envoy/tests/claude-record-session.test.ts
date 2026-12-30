@@ -966,14 +966,16 @@ test("a start whose store never answers says so after a minute, and takes its ma
       return await pod.keeper.capability()
     },
   }
+  const stateDirectory = scratch()
+  const { hostRecords, step } = recordsBesideClock(pod.configDir, stateDirectory, keeper)
   const nats = new FakeNats()
   jest.useFakeTimers()
   const startedAt = Date.now()
   const starting = startChannelSession(
-    sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
+    sessionOptions(new SessionIdentity(FIRST, "/tmp"), stateDirectory, {
       connection: nats,
       notifier: pod.notifier,
-      hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper },
+      hostRecords,
     }),
   )
   try {
@@ -992,7 +994,7 @@ test("a start whose store never answers says so after a minute, and takes its ma
     await turnsUntil(
       "the message to be answered",
       () => answersOn(nats, "_INBOX.late").length > 0,
-      eachMs,
+      step,
     )
     expect(answersOn(nats, "_INBOX.late")).toEqual(["done"])
     expect(contents(pod.shown).slice(1)).toEqual([
