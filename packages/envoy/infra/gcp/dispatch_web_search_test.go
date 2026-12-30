@@ -62,6 +62,41 @@ func TestDispatchRendersTheWebSearchProviderAndMountsItsKey(t *testing.T) {
 	}
 }
 
+func TestDispatchGivesEachServerRoleTheWebSearch(t *testing.T) {
+	t.Parallel()
+	args := dispatchRoleArgs()
+	args.WebSearchKind = pulumi.StringRef("parallel")
+	args.WebSearchEndpoint = pulumi.String(webSearchEndpoint)
+	args.WebSearchKeySecret = pulumi.String(webSearchKeySecret)
+	m := renderDispatchRoles(t, args)
+
+	const accessor = roleDispatchName + "-web-search-key-accessor"
+	grantURN := "urn:pulumi:s::p::" + dispatchType + "$gcp:secretmanager/secretIamMember:SecretIamMember::" + accessor
+	for _, role := range []string{roleDispatchName, roleDispatchWorker} {
+		t.Run(role, func(t *testing.T) {
+			env := dispatchRoleEnv(t, m, role)
+			require.Equal(t, "parallel", env["DISPATCH_WEB_SEARCH_KIND"])
+			require.Equal(t, webSearchEndpoint, env["DISPATCH_WEB_SEARCH_ENDPOINT"])
+			require.Equal(t, webSearchKeyDirectory+"/key", env["DISPATCH_WEB_SEARCH_KEY_FILE"])
+			template := deploymentPodTemplate(t, m, role)
+			require.Equal(t, map[string]any{"name": "web-search-key", "csi": map[string]any{
+				"driver": "secrets-store-gke.csi.k8s.io", "readOnly": true,
+				"volumeAttributes": map[string]any{"secretProviderClass": roleDispatchName + "-web-search-key"},
+			}}, podVolumes(t, template)["web-search-key"])
+			require.Equal(t, map[string]any{"name": "web-search-key", "mountPath": webSearchKeyDirectory, "readOnly": true},
+				mountAt(t, podContainer(t, template, "envoy-dispatch"), webSearchKeyDirectory))
+			require.Contains(t, m.Named(t, deploymentType, role).RPC.GetDependencies(), grantURN)
+		})
+	}
+	listener := deploymentPodTemplate(t, m, roleDispatchName+"-listener")
+	for _, name := range webSearchEnv {
+		require.NotContains(t, containerEnv(t, podContainer(t, listener, "envoy-listener")), name, "the listener searches nothing")
+	}
+	for _, other := range []string{roleDispatchName + "-listener", roleDispatchName + "-tailnet"} {
+		require.NotContains(t, m.Named(t, deploymentType, other).RPC.GetDependencies(), grantURN, "%s mounts no web search key", other)
+	}
+}
+
 func TestDispatchRendersAWebSearchKindThatNeedsNoKey(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
