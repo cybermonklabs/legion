@@ -254,8 +254,8 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 			if pass == optionalMarks && buckets[bucket] {
 				continue
 			}
-			index, complete, err := c.Objects.readCandidateIndex(ctx, bucket, repo, id, engine)
 			readAt := time.Now().UnixMilli()
+			index, complete, err := c.Objects.readCandidateIndex(ctx, bucket, repo, id, engine)
 			if errors.Is(err, storage.ErrObjectNotExist) && !buckets[bucket] {
 				continue
 			}
