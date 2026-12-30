@@ -129,18 +129,7 @@ func readCopyIDSchema(ctx context.Context, pool *store.Pool) (*copyIDSchema, err
 	}); err != nil {
 		return nil, fmt.Errorf("read the owner columns: %w", err)
 	}
-	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
-		rule := copyRules[table]
-		if present[table] == nil {
-			continue
-		}
-		if rule.Table == copyRuleReplicate || rule.Table == copyRuleGlobal {
-			for _, column := range []string{rule.ProjectKeyCol, rule.IssueKeyCol} {
-				if column != "" && !present[table][column] {
-					return nil, fmt.Errorf("read the owner columns: missing declared owner %s.%s", table, column)
-				}
-			}
-		}
+	for table, rule := range copyRules {
 		add(s.projectCols, table, rule.ProjectKeyCol)
 		add(s.issueCols, table, rule.IssueKeyCol)
 	}
