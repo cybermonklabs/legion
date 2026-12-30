@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -341,7 +342,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	slog.Info("dispatch: GitHub account linked", "email", email, "github_user_id", user.ID, "origin", flow.Origin)
-	core.WriteJSON(w, http.StatusOK, okAnswer{OK: true})
+	routing.WriteJSON(w, http.StatusOK, okAnswer{OK: true})
 }
 
 func (r *router) githubLinkInFlight(req *http.Request, signed string) (githubLinkFlow, bool) {

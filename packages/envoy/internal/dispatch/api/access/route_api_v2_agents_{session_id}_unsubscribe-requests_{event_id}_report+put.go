@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/agents/{session_id}/unsubscribe-requests/{event_id}/report", Caller: core.CallerRule{Kind: core.CallerNamedSessionForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOwnForAPI,
+		Method: http.MethodPut, Pattern: "/agents/{session_id}/unsubscribe-requests/{event_id}/report", Caller: routing.Caller{Kind: routing.CallerNamedSession}, Versions: routing.OnlyV2,
+		Sight: routing.SightOwn,
 		Description: "The session's own program reports that it carried out one unsubscribe request, so the request is " +
 			"open no longer: event_id is the one GET /api/v2/agents/{session_id}/unsubscribe-requests answers. Appends " +
 			"subscription.removed with reported true on the issue or the document the request is about, which the " +
@@ -22,10 +23,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session, or of an event that is no unsubscribe request. A session_id that is no session id is 400 " +
 			"INVALID_SESSION_ID.",
 		Handler:  (&Server{Server: s}).putUnsubscribeRequestReportV2,
-		Resource: "report", Kind: core.KindSingletonForAPI, Key: "{event_id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
+		Resource: "report", Kind: routing.KindSingleton, Key: "{event_id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusNoContent},
-		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
+		Scope: routing.ScopeSession, SessionPath: "session_id",
 		NoCommand: "program-only:unsubscribe-requests",
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.SessionIDMalformedRefusal, unsubscribeRequestMissingRefusal,

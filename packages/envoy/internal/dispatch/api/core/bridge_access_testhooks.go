@@ -165,7 +165,7 @@ type RefusedBatchFieldsForTest struct {
 
 const RelationParentForTest = relationParent
 
-type RouteAnswerForTest = RouteAnswer
+
 
 func RuleCallerSessionForTest(v *RuleCaller) string { return v.Session }
 
@@ -191,17 +191,17 @@ func SessionRecordsOrderForTest(v *sessionRecords) *list.List { return &v.order 
 
 var SessionRecordsRememberForTest = (*sessionRecords).remember
 
-type SightClassForTest = SightClassForAPI
 
-const SightDeploymentForTest = SightDeploymentForAPI
 
-const SightOwnForTest = SightOwnForAPI
+
+
+
 
 func SightRowNounForTest(v *sightRow) string { return v.noun }
 
 func SightRowValueForTest(v *sightRow) string { return v.value }
 
-const SightUntilPrivateForTest = SightUntilPrivateForAPI
+
 
 var SpecFormAnswerForForTest = SpecFormAnswerFor
 
@@ -217,4 +217,4 @@ var VerifyServiceTokenForTest = verifyServiceToken
 
 var WriteBlockedByForTest = writeBlockedBy
 
-type WriteScopeForTest = writeScope
+

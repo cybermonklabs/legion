@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -212,7 +213,7 @@ type goingCatalogueBody struct {
 
 func (s *Server) getGoingCatalogue(w http.ResponseWriter, r *http.Request) {
 	actions := s.Going.Actions()
-	core.WriteJSON(w, http.StatusOK, goingCatalogueBody{Total: len(actions), Actions: actions})
+	routing.WriteJSON(w, http.StatusOK, goingCatalogueBody{Total: len(actions), Actions: actions})
 }
 
 func goingActionsV2(catalogue core.GoingCatalogue) []core.GoingActionV2 {

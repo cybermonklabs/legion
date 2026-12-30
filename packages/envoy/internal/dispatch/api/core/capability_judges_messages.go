@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -44,7 +45,7 @@ func (s *Server) JudgeMessageCreate(ctx context.Context, q Queryer, caller RuleC
 		return nil, err
 	}
 	if parent.ID != "" {
-		if err := originalReferenceReadable(ctx, q, caller, ProjectPathMessageForAPI, StepPath{"id": parent.ID}); err != nil {
+		if err := originalReferenceReadable(ctx, q, caller, routing.ProjectPathMessage, StepPath{"id": parent.ID}); err != nil {
 			return nil, err
 		}
 	}

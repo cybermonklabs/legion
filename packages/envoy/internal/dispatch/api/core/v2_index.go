@@ -1,5 +1,7 @@
 package core
 
+import "github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+
 type RouteIndexV2Entry struct {
 	Method       string              `json:"method"`
 	Path         string              `json:"path"`
@@ -10,15 +12,12 @@ type RouteIndexV2Entry struct {
 	Kind         string              `json:"kind"`
 	Key          string              `json:"key"`
 	TimeFields   []string            `json:"time_fields"`
-	Position     *RouteIndexPosition `json:"position"`
+	Position     *routing.RouteIndexPosition `json:"position"`
 	List         *RouteIndexList     `json:"list"`
 	CrossProject bool                `json:"cross_project"`
 }
 
-type RouteIndexPosition struct {
-	Field string `json:"field"`
-	Type  string `json:"type"`
-}
+
 
 type RouteIndexList struct {
 	DefaultLimit *int `json:"default_limit"`
@@ -26,11 +25,11 @@ type RouteIndexList struct {
 	MinLimit     int  `json:"min_limit"`
 }
 
-func RouteIndexPositionOf(route ApiRoute) *RouteIndexPosition {
-	if route.Position == (PositionField{}) {
+func RouteIndexPositionOf(route ApiRoute) *routing.RouteIndexPosition {
+	if route.Position == (routing.PositionField{}) {
 		return nil
 	}
-	return &RouteIndexPosition{Field: route.Position.Field, Type: string(route.Position.Type)}
+	return &routing.RouteIndexPosition{Field: route.Position.Field, Type: string(route.Position.Type)}
 }
 
 func RouteIndexListOf(route ApiRoute) *RouteIndexList {

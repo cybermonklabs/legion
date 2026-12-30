@@ -48,8 +48,6 @@ var AllowedStepForTest = allowedStep
 
 type AskRewriteRunForTest = askRewriteRun
 
-const BodyNoneForTest = bodyNone
-
 var BuildGoingCatalogueForTest = buildGoingCatalogue
 
 var CallerHeaderValueForTest = callerHeaderValue

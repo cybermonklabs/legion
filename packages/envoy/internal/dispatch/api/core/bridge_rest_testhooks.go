@@ -26,7 +26,7 @@ const CheckWhenDefaultBranchForTest = CheckWhenDefaultBranch
 
 var ChooseGoingRouteForTest = ChooseGoingRoute
 
-type CliBindingForTest = CliBinding
+
 
 var CommandUUIDForTest = CommandUUID
 
@@ -36,7 +36,7 @@ func CommitUnknownErrorErrForTest(v *CommitUnknownError) error { return v.Err }
 
 type CommitUnknownErrorForTest = CommitUnknownError
 
-type DataCheckForTest = dataCheck
+
 
 var DecodedV2ForTest = DecodedV2
 
@@ -46,7 +46,7 @@ const DefinitionAgentUnansweredForTest = definitionAgentUnanswered
 
 const DefinitionDefinedForTest = DefinitionDefined
 
-const DelegationResolveForTest = DelegationResolveForAPI
+
 
 var DuplicateNamesAnotherIssueForTest = duplicateNamesAnotherIssue
 
@@ -186,7 +186,7 @@ func RuleStepPathForTest(v *RuleStep) PathValues { return v.Path }
 
 var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
 
-const ScopeProjectInBodyForTest = ScopeProjectInBodyForAPI
+
 
 var ScopedMessageReplyChainsQueryForTest = scopedMessageReplyChainsQuery
 

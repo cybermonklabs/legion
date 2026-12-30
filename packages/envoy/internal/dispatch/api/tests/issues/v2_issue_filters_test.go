@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -2552,7 +2553,7 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 					q = f.query + "&" + q
 				}
 				resp := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, route.path+"?"+q, nil, corpus.Owner)
-				var body core.QueryKeyUnknownBody
+				var body routing.QueryKeyUnknownBody
 				if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
 					t.Fatalf("decode as_of refusal: %v body=%s", err, resp.Body.String())
 				}

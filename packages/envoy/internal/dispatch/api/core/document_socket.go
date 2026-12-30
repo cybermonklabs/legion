@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const DocumentSocketPattern = "/ws/doc/{room}"
@@ -33,7 +34,7 @@ func (s *Server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 	}
 	broker := s.RefuseLimitedToken(SocketRoute(DocumentSocketPattern), admit)
 	present := SocketRoute(DocumentSocketPattern)
-	present.Read = ReadEntry{Writes: ReadWritesNothingForAPI, AsOf: AsOfNoHistoryForAPI}
+	present.Read = routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}
 	personal := s.RefuseLimitedToken(present, admit)
 	return func(w http.ResponseWriter, r *http.Request) {
 		kind, _ := s.CredentialOf(r)

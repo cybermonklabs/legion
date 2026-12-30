@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -128,7 +129,7 @@ func (s *Server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 	if len(events) != 0 {
 		s.Publish(ctx, events...)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func(*runReportWrite) (any, error)) (any, []model.Event, error) {
@@ -1348,7 +1349,7 @@ func (s *Server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 		}
 		receipt = *point.Answer
 	}
-	core.WriteJSON(w, http.StatusOK, receipt)
+	routing.WriteJSON(w, http.StatusOK, receipt)
 }
 
 func checkReportReplayBinding(ctx context.Context, pool *store.Pool, input report.Submission, receipt report.Receipt) error {

@@ -27,47 +27,49 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func sightWalkWant(route core.ApiRouteForTest, login string, hiddenPrivate bool) (refused bool) {
 	switch route.Sight {
-	case core.SightProjectSettingsForTest:
+	case routing.SightProjectSettings:
 		if login == apitest.SightRestricted {
 			return true
 		}
 		fallthrough
-	case core.SightPathForTest:
-		if route.ProjectOf == core.ProjectPathSessionForTest {
+	case routing.SightPath:
+		if route.ProjectOf == routing.ProjectPathSession {
 			return hiddenPrivate || login == apitest.SightRestricted
 		}
 		return login != apitest.SightControl && (hiddenPrivate || login == apitest.SightRestricted)
-	case core.SightUntilPrivateForTest:
+	case routing.SightUntilPrivate:
 		return login == apitest.SightRestricted
-	case core.SightOpenOnlyForTest:
+	case routing.SightOpenOnly:
 		return login == apitest.SightRestricted
 	}
 	return false
 }
 
-func refusesEveryBrowser(rule core.CallerRuleForTest) bool {
+func refusesEveryBrowser(rule routing.Caller) bool {
 	switch rule.Kind {
-	case core.CallerBearerForTest, core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerProjectRepositoryReaderForTest, core.CallerServiceAloneForTest,
-		core.CallerIssuePlanForTest, core.CallerNoticeDaemonForTest:
+	case routing.CallerBearer, routing.CallerLegionDaemon, routing.CallerRoleHolderDaemon, routing.CallerProjectRepositoryReader, routing.CallerServiceAlone,
+		routing.CallerIssuePlan, routing.CallerNoticeDaemon:
 		return true
 	}
 	return false
 }
 
 func answersEveryBrowserItsRule(route core.ApiRouteForTest) bool {
-	return refusesEveryBrowser(route.Caller) || route.Sight == core.SightPathForTest && core.CallerKindFactsBrowserLateOfForTest(core.CallerKindFactsOfForTest(route.Caller.Kind))
+	return refusesEveryBrowser(route.Caller) || route.Sight == routing.SightPath && core.CallerKindFactsBrowserLateOfForTest(core.CallerKindFactsOfForTest(route.Caller.Kind))
 }
 
-func refusesEveryBrowserLate(rule core.CallerRuleForTest) bool {
+func refusesEveryBrowserLate(rule routing.Caller) bool {
 	switch rule.Kind {
-	case core.CallerFenceRaiserForTest:
+	case routing.CallerFenceRaiser:
 		return true
-	case core.CallerExclusionRosterReaderForTest, core.CallerAccessAccountForTest, core.CallerAdminForTest, core.CallerAdminApproveForTest, core.CallerSessionMoveConsumerForTest, core.CallerBoxSessionForTest,
-		core.CallerProvenSessionForTest, core.CallerPrivacyStoreForTest, core.CallerNamedSessionForTest, core.CallerWorkflowWaitSessionForTest:
+	case routing.CallerExclusionRosterReader, routing.CallerAccessAccount, routing.CallerAdmin, routing.CallerAdminApprove, routing.CallerSessionMoveConsumer, routing.CallerBoxSession,
+		routing.CallerProvenSession, routing.CallerPrivacyStore, routing.CallerNamedSession, routing.CallerWorkflowWaitSession:
 		return true
 	}
 	return false
@@ -141,18 +143,18 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						continue
 					}
 					switch {
-					case refused && short && route.Sight == core.SightPathForTest:
+					case refused && short && route.Sight == routing.SightPath:
 						if runs != 0 || response.Code != http.StatusNotFound {
 							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want the 404 of an id nobody holds",
 								name, path, login, runs, response.Code, response.Body.String())
 						}
-					case refused && route.Sight == core.SightPathForTest && api.ServerHeldByTheHiddenTargetCheckForTest(fixture.Rig.Served, route):
+					case refused && route.Sight == routing.SightPath && api.ServerHeldByTheHiddenTargetCheckForTest(fixture.Rig.Served, route):
 						// The hidden-target check outside the gate (withinSeenTarget) is the one check
 						if runs != 0 && !marked || testserver.RefusedByTheGate(route, response) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the hidden-target check's answer of a missing row",
 								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
 						}
-					case refused && route.Sight == core.SightProjectSettingsForTest && login == apitest.SightRestricted:
+					case refused && route.Sight == routing.SightProjectSettings && login == apitest.SightRestricted:
 						if runs != 0 || response.Code != http.StatusForbidden || apitest.GateRefusalOf(response).Code != apicode.RestrictedMember.Name() {
 							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want 403 RESTRICTED_MEMBER",
 								name, path, login, runs, response.Code, response.Body.String())
@@ -165,8 +167,8 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					case testserver.RefusedByTheGate(route, response):
 						t.Errorf("%s (%s) at %s as %s: the gate refused it (%d %s); want it passed on",
 							name, route.Sight, path, login, response.Code, response.Body.String())
-					case hiddenPrivate && login == apitest.SightOutsider && route.Sight == core.SightUntilPrivateForTest &&
-						testserver.DocumentPathOf(route) == core.ProjectPathArtifactForTest && !strings.Contains(route.Pattern, "{kind}"):
+					case hiddenPrivate && login == apitest.SightOutsider && route.Sight == routing.SightUntilPrivate &&
+						testserver.DocumentPathOf(route) == routing.ProjectPathArtifact && !strings.Contains(route.Pattern, "{kind}"):
 						// route the gate does not hold (withinSeenDocument) answers a document it
 						byID := api.ReadsDocumentByIDForTest(route, api.DocumentRowOfForTest(route))
 						if byID && (runs != 1 || !marked) || !byID && (runs != 0 || response.Code != http.StatusNotFound) {
@@ -228,7 +230,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	}
 	body := map[string]any{"body": "A write that reaches nothing."}
 	admitsABearerAlone := func(route core.ApiRouteForTest) bool {
-		return api.CallerRuleAuthForTest(route.Caller) == "bearer" && route.Sight == core.SightPathForTest
+		return api.CallerRuleAuthForTest(route.Caller) == "bearer" && route.Sight == routing.SightPath
 	}
 	visits := apptest.VisitsOf(t, api.ServerDepsForTest(fixture.Rig.Served).TestHooks.Enabled, admitsABearerAlone)
 	bearerOnly := 0
@@ -330,7 +332,7 @@ func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
 		key := uuid.NewString()
 		hidden := f.KeyedWrite(write.method, at(f.Hidden.Issue), write.undecodable, key, apitest.SightOutsider)
 		missing := f.KeyedWrite(write.method, at(apitest.SightHidden+"-1999999999"), write.undecodable, uuid.NewString(), apitest.SightOutsider)
-		gateCode, _, _ := apirefusal.VersionPair(apirefusal.V2, apicode.IssueNotFound)
+		gateCode, _, _ := apirefusal.VersionPair(refusalform.V2, apicode.IssueNotFound)
 		answered, want := hidden.Code == http.StatusNotFound && apitest.GateRefusalOf(hidden).Code == gateCode, "the gate's 404"
 		if !write.gate {
 			answered, want = hidden.Code == http.StatusBadRequest, "the decoder's 400"
@@ -404,56 +406,56 @@ func TestAPrefixOfAHiddenRowMatchesNothing(t *testing.T) {
 // row that breaks it, and to a row of the same shape that keeps it.
 func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 	t.Parallel()
-	row := func(method, pattern string, caller core.CallerKindForTest, scope core.WriteScopeForTest, sight core.SightClassForTest) core.ApiRouteForTest {
-		return api.MountRowForTest(core.RouteRowForTest{Method: method, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: caller}, Scope: scope, Sight: sight, Versions: core.OnlyV2ForTest})[0]
+	row := func(method, pattern string, caller routing.CallerKind, scope routing.WriteScope, sight routing.SightClass) core.ApiRouteForTest {
+		return api.MountRowForTest(core.RouteRowForTest{Method: method, Pattern: pattern, Caller: routing.Caller{Kind: caller}, Scope: scope, Sight: sight, Versions: routing.OnlyV2})[0]
 	}
 	session := func(route core.ApiRouteForTest) core.ApiRouteForTest {
-		route.ProjectOf = core.ProjectPathSessionForTest
+		route.ProjectOf = routing.ProjectPathSession
 		return route
 	}
 	reach := func(pattern string, admins bool) core.ApiRouteForTest {
-		return api.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Sight: core.SightPathForTest,
-			AdminsReach: admins, AccessAccountsReach: !admins, Versions: core.OnlyV2ForTest})[0]
+		return api.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: pattern, Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath,
+			AdminsReach: admins, AccessAccountsReach: !admins, Versions: routing.OnlyV2})[0]
 	}
-	privacyReach := func(method, pattern string, caller core.CallerKindForTest) core.ApiRouteForTest {
-		return api.MountRowForTest(core.RouteRowForTest{Method: method, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: caller}, Sight: core.SightPathForTest,
-			PrivacyStoresReach: true, Versions: core.OnlyV2ForTest})[0]
+	privacyReach := func(method, pattern string, caller routing.CallerKind) core.ApiRouteForTest {
+		return api.MountRowForTest(core.RouteRowForTest{Method: method, Pattern: pattern, Caller: routing.Caller{Kind: caller}, Sight: routing.SightPath,
+			PrivacyStoresReach: true, Versions: routing.OnlyV2})[0]
 	}
 	for _, rule := range []struct {
 		name          string
 		breaks, keeps core.ApiRouteForTest
 		says          string
 	}{
-		{"a row states a class", row(http.MethodGet, "/widgets", core.CallerSignedInForTest, "", api.SightUnsetForTest),
-			row(http.MethodGet, "/widgets", core.CallerSignedInForTest, "", core.SightUntilPrivateForTest), "no sight class"},
-		{"a path row's path names a row", row(http.MethodGet, "/widgets/{id}", core.CallerSignedInForTest, "", core.SightPathForTest),
-			row(http.MethodGet, "/issues/{key}/widgets", core.CallerSignedInForTest, "", core.SightPathForTest), "names no row"},
-		{"a public row reads no project's row", row(http.MethodGet, "/widgets", core.CallerNoneForTest, "", core.SightOwnForTest),
-			row(http.MethodGet, "/widgets", core.CallerNoneForTest, "", core.SightDeploymentForTest), "a public route"},
-		{"a project's write holds its row", row(http.MethodPost, "/issues/{key}/widgets", core.CallerSignedInForTest, core.ScopeProjectForTest, core.SightFilteredForTest),
-			row(http.MethodPost, "/issues/{key}/widgets", core.CallerSignedInForTest, core.ScopeProjectForTest, core.SightPathForTest), "a project's write"},
-		{"a project's write is held by no until-private class", row(http.MethodPost, "/issues/{key}/widgets", core.CallerSignedInForTest, core.ScopeProjectForTest, core.SightUntilPrivateForTest),
-			row(http.MethodPost, "/issues/{key}/widgets", core.CallerSignedInForTest, core.ScopeProjectForTest, core.SightPathForTest), "a project's write states sightUntilPrivate"},
-		{"an own row reads no project's row", row(http.MethodGet, "/comments/{id}/widgets", core.CallerSignedInForTest, "", core.SightOwnForTest),
-			row(http.MethodGet, "/me/widgets", core.CallerSignedInForTest, "", core.SightOwnForTest), "its path names a project's row"},
-		{"an open-only row names no row", session(row(http.MethodPost, "/agents/{session_id}/artifacts", core.CallerSignedInForTest, core.ScopeSessionForTest, core.SightOpenOnlyForTest)),
-			session(row(http.MethodPost, "/agents/{session_id}/artifacts", core.CallerSignedInForTest, core.ScopeSessionForTest, core.SightPathForTest)), "which sightOpenOnly serves"},
-		{"a filtered row names no row", row(http.MethodGet, "/comments/{id}/widgets", core.CallerSignedInForTest, "", core.SightFilteredForTest),
-			row(http.MethodGet, "/comments/{id}/widgets", core.CallerSignedInForTest, "", core.SightPathForTest), "which sightFiltered serves"},
+		{"a row states a class", row(http.MethodGet, "/widgets", routing.CallerSignedIn, "", routing.SightUnset),
+			row(http.MethodGet, "/widgets", routing.CallerSignedIn, "", routing.SightUntilPrivate), "no sight class"},
+		{"a path row's path names a row", row(http.MethodGet, "/widgets/{id}", routing.CallerSignedIn, "", routing.SightPath),
+			row(http.MethodGet, "/issues/{key}/widgets", routing.CallerSignedIn, "", routing.SightPath), "names no row"},
+		{"a public row reads no project's row", row(http.MethodGet, "/widgets", routing.CallerNone, "", routing.SightOwn),
+			row(http.MethodGet, "/widgets", routing.CallerNone, "", routing.SightDeployment), "a public route"},
+		{"a project's write holds its row", row(http.MethodPost, "/issues/{key}/widgets", routing.CallerSignedIn, routing.ScopeProject, routing.SightFiltered),
+			row(http.MethodPost, "/issues/{key}/widgets", routing.CallerSignedIn, routing.ScopeProject, routing.SightPath), "a project's write"},
+		{"a project's write is held by no until-private class", row(http.MethodPost, "/issues/{key}/widgets", routing.CallerSignedIn, routing.ScopeProject, routing.SightUntilPrivate),
+			row(http.MethodPost, "/issues/{key}/widgets", routing.CallerSignedIn, routing.ScopeProject, routing.SightPath), "a project's write states sightUntilPrivate"},
+		{"an own row reads no project's row", row(http.MethodGet, "/comments/{id}/widgets", routing.CallerSignedIn, "", routing.SightOwn),
+			row(http.MethodGet, "/me/widgets", routing.CallerSignedIn, "", routing.SightOwn), "its path names a project's row"},
+		{"an open-only row names no row", session(row(http.MethodPost, "/agents/{session_id}/artifacts", routing.CallerSignedIn, routing.ScopeSession, routing.SightOpenOnly)),
+			session(row(http.MethodPost, "/agents/{session_id}/artifacts", routing.CallerSignedIn, routing.ScopeSession, routing.SightPath)), "which sightOpenOnly serves"},
+		{"a filtered row names no row", row(http.MethodGet, "/comments/{id}/widgets", routing.CallerSignedIn, "", routing.SightFiltered),
+			row(http.MethodGet, "/comments/{id}/widgets", routing.CallerSignedIn, "", routing.SightPath), "which sightFiltered serves"},
 		{"an administrator reaches a project's access record alone", reach("/projects/{key}/issues", true),
 			reach("/projects/{key}/access", true), "this route is not a project's access record"},
 		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
 			reach("/projects/{key}/membership", false), "this route is not a project's membership answer"},
-		{"a privacy store reaches only privacy-state routes", privacyReach(http.MethodGet, "/projects/{key}/issues", core.CallerPrivacyStoreForTest),
-			privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
-		{"only a privacy store's caller kind reaches privacy-state routes", privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, core.CallerSignedInForTest),
-			privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
-		{"a privacy store writes no privacy state", privacyReach(http.MethodPut, core.ProjectPrivacyStatePatternForTest, core.CallerPrivacyStoreForTest),
-			privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
-		{"a privacy store reads no acknowledgement", privacyReach(http.MethodGet, core.ProjectPrivacyAckPatternForTest, core.CallerPrivacyStoreForTest),
-			privacyReach(http.MethodPut, core.ProjectPrivacyAckPatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
-		{"a row with no method and another path reaches nothing", privacyReach("", "/projects/{key}/issues", core.CallerPrivacyStoreForTest),
-			privacyReach(http.MethodPut, core.ProjectPrivacyAckPatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
+		{"a privacy store reaches only privacy-state routes", privacyReach(http.MethodGet, "/projects/{key}/issues", routing.CallerPrivacyStore),
+			privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, routing.CallerPrivacyStore), "PrivacyStoresReach is permitted only"},
+		{"only a privacy store's caller kind reaches privacy-state routes", privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, routing.CallerSignedIn),
+			privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, routing.CallerPrivacyStore), "PrivacyStoresReach is permitted only"},
+		{"a privacy store writes no privacy state", privacyReach(http.MethodPut, core.ProjectPrivacyStatePatternForTest, routing.CallerPrivacyStore),
+			privacyReach(http.MethodGet, core.ProjectPrivacyStatePatternForTest, routing.CallerPrivacyStore), "PrivacyStoresReach is permitted only"},
+		{"a privacy store reads no acknowledgement", privacyReach(http.MethodGet, core.ProjectPrivacyAckPatternForTest, routing.CallerPrivacyStore),
+			privacyReach(http.MethodPut, core.ProjectPrivacyAckPatternForTest, routing.CallerPrivacyStore), "PrivacyStoresReach is permitted only"},
+		{"a row with no method and another path reaches nothing", privacyReach("", "/projects/{key}/issues", routing.CallerPrivacyStore),
+			privacyReach(http.MethodPut, core.ProjectPrivacyAckPatternForTest, routing.CallerPrivacyStore), "PrivacyStoresReach is permitted only"},
 	} {
 		if refused := api.SightClassRefusalsForTest([]core.ApiRouteForTest{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
 			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)
@@ -483,7 +485,7 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 }
 
 func readsTheViewer(route core.ApiRouteForTest) bool {
-	return route.Sight != core.SightOwnForTest && route.Sight != core.SightDeploymentForTest && route.Caller.Kind != core.CallerBearerForTest
+	return route.Sight != routing.SightOwn && route.Sight != routing.SightDeployment && route.Caller.Kind != routing.CallerBearer
 }
 
 // TestTheGateRefusesACallerWhoseLookupFails: every row of the table whose class reads the caller's
@@ -499,7 +501,7 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 	apitest.CreateArtifactIssue(t, handler)
 	flaky := &testserver.FlakyIdentity{Inner: api.ServerDepsForTest(served).Identity}
 	api.ServerDepsForTest(served).Identity = flaky
-	refusedBy := map[core.SightClassForTest]int{}
+	refusedBy := map[routing.SightClass]int{}
 	visits := apptest.VisitsOf(t, true, readsTheViewer)
 	for _, route := range apptest.ReadOnlyTable() {
 		if !readsTheViewer(route) {
@@ -537,7 +539,7 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 			refusedBy[route.Sight]++
 		}
 	}
-	for _, class := range []core.SightClassForTest{core.SightPathForTest, core.SightFilteredForTest, core.SightOpenOnlyForTest, core.SightUntilPrivateForTest} {
+	for _, class := range []routing.SightClass{routing.SightPath, routing.SightFiltered, routing.SightOpenOnly, routing.SightUntilPrivate} {
 		if refusedBy[class] == 0 {
 			t.Errorf("no %s row answered the lookup's 503 SIGNIN_UNAVAILABLE, so the walk shows nothing of that arm: %v", class, refusedBy)
 		}
@@ -559,7 +561,7 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	apitest.CreateArtifactIssue(t, handler)
 	nobody := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}})
-	classes := map[core.SightClassForTest]int{}
+	classes := map[routing.SightClass]int{}
 	visits := apptest.VisitsOf(t, true, readsTheViewer)
 	for _, route := range apptest.ReadOnlyTable() {
 		if !readsTheViewer(route) {
@@ -600,7 +602,7 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 				name, route.Sight, path, response.Code, response.Body.String(), apicode.NoIdentity.Name(), apicode.OAuthScopeRequired.Name())
 		}
 	}
-	for _, class := range []core.SightClassForTest{core.SightPathForTest, core.SightFilteredForTest, core.SightOpenOnlyForTest, core.SightUntilPrivateForTest} {
+	for _, class := range []routing.SightClass{routing.SightPath, routing.SightFiltered, routing.SightOpenOnly, routing.SightUntilPrivate} {
 		if classes[class] == 0 {
 			t.Errorf("no %s row answered the gate's 401 NO_IDENTITY, so the walk shows nothing of that arm: %v", class, classes)
 		}

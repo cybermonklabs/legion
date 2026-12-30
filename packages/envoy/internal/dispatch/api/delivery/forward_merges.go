@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -52,7 +53,7 @@ func (s *Server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 	}
 	notRead := func(reason string) {
 		answer.Reason = scrub(reason)
-		core.WriteJSON(w, http.StatusOK, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 	}
 	if s.Deps.ConflictWorker == nil {
 		notRead("the conflict worker is not configured")
@@ -92,7 +93,7 @@ func (s *Server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 	answer.ForwardMergeOnly = got.ForwardMergeOnly
 	answer.BaseMergesOnly = got.BaseMergesOnly
 	answer.ConflictMerges = got.ConflictMerges
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func forwardMergeWorkerReason(reason string) string {

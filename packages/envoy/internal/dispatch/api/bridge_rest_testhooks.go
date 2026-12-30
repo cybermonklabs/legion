@@ -40,8 +40,6 @@ type AskKitFieldsForTest struct {
 
 var BeginSuggestionPageForTest = beginSuggestionPage
 
-type BodyKindForTest = bodyKind
-
 type CallerWriterForTest = callerWriter
 
 var CliBindingStepsForTest = cliBindingSteps
@@ -126,8 +124,6 @@ func QueryKeyUnknownErrorKeyForTest(v *queryKeyUnknownError) string { return v.k
 const ReasonInputRefusedForTest = reasonInputRefused
 
 const ReasonTargetNotReadableForTest = reasonTargetNotReadable
-
-type RequestPartForTest = requestPart
 
 var RouteFromPolicyForTest = routeFromPolicy
 

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
@@ -29,7 +30,7 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 		mux := http.NewServeMux()
 		mux.HandleFunc(route.Method+" "+route.Pattern, func(_ http.ResponseWriter, r *http.Request) {
 			values = core.StepPathForTest{}
-			for _, name := range core.PatternWildcards(route.Pattern) {
+			for _, name := range routing.PatternWildcards(route.Pattern) {
 				values[name] = r.PathValue(name)
 			}
 		})

@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/nodes", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Method: http.MethodGet, Pattern: "/nodes", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightUntilPrivate,
 		Read:  s.DeclaredRead("GET /api/v1/people/{login}/nodes"),
 		Description: "The nodes of one person, newest first, read from the node and tuple store across projects: " +
 			"what they wrote and what reached a session of theirs. person=<login> names the person and is required " +
@@ -26,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"exists; the reader's own login lists the rows they may see. GET /api/v1/people/{login}/nodes answers " +
 			"the same rows under rows, and a 404 where this lists none for another login.",
 		Handler:  (&Server{Server: s}).listPersonNodesV2,
-		Resource: "nodes", Kind: core.KindCollectionForAPI, CrossProject: true,
+		Resource: "nodes", Kind: routing.KindCollection, CrossProject: true,
 		Query:    personNodesV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.PersonNode]{}},
 		Refusals: core.ListRefusals(core.QueryProjectMalformedRefusal),

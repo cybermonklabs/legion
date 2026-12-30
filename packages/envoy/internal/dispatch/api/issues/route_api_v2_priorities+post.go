@@ -8,12 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/priorities", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Method: http.MethodPost, Pattern: "/priorities", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightUntilPrivate,
 		Description: fmt.Sprintf("Write one priority, a bearer naming its session "+
 			"in actor: title is required, and a title with nothing in it or over %[1]d characters is 400 "+
 			"PRIORITY_INPUT. A body that names no id takes the title written as a slug (lowercase ASCII letters and "+
@@ -27,10 +28,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"PRIORITY_EXISTS. The new priority takes the last place of the order. A credential scoped to one project "+
 			"is refused, since a priority belongs to none. Answers 201 the priority.", contracts.IssueTitleMax, priorityIDMax),
 		Handler:  (&Server{Server: s}).createPriorityV2,
-		Resource: "priorities", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:     core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createPriorityInput{}},
+		Resource: "priorities", Kind: routing.KindCollection, Key: "{id}",
+		Body:     routing.RequestBody{Kind: routing.BodyJSON, Type: createPriorityInput{}},
 		Shape:    core.RouteShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},
-		Scope:    core.ScopeDeploymentForAPI,
+		Scope:    routing.ScopeDeployment,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, priorityInputRefusal, priorityIDHeldRefusal},
 	}
 })

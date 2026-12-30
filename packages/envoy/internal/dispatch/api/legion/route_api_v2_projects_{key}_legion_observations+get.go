@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/legion/observations", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/projects/{key}/legion/observations", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "Recorded Legion field changes, without calling a daemon or writing state. Stored history stays readable without a configured daemon. " +
 			"Required RFC3339 from and to select [from,to): from is inclusive, to exclusive, equal bounds select nothing, and reversed bounds are refused. " +
@@ -26,6 +27,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:    (&Server{Server: s}).listLegionObservations,
 		Query:      legionObservationsQuery{},
 		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[legionObservationItem]{}},
-		OfINFRA979: true,
+		Undecoded: true,
 	}
 })

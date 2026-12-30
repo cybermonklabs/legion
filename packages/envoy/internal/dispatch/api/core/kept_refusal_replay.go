@@ -7,9 +7,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
-func replayedAnswer(form apirefusal.Form, status int, stored []byte, kept *apirefusal.ProblemRepresentation) (body []byte, problem bool, err error) {
+func replayedAnswer(form refusalform.Form, status int, stored []byte, kept *apirefusal.ProblemRepresentation) (body []byte, problem bool, err error) {
 	if kept != nil {
 		restored, err := kept.Restore(status, stored)
 		if err != nil {
@@ -17,10 +18,10 @@ func replayedAnswer(form apirefusal.Form, status int, stored []byte, kept *apire
 		}
 		return restored, true, nil
 	}
-	if status/100 == 2 || form != apirefusal.V2Problem {
+	if status/100 == 2 || form != refusalform.V2Problem {
 		return stored, false, nil
 	}
-	var parsed apirefusal.ErrorBody
+	var parsed refusalform.ErrorBody
 	if json.Unmarshal(stored, &parsed) != nil || parsed.Code == "" {
 		return stored, false, nil
 	}
@@ -37,7 +38,7 @@ func withProblemInvocationSteps(stored []byte) []byte {
 	if err != nil {
 		return stored
 	}
-	plain, problem := apirefusal.InvocationStepsMember(apirefusal.V2), apirefusal.InvocationStepsMember(apirefusal.V2Problem)
+	plain, problem := refusalform.InvocationStepsMember(refusalform.V2), refusalform.InvocationStepsMember(refusalform.V2Problem)
 	held := slices.ContainsFunc(members, func(member apirefusal.Member) bool { return member.Name == problem })
 	restated := make([]apirefusal.Member, 0, len(members))
 	for _, member := range members {

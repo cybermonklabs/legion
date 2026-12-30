@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var RoutePostV1AgentsSessionIdArtifacts = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
-	Pattern: "/api/v1/agents/{session_id}/artifacts", ProjectOf: core.ProjectPathSessionForAPI,
-	Caller: core.CallerRule{Kind: core.CallerOwnSessionForAPI},
-	Sight:  core.SightPathForAPI,
+	Pattern: "/api/v1/agents/{session_id}/artifacts", ProjectOf: routing.ProjectPathSession,
+	Caller: routing.Caller{Kind: routing.CallerOwnSession},
+	Sight:  routing.SightPath,
 	Description: "Upload a file or image to an agent's conversation (multipart, as an issue upload, its kind read from " +
 		"its bytes): ref_key agent/<session_id>/<slug>, addressed " +
 		"dispatch://agent/<session_id>/artifact/<slug>. It holds files and images only: a markdown document " +
@@ -41,7 +42,7 @@ var RoutePostV1AgentsSessionIdArtifacts = core.DeclareRoute(core.RouteDecl{
 	Replay:     core.UploadReplayV1,
 	BodyLimit:  core.UploadBodyLimit,
 	Successor:  core.SuccessorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
-	WriteClass: core.ScopeSessionForAPI,
+	WriteClass: routing.ScopeSession,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: core.ArtifactUploadResponse{},
 		Request: core.JsonAgentArtifactUpload{}, Multipart: true,

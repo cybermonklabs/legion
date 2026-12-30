@@ -5,14 +5,26 @@ go_library(
     srcs = [
         "answer_writer.go",
         "body_checks.go",
+        "cli.go",
         "compare.go",
         "doc.go",
         "mount.go",
+        "patterns.go",
+        "policy.go",
         "query.go",
+        "read.go",
+        "schema.go",
+        "wire.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/routing",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/dispatchwire"],
+    deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/platform/absent",
+    ],
 )
 
 go_test(

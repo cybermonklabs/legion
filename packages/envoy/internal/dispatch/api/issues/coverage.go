@@ -3,8 +3,8 @@ package issues
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -25,5 +25,5 @@ func (s *Server) getIssueCoverage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees.Resolve()
-	core.WriteJSON(w, http.StatusOK, coverage)
+	routing.WriteJSON(w, http.StatusOK, coverage)
 }

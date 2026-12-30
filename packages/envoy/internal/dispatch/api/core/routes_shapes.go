@@ -9,26 +9,23 @@
 // struct would be a behaviour change, and is not this file's business.
 package core
 
-type StatusBody struct {
-	Status      int
-	Body        any
-	Advice      any
-	OtherAdvice []any
-}
+import "github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+
+
 
 type RouteShape struct {
 	Status             int
 	Response           any
 	Headers            map[string]string
 	Nullable           bool
-	Also               []RouteAnswer
+	Also               []routing.StatusBody
 	Request            any
 	OptionalRequest    bool
 	Multipart          bool
 	Params             any
 	Advice             any
 	OtherAdvice        []any
-	Refusals           []RouteAnswer
+	Refusals           []routing.StatusBody
 	Opaque             string
 	OpaqueContentTypes []string
 	OpaqueRequest      string

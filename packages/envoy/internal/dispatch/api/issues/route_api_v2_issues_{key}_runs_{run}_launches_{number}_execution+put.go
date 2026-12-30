@@ -12,19 +12,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}/execution", Caller: core.CallerRule{Kind: core.CallerTaskExecutionDaemonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}/execution", Caller: routing.Caller{Kind: routing.CallerTaskExecutionDaemon}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Record execution observations for an exact task launch, even after it retires. The proven executing daemon supplies " +
 			"the stored team run and binding ID. Outside task release requires distinct scope evidence: an exact stopped generation or a fenced launch that never started. " +
 			"Repeating the same observation succeeds; replacing it is refused.",
-		Handler: (&Server{Server: s}).putTaskLaunchExecution, Resource: "launch-execution", Kind: core.KindSingletonForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.LaunchExecution{}}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.LaunchExecutionReceipt{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoRequestKey: true, NoCommand: "program-only:launch-execution",
+		Handler: (&Server{Server: s}).putTaskLaunchExecution, Resource: "launch-execution", Kind: routing.KindSingleton,
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: report.LaunchExecution{}}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.LaunchExecutionReceipt{}},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, NoRequestKey: true, NoCommand: "program-only:launch-execution",
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal,
 			core.RunReportMissingRefusal, core.RunReportConflictRefusal},
 	}

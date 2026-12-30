@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const (
@@ -167,12 +168,12 @@ var digestFilterValues = map[string][2]string{
 	"include":       {"billing_owner_email", "steps"},
 }
 
-func queryFieldsOf(route core.ApiRouteForTest) map[string]core.QueryField {
+func queryFieldsOf(route core.ApiRouteForTest) map[string]routing.QueryField {
 	schema, err := core.CompileV2Query(route.Query)
 	if err != nil {
 		return nil
 	}
-	fields := map[string]core.QueryField{}
+	fields := map[string]routing.QueryField{}
 	for _, field := range schema.Fields {
 		fields[field.Key] = field
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -35,7 +36,7 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 	var brokerCalls atomic.Int32
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		brokerCalls.Add(1)
-		core.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		routing.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}))
 	testcleanup.Add(t, broker.Close)
 	configured := testserver.NewCredentialTestHandler(t, broker.URL)
@@ -308,7 +309,7 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 				decoder := json.NewDecoder(r.Body)
 				decoder.DisallowUnknownFields()
 				if err := decoder.Decode(input); err != nil {
-					core.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": code})
+					routing.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": code})
 					return
 				}
 				if r.Header.Get(wire.HeaderApproverBrowser) != "true" {
@@ -318,7 +319,7 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 				if dispatchSignIn {
 					answer["dispatch_scopes"] = []string{"person"}
 				}
-				core.WriteJSON(w, http.StatusOK, answer)
+				routing.WriteJSON(w, http.StatusOK, answer)
 			}))
 			testcleanup.Add(t, broker.Close)
 			handler := testserver.NewCredentialTestHandler(t, broker.URL)

@@ -22,24 +22,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const RecipientPreference = `return=representation; include="dispatch-recipients"`
+
 const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 
 const StoredWriteRecipients = StoredSuccessorValue + "write recipients"
 
-const WriteRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
-	"It is a write-time routing snapshot, not a delivery receipt. For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
-	"An event-bearing write by a limited member never claims the audience is complete. A known empty audience means nobody. " +
-	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
-	"For an array or bodiless success, Prefer: " + RecipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
-	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +
-	"Preference changes neither the write's idempotency identity nor its canonical recovery answer."
+
 
 type writeRecipientFields struct {
 	Recipients *model.WriteRecipients `json:"write_recipients,omitempty"`
@@ -133,7 +126,7 @@ func (w *WriteRecipientWriter) Unwrap() http.ResponseWriter { return w.ResponseW
 func wantsWriteRecipients(r *http.Request) bool {
 	for _, value := range r.Header.Values("Prefer") {
 		for _, preference := range strings.Split(value, ",") {
-			if strings.TrimSpace(preference) == RecipientPreference {
+			if strings.TrimSpace(preference) == routing.RecipientPreference {
 				return true
 			}
 		}
@@ -143,7 +136,7 @@ func wantsWriteRecipients(r *http.Request) bool {
 
 func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 	if status < 200 || status >= 300 {
-		WriteJSON(w.ResponseWriter, status, body)
+		routing.WriteJSON(w.ResponseWriter, status, body)
 		return
 	}
 	encoded, err := json.Marshal(body)
@@ -157,7 +150,7 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 			Recipients *model.WriteRecipients `json:"write_recipients"`
 		}
 		if json.Unmarshal(encoded, &hydrated) == nil && hydrated.Recipients != nil {
-			WriteJSON(w.ResponseWriter, status, body)
+			routing.WriteJSON(w.ResponseWriter, status, body)
 			return
 		}
 	}
@@ -169,7 +162,7 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 		if status == http.StatusNoContent {
 			w.ResponseWriter.WriteHeader(status)
 		} else {
-			WriteJSON(w.ResponseWriter, status, body)
+			routing.WriteJSON(w.ResponseWriter, status, body)
 		}
 		return
 	}
@@ -178,7 +171,7 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 		recipients.Known = false
 	}
 	if object {
-		WriteJSON(w.ResponseWriter, status, RecipientJSON{Body: encoded, Recipients: recipients})
+		routing.WriteJSON(w.ResponseWriter, status, RecipientJSON{Body: encoded, Recipients: recipients})
 		return
 	}
 	mergeWriteVary(w.Header(), []string{"Prefer"})
@@ -196,12 +189,12 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 		return
 	}
 	if preferred {
-		w.Header().Set("Preference-Applied", RecipientPreference)
+		w.Header().Set("Preference-Applied", routing.RecipientPreference)
 	}
 	if status == http.StatusNoContent {
 		status = http.StatusOK
 	}
-	WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: body, writeRecipientFields: writeRecipientFields{Recipients: recipients}})
+	routing.WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: body, writeRecipientFields: writeRecipientFields{Recipients: recipients}})
 }
 
 type RecipientJSON struct {
@@ -555,7 +548,7 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 			body = append(encoded, '\n')
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Del("Content-Length")
-			w.Header().Set("Preference-Applied", RecipientPreference)
+			w.Header().Set("Preference-Applied", routing.RecipientPreference)
 		}
 	}
 	w.WriteHeader(status)

@@ -5,12 +5,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/priorities", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Method: http.MethodGet, Pattern: "/priorities", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightUntilPrivate,
 		Read:  s.DeclaredRead("GET /api/v1/priorities"),
 		Description: fmt.Sprintf("The live priorities, in rank order: id, title, description (markdown of any "+
 			"length), owner, rank (its place in the one order), state live, and when and by whom it was made, each "+
@@ -30,11 +31,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"no by_project and no by_priority: the counts the navigation rail reads through GET "+
 			"/api/v1/priorities?summary=true.", priorityFaultRows),
 		Handler:  (&Server{Server: s}).listPrioritiesV2,
-		Resource: "priorities", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "priorities", Kind: routing.KindCollection, Key: "{id}",
 		CrossProject: true,
 		Query:        prioritiesV2Query{},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: prioritiesV2{}},
-		List:         core.ListBoundsForAPI{Default: core.DefaultListLimitForAPI, Max: core.MaxListLimitForAPI, Counts: true},
+		List:         routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true},
 		Refusals:     core.ListRefusals(),
 	}
 })

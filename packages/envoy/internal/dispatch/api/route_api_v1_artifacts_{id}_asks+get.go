@@ -8,13 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}/asks",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: "List a document's asks." +
 		" The state query accepts all, open or answered. Omit it to select all states. The document must not " +
 		"belong to an issue or to an agent conversation.",
@@ -22,8 +23,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&server{Server: apiMoveServer}).listDocumentAsks(arg0, arg1)
 	},
 	Successor:    core.SuccessorIs(http.MethodGet, "/artifacts/{id}/asks"),
-	ID:           &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route lists the document's asks that existed then, each at its newest state event at or before the cut."},
+	ID:           &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route lists the document's asks that existed then, each at its newest state event at or before the cut."},
 	Shape:        core.RouteShape{Status: http.StatusOK, Response: []displaymodel.ShapedAsk{}, Params: documents.ArtifactAsksQuery{}},
 	AbsentFields: asof.AskFields("/*"),
 })

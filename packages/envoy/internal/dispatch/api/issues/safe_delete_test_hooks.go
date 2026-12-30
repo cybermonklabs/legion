@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type testEventInput struct {
@@ -71,5 +72,5 @@ func (s *Server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(ctx, event)
-	core.WriteJSON(w, http.StatusCreated, event)
+	routing.WriteJSON(w, http.StatusCreated, event)
 }
