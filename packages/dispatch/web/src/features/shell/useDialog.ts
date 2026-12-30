@@ -24,7 +24,7 @@ import {
   focusOnPressLandingFrom,
   returnFromPlaceOf,
 } from "../../components/focus-place";
-import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
+import { dialogOwnsFocus } from "../../components/panel-nesting";
 import { selectionBarKeys } from "../threads/quote-reply";
 import { PanelShown } from "./KeptPanel";
 import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
@@ -247,9 +247,6 @@ function recordOpening(
   initialFocusRef: RefObject<HTMLElement | null> | undefined,
   focusesItself: boolean
 ): FocusRecord {
-  if (container !== null) {
-    tellPanelsDialogOpens(container);
-  }
   const active = document.activeElement;
   const before = container?.contains(active) === true ? opener : active;
   const record: FocusRecord = {
