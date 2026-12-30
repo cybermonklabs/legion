@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Live check of #16812: a cancelled step passes the cancel to Bazel.
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 BEP_DIR=${BEP_DIR:-${RUNNER_TEMP:?}/bazel-bep}
