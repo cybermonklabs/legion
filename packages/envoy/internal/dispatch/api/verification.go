@@ -12,12 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/verification"
 )
 
 type verificationQuery struct {
 	Repo   string `query:"repo" required:"true"`
-	Number int    `query:"number" required:"true" min:"1"`
+	Number int    `query:"number" required:"true" min:"1" max:"2147483647"`
 }
 
 type verificationV2 struct {
@@ -104,14 +105,21 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the stored head of %s#%d: %w", pr.Repo, pr.Number, err))
 		return
 	}
-	decision, err := verification.Decide(r.Context(), NewVerificationReader(s.Deps), *issue, pr)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	var visible bool
 	if err := pool.QueryRow(r.Context(), issueVisibleToViewer, *issue, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the visibility of %s: %w", *issue, err))
+		return
+	}
+	decision, err := verification.Decide(r.Context(), NewVerificationReader(s.Deps), *issue, pr)
+	if err != nil && !visible {
+		// A failed read's answer can name the issue's records; a caller who cannot see the project
+		// learns only that the decision failed.
+		s.Log().Error("dispatch: verification decision failed", "repo", pr.Repo, "number", pr.Number, "issue", *issue, "error", docs.LoggedFault(err))
+		core.WriteError(w, r, apicode.InternalError, "internal server error")
+		return
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, verificationV2Of(pr, *issue, decision, visible))

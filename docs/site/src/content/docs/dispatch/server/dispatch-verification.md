@@ -20,7 +20,7 @@ An entry does not change the merge window's approval settings.
 
 `GET /api/v2/verification?repo=<owner/name>&number=<n>` answers Dispatch verification's decision for a pull request at the head that Dispatch stores for it, and `dispatch verification --repo <owner/name> --pr <n>` prints it.
 Dispatch makes the decision for each read and stores it nowhere, so its `revision` is 0.
-The setting `DISPATCH_VERIFICATION` turns the route on: `on` serves it, and while the setting is unset or `off` the route answers `404 FEATURE_OFF` and reads nothing.
+The setting `DISPATCH_VERIFICATION` turns the route on: `on` serves it, and while the setting is unset or `off` the route answers `404 FEATURE_OFF` and reads no pull request, check or workflow record.
 Any other value refuses startup.
 The Dispatch component renders `DISPATCH_VERIFICATION=on` from its `verification` input.
 
@@ -30,6 +30,8 @@ A pull request with no open or merged stored head, or that no issue owns, answer
 
 The decision passes when nothing is missing.
 Each before-merge check that applies to the pull request needs a standing pass at the head, as the merge gate reads it.
+The stored head row places the pull request among its issue's heads, open or merged, with no filter by the merge bot's claim of the pull request, which filters only the merge gate's own read.
+That check read is read-only: it refreshes no stored head, and it asks GitHub only for a fact the stored records lack, such as when a merged pull request merged.
 A pass counts at the head only through a result recorded there: a new run, or an agent's carry from an earlier commit, whose commit the decision names in `carried.from`.
 This also holds after a merge of `main`.
 The acceptance step record must accept the head: the daemon's on a Legion pull request, the assignee's on any other.
@@ -39,6 +41,7 @@ On a Legion pull request the issue's design gate must also be open, and each tas
 Each counted record names its source: a check result its recording session and role, or its CI job and run; an attestation its task, step and session; the acceptance its writer and the session it acted through.
 Each missing item names what is missing, such as `the plan records no attesters for task a` or `no acceptance names #12`.
 To a caller who cannot see the issue's project, `issue` is null, each item gives its kind alone, and a counted item also its commit.
+A decision that fails to read answers that caller `500 INTERNAL` and no detail of the failure.
 
 ## Checks that prove no check
 

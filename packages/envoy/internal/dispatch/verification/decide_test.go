@@ -285,10 +285,18 @@ func TestDecideComparesANamedAttestationsReadHeadWithThePRsHead(t *testing.T) {
 	r := legionReader()
 	d := decide(t, r, headA)
 	wantMissing(t, d)
+	attested := 0
 	for _, record := range d.Counted {
-		if record.Kind == KindAttestation && record.Commit != headA {
+		if record.Kind != KindAttestation {
+			continue
+		}
+		attested++
+		if record.Commit != headA {
 			t.Fatalf("Decide counted %+v at %s, want read_head %s", record, record.Commit, headA)
 		}
+	}
+	if attested == 0 {
+		t.Fatalf("Decide counted %+v; want the named attestations counted at read_head %s", d.Counted, headA)
 	}
 	r.attestations[0].SourceHead, r.attestations[0].ReadHead = headA, other
 	wantMissing(t, decide(t, r, headA), "attestation: task impl: step 2 of task impl has no attestation record at aaaaaaaaaa")

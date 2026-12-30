@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// VerificationReader reads the records verification.Decide decides from. It reads the checks through
-// the merge gate's own read at the head, with no carry of a manual check's pass, and makes no
-// GitHub read and no conflict worker read.
+// VerificationReader reads the records verification.Decide decides from. It reads the checks with
+// the merge gate's own rules at the head, with no carry of a manual check's pass, and makes no
+// conflict worker read and no write.
 type VerificationReader struct {
 	gate *GateReader
 }
@@ -43,17 +43,19 @@ func (v *VerificationReader) DesignGateOpen(ctx context.Context, issueKey string
 }
 
 // Checks answers the issue's before-merge checks that apply to pr, each passing where the merge
-// gate reads a standing pass at pr.Head. A failed read of a check's evidence, which leaves the
-// gate's results unread, answers an error.
+// gate's rules read a standing pass at pr.Head. The stored head row, open or merged, places pr,
+// with no merge bot claim filter: the issue that the row or a link names owns pr here. A failed
+// read of a check's evidence, which leaves the gate's results unread, answers an error.
 func (v *VerificationReader) Checks(ctx context.Context, issueKey string, pr verification.PR) ([]verification.Check, error) {
-	body, gate, err := v.gate.checksAt(ctx, issueKey, pr.Head, pr.Repo, pr.Number)
+	body, gate, err := v.gate.verificationChecksAt(ctx, issueKey, pr.Head, pr.Repo, pr.Number)
 	if err != nil {
 		return nil, err
 	}
-	head, err := v.gate.headChecksOf(ctx, issueKey, pr.Head, pr.Repo, pr.Number, body.Checks, gate.Heads)
+	row, err := v.gate.storedGateHead(ctx, issueKey, pr.Repo, pr.Number, nil)
 	if err != nil {
 		return nil, err
 	}
+	head := headChecksAt(row, pr.Head, true, body.Checks)
 	results, unread := gateResultsOf(body.Checks, head.applicable, head.known, gate.CiOKAbsent)
 	if len(unread) > 0 {
 		return nil, fmt.Errorf("read check %s of %s at %s: %s", unread[0].Check, issueKey, pr.Head, unread[0].Cause())
@@ -66,7 +68,7 @@ func (v *VerificationReader) Checks(ctx context.Context, issueKey string, pr ver
 		check := verification.Check{ID: block.BlockID, Pass: !slices.Contains(results.Failing, block.BlockID),
 			State: string(block.PassStands.Answer), Reason: string(block.PassStands.Reason)}
 		if !head.known {
-			check.Reason = "the stored open head is " + orNoHead(head.row.HeadSHA)
+			check.Reason = "the stored head is " + orNoHead(head.row.HeadSHA)
 		}
 		if check.Pass {
 			check.Results = standingResults(block)

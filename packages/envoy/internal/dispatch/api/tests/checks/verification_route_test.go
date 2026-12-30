@@ -259,6 +259,98 @@ func TestTheVerificationRouteShowsAPrivateProjectAsTheCheckRunDoes(t *testing.T)
 	}
 }
 
+// TestTheVerificationRouteAnswersAFailedDecisionToAHiddenCallerWithNoDetail plants an element this
+// build cannot read in the Verification document of a private project's issue, so the decision's
+// check read fails. alice, who sees the project, reads that refusal; bob, a full member who cannot
+// see it, reads 500 INTERNAL, whose body holds none of alice's words.
+func TestTheVerificationRouteAnswersAFailedDecisionToAHiddenCallerWithNoDetail(t *testing.T) {
+	t.Parallel()
+	r := newGateRigWith(t, gateCheck, nil, func(options *testserver.TestServerOptions) { options.TestHooks = true })
+	api.ServerDepsForTest(r.served).Verification = true
+	ctx, pool := t.Context(), api.ServerDepsForTest(r.served).Store.Pool
+	if _, err := pool.Exec(ctx, `update projects set owner = 'alice', visibility = 'private' where key = 'GATE'`); err != nil {
+		t.Fatal(err)
+	}
+	artifact, held, err := api.ServerVerificationDocumentForTest(r.served, ctx, pool, r.issue, "")
+	if err != nil || !held {
+		t.Fatalf("read the Verification document of %s: held=%t, %v", r.issue, held, err)
+	}
+	if hook := apitest.DispatchRequest(t, r.handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/_test/newer-content", nil, "alice"); hook.Code >= 300 {
+		t.Fatalf("plant newer content: HTTP %d %s", hook.Code, hook.Body.String())
+	}
+	seen := verificationRequest(t, r.handler, "alice", r.repo, 70)
+	if seen.Code == http.StatusOK || apitest.ResponseCode(t, seen) == "INTERNAL" {
+		t.Fatalf("alice, who sees GATE: HTTP %d %s; want the failed read's own refusal", seen.Code, seen.Body.String())
+	}
+	var refusal struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(seen.Body.Bytes(), &refusal); err != nil || refusal.Error == "" {
+		t.Fatalf("decode alice's refusal %s: %v", seen.Body.String(), err)
+	}
+	hidden := verificationRequest(t, r.handler, "bob", r.repo, 70)
+	if hidden.Code != http.StatusInternalServerError || apitest.ResponseCode(t, hidden) != "INTERNAL" || strings.Contains(hidden.Body.String(), refusal.Error) {
+		t.Fatalf("bob, who does not see GATE: HTTP %d %s; want 500 INTERNAL without alice's words %q", hidden.Code, hidden.Body.String(), refusal.Error)
+	}
+}
+
+// TestTheVerificationRouteDecidesAMergedPullRequestAtItsHead passes #70 at its open head, then
+// marks the head merged: the pass of k1 and the assignee's acceptance at that head still count.
+func TestTheVerificationRouteDecidesAMergedPullRequestAtItsHead(t *testing.T) {
+	t.Parallel()
+	r := newVerificationRig(t, gateCheck)
+	r.Pass(t, "k1", apitest.HeadCommit)
+	recordAssigneeGateAcceptanceOf(t, r, 70, apitest.HeadCommit)
+	want := []string{"k1 at " + apitest.HeadCommit + " by session ses-implementer (implementer)"}
+	if open := readVerification(t, r.handler, "alice", r.repo, 70); !open.Pass || !slices.Equal(open.counted("check"), want) {
+		t.Fatalf("#70 open: %+v; want it passing with k1 counted", open)
+	}
+	merged := time.Now().Add(-time.Minute)
+	r.Head(t, 70, "legion/work", apitest.HeadCommit, &merged)
+	if after := readVerification(t, r.handler, "alice", r.repo, 70); !after.Pass || !slices.Equal(after.counted("check"), want) || len(after.Missing) != 0 {
+		t.Fatalf("#70 merged at the same head: %+v; want it passing with k1 counted", after)
+	}
+}
+
+// TestTheVerificationRouteDecidesForTheStoredOwnerWhateverTheMergeBotsClaim gives #70, whose
+// stored head row names the rig's issue, a merge bot claim whose body names another issue. The
+// decision is the rig's issue's, with k1's pass at the head counted, as the claim filters only the
+// merge gate's read.
+func TestTheVerificationRouteDecidesForTheStoredOwnerWhateverTheMergeBotsClaim(t *testing.T) {
+	t.Parallel()
+	r := newVerificationRig(t, gateCheck)
+	other := testserver.IssueInRepository(t, r.handler, "OTHER", r.repo, "The issue a pull request's body names")
+	if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(), `
+		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select repo, number, head_sha, event_at, $2, true
+		from pull_request_heads where repo = $1 and number = 70`, r.repo, other.Key); err != nil {
+		t.Fatal(err)
+	}
+	r.Pass(t, "k1", apitest.HeadCommit)
+	answer := readVerification(t, r.handler, "alice", r.repo, 70)
+	want := []string{"k1 at " + apitest.HeadCommit + " by session ses-implementer (implementer)"}
+	if answer.Issue == nil || *answer.Issue != r.issue || !slices.Equal(answer.counted("check"), want) {
+		t.Fatalf("#70 with a claim naming %s: %+v; want it decided for %s with k1 counted", other.Key, answer, r.issue)
+	}
+}
+
+// TestTheVerificationRouteRefusesANumberThePullRequestRowsCannotHold refuses a number above the
+// largest integer a pull request row holds, as it refuses one below 1, before any read; the
+// largest such number reads the stored heads, which hold none of it.
+func TestTheVerificationRouteRefusesANumberThePullRequestRowsCannotHold(t *testing.T) {
+	t.Parallel()
+	r := newVerificationRig(t, gateCheck)
+	for _, number := range []int{0, 2147483648} {
+		response := verificationRequest(t, r.handler, "alice", r.repo, number)
+		if response.Code != http.StatusBadRequest || apitest.ResponseCode(t, response) != "INVALID_QUERY" {
+			t.Errorf("number %d: HTTP %d %s; want 400 INVALID_QUERY", number, response.Code, response.Body.String())
+		}
+	}
+	if response := verificationRequest(t, r.handler, "alice", r.repo, 2147483647); response.Code != http.StatusNotFound || apitest.ResponseCode(t, response) != "NOT_FOUND" {
+		t.Errorf("number 2147483647: HTTP %d %s; want 404 NOT_FOUND", response.Code, response.Body.String())
+	}
+}
+
 // TestTheVerificationRouteReadsTheStoredHeadBranchAsLegion decides a pull request whose stored head
 // branch is its issue's Legion branch as a Legion pull request before any run names it: its design
 // gate, its attestations and the daemon's acceptance are required. Once the design gate is open
