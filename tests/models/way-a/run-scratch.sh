@@ -280,6 +280,11 @@ form_one() { local src main init mode sess inv seed less z x out e bad names; IF
   [ $e -gt 1 ] && tail -4 "$out" | cut -c1-300
   [ $e = 1 ] && { echo "##### $src $main $mode seed=$seed [$bad]"; node $d/itf.cjs "$out.json" 180 | tail -${TAIL:-60}; } > "$out.brief"; return 0; }
 export -f form_one conj_of conjuncts
+# The repeat after a restored log, as one order on each of the three sources.
+repeatprobe() { local src bad=0
+  for src in way_a base working; do variant "rp-$src" 's/^  pure val MODE = "batch"$/  pure val MODE = "single-own"/' "$d/$src.qnt" || { bad=1; continue; }
+    cp $d/way_a_repeat.qnt "$work/v/rp-$src/"; echo "## $src $(sha256sum < "$d/$src.qnt" | cut -c1-64)"
+    one "$work/v/rp-$src/way_a_repeat.qnt" wayARepeat 'Probe$' > "$work/rp.$src" 2>&1 && echo "REPEAT $src green" || { echo "REPEAT $src red"; bad=1; }; cut -c1-300 "$work/rp.$src" | head -40; done; return $bad; }
 # Two more rules that break on the form: each on the three sources by three seeds, then the searches without them.
 formmore() { local src s; export corenames="$(echo $core)"
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' none wayASim initLogRestore single-own two core NoRepeat resend-only wayASim initLogRestore single-own two core NoRepeat \
@@ -310,6 +315,7 @@ for want in "$@"; do
     basesims) step basesims basesims || rc=1 ;;
     simform) step simform simform || rc=1 ;;
     formmore) step formmore formmore || rc=1 ;;
+    repeatprobe) step repeatprobe repeatprobe || rc=1 ;;
     oldfaults) step oldfaults table "$m" $d/faults-old.tsv || rc=1 ;;
     peel:*) step peel peels ${want#peel:} || rc=1 ;;
     near) step near near || rc=1 ;;
