@@ -76,7 +76,8 @@ import (
 // take-over, the 404 of a repeat whose own run has ended, and the 404 of a repeat whose person may
 // no longer read the row. A repeat answered
 // KEY_IN_FLIGHT before the run committed is charged to its own token, and one that the token's
-// person sends signed in is charged to the person.
+// person sends signed in is charged to the person. A used key sent with another body is another
+// request: it is refused, and charged to its own token.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog).
 func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T) {
@@ -157,6 +158,23 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated)
 		measured.Send(t, write(), named)
 		measured.Send(t, write(), named)
+	})
+
+	t.Run("a used key sent with another body, between both calls of a keyed write", func(t *testing.T) {
+		rig := newRig(t)
+		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
+		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A key sent again with another body", "A spec")
+		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
+		write := func(body map[string]any) *http.Request {
+			req := jsonRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", token.Token, body)
+			req.Header.Set("Idempotency-Key", "a-used-key-sent-with-another-body")
+			return req
+		}
+		original := map[string]any{"body": "The harbor opens at noon.", "actor": namedActor}
+		apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated).Send(t, write(original), named)
+		apitest.MeasureCharges(handler, rig.logged, rig.charged, "token", http.StatusUnprocessableEntity).
+			Send(t, write(map[string]any{"body": "It opens at one."}), token.ID)
+		apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated).Send(t, write(original), named)
 	})
 
 	t.Run("both calls of a refused keyed write whose session parameter names the session", func(t *testing.T) {
