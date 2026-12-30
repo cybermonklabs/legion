@@ -13,7 +13,6 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -25,16 +24,29 @@ const readOnlyEditSettle = 4 * time.Second
 // so a row sees passes run with the socket open rather than sleeping out a window.
 const transitionSchemaAdmission = 250 * time.Millisecond
 
-func schemaRechecksOf(ctx context.Context, server *dispatchProcess) (docs.SchemaRecheckCounts, error) {
-	var counts docs.SchemaRecheckCounts
+// schemaRecheckCounts is the answer of GET /api/v1/artifacts/_test/schema-rechecks
+// (docs.SchemaRecheckCounts). Only the testhooks build of the docs package declares that type,
+// and this file also compiles without the tag, so the row reads the two counts it needs by name
+// and refuses an answer that lacks either.
+type schemaRecheckCounts struct {
+	Passes, Closed int64
+}
+
+func schemaRechecksOf(ctx context.Context, server *dispatchProcess) (schemaRecheckCounts, error) {
 	body, err := server.tryCallWithin(ctx, http.MethodGet, "/api/v1/artifacts/_test/schema-rechecks", "", http.StatusOK)
 	if err != nil {
-		return counts, err
+		return schemaRecheckCounts{}, err
 	}
-	if err := json.Unmarshal(body, &counts); err != nil {
-		return counts, fmt.Errorf("read the schema re-check counts %s: %w", body, err)
+	var fields map[string]int64
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return schemaRecheckCounts{}, fmt.Errorf("read the schema re-check counts %s: %w", body, err)
 	}
-	return counts, nil
+	passes, hasPasses := fields["passes"]
+	closed, hasClosed := fields["closed"]
+	if !hasPasses || !hasClosed {
+		return schemaRecheckCounts{}, fmt.Errorf("read the schema re-check counts %s: want both passes and closed", body)
+	}
+	return schemaRecheckCounts{Passes: passes, Closed: closed}, nil
 }
 
 // requireSchemaRechecksKeepTheSocket waits for two more schema admission passes on server than it
@@ -48,7 +60,7 @@ func requireSchemaRechecksKeepTheSocket(t *testing.T, server *dispatchProcess, w
 	if err != nil {
 		t.Fatalf("read the schema re-check counts %s: %v", while, err)
 	}
-	var counts docs.SchemaRecheckCounts
+	var counts schemaRecheckCounts
 	testwait.Until(t, "two schema admission passes "+while, func() (string, bool) {
 		if counts, err = schemaRechecksOf(reading, server); err != nil {
 			failOnAnswer(t, err)
