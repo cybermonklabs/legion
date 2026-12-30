@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -159,6 +160,57 @@ func TestAPersonsTokenActsForNoSessionOfAnotherPerson(t *testing.T) {
 		apitest.AgentRequest(t, handler, http.MethodPost, reviews, review, alice.Token), http.StatusCreated)
 	apitest.RequireActingToken(t, "alice's review", apitest.DecodeBody[model.ArtifactReview](t, reviewed).Actor.Act, apitest.BrokerTestSession, alice,
 		model.ScopePerson, model.ScopeApprove)
+}
+
+func TestAPersonsTokenWritesNoAskAsASessionOfAnotherPerson(t *testing.T) {
+	t.Parallel()
+	p := newSessionPersonRig(t)
+	handler := p.rig.Handler
+	bob, alice := p.tokens(t, []string{model.ScopePerson, model.ScopeApprove})
+	stored := func() string {
+		t.Helper()
+		var rows string
+		if err := p.rig.Database.Pool.QueryRow(context.Background(), `
+			select jsonb_build_object(
+				'asks', (select jsonb_agg(to_jsonb(a) order by a.id) from asks a),
+				'followers', (select jsonb_agg(to_jsonb(f) order by to_jsonb(f)::text) from ask_followers f))::text
+		`).Scan(&rows); err != nil {
+			t.Fatalf("read the stored asks: %v", err)
+		}
+		return rows
+	}
+
+	const ask, inV2 = "/api/v1/asks/{ask}", "/api/v2/asks/{ask}"
+	for _, write := range []struct {
+		what, method, path string
+		body               map[string]any
+		taken              int
+	}{
+		{"an answer", http.MethodPost, ask + "/answer", map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, http.StatusOK},
+		{"an answer in /api/v2", http.MethodPut, inV2 + "/state", map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil}, http.StatusOK},
+		{"a decline", http.MethodPost, ask + "/decline", map[string]any{}, http.StatusOK},
+		{"a decline in /api/v2", http.MethodPut, inV2 + "/state", map[string]any{"state": "declined"}, http.StatusOK},
+		{"a resolution", http.MethodPost, ask + "/resolve", map[string]any{"kind": "resolved", "reason": "Settled."}, http.StatusOK},
+		{"a resolution in /api/v2", http.MethodPut, inV2 + "/state", map[string]any{"state": "resolved", "reason": "Settled."}, http.StatusOK},
+		{"a reword", http.MethodPatch, ask, map[string]any{"question": "Which option now?"}, http.StatusOK},
+		{"a reword in /api/v2", http.MethodPatch, inV2, map[string]any{"question": "Which option now?"}, http.StatusOK},
+		{"a new ask", http.MethodPost, "/api/v1/issues/" + p.key + "/asks", map[string]any{"question": "And this?"}, http.StatusCreated},
+		{"a new ask in /api/v2", http.MethodPost, "/api/v2/issues/" + p.key + "/asks", map[string]any{"question": "And this?"}, http.StatusCreated},
+		{"a follow of another session", http.MethodPut, ask + "/followers/" + apitest.SessionPersonUnprovedID, map[string]any{}, http.StatusNoContent},
+	} {
+		t.Run(write.what, func(t *testing.T) {
+			path := strings.ReplaceAll(write.path, "{ask}", testserver.OpenAskAs(t, handler, p.key, "session-asking", "Which option?"))
+			write.body["actor"] = apitest.NamedSession(apitest.BrokerTestSession)
+			before := stored()
+			apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token, "+write.what+" naming alice's session in the body",
+				apitest.AgentRequest(t, handler, write.method, path, write.body, bob.Token))
+			if after := stored(); after != before {
+				t.Fatalf("bob's refused %s changed the stored asks from %s to %s", write.what, before, after)
+			}
+			apitest.WantStatus(t, "alice's token, "+write.what+" naming her own session in the body",
+				apitest.AgentRequest(t, handler, write.method, path, write.body, alice.Token), write.taken)
+		})
+	}
 }
 
 // TestAPersonsTokenChangesNoFollowOrSubscriptionOfAnotherPersonsSession: the follower and
@@ -415,7 +467,7 @@ func TestARefusedDirectReadDoesNotStoreDisplayTrees(t *testing.T) {
 	read := func(token string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/messages/"+id+"?session="+apitest.BrokerTestSession, nil)
 		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set(core.DisplayTreesHeaderForTest, "1")
+		req.Header.Set(texttrees.Header, "1")
 		return p.rig.Serve(req)
 	}
 	checkStored(false)
@@ -559,7 +611,7 @@ func TestABrokerTokenReadsTheDirectEventsItsOwnSessionTookPartIn(t *testing.T) {
 	}
 }
 
-// bobsSession has the broker answer a token of bob's own session, sessionPersonOtherSession, proves
+// bobsSession has the broker answer a token of bob's own session, apitest.SessionPersonOtherSession, proves
 // it, which ties the session to bob, and answers the token's requests. A person-scoped token holds
 // the person scope (brokerPersonScopes); any other names the rig's project and holds no scope.
 func (p sessionPersonRig) bobsSession(t *testing.T, personScoped bool) func(t *testing.T, method, path string) *http.Request {

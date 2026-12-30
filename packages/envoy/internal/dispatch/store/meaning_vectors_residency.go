@@ -381,7 +381,7 @@ func PrewarmMeaningVectorBlocks(ctx context.Context, q Queryer, relation uint32,
 }
 
 // ReadMeaningVectorPrewarmReads answers what the backend of q, one connection, has read from
-// storage since it began: the bytes, and the time spent reading, which is zero unless
+// storage since it began: the bytes, and the time it waited for them, which is zero unless
 // track_io_timing is on. It first asks the backend to flush its own statistics, which it does once
 // that statement ends, since a backend otherwise flushes them at most once a second and may hold
 // them for seconds; so the reading counts every statement q ran before it.

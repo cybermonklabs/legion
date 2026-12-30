@@ -46,7 +46,7 @@ func servedRef(t *testing.T, routes []core.ApiRouteForTest, name string) core.Ro
 
 //nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
-	routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooksEnabled: true}})))
+	routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
 	t.Run("a tool naming a route the table does not serve fails the build", func(t *testing.T) {
 		withThrowawayToolRoutes(t, "dispatch_whoami", api.GoingToolRouteForTest{Path: map[string]string{"id": "widget"}})
 		_, err := api.BuildGoingCatalogueForTest(routes, core.ApiV1ForTest)

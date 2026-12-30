@@ -28,8 +28,8 @@ const meaningVectorsIndexLockKey int64 = 0x4d56454349445842
 // build waits for a running partial graph build before it turns valid. The coordinator key cannot
 // serve for this: its holder's exclusive hold would keep the builds' own sessions from taking it.
 //
-// The reads that wait for each open transaction that may write an event pass over a session that
-// has the key and MaintenanceIndexBuildApplication (textVersionsOpenWritersQuery), so nothing that
+// The reads that wait for the open transactions of all clients, or count them, pass over a session
+// that has the key and MaintenanceIndexBuildApplication (WritingClientBackend), so nothing that
 // writes a row may be sent on such a connection.
 const MeaningGraphBuildsKey int64 = 0x4d47524150484244
 

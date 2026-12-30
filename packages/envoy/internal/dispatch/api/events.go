@@ -21,11 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
@@ -48,7 +48,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	trees := core.WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	_, limited := core.RestrictedPersonViewer(r.Context())
 	var kept core.ListAnswerKey
@@ -189,7 +189,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, events)
@@ -299,7 +299,7 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 	if err != nil {
 		return nil, err
 	}
-	return s.ReadEventRows(ctx, who, core.EventsAfterIDSQL(prefix, visible), arguments...)
+	return core.AnswerEvents(s.ReadEventRows(ctx, who, core.EventsAfterIDSQL(prefix, visible), arguments...))
 }
 
 func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {

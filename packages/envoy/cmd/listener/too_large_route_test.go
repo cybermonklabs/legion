@@ -463,7 +463,7 @@ func inventoryWebhooks(t *testing.T) {
 	}
 	rows := map[string]inventoryWebhook{
 		"/webhook/github": {
-			filter: "notifications.github.>",
+			filter: "notifications.github.acme.widgets.>",
 			body: func(_ string, pads [inventoryWebhookPads]string) string {
 				return `{"ref":"refs/heads/main","after":"abcdef1234567890","before":"` + pads[0] + `","repository":{"name":"widgets","owner":{"login":"acme"},"full_name":"acme/widgets"},"head_commit":{"message":"inventory"},"pusher":{"name":"tester"},"sender":{"login":"` + pads[1] + `"},"compare":"https://example.com/` + pads[2] + `"}`
 			},
@@ -648,9 +648,7 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	rig := newQuietKnownSessionRig(t)
 	rig.deps.clock = clock.Real()
 	budgetsUntilTheDeadline(t, rig.deps)
-	wakesCtx, stopWakes := context.WithCancel(context.Background())
-	t.Cleanup(stopWakes)
-	rig.deps.wakes = newWakeReporter(wakesCtx, rig.harness.client)
+	rig.deps.wakes = newTestWakeReporter(t, rig.harness.client)
 	rig.deps.senderLimit = newSenderLimit(1, 1, func() time.Time { return senderLimitStart })
 	const (
 		live, stopped, unknown, limited = "ses_413_live", "ses_413_stopped", "ses_413_unknown", "ses_413_limited"

@@ -14,7 +14,7 @@ import (
 
 	pgx "github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -29,27 +29,15 @@ import (
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var AdmitCallerForTest = AdmitCaller
-
 type AdmittedCallerKeyForTest = admittedCallerKey
 
 const AdviceBoundForTest = adviceBound
-
-type AdviceDeclinedAskForTest = adviceDeclinedAsk
 
 const AgentTokenUseForTest = agentTokenUse
 
 type AmbiguousIDErrorForTest = ambiguousIDError
 
-var AnchorNamesNoBlockForTest = anchorNamesNoBlock
-
 const AnyAdvancesFilterForTest = AnyAdvancesFilter
-
-func ApiErrorCodeForTest(v *ApiError) apicode.Code { return v.Code }
-
-type ApiErrorForTest = ApiError
-
-func ApiErrorMessageForTest(v *ApiError) string { return v.Message }
 
 var ApiRegistryForTest = apiRegistry
 
@@ -105,34 +93,7 @@ const AsOfNoHistoryForTest = AsOfNoHistoryForAPI
 
 const AsOfParameterForTest = AsOfParameter
 
-var AskAnswersStatementForTest = askAnswersStatement
-
-type AskReadForTest = AskRead
-
 var AskRewriteBoundForTest = AskRewriteBound
-
-const AskRewriteStoppedForTest = askRewriteStopped
-
-var AskStateConditionForTest = AskStateCondition
-
-type AskThreadForTest = AskThread
-
-var AskV2ReadArgumentForTest = (*AskV2Read).Argument
-
-var AskV2ReadCountsQueryForTest = AskV2Read.CountsQuery
-
-type AskV2ReadFieldsForTest struct {
-	Arguments  []any
-	Conditions []string
-	Order      string
-	ScopeFor   *model.Actor
-}
-
-var AskV2ReadOwnerCountQueryForTest = AskV2Read.OwnerCountQuery
-
-var AskV2ReadWhereForTest = (*AskV2Read).Where
-
-var AskV2RowsQueryForTest = AskV2RowsQuery
 
 type AsksWaitingCountForTest = AsksWaitingCount
 
@@ -149,8 +110,6 @@ const BodyStateUnionForTest = BodyStateUnionForAPI
 const BodyUploadForTest = BodyUploadForAPI
 
 type BroadcastExclusionForTest = BroadcastExclusion
-
-var BuiltDisplayTreesForTest = BuiltDisplayTrees
 
 const CallerAccessAccountForTest = CallerAccessAccountForAPI
 
@@ -179,6 +138,8 @@ func CallerKindFactsRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.
 func CallerKindFactsRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.RefusesUnlisted }
 
 type CallerKindForTest = callerKind
+
+const CallerFenceRaiserForTest = CallerFenceRaiserForAPI
 
 const CallerLegionDaemonForTest = CallerLegionDaemonForAPI
 
@@ -297,6 +258,14 @@ const CompressedEncodingForTest = CompressedEncoding
 const CompressibleMinimumForTest = CompressibleMinimum
 
 const ControllerRuleForTest = ControllerRuleForAPI
+
+var CountAuthorFirstForTest = countAuthorFirst
+
+const SearchNobodysItemForTest = searchNobodysItem
+
+func SearchBM25AuthorCountForTest(count string) string {
+	return searchBM25AuthorCount(count, searchBM25ReadParams(searchSince))
+}
 
 var CountBM25ForTest = countBM25
 
@@ -441,10 +410,6 @@ var DepsCiEvidenceForTest = Deps.CiEvidence
 
 var DerefForTest = Deref
 
-var DisplayTreeReaderResolveForTest = (*DisplayTreeReader).Resolve
-
-const DisplayTreesHeaderForTest = DisplayTreesHeader
-
 var DocumentOwnerForTest = DocumentOwner
 
 const DuplicateNudgeScoreForTest = duplicateNudgeScore
@@ -563,8 +528,6 @@ var IntervalOfForTest = IntervalOf
 
 func IssueActorRoleRoleForTest(v *IssueActorRole) string { return v.Role }
 
-type IssueAskRowForTest = IssueAskRow
-
 type IssueCheckResultsForTest = IssueCheckResults
 
 type IssueCloseBlockerForTest = IssueCloseBlocker
@@ -585,8 +548,6 @@ type IssueRoleHolderSetForTest = IssueRoleHolderSet
 
 type IssueRoleHolderSetRecordForTest = IssueRoleHolderSetRecord
 
-var ItemBodyBlockForTest = itemBodyBlock
-
 type JsonArtifactUploadForTest = JsonArtifactUpload
 
 var JsonBodyLimitForTest = jsonBodyLimit
@@ -594,6 +555,8 @@ var JsonBodyLimitForTest = jsonBodyLimit
 func JudgedRouteJudgeOfForTest(v judgedRoute) CapabilityJudge { return v.Judge }
 
 var JudgedRoutesForTest = JudgedRoutes
+
+const KeyedAnswerKeptForTest = KeyedAnswerKept
 
 var KeyedBodyCloseForTest = (*KeyedBody).Close
 
@@ -647,7 +610,7 @@ type ListBoundsForTest = ListBoundsForAPI
 
 type LiveKindFieldsForTest struct {
 	Resumes bool
-	Start   func(ctx context.Context, stream LiveStreamer, sub string, view LiveView, resume *EventsLiveResume) (LiveSubscription, *LiveError)
+	Start   func(ctx context.Context, stream LiveStreamer, sub string, view LiveView, resume *EventsLiveResume) (LiveSubscription, *dispatchwire.LiveError)
 }
 
 type LiveKindForTest = LiveKind
@@ -676,8 +639,6 @@ var LoadArtifactRowByIDForTest = LoadArtifactRowByID
 
 var LoadCheckResultsForTest = LoadCheckResults
 
-const LocalSettingSQLForTest = localSettingSQL
-
 var LockAgentArtifactsForTest = lockAgentArtifacts
 
 var LockDeploymentIssueDependenciesForTest = LockDeploymentIssueDependencies
@@ -690,7 +651,7 @@ var LockPatchOwnersForTest = LockPatchOwners
 
 var LockPersonMarksForTest = LockPersonMarks
 
-var LockProjectIssueDependenciesForTest = lockProjectIssueDependencies
+var LockProjectIssueDependenciesForTest = LockProjectIssueDependencies
 
 type LoneCRWarnerForTest = LoneCRWarner
 
@@ -702,9 +663,9 @@ type MarkdownRoundTripResponseForTest = MarkdownRoundTripResponse
 
 const MarksAloneForTest = MarksAlone
 
-const MaxAskInputUnitsForTest = MaxAskInputUnits
-
 const MaxDocumentMarkdownBytesForTest = MaxDocumentMarkdownBytes
+
+const MaxEventReplayForTest = MaxEventReplay
 
 const MaxIntegerColumnForTest = MaxIntegerColumn
 
@@ -726,8 +687,6 @@ const MessageDeliveryColumnsForTest = MessageDeliveryColumns
 
 type MessageRecoveryForTest = MessageRecovery
 
-type MovedApprovalRequestForTest = movedApprovalRequest
-
 type MyReviewsReadForTest = MyReviewsRead
 
 func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
@@ -738,10 +697,6 @@ const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
 	return &ApiRoute{ApproveApprovalAsks: f.ApproveApprovalAsks, ApproveStates: f.ApproveStates, Delegation: f.Delegation, Successor: f.Successor, Version: f.Version, Columns: f.Columns, RouteRow: f.RouteRow}
-}
-
-func NewAskV2ReadForTest(f AskV2ReadFieldsForTest) *AskV2Read {
-	return &AskV2Read{Arguments: f.Arguments, conditions: f.Conditions, Order: f.Order, ScopeFor: f.ScopeFor}
 }
 
 func NewCheckStatePullRequestForTest(f CheckStatePullRequestFieldsForTest) *checkStatePullRequest {
@@ -796,6 +751,10 @@ func NewReasoningNodeForTest(f ReasoningNodeFieldsForTest) *ReasoningNode {
 
 func NewReasoningWriteForTest(f ReasoningWriteFieldsForTest) *ReasoningWrite {
 	return &ReasoningWrite{At: f.At, Issue: f.Issue, Nodes: f.Nodes, ReasoningCaller: f.ReasoningCaller}
+}
+
+func NewReceivingKeyForTest(f ReceivingKeyFieldsForTest) *ReceivingKey {
+	return &ReceivingKey{Key: f.Key, Login: f.Login}
 }
 
 func NewRefusedRowForTest(f RefusedRowFieldsForTest) *RefusedRow {
@@ -875,8 +834,6 @@ var NodeNotFoundForTest = NodeNotFound
 var NullableTextForTest = NullableText
 
 const OnlyV2ForTest = OnlyV2ForAPI
-
-type OpenAskOwnerForTest = OpenAskOwner
 
 const OptionIncludeChildrenForTest = OptionIncludeChildren
 
@@ -991,8 +948,6 @@ const ProjectPrivacyStatePatternForTest = ProjectPrivacyStatePattern
 
 type QueryerForTest = Queryer
 
-type QuestionMapReadHooksForTest = QuestionMapReadHooks
-
 type QueuedLiveEventForTest = QueuedLiveEvent
 
 func QueuedLiveEventWireForTest(v *QueuedLiveEvent) LiveEventFrame { return v.Wire }
@@ -1012,10 +967,6 @@ var ReadVerificationApprovalForTest = ReadVerificationApproval
 const ReadWritesNothingForTest = ReadWritesNothingForAPI
 
 const ReadWritesStateForTest = ReadWritesStateForAPI
-
-var ReaderArtifactAsksQueryAllForTest = readerArtifactAsksQueryAll
-
-var ReaderIssueAsksQueryAllForTest = readerIssueAsksQueryAll
 
 type ReasoningCallerFieldsForTest struct {
 	Proving  model.Actor
@@ -1043,9 +994,12 @@ type ReasoningWriteFieldsForTest struct {
 
 var ReceivingBodiesStartForTest = (*ReceivingBodies).Start
 
-type ReferenceLinkReadForTest = ReferenceLinkRead
+type ReceivingKeyFieldsForTest struct {
+	Key   string
+	Login string
+}
 
-type ReferenceQuestionsForTest = ReferenceQuestions
+type ReferenceLinkReadForTest = ReferenceLinkRead
 
 const ReferenceTargetsMaxForTest = ReferenceTargetsMax
 
@@ -1108,10 +1062,6 @@ type RelayedEventForTest = RelayedEvent
 var RenderCodeForTest = RenderCode
 
 var ReplayKeptMembersForTest = replayKeptMembers
-
-var ReplyBlockOwnerForTest = ReplyBlockOwner
-
-const ReplyChainQueryForTest = ReplyChainQuery
 
 type RequestBodyForTest = RequestBodyForAPI
 
@@ -1221,8 +1171,6 @@ type RuleStepFieldsForTest struct {
 
 type RuleStepForTest = RuleStep
 
-const RunHeartbeatLapseForTest = RunHeartbeatLapse
-
 var ScanCommentDeliveryForTest = ScanCommentDelivery
 
 var ScanMessageDeliveryForTest = ScanMessageDelivery
@@ -1240,6 +1188,8 @@ var ScopedCommentSideTablesQueryForTest = scopedCommentSideTablesQuery
 var ScopelessCredentialForTest = scopelessCredential
 
 var SearchBM25AnyWordForTest = searchBM25AnyWord
+
+const SearchBM25AuthorForTest = searchBM25Author
 
 var SearchBM25CountArgumentsForTest = searchBM25CountArguments
 
@@ -1396,10 +1346,6 @@ type ServerFieldsForTest struct {
 
 var ServiceAccountCredentialForTest = serviceAccountCredential
 
-type ShapedCommentForTest = ShapedComment
-
-var ShapedCommentsForTest = ShapedComments
-
 const SideQuestionWaitForTest = SideQuestionWait
 
 const SightFilteredForTest = SightFilteredForAPI
@@ -1474,6 +1420,8 @@ type StateTargetFieldsForTest struct {
 
 type StatusChangeAnswerForTest = StatusChangeAnswer
 
+type StatusChangeEntryForTest = StatusChangeEntry
+
 type StepPathForTest = StepPath
 
 type StoredEndFieldsForTest struct {
@@ -1503,15 +1451,9 @@ type SuggestionSourceFieldsForTest struct {
 	Kind       string
 }
 
-type SupersededApprovalForTest = supersededApproval
-
 const TelemetryConfiguredForTest = telemetryConfigured
 
 var TestHookV2PatternForTest = TestHookV2Pattern
-
-var ThreadPageArgsForTest = ThreadPage.Args
-
-var TimestampValueForTest = TimestampValue
 
 const TokenExpiresHeaderForTest = TokenExpiresHeader
 
@@ -1520,8 +1462,6 @@ var TransactionNowForTest = TransactionNow
 var UnreadDirectRepliesArgsForTest = UnreadDirectRepliesArgs
 
 type UserAgentStateForTest = UserAgentState
-
-type UserAskSnoozeForTest = UserAskSnooze
 
 var V1LegacyRegistryForTest = v1LegacyRegistry
 
@@ -1532,6 +1472,8 @@ type V2IssueListTextKeyFieldsForTest struct {
 	Filters  v2IssueFilterSet
 	Routes   bool
 }
+
+func V2QueryForTest[T any](r *http.Request) T { return V2Query[T](r) }
 
 var V2ReaderCutsForTest = v2ReaderCuts
 
@@ -1550,14 +1492,16 @@ const ViewQuietForTest = viewQuiet
 
 var ViewerFromForTest = ViewerFrom
 
-var ViewerReadsForTest = ViewerReads
-
 var WithHeldViewerForTest = WithHeldViewer
 
 var WithRequestViewerForTest = WithRequestViewer
+
+var WriteErrorForTest = WriteError
 
 var WriteIssueClaimForTest = writeIssueClaim
 
 var WriteReasoningNodesForTest = WriteReasoningNodes
 
 type WriteRecipientFieldsForTest = writeRecipientFields
+
+var AdmitCallerForTest = AdmitCaller
