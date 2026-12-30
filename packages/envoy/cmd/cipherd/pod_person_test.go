@@ -1690,19 +1690,26 @@ func TestEngineeringRolePodEnrollment(t *testing.T) {
 	if grant.State != "granted" || grant.GrantID == nil {
 		t.Fatalf("Engineering role checkout request = %s; want a grant", stdout)
 	}
+	const checkoutStarted = "fixture checkout command started"
+	checkout := []string{"GITHUB_READ=FIXTURE_TOKEN", "--target", "acme-org/checkout", "--", "sh", "-c",
+		`printf "%s\n" "$1" >&2; test -n "$HTTPS_PROXY" && exec curl --disable --fail --silent --max-time 15 --noproxy "" --proxy "$HTTPS_PROXY" -H "Authorization: Bearer $FIXTURE_TOKEN" "$2"`,
+		"checkout", checkoutStarted, "https://" + checkoutHost + checkoutPath + "?service=git-upload-pack"}
 	t.Run("proxied checkout needs the TLS route", func(t *testing.T) {
-		if code, _, stderr := runWithProxy(t, "", "GITHUB_READ=FIXTURE_TOKEN", "--target", "acme-org/checkout", "--", "true"); code == 0 || !strings.Contains(stderr, "CIPHER_AIRLOCK_TLS_URL") || len(origin.Requests()) != 0 {
-			t.Fatalf("checkout without its TLS route exited %d with stderr %q; want refusal before reaching GitHub", code, stderr)
+		code, _, stderr := runWithProxy(t, "", checkout...)
+		if code == 0 || !strings.Contains(stderr, "CIPHER_AIRLOCK_TLS_URL") || strings.Contains(stderr, checkoutStarted) || len(origin.Requests()) != 0 {
+			t.Fatalf("checkout without its TLS route exited %d; want refusal before running the command", code)
 		}
 	})
 	t.Run("proxied checkout with current Pod proof", func(t *testing.T) {
-		code, stdout, stderr := runWithProxy(t, proxyURL, "GITHUB_READ=FIXTURE_TOKEN", "--target", "acme-org/checkout", "--", "sh", "-c",
-			`test -n "$HTTPS_PROXY" && exec curl --fail --silent --show-error --max-time 15 --noproxy "" --proxy "$HTTPS_PROXY" -H "Authorization: Bearer $FIXTURE_TOKEN" "$1"`,
-			"checkout", "https://"+checkoutHost+checkoutPath+"?service=git-upload-pack")
+		code, stdout, stderr := runWithProxy(t, proxyURL, checkout...)
 		seen := origin.Requests()
-		if code != 0 || stdout != checkoutResponse || len(seen) != 1 || authorizationOf(seen) != "Bearer "+checkoutTokenValue ||
-			seen[0].Header.Get(oauthwire.ManagedPodProofHeader) != "" {
-			t.Fatalf("proxied checkout exited %d and reached GitHub %d times with stderr %q; want the ref advertisement and only the minted token", code, len(seen), stderr)
+		if code != 0 || stdout != checkoutResponse || !strings.Contains(stderr, checkoutStarted) || len(seen) != 1 {
+			t.Fatalf("proxied checkout exited %d and reached GitHub %d times; want one ref advertisement", code, len(seen))
+		}
+		header := seen[0].Header
+		if !slices.Equal(header.Values("Authorization"), []string{"Bearer " + checkoutTokenValue}) ||
+			len(header.Values("Proxy-Authorization")) != 0 || len(header.Values(oauthwire.ManagedPodProofHeader)) != 0 || len(header.Values("Cookie")) != 0 {
+			t.Fatal("checkout origin did not receive only the minted provider credential")
 		}
 	})
 	if !slices.ContainsFunc(github.Requests(), func(r proxyrulestest.Request) bool {
