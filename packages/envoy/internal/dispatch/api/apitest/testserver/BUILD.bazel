@@ -213,6 +213,7 @@ go_library(
         "parent_approval.go",
         "parent_status_rule.go",
         "person_identity.go",
+        "personal_token_rig.go",
         "plan_admitted_reads_rls.go",
         "plan_default_task_dependencies.go",
         "plan_dependency_graph.go",

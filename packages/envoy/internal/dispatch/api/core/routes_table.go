@@ -131,6 +131,8 @@ type RouteDecl struct {
 	AnswerHoldsSecret      bool
 	AuthorizeStoredSuccess func(s *Server, w http.ResponseWriter, r *http.Request, stored []byte) bool
 
+	AuthorizeStoredSuccess func(*Server, http.ResponseWriter, *http.Request, []byte) bool
+
 	StatusChangeForm    bool
 	AnswersLatency      bool
 	RefusesClosedOwner  bool
