@@ -451,6 +451,85 @@ func TestWritersOfSeveralLocksNeverStopEachOther(t *testing.T) {
 	}
 }
 
+const cancelTurnWait = `select xact_start, pg_cancel_backend(pid) from pg_stat_activity
+	where application_name = $1 and wait_event_type = 'Lock' and wait_event = 'advisory' and xact_start > $2`
+
+func (p *turnProcess) cancelWaitAfter(database *Store, writer <-chan turnWriteResult, before time.Time) (began time.Time) {
+	p.t.Helper()
+	return testwait.Until(p.t, "the writer to stand in PostgreSQL's line in a new transaction", func() (time.Time, bool) {
+		select {
+		case got := <-writer:
+			p.t.Fatalf("the writer ended while another process held its lock: %v", got.err)
+		default:
+		}
+		var cancelled bool
+		err := database.Pool.QueryRow(context.Background(), cancelTurnWait, p.name, before).Scan(&began, &cancelled)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			p.t.Fatalf("cancel the statement of the waiting writer: %v", err)
+		}
+		return began, cancelled
+	})
+}
+
+func TestACancelFromOutsideEndsNoWaitInLine(t *testing.T) {
+	t.Parallel()
+	limits := refusingTurnLimits
+	limits.Wait = time.Minute
+	for _, test := range []struct {
+		name    string
+		limits  TurnLimits
+		context func(*testing.T) context.Context
+	}{
+		{"of a request with a limit", limits, turnRequestContext},
+		{"of a write without a limit", defaultTurnLimits, turnBackground},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database, issues := openTestStore(t), turnIssues(1)
+			process := newTurnProcess(t, database, "turn-cancelled", test.limits)
+			release := holdOutside(t, database, issues...)
+			writer := process.start(test.context(t), "the writer", lockEach(issues...))
+			first := process.cancelWaitAfter(database, writer, time.Time{})
+			process.cancelWaitAfter(database, writer, first)
+			release()
+			requireTurnCommit(t, process.granted(writer, "the writer whose wait was cancelled twice"))
+			process.requireNobodyLeft()
+		})
+	}
+}
+
+func TestAWaitThatIsCancelledAgainAndAgainStillEndsAtItsLimit(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := refusingTurnLimits
+	limits.Wait = time.Second
+	process := newTurnProcess(t, database, "turn-cancelled-often", limits)
+	holdOutside(t, database, issues...)
+	writer := process.start(turnRequestContext(t), "the writer", lockEach(issues...))
+	cancels := int64(0)
+	got := testwait.Until(t, "the writer to be refused at its limit", func() (turnWriteResult, bool) {
+		sent, err := database.Pool.Exec(context.Background(), cancelTurnWait, process.name, time.Time{})
+		if err != nil {
+			t.Fatalf("cancel the statement of the waiting writer: %v", err)
+		}
+		cancels += sent.RowsAffected()
+		select {
+		case got := <-writer:
+			return got, true
+		default:
+			return turnWriteResult{}, false
+		}
+	})
+	var refusal *TurnRefusedError
+	if !errors.As(got.err, &refusal) || refusal.Full || refusal.Owner != issues[0] {
+		t.Errorf("the writer got %v, want a refusal that names %s", got.err, issues[0].Key)
+	}
+	if cancels < 2 {
+		t.Errorf("the writer's wait was cancelled %d times, want it to have stood in line again", cancels)
+	}
+	process.requireNobodyLeft()
+}
+
 func TestARefusedWriterFreesTheWritersBehindIt(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(3)
