@@ -560,8 +560,7 @@ async function holdsByline(card: Locator, before: BylineSpots, what: string): Pr
   );
 }
 
-// SLOW(>=2s): six questions seeded, each read at 390, 1024 or 1440 while the stand-in model
-// rewrites one and breaks the other.
+// SLOW(>=2s): six questions seeded, each read at 390, 1024 or 1440 through a held rewrite
 test("while a card is rewriting, rewritten or failed, its byline keeps asked and the time, and the question and first control stay where they were, at 390, 1024 and 1440 px", async ({
   page,
 }) => {

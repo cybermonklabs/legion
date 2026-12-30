@@ -78,10 +78,12 @@ function approvalRow(): InboxRow {
 
 const waitingDocuments = [
   {
+    artifact: leadDocument(),
     document: { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
     state: "awaiting" as const,
   },
   {
+    artifact: { ...leadDocument(), id: "artifact-v", name: "verification.md", primary: false },
     document: {
       artifact_id: "artifact-v",
       name: "verification.md",
@@ -109,7 +111,6 @@ test("unknown outcome: past SEND_DEADLINE_MS the Inbox Approve shows Still sendi
         artifact={leadDocument()}
         ask={ask}
         documents={waitingDocuments}
-        look="foot"
         onAnswered={(id) => answered.push(id)}
       />
     </QueryClientProvider>
@@ -158,7 +159,6 @@ test("unknown outcome: after Stop trying the Inbox Approve shows S3 and Retry ke
         artifact={leadDocument()}
         ask={ask}
         documents={waitingDocuments}
-        look="foot"
         onAnswered={(id) => answered.push(id)}
       />
     </QueryClientProvider>
@@ -215,7 +215,6 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
         artifact={doc}
         ask={ask}
         documents={waitingDocuments}
-        look="foot"
         onAnswered={() => undefined}
       />
     </QueryClientProvider>
@@ -247,7 +246,6 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
           artifact={doc}
           ask={ask}
           documents={waitingDocuments}
-          look="foot"
           onAnswered={(id) => answered.push(id)}
         />
       ) : null}
@@ -315,7 +313,6 @@ test("nothing went out: a kept approval interrupted before any request went out 
         artifact={doc}
         ask={ask}
         documents={waitingDocuments}
-        look="foot"
         onAnswered={() => undefined}
       />
     </QueryClientProvider>
@@ -345,7 +342,6 @@ test("nothing went out: a kept approval interrupted before any request went out 
         artifact={doc}
         ask={ask}
         documents={waitingDocuments}
-        look="foot"
         onAnswered={(id) => answered.push(id)}
       />
     </QueryClientProvider>
@@ -393,7 +389,6 @@ test("a kept approval's Retry holds Approve as Approving… while it is out, and
         artifact={doc}
         ask={ask}
         documents={waitingDocuments}
-        look="foot"
         onAnswered={() => undefined}
       />
     </QueryClientProvider>
@@ -418,7 +413,6 @@ test("a kept approval's Retry holds Approve as Approving… while it is out, and
         artifact={doc}
         ask={ask}
         documents={waitingDocuments}
-        look="foot"
         onAnswered={() => undefined}
       />
     </QueryClientProvider>
@@ -471,7 +465,6 @@ test("a kept approval's refused own Retry is the column's one alert, in Dispatch
         artifact={doc}
         ask={ask}
         documents={waitingDocuments}
-        look="foot"
         onAnswered={() => undefined}
       />
     </QueryClientProvider>
@@ -497,7 +490,6 @@ test("a kept approval's refused own Retry is the column's one alert, in Dispatch
           artifact={doc}
           ask={ask}
           documents={waitingDocuments}
-          look="foot"
           onAnswered={() => undefined}
         />
       </div>
@@ -559,7 +551,6 @@ for (const moved of [true, false]) {
               artifact={doc}
               ask={ask}
               documents={waitingDocuments}
-              look="foot"
               onAnswered={() => undefined}
             />
           ) : (

@@ -190,7 +190,8 @@ function useDocumentAtBlock({
 
   const artifact = artifactQuery.data;
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
-  const failed = artifactQuery.isError || textQuery.isError || unavailable === artifactId;
+  const failed =
+    artifactQuery.isLoadingError || textQuery.isLoadingError || unavailable === artifactId;
   const showsDocument = !failed && artifact !== undefined;
 
   useEffect(() => {
@@ -347,7 +348,6 @@ export function DocumentPane({
   artifactId,
   blockId,
   fallback,
-  head,
   hostedBlockId,
   issueKey,
   item,
@@ -363,7 +363,6 @@ export function DocumentPane({
   artifactId: string;
   blockId: string;
   fallback: ReactNode;
-  head?: ((document: DocumentAtBlock) => ReactNode) | null;
   hostedBlockId?: string;
   issueKey: string | null;
   item: string;
@@ -417,7 +416,7 @@ export function DocumentPane({
     <PaneFrame
       after={after}
       content={document.content}
-      head={head?.(document) ?? null}
+      head={null}
       label={label}
       scroller={document.scroller}
       sectionBar={document.sectionBar}

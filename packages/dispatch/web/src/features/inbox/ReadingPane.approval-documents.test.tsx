@@ -1008,6 +1008,33 @@ const CLOSED_APPROVALS: readonly (readonly [string, Partial<InboxRow>])[] = [
   ],
 ];
 
+test("a pick of a version that holds a file, not text, says it could not open and keeps the drawn document", async () => {
+  const user = userEvent.setup();
+  getArtifactVersion.mockImplementation(async (id: string, number: number) =>
+    number === 3
+      ? { blob: new Blob(["%PDF"]), mime: "application/pdf", version: 3 }
+      : seededText(id, number)
+  );
+  const { view } = renderApproval(unmarkedSpecApproval());
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3");
+
+    expect(await screen.findByText(DOCUMENT_READ_FAILED)).toBeInTheDocument();
+    expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Opening spec.md" })).toBeNull();
+
+    getArtifactVersion.mockImplementation(async (id: string, number: number) =>
+      seededText(id, number)
+    );
+    await user.click(within(readFailure()).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByLabelText("Document version 3")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("pressing the drawn document's tab while another is still being read keeps the drawn one", async () => {
   const user = userEvent.setup();
   const held = Promise.withResolvers<void>();
@@ -1053,6 +1080,30 @@ test("pressing the shown document's tab keeps the version the reader picked", as
     view.unmount();
   }
 });
+
+for (const pressed of [false, true]) {
+  test(`a new version of the shown document is drawn ${pressed ? "after its own tab was pressed" : "with no tab pressed"}`, async () => {
+    const user = userEvent.setup();
+    const { client, view } = renderApproval(twoDocumentApproval());
+
+    try {
+      expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+      if (pressed) await user.click(screen.getByRole("tab", { name: "spec.md v4" }));
+
+      texts["artifact-1:5"] = versionText(5, SPEC_V4);
+      getArtifact.mockImplementation(async (id: string) =>
+        id === SPEC.id
+          ? { ...SPEC, versions: [version(5), version(4), version(3)] }
+          : serveDocuments(id)
+      );
+      await act(() => client.refetchQueries({ exact: true, queryKey: ["artifact", SPEC.id] }));
+
+      expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 for (const [closing, closed] of CLOSED_APPROVALS) {
   test(`an approval whose ask is ${closing} keeps its document tabs, version picker, change line and document`, async () => {

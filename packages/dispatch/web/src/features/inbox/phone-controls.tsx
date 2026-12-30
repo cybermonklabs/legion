@@ -8,9 +8,7 @@ const PHONE_SHAPES = {
   back: "M13.5 8h-11M6.5 4 2.5 8l4 4",
   close: "M4 4l8 8M12 4l-8 8",
   next: "M6 3.5 10.5 8 6 12.5",
-  options: "M2 4h12M2 12h12M5 2.5v3M11 10.5v3",
   previous: "M10 3.5 5.5 8l4.5 4.5",
-  search: "M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM10.5 10.5 14 14",
 } as const;
 
 export function PhoneShape({ shape }: { shape: keyof typeof PHONE_SHAPES }): ReactNode {

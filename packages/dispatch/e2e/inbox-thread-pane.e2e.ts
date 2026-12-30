@@ -22,6 +22,7 @@ import {
   putAgentState,
 } from "./api";
 import { inboxPane } from "./inbox-pane";
+import { seedOpenPage } from "./inbox-reading-pane";
 import {
   agentRowId,
   asSession,
@@ -209,6 +210,42 @@ test("an anchored thread's reply box stands in the column's held foot and sends 
     await expect(box).toHaveValue("");
     await expect(send).toHaveText("Send");
     await expect(send).toBeFocused();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): two threads in documents of their own, each opened beside the list and on a phone
+test("r puts the caret in the reply box of a thread in a document and of a decision's thread, beside the list and on a phone", async ({
+  browser,
+}) => {
+  const { root } = await seedAnchoredThread();
+  const { answeredThread } = await seedOpenPage();
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    for (const { thread, what } of [
+      { thread: replyRowId(root.id), what: "a comment's thread" },
+      { thread: answeredThread, what: "a decision's thread" },
+    ]) {
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ height: 900, width });
+        await page.goto("/");
+        const row = page.locator(`[data-inbox-row="${thread}"]`);
+        if (width === 1440) await selectRow(page, thread);
+        const view = width === 1440 ? inboxPane(page) : page.getByTestId("inbox-reading-view");
+        await row.focus();
+        if (width === 1440)
+          await expect(view.getByRole("textbox", { name: "Reply" })).toBeVisible();
+        await page.keyboard.press("r");
+        await expect(
+          view.getByRole("textbox", { name: "Reply" }),
+          `${what} at ${width} px`
+        ).toBeFocused();
+      }
+    }
   } finally {
     await alice.close();
   }

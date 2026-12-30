@@ -25,16 +25,18 @@ export function blockQuestionMarkdown(
   return question === "" ? undefined : question;
 }
 
+interface BlockQuestionAsk {
+  readonly block_id?: string | null;
+  readonly block_artifact?: { readonly id: string } | null;
+}
+
 interface BlockQuestionRead {
   enabled: boolean;
   queryFn: () => Promise<ArtifactText>;
   queryKey: readonly [string, string | undefined, string];
 }
 
-function blockQuestionRead(ask: {
-  readonly block_id?: string | null;
-  readonly block_artifact?: { readonly id: string } | null;
-}): BlockQuestionRead {
+function blockQuestionRead(ask: BlockQuestionAsk): BlockQuestionRead {
   const artifactId = ask.block_artifact?.id;
   return {
     enabled: artifactId !== undefined && ask.block_id != null,
@@ -43,10 +45,7 @@ function blockQuestionRead(ask: {
   };
 }
 
-export function useBlockQuestion(ask: {
-  readonly block_id?: string | null;
-  readonly block_artifact?: { readonly id: string } | null;
-}): string | undefined {
+export function useBlockQuestion(ask: BlockQuestionAsk): string | undefined {
   const blockId = ask.block_id ?? undefined;
   const select = useCallback(
     (text: ArtifactText) =>
@@ -58,10 +57,7 @@ export function useBlockQuestion(ask: {
   return useQuery({ ...blockQuestionRead(ask), select }).data;
 }
 
-export function useBlockQuestionHeld(ask: {
-  readonly block_id?: string | null;
-  readonly block_artifact?: { readonly id: string } | null;
-}): boolean {
+export function useBlockQuestionHeld(ask: BlockQuestionAsk): boolean {
   const read = blockQuestionRead(ask);
   const { isFetched } = useQuery(read);
   return read.enabled && !isFetched;

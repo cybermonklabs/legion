@@ -22,7 +22,6 @@ import { sharedDraftKey } from "../conversation/MentionField";
 import { resetTextareaHistory } from "../conversation/textarea-history";
 import {
   approvalDocuments,
-  approvalRefusalRead,
   type FormRefusalPress,
   pressOfKeptRetry,
   pressOn,
@@ -63,11 +62,17 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
   what: "your approval",
 } as const);
 
-export interface RequestDocument {
-  readonly artifact?: Artifact;
-  readonly document: AskApprovalDocument;
-  readonly state: "pending" | "failed" | "approved" | "awaiting";
-}
+export type RequestDocument =
+  | {
+      readonly artifact?: undefined;
+      readonly document: AskApprovalDocument;
+      readonly state: "pending" | "failed";
+    }
+  | {
+      readonly artifact: Artifact;
+      readonly document: AskApprovalDocument;
+      readonly state: "approved" | "awaiting";
+    };
 
 export function useRequestDocuments(
   approval: AskApproval | undefined,
@@ -82,8 +87,9 @@ export function useRequestDocuments(
   });
   return documents.map((document, index): RequestDocument => {
     const read = reads[index];
-    if (read?.isError) return { document, state: "failed" };
-    if (read?.data === undefined) return { document, state: "pending" };
+    if (read?.data === undefined) {
+      return { document, state: read?.isError ? "failed" : "pending" };
+    }
     const approval = read.data.approval;
     return {
       artifact: read.data,
@@ -214,12 +220,14 @@ export function RequestDocumentList({
   );
 }
 
+const APPROVE_LOOK = `${dsControlBox} font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`;
+
 export function HeldApprove(): ReactNode {
   return (
     // biome-ignore lint/plugin/native-control: the held twin of the foot's live Approve below, with its look, word and data hook; the design Button takes no className, so it cannot draw that look
     <button
       aria-disabled={true}
-      className={`${dsControlBox} font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
+      className={APPROVE_LOOK}
       data-approval-request-approve=""
       type="button"
     >
@@ -228,22 +236,20 @@ export function HeldApprove(): ReactNode {
   );
 }
 
-const APPROVE_LOOKS = { foot: `${dsControlBox} font-semibold` } as const;
-
 export function ApprovalRequestReview({
   artifact,
   ask,
+  cardShowsFormRefusal = false,
   documents,
   held = false,
-  look,
   note,
   onAnswered,
 }: {
   artifact: Artifact;
   ask: InboxRow;
+  cardShowsFormRefusal?: boolean;
   documents: readonly RequestDocument[];
   held?: boolean;
-  look: keyof typeof APPROVE_LOOKS;
   note?: () => string;
   onAnswered: (askId: string) => void;
 }): ReactNode {
@@ -259,8 +265,6 @@ export function ApprovalRequestReview({
     readonly askId: string;
     readonly error: Error;
   } | null>(null);
-  const chipRead = approvalRefusalRead(artifact);
-  const chipShowsFormRefusal = chipRead.key === formRefusalKey && chipRead.versions === versions;
   const approve = useOutstandingAnswerWrite<Ask, ApprovePress>(AskAnswerWritesContext, ask.id, {
     drawnFor: approvalSubject(ask.id),
     label: (press) => `Approval of ${press.names}`,
@@ -320,7 +324,7 @@ export function ApprovalRequestReview({
       : undefined;
   const keptError =
     keptRefusal !== null && keptRefusal.askId === ask.id ? keptRefusal.error : undefined;
-  const refusal = ownRefusal ?? (chipShowsFormRefusal ? undefined : formRefusal) ?? keptError;
+  const refusal = ownRefusal ?? (cardShowsFormRefusal ? undefined : formRefusal) ?? keptError;
   const ownStop =
     ownRefusal === undefined
       ? undefined
@@ -332,7 +336,7 @@ export function ApprovalRequestReview({
         <HeldApprove />
       ) : awaitsReview(documents) ? (
         <button
-          className={`${APPROVE_LOOKS[look]} ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
+          className={APPROVE_LOOK}
           data-approval-request-approve=""
           ref={approveButton}
           {...heldPress(pending || held, () =>

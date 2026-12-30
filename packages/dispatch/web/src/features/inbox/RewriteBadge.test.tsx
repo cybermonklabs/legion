@@ -324,6 +324,8 @@ test("the framed badge of a rewritten question holds the rule it kept and the to
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     await user.click(toggle);
     expect(onToggle).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(badge).toHaveFocus();
   } finally {
     disarm();
     view.unmount();

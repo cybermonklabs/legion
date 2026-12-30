@@ -1223,6 +1223,34 @@ test("an answered ask's Done card, which draws its thread as the ask card, draws
   expect(card.querySelectorAll("[data-ask-card-head]")).toHaveLength(1);
 });
 
+test("a Done card whose later read fails keeps the ask it drew", async () => {
+  const ask = answeredAsk({ issue_key: "CORE-1" });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue({ ...askRead(ask), replies: [] });
+  restores.push(getAsk);
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getIssueSubscribers", []);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AnsweredCard
+          answered={doneAnswered(
+            [answerEntry({ ask_id: ask.id })],
+            dismissedAskThread(ask.id, "2026-10-09T00:00:00Z")
+          )}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const drawn = () => document.querySelector(`[data-done-card] [data-ask-card="${ask.id}"]`);
+  await waitFor(() => expect(drawn()).not.toBeNull());
+  getAsk.mockRejectedValue(new Error("the ask is unread"));
+  await act(() => client.refetchQueries({ exact: true, queryKey: ["ask-thread", ask.id] }));
+  expect(client.getQueryState(["ask-thread", ask.id])?.status).toBe("error");
+  expect(drawn()).not.toBeNull();
+});
+
 function settledAsk(state: "answered" | "resolved", urgency: "blocking" | "high"): Ask {
   return state === "answered"
     ? answeredAsk({ issue_key: "CORE-1", urgency })

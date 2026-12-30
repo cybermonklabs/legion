@@ -320,9 +320,8 @@ export function HeadAssign({
   const { held, write } = useDrawnAssign(askId, issueKey);
   const refusalHost = useContext(RefusalHost);
   if (!unassigned && !write.pending && !write.failed) return null;
-  const inHostRow = refusalHost !== null;
   const message = write.error ?? `Could not assign ${issueKey} to you.`;
-  const note = !write.failed ? null : inHostRow && write.discard !== undefined ? (
+  const note = !write.failed ? null : refusalHost !== null && write.discard !== undefined ? (
     <KeptWriteNotice
       alert
       compact

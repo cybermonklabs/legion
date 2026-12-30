@@ -698,7 +698,7 @@ test("a thread's own Send from the reading column, its thread dismissed elsewher
   }
 });
 
-test("a thread's own Send from the reading column hands the focus to the thread's pane when the thread's read after it gets no answer, and leaves it there when a later one does", async () => {
+test("a thread's own Send from the reading column keeps the thread and the focus when the thread's read after it gets no answer, and a later read draws the reply", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const own = heldThreadSend();
@@ -726,19 +726,31 @@ test("a thread's own Send from the reading column hands the focus to the thread'
     expect(send).toHaveFocus();
 
     await act(async () => reread.reject(new ApiError(503, { error: "down" })));
-    await waitFor(() => expect(send).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(queryClient.getQueryState(["comment", "comment-1"])?.status).toBe("error")
+    );
     await afterFrameAndTasks();
     const pane = screen.getByRole("region", { name: "Question body" });
-    expect(pane).toHaveTextContent("Could not load this thread.");
-    const headMore = within(pane).getByRole("button", { name: "More" });
-    expect(headMore.closest("[data-inbox-thread-card]")).not.toBeNull();
-    expect(headMore).toHaveFocus();
+    expect(pane).not.toHaveTextContent("Could not load this thread.");
+    expect(pane).toHaveTextContent("The retry budget is too small.");
+    expect(send).toHaveFocus();
 
-    getComment.mockResolvedValue(answered);
+    getComment.mockResolvedValue({
+      ...answered,
+      replies: [
+        {
+          ...answered.comment,
+          author: { id: "alice", kind: "user" },
+          body: "Agreed, raising it.",
+          id: "comment-2",
+          reply_to: "comment-1",
+        },
+      ],
+    });
     await act(async () => queryClient.invalidateQueries({ queryKey: ["comment", "comment-1"] }));
-    await waitFor(() => expect(pane).not.toHaveTextContent("Could not load this thread."));
+    await waitFor(() => expect(pane).toHaveTextContent("Agreed, raising it."));
     await afterFrameAndTasks();
-    expect(headMore).toHaveFocus();
+    expect(send).toHaveFocus();
   } finally {
     reread.reject(new Error("closed"));
     unmount();

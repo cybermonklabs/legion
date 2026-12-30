@@ -460,7 +460,6 @@ function FootApprove({
       artifact={artifact}
       ask={ask}
       documents={documents}
-      look="foot"
       onAnswered={onAnswered}
     />
   );
@@ -1871,6 +1870,40 @@ test("a stopped approval says it may have been recorded", async () => {
   }
 });
 
+for (const { names, row, seed } of [
+  {
+    names: "one document",
+    row: () => approvalAsk(undefined, APPROVAL_OPTIONS),
+    seed: (client: QueryClient) => seedPhoneSpec(client, "awaiting"),
+  },
+  {
+    names: "two documents, the first approved",
+    row: () => ({ ...twoDocumentApproval(), ...APPROVAL_OPTIONS }),
+    seed: (client: QueryClient) => seedWaitingVerification(client),
+  },
+]) {
+  test(`a form refusal of an approval of ${names} is shown once after Cancel puts Approve back`, async () => {
+    const user = userEvent.setup();
+    const answerAsk = answerAskAnswers().mockRejectedValue(specFormRefusal());
+    const { view } = renderPane({ ask: row(), inMain: true, seed });
+    try {
+      const pane = within(await screen.findByTestId("inbox-pane"));
+      const approve = await pane.findByRole("button", { name: "Approve" });
+      await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
+      await user.click(approve);
+      await user.click(await pane.findByRole("button", { name: "Cancel" }));
+      await pane.findByRole("button", { name: "Approve" });
+      expect(pane.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([
+        expect.stringContaining("2 texts break the form of The Spec."),
+      ]);
+      expect(pane.getByRole("alert")).toHaveTextContent("choose Request changes.");
+    } finally {
+      view.unmount();
+      answerAsk.mockRestore();
+    }
+  });
+}
+
 test("a same-tick double click on Approve sends only one answer", async () => {
   const answer = Promise.withResolvers<Ask>();
   const answerAsk = answerAskAnswers().mockReturnValue(answer.promise);
@@ -2107,6 +2140,25 @@ for (const state of ["awaiting", "approved"] as const) {
     }
   });
 }
+
+test("an approved document whose later read fails keeps its approval, with no Approve or Request changes to press", async () => {
+  await warmMarkdownRenderer();
+  const { client, view } = renderPane({
+    ask: withSpecGate(approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS)),
+    seed: (seeded) => seedPhoneSpec(seeded, "approved"),
+  });
+  try {
+    await screen.findByLabelText("Document version 4");
+    getArtifact.mockRejectedValue(new Error("the document is unread"));
+    await act(() => client.refetchQueries({ exact: true, queryKey: ["artifact", "artifact-1"] }));
+    expect(client.getQueryState(["artifact", "artifact-1"])?.status).toBe("error");
+    const foot = within(heldFoot());
+    expect(foot.queryByRole("button", { name: "Request changes" })).toBeNull();
+    expect(foot.queryByRole("button", { name: "Approve" })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
 
 test("a change of an answered ask keeps its box in the foot held at the column's bottom", async () => {
   await warmMarkdownRenderer();
@@ -2896,6 +2948,34 @@ test("a document that cannot be read falls back to the card, with Open page at t
   }
 });
 
+for (const { key, read } of [
+  { key: ["artifact", "artifact-1"], read: "the document" },
+  { key: ["artifact", "artifact-1", "text"], read: "the document's text" },
+]) {
+  test(`a later read of ${read} that fails keeps a decision's document and the box the reader types in`, async () => {
+    const user = userEvent.setup();
+    const { client, runtime, view } = renderPane({
+      ask: decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] }),
+      createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+      seed: (seeded) => seedDocument(seeded, document()),
+    });
+    try {
+      await drawnAt(runtime, "ship_it");
+      const box = within(heldFoot()).getByRole("textbox");
+      await user.type(box, "Only after");
+      getArtifact.mockRejectedValue(new Error("the document is unread"));
+      getArtifactText.mockRejectedValue(new Error("the text is unread"));
+      await act(() => client.refetchQueries({ exact: true, queryKey: key }));
+      expect(client.getQueryState(key)?.status).toBe("error");
+      expect(box).toHaveFocus();
+      expect(box).toHaveValue("Only after");
+      expect(view.container.querySelector('[data-block-id="ship_it"]')).not.toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 test("a document the editor is refused admission to leaves the column on the card, with no prompt", async () => {
   getArtifactText.mockRejectedValue(
     new ApiError(409, { code: "DOC_SCHEMA", error: "This document is outside the Proof schema." })
@@ -3152,6 +3232,26 @@ test("an ask's thread shows the ask's own card", async () => {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "ask");
     await waitFor(() => expect(screen.getByTestId("ask-ask-a")).toBeTruthy());
     expect(getAsk.mock.calls.map(([id]) => id)).toContain("ask-a");
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
+
+test("an ask's thread whose later read fails keeps the card and the box the reader types in", async () => {
+  const user = userEvent.setup();
+  const ask = issueAsk({ id: "ask-a" });
+  const getAsk = mockAskReads([ask]);
+  const { client, view } = renderThread(askThread(ask));
+  try {
+    const box = await within(await screen.findByTestId("ask-ask-a")).findByRole("textbox");
+    await user.type(box, "Only after");
+    getAsk.mockRejectedValue(new Error("the thread is unread"));
+    await act(() => client.refetchQueries({ exact: true, queryKey: ["ask-thread", "ask-a"] }));
+    expect(client.getQueryState(["ask-thread", "ask-a"])?.status).toBe("error");
+    expect(box).toHaveFocus();
+    expect(box).toHaveValue("Only after");
+    expect(screen.queryByText("Could not load this thread.")).toBeNull();
   } finally {
     view.unmount();
     getAsk.mockRestore();
