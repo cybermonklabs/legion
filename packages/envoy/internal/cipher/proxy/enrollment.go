@@ -49,10 +49,6 @@ func handlingFor(rules proxyrules.Rules, grant requests.AirlockConnection, host 
 //     own bound here takes - the other live grants of own's enrollment that hold a name bound to
 //     the host are read (otherGrantsBinding), and the request is handled for the first of them,
 //     in grant id order, that binds the host and whose placeholder it carries;
-//   - a grant of the enrollment that is paused, its requesters group unread
-//     (requests.AirlockConnection.Paused), is read with the others, since it is not ended: a
-//     request that carries its placeholder is handled for it, and serveBound refuses that request
-//     503 in the pause's words rather than reading the grant's values;
 //   - a request that carries a placeholder of none of them is decided for a first candidate, and
 //     nothing is swapped into it. Where own binds the host, that is own's first candidate, and
 //     it reached the read only because a header holds a whole placeholder no grant took.
@@ -61,8 +57,7 @@ func handlingFor(rules proxyrules.Rules, grant requests.AirlockConnection, host 
 //     reads. A placeholder in only one of those proxy-only headers is removed before forwarding.
 //     Where own binds nothing here, it is the first candidate of the first other grant that binds
 //     the host, and a request that holds no placeholder anywhere goes on with nothing swapped, so
-//     the kind's and profile's rules bound it as they bound any request. A paused grant is that
-//     grant only where no live one binds the host, and the request is then refused 503 for it.
+//     the kind's and profile's rules bound it as they bound any request.
 //
 // One request is still handled for one (name, slot) pair of one grant: a request that carries
 // placeholders of two grants is handled for own when one of them is own's, and otherwise for the
@@ -79,7 +74,6 @@ func (s *Server) handledFor(ctx context.Context, rules proxyrules.Rules, own req
 	if err != nil {
 		return handling{}, false, err
 	}
-	var paused *handling
 	for _, other := range others {
 		handled, binds := handlingFor(rules, other, host, port, request)
 		if !binds {
@@ -88,18 +82,9 @@ func (s *Server) handledFor(ctx context.Context, rules proxyrules.Rules, own req
 		if handled.holdsPlaceholder {
 			return handled, true, nil
 		}
-		switch {
-		case found:
-		case other.Paused != nil:
-			if paused == nil {
-				paused = &handled
-			}
-		default:
+		if !found {
 			fallback, found = handled, true
 		}
-	}
-	if !found && paused != nil {
-		return *paused, true, nil
 	}
 	return fallback, found, nil
 }
@@ -121,9 +106,7 @@ func headersHoldPlaceholder(prefixes []placeholderPrefix, headers [][2]string) b
 // it, and servePlain to refuse plain HTTP: a host only another grant of the session binds is read,
 // and a request on it is handled for the grant whose placeholder it carries (handledFor). The
 // enrollment's other grants are read only where grant binds nothing, and then only those that
-// hold a name whose kind binds host (otherGrantsBinding). A paused grant among them binds as a
-// live one does: it is not ended, so a CONNECT to a host only it binds is read, and its requests
-// are refused 503 (handledFor, serveBound) rather than tunnelled with the placeholder in them.
+// hold a name whose kind binds host (otherGrantsBinding).
 func (s *Server) sessionBinds(ctx context.Context, rules proxyrules.Rules, grant requests.AirlockConnection, host string, port uint16) (bool, error) {
 	if len(candidates(rules, grant, host, port)) > 0 {
 		return true, nil

@@ -282,17 +282,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(pair{}), http.StatusForbidden, codeNoBoundName, "no name of a live grant of this session is bound to "+info.host)
 		return
 	}
-	if handled.grant.Paused != nil {
-		// Another grant of the enrollment, paused because its requesters group has no fresh read
-		// (requests.RequesterGroupUnread): it is not ended, so the request is refused 503 in the
-		// pause's words, which name the secret and the group, and the command makes it again. Its
-		// values are not read, and the connection's own grant and the enrollment's other grants
-		// go on. The line names the paused grant.
-		info.grant = handled.grant
-		status, code, why := s.grantRefusal(reads, "enrollment", *handled.grant.Paused)
-		s.refuse(w, r, info.callFor(pair{}), status, code, why)
-		return
-	}
 	if handled.grant.GrantID != connection.GrantID {
 		// Another grant of the enrollment than the one the password proves, which the watch of the
 		// call reads again by the placeholder this request is handled for (watchCarried).

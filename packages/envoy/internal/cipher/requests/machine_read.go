@@ -226,8 +226,8 @@ type grantRelease struct {
 // a person's pod of a role namespace is released nothing meanwhile, since its signed calls are
 // refused (enroll.Service.Lookup). A grant whose requesters tag no longer names the person ends
 // for good (errRequesterNotListed); one whose requesters tag names a group the broker has not
-// read in the last two hours is paused, not ended (RequesterGroupUnread, which the API and the
-// proxy answer 503 ROSTER_UNAVAILABLE), and releases again once a fresh read lists the person.
+// read in the last two hours is refused and not ended (policy.ReasonRequesterGroupUnread), and
+// releases again once a read lists the person.
 //
 // A session whose person Dispatch calls a restricted member (restrictedOperator, asked before
 // anything is re-checked) has its grant ended for good there and then, before any name is
@@ -295,10 +295,6 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 			return grantRelease{}, err
 		}
 	}
-	// A name paused by a requesters group with no fresh read (RequesterGroupUnread) is the answer
-	// only once every name has passed every check below that can end the grant: a fresh read that
-	// no longer lists the person for another name is a real end, and the pause must not hide it.
-	var paused error
 	for _, g := range read.granted {
 		if read.recheck {
 			if err := stillAllowed(set, m.sourceRule(), g.name, g.source, g.decision, read.decidedBy, read.lifetime, read.requester); err != nil {
@@ -314,12 +310,7 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 				if errors.Is(err, errSourceMoved) || errors.Is(err, errRequesterNotListed) || errors.Is(err, errJudgedAdminSecret) || errors.Is(err, errProjectNotNamed) {
 					return grantRelease{}, m.endGrant(ctx, tx, grantID, err)
 				}
-				if !errors.As(err, new(RequesterGroupUnread)) {
-					return grantRelease{}, err
-				}
-				if paused == nil {
-					paused = err
-				}
+				return grantRelease{}, err
 			}
 			// A max-grant added or lowered since the request was decided ends this grant for
 			// good, as a raise later must not bring it back: the version covers the tag, so
@@ -357,9 +348,6 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 		case err != nil:
 			return grantRelease{}, err
 		}
-	}
-	if paused != nil {
-		return grantRelease{}, paused
 	}
 	checked := read.grantRelease
 	checked.set = set
@@ -1387,9 +1375,9 @@ func neededADecision(requested []requestedSecret) func(string) bool {
 // asks again. A name whose requesters tag no longer lists this requester is not live either, and
 // ends the grant for good (errRequesterNotListed): that list is who may ask for the secret at
 // all, so a grant made before it dropped them must not go on releasing while they are off it. A
-// name whose requesters tag names a group not read in the last two hours pauses the grant while it
-// is so, and does not end it (RequesterGroupUnread, policy.ReasonRequesterGroupUnread): the list
-// may still name the person, and a fresh read says so.
+// name whose requesters tag names a group not read in the last two hours is not live while it is
+// so, and the grant is not ended (policy.ReasonRequesterGroupUnread): the list may still name the
+// person, and a fresh read says so.
 // A grant the model judge decided — record.JudgeLogin reads a judge actor off its decidedBy — is
 // held to the name's judge tag instead of to that login, and to the admin tag over both: the
 // secret must not be an administrator's now, and its judge tag must still give the name a judge of
@@ -1411,9 +1399,8 @@ func stillAllowed(set *policy.Set, sources sourceRule, name, frozenSource, froze
 	case d.Outcome == policy.Deny && d.Reason == policy.ReasonRequesterNotListed:
 		return requesterNotListed(name)
 	case d.Outcome == policy.Deny && d.Reason == policy.ReasonRequesterGroupUnread:
-		// Paused, not ended: the list may still name this person, which a fresh read will say. The
-		// groups are the ones the decision's one look found unread.
-		return RequesterGroupUnread{Name: name, Groups: d.UnreadGroups}
+		// Paused, not ended: the list may still name this person, which a fresh read will say.
+		return fmt.Errorf("%w: %s's requesters name a group whose members were not read in the last two hours", ErrGrantNotLive, name)
 	case projectDeny(d):
 		return projectNotNamed(name)
 	case d.Outcome == policy.Deny:
@@ -2101,9 +2088,8 @@ func liveGrantsLookup(more string) string {
 // Every exact match is a candidate, newest grant first, and each gets those checks in turn. A
 // candidate whose chain fails, or whose group approval has lapsed, is passed over for the next,
 // and logged (GrantChainInvalidMessage, GrantApproverLapsedMessage, at=reuse). A grant a
-// requesters group not read in the last two hours pauses (policy.ReasonRequesterGroupUnread) is
-// not ended, as Values leaves it, and the reuse answers the pause (RequesterGroupUnread), so Create
-// refuses with it and the session asks again once the group is read. A session's next enrollment
+// requesters group not read in the last two hours pauses (policy.ReasonRequesterGroupUnread)
+// answers no reusable grant and is not ended, as Values leaves it. A session's next enrollment
 // adopts its earlier enrollment's live grants (enroll.go, adopt), so a session that moved here
 // from a broker of another BROKER_PUBLIC_URL sharing this
 // database can hold that broker's grant, whose chain fails here ("aud does not match"), and,
@@ -2228,8 +2214,7 @@ type chainRead struct {
 // reuseUnder is reuseLiveGrant's checks in tx, its fenced transaction, over the candidates query
 // finds there with args, newest first, each with the chain check chains read of it: the request
 // the first candidate that passes every check rests on, or "" where none does, with the grant ends
-// the checks made in tx. A candidate paused by a requesters group with no fresh read answers its
-// pause (RequesterGroupUnread) at once, which Create answers 503 for the caller to ask again.
+// the checks made in tx.
 func (m *Machine) reuseUnder(ctx context.Context, tx *fencedTx, principal SessionPrincipal, enr enrollmentRow, sorted []string, query string, args []any, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing, chains map[string]chainRead) (string, error) {
 	matches, err := matchingRequests(ctx, tx, query, sorted, args...)
 	if err != nil {
