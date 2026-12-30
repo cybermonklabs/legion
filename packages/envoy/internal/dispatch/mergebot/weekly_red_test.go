@@ -36,7 +36,6 @@ func TestWeeklyRedStopsSuccessBeforeEitherWriteRoute(t *testing.T) {
 
 func TestWeeklyRedHoldsAStagingThatAttributionWouldLand(t *testing.T) {
 	r := markdownWholeTreeRig(t, 1)
-	r.setWholeTreeChange(1, wholeTreeDesign)
 	const mainRun int64 = 702
 	base := mergebot.GroupRun{ID: mainRun, Attempt: 1, Completed: true}
 	r.g.baseRuns = map[int64]mergebot.GroupRun{mainRun: base}
@@ -45,17 +44,32 @@ func TestWeeklyRedHoldsAStagingThatAttributionWouldLand(t *testing.T) {
 	r.g.mainInputs = map[int64]json.RawMessage{mainRun: json.RawMessage(`{"request_id":"labels-only"}`)}
 	r.g.failures[mainRun] = wholeTreeFailures(wholeTreeLeg, wholeTreeLegFile(t))
 	github := wireLandingGitHub(r)
+	r.b.StagingGitHub = weeklyAttributionReads{landingGitHub: github, changes: wholeTreeChanges{r.g, map[int][]string{1: {wholeTreeDesign}}}}
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	var status mergebot.WeeklyRedStatus
 	r.b.WeeklyRed = map[string]*mergebot.WeeklyRedGate{stagingRepo: {
 		Store: &weeklyTestStore{state: oneWeeklyRed(r.b.Now)}, Enforce: true, MaxAge: 8 * 24 * time.Hour,
+		Report: func(result mergebot.WeeklyRedStatus) { status = result },
 	}}
 	r.step(t)
 	if verdict := r.first(t).Verdict; verdict != mergebot.StagingLands {
 		t.Fatalf("fixture did not reach the unrelated failure verdict: %s", verdict)
 	}
+	if !status.WouldHold || status.Unresolved != 1 {
+		t.Fatalf("attribution did not reach the weekly hold: %+v", status)
+	}
 	if posts, writes := github.posts(), github.merges(); len(posts) != 0 || len(writes) != 0 {
 		t.Fatalf("failure attribution bypassed the weekly hold: posts %v writes %v", posts, writes)
 	}
+}
+
+type weeklyAttributionReads struct {
+	*landingGitHub
+	changes wholeTreeChanges
+}
+
+func (r weeklyAttributionReads) Changes(ctx context.Context, repo string, number int, head string) (mergebot.MemberChange, error) {
+	return r.changes.Changes(ctx, repo, number, head)
 }
 
 func TestWeeklyRedUnreadableStateHoldsAndShadowReportsWhatItWouldHold(t *testing.T) {
@@ -404,6 +418,49 @@ func TestWeeklyRedTrainUnknownOutcomeOrdersTheNextWrite(t *testing.T) {
 	request.Base = github.apply(1)
 	if err := gate.MergeExternal(t.Context(), r.s, github, request); err != nil || writes != 1 {
 		t.Fatalf("a confirmed first squash failed to release the next one: writes %d, %v", writes, err)
+	}
+}
+
+func TestWeeklyRedCheckCreateRecovery(t *testing.T) {
+	for _, outcome := range []string{"not sent", "reply lost", "crash before send"} {
+		t.Run(outcome, func(t *testing.T) {
+			state := oneWeeklyRed(nil)
+			state.Reds = nil
+			remote := &landingGitHub{main: "base", members: 1, pulls: map[int]*landingPull{1: {head: "head-1", base: botBranch}},
+				runs: make(map[postedRun]int64), commits: make(map[string]mergebot.Commit)}
+			store := &weeklyTestStore{state: state}
+			gate := &mergebot.WeeklyRedGate{Store: store, Enforce: true, MaxAge: 8 * 24 * time.Hour}
+			request := mergebot.WeeklyExternal{Repo: stagingRepo, Number: 1, Head: "head-1", Branch: botBranch, Base: "base",
+				WriteReserved: func(context.Context) error { t.Fatal("a missing check permitted a squash"); return nil },
+			}
+			gate.Publish = func(_ context.Context, _ string, post githubapp.CheckRunPost) (int64, error) {
+				if outcome == "not sent" {
+					return 0, &mergebot.CheckPostNotSent{Cause: errors.New("proxy refused before send")}
+				}
+				if outcome == "reply lost" {
+					remote.runs[postedRun{post.HeadSHA, post.ExternalID, post.Conclusion}] = 1
+				}
+				return 0, errors.New("outcome of check creation is unknown")
+			}
+			if err := gate.MergeExternal(t.Context(), nil, remote, request); err == nil || store.state.Pending == nil {
+				t.Fatalf("reservation after check error = %+v, %v", store.state.Pending, err)
+			}
+			if outcome == "crash before send" {
+				store.state.Pending.PostingAt = time.Now().Add(-time.Hour)
+			}
+			first := true
+			gate.Publish = func(_ context.Context, _ string, post githubapp.CheckRunPost) (int64, error) {
+				if first && post.Conclusion != "failure" {
+					t.Fatalf("another success preceded revoking the uncertain check: %+v", post)
+				}
+				first = false
+				return 2, nil
+			}
+			request.WriteReserved = func(context.Context) error { remote.apply(1); return nil }
+			if err := gate.MergeExternal(t.Context(), nil, remote, request); err != nil || first || store.state.Pending != nil {
+				t.Fatalf("recovery did not revoke and release: first=%t, %+v, %v", first, store.state.Pending, err)
+			}
+		})
 	}
 }
 

@@ -64,16 +64,18 @@ func ReadRecord(id string, created time.Time, r io.Reader) (Record, error) {
 	if err := decode(r, &raw); err != nil {
 		return Record{}, fmt.Errorf("weekly receipt %s: %w", id, err)
 	}
-	if id == "" || created.IsZero() || raw.Tests == nil || raw.Completeness.ByHand == nil ||
+	if id == "" || created.IsZero() || raw.Tests == nil ||
 		!raw.Uncached || !zeroCount(raw.LocalCached) || !zeroCount(raw.RemoteCached) {
 		return Record{}, fmt.Errorf("weekly receipt %s does not establish its identity, inventory and zero cached attempts", id)
 	}
-	result := Record{ID: id, Created: created, Complete: raw.Completeness.Complete}
+	result := Record{ID: id, Created: created, Complete: raw.Completeness.Complete && raw.Completeness.ByHand != nil}
 	var problems []error
 	executed := 0
-	byHand := make(map[string]bool, len(*raw.Completeness.ByHand))
-	for _, label := range *raw.Completeness.ByHand {
-		byHand[label] = true
+	byHand := make(map[string]bool)
+	if raw.Completeness.ByHand != nil {
+		for _, label := range *raw.Completeness.ByHand {
+			byHand[label] = true
+		}
 	}
 	for label, test := range raw.Tests {
 		if !validLabel(label) || test.Attempts == nil {

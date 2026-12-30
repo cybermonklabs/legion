@@ -24,8 +24,14 @@ func (b *Bot) observeWeekly(ctx context.Context, repo string, now time.Time) {
 			return err
 		}
 		if state.Pending != nil {
-			// The merge's selected heads keep their check until it can no longer write main.
-			return nil
+			store, reads, _, err := b.landSurfaces()
+			if err == nil {
+				err = gate.resolve(ctx, store, reads, repo, &state, seen.snapshot.DefaultBranch)
+			}
+			if err != nil {
+				gate.report(b, repo, state, err)
+				return nil
+			}
 		}
 		err = state.Current(now, gate.MaxAge)
 		summary := "The weekly receipt is current. This head still needs a merge reservation."

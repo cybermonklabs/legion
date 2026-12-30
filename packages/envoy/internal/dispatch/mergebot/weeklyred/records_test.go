@@ -153,3 +153,11 @@ func TestWeeklyRecordRetainsFailuresWithoutNamedCases(t *testing.T) {
 		})
 	}
 }
+
+func TestWeeklyRecordWithoutCompletenessKeepsItsRed(t *testing.T) {
+	prefix := strings.Replace(fixtureStart, `"completeness":{"complete":true,"by_hand":[]},`, "", 1)
+	record := fixtureRecord(t, "week-1", prefix+`"`+label+`":{"attempts":[`+failureAttempt+`]}}}`)
+	if record.Complete || len(record.Reds) != 1 || record.Reds[0] != redCase {
+		t.Fatalf("the absent completeness result must hold admission and preserve its red: %+v", record)
+	}
+}
