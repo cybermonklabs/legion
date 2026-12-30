@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"reflect"
@@ -19,7 +20,52 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
+
+func TestDeliveryReconcileReportsProjectRepositoriesWithoutTheApp(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedProjectRepository(t, ctx, pool, "PRESENT", "Present", "acme/widgets")
+	seedProjectRepository(t, ctx, pool, "MISSING", "Missing", "acme/gone")
+	fake := newFakeGitHub(t)
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	records := &logtest.Recorder{}
+	reconcile.log = slog.New(records)
+	now := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	reconcile.clock = now
+
+	warnings := func() []string {
+		var missing []string
+		for _, record := range records.Records() {
+			if record.Level != slog.LevelWarn {
+				continue
+			}
+			record.Attrs(func(attr slog.Attr) bool {
+				if attr.Key == "repositories_without_app" {
+					missing = append(missing, attr.Value.String())
+				}
+				return true
+			})
+		}
+		return missing
+	}
+
+	reconcile.runOnce(ctx)
+	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone"}) {
+		t.Fatalf("first pass reported %v, want acme/gone alone", got)
+	}
+	now.Advance(time.Hour - time.Second)
+	reconcile.runOnce(ctx)
+	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone"}) {
+		t.Fatalf("pass within the hour reported again: %v", got)
+	}
+	now.Advance(time.Second)
+	reconcile.runOnce(ctx)
+	if got := warnings(); !reflect.DeepEqual(got, []string{"acme/gone", "acme/gone"}) {
+		t.Fatalf("pass after an hour reported %v, want both hourly reports", got)
+	}
+}
 
 // TestReconcileRecordsAMissingPermissionByNameAndDoesNotAdvanceLastReconcileAt proves LEGION-567's
 // acceptance bar: a missing GitHub App permission (Actions here) is reported by name in

@@ -198,6 +198,18 @@ func (h Head) holds(name string, suiteID int64) bool {
 	})
 }
 
+// ReadCheckRunIdentity returns the recorded name and head commit of a repository's check run.
+// It returns pgx.ErrNoRows when the record lacks either field.
+func ReadCheckRunIdentity(ctx context.Context, q store.Queryer, repo string, id int64) (name, headSHA string, err error) {
+	err = q.QueryRow(ctx, `select name, head_sha from ci_check_runs
+		where check_run_id = $1 and lower(repo) = lower($2) and not stub and name <> '' and head_sha <> ''`,
+		id, repo).Scan(&name, &headSHA)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", "", fmt.Errorf("cievents: read check run %d of %s: %w", id, repo, err)
+	}
+	return name, headSHA, err
+}
+
 const headRows = `select ` + runSelect + ` from ci_check_runs where lower(repo) = lower($1) and head_sha = $2
 	union all
 	select ` + runSelect + ` from ci_check_runs where head_sha = $2 and lower(repo) <> lower($1) and repository_id = (
