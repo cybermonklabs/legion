@@ -509,7 +509,9 @@ test("a second thread anchored to the same block opens at that block's section",
     expect((await restingColumn(page)).block).not.toBe(seed.blockId);
 
     await selectRow(page, seed.secondItem);
-    await expect(pane.getByText(SECOND_THREAD_ROOT)).toHaveCount(1);
+    await expect(
+      pane.locator("[data-inbox-thread-turn]").getByText(SECOND_THREAD_ROOT)
+    ).toHaveCount(1);
     await expect
       .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)))
       .toBeLessThanOrEqual(8);
