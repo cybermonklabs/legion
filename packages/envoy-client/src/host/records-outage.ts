@@ -70,7 +70,6 @@ export function recordsOutage({
       timer.unref?.();
       return;
     }
-    isTold = true;
     show(outageText(last.answer, last.place));
   };
   const note = (answer: Unavailable, place: string, askedAt = now()): void => {
