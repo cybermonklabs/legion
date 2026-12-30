@@ -581,7 +581,7 @@ func specSnapshotFor(ctx context.Context, tx pgx.Tx, artifact model.Artifact) (s
 	if !isSpecDocument(artifact) {
 		return specanswer.Snapshot{}, false, nil
 	}
-	if err := specquery.ReconcileIssue(ctx, tx, *artifact.IssueKey); err != nil {
+	if holds, err := specquery.ReconcileIssue(ctx, tx, *artifact.IssueKey); err != nil || !holds {
 		return specanswer.Snapshot{}, false, err
 	}
 	return specanswer.TakeSnapshot(ctx, tx, *artifact.IssueKey)
@@ -677,18 +677,21 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// On the spec of an issue with requirement or check nodes the request stores the snapshot of
 	// the issue's spec query and names the spec alone, at that revision: one approval covers the
 	// requirements and the checks, so include_verification adds no second document there.
-	snapshot, bound, err := specSnapshotFor(r.Context(), tx, artifact)
+	documents, holds, err := s.approvalRequestDocuments(r.Context(), tx, artifact, input.IncludeVerification, requestAPIVersion(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	documents, err := s.approvalRequestDocuments(r.Context(), tx, artifact, input.IncludeVerification && !bound, requestAPIVersion(r))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if bound {
-		documents[0].QueryRevision = &snapshot.Revision
+	bound := false
+	if holds {
+		snapshot, taken, err := specSnapshotFor(r.Context(), tx, artifact)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if bound = taken; bound {
+			documents[0].QueryRevision = &snapshot.Revision
+		}
 	}
 	version := documents[0].Version
 	question, err := approvalQuestion(documents, summary)
@@ -823,34 +826,58 @@ func approvalSummaryOf(sent *string) (string, error) {
 	return summary, nil
 }
 
-func (s *server) approvalRequestDocuments(ctx context.Context, q queryer, artifact model.Artifact, includeVerification bool, version apiVersion) ([]model.AskApprovalDocument, error) {
+// approvalRequestDocuments is the documents a request of artifact names, and whether artifact is
+// the spec of an issue with requirement or check nodes: such a request names the spec alone, so
+// includeVerification adds no document there. The spec's settled version and that fact are one
+// read.
+func (s *server) approvalRequestDocuments(ctx context.Context, q queryer, artifact model.Artifact, includeVerification bool, version apiVersion) ([]model.AskApprovalDocument, bool, error) {
 	if documentPlays(artifact, model.ArtifactRolePlan) {
-		return nil, errorf(apicode.PlanApprovedByReview,
+		return nil, false, errorf(apicode.PlanApprovedByReview,
 			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST %s/artifacts/{id}/plan-reviews)",
 			versionPrefix(version))
 	}
 	if includeVerification && !isSpecDocument(artifact) {
-		return nil, errorf(apicode.NotSpecDocument,
+		return nil, false, errorf(apicode.NotSpecDocument,
 			"include_verification asks for the issue's spec and its Verification document together, and this document is not the issue's spec: request approval of it alone")
 	}
-	settled, err := settledVersionNumber(ctx, q, artifact.ID)
+	settled, holds, err := settledVersionAndNodes(ctx, q, artifact)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if settled == 0 {
-		return nil, errorf(apicode.NoVersion, "the document has no settled version to approve yet")
+		return nil, false, errorf(apicode.NoVersion, "the document has no settled version to approve yet")
 	}
 	documents := []model.AskApprovalDocument{
 		{ArtifactID: artifact.ID, Name: artifact.Name, Version: settled, RequestedVersion: settled},
 	}
-	if includeVerification {
+	if includeVerification && !holds {
 		verification, err := s.verificationDocumentFor(ctx, q, *artifact.IssueKey)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		documents = append(documents, verification)
 	}
-	return documents, nil
+	return documents, holds, nil
+}
+
+// settledVersionAndNodes is artifact's settled version, 0 for none, and, where artifact is its
+// issue's spec, whether the issue holds a requirement or a check node (specquery.HoldsNodes), in one
+// statement.
+func settledVersionAndNodes(ctx context.Context, q queryer, artifact model.Artifact) (int, bool, error) {
+	if !isSpecDocument(artifact) {
+		settled, err := settledVersionNumber(ctx, q, artifact.ID)
+		return settled, false, err
+	}
+	var latest *int
+	var holds bool
+	if err := q.QueryRow(ctx, `select (select max(number) from artifact_versions where artifact_id = $1), `+specquery.HoldsNodes("$2"),
+		artifact.ID, *artifact.IssueKey).Scan(&latest, &holds); err != nil {
+		return 0, false, fmt.Errorf("latest artifact version and the requirement nodes of %s: %w", *artifact.IssueKey, err)
+	}
+	if latest == nil {
+		return 0, holds, nil
+	}
+	return *latest, holds, nil
 }
 
 func approvalAfterRequest(approval model.ArtifactApproval, ask model.Ask) model.ArtifactApproval {

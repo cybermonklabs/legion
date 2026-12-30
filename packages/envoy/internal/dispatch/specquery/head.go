@@ -185,26 +185,31 @@ func Reconcile(ctx context.Context, pool *store.Pool) ([]string, error) {
 }
 
 // ReconcileIssue brings the head of issue to its record in tx as Reconcile does, where the issue
-// holds a requirement or a check, and makes no head for an issue that holds neither: an approval
-// request or a review that snapshots the head calls it first, since the head of an issue that
-// Reconcile has not reached can lack its nodes. Its caller holds the issue's owner lock.
-func ReconcileIssue(ctx context.Context, tx pgx.Tx, issue string) error {
+// holds a requirement or a check, and makes no head for an issue that holds neither; it answers
+// whether the issue holds one. An approval request or a review that snapshots the head calls it
+// first, since the head of an issue that Reconcile has not reached can lack its nodes. Its caller
+// holds the issue's owner lock.
+func ReconcileIssue(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	var holds bool
-	if err := tx.QueryRow(ctx, issueHoldsNodesSQL, issue).Scan(&holds); err != nil {
-		return fmt.Errorf("read whether %s holds a requirement or a check: %w", issue, err)
+	if err := tx.QueryRow(ctx, `select `+HoldsNodes("$1"), issue).Scan(&holds); err != nil {
+		return false, fmt.Errorf("read whether %s holds a requirement or a check: %w", issue, err)
 	}
 	if !holds {
-		return nil
+		return false, nil
 	}
 	_, err := reconcileHead(ctx, tx, issue)
-	return err
+	return true, err
 }
 
-const issueHoldsNodesSQL = `
-	select exists (
+// HoldsNodes is the SQL condition that the issue the parameter issue names holds a requirement or
+// a check node, as Reconcile reads it: an of_issue tuple from either kind in the tuple log, which
+// keeps every tuple, so the condition holds from the node's first write on, as the head row does.
+func HoldsNodes(issue string) string {
+	return `exists (
 		select from graph_tuples o
-		where o.to_kind = 'issue' and o.to_id = $1 and o.kind = 'of_issue'
+		where o.to_kind = 'issue' and o.to_id = ` + issue + ` and o.kind = 'of_issue'
 		  and o.from_kind in ('` + kindRequirement + `', '` + kindCheck + `'))`
+}
 
 // reconcileHead takes the issue's owner lock before its head, the order every writer of the
 // issue's nodes takes them in, since the artifact.digest it may append takes that lock.
