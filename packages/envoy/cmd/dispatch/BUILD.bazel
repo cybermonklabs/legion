@@ -791,6 +791,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/contractshape",
+        "//packages/envoy/dispatchwire/live",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
