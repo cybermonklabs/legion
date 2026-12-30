@@ -3,7 +3,7 @@ import { type ComponentProps, type FormEvent, type ReactNode, useEffect, useRef 
 
 import type { IssueDetails } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
-import { heldField } from "../../components/held-press";
+import { closedField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageFailedText } from "../../theme/classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
@@ -47,11 +47,8 @@ export function IssueFieldForms({
   return field === "route" ? <RouteForm {...form} /> : <ParentForm {...form} issue={issue} />;
 }
 
-export function formBox(helpId: string, closedId: string | undefined) {
-  return {
-    describedBy: closedId === undefined ? helpId : `${helpId} ${closedId}`,
-    ...heldField(closedId !== undefined),
-  };
+export function formHelp(helpId: string, closedId: string | undefined): string {
+  return closedId === undefined ? helpId : `${helpId} ${closedId}`;
 }
 
 export function FormActions({
@@ -163,12 +160,12 @@ function RouteForm({
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
       <PageField
-        {...formBox("issue-route-help", closedId)}
+        {...closedField(closedId !== undefined)}
+        describedBy={formHelp("issue-route-help", closedId)}
         label={PROPERTY_LABELS.route}
         onChange={(event) => drafts.writeRoute(event.target.value)}
         placeholder="role:legion-controller-core"
         ref={input}
-        tabIndex={closedId === undefined ? undefined : -1}
         value={drafts.route}
       />
       <FormActions
@@ -226,12 +223,12 @@ function ParentForm({
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
       <PageField
-        {...formBox("issue-parent-help", closedId)}
+        {...closedField(closedId !== undefined)}
+        describedBy={formHelp("issue-parent-help", closedId)}
         label={PROPERTY_LABELS.parent}
         onChange={(event) => drafts.writeParent(event.target.value)}
         placeholder={`${issue.project}-12`}
         ref={input}
-        tabIndex={closedId === undefined ? undefined : -1}
         value={drafts.parent}
       />
       <FormActions

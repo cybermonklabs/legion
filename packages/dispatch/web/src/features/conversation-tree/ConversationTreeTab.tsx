@@ -345,17 +345,7 @@ export default function ConversationTreeTab({
         requestAnimationFrame(() => focusRow(id, true));
       }
     }
-  }, [
-    focusRow,
-    lines,
-    maySettle,
-    mayWrite,
-    read.first,
-    read.page.kind,
-    reader,
-    target,
-    tree,
-  ]);
+  }, [focusRow, lines, maySettle, mayWrite, read.first, read.page.kind, reader, target, tree]);
 
   const shownTarget = useRef<string | null>(null);
   useEffect(() => {

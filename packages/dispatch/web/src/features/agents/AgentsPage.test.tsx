@@ -655,9 +655,10 @@ test("Agents cards copy the session ID and title", async () => {
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
-    await user.click(
-      within(planner).getByRole("button", { name: "Copy session ID planner-session" })
-    );
+    const copyId = within(planner).getByRole("button", { name: "Copy session ID planner-session" });
+    expect(copyId.textContent).toBe("ID");
+    expect(copyId.querySelector("svg")?.getAttribute("data-icon")).toBe("copy");
+    await user.click(copyId);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("planner-session"));
     expect(await within(planner).findByText("Copied", { exact: true })).toBeTruthy();
     await user.click(within(planner).getByRole("button", { name: "Copy session title Planner" }));

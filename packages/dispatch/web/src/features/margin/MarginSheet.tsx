@@ -84,6 +84,7 @@ export interface MarginSheetModel {
     openAskCount: number;
     pendingActionIds: ReadonlySet<string>;
     pinned: DispatchEvent[];
+    pinnedAsks: PageRead | undefined;
     pinnedConversations: PinnedConversationCard[];
     pinnedReads: readonly PageRead[];
     pinnedIds: string[];
@@ -112,7 +113,6 @@ export interface MarginSheetModel {
     closedByReader: (dialog: MarginDialog) => boolean;
     closeThread: () => void;
     expanded: boolean;
-    reach: () => void;
     replySending: boolean;
     thread: Thread | undefined;
     toggle: (expanded?: boolean) => void;
@@ -166,6 +166,7 @@ export function MarginSheet({
       openAskCount,
       pendingActionIds,
       pinned,
+      pinnedAsks,
       pinnedConversations,
       pinnedReads,
       pinnedIds,
@@ -305,9 +306,6 @@ export function MarginSheet({
         data-margin-sheet=""
         data-testid="margin-sheet"
         id="review-margin"
-        onFocusCapture={sheet.reach}
-        onPointerDownCapture={sheet.reach}
-        onWheelCapture={sheet.reach}
         ref={(element) => {
           dialog.containerRef.current = element;
           marginRef.current = element;
@@ -402,6 +400,7 @@ export function MarginSheet({
               ) : null}
               {tab.value === "pinned" && owner?.kind === "issue" ? (
                 <PinnedTab
+                  asks={pinnedAsks}
                   conversations={pinnedConversations}
                   events={pinned}
                   reads={pinnedReads}

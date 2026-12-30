@@ -72,10 +72,6 @@ export function removalOf(
   return removal;
 }
 
-export function focusOnMount(element: HTMLElement | null): void {
-  element?.focus();
-}
-
 function placesFrom(
   controls: readonly HTMLElement[],
   index: number,

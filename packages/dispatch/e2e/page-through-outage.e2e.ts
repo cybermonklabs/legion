@@ -137,7 +137,7 @@ test("the conversation tree stays drawn, under the issue's line, while its later
         ? route.fallback()
         : route.fulfill({ json: { code: "FAILED", error: "no tree" }, status: answer })
   );
-  await page.goto(`/issues/${issue.key}/conversation`);
+  await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
   const row = page.locator("[data-tree-row]");
   await expect(row).toHaveText(/Hang them by the gate\./);
   await row.focus();

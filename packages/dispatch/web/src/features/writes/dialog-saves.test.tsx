@@ -160,7 +160,7 @@ const DIALOGS: Record<string, DialogRow> = {
         onMint={save}
         projectError={false}
         projectKeys={["CORE"]}
-        refusal={null}
+        refusal={() => undefined}
       />
     ),
     fill: (dialog, user) => user.type(dialog.getByLabelText("Label"), "Build machine"),

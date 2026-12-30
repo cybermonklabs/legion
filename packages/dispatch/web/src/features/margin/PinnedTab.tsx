@@ -5,6 +5,7 @@ import { Timestamp } from "../../components/list/age";
 import { useErrorControl } from "../../components/PageError";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
 import { EventBody, EventEditedMark, isAskEvent } from "../activity/EventBody";
 import { AgentName } from "../refs/AgentName";
@@ -15,6 +16,7 @@ import { textSourceKind, textSourceOf } from "../refs/text-references";
 import type { PinnedConversationCard } from "./useMarginItems";
 
 interface PinnedTabProps {
+  asks: PageRead | undefined;
   conversations: PinnedConversationCard[];
   events: DispatchEvent[];
   reads: readonly PageRead[];
@@ -24,6 +26,7 @@ interface PinnedTabProps {
 }
 
 export function PinnedTab({
+  asks,
   conversations,
   events,
   reads,
@@ -35,6 +38,12 @@ export function PinnedTab({
   const refused = reads.filter(({ replaced }) => replaced);
   return (
     <div className="pt-3">
+      {asks === undefined ? null : <RefreshFailed reads={[asks]} what="this issue's asks" />}
+      {asks?.kind === "loading" ? (
+        <p className={`text-sm ${textMutedOnSurface}`} role="status">
+          Loading pinned asks…
+        </p>
+      ) : null}
       {conversations.map((conversation) => (
         <article className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={conversation.id}>
           <div className="flex items-start justify-between gap-2">
@@ -87,14 +96,20 @@ export function PinnedTab({
       ))}
       {refused.length > 0 ? (
         <QueryError
-          message="Could not load the pinned items."
+          message={
+            refused.every(({ hash }) => hash === asks?.hash)
+              ? "Could not load this issue's asks."
+              : "Could not load the pinned items."
+          }
           onRetry={() => {
             for (const read of refused) void read.refetch();
           }}
           reads={refused}
           retryRef={control}
         />
-      ) : pinnedIds.length === 0 && conversations.length === 0 ? (
+      ) : (asks === undefined || asks.kind === "current") &&
+        pinnedIds.length === 0 &&
+        conversations.length === 0 ? (
         <p className={`text-sm ${textMutedOnSurface}`}>No pinned items.</p>
       ) : null}
     </div>

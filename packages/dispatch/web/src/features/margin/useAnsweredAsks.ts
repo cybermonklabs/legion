@@ -12,7 +12,6 @@ import type { MarginOwner } from "./useMarginItems";
 export interface MarginAsksRead {
   readonly everyAskAtOnce: boolean;
   readonly issueRead: boolean;
-  readonly reached: boolean;
 }
 
 interface AsksRead {
@@ -47,16 +46,15 @@ function scopedRead(
 export function useAnsweredAsks(
   owner: MarginOwner | undefined,
   artifactID: string | undefined,
-  read: MarginAsksRead
+  read: MarginAsksRead,
+  pinned: boolean
 ) {
   const freshness = useNewIssuePageFreshness();
   const client = useQueryClient();
   const scoped = scopedRead(owner, artifactID, read.everyAskAtOnce);
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
-  const reachedEvery =
-    issueKey === undefined || read.everyAskAtOnce || !read.reached
-      ? undefined
-      : everyAskRead(issueKey);
+  const pinnedRead =
+    issueKey === undefined || read.everyAskAtOnce || !pinned ? undefined : everyAskRead(issueKey);
   const query = useQuery<AskWithTrees[]>({
     enabled: scoped !== undefined && (owner?.kind === "document" || read.issueRead),
     queryFn: scoped?.queryFn ?? (() => Promise.resolve(NO_ASKS)),
@@ -65,17 +63,17 @@ export function useAnsweredAsks(
     notifyOnChangeProps: "all",
   });
   const every = useQuery<AskWithTrees[]>({
-    enabled: reachedEvery !== undefined,
-    queryFn: reachedEvery?.queryFn ?? (() => Promise.resolve(NO_ASKS)),
-    queryKey: reachedEvery?.queryKey ?? ["asks", undefined],
+    enabled: pinnedRead !== undefined,
+    queryFn: pinnedRead?.queryFn ?? (() => Promise.resolve(NO_ASKS)),
+    queryKey: pinnedRead?.queryKey ?? ["asks", undefined],
     ...freshness,
     notifyOnChangeProps: "all",
   });
   const scopedState = usePageRead(scoped?.queryKey ?? ["asks", undefined], query);
-  const everyState = usePageRead(reachedEvery?.queryKey ?? ["asks", undefined], every);
+  const everyState = usePageRead(pinnedRead?.queryKey ?? ["asks", undefined], every);
   const scopedData = scopedState.replaced ? undefined : query.data;
   const scopedAsks = scopedData ?? NO_ASKS;
-  const everyAsk = reachedEvery === undefined || everyState.replaced ? undefined : every.data;
+  const everyAsk = pinnedRead === undefined || everyState.replaced ? undefined : every.data;
   const readTime = (read: AsksRead | undefined) =>
     client instanceof DispatchQueryClient && read !== undefined
       ? client.askListReadTime(read.queryKey)
@@ -85,7 +83,7 @@ export function useAnsweredAsks(
       ? client.askListAnswers(read.queryKey)
       : undefined;
   const scopedTime = readTime(scoped);
-  const everyTime = readTime(reachedEvery);
+  const everyTime = readTime(pinnedRead);
   const scopedAt = scopedTime?.startedAt ?? query.dataUpdatedAt;
   const everyAt = everyTime?.startedAt ?? every.dataUpdatedAt;
   const everyStartedLater =
@@ -105,8 +103,8 @@ export function useAnsweredAsks(
     preferredTime !== undefined && alternateTime !== undefined
       ? preferredTime.startedOrder < alternateTime.landedOrder
       : preferredAt <= alternateLandedAt;
-  const preferredAnswers = answers(preferEvery ? reachedEvery : scoped);
-  const alternateAnswers = answers(preferEvery ? scoped : reachedEvery);
+  const preferredAnswers = answers(preferEvery ? pinnedRead : scoped);
+  const alternateAnswers = answers(preferEvery ? scoped : pinnedRead);
   const [hidden, hiddenState] = preferEvery ? [query, scopedState] : [every, everyState];
   const refused = overlapping && hiddenState.replaced ? hidden.data : undefined;
   const { all, listed, listedReadAt, listedAnswered } = useMemo(() => {
@@ -168,6 +166,12 @@ export function useAnsweredAsks(
     listedAnswered,
     listedReadAt,
     pending: query.isPending,
-    reads: reachedEvery === undefined ? [scopedState] : [scopedState, everyState],
+    pinned:
+      pinnedRead !== undefined
+        ? everyState
+        : pinned && issueKey !== undefined
+          ? scopedState
+          : undefined,
+    reads: pinnedRead === undefined ? [scopedState] : [scopedState, everyState],
   };
 }

@@ -58,6 +58,7 @@ test("PinnedTab renders pinned event bodies as Markdown", async () => {
   const view = render(
     <QueryClientProvider client={queryClient}>
       <PinnedTab
+        asks={undefined}
         conversations={[]}
         events={[messageEvent]}
         reads={[]}
@@ -115,6 +116,7 @@ test("a pinned lifecycle event remains removable", async () => {
   const view = render(
     <QueryClientProvider client={queryClient}>
       <PinnedTab
+        asks={undefined}
         conversations={[]}
         events={[lifecycleEvent]}
         reads={[]}
@@ -144,6 +146,7 @@ test("Unpin hands the focus on at its press", async () => {
       <aside>
         <button type="button">Pinned</button>
         <PinnedTab
+          asks={undefined}
           conversations={[]}
           events={pinned ? [messageEvent] : []}
           reads={[]}
@@ -189,6 +192,7 @@ test("a pinned card's agent byline links to its live conversation", () => {
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <PinnedTab
+          asks={undefined}
           conversations={[
             {
               at: "2026-09-10T00:00:00Z",
@@ -233,6 +237,7 @@ test("a pinned conversation whose post was deleted says so in place of its body"
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <PinnedTab
+          asks={undefined}
           conversations={[
             {
               at: "2026-09-10T00:00:00Z",
@@ -294,6 +299,7 @@ test("a pinned message event its author edited marks its byline edited, and one 
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <PinnedTab
+          asks={undefined}
           conversations={[]}
           events={[messageEvent, edited]}
           reads={[]}
@@ -353,6 +359,7 @@ test("a pinned message event of a post edited and then deleted reads as deleted,
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <PinnedTab
+          asks={undefined}
           conversations={[]}
           events={[editedThenDeleted, standing]}
           reads={[]}
@@ -443,6 +450,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
     drawn.push(items.pinnedConversations);
     return (
       <PinnedTab
+        asks={undefined}
         conversations={items.pinnedConversations}
         events={items.pinned}
         reads={items.pinnedReads}

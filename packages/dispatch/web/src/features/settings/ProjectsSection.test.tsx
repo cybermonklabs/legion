@@ -794,10 +794,13 @@ test("a default repository that is not owner/name is refused at the box and send
       );
       expect(opsBox.value).toBe(typed);
       expect(opsBox).toHaveAttribute("aria-invalid", "true");
+      expect(opsBox).toHaveAccessibleDescription("Write the repository as owner/name.");
     }
     expect(put).not.toHaveBeenCalled();
     await user.type(opsBox, "x");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(opsBox).not.toHaveAttribute("aria-invalid");
+    expect(opsBox).not.toHaveAttribute("aria-describedby");
   } finally {
     done();
     put.mockRestore();
