@@ -13,6 +13,11 @@ claude-envoy is the same design for Claude Code.
 - `bin/dispatch`, on the session's `PATH`: a forwarder that runs the `bin/dispatch` of the `@sjawhar/pi-dispatch` beside this plugin, until a later release removes it.
   The Dispatch skills ship in `@sjawhar/pi-dispatch`; the `dispatch-first` text the extension injects is built into `dist/envoy.js`.
   The extension registers no Dispatch tool, so every host reaches Dispatch through one executor.
+  While that command's settings, read in the agent's shell, set Dispatch up, the extension refuses each call to Oh My Pi's own `ask` tool, from the main agent or a subagent, before a question shows, so an agent asks a person through `dispatch ask` alone.
+  It reads those settings at each `ask` call.
+  Dispatch that is set up and broken, such as a credential command that fails or a file that does not parse, still refuses the tool, and the refusal sends the agent to its reply when `dispatch ask` cannot post the question.
+  The tool runs when the settings leave Dispatch off, and while the session has no id, since the command cannot run then.
+  It leaves the tool in the list the model sees: the host has no single step that takes a tool out, and a read of the list followed by a write can lose another tool whose registration is pending.
 
 ## Invariants
 

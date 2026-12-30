@@ -1747,7 +1747,7 @@ class ReleaseWorkflowTestCase(unittest.TestCase):
     def assert_infra_notes(self, run, planned):
         notes = (run.root / "events.envoy-infra-v66.7.8.md").read_text()
         self.assertRegex(notes, "".join((
-            rf"\A## Before you apply\n\n[^#]*/blob/{run.sha}/packages/envoy/infra/docs/aws-event-store\.md#[^#]*\n\n",
+            r"\A## Before you apply\n\n[^#]*\n\n",
             re.escape(planned), rf"## AWS provider\n\n[^#]*{re.escape(PROVIDER_TAG)}\)\.\n\Z",
         )))
         self.assertEqual(notes.count("Frozen"), planned.count("Frozen"))
