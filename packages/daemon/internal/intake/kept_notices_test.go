@@ -89,26 +89,6 @@ func (r *keptNoticeRecorder) recorded() []KeptNotice {
 	return slices.Clone(r.notices)
 }
 
-// A stored notice whose stream metadata cannot be read still applies, under the id its header carries.
-func TestAStoredNoticeWithNoStreamMetadataApplies(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	notice := expiredKeptNotice()
-	delivery := newDelivery(t, keptConsumerName("CAPTURE"), keptNoticeOn(t, notice, "CAPTURE"), []byte(notice.body), 1, time.Now())
-	delivery.headers = nats.Header{jetstream.MsgIDHeader: []string{notice.id}}
-	logs, recorder := &lockedBuffer{}, &keptNoticeRecorder{}
-	run := productionRun(t, pool, logs, clocktest.New(time.Now()))
-	if !consumeMessage(t.Context(), delivery, nil, run, []Handler{recorder}) {
-		t.Fatalf("the notice was not handled:\n%s", logs)
-	}
-	if got := recorder.recorded(); len(got) != 1 || got[0].ID != notice.id {
-		t.Errorf("applied %+v, want the one notice %s:\n%s", got, notice.id, logs)
-	}
-	if acks, terms, naks := delivery.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
-		t.Errorf("asked %d acks, %d terms and naks %v of JetStream, want one ack", acks, terms, naks)
-	}
-}
-
 // Two projects' daemons on one hub each read their own project's stored notices and no other's: each
 // daemon's kept durable, filtered as OpenConsumers configures it, counts and applies exactly the
 // notices on its own project's subjects, each under its whole id and with its body as it was

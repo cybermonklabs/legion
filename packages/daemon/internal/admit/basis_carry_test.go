@@ -81,7 +81,7 @@ func seedCarry(t *testing.T, pool *pgxpool.Pool, ancestor func(context.Context, 
 func handOver(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: carryChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: carryChild, Parent: carryRoot, Rank: "B", HandedOver: true, DaemonActor: true}, admission.engine)
+		Status: "todo", Title: carryChild, Parent: carryRoot, Rank: "B", HandedOver: true, DaemonActor: true, StatusChanged: true}, admission.engine)
 	if got := issue(t, pool, carryChild); got.Tree != carryChild || got.Generation != 2 {
 		t.Fatalf("the handed-over child = %#v, want its own tree at generation 2", got)
 	}

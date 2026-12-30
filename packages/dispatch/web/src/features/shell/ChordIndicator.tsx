@@ -1,5 +1,7 @@
+import { innermostModal } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 
+import { floatLayer } from "../../components/float-layer";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFootInset } from "../../hooks/useFootInset";
 import { card, kbdHint, textMutedOnSurface } from "../../theme/shell-classes";
@@ -15,7 +17,8 @@ export function ChordIndicator(): ReactNode {
   }
   return (
     <output
-      className={`fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-40 flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm shadow-lg [--foot-floor:8rem] xl:[--foot-floor:4rem] ${card} ${textMutedOnSurface}`}
+      // biome-ignore lint/plugin: the indicator keeps its 6 px gap; the scale has no such step
+      className={`fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] ${floatLayer("chord", innermostModal())} flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm shadow-lg [--foot-floor:8rem] xl:[--foot-floor:4rem] ${card} ${textMutedOnSurface}`}
       data-testid="chord-indicator"
       ref={indicatorRef}
     >

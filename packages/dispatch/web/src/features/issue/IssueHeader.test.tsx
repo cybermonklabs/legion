@@ -17,7 +17,7 @@ import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { focusedName, pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { pressAsInputMethod, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -369,6 +369,39 @@ test("Edit title is a button named Edit title and described by the title", async
   }
 });
 
+test("a title pasted on two lines at the end of the old one is saved as one line", async () => {
+  const { patches, unmount, user } = header();
+  try {
+    await user.click(await editTitleButton());
+    const editor = await screen.findByRole("textbox", { name: "Issue title" });
+    await user.paste(", part one\nand part two");
+    const whole = `${base.title}, part one and part two`;
+    expect(editor).toHaveValue(whole);
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(patches).toHaveBeenCalledWith("CORE-1", { title: whole }, keyedAttempt)
+    );
+  } finally {
+    unmount();
+  }
+});
+
+test("a title pasted on two lines into the middle of the old one leaves the caret after it", async () => {
+  const { unmount, user } = header();
+  try {
+    await user.click(await editTitleButton());
+    const editor = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Issue title" });
+    const [start, rest] = [base.title.slice(0, 3), base.title.slice(3)];
+    editor.setSelectionRange(3, 3);
+    await user.paste("A\n  B");
+    expect(editor).toHaveValue(`${start}A   B${rest}`);
+    await user.keyboard("X");
+    expect(editor).toHaveValue(`${start}A   BX${rest}`);
+  } finally {
+    unmount();
+  }
+});
+
 test("the title's heading takes no Tab stop and opens no editor when pressed", async () => {
   const { unmount, user } = header();
   try {
@@ -444,6 +477,8 @@ const issue: IssueDetails = {
   title: "Pin the issue from its header",
 };
 
+const closedIssue: IssueDetails = { ...issue, closed_at: issue.updated_at, status: "done" };
+
 const unpinnedState = stateForIssue(undefined, issue.key);
 
 const unpinned: UserState = { [issue.key]: unpinnedState };
@@ -502,6 +537,7 @@ function renderHeader(client: QueryClient, ui: ReactNode, initialSubscribers: Su
     putIssueState,
     q: within(view.container),
     reads,
+    rerender: view.rerender,
     unmount: () => {
       view.unmount();
       getMyState.mockRestore();
@@ -908,7 +944,7 @@ test("a choice of the parent-status question hands the focus on once its write l
     await view.user.keyboard("{Enter}");
     const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
     const choice = dialog.getByRole("button", { name: "Move them with it" });
-    await waitFor(() => expect(choice).toBeEnabled());
+    await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     act(() => choice.focus());
     await view.user.keyboard("{Enter}");
     await waitFor(() => expect(choice).toHaveTextContent("Saving…"));
@@ -978,7 +1014,7 @@ test("a choice of the parent-status question that lands with no answer hands the
     await view.user.keyboard("{Enter}");
     const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
     const choice = dialog.getByRole("button", { name: "Move them with it" });
-    await waitFor(() => expect(choice).toBeEnabled());
+    await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     act(() => choice.focus());
     await view.user.keyboard("{Enter}");
     await waitFor(() => expect(choice).toHaveTextContent("Saving…"));
@@ -1270,6 +1306,210 @@ test.each([
   } finally {
     stopFocusFixup();
     await view.finish();
+  }
+});
+
+const routeRule = "A message route must be role:[a-z0-9-]+ or session:[0-9a-f-]{16,}.";
+const closedReason = {
+  parent: "This issue is closed. Reopen it to change the parent.",
+  route: "This issue is closed. Reopen it to change the message route.",
+};
+
+function expectRefused(button: HTMLElement, reason: string): void {
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  expect(button).toHaveAccessibleDescription(reason);
+  expect(button).toHaveAttribute("title", reason);
+}
+
+test("Save route is held while the rule refuses the route, says why, and saves it by no press and no Enter in the box", async () => {
+  const view = renderHeldPatch();
+  try {
+    await openIssueDetails(view.user);
+    await view.user.click(view.q.getByRole("button", { name: "Messages default to no route" }));
+    const box = view.q.getByRole("textbox", { name: "Message route" });
+    const save = view.q.getByRole("button", { name: "Save route" });
+    expect(save).not.toHaveAttribute("aria-disabled");
+    await view.user.type(box, "nobody{Enter}");
+    expectRefused(save, routeRule);
+    await view.user.tab();
+    expect(view.q.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await view.user.click(save);
+    expect(document.activeElement === save).toBe(true);
+    await view.user.keyboard("{Enter}");
+    expect(box).toBeInTheDocument();
+    expect(view.patch).not.toHaveBeenCalled();
+
+    await view.user.clear(box);
+    await view.user.type(box, "role:a");
+    expect(save).not.toHaveAttribute("aria-disabled");
+    expect(save).not.toHaveAttribute("title");
+    await view.user.tab();
+    expect(save).toHaveFocus();
+  } finally {
+    await view.finish();
+  }
+});
+
+test.each([
+  ["Save route", "Messages default to no route", "Message route", "role:a", closedReason.route],
+  ["Save parent", "None, set parent issue", "Parent", "CORE-2", closedReason.parent],
+])(
+  "%s is held once the issue closes under its editor, and says why",
+  async (name, opener, field, value, reason) => {
+    const view = renderHeldPatch();
+    try {
+      await openIssueDetails(view.user);
+      await view.user.click(view.q.getByRole("button", { name: opener }));
+      await view.user.type(view.q.getByRole("textbox", { name: field }), value);
+      const save = view.q.getByRole("button", { name });
+      expect(save).not.toHaveAttribute("aria-disabled");
+      view.rerender(<Header shown={closedIssue} state={unpinnedState} />);
+      expectRefused(save, reason);
+      expect(await tabComesBackTo(view.user, save)).toBe(false);
+      await view.user.click(save);
+      expect(save).toBeInTheDocument();
+      expect(view.patch).not.toHaveBeenCalled();
+    } finally {
+      await view.finish();
+    }
+  }
+);
+
+test.each([
+  ["Message route", "Messages default to no route", "role:a"],
+  ["Parent", "None, set parent issue", "CORE-2"],
+])(
+  "%s, open while the issue closes, is held read-only and keeps the focus",
+  async (field, opener, value) => {
+    const view = renderHeldPatch();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      await openIssueDetails(view.user);
+      await view.user.click(view.q.getByRole("button", { name: opener }));
+      const box = view.q.getByRole("textbox", { name: field });
+      await view.user.type(box, value);
+      view.rerender(<Header shown={closedIssue} state={unpinnedState} />);
+      await afterFrameAndTasks();
+      expect(box).toHaveFocus();
+      expect(box).toHaveAttribute("aria-disabled", "true");
+      expect(box).toHaveAttribute("tabindex", "-1");
+      await view.user.keyboard("9{Enter}");
+      expect(box).toHaveValue(value);
+      expect(view.patch).not.toHaveBeenCalled();
+      await view.user.keyboard("{Escape}");
+      expect(box).not.toBeInTheDocument();
+    } finally {
+      stopFocusFixup();
+      await view.finish();
+    }
+  }
+);
+
+test.each([
+  ["Message route", "Messages default to no route", "role:a", "Save route"],
+  ["Parent", "None, set parent issue", "CORE-2", "Save parent"],
+])(
+  "Tab passes %s, open while the issue is closed, and stops at it while the issue is open",
+  async (field, opener, value, saveName) => {
+    const view = renderHeldPatch();
+    try {
+      await openIssueDetails(view.user);
+      await view.user.click(view.q.getByRole("button", { name: opener }));
+      const box = view.q.getByRole("textbox", { name: field });
+      await view.user.type(box, value);
+      const save = view.q.getByRole("button", { name: saveName });
+      await view.user.tab();
+      expect(save).toHaveFocus();
+      await view.user.tab({ shift: true });
+      expect(box).toHaveFocus();
+
+      await view.user.tab();
+      view.rerender(<Header shown={closedIssue} state={unpinnedState} />);
+      expect(save).toHaveFocus();
+      await view.user.tab({ shift: true });
+      const passedTo = document.activeElement;
+      expect(passedTo === box).toBe(false);
+      expect(
+        box.compareDocumentPosition(passedTo as Node) & Node.DOCUMENT_POSITION_PRECEDING
+      ).toBeGreaterThan(0);
+      await view.user.tab();
+      expect(view.q.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    } finally {
+      await view.finish();
+    }
+  }
+);
+
+test.each([
+  ["Save route", "Messages default to no route", "Message route", "role:a", /^Messages default to/],
+  ["Save parent", "None, set parent issue", "Parent", "CORE-2", /parent issue$/],
+])(
+  "%s is busy and held in an editor opened again while its write runs",
+  async (name, opener, field, value, again) => {
+    const view = renderHeldPatch();
+    try {
+      await openIssueDetails(view.user);
+      await view.user.click(view.q.getByRole("button", { name: opener }));
+      await view.user.type(view.q.getByRole("textbox", { name: field }), `${value}{Enter}`);
+      await waitFor(() => expect(view.patch).toHaveBeenCalledTimes(1));
+      await view.user.click(
+        within(view.q.getByTestId("issue-details")).getByRole("button", { name: again })
+      );
+      const save = view.q.getByRole("button", { name });
+      expect(save).toHaveAttribute("aria-disabled", "true");
+      expect(save).toHaveAttribute("aria-busy", "true");
+      expect(await tabComesBackTo(view.user, save)).toBe(true);
+      await view.user.click(save);
+      expect(save).toBeInTheDocument();
+      await view.user.type(view.q.getByRole("textbox", { name: field }), "1{Enter}");
+      expect(save).toBeInTheDocument();
+      expect(view.patch).toHaveBeenCalledTimes(1);
+    } finally {
+      await view.finish();
+    }
+  }
+);
+
+test.each([
+  ["None, set parent issue", null],
+  ["Edit parent issue", "CORE-7"],
+])(
+  "%s on a closed issue takes the focus, says why it is held and opens no editor",
+  async (name, parent) => {
+    const view = renderHeldPatch({ ...closedIssue, parent });
+    try {
+      await openIssueDetails(view.user);
+      const opener = view.q.getByRole("button", { name });
+      expectRefused(opener, closedReason.parent);
+      act(() => opener.focus());
+      expect(document.activeElement === opener).toBe(true);
+      await view.user.keyboard("{Enter}");
+      await view.user.click(opener);
+      expect(view.q.queryByRole("textbox", { name: "Parent" })).toBeNull();
+      expect(await tabComesBackTo(view.user, opener)).toBe(false);
+      view.rerender(<Header shown={{ ...issue, parent }} state={unpinnedState} />);
+      expect(await tabComesBackTo(view.user, opener)).toBe(true);
+    } finally {
+      await view.finish();
+    }
+  }
+);
+
+test.each([
+  [639, "Close"],
+  [640, "Close issue"],
+])("at %d px wide, Close issue draws the words %s", async (width, words) => {
+  const { happyDOM } = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+  };
+  const was = window.innerWidth;
+  happyDOM.setViewport({ width });
+  const view = renderHeldPatch();
+  try {
+    expect(view.q.getByRole("button", { name: "Close issue" }).textContent).toBe(words);
+  } finally {
+    await view.finish();
+    happyDOM.setViewport({ width: was });
   }
 });
 

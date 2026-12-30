@@ -376,6 +376,10 @@ test("an inline conversation reply keeps the active picker option visible as its
       expect((await mentionFieldGeometry(field)).height).toBe(minimum.height);
       expect((await probe.read()).optionLayouts).toBe(0);
 
+      const rowEnd = await highlightedRow(list).evaluate((row) =>
+        Math.floor(row.getBoundingClientRect().bottom + window.scrollY)
+      );
+      await page.setViewportSize({ ...DESKTOP, height: Math.min(DESKTOP.height, rowEnd) });
       await highlightedRow(list).evaluate((row) => {
         row.scrollIntoView({ block: "end" });
         window.scrollBy({
