@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Browser edits can splice footnote-definition changes when the label set stays equal,
+  tables that fit the remaining span budget, and list marker changes. Moving a kept block
+  into or out of the first position renders it again when its leading byte-order mark changes
+  spelling. Closed first front matter can be inserted or deleted by a splice. Layouts retain
+  the node labels and span charges needed by these browser edits without parsing untouched
+  blocks during a whole render.
+time: 2026-12-29T07:30:00Z
+custom:
+    Issue: INFRA-7430
