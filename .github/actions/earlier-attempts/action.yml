@@ -1,0 +1,20 @@
+name: Check earlier attempts of this run for failed tests
+description: >-
+  All attempts of a run test one tree, so a test that failed in an earlier attempt and passes now is
+  flaky, and a re-run must not turn ci green. The ci job calls this action from its checkout of the
+  comparison base, so the base's action and script judge, and a change cannot edit what judges it.
+  A new run on the same head, after a close and reopen, can test another base, so this action does
+  not compare runs.
+runs:
+  using: composite
+  steps:
+    - name: Check earlier attempts of this run for failed tests
+      if: github.job == 'ci' && github.event_name == 'pull_request' && github.run_attempt != '1'
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: >-
+        python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-rerun-failures.py"
+        --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+        --artifact "bazel-bep${LEGION_REPORT_SUFFIX:-}" --api-url "$GITHUB_API_URL"
+        --current "$RUNNER_TEMP/bazel-bep" --current "$RUNNER_TEMP/package-results"

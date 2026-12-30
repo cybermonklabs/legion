@@ -200,6 +200,13 @@ class ClientTest(unittest.TestCase):
 
 
 class WorkflowTest(unittest.TestCase):
+    STEP = {
+        'name': 'Check earlier attempts of this run for failed tests',
+        'if': "hashFiles('.github/actions/earlier-attempts/action.yml')",
+        'timeout-minutes': 10,
+        'uses': './.github/actions/earlier-attempts',
+    }
+
     def test_only_the_ci_job_reads_actions(self):
         import yaml
         workflows = SCRIPT.parents[1] / 'workflows'
@@ -209,10 +216,23 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn('permissions', jobs['prepare-packages'])
         full = yaml.safe_load((workflows / 'ci-full.yaml').read_text())['jobs']
         self.assertEqual(full['larger']['permissions'], {'contents': 'read', 'id-token': 'write', 'actions': 'read'})
-        steps = [step for step in jobs['ci']['steps'] if step.get('name') == 'Check earlier attempts of this run for failed tests']
-        self.assertEqual(len(steps), 1)
-        self.assertIn("github.run_attempt != '1'", steps[0]['if'])
-        self.assertIn('git show "$LEGION_BASE_SHA:.github/scripts/ci-rerun-failures.py"', steps[0]['run'])
+
+    def test_the_base_checkout_judges_after_the_failed_targets_are_recorded(self):
+        import yaml
+        github = SCRIPT.parents[1]
+        steps = yaml.safe_load((github / 'workflows/ci.yaml').read_text())['jobs']['ci']['steps']
+        found = [index for index, step in enumerate(steps) if step == self.STEP]
+        self.assertEqual(len(found), 1)
+        names = [step.get('name') for step in steps]
+        self.assertLess(names.index('Record failed targets and how Bazel ended'), found[0])
+        self.assertTrue(steps[found[0] + 1].get('uses', '').startswith('actions/upload-artifact@'))
+        action = yaml.safe_load((github / 'actions/earlier-attempts/action.yml').read_text())
+        self.assertEqual(action['runs']['using'], 'composite')
+        [step] = action['runs']['steps']
+        for condition in ("github.job == 'ci'", "github.event_name == 'pull_request'", "github.run_attempt != '1'"):
+            self.assertIn(condition, step['if'])
+        self.assertIn('python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-rerun-failures.py"', step['run'])
+        self.assertIn('--current "$RUNNER_TEMP/bazel-bep" --current "$RUNNER_TEMP/package-results"', step['run'])
 
 
 if __name__ == '__main__':

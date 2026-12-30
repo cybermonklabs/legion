@@ -342,6 +342,7 @@ tool_harness_test(
         "ci_rerun_failures_test",
     ],
     data = [
+        ".github/actions/earlier-attempts/action.yml",
         ".github/scripts/ci-rerun-failures.py",
         ".github/scripts/ci_rerun_failures_test.py",
         ".github/workflows/ci.yaml",

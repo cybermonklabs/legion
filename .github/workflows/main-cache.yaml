@@ -1188,6 +1188,11 @@ jobs:
             mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
           fi
 
+      - name: Check earlier attempts of this run for failed tests
+        if: hashFiles('.github/actions/earlier-attempts/action.yml')
+        timeout-minutes: 10
+        uses: ./.github/actions/earlier-attempts
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.package-check.outcome != 'failure'
         with:
