@@ -158,7 +158,8 @@ App, a required `Dispatch verification` never passes.
 The bot omits only `merge-bot` from its own App, and only for admission. The required check still
 applies to the merge. A stale or incomplete observation does not admit a candidate.
 
-In every mode but off, the window publishes a verdict for each open, non-draft pull request.
+In every mode but off, the window publishes a verdict for each open pull request, draft or not.
+A draft holds nobody, and the window never admits it.
 If GitHub definitively refuses readiness, the window still posts a verdict but does not add
 the pull request to the group's admission list.
 A pull request holds others by rank only if the bot would take it at its current head. A member
@@ -388,8 +389,8 @@ The departure's test names the cause. It is one of these:
 
 - the group's left-out reason and fact at that head;
 - the group's evidence at that head (`verdicts`): the window's rendered verdict, whatever it is,
-  or, for a draft or a pull request whose trunk is not the default branch, that snapshot fact
-  (the window judges neither);
+  or, for a pull request whose trunk is not the default branch, that snapshot fact (the window
+  does not judge it);
 - a new head, with the old and new heads;
 - a unit hold or cooldown;
 - a fresh read that failed (the error goes to the log, not to the issue);
