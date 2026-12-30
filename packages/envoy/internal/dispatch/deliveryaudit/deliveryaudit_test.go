@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
@@ -445,7 +446,7 @@ func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 	if session, ok := strings.CutPrefix(row["target"], "session:"); ok {
 		subject = contracts.LegacyAgentSubject(session)
 	} else if role, ok := strings.CutPrefix(row["target"], "role:"); ok {
-		subject = contracts.RoleTopicPrefix + role
+		subject = subjectnamestest.RoleTopic(role)
 	}
 	want := fmt.Sprint(subject != "" && slices.Contains(recorded, subject))
 	if row["addressed"] != want {

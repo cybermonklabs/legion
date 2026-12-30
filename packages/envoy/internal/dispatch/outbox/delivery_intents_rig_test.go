@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -865,8 +866,9 @@ func (l *standInListener) writePublish(t *testing.T, w http.ResponseWriter, r *h
 	l.envelopes++
 	envelope := fmt.Sprintf("kept-%d", l.envelopes)
 	l.mu.Unlock()
+	role, _ := subjectnames.RoleClaim(publish.Topic)
 	l.record(standInSend{
-		role: strings.TrimPrefix(publish.Topic, contracts.RoleTopicPrefix), key: publish.IdempotencyKey,
+		role: role, key: publish.IdempotencyKey,
 		answered: sendKeptPrefix + publish.Topic,
 	})
 	w.WriteHeader(http.StatusAccepted)

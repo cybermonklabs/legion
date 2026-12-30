@@ -789,7 +789,7 @@ func TestTheSweepKeepsItsCauseUntilAPassFinishes(t *testing.T) {
 	t.Run("a grant the server refuses", func(t *testing.T) {
 		t.Parallel()
 		seed, public := testnats.User(t)
-		allow := natsgrant.Listener("test-machine").Publish
+		allow := natsgrant.Listener("test-machine", storeWords).Publish
 		grant := testnats.StartNkeyGranted(t, public, allow...)
 		relay := testnats.StartUnansweredRelayOn(t, grant.URL, list)
 		credentials := []bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}
