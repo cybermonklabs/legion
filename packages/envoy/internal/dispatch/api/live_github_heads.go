@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -78,7 +79,7 @@ func (notices *githubHeadNotices) subscribe() (<-chan []visibleGitHubHead, func(
 func (notices *githubHeadNotices) reset() {
 	notices.mu.Lock()
 	defer notices.mu.Unlock()
-	if invalidate := notices.server.deps.invalidateGitHubAnswers; invalidate != nil {
+	if invalidate := notices.server.Deps.InvalidateGitHubAnswers; invalidate != nil {
 		invalidate()
 	}
 	notices.epoch++
@@ -167,7 +168,7 @@ func (notices *githubHeadNotices) changed(payload string) {
 		return
 	}
 	key := githubHeadKey{change.Repo, change.Head}
-	if invalidate := notices.server.deps.invalidateGitHubHead; invalidate != nil {
+	if invalidate := notices.server.Deps.InvalidateGitHubHead; invalidate != nil {
 		invalidate(key.repo, key.head, change.Number)
 	}
 	notices.mu.Lock()
@@ -179,11 +180,11 @@ func (notices *githubHeadNotices) changed(payload string) {
 	if batch == nil {
 		batch = &githubHeadBatch{}
 		notices.queued[key] = batch
-		timer := notices.server.clock().NewTimer(githubHeadNoticeWait)
+		timer := notices.server.Clock().NewTimer(githubHeadNoticeWait)
 		go func() {
 			defer timer.Stop()
 			select {
-			case <-notices.server.lifetime.Done():
+			case <-notices.server.Lifetime.Done():
 			case <-timer.C():
 				notices.flush(key)
 			}
@@ -206,11 +207,11 @@ func (notices *githubHeadNotices) flush(key githubHeadKey) {
 	if !needed || batch == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(notices.server.lifetime, 5*time.Second)
+	ctx, cancel := context.WithTimeout(notices.server.Lifetime, 5*time.Second)
 	defer cancel()
 	heads, err := notices.server.linkedGitHubHeads(ctx, key, *batch)
 	if err != nil {
-		notices.server.log().Warn("dispatch: read linked GitHub head changes", "error", err)
+		notices.server.Log().Warn("dispatch: read linked GitHub head changes", "error", err)
 		notices.reset()
 		return
 	}
@@ -219,9 +220,9 @@ func (notices *githubHeadNotices) flush(key githubHeadKey) {
 	}
 	var verdict githubCIVerdict
 	if batch.ci {
-		record, err := cievents.Read(ctx, notices.server.deps.Store.Pool, key.repo, key.head)
+		record, err := cievents.Read(ctx, notices.server.Deps.Store.Pool, key.repo, key.head)
 		if err != nil {
-			notices.server.log().Warn("dispatch: read CI verdict for GitHub head change", "error", err)
+			notices.server.Log().Warn("dispatch: read CI verdict for GitHub head change", "error", err)
 			notices.reset()
 			return
 		}
@@ -249,7 +250,7 @@ func (notices *githubHeadNotices) flush(key githubHeadKey) {
 			heads[i].frame.Whole = whole
 		}
 	}
-	if invalidate := notices.server.deps.invalidateGitHubHead; invalidate != nil {
+	if invalidate := notices.server.Deps.InvalidateGitHubHead; invalidate != nil {
 		for _, head := range heads {
 			if head.frame.Repo != key.repo {
 				invalidate(head.frame.Repo, key.head, 0)
@@ -272,8 +273,8 @@ func (notices *githubHeadNotices) flush(key githubHeadKey) {
 }
 
 func (s *server) linkedGitHubHeads(ctx context.Context, key githubHeadKey, batch githubHeadBatch) ([]visibleGitHubHead, error) {
-	epoch := s.socketAccess.Epoch()
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	epoch := s.SocketAccess.Epoch()
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		with spellings as materialized (select check_states_repo_spellings($1) as repos),
 		targets as (
 		    select h.repo, h.number from pull_request_heads h, spellings
@@ -327,11 +328,6 @@ func (s *server) linkedGitHubHeads(ctx context.Context, key githubHeadKey, batch
 	return heads, rows.Err()
 }
 
-type queuedGitHubHead struct {
-	frame live.LiveGitHubHeadChanged
-	epoch <-chan struct{}
-}
-
 func (d *socketEventDelivery) sendGitHubHeads(ctx context.Context, heads []visibleGitHubHead) bool {
 	caller, named := model.SocketReader(d.ctx)
 	if !named {
@@ -342,7 +338,7 @@ func (d *socketEventDelivery) sendGitHubHeads(ctx context.Context, heads []visib
 			continue
 		}
 		head.frame.Sub = d.sub
-		if d.stream.SendWait(ctx, queuedGitHubHead{frame: head.frame, epoch: head.epoch}) != nil {
+		if d.stream.SendWait(ctx, core.QueuedGitHubHead{Wire: head.frame, Epoch: head.epoch}) != nil {
 			return false
 		}
 	}
