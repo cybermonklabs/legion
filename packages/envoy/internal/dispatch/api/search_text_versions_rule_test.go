@@ -787,7 +787,7 @@ func (r *r3Reads) routeAnswers(t *testing.T) [][]map[string]string {
 }
 
 func r3ReadAtCut(ctx context.Context, database *store.Store, at r3Cut, queries []r3Query, storedRank bool) (r3AtCut, error) {
-	versions, err := database.TextVersionsAt(ctx, at.cut.Time())
+	versions, err := database.TextVersionsAt(ctx, at.cut.Time(), store.RoleStatementTimeout)
 	if err != nil {
 		return r3AtCut{refused: err}, nil
 	}
