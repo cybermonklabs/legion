@@ -70,3 +70,6 @@ build:natslive --@rules_go//go/config:tags=natslive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+# Trial only (#17280 review): a quoted startup token that names one output base for every workspace.
+"startup" --output_base=/home/runner/work/_temp/trial-shared-output-base
