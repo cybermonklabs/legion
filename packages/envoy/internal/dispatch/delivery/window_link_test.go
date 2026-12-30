@@ -1389,10 +1389,7 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 		}
 		mustEncode(t, w, []any{map[string]any{"sha": "head-20", "commit": map[string]string{"message": "LINK-3: the work"}}})
 	})
-	var retries []time.Duration
-	for try := 1; try < githubPageAttempts; try++ {
-		retries = append(retries, time.Duration(try)*githubPageRetryWait)
-	}
+	retries := []time.Duration{time.Second, 2 * time.Second}
 	refresh := func(spans ...time.Duration) {
 		t.Helper()
 		if err := callPastPageRetries(t, r, func() error { return r.Refresh(ctx) }, spans...); err != nil {
@@ -1414,8 +1411,8 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 	commitLinkChange(t, ctx, r.pool, tx, windowAttributor(), []string{url})
 	refused.Store(true)
 	refresh(retries...)
-	if reads := commitReads.Load(); reads != githubPageAttempts {
-		t.Fatalf("#20's commit messages were requested %d times, want %d: one read GitHub did not answer, in its attempts", reads, githubPageAttempts)
+	if reads := commitReads.Load(); reads != 3 {
+		t.Fatalf("#20's commit messages were requested %d times, want three attempts for the one refused page", reads)
 	}
 	const pending = "action_required Not judged: the Dispatch issue of #20"
 	const peerPending = "action_required Not judged: whether #20 holds it; the Dispatch issue of #20"

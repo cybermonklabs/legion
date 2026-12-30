@@ -50,7 +50,7 @@ func TestForeignAppRepairLogsTheForgottenRun(t *testing.T) {
 func TestEvaluatorGivesWayAtTheBoundAfterAPassStateReadFails(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	g := newGapWindow(t, mergewindow.GitHubReadBound-3*time.Second)
+	g := newGapWindow(t, 15*time.Minute-3*time.Second)
 	h := g.h
 	h.Pass()
 	requireHeads(t, "before the read gap bound", g.w, g.held+" action_required")
@@ -86,7 +86,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPassStateReadFails(t *testing.T) {
 func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	g := newGapWindow(t, mergewindow.GitHubReadBound-3*time.Second)
+	g := newGapWindow(t, 15*time.Minute-3*time.Second)
 	h := g.h
 	h.Evaluator.QueueCaps = mergewindow.QueueCaps{mergewindowtest.Repo: 1}
 	load := h.Evaluator.Load
@@ -97,6 +97,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 	}
 	h.Pass()
 	requireHeads(t, "before the read gap bound", g.w, g.held+" action_required")
+	g.recordOlderFailure(t)
 	g.prs[0].Unread = []string{mergewindow.UnreadQueue}
 	release := refuseVerdictReads(t, h, mergewindowtest.Repo)
 	var logged logtest.Buffer
@@ -113,7 +114,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 	}
 	h.Clock.Set(g.bound)
 	h.Pass()
-	requireReadGapWrites(t, g.w, "the recovered pass at the bound", http.MethodPatch, g.read, g.held)
+	requireReadGapWrites(t, g.w, "the recovered pass at the bound", http.MethodPost, g.read, g.held)
 }
 
 // A pass counts as deferred every post the installation's hourly cap leaves, beside a repository it

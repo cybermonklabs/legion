@@ -886,8 +886,9 @@ func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 		[]mergewindow.QueueEntry{{Number: 7, Position: 1, Head: "head-7", Group: "group-7", State: "AWAITING_CHECKS"}, {Number: 8, Position: 2, Head: "head-8", Group: "group-8", State: "AWAITING_CHECKS", AgainstHeld: true}}) {
 		t.Fatalf("a later read recorded %+v; want #8 still put in against a held verdict, its group built", again)
 	}
-	if moved := read("a read of #8 at another head", entry(nil, 8, "head-9", "QUEUED", 1)); !slices.Equal(moved, []mergewindow.QueueEntry{{Number: 8, Position: 1, Head: "head-9", State: "QUEUED"}}) {
-		t.Fatalf("#8 at a head whose check was no failure recorded %+v, want it put in against no held verdict", moved)
+	posted("head-9", "action_required")
+	if moved := read("a read of #8 at a head with an unread verdict", entry(nil, 8, "head-9", "QUEUED", 1)); !slices.Equal(moved, []mergewindow.QueueEntry{{Number: 8, Position: 1, Head: "head-9", State: "QUEUED"}}) {
+		t.Fatalf("#8 at a head with an unread verdict recorded %+v, want it put in against no held verdict", moved)
 	}
 	if empty := read("a read of an empty queue"); len(empty) != 0 {
 		t.Fatalf("an empty queue recorded %+v", empty)

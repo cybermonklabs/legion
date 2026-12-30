@@ -473,8 +473,8 @@ func TestABoundedScheduledPassIsFollowedByARefreshForAnUnconfirmedApproval(t *te
 	fake.mu.Unlock()
 	run := startWindowRun(t, r, nil)
 	due := run.next(t, "the wait after the complete boot pass")
-	if !due.Equal(windowTestSecondDue) {
-		t.Fatalf("after the complete boot pass the wait is until %s, want the next period at %s", due, windowTestSecondDue)
+	if want := windowTestStart.Add(5 * time.Minute); !due.Equal(want) {
+		t.Fatalf("after the complete boot pass the wait is until %s, want the next period at %s", due, want)
 	}
 	recordWindowApproval(t, r, "bob", 7, 17)
 	if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED"}; !slices.Equal(got, want) {
@@ -485,8 +485,8 @@ func TestABoundedScheduledPassIsFollowedByARefreshForAnUnconfirmedApproval(t *te
 	if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: 1, queues: 2}); got != want {
 		t.Fatalf("the bounded pass left GitHub reads %+v, want %+v with the approval still unconfirmed", got, want)
 	}
-	if !retry.Before(due.Add(WindowReconcileInterval)) {
-		t.Fatalf("the bounded pass waits until the next period at %s despite the unconfirmed approval", retry)
+	if nextPeriod := due.Add(5 * time.Minute); !retry.Before(nextPeriod) {
+		t.Fatalf("the bounded pass waits until %s, want a retry before %s with the approval unconfirmed", retry, nextPeriod)
 	}
 	run.clock.Set(retry)
 	run.next(t, "the wait after the refresh reads the approval")

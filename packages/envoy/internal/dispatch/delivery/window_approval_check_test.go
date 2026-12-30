@@ -377,11 +377,14 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 
 	t.Run("the selection", func(t *testing.T) {
 		t.Parallel()
-		if got := NewWindowReconcile(nil, nil, nil, []string{"acme/widgets"}, nil).selection; got != windowPullSelection {
-			t.Errorf("the selection with no approval check = %s, want windowPullSelection", got)
-		}
-		if got := NewWindowReconcile(nil, nil, nil, []string{"acme/widgets"}, nil).WithApprovalCheck(mergewindow.ApprovalCheck{}).selection; got != windowPullSelection {
-			t.Errorf("the selection with an empty approval check = %s, want windowPullSelection", got)
+		for name, selection := range map[string]string{
+			"unconfigured": NewWindowReconcile(nil, nil, nil, []string{"acme/widgets"}, nil).selection,
+			"empty":        NewWindowReconcile(nil, nil, nil, []string{"acme/widgets"}, nil).WithApprovalCheck(mergewindow.ApprovalCheck{}).selection,
+		} {
+			if strings.Contains(selection, "checkSuites") || strings.Contains(selection, "checkRuns") ||
+				!strings.Contains(selection, "headRefOid") || !strings.Contains(selection, "latestOpinionatedReviews(") {
+				t.Errorf("%s approval check selection = %s, want the head and reviews without approval-check queries", name, selection)
+			}
 		}
 		odd := mergewindow.ApprovalCheck{Name: `legion "approval" \ check`, AppID: check.AppID}
 		selection := NewWindowReconcile(nil, nil, nil, []string{"acme/widgets"}, nil).WithApprovalCheck(odd).selection

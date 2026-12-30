@@ -1864,9 +1864,9 @@ func requireGiveWayVerdict(t *testing.T, verdicts []mergewindow.HeadVerdict, n i
 	t.Helper()
 	requireHeadKind(t, verdicts, n, "action_required", mergewindow.GivesWay, "")
 	head, v := verdictOf(t, verdicts, n)
-	if !slices.Contains(v.Unread, fact) || !strings.Contains(v.Line, fact) ||
+	if !slices.Contains(v.Unread, fact) || !strings.Contains(v.Line, fact) || !strings.Contains(head.Title, fact) ||
 		!strings.Contains(head.Summary, "check_name=merge-window") || !strings.Contains(head.Summary, "filter=all") {
-		t.Fatalf("#%d = %+v, summary %q, want the missing fact %q and the check-list parameters", n, v, head.Summary, fact)
+		t.Fatalf("#%d = %+v, title %q, summary %q, want the missing fact %q and the check-list parameters", n, v, head.Title, head.Summary, fact)
 	}
 }
 
@@ -2034,7 +2034,7 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 		}
 		x.h.Clock = clocktest.New(read.Add(14 * time.Minute))
 		x.h.Evaluator.Clock = x.h.Clock
-		bound := read.Add(mergewindow.GitHubReadBound + time.Nanosecond)
+		bound := read.Add(15*time.Minute + time.Nanosecond)
 		next := x.h.Pass()
 		x.w.require(t, "the pass 14 minutes after the read began", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
 		requireNext(t, "the pass 14 minutes after the read began", next, bound)
@@ -2057,7 +2057,7 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 		watched := time.Now().UTC().Truncate(time.Second)
 		x.h.Clock = clocktest.New(watched)
 		x.h.Evaluator.Clock = x.h.Clock
-		bound := watched.Add(mergewindow.GitHubReadBound + time.Nanosecond)
+		bound := watched.Add(15*time.Minute + time.Nanosecond)
 		x.h.Pass()
 		x.w.require(t, "the first pass of a repository never read", create(x.p, "action_required", "Not judged: GitHub not read yet"), create(x.q, "action_required", "Not judged: GitHub not read yet"))
 		x.h.Clock.Advance(14 * time.Minute)
@@ -2082,8 +2082,8 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 		w := &writes{h: h}
 		base := h.Origin.SHA("main")
 		// o/r was last read whole 15 minutes less three seconds before the first pass, o/q then.
-		read := start.Add(3*time.Second - mergewindow.GitHubReadBound)
-		bound := read.Add(mergewindow.GitHubReadBound + time.Nanosecond)
+		read := start.Add(3*time.Second - 15*time.Minute)
+		bound := start.Add(3*time.Second + time.Nanosecond)
 		held, free, changed := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 		failed := func(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok"} }
 		// o/r's #1 names no issue a read decided, so it is Not judged until o/r gives way.
@@ -2185,9 +2185,9 @@ func TestStatusNamesItsHolderAndItsPullRequest(t *testing.T) {
 		}
 		s := window(prs...)
 		head, _ := verdictOf(t, mergewindow.Evaluate(s, answer(s)).Heads, 1)
-		if lines := strings.Count(head.Summary, "\n\n") + 1; len(head.Summary) > mergewindow.MaxSummaryBytes || lines >= len(prs) || lines < 2 {
-			t.Fatalf("the summary of 1500 pull requests at one head is %d bytes in %d lines; want at most %d bytes, and fewer lines than pull requests",
-				len(head.Summary), lines, mergewindow.MaxSummaryBytes)
+		if lines := strings.Count(head.Summary, "\n\n") + 1; len(head.Summary) > 60_000 || lines >= len(prs) || lines < 2 {
+			t.Fatalf("the summary of 1500 pull requests at one head is %d bytes in %d lines; want at most 60,000 bytes and fewer lines than pull requests",
+				len(head.Summary), lines)
 		}
 		if !strings.Contains(head.Summary, "check_name=merge-window") || !strings.Contains(head.Summary, "filter=all") {
 			t.Fatalf("the truncated summary of %d bytes omitted the history notice", len(head.Summary))

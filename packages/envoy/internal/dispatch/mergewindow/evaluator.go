@@ -1031,11 +1031,16 @@ func (e *Evaluator) published(ctx context.Context, lease *pgxpool.Conn, repo str
 	if len(heads) == 0 {
 		return nil, nil
 	}
+	// An older publisher could change a success to an unread title in an output patch.
+	// Wait for journal recovery before using a success whose patch went unanswered.
 	rows, err := lease.Query(ctx, `
-		select head_sha from merge_window_verdicts
-		where repo = $1 and head_sha = any($2::text[])
-			and not (conclusion = 'success' and starts_with(title, $3))
-		order by head_sha`, repo, heads, legacyGiveWayPrefix)
+		select v.head_sha from merge_window_verdicts v
+		where v.repo = $1 and v.head_sha = any($2::text[]) and v.conclusion <> $4
+			and not (v.conclusion = 'success' and (
+				starts_with(v.title, $3) or exists (
+					select 1 from merge_window_post_attempts a
+					where a.repo = v.repo and a.head_sha = v.head_sha and a.unresolved and not a.creates_run)))
+		order by v.head_sha`, repo, heads, legacyGiveWayPrefix, unreadConclusion)
 	if err != nil {
 		return nil, err
 	}
@@ -1209,14 +1214,15 @@ func (p *publication) logPlan(verdicts []HeadVerdict, rows map[string]verdictRow
 	for _, v := range verdicts {
 		row, recorded := rows[v.Head]
 		plan := "defer"
+		var planned HeadVerdict
 		if recorded {
 			plan = "keep"
 		}
 		switch {
 		case len(creates) > 0 && creates[0].verdict.Head == v.Head:
-			plan, creates = "planned_create", creates[1:]
+			plan, planned, creates = "planned_create", creates[0].verdict, creates[1:]
 		case len(patches) > 0 && patches[0].verdict.Head == v.Head:
-			plan, patches = "planned_patch", patches[1:]
+			plan, planned, patches = "planned_patch", patches[0].verdict, patches[1:]
 		}
 		group := v.mergeGroup()
 		log := p.log
@@ -1225,6 +1231,7 @@ func (p *publication) logPlan(verdicts []HeadVerdict, rows map[string]verdictRow
 		}
 		log.Info("dispatch: merge window: computed the check-run plan", "head", v.Head,
 			"conclusion", v.Conclusion, "title", v.Title, "group", group, "plan", plan, "kept", v.Kept, "waits_for", v.waitsFor,
+			"planned_conclusion", planned.Conclusion, "planned_title", planned.Title,
 			"posted_verdicts_read", rows != nil, "recorded_check_run_id", row.id,
 			"recorded_conclusion", row.conclusion, "recorded_title", row.title, "recorded_confirmed", row.confirmed)
 	}

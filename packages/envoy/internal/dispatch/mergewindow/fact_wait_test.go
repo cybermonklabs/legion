@@ -68,7 +68,7 @@ func (r *verdictRig) requireNotJudged(t *testing.T, step string, n int, fact str
 // Fails where only a peer's fact waits: the window posts Not judged in the first pass.
 func TestAMissingFactPostsNotJudgedOnlyAfterTheBound(t *testing.T) {
 	t.Parallel()
-	const bound = mergewindow.GitHubReadBound
+	const bound = 15 * time.Minute
 
 	t.Run("own_checks_unread", func(t *testing.T) {
 		t.Parallel()
@@ -169,7 +169,7 @@ func TestRepositoryReadGapPublishesActionRequiredUntilRecovery(t *testing.T) {
 			r.issue("ACME-1", "ACME", 1, "0010")
 			head := r.open(1, "ACME-1", true, "s.txt")
 			now := time.Now().UTC().Truncate(time.Microsecond)
-			staleAt := now.Add(-mergewindow.GitHubReadBound - time.Second)
+			staleAt := now.Add(-15*time.Minute - time.Second)
 			if tc.neverRead {
 				r.h.Exec(`delete from merge_window_repositories where repo = $1`, mergewindowtest.Repo)
 				r.h.Clock.Set(staleAt)
@@ -321,7 +321,11 @@ func requireReadGapWrites(t *testing.T, w *writes, step, method string, since ti
 		if k < 0 {
 			t.Fatalf("%s: wrote %+v, want %s at %s", step, got, method, head)
 		}
-		run := requireUnreadPublication(t, w.h, head, "GitHub not read since "+since.UTC().Format(time.RFC3339))
+		stamp := since.UTC().Format(time.RFC3339)
+		run := requireUnreadPublication(t, w.h, head, "GitHub not read since "+stamp)
+		if !strings.Contains(run.Title, stamp) {
+			t.Fatalf("%s: run %d title %q does not identify the last read's time %s", step, run.ID, run.Title, stamp)
+		}
 		if run.ID != got[k].ID {
 			t.Fatalf("%s: the %s wrote run %d, want the current run %d", step, method, got[k].ID, run.ID)
 		}
@@ -407,7 +411,7 @@ func TestTheBoundCountsForEachFactAlone(t *testing.T) {
 // the first one posts Not judged for a fact that was missing for a moment, long after it last was.
 func TestTheBoundCountsAcrossReplicas(t *testing.T) {
 	t.Parallel()
-	const bound = mergewindow.GitHubReadBound
+	const bound = 15 * time.Minute
 	twoReplicas := func(t *testing.T) (r *verdictRig, first, second *mergewindow.Evaluator, head string) {
 		r = factWaitRig(t)
 		r.issue("ACME-1", "ACME", 1, "0010")
@@ -456,7 +460,7 @@ func TestTheBoundCountsAcrossReplicas(t *testing.T) {
 // posted at the bound.
 func TestAPassWithoutTheBotsFactsKeepsTheOtherTimes(t *testing.T) {
 	t.Parallel()
-	const bound = mergewindow.GitHubReadBound
+	const bound = 15 * time.Minute
 	r := factWaitRig(t)
 	r.issue("ACME-1", "ACME", 1, "0010")
 	head := r.h.Commit(r.base, "#1 edits s.txt", map[string]string{"s.txt": "#1\n"})
@@ -499,7 +503,7 @@ func TestAPassWithoutTheBotsFactsWaitsForTheOtherFactsItNames(t *testing.T) {
 	r.later(time.Second)
 	r.requireNotJudged(t, "with five peers and the bot's facts unread", 9, "the checks of #1")
 	r.requireRun(t, "with five peers and the bot's facts unread", head, "success", freeTitle(9))
-	r.later(mergewindow.GitHubReadBound)
+	r.later(15 * time.Minute)
 	r.requireRun(t, "at the bound", head, "action_required", "Not judged: the checks of #1")
 }
 
@@ -621,7 +625,7 @@ func TestTheTimesOfBeforeAStopAreDropped(t *testing.T) {
 	r.later(time.Hour)
 	r.requireNotJudged(t, "after the stop", 1, "the merge bot's groups")
 	r.requireRun(t, "after the stop", head, "success", freeTitle(1))
-	r.later(mergewindow.GitHubReadBound)
+	r.later(15 * time.Minute)
 	r.requireRun(t, "at the bound after the stop", head, "action_required", "Not judged: the merge bot's groups")
 }
 
@@ -640,7 +644,7 @@ func TestAPassThatCannotReadTheTimesRunsAgainInAMinute(t *testing.T) {
 	r.h.Pass()
 	r.requireNotJudged(t, "the first pass", 1, "the checks of #1")
 	r.h.Exec(`alter table merge_window_passes rename column missing_facts to missing_facts_away`)
-	r.later(mergewindow.GitHubReadBound)
+	r.later(15 * time.Minute)
 	r.requireNoRun(t, "without the times", head)
 	r.h.Exec(`alter table merge_window_passes rename column missing_facts_away to missing_facts`)
 	r.later(time.Minute)
@@ -667,7 +671,7 @@ func TestAPassThatCannotWriteTheTimesRunsAgainInAMinute(t *testing.T) {
 	r.h.Exec(`drop trigger refuse_missing_facts on merge_window_passes`)
 	r.later(time.Minute)
 	r.requireNoRun(t, "a minute later", head)
-	r.later(mergewindow.GitHubReadBound)
+	r.later(15 * time.Minute)
 	r.requireRun(t, "a bound after that", head, "action_required", "Not judged: the checks of #1")
 }
 

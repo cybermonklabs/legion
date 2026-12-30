@@ -1,13 +1,16 @@
 package mergewindow
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func ownRank(key, board string, made time.Time) DeliveryRank {
@@ -91,8 +94,11 @@ func TestEvaluatorPlansThePostOrder(t *testing.T) {
 		t.Fatalf("the plan kept %d heads' runs, withheld %d and left %d waiting for facts, want one, one and none", kept, withheld, waiting)
 	}
 	stay := patches[slices.IndexFunc(patches, func(p change) bool { return p.verdict.Head == "j-stay" })]
-	if stay.verdict.Title != rows["j-stay"].title || stay.summary != summarySHA(stay.verdict.Summary) || stay.verdict.Summary != queueStaySummary(at("j-stay"), []int{10}) {
-		t.Fatalf("the queue stay's patch = %+v, want the published title and a summary that says why the run stays", stay)
+	if stay.verdict.Title != "success of j-stay" ||
+		stay.summary != fmt.Sprintf("%x", sha256.Sum256([]byte(stay.verdict.Summary))) ||
+		!strings.Contains(stay.verdict.Summary, "#10 queued at this commit") ||
+		!strings.Contains(stay.verdict.Summary, "the lines of j-stay") {
+		t.Fatalf("the queue stay's patch = %+v, want the published title and a summary that identifies #10's queue place", stay)
 	}
 }
 
@@ -342,11 +348,34 @@ func TestEvaluatorReplacesOnlyTheLegacyUnreadSuccessDuringRetention(t *testing.T
 	}
 }
 
+func TestEvaluatorLogsThePlannedLegacyReplacement(t *testing.T) {
+	t.Parallel()
+	verdicts := []HeadVerdict{{
+		Head: "head", Conclusion: "success", Title: "the current verdict", Kept: true,
+		PullRequests: []PullRequestVerdict{{Number: 1, Kind: Free}},
+	}}
+	rows := map[string]verdictRow{"head": {
+		id: 17, conclusion: "success", title: "Could not judge, holds nothing: GitHub not read since yesterday", confirmed: true,
+	}}
+	creates, patches, _, _, _ := planPosts(verdicts, rows, nil, nil)
+	logged := &logtest.Buffer{}
+	p := publication{
+		member:  &member{ctx: t.Context(), log: slog.New(slog.NewJSONHandler(logged, nil))},
+		creates: creates, patches: patches,
+	}
+	p.logPlan(verdicts, rows)
+	records := logtest.JSONLines(t, logged.String())
+	if len(records) != 1 || records[0]["plan"] != "planned_create" || records[0]["recorded_conclusion"] != "success" ||
+		records[0]["planned_conclusion"] != "action_required" || !strings.Contains(fmt.Sprint(records[0]["planned_title"]), "merge queue") {
+		t.Fatalf("log records = %v, want a planned action_required that explains the unread queue and replaces the recorded success", records)
+	}
+}
+
 func TestQueueStaySummaryKeepsTheHistoryNoticeAtTheBound(t *testing.T) {
 	t.Parallel()
-	v := HeadVerdict{Summary: summary([]PullRequestVerdict{{Line: strings.Repeat("界", MaxSummaryBytes)}})}
+	v := HeadVerdict{Summary: summary([]PullRequestVerdict{{Line: strings.Repeat("界", 40_000)}})}
 	got := queueStaySummary(v, []int{1, 2})
-	if len(got) > MaxSummaryBytes || strings.Count(got, "filter=all") != 1 ||
+	if len(got) > 60_000 || strings.Count(got, "filter=all") != 1 ||
 		!strings.Contains(got, "check_name=merge-window") || !strings.Contains(got, "#1 and #2") {
 		t.Fatalf("the queue stay's %d-byte summary must keep the queue explanation and one history notice", len(got))
 	}

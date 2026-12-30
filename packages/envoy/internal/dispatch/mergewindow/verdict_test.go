@@ -293,7 +293,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Errorf("the check flipped before the bound: %+v", kept)
 				}
 				if name == "worker_crosses_bound" {
-					r.h.Clock.Advance(mergewindow.GitHubReadBound - time.Second)
+					r.h.Clock.Advance(15*time.Minute - time.Second)
 					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
 					newBase := r.h.Commit(r.base, "unrelated base change", map[string]string{"base.txt": "base\n"})
 					load := r.h.Evaluator.Load
@@ -311,7 +311,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Cleanup(server.Close)
 					r.h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 				} else {
-					r.h.Clock.Advance(mergewindow.GitHubReadBound)
+					r.h.Clock.Advance(15 * time.Minute)
 					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
 				}
 				r.pass(false)
@@ -374,7 +374,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					err := r.h.Store.Pool.QueryRow(t.Context(), `select peer_read_until from merge_window_events
 						where repo = $1 and number = 1 and head = $2 and kind = 'peer_read_decision' and verdict = 'unread' and changed`,
 						mergewindowtest.Repo, subject).Scan(&got)
-					if err != nil || !got.Equal(r.h.Clock.Now().Add(mergewindow.GitHubReadBound)) {
+					if err != nil || !got.Equal(r.h.Clock.Now().Add(15*time.Minute)) {
 						t.Fatalf("peer push did not journal the affected head's deadline: deadline=%v err=%v", got, err)
 					}
 				}

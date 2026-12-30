@@ -327,15 +327,74 @@ func TestAQueueStayReplacesALegacyUnreadSuccessUntilTheQueueIsRead(t *testing.T)
 	}
 }
 
-func TestALegacyUnreadSuccessCannotSettleALowerLayerUnderTheQueueCap(t *testing.T) {
+func TestAQueueStayReplacesALegacyUnreadSuccessAfterALostTitleResponse(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	for _, legacy := range []bool{false, true} {
-		name := "genuine queued success"
-		if legacy {
-			name = "legacy unread success"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, conclusion string
+	}{
+		{name: "the queue is the only unread fact", file: "p.txt", conclusion: "action_required"},
+		{name: "the other pull request is a confirmed holder", file: "s.txt", conclusion: "failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newPairWith(t, tc.file, true)
+			h := x.h
+			h.Evaluator.FactWait = -1
+			h.Enqueue(1)
+			h.Approve(2, x.q)
+			h.Pass()
+			old := requireLatestPublication(t, h, x.p, "success", queuedTitle(1))
+			landLegacyUnreadPatch(t, h, old)
+			if conclusion, title, id, ok := published(t, h, x.p); !ok || conclusion != "success" || title != queuedTitle(1) || id != old.ID {
+				t.Fatalf("after the lost response the journal holds %s %q run %d (present %t), want the earlier queued publication", conclusion, title, id, ok)
+			}
+			(&stay{pair: x}).failQueueRead(t)
+			reads := h.GitHub.PublicationReads()
+			h.Pass()
+			if h.GitHub.PublicationReads() <= reads {
+				t.Fatal("the replacement publisher did not observe the lost patch")
+			}
+			var replacement mergewindowtest.PostedCheckRun
+			if tc.conclusion == "action_required" {
+				replacement = requireUnreadPublication(t, h, x.p, "queue")
+			} else {
+				replacement = requireLatestPublication(t, h, x.p, "failure", "Held by #2")
+			}
+			if replacement.ID <= old.ID {
+				t.Fatalf("queue stay kept legacy run %d, want a new %s after %d", replacement.ID, tc.conclusion, old.ID)
+			}
+		})
+	}
+}
+
+func landLegacyUnreadPatch(t *testing.T, h *mergewindowtest.Harness, run mergewindowtest.PostedCheckRun) {
+	t.Helper()
+	run.Method = http.MethodPatch
+	run.Title = "Could not judge, holds nothing: GitHub not read since " + h.Clock.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	h.GitHub.LandLatePatch(run)
+	requireLatestPublication(t, h, run.Head, "success", run.Title)
+	tag := h.Exec(`insert into merge_window_post_attempts (installation, attempted_at, repo, head_sha, unresolved)
+		values ('installation:1', $1, $2, $3, true)`, h.Clock.Now().Add(-time.Minute), mergewindowtest.Repo, run.Head)
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("the lost output patch left %d outstanding intents, want one", tag.RowsAffected())
+	}
+}
+
+func TestAnUnreadPublicationCannotSettleALowerLayerUnderTheQueueCap(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	for _, tc := range []struct {
+		name       string
+		conclusion string
+		title      string
+		lost       bool
+	}{
+		{name: "genuine queued success"},
+		{name: "recorded legacy unread success", conclusion: "success", title: "Could not judge, holds nothing: GitHub not read since 2026-12-20T10:29:59Z"},
+		{name: "legacy unread success after a lost patch response", lost: true},
+		{name: "recorded unread settlement", conclusion: "action_required", title: "Not judged: the checks of #1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
 			h.Evaluator.FactWait = -1
 			h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
@@ -356,15 +415,18 @@ func TestALegacyUnreadSuccessCannotSettleALowerLayerUnderTheQueueCap(t *testing.
 			h.Enqueue(1)
 			h.Pass()
 			queued := requireLatestPublication(t, h, lower, "success", queuedTitle(1))
-			if legacy {
+			if tc.lost {
+				landLegacyUnreadPatch(t, h, queued)
+			} else if tc.title != "" {
 				old := queued
 				old.Method = http.MethodPatch
-				old.Title = "Could not judge, holds nothing: GitHub not read since 2026-12-20T10:29:59Z"
+				old.Conclusion, old.Title = tc.conclusion, tc.title
 				h.GitHub.LandLatePatch(old)
-				if n := h.Exec(`update merge_window_verdicts set title = $3
-					where repo = $1 and head_sha = $2 and conclusion = 'success'`,
-					mergewindowtest.Repo, lower, old.Title).RowsAffected(); n != 1 {
-					t.Fatalf("seeded %d legacy successes, want one", n)
+				requireLatestPublication(t, h, lower, tc.conclusion, tc.title)
+				if n := h.Exec(`update merge_window_verdicts set conclusion = $3, title = $4
+					where repo = $1 and head_sha = $2`,
+					mergewindowtest.Repo, lower, tc.conclusion, tc.title).RowsAffected(); n != 1 {
+					t.Fatalf("seeded %d previous settlements, want one", n)
 				}
 			}
 
@@ -389,9 +451,9 @@ func TestALegacyUnreadSuccessCannotSettleALowerLayerUnderTheQueueCap(t *testing.
 			if !ok || upperRun.Status != "completed" {
 				t.Fatalf("the upper layer's latest publication = %+v (present %t), want a completed settlement", upperRun, ok)
 			}
-			if legacy {
+			if tc.title != "" || tc.lost {
 				if upperRun.Conclusion == "success" {
-					t.Fatalf("the upper layer entered with one free queue place and only a legacy unread success below it: %+v", upperRun)
+					t.Fatalf("the upper layer entered with one free queue place and only an unread settlement below it: %+v", upperRun)
 				}
 			} else {
 				if upperRun.Conclusion != "success" {
