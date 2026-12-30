@@ -15,6 +15,12 @@
     "release": {
       "type": "string"
     },
+    "settings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "settings_digest": {
       "type": "string"
     },
@@ -29,6 +35,7 @@
     "buckets",
     "hash",
     "release",
+    "settings",
     "settings_digest",
     "state",
     "test"

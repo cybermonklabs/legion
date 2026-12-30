@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read the live registration of one CodeGraph engine. Supply its lowercase SHA-256 hash and test=true or test=false. The release gate's verified Google identity or an administrator of the owner project may read it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "description": "Read the live registration of one CodeGraph engine: its bucket pair, release, state and recorded engine settings, as NAME=VALUE sorted by name. Supply its lowercase SHA-256 hash and test=true or test=false. The release gate's verified Google identity or an administrator of the owner project may read it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
     "operationId": "getApiV1CodegraphEngineRegistration",
     "parameters": [
       {

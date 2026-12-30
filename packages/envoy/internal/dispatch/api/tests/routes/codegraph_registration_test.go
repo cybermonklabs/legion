@@ -38,7 +38,7 @@ func TestCodegraphEngineRegistrationSelectsExactScope(t *testing.T) {
 	call := func(query string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, handler, http.MethodGet, codegraphRegistrationPath+query, nil, "alice")
 	}
-	insertRegistrationTestEngine(t, db, false, "v1.0.0", "active", `{"Z":"<&","A":"alpha"}`)
+	insertRegistrationTestEngine(t, db, false, "v1.0.0", "active", `{"Z":"<&","A":"alpha","M":"a=b"}`)
 	if answer := call("?hash=" + registrationTestHash + "&test=true"); answer.Code != http.StatusNotFound {
 		t.Fatalf("test lookup when only production exists = %d %s, want 404", answer.Code, answer.Body)
 	}
@@ -50,11 +50,13 @@ func TestCodegraphEngineRegistrationSelectsExactScope(t *testing.T) {
 		{"false", codegraphRegistrationResponse{
 			Buckets: map[string]string{"us-west1": "example-west", "us-central1": "example-central"},
 			Hash:    registrationTestHash, Release: "v1.0.0", State: "active",
-			SettingsDigest: "1766553ebda7574ad6a176163906d4118ca9b7d261792b7c0349d634d1145a6c",
+			Settings:       []string{"A=alpha", "M=a=b", "Z=<&"},
+			SettingsDigest: "2829d6bc1a9b07b76b438275ae49b7dad1c15d6ad59b299985722c0716c1ba57",
 		}},
 		{"true", codegraphRegistrationResponse{
 			Buckets: map[string]string{"us-west1": "example-test-west", "us-central1": "example-test-central"},
 			Hash:    registrationTestHash, Release: "v2.0.0", State: "broken", Test: true,
+			Settings:       []string{},
 			SettingsDigest: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
 		}},
 	} {
@@ -64,6 +66,9 @@ func TestCodegraphEngineRegistrationSelectsExactScope(t *testing.T) {
 		}
 		if got := apitest.DecodeBody[codegraphRegistrationResponse](t, answer); !reflect.DeepEqual(got, row.want) {
 			t.Fatalf("registration with test=%s = %+v, want %+v", row.test, got, row.want)
+		}
+		if !strings.Contains(answer.Body.String(), `"settings":[`) {
+			t.Fatalf("registration with test=%s carries no settings list: %s", row.test, answer.Body)
 		}
 	}
 	for _, query := range []string{

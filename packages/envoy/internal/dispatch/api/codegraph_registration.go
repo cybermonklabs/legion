@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -27,10 +29,15 @@ type codegraphRegistrationQuery struct {
 	Test bool   `query:"test" required:"true"`
 }
 
+// codegraphRegistrationResponse is what the release gate reads. Settings holds the row's recorded
+// engine settings as NAME=VALUE, sorted by name, and is an empty list, never null, for a row that
+// records none. The gate reruns the engine with exactly these settings and compares hashes,
+// so no reader keeps its own spelling or defaults of a setting.
 type codegraphRegistrationResponse struct {
 	Buckets        map[string]string `json:"buckets"`
 	Hash           string            `json:"hash"`
 	Release        string            `json:"release"`
+	Settings       []string          `json:"settings" nullable:"false"`
 	SettingsDigest string            `json:"settings_digest"`
 	State          string            `json:"state"`
 	Test           bool              `json:"test"`
@@ -100,8 +107,12 @@ func (s *server) readCodegraphRegistration(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	digest := sha256.Sum256(settings)
+	pairs := make([]string, 0, len(registration.Settings))
+	for _, name := range slices.Sorted(maps.Keys(registration.Settings)) {
+		pairs = append(pairs, name+"="+registration.Settings[name])
+	}
 	core.WriteJSON(w, http.StatusOK, codegraphRegistrationResponse{
-		Buckets: buckets, Hash: hash, Release: registration.Release,
+		Buckets: buckets, Hash: hash, Release: registration.Release, Settings: pairs,
 		SettingsDigest: hex.EncodeToString(digest[:]), State: registration.State, Test: test,
 	})
 }
