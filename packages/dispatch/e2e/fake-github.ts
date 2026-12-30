@@ -1225,30 +1225,33 @@ const fake = {
         next.searchParams.set("page", String(page + 1));
         headers = { Link: `<${next.href}>; rel="next"` };
       }
-      return Response.json({
-        check_runs: pageOf(runs, url).map(
-          ({
-            app_id,
-            check_suite_id,
-            completed_at,
-            html_url,
-            output,
-            pull_requests,
-            pull_requests_base,
-            ...run
-          }) => ({
-            ...run,
-            app: app_id === null ? null : { id: app_id ?? 15368, slug: "github-actions" },
-            check_suite: { id: check_suite_id },
-            completed_at: completed_at ?? null,
-            head_sha: sha,
-            html_url: html_url ?? `https://github.com/${fullName}/runs/${run.id}`,
-            output: output ?? { summary: null, title: null },
-            pull_requests: listedPulls(fullName, pull_requests, pull_requests_base),
-          })
-        ),
-        total_count: runs.length,
-      }, { headers });
+      return Response.json(
+        {
+          check_runs: pageOf(runs, url).map(
+            ({
+              app_id,
+              check_suite_id,
+              completed_at,
+              html_url,
+              output,
+              pull_requests,
+              pull_requests_base,
+              ...run
+            }) => ({
+              ...run,
+              app: app_id === null ? null : { id: app_id ?? 15368, slug: "github-actions" },
+              check_suite: { id: check_suite_id },
+              completed_at: completed_at ?? null,
+              head_sha: sha,
+              html_url: html_url ?? `https://github.com/${fullName}/runs/${run.id}`,
+              output: output ?? { summary: null, title: null },
+              pull_requests: listedPulls(fullName, pull_requests, pull_requests_base),
+            })
+          ),
+          total_count: runs.length,
+        },
+        { headers }
+      );
     }
 
     const checkSuites = url.pathname.match(
