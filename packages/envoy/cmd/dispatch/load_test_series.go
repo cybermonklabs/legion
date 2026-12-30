@@ -46,7 +46,7 @@ func writeFinalMetrics(logger *slog.Logger, delivery *events.LiveDelivery, regis
 	delivery.AwaitStamps(finalStampWait)
 	delivery.GiveUpWaiting()
 	lines := 0
-	for line := range strings.SplitSeq(string(registry.TextWithPrefix(loadTestSeriesPrefix)), "\n") {
+	for line := range strings.SplitSeq(string(loadTestSeriesText(registry)), "\n") {
 		if line == "" {
 			continue
 		}
@@ -54,6 +54,21 @@ func writeFinalMetrics(logger *slog.Logger, delivery *events.LiveDelivery, regis
 		lines++
 	}
 	logger.Info(finalMetricsEnd, "lines", lines, "complete", complete)
+}
+
+// loadTestSeriesText is the exposition text of every metric whose name starts with
+// loadTestSeriesPrefix, exactly as /metrics serves them. Registry.Series also asks the gauge sets and
+// gauge groups of other names for their samples. That is safe in the last step of a stop, since each of
+// the server's answers from memory: the pools' gauges read a closed pool, and one that still closes,
+// without a wait.
+func loadTestSeriesText(registry *metrics.Registry) []byte {
+	var names []string
+	for _, series := range registry.Series() {
+		if strings.HasPrefix(series.Name, loadTestSeriesPrefix) {
+			names = append(names, series.Name)
+		}
+	}
+	return registry.Text(names...)
 }
 
 type commitStampSender struct {
