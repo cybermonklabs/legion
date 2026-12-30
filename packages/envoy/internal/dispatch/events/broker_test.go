@@ -60,6 +60,13 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		event model.Event
 		quiet bool
 	}
+	storedProject := func(raw string) any {
+		payload, err := model.DecodeEventPayload("project.updated", []byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return payload
+	}
 	cases := []quietCase{
 		{name: "an agent's comment", event: model.Event{Type: "comment.created", Actor: agent}, quiet: false},
 		{name: "an agent's document", event: model.Event{Type: "artifact.created", Actor: agent}, quiet: false},
@@ -148,7 +155,7 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		},
 		{
 			name: "the committed project rank order",
-			event: model.Event{Type: "project.updated", Actor: person, Payload: model.ProjectRankOrderEventPayload{
+			event: model.Event{Type: "project.updated", Actor: person, Payload: model.ProjectUpdatedEventPayload{
 				Changed:   []string{model.ProjectRankOrderField},
 				RankOrder: &model.ProjectRankOrder{Revision: 17, Keys: []string{"T-2", "T-1"}},
 			}},
@@ -156,17 +163,24 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		},
 		{
 			name: "the committed project rank order decoded from the outbox",
-			event: model.Event{Type: "project.updated", Actor: person, Payload: map[string]any{
-				"changed":    []any{model.ProjectRankOrderField},
-				"rank_order": map[string]any{"revision": 17, "keys": []string{"T-2", "T-1"}},
-			}},
+			event: model.Event{Type: "project.updated", Actor: person, Payload: storedProject(
+				`{"key":"T","changed":["rank_order"],"rank_order":{"revision":17,"keys":["T-2","T-1"]}}`)},
 			quiet: true,
 		},
 		{
-			name: "a person changes a project field alongside its order",
-			event: model.Event{Type: "project.updated", Actor: person, Payload: map[string]any{
-				"changed": []any{"name", model.ProjectRankOrderField},
-			}},
+			name: "a stored rank order with a member that does not decode",
+			event: model.Event{Type: "project.updated", Actor: person, Payload: model.UndecodedEventPayload(
+				`{"key":7,"changed":["rank_order"],"rank_order":{"revision":17,"keys":["T-2","T-1"]}}`)},
+			quiet: true,
+		},
+		{
+			name:  "a person's write of a project's setting",
+			event: model.Event{Type: "project.updated", Actor: person, Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Key: "T"}}},
+			quiet: false,
+		},
+		{
+			name:  "a person changes a project field alongside its order",
+			event: model.Event{Type: "project.updated", Actor: person, Payload: storedProject(`{"key":"T","changed":["name","rank_order"]}`)},
 			quiet: false,
 		},
 	}
@@ -854,7 +868,7 @@ func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 			ArtifactID: new(artifactID), Type: "comment.created", Actor: actor, Payload: map[string]any{},
 		}},
 		{name: "project", event: model.Event{
-			ProjectKey: new("PP"), Type: "project.updated", Actor: actor, Payload: map[string]any{},
+			ProjectKey: new("PP"), Type: "project.updated", Actor: actor, Payload: model.ProjectUpdatedEventPayload{},
 		}},
 	} {
 		t.Run(owner.name, func(t *testing.T) {

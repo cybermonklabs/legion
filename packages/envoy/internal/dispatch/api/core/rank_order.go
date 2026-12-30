@@ -186,9 +186,9 @@ func (s *Server) RankOrderEvent(ctx context.Context, q store.Queryer, project st
 	if err != nil {
 		return model.Event{}, err
 	}
-	payload := model.ProjectRankOrderEventPayload{Project: row, Changed: []string{model.ProjectRankOrderField}}
+	payload := model.ProjectUpdatedEventPayload{Project: row, Changed: []string{model.ProjectRankOrderField}}
 	if order.Unread == nil {
 		payload.RankOrder = &model.ProjectRankOrder{Revision: order.Revision, Keys: order.Keys}
 	}
-	return ProjectOwner(project).Event(model.ProjectUpdatedEventType, actor, payload), nil
+	return model.ProjectUpdated.New(model.Event{ProjectKey: &project}, actor, payload), nil
 }

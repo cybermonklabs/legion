@@ -37,12 +37,6 @@ type Project struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
-// WithRankRevision records the project's delivery-rank revision at event insertion.
-func (p Project) WithRankRevision(revision *int64) any {
-	p.RankRevision = revision
-	return p
-}
-
 // ProjectCreatedPayload is `project.created`'s row: the project as the create wrote it, and its
 // visibility after the write, which Legion's event store reads to keep a private project's rows
 // out of what every tailnet member reads (internal/dispatch/telemetry). The project reads answer
@@ -69,15 +63,18 @@ type ProjectRankOrder struct {
 	Keys     []string `json:"keys" nullable:"false"`
 }
 
-// ProjectRankOrderEventPayload announces a new revision of a project's committed order. RankOrder is nil where that order
-// could not be read: what a reader holds of the order is then older than the revision.
-type ProjectRankOrderEventPayload struct {
+// ProjectUpdatedEventPayload is `project.updated`: the project as the write left it. The write of a
+// project's rank order alone names that field in Changed and carries the order; every other write
+// leaves both out. Changed without RankOrder announces a new revision of an order that could not be
+// read: what a reader holds of the order is then older than the revision.
+type ProjectUpdatedEventPayload struct {
 	Project
-	Changed   []string          `json:"changed"`
+	Changed   []string          `json:"changed,omitempty"`
 	RankOrder *ProjectRankOrder `json:"rank_order,omitempty"`
 }
 
-func (p ProjectRankOrderEventPayload) WithRankRevision(revision *int64) any {
+// WithRankRevision records the project's delivery-rank revision at event insertion.
+func (p ProjectUpdatedEventPayload) WithRankRevision(revision *int64) any {
 	p.RankRevision = revision
 	return p
 }
