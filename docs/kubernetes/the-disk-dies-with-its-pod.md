@@ -448,6 +448,7 @@ So after a restart the daemon errs towards naming a role, never towards hiding a
 Where the stored claim shows no session, the set is known and empty.
 
 At each role start on a kept volume, the store records the pod and its volume in `issue_pod_disks` (`store.StartKeptPod`).
+The record also marks a pod whose volume an earlier pod of the issue mounted, and the daemon decides nothing by that mark.
 No role starts in a pod of a kept volume while the store cannot write that pod's record: the runtime refuses the start before it sends it, with a sentence that names the pod and its volume's creation (`runtime.KeptPodUnrecorded`), and the supervisor charges it as a launch failure, so a claim whose launches run out on it fails with that sentence as its start failure, which the worker-died notice of that failure carries.
 The issue's close and its tree's close delete the issue's rows (`forgetIssuePods`); a linger and a park keep them, since the issue comes back.
 
