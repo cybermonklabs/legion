@@ -759,22 +759,39 @@ func TestGitHubReadinessPushCensusStopsWhenNoPullsRemain(t *testing.T) {
 
 func TestGitHubReadinessPushCensusWakesLandingAfterOutOfOrderPush(t *testing.T) {
 	t.Parallel()
-	f := newPushCensusFixture(t, "main", 1)
-	seedLandingReadinessPull(t, f.r)
-	f.answer("new-base")
-	f.push(t, "main", "unseen-intermediate", "new-base")
-	var storedBase string
-	if err := f.r.pool.QueryRow(t.Context(), `select base_sha from merge_window_repositories where repo = $1`,
-		pushCensusRepo).Scan(&storedBase); err != nil || storedBase != "base" {
-		t.Fatalf("control: the push should leave the ordinary repository base at base, got %q: %v", storedBase, err)
-	}
-	f.runTargeted(t)
-	if pulled, reads := f.covered(t, "new-base"), f.named.Load(); pulled != 1 || reads != 1 {
-		t.Fatalf("the out-of-order push should make the landing pull due immediately: covered=%d by-number=%d", pulled, reads)
-	}
-	f.runTargeted(t)
-	if reads := f.named.Load(); reads != 1 {
-		t.Fatalf("the landing pull was already read for the current base, got %d by-number reads", reads)
+	for _, watched := range []bool{false, true} {
+		name := "repository not watched for task readiness"
+		if watched {
+			name = "repository watched for task readiness"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newPushCensusFixture(t, "main", 1)
+			if watched {
+				if err := ConfigureTaskReadinessRepositories(t.Context(), f.r.pool, []string{pushCensusRepo}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seedLandingReadinessPull(t, f.r)
+			f.answer("new-base")
+			f.push(t, "main", "unseen-intermediate", "new-base")
+			var storedBase string
+			if err := f.r.pool.QueryRow(t.Context(), `select base_sha from merge_window_repositories where repo = $1`,
+				pushCensusRepo).Scan(&storedBase); err != nil || storedBase != "base" {
+				t.Fatalf("control: the push should leave the ordinary repository base at base, got %q: %v", storedBase, err)
+			}
+			if watched && f.storedTip(t) != "" {
+				t.Fatalf("control: the out-of-order push left the stored tip at %q, want it unknown", f.storedTip(t))
+			}
+			f.runTargeted(t)
+			if pulled, reads := f.covered(t, "new-base"), f.named.Load(); pulled != 1 || reads != 1 {
+				t.Fatalf("the out-of-order push should make the landing pull due immediately: covered=%d by-number=%d", pulled, reads)
+			}
+			f.runTargeted(t)
+			if reads := f.named.Load(); reads != 1 {
+				t.Fatalf("the landing pull was already read for the current base, got %d by-number reads", reads)
+			}
+		})
 	}
 }
 
