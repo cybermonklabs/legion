@@ -24,9 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestEveryRouteDeclaresWhoMayCallIt holds every mount of the API to a caller rule the router can
@@ -536,8 +538,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{"PUT /api/v2/projects/{key}/controller", []callerCase{
 			{why: "a caller that resolves to nobody", caller: unresolved, path: map[string]string{"key": "ACME"}, refusal: apicode.Code{}},
 			{why: "a person at a browser", caller: person, path: map[string]string{"key": "ACME"}, body: controllerClear, decode: true, admitted: true},
-			{why: "a personal token that holds person, naming the session it writes as", caller: personToken, path: map[string]string{"key": "ACME"},
-				body: `{"actor":{"kind":"session","id":"s-person"},"session":null}`, decode: true, admitted: true},
 			{why: "a personal token that holds person, whose body names no writer, told so before the rule judges it, as the handler did", caller: personToken,
 				path: map[string]string{"key": "ACME"}, body: controllerClear, decode: true, refusal: apicode.ActorKind},
 			{why: "the project's daemon on its own broker token", caller: daemonToken("ACME", true), dpop: true, path: map[string]string{"key": "ACME"},
@@ -700,6 +700,10 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	for _, rule := range rules {
 		gated = append(gated, gatedRoute{readers, rule.route, rule.cases})
 	}
+	gated = append(gated, gatedRoute{api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: storetest.Open(t)}}), "PUT /api/v2/projects/{key}/controller", []callerCase{
+		{why: "a personal token that holds person, naming the session it writes as", caller: personToken, path: map[string]string{"key": "ACME"},
+			body: `{"actor":{"kind":"session","id":"s-person"},"session":null}`, decode: true, admitted: true},
+	}})
 	for _, rule := range issueCreatorRules {
 		gated = append(gated, gatedRoute{api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{IssueCreateScope: rule.on}}), rule.route, rule.cases})
 	}
@@ -853,7 +857,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				if code.IsZero() {
 					code, _ = identity.Refusal(identity.ErrNoIdentity)
 				}
-				name, status := core.RenderCodeForTest(route.Version, code, 0)
+				name, status, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), code, 0)
 				if body.Code != name || response.Code != status {
 					t.Fatalf("the refusal is %d %s, want %d %s: %s", response.Code, body.Code, status, name, response.Body.String())
 				}

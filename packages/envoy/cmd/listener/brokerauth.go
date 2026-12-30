@@ -19,9 +19,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -81,8 +81,8 @@ func resolveListenerBrokerConfig(getenv func(string) string) (listenerBrokerConf
 		return listenerBrokerConfig{}, fmt.Errorf("%s is required to take broker access tokens, which %s, %s, %s or %s asks for",
 			EnvBrokerURL, EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience, EnvPublicURL, EnvProofOrigins)
 	}
-	if cipherclient.ProxiedLocalhost(config.BrokerURL) {
-		return listenerBrokerConfig{}, fmt.Errorf("%s %w", EnvBrokerURL, cipherclient.ErrProxiedLocalhost)
+	if err := cipheraddr.New(config.BrokerURL).RefuseProxiedLocalhost(EnvBrokerURL); err != nil {
+		return listenerBrokerConfig{}, err
 	}
 	if config.AccountTokenFile != "" && config.GoogleAudience != "" {
 		return listenerBrokerConfig{}, fmt.Errorf("%s and %s are two identities to call %s as; set one",

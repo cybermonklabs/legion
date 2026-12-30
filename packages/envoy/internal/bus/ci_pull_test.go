@@ -133,7 +133,7 @@ func watchPulls(t *testing.T, client *Client) *pullWatch {
 	}); err != nil {
 		t.Fatalf("subscribe %s: %v", requests, err)
 	}
-	inboxes := client.replyInboxPrefix() + ">"
+	inboxes := replyInboxPrefix(client) + ">"
 	if _, err := conn.Subscribe(inboxes, func(msg *nats.Msg) {
 		if status := msg.Header.Get("Status"); status != "" && len(msg.Data) == 0 {
 			watch.ends.Add(status)
@@ -497,4 +497,11 @@ func TestAnEndedContextSendsNoCIPull(t *testing.T) {
 	if sent, _, err := pulls.Pending(); err != nil || sent != 1 {
 		t.Fatalf("a pull under a cancelled context and one under a standing one sent %d requests, %v; want the second alone", sent, err)
 	}
+}
+
+func replyInboxPrefix(c *Client) string {
+	if prefix := c.Connection().Opts.InboxPrefix; prefix != "" {
+		return prefix + "."
+	}
+	return nats.InboxPrefix
 }

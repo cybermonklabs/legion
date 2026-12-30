@@ -25,6 +25,9 @@ func TestADisplayReadCountsALinkForEachPieceThatHoldsIt(t *testing.T) {
 		{"an inline link over a hard break", "[a\\\nb](" + address + ")\n", 2 * len(address)},
 		{"an inline link over three lines", "[a\nb \\_ c\nd](" + address + ")\n", len(address)},
 		{"an image in a link", "[a ![b](/i)](" + address + ")\n", 2*len(address) + len("/i")},
+		{"a link around one whole image", "[![b](/i)](" + address + " \"" + title + "\")\n", link + len("/i")},
+		{"a link around one whole image without a description", "[![](/i)](" + address + " \"" + title + "\")\n", link + len("/i")},
+		{"a use around one whole image without a description", "[![](/i)][r]" + definition, link + len("/i")},
 		{"a link of no text", "[](" + address + ")\n", len(address)},
 		{"a bare address", "https://example.com/a\n", 0},
 	} {
@@ -82,6 +85,27 @@ func TestADisplayReadPastItsLinkBoundDrawsTheTextAsWritten(t *testing.T) {
 	past := usesOfALink(usesAtTheLinkBound + 1)
 	if drawn := ReadForDisplay(past, DisplayBody); !drawn.Equal(literalDocument(past)) {
 		t.Errorf("a text of one link more is not drawn as it was written")
+	}
+}
+
+func TestADisplayReadPastItsLinkBoundInLinksAroundImagesDrawsTheTextAsWritten(t *testing.T) {
+	t.Parallel()
+	const uses = 256
+	address := "/" + strings.Repeat("&amp;", (MaxDisplayLinkBytes/uses-1)/len("&amp;"))
+	markdown := func(uses int) string { return strings.Repeat("[![](i)][r] ", uses) + "\n\n[r]: " + address + "\n" }
+	linked := 0
+	Walk(ReadForDisplay(markdown(uses/2), DisplayBody), func(node *Node) bool {
+		if image, ok := node.Attrs.Core.(ImageAttrs); ok && len(image.Link.Value()) == 1+(len(address)-1)/len("&amp;") {
+			linked++
+		}
+		return true
+	})
+	if linked != uses/2 {
+		t.Errorf("a text within the bound is drawn with %d linked images, want %d", linked, uses/2)
+	}
+	past := markdown(uses + 1)
+	if drawn := ReadForDisplay(past, DisplayBody); !drawn.Equal(literalDocument(past)) {
+		t.Errorf("a text past the bound is not drawn as it was written")
 	}
 }
 

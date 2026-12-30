@@ -51,6 +51,7 @@ type settlement struct {
 	updates        [][]byte
 	stamp          []byte
 	full           bool
+	gone           bool
 	renamed        []stampedAsk
 	carried        map[string]model.Actor
 	reconciled     *pmdoc.Node
@@ -60,6 +61,25 @@ type settlement struct {
 	readHead       int64
 	snapshotCursor int64
 	published      []model.Event
+	release        func()
+}
+
+func (st *settlement) writeRoom(ctx context.Context, mutate func(doc *crdt.Doc, origin any) error) (*suppressSlot, []byte, error) {
+	if st.release == nil {
+		release, open := st.service.srv.holdOpen(st.room, st.doc)
+		if !open {
+			return nil, nil, errRoomReplaced
+		}
+		st.release = release
+	}
+	return st.service.applyHeld(ctx, st.room, st.doc, mutate)
+}
+
+func (st *settlement) letClose() {
+	if st.release != nil {
+		st.release()
+		st.release = nil
+	}
 }
 
 func (st *settlement) savedNothing(versioning bool) bool {
@@ -88,7 +108,7 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 	return true
 }
 
-func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) settleOutcome {
+func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) (ended settleOutcome) {
 	parent = store.WithRun(parent, "")
 	settle := &settlement{service: s, room: room, generation: generation, started: time.Now()}
 	settle.stoppedShort = func(err error) settleOutcome {
@@ -100,6 +120,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		case parent.Err() != nil:
 			next = settleOutOfBudget
 		case settle.documentRemoved(parent):
+			settle.gone = true
 			return settleOutcome{}
 		case s.shuttingDown(room) && errors.Is(err, ErrServiceUnavailable):
 			next = settleRefusedInShutdown
@@ -125,6 +146,9 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		state.mu.Lock()
 		state.settling--
 		s.unlockState(room, state)
+		if settle.gone && ended.next == settleEnded && ended.err == nil {
+			s.roomReread.roomRemoved(parent, room)
+		}
 	}()
 	settle.state = state
 	if step, outcome := settle.take(parent, mayLoad); step != settleOn {
@@ -138,6 +162,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	ledger := &Ledger{service: s, ownTx: true}
 	settle.ledger = ledger
 	defer func() { settle.ledger.Discard() }()
+	defer settle.letClose()
 	settle.cursor = s.cursorOf(settle.doc)
 	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor))
 	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
@@ -155,6 +180,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		return settle.stoppedShort(err)
 	}
 	settle.owner, settle.issueClosed = owner, !open
+	settle.gone = owner.Removed || owner.Retired
 	if owner.Removed {
 		return settleOutcome{}
 	}
@@ -202,7 +228,7 @@ func (st *settlement) take(parent context.Context, mayLoad bool) (settleStep, se
 	}
 	if s.srv.GetDoc(room) == nil {
 		state.mu.Lock()
-		state.settleWarming = true
+		state.settleWarming++
 		s.unlockState(room, state)
 		warmCtx := withOwnerVerified(parent)
 		if shuttingDown {
@@ -210,7 +236,7 @@ func (st *settlement) take(parent context.Context, mayLoad bool) (settleStep, se
 		}
 		err := s.srv.Apply(warmCtx, room, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {})
 		state.mu.Lock()
-		state.settleWarming = false
+		state.settleWarming--
 		s.unlockState(room, state)
 		if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 			return settleDone, st.stoppedShort(fmt.Errorf("warm document for settlement: %w", err))
@@ -322,7 +348,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		rendering := s.renderingOf(st.doc)
 		read := settlementRead{point: roomPoint{cursor: st.cursor}, through: state.creditSeq.Load()}
 		positioned := false
-		slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
+		slot, update, err := st.writeRoom(ctx, func(doc *crdt.Doc, origin any) error {
 			var stampErr error
 			st.reconciled, _, st.renamed, stampErr = s.stampBlockIDs(ctx, doc, origin, func() {
 				if rendering != nil {
@@ -463,7 +489,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		}
 	}
 	if len(st.reconciliation.repairs) > 0 {
-		slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
+		slot, update, err := st.writeRoom(ctx, func(doc *crdt.Doc, origin any) error {
 			return s.rewriteLiveWithinItemLimit(ctx, doc, origin, st.reconciliation.repairLive)
 		})
 		st.keep(slot, update)
