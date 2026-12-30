@@ -66,8 +66,6 @@ PUBLISH_ORDER = {
 KNOWN_FAILURES = {
     '//packages/dispatch:e2e_cross_build_previous_store',
     '//packages/envoy-client:bun_test_dispatch',
-    '//scripts:parent_waits_held_boot_test',
-    '//scripts:parent_waits_released_and_closed_test',
 }
 
 
@@ -153,6 +151,9 @@ def related_targets(changed, definitions, script_tests):
         targets['scripts'] = script_tests
     if changed & FENCE_INPUTS:
         targets[FENCE] = {'formal_model_dispatch_fence'}
+    if 'packages/envoy/natsgrant' in changed:
+        targets['packages/envoy/infra/core'] = {'core_test'}
+        targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
     if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
         targets[OUTBOX] = PUBLISH_ORDER
     for package in targets.keys() & definitions.keys():
