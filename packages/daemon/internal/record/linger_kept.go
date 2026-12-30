@@ -57,6 +57,44 @@ func LingerHolds(root Issue) bool {
 	return root.Lingers() && root.StoppedBy != "" && root.Status != DoneStatus
 }
 
+// WorkEnd is what ended the work of an issue, and empty while the work goes on.
+type WorkEnd string
+
+const (
+	WorkEndLeft        WorkEnd = "left"
+	WorkEndRootDone    WorkEnd = "root-done"
+	WorkEndRootStopped WorkEnd = "root-stopped"
+)
+
+// WorkEnded answers what ended the work of issue, a member of the tree of root: issue left the workflow, root closed as
+// done, or a stop of root reached issue. The work of a root whose tree the operator holds goes on, since the daemon
+// leaves such a tree alone. WorkEnded says nothing about an agent that the linger of root keeps for a retro or for a
+// production check, which goes on after the work.
+func WorkEnded(ctx context.Context, store Store, tx pgx.Tx, issue Issue, root *Issue) (WorkEnd, error) {
+	rooted := root != nil && issue.Key == root.Key
+	var end WorkEnd
+	switch {
+	case !InWorkflow(issue):
+		end = WorkEndLeft
+	case root != nil && root.Lingers() && (root.Status == DoneStatus || root.DispatchStatus == DoneStatus):
+		end = WorkEndRootDone
+	case root != nil && !rooted && LingerHolds(*root):
+		spared, err := store.SparedThroughLinger(ctx, tx, *root)
+		if err != nil || spared[issue.Key] && issue.StoppedBy == "" {
+			return "", err
+		}
+		end = WorkEndRootStopped
+	default:
+		return "", nil
+	}
+	if rooted {
+		if held, err := OperatorHoldsTree(ctx, store, tx, issue); err != nil || held {
+			return "", err
+		}
+	}
+	return end, nil
+}
+
 func SpareThroughLinger(ctx context.Context, tx pgx.Tx, root Issue, keys []string) error {
 	for _, key := range keys {
 		if _, err := tx.Exec(ctx, `insert into linger_spared (issue, root, generation) values ($1, $2, $3) on conflict do nothing`,

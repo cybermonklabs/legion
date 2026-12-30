@@ -42,7 +42,7 @@ Such a message ends undelivered, as one above the listener's own limit does.
 5. Run every listener of the stack on a release that, before it refuses a daemon's message for a role that nobody holds, looks for the copy of it that a listener already kept.
    Without that, a prompt can come twice at the change of the setting.
 
-   Send the `LEGION FLEET ALERT` lines of the four cases below to a person, since the daemon only writes them to its log.
+   Send the `LEGION FLEET ALERT` lines of the cases below to a person, since the daemon only writes them to its log.
    Then set `role_service: true`, before the group of roles that holds the Legion roles moves to the role service.
 
    Read the daemon's log after that start.
@@ -70,10 +70,11 @@ The daemon asks one question at its start, once it is connected to NATS.
 
 ## When something goes wrong later
 
-No message is lost: each one waits, and goes out once the cause is gone.
+No message is lost: each one waits, and goes out once the cause is gone, unless it has nothing left to do by then ([A message to a role no live session holds](a-message-to-a-role-no-live-session-holds.md#a-message-to-a-role-no-live-session-holds)).
 The daemon writes one `LEGION FLEET ALERT` for each cause, once a message has waited an hour for a fault of the setup, or 15 minutes for an answer that decides something.
 It names the cause, how many roles wait and the oldest of them, and closes once nothing waits for that cause.
 A message that waits for its role's holder raises none.
+On a stack whose listener serves the roles, none of these cases opens, and one other can: `role_send_overdue`, which the same page describes.
 
 | `case` of the alert | What to put right |
 | --- | --- |
@@ -87,5 +88,6 @@ A message that waits for its role's holder raises none.
 Go through the list above from its end.
 Take `role_service` out first, also before the role service or a listener goes back to a release without its part of the answer who holds a role.
 A daemon sends to the listener again only while the listener serves the Legion roles on the stack.
+Each message that waited for the role service then goes out to the listener, however long it waited, unless it has nothing left to do by then.
 Before `scoped_nats_intake` goes off, its consumers have to be empty, with nothing new coming in, or private events and wakes stay unread ([Configuration](configuration.md#configuration)).
 [Rolling back below the release that sends role messages through the role service](../rollbacks/20261228153357_role_epochs.md) has the rest, and says when to delete the epoch of a role.

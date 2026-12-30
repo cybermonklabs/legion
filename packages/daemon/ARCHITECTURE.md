@@ -475,7 +475,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   One place chooses the side, for the outbox and for the clear of a session alike (`roles` in `internal/daemon/daemon_credentials.go`).
   The daemon never tries the other side after a call that failed.
   The first side can have the message although no answer came, the two sides share no record of a key, and a role's holder on one side is not its holder on the other, so a second try could deliver twice or clear a session that still holds its role.
-  A sender asks it one thing about that side, `WaitsForAnswer`: whether a send without an answer can still reach its role.
+  A sender asks it one thing about that side, `WaitsForAnswer`: whether the daemon keeps for every role message what it waits for, and alerts on it, or only for a message past its hour.
   The controller's check (`internal/controller/liveness.go`) asks the same side: the listener with a request of its own, and the role service through the senders' client.
   The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener on every stack.
 
@@ -498,14 +498,36 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A late report of the listener about it queues no copy either.
   An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.
 
-- An answer that does not come, cannot be read or says `unavailable` never means that nobody holds a role.
+- An answer that does not come, cannot be read, says `unavailable` or is an error that refuses nothing never means that nobody holds a role.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.
-  Only the hour of a message for an agent's phase is apart from this: with the listener it ends the message whatever was answered, and with the role service only together with a refusal of the message or with a hold of the daemon's own.
   Where the role service gave it, one alert opens once a message has waited 15 minutes for an answer that decides something.
   A refusal of the role service for a fault of the daemon's setup says nothing about the message either, so the message waits, and one alert for that fault opens once a message has waited an hour.
   An answer that decides nothing never takes the place of a setup fault that the message already waits for (`SettleSendFault` in `internal/record/send_fault.go`).
+  An attempt that fails in the daemon before it has an answer changes nothing of what the message waits for.
   An answer can name the time before which it wants no other attempt.
   The row keeps that time beside what it waits for, and nothing that makes a waiting row due earlier goes below it, also after a restart (`ExpediteOutbox` in `internal/record/store_outbox_leases.go`).
+
+- A message about an agent's work, which is a hook prompt, a phase-ended message or a kept prompt to an agent of a task, waits an hour for a session (`KeptForRole` in `internal/record/outbox.go`).
+  The daemon tests that hour on the answer, with the listener as with the role service.
+  Past it, a refusal of the message or no holder of the role ends it, and so does the daemon's own refusal to send to a claim that records a session it does not hold (`heldBack` in `internal/daemon/outbox.go`).
+  An answer that decides nothing never ends it: after a change of the side, the message would else end though the new side was never asked.
+  With the listener, such a message that is past its hour and has no decision opens the alert `role_send_overdue`, one for all of them.
+  With the listener, such a message leaves that alert only when it goes out or ends, or when it gets a refusal or the hold of a project release (`settleSendFault` in `internal/daemon/send_fault.go`).
+  A wait for the launch of the role leaves it there, since that wait asks nobody and the message is past its hour already.
+  With the role service, that wait takes the message out of the alerts too, since the message then waits for the launch and for no answer.
+
+  - At any age, such a message ends before a send only where its role's claim failed or is over, or where the work that it is about has ended (`keptRoleMessageWorkOver` in `internal/daemon/kept_role_message.go`).
+    The work has ended where the issue's own work has, as the grant of a claim tests it too (`record.WorkEnded`), where a new run or a next change of the issue started, or where the record shows that this message has nothing left to say.
+    Where the record does not show it, the daemon sends: a message too many costs less than a message lost.
+
+  - A new run is one that started after the message was queued (`run_retros.started_at`).
+    The number of the run alone does not say so, since a child that is admitted again as a root of its own gets a new number and goes on with the run it had, whose row it carries along (`CarryRunRetro`).
+    An issue whose number is above that of its newest such row has started a new run too, since a run gets its row with its first phase.
+    So the daemon's clock dates these rows, as it dates the runs that they are compared with.
+    Where a merge that the record learned late dates a run from before such a row, the daemon sends the message.
+
+  - An attempt that got no decision can have reached its role.
+    A row keeps that until it ends (`undecided_before` in `outbox.send_fault`), since a later refusal does not say what became of an earlier attempt, and no text about its end then says that nobody received the words.
 
 - An answer about an earlier holder of a role changes nothing.
   The daemon keeps the highest epoch that it has seen for each role in `role_epochs`.

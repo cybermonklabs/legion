@@ -2612,7 +2612,7 @@ func queueHookPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, s
 
 func queuePhaseEnded(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
-	runner, _, pool := hookRunner(t, listener.publisher)
+	runner, _, pool := waitingRunner(t, listener.publisher)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now().Add(-time.Minute)))
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
 }

@@ -168,8 +168,13 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 				t.Fatalf("the row waits for %q, which does not name the listener", said)
 			}
 		})
-		for _, toService := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, no answer and then a restart with the other setting, to the role service: %t", row.name, toService), func(t *testing.T) {
+		restarts := []time.Duration{5 * time.Minute}
+		if row.kind.KeptForRole() {
+			restarts = append(restarts, 70*time.Minute)
+		}
+		for i := range 2 * len(restarts) {
+			toService, after := i%2 == 0, restarts[i/2]
+			t.Run(fmt.Sprintf("%s, no answer and %s later a restart with the other setting, to the role service: %t", row.name, after, toService), func(t *testing.T) {
 				t.Parallel()
 				listener := newListenerStandIn(t, 0, "")
 				onListener := listener.answersAsRoleService(answeredNot)
@@ -195,7 +200,7 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 				}
 				r.service.Answers(rolestandin.Example("delivered to a holder that the listener hides from the caller"))
 				onListener.holderTakes()
-				r.run(t, 5*time.Minute)
+				r.run(t, after)
 				onTheListener, onTheService := listener.publishes(), r.service.Sends()
 				if runner.release != nil {
 					if len(onTheListener)+len(onTheService) != 1 || r.waits(t) {
@@ -877,8 +882,8 @@ func TestWhatCannotBeReadIsNeverNobody(t *testing.T) {
 
 	t.Run("a message for an agent's phase that the daemon itself holds back ends at its hour", func(t *testing.T) {
 		t.Parallel()
-		runner, id, _, _ := queueForAnUnheldSession(t, func(claim.Token) record.OutboxPayload {
-			return record.PhaseEnded{Role: claim.RoleTester, From: endedByTheWait.From, To: endedByTheWait.To, Reason: endedByTheWait.Reason}
+		runner, id, _, _ := queueForAnUnheldSession(t, func(tester claim.Token) record.OutboxPayload {
+			return record.CapPrompt{Role: claim.RoleTester, Claim: tester, Body: "words"}
 		})
 		service := rolestandin.New(t, "legion", rolestandin.Delivers("ses-shared", 0))
 		runner.notices = service.Client()
@@ -1086,6 +1091,14 @@ func (a *alertRig) wantClosed(when, fault string) {
 	a.alerts.Close(alert, "")
 }
 
+func (a *alertRig) wantStillOpen(when, fault string) {
+	a.t.Helper()
+	alert, _ := sendFaultAlert(fault)
+	if a.alerts.Open(alert, "", "probe", true) {
+		a.t.Fatalf("%s the alert for %s is closed", when, fault)
+	}
+}
+
 type faultsUnreadOnce struct {
 	record.Store
 	failed bool
@@ -1115,8 +1128,8 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 			t.Parallel()
 			r := rowNamed(t, "a hook prompt").served(t, reply)
 			for i, role := range []claim.Role{claim.RoleReviewer, claim.RoleTester} {
-				enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-208", record.PhaseEnded{Role: role, From: endedByTheWait.From,
-					To: endedByTheWait.To, Reason: endedByTheWait.Reason}, time.Now().Add(time.Duration(i)*time.Second)))
+				enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-208", record.CapPrompt{Role: role,
+					Claim: mustClaimToken(t, "LEGION-208", role), Body: "words"}, time.Now().Add(time.Duration(i)*time.Second)))
 			}
 			a := r.alerting(t)
 			a.at(time.Minute)
