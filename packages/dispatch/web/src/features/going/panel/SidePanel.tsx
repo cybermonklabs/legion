@@ -24,6 +24,7 @@ import {
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
+import { askOpenRun } from "../open-ask";
 import { RunView } from "../plan-card/PlanCard";
 import { startChangeRun } from "../plan-card/run-api";
 import { type KeptRun, keepRun } from "../plan-card/run-store";
@@ -91,7 +92,6 @@ function PanelBody({
   const login = useQuery(whoAmIQuery()).data?.login;
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const taken = useRef<string | undefined>(undefined);
-  const [wanted, setWanted] = useState<string | undefined>(undefined);
   const [failed, setFailed] = useState<string | undefined>(undefined);
   const [retry, setRetry] = useState<(() => void) | undefined>(undefined);
   const follow = useFollowInPlace();
@@ -108,7 +108,6 @@ function PanelBody({
     typed: "",
     words: "",
   });
-  const lines = changeBar.kept?.lines;
   const taking = state.taking;
 
   useEffect(() => {
@@ -118,7 +117,7 @@ function PanelBody({
     setRetry(undefined);
     if (taking.kind === "run") {
       keepRun(taking.run);
-      setWanted(taking.run.id);
+      askOpenRun(taking.run.id);
       return;
     }
     if (login === undefined) return;
@@ -142,7 +141,7 @@ function PanelBody({
             typed: taking.words,
           };
           keepRun(kept);
-          setWanted(made.id);
+          askOpenRun(made.id);
         },
         (error: unknown) => {
           setFailed(errorWords(error, START_FAILED));
@@ -156,14 +155,6 @@ function PanelBody({
     };
     ask(newSendKey());
   }, [login, taking]);
-
-  useEffect(() => {
-    if (wanted === undefined) return;
-    const line = lines?.find((one) => one.id === wanted);
-    if (line === undefined) return;
-    setWanted(undefined);
-    line.onOpen();
-  }, [lines, wanted]);
 
   const wide = state.width === "wide";
   const title = headOf(taking, changeBar.head?.title);

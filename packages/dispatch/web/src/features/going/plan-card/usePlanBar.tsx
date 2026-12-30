@@ -943,12 +943,15 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const toOpen = askedOpen === undefined ? undefined : mine.find((kept) => kept.id === askedOpen);
   const openWanted = useRef<StoredRun | undefined>(undefined);
   openWanted.current = toOpen !== undefined && toOpen.id !== id ? toOpen : undefined;
+  const openNow = useRef(open);
+  openNow.current = open;
+  const wantedOpen = openWanted.current?.id;
   useEffect(() => {
     const wanted = openWanted.current;
-    if (wanted === undefined) return;
+    if (wantedOpen === undefined || wanted === undefined) return;
     forgetOpenAsk();
-    open(wanted);
-  }, [askedOpen]);
+    openNow.current(wanted);
+  }, [wantedOpen]);
 
   const words = input.words;
   const step = (line: RunLine): StepRow | undefined =>
