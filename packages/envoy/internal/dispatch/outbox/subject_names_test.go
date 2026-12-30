@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -349,6 +350,101 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 			})
 		}
 	})
+}
+
+type sentIDs struct {
+	publishOnly
+	mu  sync.Mutex
+	ids []string
+}
+
+func (s *sentIDs) add(id string) <-chan error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ids = append(s.ids, id)
+	return answered(nil)
+}
+
+func (s *sentIDs) PublishAsync(item contracts.Envelope) <-chan error {
+	return s.add("published on " + item.Topic)
+}
+
+func (s *sentIDs) Request(_ string, _ contracts.Envelope, opts bus.RequestOptions) <-chan error {
+	return s.add(opts.MsgID)
+}
+
+func (s *sentIDs) PublishStoredAsync(_ string, _ contracts.Envelope, msgID string) <-chan error {
+	return s.add(msgID)
+}
+
+func (s *sentIDs) sent() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.ids)
+}
+
+func TestARoleCopyKeepsItsIdAndPlaceAcrossTheTwoForms(t *testing.T) {
+	t.Parallel()
+	const mentionID = "0b6c7d2e-5a1f-4c3b-9d8e-7f6a5b4c3d2e:role:steer"
+	holderTopic := contracts.LegacyAgentSubject(namedSession)
+	for _, role := range []string{namedLegion, namedFreeForm} {
+		old := contracts.RoleTopicPrefix + role
+		keptID := bus.KeptMsgID("dispatch-61", role)
+		for _, row := range []struct {
+			name      string
+			forward   roleForward
+			mentioned bool
+			keys, ids []string
+		}{
+			{name: "to its holder", forward: roleForward{holder: namedSession}, keys: []string{holderTopic},
+				ids: []string{bus.ForwardMsgID(contracts.RoleForwardDedupePrefix+"dispatch-61", holderTopic)}},
+			{name: "kept for its next holder", forward: roleForward{keptFor: role}, keys: []string{old}, ids: []string{keptID}},
+			{name: "kept, with a mention of the role behind it", forward: roleForward{keptFor: role}, mentioned: true,
+				keys: []string{old, old}, ids: []string{keptID, mentionID}},
+		} {
+			for _, topic := range []string{old, contracts.RoleSubject(contracts.RoleProject(role), role)} {
+				t.Run(topic+" "+row.name, func(t *testing.T) {
+					t.Parallel()
+					event := model.Event{ID: 61, IssueKey: new("T-1"), Project: "TT", Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+						Payload: model.Message{ID: "0b6c7d2e-5a1f-4c3b-9d8e-7f6a5b4c3d61", IssueKey: new("T-1"), Body: "For the role."}, CreatedAt: fixtureTime}
+					item, err := envelope(event, "", nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					forward := row.forward
+					forward.resolvedAt = time.Now()
+					batch := []*batchEvent{{pendingEvent: pendingEvent{event: event, owner: "T-1", due: true}, item: item,
+						delivered: recordedSet{}, destinationsOf: []destination{{subject: topic, role: role, forward: &forward}}}}
+					if row.mentioned {
+						batch = append(batch, &batchEvent{pendingEvent: pendingEvent{event: model.Event{ID: 62}, owner: "T-1", due: true},
+							delivered: recordedSet{}, destinationsOf: []destination{{subject: intentSubject(mentionID),
+								intent: &model.DeliveryIntent{ID: mentionID, Target: "role:" + role, Addressee: role, DedupeID: mentionID}}}})
+					}
+					var keys []string
+					for _, sending := range batch {
+						keys = append(keys, sending.destinationsOf[0].key())
+						if owed := owedKeys(sending, nil, nil); !slices.Equal(owed, []string{old}) {
+							t.Errorf("event %d owes %q, want the old form %q", sending.event.ID, owed, old)
+						}
+					}
+					chains := planChains(batch)
+					if !slices.Equal(keys, row.keys) || len(chains) != 1 {
+						t.Fatalf("the copies are ordered under %q on %d chains, want %q on one", keys, len(chains), row.keys)
+					}
+
+					sender := &sentIDs{}
+					relay := func(_ context.Context, intent model.DeliveryIntent, _ *model.SendTurn, _ model.Fence) (model.IntentOutcome, error) {
+						sender.add(intent.DedupeID)
+						return model.IntentOutcome{Settled: true}, nil
+					}
+					sendChains(testwait.Context(t), Deps{Intents: relay}, unfenced{}, uuid.Nil, sender, chains, func(string) {})
+					if got := sender.sent(); !slices.Equal(got, row.ids) {
+						t.Errorf("the copies went out under %q, want %q", got, row.ids)
+					}
+				})
+			}
+		}
+	}
 }
 
 // TestARefusedAddressKeepsItsOwnName holds an agent address the stack refuses to its own name where

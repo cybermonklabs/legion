@@ -1,0 +1,15 @@
+# nats-hub-file-the-nearest-pod-beside-the-range-alone: the nearest ordinal on each side of the declared range is read and no further one, though the pods outside the range end in any order.
+# package: ./infra/hubfile/
+# must fail: TestAPodOutsideTheDeclaredRangeIsNotPassedOver/the_range_moves_up_by_two_with_the_nearer_server_gone_and_a_new_one_not_counted_yet
+# must fail: TestAPodOutsideTheDeclaredRangeIsNotPassedOver/two_servers_fewer_with_the_nearer_one_gone_and_a_new_one_not_counted_yet
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -104,7 +104,7 @@
+ 		outside := ordinal < first || ordinal >= first+count
+ 		pod, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+ 		switch {
+-		case apierrors.IsNotFound(err):
++		case apierrors.IsNotFound(err) || ordinal < first-1 || ordinal > first+count:
+ 			continue
+ 		case err != nil:
+ 			return nil, fmt.Errorf("the pod %s/%s: %w", namespace, name, kubeclient.WithoutAddress(err))
