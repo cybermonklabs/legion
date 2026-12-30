@@ -674,6 +674,37 @@ func storedRelay(t *testing.T, database *store.Store, id string, generation, thr
 	}
 }
 
+func TestAnAgentsWriteThatWaitsForAMissingRowIsChargedOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pair := newResidentProcessPair(t)
+	service, id := pair.taskA, pair.artifactID
+	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob"}, "Bob's paragraph.\n")
+	live, opened := service.srv.GetDoc(id), chargeOf(service, id)
+
+	const size = 16 << 10
+	text := strings.Repeat("a", size)
+	if _, err := joinedApplyOps(service, id, []model.EditOp{{Op: "insert", After: "Bob's paragraph.", Markdown: text}}, limitAgent, nil); err != nil {
+		t.Fatalf("an agent's write after a paragraph that this process does not hold: %v", err)
+	}
+	if service.srv.GetDoc(id) != live || !parks(live) {
+		t.Fatal("the write does not wait for the other process's row, so nothing here is tested")
+	}
+	least := opened + size*roomHeapPerStoredByte
+	if charge := chargeOf(service, id); charge < least {
+		t.Errorf("the document is charged %d while a write of %d bytes waits in it, want at least %d", charge, size, least)
+	}
+
+	service.catchUps.catchUp(ctx, id)
+	if service.srv.GetDoc(id) != live || !strings.Contains(liveMarkdown(t, service, id), text) {
+		t.Fatal("the document does not hold the write after the catch-up brought the missing row")
+	}
+	if charge := chargeOf(service, id); charge < least || charge >= least+size*roomHeapPerStoredByte {
+		t.Errorf("the document is charged %d once the write has its place, want from %d to below %d, the write counted once",
+			charge, least, least+size*roomHeapPerStoredByte)
+	}
+}
+
 func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
