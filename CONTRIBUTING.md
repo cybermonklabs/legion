@@ -30,7 +30,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A reopen or a ready for review of the same head starts a new first attempt and cancels the older one.
   A push does not cancel `Full CI`; marking the pull request ready for review again replaces its run.
   A rerun and a merge bot staging run are never cancelled this way.
-  GitHub does not promise to deliver two pushes in order. If a push's cancel arrives after a later push has restored the head it replaced, it cancels that head's new `ci` run, and the head shows only a cancelled `ci`: rerun all jobs.
+  GitHub does not promise to deliver two pushes in order.
+  If a push's cancel arrives after a later push has restored the head it replaced, it cancels that head's new `ci` run, and the head shows only a cancelled `ci`: rerun all jobs.
   If it arrives before the old run starts, or GitHub sends no push event for it, the old run goes on to its end.
 
 - The separate `Full CI` workflow runs the changed packages' larger tests without the omissions of the required `ci` job.
