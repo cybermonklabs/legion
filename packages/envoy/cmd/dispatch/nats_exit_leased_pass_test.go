@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const deliveryReconcileLeaseName = "delivery-reconcile"
@@ -42,7 +43,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	if err != nil {
 		t.Fatalf("reserve the delivery reconcile pass's lease connection: %v", err)
 	}
-	step := cievents.NewRepairStep(database.Pool, &lanerepair.Publisher{Bus: publisher, RawStream: bus.Stream},
+	step := cievents.NewRepairStep(database.Pool, &lanerepair.Publisher{Bus: publisher, RawStream: testnatsstream.NotificationsStream},
 		cievents.DefaultWaits, slog.Default(), metrics.New())
 	stream, err := publisher.NotificationStreamInfo(t.Context())
 	if err != nil || stream.Epoch == 0 || stream.Now.IsZero() {
@@ -50,7 +51,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	}
 	stream.FirstSeq, stream.LastSeq = 3, 3
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		_, err := cievents.CaptureCILoss(t.Context(), tx, bus.DispatchCIDurable, stream.Epoch, 1, stream.Now.Add(-time.Minute), stream)
+		_, err := cievents.CaptureCILoss(t.Context(), tx, envoybustest.DispatchCIDurable, stream.Epoch, 1, stream.Now.Add(-time.Minute), stream)
 		return err
 	}); err != nil {
 		t.Fatalf("record the lost CI prefix: %v", err)

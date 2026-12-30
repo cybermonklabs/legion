@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package lanerepair
 
 import (
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -244,12 +244,8 @@ func (p *Publisher) PublishInputs(ctx context.Context, subject string, inputs []
 			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish %d of the %d answers of %s %d of %s: %w",
 				len(inputs)-next, len(inputs), in.Kind, in.ObjectID, in.Repo, err)
 		}
-		timer := time.NewTimer(publishWaits[again])
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
-			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish the answers of %s %d of %s: %w", in.Kind, in.ObjectID, in.Repo, errors.Join(err, ctx.Err()))
+		if ended := clock.Real().Sleep(ctx, publishWaits[again]); ended != nil {
+			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish the answers of %s %d of %s: %w", in.Kind, in.ObjectID, in.Repo, errors.Join(err, ended))
 		}
 	}
 }

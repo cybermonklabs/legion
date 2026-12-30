@@ -21,9 +21,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type rateInstallation struct {
@@ -1441,7 +1443,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	}
 	publisher := connectEventPublisher(t, natsURL)
 	testwait.Until(t, "the delivery durable bound", func() (string, bool) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -1460,7 +1462,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		return fake.intakePulls, fake.intakePulls > 0
 	})
 	testwait.Until(t, "the delivery intake to acknowledge the PR event", func() (string, bool) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -1559,7 +1561,7 @@ func ownCounts(t *testing.T, reading dispatchlog.Line) map[string]float64 {
 	return own
 }
 
-func publishGitHubEvent(t *testing.T, publisher *bus.Client, subject string, payload map[string]string) {
+func publishGitHubEvent(t *testing.T, publisher *envoybustest.Client, subject string, payload map[string]string) {
 	t.Helper()
 	encoded, err := json.Marshal(payload)
 	if err != nil {

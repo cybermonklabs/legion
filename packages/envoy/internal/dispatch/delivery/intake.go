@@ -7,8 +7,6 @@
 // other work makes the same thing again: the read of a CI-results run (its repair), issue.deployed and
 // the production deploys (recordDeployed; the next pass of the reconcile), and the time of the last
 // event (RecordEventAt; the next event).
-//
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (

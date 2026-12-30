@@ -1548,7 +1548,7 @@ func refuseFirstInsert(t *testing.T, ctx context.Context, pool *store.Pool, tabl
 	}
 	return func() (int, error) {
 		var count int
-		err := pool.QueryRow(ctx, fmt.Sprintf(`select last_value from %s_test_inserts`, table)).Scan(&count)
+		err := pool.QueryRow(ctx, fmt.Sprintf(`select case when is_called then last_value else 0 end from %s_test_inserts`, table)).Scan(&count)
 		return count, err
 	}
 }
