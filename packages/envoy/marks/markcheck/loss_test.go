@@ -417,7 +417,7 @@ func cannotReadAKey(t *testing.T, at key, isOfReader bool) {
 	isMark := at != completeKey(ownerA)
 	reached, ends := func() {}, func() {}
 	if isMark {
-		reached, ends = c.hold("owner-2 ends a1")
+		reached, ends = c.holdEach("owner-2 ends a1")
 	}
 	c.owner = c.startOwner("owner-2", ownerA, c.owner.book, func(o *owner) {
 		o.hasNoRoom.Store(true)
@@ -593,7 +593,7 @@ func TestLoss11AnAnswerOfTheServerLandsOnAMark(t *testing.T) {
 	sets()
 	c.keepsRoles(errMarked, "a1")
 	testwait.Eventually(t, "the value is counted", func() bool { return c.fanout.unreadable(marksStore) > 0 && c.owner.unread.Load() > 0 })
-	reached, ends := c.hold("owner-1 ends a1")
+	reached, ends := c.holdEach("owner-1 ends a1")
 	goesOn()
 	reached()
 	standing, mark := c.standing(ownerA, "a1")
@@ -820,7 +820,7 @@ func TestLoss20AnAnswerWithoutARowOutlivesItsProcess(t *testing.T) {
 	t.Parallel()
 	c := begin(t)
 	c.sleepers("a1")
-	reached, release := c.hold("owner-1 ends gone")
+	reached, release := c.holdEach("owner-1 ends gone")
 	left := newID()
 	c.puts(mailKey(ownerA, "gone"), `{"id":"`+left+`","state":"waits","since":"2026-12-28T03:00:00Z"}`)
 	reached()

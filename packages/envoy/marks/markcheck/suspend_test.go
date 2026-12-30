@@ -105,7 +105,7 @@ func TestSuspend3AFormerOwnersAnswerLandsBeforeTheNewOwners(t *testing.T) {
 func TestSuspend3AFormerOwnersAnswerIsRefusedAfterTheNewOwners(t *testing.T) {
 	t.Parallel()
 	c := beginTakeover(t)
-	_, release := c.hold("owner-1 sets the mark of a1")
+	_, release := c.holdEach("owner-1 ends a1")
 	c.newAnswers()
 	c.says("a1", native.AnswerStateWaits)
 	c.formerAnswers()

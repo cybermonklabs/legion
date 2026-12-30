@@ -18,7 +18,6 @@ go_library(
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/fanout/marks",
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/metrics",
@@ -771,7 +770,11 @@ _OPERATOR_FAULTS = [
         ],
     )
     for faults, test, env in [
-        (_FAULTS, ":cases_test", _REPORT_ENV | _SHARD_ENV),
+        (
+            _FAULTS,
+            ":cases_test",
+            _REPORT_ENV | _SHARD_ENV,
+        ),
         (_OPERATOR_FAULTS, ":operator_cases_test", _OPERATOR_ENV),
     ]
     for fault, library, case, message in faults
