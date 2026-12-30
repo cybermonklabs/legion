@@ -124,8 +124,8 @@ func (r *seedRun) reportExpertPressCounts(counts map[string]int) error {
 	}{
 		{"issues", s.Issues},
 		{"artifacts", s.Documents},
-		{"asks", s.Asks + readerRows(s, inboxReaderAsks)},
-		{"comments", s.Comments + s.Messages + readerRows(s, inboxReaderComments) + readerRows(s, inboxReaderDirectPosts)},
+		{"asks", s.Asks + s.reader.asks()},
+		{"comments", s.Comments + s.Messages + s.reader.comments() + s.reader.directPosts()},
 		{"refs", s.DocumentMentions + s.AskMentions + s.CommentMentions + s.MessageMentions + 1},
 		{"block_refs", s.DocumentBlockRefs},
 		{"events", s.TotalEvents},

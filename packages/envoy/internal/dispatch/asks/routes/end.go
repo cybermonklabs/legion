@@ -165,7 +165,7 @@ func (h *Routes) Resolve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Routes) closer(w http.ResponseWriter, r *http.Request, supplied *model.Actor, author func() (model.Actor, bool)) (model.Actor, bool) {
-	writer, ok := h.writer(w, r, supplied)
+	writer, session, ok := h.writerOrPerson(w, r, supplied)
 	if !ok {
 		return model.Actor{}, false
 	}
@@ -178,6 +178,7 @@ func (h *Routes) closer(w http.ResponseWriter, r *http.Request, supplied *model.
 		return model.Actor{}, false
 	}
 	if asker.SameAs(writer) {
+		h.Kit.ChargeWriter(r, session, supplied)
 		return writer, true
 	}
 	return h.personWithAgent(w, r, supplied)
@@ -368,7 +369,7 @@ func (h *Routes) putAnswer(w http.ResponseWriter, r *http.Request, ask asks.Ask,
 			return false, false
 		}
 		if AnswerChangesNothing(ask, body, person) {
-			return true, true
+			return true, h.chargeUnchanged(w, r, person, body.Actor)
 		}
 	}
 	answered, ok := h.answer(w, r, person, ask.ID, body.AnswerAskInput, written.ReadBack)
@@ -424,7 +425,7 @@ func (h *Routes) putDecline(w http.ResponseWriter, r *http.Request, ask asks.Ask
 			return false, false
 		}
 		if DeclineChangesNothing(ask, body, person) {
-			return true, true
+			return true, h.chargeUnchanged(w, r, person, body.Actor)
 		}
 	}
 	_, ok = h.decline(w, r, person, ask.ID, DeclineAskInput{Note: body.Reason, Actor: body.Actor}, written.ReadBack)

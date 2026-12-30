@@ -50,8 +50,9 @@ func TestAnOwnerlessCommentEventIsTheSessionsLane(t *testing.T) {
 
 // TestATargetedDirectPostIsQuiet: a direct post's comment.created and comment.answered are quiet,
 // as a targeted message's message.created and message.answered are: the post reaches its session
-// as a delivery, so the event wakes nobody. Both the payload a writer appends and the one a reader
-// decodes from the stored event are read. An issue comment's comment.created is not quiet.
+// as a delivery, so the event wakes nobody. The payload a writer appends, the one a reader decodes
+// from the stored event and the one it cannot decode are read. An issue comment's comment.created is
+// not quiet.
 func TestATargetedDirectPostIsQuiet(t *testing.T) {
 	t.Parallel()
 	broker := NewBroker()
@@ -62,6 +63,7 @@ func TestATargetedDirectPostIsQuiet(t *testing.T) {
 		directPostEvent("comment.answered", model.CommentEventPayload{Comment: model.Comment{ID: "a-reply", DirectSessionID: &session}}),
 		directPostEvent("comment.created", map[string]any{"id": "a-post", "direct_session_id": session}),
 		directPostEvent("comment.answered", map[string]any{"id": "a-reply", "direct_session_id": session}),
+		directPostEvent("comment.created", model.UndecodedEventPayload(`{"id":7,"direct_session_id":"s-alpha"}`)),
 	} {
 		if !Quiet(event) || broker.Notify(event) {
 			t.Errorf("%s of a direct post (%T): quiet %t, notify %t; want quiet and no wake", event.Type, event.Payload, Quiet(event), broker.Notify(event))
@@ -72,6 +74,8 @@ func TestATargetedDirectPostIsQuiet(t *testing.T) {
 			Payload: model.CommentEventPayload{Comment: model.Comment{ID: "an-issue-comment", IssueKey: &issue}}},
 		{Type: "comment.created", IssueKey: &issue, Actor: model.Actor{Kind: "user", ID: "alice"},
 			Payload: map[string]any{"id": "an-issue-comment", "issue_key": issue, "direct_session_id": nil}},
+		{Type: "comment.created", IssueKey: &issue, Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: model.UndecodedEventPayload(`{"id":7,"issue_key":"REL-1","direct_session_id":null}`)},
 	} {
 		if Quiet(event) {
 			t.Errorf("an issue comment's comment.created (%T) is quiet, want it shown", event.Payload)

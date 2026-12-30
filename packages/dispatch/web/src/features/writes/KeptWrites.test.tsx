@@ -240,7 +240,10 @@ async function refusedWhileSignedOut(labels: readonly string[]): Promise<{
         label,
         method: "PATCH",
         presentation: "indicator",
-        write: () => Promise.reject(new ApiError(422, { code: "ISSUE_INPUT", error: "refused" })),
+        write: (bounds) => {
+          bounds.sent?.({ method: "PATCH", path: "/api/v1/issues/CORE-1" });
+          return Promise.reject(new ApiError(422, { code: "ISSUE_INPUT", error: "refused" }));
+        },
       })
       .catch((error: unknown) => error);
   }

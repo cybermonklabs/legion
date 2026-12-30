@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -114,6 +115,9 @@ func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) 
 		core.WriteError(w, r, apicode.ThreadForbidden,
 			"session "+session+" is not in this direct conversation and did not replace its session")
 		return "", false
+	}
+	if named := core.RequestSession(r); named != "" {
+		accesslog.NoteActingSession(r.Context(), named)
 	}
 	if successor {
 		return owner, true

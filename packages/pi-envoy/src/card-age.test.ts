@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger";
 import type { HostModel } from "@legion/pi-shared/pi-types";
+import { recordEntry } from "../test/stored-records";
 import { CardAges, MATERIAL_WAIT_MS } from "./card-age";
 import { REPLAY_DELIVERED_ENTRY } from "./missed-messages";
 import { ServerClock } from "./server-clock";
@@ -207,6 +208,36 @@ describe("a card in a model request", () => {
         customType: REPLAY_DELIVERED_ENTRY,
         data: { event_id: "evt-old", at: LATE },
       },
+    ];
+
+    const text = textOf(
+      ages.annotate([old], () => branch, SESSION),
+      "evt-old"
+    );
+
+    expect(text).toContain('delivered: "2026-10-31T11:13:02Z"');
+    expect(text).toContain('waited: "4 h 45 min');
+  });
+
+  test("written before this process started takes the time of its host record", () => {
+    const old = card("evt-old", SENT, SENT);
+    const ages = new CardAges({ now: () => LATE + 86_400_000 });
+    const binding = { sessionId: SESSION, journalId: SESSION };
+    const branch = [
+      recordEntry(SESSION, "completion", {
+        identity: { sessionId: SESSION, source: "agent", eventId: "evt-old" },
+        confirmation: "unconfirmed-host",
+        outcome: {
+          kind: "conversation",
+          shown: true,
+          row: {
+            binding,
+            journal: { journalId: SESSION, incarnation: SESSION },
+            location: { kind: "entry", entryId: "e1", ordinal: 0 },
+          },
+          writtenAt: LATE,
+        },
+      }),
     ];
 
     const text = textOf(

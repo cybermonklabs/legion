@@ -35,6 +35,7 @@ import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
 import { AgentThread, type SendAgainControl, type StopPresentation } from "./AgentThread";
+import type { PictureReadReports } from "./agent-images-part";
 import {
   type AgentConversation,
   type DispatchTurn,
@@ -510,6 +511,7 @@ export function AgentRuntimeThread({
   front,
   history,
   lineHold,
+  pictureReports,
   modes,
   notice,
   onPickMode,
@@ -537,6 +539,7 @@ export function AgentRuntimeThread({
   front: boolean;
   history: AgentHistoryView;
   lineHold: Ref<LineHold>;
+  pictureReports: PictureReadReports;
   modes: readonly MessageDeliveryMode[];
   notice: string | undefined;
   onPickMode: (mode: MessageDeliveryMode) => void;
@@ -739,6 +742,7 @@ export function AgentRuntimeThread({
         resetKey={resetKey}
         sendAgain={sendAgain}
         sends={sends}
+        pictureReports={pictureReports}
         sessionId={sessionId}
         showRest={showRest}
         stop={stop}

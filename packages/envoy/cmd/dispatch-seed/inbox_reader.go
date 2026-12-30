@@ -12,51 +12,61 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-const (
-	inboxReaderAsksOfEachType      = 50
-	inboxReaderAnswered            = 300
-	inboxReaderThreads             = 600
-	inboxReaderUnread              = 80
-	inboxReaderMentions            = 30
-	inboxReaderDismissed           = 1000
-	inboxReaderConversations       = 40
-	inboxReaderUnreadConversations = 10
-)
+type inboxReaderSizes struct {
+	Login string
 
-const (
-	inboxReaderAsks        = 3*inboxReaderAsksOfEachType + inboxReaderAnswered
-	inboxReaderComments    = inboxReaderThreads + inboxReaderDismissed
-	inboxReaderDirectPosts = 2 * inboxReaderConversations
-)
+	AsksOfEachType      int
+	Answered            int
+	Threads             int
+	Unread              int
+	Mentions            int
+	Dismissed           int
+	Conversations       int
+	UnreadConversations int
+}
+
+func heavyInboxReader(login string) inboxReaderSizes {
+	if login == "" {
+		return inboxReaderSizes{}
+	}
+	return inboxReaderSizes{
+		Login:               login,
+		AsksOfEachType:      50,
+		Answered:            300,
+		Threads:             600,
+		Unread:              80,
+		Mentions:            30,
+		Dismissed:           1000,
+		Conversations:       40,
+		UnreadConversations: 10,
+	}
+}
+
+func (s inboxReaderSizes) asks() int        { return 3*s.AsksOfEachType + s.Answered }
+func (s inboxReaderSizes) comments() int    { return s.Threads + s.Dismissed }
+func (s inboxReaderSizes) directPosts() int { return 2 * s.Conversations }
 
 const (
 	inboxReaderReadSession   = "inbox-reader-read-session"
 	inboxReaderUnreadSession = "inbox-reader-unread-session"
 )
 
-func readerRows(s sizes, rows int) int {
-	if s.inboxReader == "" {
-		return 0
-	}
-	return rows
-}
-
 type readerPlan struct {
-	login                                     string
+	inboxReaderSizes
 	firstAsk, firstComment                    int
 	questions, decisions, approvals, answered []int
 	roots                                     []int
 }
 
 func (reader readerPlan) holdsAsk(index int) bool {
-	return reader.login != "" && index >= reader.firstAsk
+	return reader.Login != "" && index >= reader.firstAsk
 }
 
 func (reader readerPlan) holdsComment(index int) bool {
-	return reader.login != "" && index >= reader.firstComment
+	return reader.Login != "" && index >= reader.firstComment
 }
 
-func (p *seedPlan) planInboxReader(login string) error {
+func (p *seedPlan) planInboxReader(sizes inboxReaderSizes) error {
 	private := p.expertPressPrivateProjects()
 	isPrivate := func(project int) bool {
 		key := p.projects[project].Key
@@ -82,42 +92,42 @@ func (p *seedPlan) planInboxReader(login string) error {
 		}
 	}
 	var blocks [][2]int
-	for document := len(p.issues); document < len(p.documents) && len(blocks) < inboxReaderAsksOfEachType; document++ {
+	for document := len(p.issues); document < len(p.documents) && len(blocks) < sizes.AsksOfEachType; document++ {
 		if isPrivate(p.documents[document].Project) {
 			continue
 		}
 		if owner := p.documents[document].Issue; owner >= 0 && p.issues[owner].closed() {
 			continue
 		}
-		for paragraph := 0; paragraph < paragraphsPerVersion && len(blocks) < inboxReaderAsksOfEachType; paragraph++ {
+		for paragraph := 0; paragraph < paragraphsPerVersion && len(blocks) < sizes.AsksOfEachType; paragraph++ {
 			if !taken[[2]string{p.documents[document].ID, fmt.Sprintf("b%d", 2+paragraph)}] {
 				blocks = append(blocks, [2]int{document, paragraph})
 			}
 		}
 	}
-	if len(blocks) < inboxReaderAsksOfEachType {
-		return fmt.Errorf("--inbox-reader needs %d free paragraphs of public briefs and notes for its decisions, and this scale plans %d", inboxReaderAsksOfEachType, len(blocks))
+	if len(blocks) < sizes.AsksOfEachType {
+		return fmt.Errorf("--inbox-reader needs %d free paragraphs of public briefs and notes for its decisions, and this scale plans %d", sizes.AsksOfEachType, len(blocks))
 	}
-	total := len(p.asks) + inboxReaderAsks
-	p.reader = readerPlan{login: login, firstAsk: len(p.asks), firstComment: len(p.comments)}
-	for k := range inboxReaderAsks {
+	total := len(p.asks) + sizes.asks()
+	p.reader = readerPlan{inboxReaderSizes: sizes, firstAsk: len(p.asks), firstComment: len(p.comments)}
+	for k := range sizes.asks() {
 		index := len(p.asks)
 		ask := askPlan{
 			ID: uuidFor("inbox-reader-ask", k), Issue: open[k%len(open)], Document: -1, BlockDoc: -1,
 			State: "open", CreatedAt: timeAt(index, total), Follower: p.sessions[k%len(p.sessions)],
 		}
 		switch {
-		case k < inboxReaderAsksOfEachType:
+		case k < sizes.AsksOfEachType:
 			p.reader.questions = append(p.reader.questions, index)
-		case k < 2*inboxReaderAsksOfEachType:
-			block := blocks[k-inboxReaderAsksOfEachType]
+		case k < 2*sizes.AsksOfEachType:
+			block := blocks[k-sizes.AsksOfEachType]
 			ask.BlockDoc, ask.BlockID = block[0], fmt.Sprintf("b%d", 2+block[1])
 			ask.Issue = p.documents[block[0]].Issue
 			if ask.Issue < 0 {
 				ask.Document = block[0]
 			}
 			p.reader.decisions = append(p.reader.decisions, index)
-		case k < 3*inboxReaderAsksOfEachType:
+		case k < 3*sizes.AsksOfEachType:
 			ask.Issue = specced[k%len(specced)]
 			p.reader.approvals = append(p.reader.approvals, index)
 		default:
@@ -126,15 +136,15 @@ func (p *seedPlan) planInboxReader(login string) error {
 		}
 		p.asks = append(p.asks, ask)
 	}
-	totalComments := len(p.comments) + inboxReaderComments
-	for k := range inboxReaderComments {
+	totalComments := len(p.comments) + sizes.comments()
+	for k := range sizes.comments() {
 		index := len(p.comments)
 		comment := commentPlan{
 			ID: uuidFor("inbox-reader-comment", k), Issue: open[k%len(open)], Document: -1, ReplyTo: -1, Ask: -1,
 			RepliesTo: -1, Blocks: 2, CreatedAt: timeAt(index, totalComments), MentionTo: -1,
 		}
-		if k < inboxReaderMentions {
-			comment.MentionsPerson = login
+		if k < sizes.Mentions {
+			comment.MentionsPerson = sizes.Login
 		}
 		p.reader.roots = append(p.reader.roots, index)
 		p.comments = append(p.comments, comment)
@@ -148,12 +158,12 @@ func personMention(login string) string {
 
 func (r *seedRun) writeInboxReader(ctx context.Context) error {
 	reader := r.plan.reader
-	if reader.login == "" {
+	if reader.Login == "" {
 		return nil
 	}
 	return r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		asks := r.askIDs(reader.questions, reader.decisions, reader.approvals, reader.answered)
-		if tag, err := tx.Exec(ctx, `update asks set asked_of = $1 where id = any($2::uuid[])`, reader.login, asks); err != nil {
+		if tag, err := tx.Exec(ctx, `update asks set asked_of = $1 where id = any($2::uuid[])`, reader.Login, asks); err != nil {
 			return fmt.Errorf("the reader's asks: %w", err)
 		} else if tag.RowsAffected() != int64(len(asks)) {
 			return fmt.Errorf("the reader's asks: %d of %d rows", tag.RowsAffected(), len(asks))
@@ -195,9 +205,9 @@ func (r *seedRun) writeReaderThreads(ctx context.Context, tx pgx.Tx) error {
 	for k, index := range reader.roots {
 		threads, kinds = append(threads, r.plan.comments[index].ID), append(kinds, "comment")
 		switch {
-		case k < inboxReaderUnread:
+		case k < reader.Unread:
 			readOffsets, dismissedOffsets = append(readOffsets, -int64(time.Hour/time.Second)), append(dismissedOffsets, 0)
-		case k < inboxReaderThreads:
+		case k < reader.Threads:
 			readOffsets, dismissedOffsets = append(readOffsets, 60), append(dismissedOffsets, 0)
 		default:
 			readOffsets, dismissedOffsets = append(readOffsets, 60), append(dismissedOffsets, 120)
@@ -217,7 +227,7 @@ func (r *seedRun) writeReaderThreads(ctx context.Context, tx pgx.Tx) error {
 			union all
 			select a.issue_key, a.created_at from asks a where t.kind = 'ask' and a.id = t.id
 		) w
-		join issues i on i.key = w.issue_key`, reader.login, threads, kinds, readOffsets, dismissedOffsets)
+		join issues i on i.key = w.issue_key`, reader.Login, threads, kinds, readOffsets, dismissedOffsets)
 	if err != nil {
 		return fmt.Errorf("the reader's thread marks: %w", err)
 	}
@@ -228,18 +238,19 @@ func (r *seedRun) writeReaderThreads(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error {
-	reader := model.Actor{Kind: "user", ID: r.plan.reader.login}
-	author, err := json.Marshal(reader)
+	reader := r.plan.reader
+	person := model.Actor{Kind: "user", ID: reader.Login}
+	author, err := json.Marshal(person)
 	if err != nil {
 		return err
 	}
-	nodes, tuples := readerConversationNodes(reader)
+	nodes, tuples := reader.conversationNodes(person)
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 		return fmt.Errorf("the reader's direct posts' nodes: %w", err)
 	}
 	var newest time.Time
-	for k := range inboxReaderConversations {
-		session, at, root, reply := readerConversation(k)
+	for k := range reader.Conversations {
+		session, at, root, reply := reader.conversation(k)
 		replyAuthor, err := json.Marshal(model.Actor{Kind: "session", ID: session})
 		if err != nil {
 			return err
@@ -256,32 +267,32 @@ func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error
 		newest = at.Add(time.Minute)
 	}
 	if _, err := tx.Exec(ctx, `insert into user_agent_read (login, session_id, read_through) values ($1, $2, $3)`,
-		r.plan.reader.login, inboxReaderReadSession, newest.Add(time.Minute)); err != nil {
+		reader.Login, inboxReaderReadSession, newest.Add(time.Minute)); err != nil {
 		return fmt.Errorf("the reader's read mark: %w", err)
 	}
 	return nil
 }
 
-func readerConversation(k int) (session string, at time.Time, root, reply string) {
+func (s inboxReaderSizes) conversation(k int) (session string, at time.Time, root, reply string) {
 	session = inboxReaderReadSession
-	if k < inboxReaderUnreadConversations {
+	if k < s.UnreadConversations {
 		session = inboxReaderUnreadSession
 	}
-	return session, timeAt(k, inboxReaderConversations), uuidFor("inbox-reader-message", 2*k), uuidFor("inbox-reader-message", 2*k+1)
+	return session, timeAt(k, s.Conversations), uuidFor("inbox-reader-message", 2*k), uuidFor("inbox-reader-message", 2*k+1)
 }
 
-func readerConversationNodes(reader model.Actor) ([]graphstore.Node, []graphstore.Tuple) {
-	nodes := make([]graphstore.Node, 0, inboxReaderDirectPosts+3)
-	tuples := make([]graphstore.Tuple, 0, inboxReaderDirectPosts)
+func (s inboxReaderSizes) conversationNodes(person model.Actor) ([]graphstore.Node, []graphstore.Tuple) {
+	nodes := make([]graphstore.Node, 0, s.directPosts()+3)
+	tuples := make([]graphstore.Tuple, 0, s.directPosts())
 	authors := map[string]bool{}
-	for k := range inboxReaderConversations {
-		session, at, root, reply := readerConversation(k)
-		_, parties := graphstore.CommentScope("", "", session, reader)
+	for k := range s.Conversations {
+		session, at, root, reply := s.conversation(k)
+		_, parties := graphstore.CommentScope("", "", session, person)
 		for _, post := range []struct {
 			id     string
 			author model.Actor
 			at     time.Time
-		}{{root, reader, at}, {reply, model.Actor{Kind: "session", ID: session}, at.Add(time.Minute)}} {
+		}{{root, person, at}, {reply, model.Actor{Kind: "session", ID: session}, at.Add(time.Minute)}} {
 			var node graphstore.Node
 			node, tuples = graphstore.CommentFacts(tuples, post.id, post.author, post.at, graphstore.NoEvent, "", "", "", parties)
 			nodes = append(nodes, node)
@@ -300,7 +311,8 @@ func readerConversationNodes(reader model.Actor) ([]graphstore.Node, []graphstor
 }
 
 func (r *seedRun) reportInboxReader(ctx context.Context) error {
-	login := r.plan.reader.login
+	reader := r.plan.reader
+	login := reader.Login
 	if login == "" {
 		return nil
 	}
@@ -314,7 +326,7 @@ func (r *seedRun) reportInboxReader(ctx context.Context) error {
 		return fmt.Errorf("count the reader's Inbox: %w", err)
 	}
 	if _, err := fmt.Fprintf(r.out, "\ninbox reader %s: %d open asks waiting, %d Inbox threads (%d unread), %d dismissed threads, %d conversations; %d user_threads rows of other readers\n",
-		login, waiting, inboxThreads, unreadThreads, dismissed, inboxReaderConversations, others); err != nil {
+		login, waiting, inboxThreads, unreadThreads, dismissed, reader.Conversations, others); err != nil {
 		return fmt.Errorf("print the reader's Inbox: %w", err)
 	}
 	return nil
