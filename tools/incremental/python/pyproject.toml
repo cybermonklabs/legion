@@ -18,5 +18,5 @@ module-name = "incremental_python"
 include = [{ path = "incremental_watch/**/*", format = "wheel" }]
 exclude = [{ path = "incremental_watch/**/__pycache__/**", format = "wheel" }, { path = "incremental_watch/**/*.pyc", format = "wheel" }]
 strip = true
-# glibc 2.28 or newer on x86-64: `wheel.sh` links against it.
+# glibc 2.28 or newer, on x86-64 and on arm64: `wheel.sh` links against it on each machine.
 compatibility = "manylinux_2_28"
