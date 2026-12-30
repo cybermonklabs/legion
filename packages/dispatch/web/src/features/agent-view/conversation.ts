@@ -719,11 +719,12 @@ function threadParts(
     : [...parts, { data: images, name: AGENT_IMAGES_PART, type: "data" }];
 }
 
-export function toThreadMessages(
-  state: Pick<AgentConversation, "messages" | "results">
-): StreamMessage[] {
-  return state.messages.map((message) => ({
-    content: eventParts(message) ?? threadParts(message, state.results),
+function threadMessage(
+  message: AgentStreamMessage,
+  results: AgentConversation["results"]
+): StreamMessage {
+  return {
+    content: eventParts(message) ?? threadParts(message, results),
     createdAt: new Date(message.at),
     id: message.id,
     role: message.role,
@@ -738,7 +739,29 @@ export function toThreadMessages(
     ...(message.role === "assistant" && message.model !== undefined
       ? { metadata: dispatchMetadata({ model: message.model }) }
       : {}),
-  }));
+  };
+}
+
+interface BuiltRow {
+  readonly results: readonly (AgentStreamToolResult | undefined)[];
+  readonly row: StreamMessage;
+}
+
+const builtRows = new WeakMap<AgentStreamMessage, BuiltRow>();
+
+export function toThreadMessages(
+  state: Pick<AgentConversation, "messages" | "results">
+): StreamMessage[] {
+  return state.messages.map((message) => {
+    const results = message.parts.flatMap((part) =>
+      part.type === "tool-call" ? [state.results[part.toolCallId]] : []
+    );
+    const built = builtRows.get(message);
+    if (built?.results.every((result, index) => result === results[index])) return built.row;
+    const row = threadMessage(message, state.results);
+    builtRows.set(message, { results, row });
+    return row;
+  });
 }
 
 export function currentModel(state: AgentConversation): string | undefined {
