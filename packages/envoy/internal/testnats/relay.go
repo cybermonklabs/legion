@@ -206,12 +206,6 @@ func (r *relay) passReplies() {
 
 func (r *relay) freeze() func() { return r.shut(&r.gate) }
 
-func (r *relay) frozen() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.gate != nil
-}
-
 func (r *relay) freezeReplies() func() { return r.shut(&r.replies) }
 
 func (r *relay) shut(gate *chan struct{}) func() {
