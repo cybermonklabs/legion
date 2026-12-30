@@ -986,7 +986,9 @@ func ReadNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (comm
 	if err != nil {
 		return commentReads{}, err
 	}
-	refs.QueueHeldTargets(b, string(refs.ItemComment), comment.ID, &reads.item.held)
+	if err := refs.QueueHeldTargets(ctx, tx, b, string(refs.ItemComment), comment.ID, &reads.item.held); err != nil {
+		return commentReads{}, err
+	}
 	if comment.AskID != nil {
 		asks.QueueFollowersUnchecked(b, *comment.AskID, &reads.followers)
 	}

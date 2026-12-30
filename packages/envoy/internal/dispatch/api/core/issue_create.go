@@ -537,7 +537,12 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	payload, err := NewIssueEventPayload(r.Context(), tx, issue, refs.MergeChanges(specChanges, blockerChanges), IssueChangedFields(UnsetIssue, issue))
+	changes, err := refs.MergeChanges(r.Context(), tx, specChanges, blockerChanges)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	payload, err := NewIssueEventPayload(r.Context(), tx, issue, changes, IssueChangedFields(UnsetIssue, issue))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

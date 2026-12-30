@@ -11,18 +11,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// sourceReadable gives each rule the id as a column, since a caller's idExpr can be computed (edgeFrom; see sourceKey).
 func sourceReadable(kindExpr, idExpr string, byRefKey bool, viewer func() string) string {
 	var sql strings.Builder
-	sql.WriteString(`(case ` + kindExpr)
+	sql.WriteString(`(select (case source_end.kind`)
 	for _, kind := range VisibilityKinds() {
 		if rule := nodeRegistry[kind].access; rule != nil {
 			sql.WriteString(`
-			when '` + kind + `' then ` + rule(idExpr, byRefKey, viewer))
+			when '` + kind + `' then ` + rule(`source_end.id`, byRefKey, viewer))
 		}
 	}
 	sql.WriteString(`
-			else false end)`)
+			else false end) from (select ` + kindExpr + ` as kind, ` + idExpr + ` as id offset 0) source_end)`)
 	return sql.String()
+}
+
+// sourceKey is the one row source_key, whose id is a computed key. Under a row policy PostgreSQL searches an index for a
+// key that stands in a column, but checks a condition that computes its key on every row that the policy admits.
+func sourceKey(key string) string {
+	return `(select ` + key + ` as id offset 0) source_key`
 }
 
 type sourceAccessRule func(id string, byRefKey bool, viewer func() string) string
@@ -81,11 +88,12 @@ func issueSourceReadable(id string, _ bool, viewer func() string) string {
 }
 
 func artifactSourceReadable(id string, byRefKey bool, viewer func() string) string {
-	named := `source_document.id = ` + store.CastableUUID(id)
+	column, key := `id`, store.CastableUUID(id)
 	if byRefKey {
-		named = `source_document.ref_key = ` + id
+		column, key = `ref_key`, id
 	}
-	return `exists (select 1 from artifacts source_document where ` + named + documentAccess("source_document", viewer) + ` offset 0)`
+	return `exists (select 1 from ` + sourceKey(key) + `, artifacts source_document
+			where source_document.` + column + ` = source_key.id` + documentAccess("source_document", viewer) + ` offset 0)`
 }
 
 func blockSourceReadable(id string, _ bool, viewer func() string) string {
@@ -93,10 +101,10 @@ func blockSourceReadable(id string, _ bool, viewer func() string) string {
 }
 
 func componentSourceReadable(id string, _ bool, viewer func() string) string {
-	return `exists (select 1 from components source_component
-			where source_component.project_key = split_part(` + id + `, '/', 1)
-			and source_component.project_key || '/' || source_component.id = ` + id + `
-			and ` + access.ProjectClause("source_component.project_key", viewer()) + ` offset 0)`
+	return `exists (select 1 from (select split_part(` + id + `, '/', 1) as project_key, substr(` + id + `, strpos(` + id + `, '/') + 1) as id
+				where strpos(` + id + `, '/') > 0 offset 0) source_key
+			join components source_component on source_component.project_key = source_key.project_key and source_component.id = source_key.id
+			where ` + access.ProjectClause("source_component.project_key", viewer()) + ` offset 0)`
 }
 
 func personSourceReadable(id string, _ bool, viewer func() string) string {
@@ -113,7 +121,7 @@ func roleSourceReadable(id string, _ bool, viewer func() string) string {
 
 func pageSourceReadable(id string, _ bool, viewer func() string) string {
 	role, session := graphstore.RolePageID(""), graphstore.SessionPageID("")
-	return `(case when starts_with(` + id + `, '` + role + `') then ` + access.RoleClause(pageSubject(id, role), viewer()) + `
+	return `(case when starts_with(` + id + `, '` + role + `') then (select ` + access.RoleClause(`source_key.id`, viewer()) + ` from ` + sourceKey(pageSubject(id, role)) + `)
 			when starts_with(` + id + `, '` + session + `') then ` + access.SessionClause(pageSubject(id, session), viewer()) + `
 			else false end)`
 }
@@ -123,15 +131,15 @@ func pageSubject(id, prefix string) string {
 }
 
 func resultSourceReadable(id string, _ bool, viewer func() string) string {
-	return `exists (select 1 from check_results source_result where source_result.id = ` + store.CastableUUID(id) +
-		` and ` + access.ResultClause("source_result", viewer()) + ` offset 0)`
+	return `exists (select 1 from ` + sourceKey(store.CastableUUID(id)) + `, check_results source_result
+			where source_result.id = source_key.id and ` + access.ResultClause("source_result", viewer()) + ` offset 0)`
 }
 
 func itemSourceReadable(kind ItemKind) sourceAccessRule {
 	tables, _ := kind.tables()
 	return func(id string, _ bool, viewer func() string) string {
-		return `exists (select 1 from ` + tables.items + ` source_item where source_item.id = ` + store.CastableUUID(id) +
-			itemAccess(kind, "source_item", viewer) + ` offset 0)`
+		return `exists (select 1 from ` + sourceKey(store.CastableUUID(id)) + `, ` + tables.items + ` source_item
+			where source_item.id = source_key.id` + itemAccess(kind, "source_item", viewer) + ` offset 0)`
 	}
 }
 

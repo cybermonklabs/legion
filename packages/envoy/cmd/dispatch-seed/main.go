@@ -71,6 +71,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
 )
@@ -294,6 +295,10 @@ func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer
 	}
 	fmt.Fprintf(out, "dispatch-seed: scale %g, random seed %d, base time %s, server URL %s\n",
 		sizes.Scale, randomSeed, baseTime.Format(time.RFC3339), serverURL)
+	ctx, err := refs.OmitMissingWindowKeys(ctx, database)
+	if err != nil {
+		return nil, err
+	}
 	run := &seedRun{database: database, sizes: sizes, out: out, started: time.Now()}
 	if err := run.do(ctx); err != nil {
 		return nil, err

@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -77,22 +79,32 @@ func PlanReplace(ctx context.Context, q store.Queryer, fromKind, fromID string, 
 	return PlanReplaceFrom(held, fromKind, fromID, found, insertedAt), nil
 }
 
+// HeldTargets reads what a source's stored references name, as the tables' owner: a target that the writer may not
+// see has to be taken back with the others, and its change counted. Only the write and its event may use the answer.
 func HeldTargets(ctx context.Context, q store.Queryer, fromKind, fromID string) ([]Target, error) {
-	held, err := scanTargets(q.Query(ctx, heldTargetsStatement, fromKind, fromID, nodeKinds))
+	var held []Target
+	err := store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
+		var err error
+		held, err = scanTargets(q.Query(ctx, heldTargetsStatement, fromKind, fromID, nodeKinds))
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read references: %w", err)
 	}
 	return held, nil
 }
 
-func QueueHeldTargets(b *pgx.Batch, fromKind, fromID string, held *[]Target) {
-	b.Queue(heldTargetsStatement, fromKind, fromID, nodeKinds).Query(func(rows pgx.Rows) error {
-		targets, err := scanTargets(rows, nil)
-		if err != nil {
-			return fmt.Errorf("read references: %w", err)
-		}
-		*held = targets
-		return nil
+// QueueHeldTargets is HeldTargets queued on a batch that its caller sends on tx.
+func QueueHeldTargets(ctx context.Context, tx pgx.Tx, b *pgx.Batch, fromKind, fromID string, held *[]Target) error {
+	return store.QueueReadAsOwner(ctx, tx, b, store.OwnerWritesTextReferences, func(b *pgx.Batch) {
+		b.Queue(heldTargetsStatement, fromKind, fromID, nodeKinds).Query(func(rows pgx.Rows) error {
+			targets, err := scanTargets(rows, nil)
+			if err != nil {
+				return fmt.Errorf("read references: %w", err)
+			}
+			*held = targets
+			return nil
+		})
 	})
 }
 
@@ -138,9 +150,11 @@ func (r Replacement) SettlingForms() Replacement {
 }
 
 func (r Replacement) Queue(b *store.WriteBatch) {
-	r.queueClear(b)
-	r.queueInsert(b, r.kinds, r.ids)
-	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		r.queueClear(b)
+		r.queueInsert(b, r.kinds, r.ids)
+		queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
+	})
 }
 
 // QueueWithExcerpts queues the replacement and records at version the excerpts of the mentions that
@@ -165,26 +179,41 @@ func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpt
 		newKinds, newIDs = append(newKinds, target.Kind), append(newIDs, target.ID)
 		blockIDs, texts = append(blockIDs, blockID), append(texts, excerptText)
 	}
-	r.queueClear(b)
-	r.queueInsert(b, keptKinds, keptIDs)
-	if len(newKinds) > 0 {
-		b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
-			r.fromKind, r.fromID, newKinds, newIDs, r.insertedAt, version, blockIDs, texts)
-	}
-	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		r.queueClear(b)
+		r.queueInsert(b, keptKinds, keptIDs)
+		if len(newKinds) > 0 {
+			b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
+				r.fromKind, r.fromID, newKinds, newIDs, r.insertedAt, version, blockIDs, texts)
+		}
+		queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
+	})
 }
+
+// unheldReference leaves out the references that stand already. Postgres runs a before-insert trigger for each row
+// proposed to an insert before it finds the row's conflict, and most references of an edited text stand unchanged. The
+// owner's lock, which every writer of a source's references holds, keeps a reference found here until the write ends.
+//
+// Every comparison of a text's links with those that stand is a `not in`: Postgres answers it from a hash table while
+// it expects the list to fit in work_mem, which takes some 55,000 links by default. The generic plan of a prepared
+// statement expects ten entries of an array parameter, and may compare every pair of a `not exists`. A `not in` finds
+// nothing beside a null, and no value compared here is null.
+const unheldReference = `
+	where (target.kind, target.id) not in (
+		select standing.to_kind, standing.to_id from refs standing
+		where standing.from_kind = $1 and standing.from_id = $2)`
 
 const insertReferencesStatement = `
 	insert into refs (from_kind, from_id, to_kind, to_id, created_at)
 	select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
-	from unnest($3::text[], $4::text[]) as target(kind, id)
+	from unnest($3::text[], $4::text[]) as target(kind, id)` + unheldReference + `
 	on conflict (from_kind, from_id, to_kind, to_id) do nothing
 `
 
 const insertReferencesWithExcerptsStatement = `
 	insert into refs (from_kind, from_id, to_kind, to_id, created_at, excerpt_version, excerpt_block_id, excerpt_text)
 	select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now()), $6, target.block_id, target.text
-	from unnest($3::text[], $4::text[], $7::text[], $8::text[]) as target(kind, id, block_id, text)
+	from unnest($3::text[], $4::text[], $7::text[], $8::text[]) as target(kind, id, block_id, text)` + unheldReference + `
 	on conflict (from_kind, from_id, to_kind, to_id) do nothing
 `
 
@@ -192,10 +221,7 @@ func (r Replacement) queueClear(b *store.WriteBatch) {
 	b.Queue("clear references", `
 		delete from refs
 		where from_kind = $1 and from_id = $2 and to_kind = any($5)
-		  and not exists (
-		    select 1 from unnest($3::text[], $4::text[]) as target(kind, id)
-		    where target.kind = refs.to_kind and target.id = refs.to_id
-		  )
+		  and (to_kind, to_id) not in (select target.kind, target.id from unnest($3::text[], $4::text[]) as target(kind, id))
 	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
 }
 
@@ -290,21 +316,23 @@ func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 		refsID, refsArgs = "$3", append(refsArgs, *eventID)
 		blocksID, blocksArgs = "$2", append(blocksArgs, *eventID)
 	}
-	b.Queue("stamp references", `
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.Queue("stamp references", `
 		update refs set source_seq = `+refsID+`
 		where `+unstampedRefs("$1", "$2"), refsArgs...)
-	_, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$1")
-	switch {
-	case !held:
-		return
-	case fromKind == "artifact":
-		restore := b.QueueStatementTimeout(blockRefsStampStatementTimeout)
-		b.Queue("stamp block references", `update block_refs set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
-		restore()
-	default:
-		tables, _ := ItemKind(fromKind).tables()
-		b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
-	}
+		_, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$1")
+		switch {
+		case !held:
+			return
+		case fromKind == "artifact":
+			restore := b.QueueStatementTimeout(blockRefsStampStatementTimeout)
+			b.Queue("stamp block references", `update block_refs set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+			restore()
+		default:
+			tables, _ := ItemKind(fromKind).tables()
+			b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+		}
+	})
 }
 
 const blockRefsStampStatementTimeout = 150 * time.Second
@@ -340,11 +368,36 @@ func unstampedBlockRefs(fromKind, fromID, id string) (table, unstamped string, h
 	return "", "", false
 }
 
-const CountedChangeLimit = 100
+const CountedChangeLimit = contracts.CountedReferenceLimit
 
 var countedKinds = [...]string{"issue", "ask", "artifact", "block"}
 
-func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (model.ReferenceChanges, error) {
+// CountedChanges resolves the targets that a write moved to what its event names. It reads as the tables' owner
+// under rule, the one that the write itself runs under, so that the event is complete where the writer may not see
+// a target. The event's readers get what they may see of it. Past the limit it asks what the writers see (writersSee),
+// since only that counts towards the limit (model.ReferenceChanges).
+func CountedChanges(ctx context.Context, q store.Queryer, rule store.OwnerRule, changed []Target) (model.ReferenceChanges, error) {
+	var changes model.ReferenceChanges
+	err := store.AsOwnerIn(ctx, q, rule, func(owner store.Queryer) error {
+		references, err := changedReferences(ctx, owner, changed)
+		if err != nil {
+			return err
+		}
+		named := make(map[string]int, len(countedKinds))
+		for _, reference := range references {
+			named[reference.Kind]++
+		}
+		if !slices.ContainsFunc(countedKinds[:], func(kind string) bool { return named[kind] > CountedChangeLimit }) {
+			changes.Targets = append(changes.Targets, references...)
+			return nil
+		}
+		changes, err = withinLimit(ctx, q, owner, references, named)
+		return err
+	})
+	return changes, err
+}
+
+func changedReferences(ctx context.Context, q store.Queryer, changed []Target) ([]model.ChangedReference, error) {
 	type counted struct{ target, lookup Target }
 	lookups := map[string][]string{}
 	ordered := make([]counted, 0, len(changed))
@@ -367,27 +420,27 @@ func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 	}
 	issueKeys, err := resolveIssueTargets(ctx, q, lookups["issue"])
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return nil, err
 	}
 	issues := make(map[string]resolvedTarget, len(issueKeys))
 	for key := range issueKeys {
-		issues[key] = resolvedTarget{reference: &model.ChangedReference{Kind: "issue", ID: key}}
+		issues[key] = resolvedTarget{reference: &model.ChangedReference{Kind: "issue", ID: key, Project: referenceIssueProject(key)}}
 	}
 	asks, err := resolveAskTargets(ctx, q, lookups["ask"])
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return nil, err
 	}
 	artifacts, err := resolveArtifactTargets(ctx, q, lookups["artifact"])
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return nil, err
 	}
 	comments, err := resolveItemIssues(ctx, q, ItemComment, lookups["comment"])
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return nil, err
 	}
 	messages, err := resolveItemIssues(ctx, q, ItemMessage, lookups["message"])
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return nil, err
 	}
 	resolved := map[string]map[string]resolvedTarget{
 		"issue": issues, "ask": asks, "artifact": artifacts, "comment": comments, "message": messages,
@@ -420,24 +473,130 @@ func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 			continue
 		}
 		issuesNamed[owner] = struct{}{}
-		references = append(references, model.ChangedReference{Kind: "issue", ID: owner})
+		references = append(references, model.ChangedReference{Kind: "issue", ID: owner, Project: referenceIssueProject(owner)})
 	}
-	named := make(map[string]int, len(countedKinds))
-	for _, reference := range references {
-		named[reference.Kind]++
-	}
+	return references, nil
+}
+
+func withinLimit(ctx context.Context, q, owner store.Queryer, references []model.ChangedReference, named map[string]int) (model.ReferenceChanges, error) {
 	changes := model.ReferenceChanges{}
+	writersSee, err := writersSee(ctx, q, references)
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
+	everybodySees, err := seenByEach(ctx, owner, []model.Actor{{}})
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
+	counted, public := make(map[string]int, len(countedKinds)), make(map[string]int, len(countedKinds))
+	inProjects := make(projectCounts, len(countedKinds))
+	for _, reference := range references {
+		if writersSee(reference) {
+			counted[reference.Kind]++
+		}
+		if everybodySees(reference) {
+			public[reference.Kind]++
+			inProjects.add(reference)
+		}
+	}
 	for _, kind := range countedKinds {
-		if named[kind] > CountedChangeLimit {
+		if counted[kind] > CountedChangeLimit {
 			changes.TruncatedKinds = append(changes.TruncatedKinds, kind)
 		}
 	}
+	changes.TruncatedProjects = inProjects.pastLimit(changes.TruncatedKinds)
+	beside := make(map[string]int, len(countedKinds))
 	for _, reference := range references {
-		if named[reference.Kind] <= CountedChangeLimit {
+		kind := reference.Kind
+		if counted[kind] <= CountedChangeLimit && (named[kind] <= CountedChangeLimit || writersSee(reference)) {
 			changes.Targets = append(changes.Targets, reference)
+			continue
 		}
+		if counted[kind] > CountedChangeLimit && (public[kind] > CountedChangeLimit || !everybodySees(reference)) || beside[kind] == CountedChangeLimit {
+			continue
+		}
+		changes.Beside = append(changes.Beside, reference)
+		beside[kind]++
 	}
 	return changes, nil
+}
+
+func writersSee(ctx context.Context, q store.Queryer, references []model.ChangedReference) (func(model.ChangedReference) bool, error) {
+	var keys []string
+	for _, reference := range references {
+		if reference.Project != nil && *reference.Project != "" && !slices.Contains(keys, *reference.Project) {
+			keys = append(keys, *reference.Project)
+		}
+	}
+	var projects []string
+	var restricted, open bool
+	if err := q.QueryRow(ctx, `
+		select array(select key from projects where key = any($1)), row_security_active('public.projects'), public.dispatch_viewer_open()
+	`, keys).Scan(&projects, &restricted, &open); err != nil {
+		return nil, fmt.Errorf("read which projects of the changed references the writer sees: %w", err)
+	}
+	namedWritersSee, err := seenByEach(ctx, q, writersOf(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return func(reference model.ChangedReference) bool {
+		seen := open
+		if reference.Project != nil && *reference.Project != "" {
+			seen = slices.Contains(projects, *reference.Project)
+		}
+		return (seen || !restricted) && namedWritersSee(reference)
+	}, nil
+}
+
+type projectCounts map[string]map[string]int
+
+func (counts projectCounts) add(reference model.ChangedReference) {
+	if reference.Project == nil || *reference.Project == "" {
+		return
+	}
+	if counts[reference.Kind] == nil {
+		counts[reference.Kind] = map[string]int{}
+	}
+	counts[reference.Kind][*reference.Project]++
+}
+
+func (counts projectCounts) pastLimit(kinds []string) map[string]map[string]int {
+	var past map[string]map[string]int
+	for _, kind := range kinds {
+		total := 0
+		for _, count := range counts[kind] {
+			total += count
+		}
+		if total <= CountedChangeLimit {
+			continue
+		}
+		if past == nil {
+			past = map[string]map[string]int{}
+		}
+		past[kind] = counts[kind]
+	}
+	return past
+}
+
+func seenByEach(ctx context.Context, q store.Queryer, writers []model.Actor) (func(model.ChangedReference) bool, error) {
+	viewers := make([]model.Viewer, len(writers))
+	for index, writer := range writers {
+		var err error
+		if viewers[index], err = access.RecordedViewer(ctx, q, writer); err != nil {
+			return nil, err
+		}
+	}
+	return func(reference model.ChangedReference) bool {
+		return !slices.ContainsFunc(viewers, func(viewer model.Viewer) bool {
+			if access.SeesEveryRow(viewer) {
+				return false
+			}
+			if reference.Project == nil || *reference.Project == "" {
+				return !viewer.Open
+			}
+			return !slices.Contains(viewer.Sees, *reference.Project)
+		})
+	}, nil
 }
 
 type resolvedTarget struct {
@@ -454,12 +613,15 @@ func blockTarget(document resolvedTarget, nodeID string) resolvedTarget {
 			ID:         nodeID,
 			ArtifactID: &artifactID,
 			Ref:        BlockRef(document.reference.Ref, blockID),
+			Project:    document.reference.Project,
 		},
 		issue: document.issue,
 	}
 }
 
-func MergeChanges(first, second model.ReferenceChanges) model.ReferenceChanges {
+// MergeChanges joins what two parts of one write moved into what its event names. Two lists can pass the limit
+// together alone, so it asks again what the writers see.
+func MergeChanges(ctx context.Context, q store.Queryer, first, second model.ReferenceChanges) (model.ReferenceChanges, error) {
 	truncated := make(map[string]bool, len(countedKinds))
 	for _, kind := range slices.Concat(first.TruncatedKinds, second.TruncatedKinds) {
 		truncated[kind] = true
@@ -476,18 +638,75 @@ func MergeChanges(first, second model.ReferenceChanges) model.ReferenceChanges {
 		references = append(references, reference)
 		named[reference.Kind]++
 	}
+	pastLimit := func(kind string) bool { return named[kind] > CountedChangeLimit }
+	besides := slices.Concat(first.Beside, second.Beside)
+	if slices.ContainsFunc(countedKinds[:], pastLimit) {
+		writersSee, err := writersSee(ctx, q, references)
+		if err != nil {
+			return model.ReferenceChanges{}, err
+		}
+		references = slices.DeleteFunc(references, func(reference model.ChangedReference) bool {
+			if !pastLimit(reference.Kind) || writersSee(reference) {
+				return false
+			}
+			besides = append(besides, reference)
+			return true
+		})
+		clear(named)
+		for _, reference := range references {
+			named[reference.Kind]++
+		}
+	}
 	merged := model.ReferenceChanges{}
 	for _, kind := range countedKinds {
-		if truncated[kind] || named[kind] > CountedChangeLimit {
+		if truncated[kind] || pastLimit(kind) {
 			merged.TruncatedKinds = append(merged.TruncatedKinds, kind)
 		}
 	}
+	listed := make(map[[2]string]struct{}, len(seen))
 	for _, reference := range references {
-		if named[reference.Kind] <= CountedChangeLimit {
+		listed[[2]string{reference.Kind, reference.ID}] = struct{}{}
+		if !pastLimit(reference.Kind) {
 			merged.Targets = append(merged.Targets, reference)
 		}
 	}
-	return merged
+	beside := make(map[string]int, len(countedKinds))
+	for _, reference := range besides {
+		key := [2]string{reference.Kind, reference.ID}
+		if _, duplicate := listed[key]; duplicate || beside[reference.Kind] == CountedChangeLimit {
+			continue
+		}
+		listed[key] = struct{}{}
+		merged.Beside = append(merged.Beside, reference)
+		beside[reference.Kind]++
+	}
+	if merged.Truncated() {
+		merged.TruncatedProjects = mergedProjects(first, second).pastLimit(merged.TruncatedKinds)
+	}
+	return merged, nil
+}
+
+func mergedProjects(first, second model.ReferenceChanges) projectCounts {
+	counts := make(projectCounts, len(countedKinds))
+	seen := map[[2]string]struct{}{}
+	for _, reference := range slices.Concat(first.Named(), second.Named()) {
+		key := [2]string{reference.Kind, reference.ID}
+		if _, duplicate := seen[key]; !duplicate {
+			seen[key] = struct{}{}
+			counts.add(reference)
+		}
+	}
+	for _, part := range [...]model.ReferenceChanges{first, second} {
+		for kind, projects := range part.TruncatedProjects {
+			if counts[kind] == nil {
+				counts[kind] = map[string]int{}
+			}
+			for project, count := range projects {
+				counts[kind][project] = max(counts[kind][project], count)
+			}
+		}
+	}
+	return counts
 }
 
 func resolveIssueTargets(ctx context.Context, q store.Queryer, keys []string) (map[string]struct{}, error) {
@@ -523,9 +742,11 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 		return found, nil
 	}
 	rows, err := q.Query(ctx, `
-		select id::text, issue_key, artifact_id::text
-		from asks
-		where id = any($1)
+		select a.id::text, a.issue_key, a.artifact_id::text,
+		       coalesce(a.project_key, (select i.project_key from issues i where i.key = a.issue_key),
+		                (select d.project_key from artifacts d where d.id = a.artifact_id), '')
+		from asks a
+		where a.id = any($1)
 	`, addressable)
 	if err != nil {
 		return nil, fmt.Errorf("resolve changed ask references: %w", err)
@@ -533,7 +754,7 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 	defer rows.Close()
 	for rows.Next() {
 		reference := model.ChangedReference{Kind: "ask"}
-		if err := rows.Scan(&reference.ID, &reference.IssueKey, &reference.ArtifactID); err != nil {
+		if err := rows.Scan(&reference.ID, &reference.IssueKey, &reference.ArtifactID, &reference.Project); err != nil {
 			return nil, fmt.Errorf("scan changed ask reference: %w", err)
 		}
 		found[reference.ID] = askTarget(reference)
@@ -546,7 +767,7 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 		if !queued {
 			return resolvedTarget{}, false
 		}
-		return askTarget(model.ChangedReference{Kind: "ask", ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID}), true
+		return askTarget(model.ChangedReference{Kind: "ask", ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID, Project: ask.Project}), true
 	})
 	return found, nil
 }
@@ -557,6 +778,14 @@ func askTarget(reference model.ChangedReference) resolvedTarget {
 		target.issue = *reference.IssueKey
 	}
 	return target
+}
+
+func referenceIssueProject(key string) *string {
+	project, valid := contracts.IssueProject(key)
+	if !valid {
+		return nil
+	}
+	return &project
 }
 
 func uuidsOf(ids []string) []uuid.UUID {
@@ -575,9 +804,10 @@ func resolveArtifactTargets(ctx context.Context, q store.Queryer, refKeys []stri
 		return found, nil
 	}
 	rows, err := q.Query(ctx, `
-		select id::text, ref_key, issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary
-		from artifacts
-		where ref_key = any($1)
+		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary,
+		       coalesce(a.subject_project, a.project_key, (select i.project_key from issues i where i.key = a.issue_key), '')
+		from artifacts a
+		where a.ref_key = any($1)
 	`, refKeys)
 	if err != nil {
 		return nil, fmt.Errorf("resolve changed artifact references: %w", err)
@@ -587,13 +817,15 @@ func resolveArtifactTargets(ctx context.Context, q store.Queryer, refKeys []stri
 		var id, refKey, project, slug, kind string
 		var issueKey, session *string
 		var primary bool
-		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &kind, &primary); err != nil {
+		var placement *string
+		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &kind, &primary, &placement); err != nil {
 			return nil, fmt.Errorf("scan changed artifact reference: %w", err)
 		}
 		artifact := resolvedTarget{reference: &model.ChangedReference{
-			Kind: "artifact",
-			ID:   id,
-			Ref:  ArtifactRef(issueKey, project, session, slug, kind, primary),
+			Kind:    "artifact",
+			ID:      id,
+			Ref:     ArtifactRef(issueKey, project, session, slug, kind, primary),
+			Project: placement,
 		}}
 		if issueKey != nil {
 			artifact.issue = *issueKey
@@ -604,11 +836,11 @@ func resolveArtifactTargets(ctx context.Context, q store.Queryer, refKeys []stri
 		return nil, err
 	}
 	mergePending(ctx, found, refKeys, func(pending Pending, refKey string) (resolvedTarget, bool) {
-		id, ref, queued := pending.PendingArtifact(refKey)
+		id, ref, project, queued := pending.PendingArtifact(refKey)
 		if !queued {
 			return resolvedTarget{}, false
 		}
-		return resolvedTarget{reference: &model.ChangedReference{Kind: "artifact", ID: id, Ref: ref}}, true
+		return resolvedTarget{reference: &model.ChangedReference{Kind: "artifact", ID: id, Ref: ref, Project: &project}}, true
 	})
 	return found, nil
 }
@@ -768,7 +1000,11 @@ const outgoingTargetColumns = `e.to_kind, e.to_id,
 
 const outgoingFrom = `from graph_edges e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
-		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end`
+		cross join lateral (
+			select case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end as ref_key
+			offset 0
+		) named
+		left join artifacts a on a.ref_key = named.ref_key`
 
 type outgoingTarget struct {
 	reference  model.OutgoingReference

@@ -451,6 +451,20 @@ func IssuePriorityJoinOn(keyExpr string) string {
 
 var IssuePriorityJoin = IssuePriorityJoinOn("i.key")
 
+// IssuePriorityLookupTerm follows IssuePriorityTerms in a statement that attaches the priorities with
+// IssuePriorityLookup: one jsonb object from the key of each issue to its priority and source.
+const IssuePriorityLookupTerm = `, priority_by_issue as materialized (
+		select jsonb_object_agg(r.key, jsonb_build_array(r.priority, r.source)) as held from priority_resolved r
+	)`
+
+// IssuePriorityLookup is IssuePriorityJoin for a list whose length PostgreSQL cannot estimate, as it cannot at a cut.
+// Where it expects few rows, it plans that join to read every priority again for each row, so the read grows with the
+// square of the list. A lookup by key has no such plan.
+const IssuePriorityLookup = `left join lateral (
+			select (found.held->>0)::smallint as priority, found.held->>1 as source
+			from (select (select p.held from priority_by_issue p) -> i.key as held offset 0) found
+		) priority_resolved on true`
+
 const IssuePriorityResolved = `priority_resolved.priority`
 
 const IssuePrioritySource = `priority_resolved.source`

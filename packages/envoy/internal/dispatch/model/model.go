@@ -1023,9 +1023,10 @@ type AskEventPayload struct {
 // NewReferenceChangesPayload states what a write moved on a typed event payload.
 func NewReferenceChangesPayload(changes ReferenceChanges) ReferenceChangesPayload {
 	return ReferenceChangesPayload{
-		ReferencesChanged:               changes.Targets,
-		ReferencesChangedTruncated:      changes.Truncated(),
-		ReferencesChangedTruncatedKinds: changes.TruncatedKinds,
+		ReferencesChanged:                  changes.Named(),
+		ReferencesChangedTruncated:         changes.Truncated(),
+		ReferencesChangedTruncatedKinds:    changes.TruncatedKinds,
+		ReferencesChangedTruncatedProjects: changes.TruncatedProjects,
 	}
 }
 
@@ -1587,9 +1588,22 @@ type Suggestion struct {
 // that reports it carries: the counted targets it touched, and TruncatedKinds, the kinds (issue,
 // ask, artifact, block) of which it touched more than an event names, for which the reader
 // refreshes every read wholesale while it still refreshes the named targets of the other kinds.
+//
+// Only what the writers may see counts towards that limit, or its flag would tell them whether a
+// key that they guessed is real. Beside holds what the event names without counting it: the
+// targets that a writer may not see and, of a kind in TruncatedKinds, the public ones where the
+// limit holds them, so that a reader who gets no flag still gets these. No reader is shown an
+// entry that they may not see. While every project is public and no writer is a limited member,
+// Beside is empty.
+//
+// TruncatedProjects holds, for a kind in TruncatedKinds with more public targets than the limit,
+// how many of them each project had at the write. The server that answers the event tells a full
+// member of the kind while the projects that they still see hold more than the limit.
 type ReferenceChanges struct {
-	Targets        []ChangedReference
-	TruncatedKinds []string
+	Targets           []ChangedReference
+	Beside            []ChangedReference
+	TruncatedKinds    []string
+	TruncatedProjects map[string]map[string]int
 }
 
 // Truncated is whether the write touched more targets of some kind than the event names.
@@ -1597,15 +1611,25 @@ func (c ReferenceChanges) Truncated() bool {
 	return len(c.TruncatedKinds) > 0
 }
 
-// The three wire keys every event that reports reference changes carries. A typed payload spells
+// Named is every target that the event names.
+func (c ReferenceChanges) Named() []ChangedReference {
+	if len(c.Beside) == 0 {
+		return c.Targets
+	}
+	return slices.Concat(c.Targets, c.Beside)
+}
+
+// The keys every event that reports reference changes carries. A typed payload spells
 // them in its struct tags through ReferenceChangesPayload and a map payload through
 // NameReferenceChanges, and model_test.go pins the two spellings together.
 // ReferencesChangedTruncatedKey stays beside the kinds for a reader written before them, which
-// falls back for every kind.
+// falls back for every kind. ReferencesChangedTruncatedProjectsKey is stored for the server that
+// decides who is told of a kind, and stays out of every answer.
 const (
-	ReferencesChangedKey               = "references_changed"
-	ReferencesChangedTruncatedKey      = "references_changed_truncated"
-	ReferencesChangedTruncatedKindsKey = "references_changed_truncated_kinds"
+	ReferencesChangedKey                  = "references_changed"
+	ReferencesChangedTruncatedKey         = "references_changed_truncated"
+	ReferencesChangedTruncatedKindsKey    = "references_changed_truncated_kinds"
+	ReferencesChangedTruncatedProjectsKey = "references_changed_truncated_projects"
 )
 
 // ReferencedByCountKey is the wire key carrying how many graph_edges rows point at an ask. Ask
@@ -1616,20 +1640,24 @@ const ReferencedByCountKey = "referenced_by_count"
 // ReferenceChangesPayload is the fields a typed event payload carries, embedded so every payload
 // spells them once.
 type ReferenceChangesPayload struct {
-	ReferencesChanged               []ChangedReference `json:"references_changed,omitempty"`
-	ReferencesChangedTruncated      bool               `json:"references_changed_truncated,omitempty"`
-	ReferencesChangedTruncatedKinds []string           `json:"references_changed_truncated_kinds,omitempty"`
+	ReferencesChanged                  []ChangedReference        `json:"references_changed,omitempty"`
+	ReferencesChangedTruncated         bool                      `json:"references_changed_truncated,omitempty"`
+	ReferencesChangedTruncatedKinds    []string                  `json:"references_changed_truncated_kinds,omitempty"`
+	ReferencesChangedTruncatedProjects map[string]map[string]int `json:"references_changed_truncated_projects,omitempty"`
 }
 
 // NameReferenceChanges records what a write moved on a map-shaped event payload, in the same
 // keys the typed payloads carry.
 func NameReferenceChanges(payload map[string]any, changes ReferenceChanges) {
-	if len(changes.Targets) > 0 {
-		payload[ReferencesChangedKey] = changes.Targets
+	if named := changes.Named(); len(named) > 0 {
+		payload[ReferencesChangedKey] = named
 	}
 	if changes.Truncated() {
 		payload[ReferencesChangedTruncatedKey] = true
 		payload[ReferencesChangedTruncatedKindsKey] = changes.TruncatedKinds
+		if len(changes.TruncatedProjects) > 0 {
+			payload[ReferencesChangedTruncatedProjectsKey] = changes.TruncatedProjects
+		}
 	}
 }
 
@@ -1643,13 +1671,8 @@ func NameReferenceChanges(payload map[string]any, changes ReferenceChanges) {
 // is named by its node id (`<document ref_key>#<block id>`, the id its graph read reports), by Ref,
 // its reference as refs.BlockRef spells it, and by ArtifactID, its document's uuid, whose panel
 // lists the edges at its blocks; a write names one whose inbound edges, or whose text, it moved.
-type ChangedReference struct {
-	Kind       string  `json:"kind"`
-	ID         string  `json:"id"`
-	IssueKey   *string `json:"issue_key,omitempty"`
-	ArtifactID *string `json:"artifact_id,omitempty"`
-	Ref        string  `json:"ref,omitempty"`
-}
+// Project nil permits historical address inference; "" requires current item authorization.
+type ChangedReference = contracts.DispatchReference
 
 // EventBody is the body an event carries and whether that is only its first part. A body is
 // bounded block by block now (itemblocks.Check, contracts.DispatchBlockUnits on each block and
