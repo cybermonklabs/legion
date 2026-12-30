@@ -320,8 +320,9 @@ func TestAVersionInsertMarksItsDocumentOwed(t *testing.T) {
 	}
 }
 
-// An earlier build left a version and its form without keys. Their demotion gives both their keys and writes no other row.
-func TestADemotionOfAVersionWithoutKeysWritesOnlyItsRowAndItsFormRow(t *testing.T) {
+// An earlier build left a version and its form without keys. Their demotion gives both their keys and writes the same rows as
+// that of a version with keys.
+func TestADemotionOfAVersionWithoutKeysWritesOnlyItsRowsItsSlotAndAWaitingMarksText(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
@@ -360,7 +361,11 @@ func TestADemotionOfAVersionWithoutKeysWritesOnlyItsRowAndItsFormRow(t *testing.
 			t.Errorf("after the demotion version 2 and its form hold the keys %q, want DEM on both", held)
 		}
 	})
-	if want := map[string][3]int64{"artifact_versions": {0, 1, 0}, "artifact_version_forms": {0, 1, 0}}; !maps.Equal(writes, want) {
+	want := map[string][3]int64{
+		"artifact_versions": {0, 1, 0}, "artifact_version_forms": {0, 1, 0},
+		"search_upkeep_window_slots": {0, 1, 0}, "search_upkeep_mark_texts": {1, 0, 0},
+	}
+	if !maps.Equal(writes, want) {
 		t.Errorf("the demotion of a version without keys wrote %v (inserted, updated, deleted), want %v", writes, want)
 	}
 }

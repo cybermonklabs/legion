@@ -8,13 +8,6 @@ var deliveryRowSecurityRelations = []string{
 	"pull_request_serving_window_checks", "pull_request_texts",
 }
 
-func init() {
-	RowSecurityClasses["merge_bot_marks"] = RowSecurityTable{
-		Class: RowSecurityServer,
-		Holds: "a repository's judgement and outcome, staging and tree claims",
-	}
-}
-
 func activateDeliveryRowSecurity(classes RowSecurityList) {
 	for _, name := range deliveryRowSecurityRelations {
 		table, found := classes[name]

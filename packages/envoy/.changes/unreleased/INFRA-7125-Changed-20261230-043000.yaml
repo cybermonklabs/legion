@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A release of a GitHub profile behind the airlock asks GitHub for no token, also where the profile
+  or the run's `--target` names repositories. The grant's first call through the proxy asks for the
+  token, so a grant that waits for its first call no longer costs a second token and a revoke. A
+  release that names a repository the App's installation does not reach now succeeds, and each call
+  that carries a placeholder of its grant in a header is refused `403 PROFILE_MINT_REFUSED`, which
+  names the repositories the token request asked for. Such a release was refused `422
+  PROFILE_MINT_REFUSED` before.
+time: 2026-12-30T04:30:00Z
+custom:
+  Issue: INFRA-7125

@@ -156,7 +156,7 @@ duty_lease_generations server repositories
 duty_passes none repositories
 embedder_active none content
 embedding_issue_sources project content
-embedding_queue link content
+embedding_queue server content
 embedding_window_states link content
 embeddings link content
 embeddings_rate_limit none content
@@ -384,7 +384,7 @@ search_text_versions_fill none content
 search_text_versions_spec project content
 search_upkeep_counts server content
 search_upkeep_enqueues server content
-search_upkeep_issues project content
+search_upkeep_issues server content
 search_upkeep_mark_texts server content
 search_upkeep_marks server content
 search_upkeep_state server content
