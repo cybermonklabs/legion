@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Two reads of an issue's or a project's documents use an index. Before, each of them read every document that Dispatch holds. The first is the lookup by name or slug that an upload or a rename makes. It can now read only the documents of that issue or project, so its cost still grows with their number. The second is `GET /api/v1/projects/{key}/artifacts?unlinked=true`, the list of a project's documents that belong to no issue. The same list without `unlinked=true` is unchanged.
+  Where two documents of one issue or project have the name that an upload gives, and neither has it as its slug, the lookup now always finds the older one. Before, either could be found. All other answers are unchanged.
+time: 2026-12-30T02:45:00Z
+custom:
+  Issue: INFRA-7170
