@@ -30,6 +30,7 @@ export class PiModelDoor {
   command(mark: string, then = ""): string {
     return `!${this.model.command(mark)}${then}`;
   }
+  /** Words that make the agent run a command which leaves `mark`, unless they come with the line that they may be a repeat. */
   counted(mark: string): string {
     return `HOST-RECORDS-COUNT:${mark}`;
   }
@@ -58,7 +59,12 @@ export class PiModelDoor {
     });
   }
   private asked(messages: readonly Json[]): AskedCall | undefined {
-    const last = messages.findLast(({ role }) => role === "user");
+    const unread = messages.slice(messages.findLastIndex(({ role }) => role === "assistant") + 1);
+    // Oh My Pi can put a hidden message of its own behind the prompt that asks for a tool.
+    const last =
+      unread.findLast(
+        ({ role, content }) => role === "user" && text(content).includes("HOST-RECORDS-TOOL:")
+      ) ?? messages.findLast(({ role }) => role === "user");
     const prompt = text(last?.content);
     const [, tool, json] = /HOST-RECORDS-TOOL:(\w+):(\{.*\})/.exec(prompt) ?? [];
     if (tool !== undefined && json !== undefined) {
@@ -67,7 +73,6 @@ export class PiModelDoor {
         last.content.some((part: Json) => part.type === "tool_result");
       return isAnswered ? undefined : { tool, json, words: prompt };
     }
-    const unread = messages.slice(messages.findLastIndex(({ role }) => role === "assistant") + 1);
     for (const message of unread) {
       const words = text(message.content);
       const mark = COUNTED.exec(words)?.[1];
@@ -134,6 +139,7 @@ export class PiModelDoor {
   }
 }
 
+/** An HTTP route of one host to the listener or to Dispatch, which can keep a request back. */
 export class PiHttpGate {
   readonly url: string;
   readonly calls: Json[] = [];
