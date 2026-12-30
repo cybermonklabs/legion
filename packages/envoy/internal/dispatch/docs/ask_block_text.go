@@ -11,6 +11,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -434,19 +435,19 @@ func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText
 	return compareAskBlockText(reparsed, want)
 }
 
-func decidedWording(ask model.Ask) func(*pmdoc.Node) bool {
+func decidedWording(ask asks.Ask) func(*pmdoc.Node) bool {
 	return func(node *pmdoc.Node) bool {
 		changed, err := writeDecidedWording(node, ask)
 		return err == nil && changed
 	}
 }
 
-func writeDecidedWording(node *pmdoc.Node, ask model.Ask) (bool, error) {
+func writeDecidedWording(node *pmdoc.Node, ask asks.Ask) (bool, error) {
 	current, err := parseAskBlock(node)
 	if err != nil {
 		return false, err
 	}
-	decided := model.NewAskEditPrevious(ask)
+	decided := ask.Previous()
 	if current.asks(decided) {
 		return false, nil
 	}

@@ -99,9 +99,11 @@ names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people
 assertion Google Cloud's Identity-Aware Proxy signs instead
 ([Behind Identity-Aware Proxy](#behind-identity-aware-proxy)).
 `DISPATCH_IDENTITY=header:X-Dispatch-User` names people by the `X-Dispatch-User` header; it is for
-tests and local harnesses only, needs `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, and refuses every
-`DISPATCH_SIGNIN_*` setting. Serve Dispatch over HTTPS. `DISPATCH_INSECURE_COOKIE=1` is only for
-trying it over plain HTTP on your own machine.
+tests and local harnesses only, needs `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, and refuses the
+sign-in settings `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`,
+`DISPATCH_SIGNIN_CLIENT_SECRET`, `DISPATCH_SIGNIN_GROUP` and `DISPATCH_SIGNIN_DOMAIN`. Serve
+Dispatch over HTTPS. `DISPATCH_INSECURE_COOKIE=1` is only for trying it over plain HTTP on your own
+machine.
 
 ## Signing people in
 
@@ -262,7 +264,7 @@ To move from one address to another, such as from a tailnet address to a load ba
 
 3. Serve the load balancer's address alone.
    Move the tailnet address from `DISPATCH_SERVED_ORIGINS` to `DISPATCH_FORMER_ORIGINS`.
-   On `gcp:Dispatch`, unset the tailnet inputs and list the tailnet name in `formerOrigins` (`packages/envoy/infra/README.md`, "Moving from the tailnet address to a load balancer's address").
+   On `gcp:Dispatch`, unset the tailnet inputs and list the tailnet name in `formerOrigins`.
    The component builds no front door, so this apply deletes the front door's objects.
    With `deletionProtection` true, its default, the Tailscale Service `svc:<hostname>` is protected, and Pulumi refuses to delete a protected resource: unprotect that one resource first, with `pulumi state unprotect` and its URN.
 
@@ -327,8 +329,9 @@ the **Signed Header JWT Audience** of the load balancer's backend service,
 
 Who may use Dispatch is the same rule as Google sign-in's: set `DISPATCH_SIGNIN_DOMAIN` to the
 organization's primary Workspace domain, and a person is admitted when the assertion's `hd` is that
-domain and it names a Google account, named by the assertion's `email`, lowercased. The other
-`DISPATCH_SIGNIN_*` settings are refused: Dispatch runs no sign-in of its own, so `/auth/start`
+domain and it names a Google account, named by the assertion's `email`, lowercased.
+`DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`, `DISPATCH_SIGNIN_CLIENT_SECRET` and
+`DISPATCH_SIGNIN_GROUP` are refused: Dispatch runs no sign-in of its own, so `/auth/start`
 answers `503 SIGNIN_UNCONFIGURED`. Grant IAP access to the people who should reach Dispatch as
 well; Dispatch's own check stands behind IAP's.
 
@@ -1495,7 +1498,8 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
-The keyword fill and the BM25 counts fill run in `api` because they pause on the answer latency that their own process's routes record.
+The BM25 counts fill runs in `api` because it pauses on the answer latency that its own process's routes record.
+The keyword fill runs in `api` too, and pauses while `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` or more other clients of the database are in a transaction.
 The search word counts' walk does not pause, so it runs in `worker`, as the job `search word counts walk`, on a lease caller and under a lease of its own, `search-word-counts-fill`.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the sizes of their configurable pools, the total `connections`, the declared `lease_callers` and the `process` ID.
@@ -1507,7 +1511,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 
 | Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
 | --- | --- | ---: | ---: | --- | --- |
-| Shared | Every role | 51 | 2 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Shared | Every role | 48 | 2 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
 | Health | Every role | 1 | — | — | `dispatch-health` |
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |
@@ -1521,6 +1525,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 | Display tree fill | `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_TEXT_TREES` | `dispatch-text-trees` |
 | GitHub bulk GraphQL | `worker` | 4 | — | — | `dispatch-github-graphql-bulk` |
 | GitHub targeted GraphQL | `api`, `worker` | 4 | — | — | `dispatch-github-graphql-targeted` |
+| Document checks | Every role | 3 | — | — | `dispatch-document-checks` |
 | HNSW freeze work connection | `worker` | 1 | — | — | `dispatch-hnsw-freeze`, with no prefix |
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
 | Room-sync sender | Every role | 1 | — | — | `dispatch-sender <process id>`, with no prefix |
@@ -1536,10 +1541,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 81 | 3 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 135 | 45 |
-| `api,worker` or `all` | 140 | 48 |
+| `worker` or `rooms,worker` | 139 | 49 |
+| `api,worker` or `all` | 144 | 52 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-five with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
+The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-nine with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
 
 ### Delivery-rank cutover
 
@@ -1941,10 +1946,39 @@ ran. An edited text a
 database ran before this check is not detected: the first start records its own file. To see
 what a start would do, without changing the database, run
 `DATABASE_URL='<your database URL>' envoy-dispatch versions` with the image you mean to roll
-out, where the server would run. On the Kubernetes component
-(`packages/envoy/infra/README.md`, "The pods"), it runs in a one-off pod of that image under the
-app's account, with the app's Cloud SQL Auth Proxy sidecar and its `DATABASE_URL`; the README
-gives the commands.
+out, where the server would run. On the Kubernetes component, it runs in a one-off pod of that image under the
+app's account, with the app's Cloud SQL Auth Proxy sidecar and its `DATABASE_URL`.
+The command reaches the database
+as the app does, so run it in a one-off pod built from the app's own pod template: its account,
+its Cloud SQL Auth Proxy sidecar, the init container `cloud-sql-proxy`, and `DATABASE_URL` as the
+app's container reads it. The one-off pod mounts none of the app's volumes, so it takes that init
+container alone and not the seeded app's `seed-stat`, which mounts the seed. Run it with a login
+that may create pods in `<namespace>`, `IMG` the image by
+its digest, and `RUN` the subcommand. The pod gets a name of its own (`generateName`), so a pod
+an earlier run left is never read as this one; nothing runs after a failed create; and once the
+pod exists, its logs and its exit code are printed and it is deleted:
+
+```sh
+IMG=<envoyImage> RUN=versions
+P=$(kubectl -n <namespace> get deployment <hostname> -o json | jq --arg img "$IMG" --arg run "$RUN" '
+  .spec.template.spec as $app
+  | {apiVersion: "v1", kind: "Pod",
+     metadata: {generateName: ("dispatch-" + $run + "-"), namespace: .metadata.namespace},
+     spec: {serviceAccountName: $app.serviceAccountName, restartPolicy: "Never",
+       activeDeadlineSeconds: 600, securityContext: $app.securityContext,
+       initContainers: [$app.initContainers[] | select(.name == "cloud-sql-proxy")],
+       containers: [$app.containers[] | select(.name == "envoy-dispatch")
+         | {name: $run, image: $img, command: ["/usr/local/bin/envoy-dispatch", $run],
+            securityContext, env: [.env[] | select(.name == "DATABASE_URL")]}]}}' |
+  kubectl create -o name -f -) && P=${P#pod/} && {
+  until phase=$(kubectl -n <namespace> get pod "$P" -o jsonpath='{.status.phase}') &&
+    { [ "$phase" = Succeeded ] || [ "$phase" = Failed ]; }; do sleep 5; done
+  kubectl -n <namespace> logs "$P" -c "$RUN"
+  kubectl -n <namespace> get pod "$P" \
+    -o jsonpath='{.status.containerStatuses[?(@.name=="'"$RUN"'")].state.terminated.exitCode}{"\n"}'
+  kubectl -n <namespace> delete pod "$P"
+}
+```
 
 Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
