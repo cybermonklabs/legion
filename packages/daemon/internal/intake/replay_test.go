@@ -517,7 +517,7 @@ func TestABulkDiscardClosesAConsumersOpenRecordsAtOrBelowASequence(t *testing.T)
 		ids[seq] = storedGiveUp(t, pool, dispatch, replayIssueSubject(key), replayIssueEnvelope(t, feed, key, int64(7000+seq)), seq, 21).ID
 	}
 	wake := envelopeJSON(t, "wake-15", "envoy", fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, replayNow.UnixMilli()))
-	other := storedGiveUp(t, pool, WakeConsumerName("CAPTURE"), legionWakeSubject, wake, 15, 21)
+	other := storedGiveUp(t, pool, wakeConsumerName("CAPTURE"), legionWakeSubject, wake, 15, 21)
 	if _, err := giveUps.Discard(ctx, record.IntakeSelector{ID: ids[5]}, "operator", "the first discard"); err != nil {
 		t.Fatalf("discard give-up %d: %v", ids[5], err)
 	}
