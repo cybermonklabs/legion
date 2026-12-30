@@ -13,6 +13,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -92,17 +93,23 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 			events = append(events, frame.Event)
 		}
 	}
+	resume := func(t *testing.T, client *testserver.SocketClient, authorized bool) {
+		t.Helper()
+		if start := testserver.SubscribeEventsStart(t, client, "events", &after); start.ReplayComplete != authorized {
+			t.Fatalf("a resume from before the parent was private began with %+v, want a complete replay only for the reader who still sees it, authorized=%t", start, authorized)
+		}
+		assert(t, readSocket(t, client), authorized)
+	}
 	t.Run("live", func(t *testing.T) {
 		assert(t, readSocket(t, inside), true)
-		assert(t, readSocket(t, outside), false)
+		if reason := testserver.EndedReasonOf(t, outside.Next(t, "the end of the view of the reader who lost the parent"), "events"); reason != api.LiveEndedBehindForTest {
+			t.Fatalf("the view of the reader who lost the parent ended as %q, want %q", reason, api.LiveEndedBehindForTest)
+		}
+		resume(t, outside, false)
 	})
 	t.Run("replay", func(t *testing.T) {
 		for _, authorized := range []bool{true, false} {
-			client := dial(t, authorized)
-			if start := testserver.SubscribeEventsStart(t, client, "events", &after); !start.ReplayComplete {
-				t.Fatalf("resume skipped the backlog: %+v", start)
-			}
-			assert(t, readSocket(t, client), authorized)
+			resume(t, dial(t, authorized), authorized)
 		}
 	})
 	for _, base := range []string{"/api/v1/events/log", "/api/v2/events"} {
