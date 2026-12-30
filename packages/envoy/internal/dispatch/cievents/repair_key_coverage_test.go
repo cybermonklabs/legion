@@ -1612,3 +1612,46 @@ func blockedBy(ctx context.Context, pool *store.Pool, holder uint32, within time
 		}
 	}
 }
+
+func TestACommittedRepairAnswerIsRetriedWithoutGitHub(t *testing.T) {
+	t.Parallel()
+	rig := newKeyRig(t, 1)
+	info, err := rig.js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := info.Config
+	limited := original
+	limited.MaxMsgs, limited.Discard = 1, natsgo.DiscardNew
+	if _, err := rig.js.UpdateStream(&limited); err != nil {
+		t.Fatal(err)
+	}
+	ack, err := rig.js.Publish(contracts.GithubCIRepairSubject(keyAccount, "app"), []byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.applied = ack.Sequence
+
+	first := rig.wireRequests()
+	rig.pass(nil)
+	if sent := rig.wireRequests() - first; sent != 1 || rig.reads("70000") != 1 || rig.storedAnswers() != 0 {
+		t.Fatalf("first pass sent %d GitHub requests and left %d broker answers, want one object read and no answer",
+			sent, rig.storedAnswers())
+	}
+	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	if _, err := rig.js.UpdateStream(&original); err != nil {
+		t.Fatal(err)
+	}
+	beforeRetry := rig.wireRequests()
+	resumed := NewRepairStep(rig.pool, rig.step.Publisher, nil)
+	resumed.Rereads = rig.step.Rereads
+	rig.pass(resumed)
+	if sent := rig.wireRequests() - beforeRetry; sent != 0 || rig.storedAnswers() != 1 {
+		t.Fatalf("retry sent %d GitHub requests and left %d broker answers, want zero requests and one answer",
+			sent, rig.storedAnswers())
+	}
+	rig.intake()
+	if uncovered := rig.uncovered("receipt-1"); uncovered != 0 {
+		t.Fatalf("receipt-1 is uncovered %d times after applying the replay, want zero", uncovered)
+	}
+}

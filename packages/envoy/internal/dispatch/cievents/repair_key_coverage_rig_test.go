@@ -202,6 +202,7 @@ type keyGitHub struct {
 	t          *testing.T
 	mu         sync.Mutex
 	objects    map[string]int
+	requests   int
 	drops      int
 	dropped    map[string]bool
 	mismatched map[string]bool
@@ -212,6 +213,9 @@ type keyGitHub struct {
 }
 
 func (g *keyGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	g.requests++
+	g.mu.Unlock()
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/repos/"+keyRepo+"/installation":
@@ -274,6 +278,12 @@ func (g *keyGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		g.t.Errorf("unexpected GitHub request: %s %s", r.Method, r.URL.Path)
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 	}
+}
+
+func (rig *keyRig) wireRequests() int {
+	rig.github.mu.Lock()
+	defer rig.github.mu.Unlock()
+	return rig.github.requests
 }
 
 func (rig *keyRig) reads(object string) int {
