@@ -581,8 +581,8 @@ func TestJoinedClosePreparationKeepsALaterBrowserEditOutsideItsSnapshot(t *testi
 		appendBlocks(t, ":::ask{#first-close urgency=\"med\" multiple=\"false\"}\nFirst question?\n:::\n"))
 	waitForLandedAppends(t, service, artifactID)
 	inserted := false
-	service.afterForkRead = func(room string) {
-		if room != artifactID || inserted {
+	edit := func() {
+		if inserted {
 			return
 		}
 		inserted = true
@@ -591,9 +591,10 @@ func TestJoinedClosePreparationKeepsALaterBrowserEditOutsideItsSnapshot(t *testi
 			appendBlocks(t, ":::ask{#later-close urgency=\"med\" multiple=\"false\"}\nLater question?\n:::\n"))
 		service.removeConnection(artifactID, 2)
 	}
+	service.afterFirstSpeculation.Store(&edit)
 	_, ledger := joinProbe(t, service)
 	projected, err := prepareClose(ledger.ReadContext(context.Background()), service, ledger)
-	service.afterForkRead = nil
+	service.afterFirstSpeculation.Store(nil)
 	if err != nil {
 		t.Fatalf("prepare while a later edit reaches the room: %v", err)
 	}
