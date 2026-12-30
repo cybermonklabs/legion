@@ -35,6 +35,7 @@ CHANGELOG_LIST = Path(__file__).absolute().parents[1] / 'changelog-packages'
 CHANGELOG_PACKAGES = CHANGELOG_LIST.read_text().split() if CHANGELOG_LIST.is_file() else []
 CHANGELOG_ENTRY = re.compile(r'(.+)/\.changes/unreleased/[^/]+\.yaml')
 CHANGELOG_TEST = '//:changelog_fragments_test'
+GAZELLE_TEST = '//:gazelle_test'
 
 GAZELLE_INPUTS = (
     '.bazelignore', '.bazelrc', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel', 'go.work',
@@ -217,18 +218,14 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
-def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None, gazelle=False):
+def query_labels(packages, mode, *, cwd=None, models=(), extra_tests=()):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in models}
     patterns = [f'//{package}:*' for package in sorted(packages)]
-    if extra_test is not None:
-        patterns.append(extra_test)
-    if not patterns and not gazelle:
+    patterns.extend(sorted(extra_tests))
+    if not patterns:
         return set()
     pool = f'set({" ".join(patterns)})'
-    gazelle_rule = 'workspace_gazelle_test'
-    if gazelle:
-        pool += f' union kind("^{gazelle_rule} rule$", //:*)'
     if mode == 'rules':
         rules = 'kind(".* rule$", $pool)'
     else:
@@ -247,9 +244,7 @@ def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None, gazell
         rule = entry.get('rule')
         label = (rule or entry['sourceFile'])['name']
         package, _, target = label.removeprefix('//').partition(':')
-        extra = label == extra_test or (
-            gazelle and package == '' and rule is not None and rule['ruleClass'] == gazelle_rule
-        )
+        extra = label in extra_tests
         if (not label.startswith('//') or (package not in packages and not extra)
                 or not re.fullmatch(r'[^\s:*]+', target)):
             sys.exit(f'Unexpected Bazel result: {row!r}')
@@ -270,11 +265,11 @@ def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None, gazell
     return labels
 
 
-def base_tests(base, packages, models, gazelle):
+def base_tests(base, packages, models, extra_tests):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-    return query_labels(packages, 'required', cwd=workspace, models=models, gazelle=gazelle) - KNOWN_FAILURES
+    return query_labels(packages, 'required', cwd=workspace, models=models, extra_tests=extra_tests) - KNOWN_FAILURES
 
 
 def check_demotions(missing, packages):
@@ -331,14 +326,14 @@ def select(base, head, mode='required'):
     before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed = changed_inputs(base, head)
     models, previous = set(), set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
+    extra_tests = {GAZELLE_TEST} if gazelle else set()
     if mode == 'required':
         changed = before | packages
         models = model_targets(changed, new_tree)
-        previous = base_tests(base, before, model_targets(changed, old_tree), gazelle)
-    guard = None
+        previous = base_tests(base, before, model_targets(changed, old_tree), extra_tests)
     if workspace_changed(base, head):
-        guard = '//bazel/go:check_go_mod_tidy' if root_module(paths) else '//bazel/go:check_go_work_sum'
-    labels = query_labels(packages, mode, models=models, extra_test=guard, gazelle=gazelle)
+        extra_tests.add('//bazel/go:check_go_mod_tidy' if root_module(paths) else '//bazel/go:check_go_work_sum')
+    labels = query_labels(packages, mode, models=models, extra_tests=extra_tests)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
