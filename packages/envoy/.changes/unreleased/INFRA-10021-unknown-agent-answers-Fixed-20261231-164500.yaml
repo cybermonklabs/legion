@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  While a project is private, an agent that works in it answers a person who cannot open the project the same as an agent Dispatch has no record of.
+  Their list of its answers is empty, also after they sent it a message, and a stop repeated with the same idempotency key answers ANSWER_NOT_KEPT.
+  While a project is private and Dispatch cannot record an agent's first use, the agent's read of its own answers with a personal token answers an error that says to retry, not a list in part.
+  A request that is refused for a `before` or `after` that is no position no longer counts as a use of the session it names.
+time: 2026-12-31T16:45:00Z
+custom:
+  Issue: INFRA-10021

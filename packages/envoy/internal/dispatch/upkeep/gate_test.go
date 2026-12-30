@@ -32,7 +32,7 @@ func TestTheMigrationStartsWithTheGateOffWhereAnOlderProcessIsRegistered(t *test
 	db, err := store.Open(t.Context(), storetest.Empty(t))
 	must(t, err)
 	t.Cleanup(db.Pool.Close)
-	must(t, db.MigrateThrough(t.Context(), beforeUpkeepMigrations))
+	must(t, storetest.MigrateThrough(t.Context(), db, beforeUpkeepMigrations))
 	f := &fixture{Store: db}
 	older := registerOlder(t, f)
 	must(t, db.Migrate(t.Context()))
