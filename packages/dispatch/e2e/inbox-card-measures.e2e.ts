@@ -25,6 +25,7 @@ import {
   patchIssue,
   requestApproval,
   rewriteAsk,
+  snoozeAsk,
   withOpenedAsk,
 } from "./api";
 import {
@@ -945,6 +946,140 @@ test("in an issue's Threads tab the controls of an unowned question's head stand
           .toEqual({ assigns: [assign], clear: true, lines: 1 });
         const word = await card.locator("[data-ask-kind-word]").boundingBox();
         expect.soft(word?.width ?? 0, `${at}: the kind's word`).toBeGreaterThan(1.5);
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+async function readSnoozedHead(
+  card: Locator
+): Promise<{ lines: [number, number]; shown: string[] }> {
+  return card.evaluate((frame) => {
+    const height = (part: string) =>
+      Math.round(frame.querySelector(part)?.getBoundingClientRect().height ?? 0);
+    const words = [
+      ...frame.querySelectorAll("[data-ask-card-head] [data-inbox-snoozed-until] > span"),
+    ];
+    return {
+      lines: [height("[data-pane-head-line]"), height("[data-pane-head-second]")],
+      shown: words
+        .filter((word) => word.getBoundingClientRect().width > 1.5)
+        .map((word) => word.textContent ?? ""),
+    };
+  });
+}
+
+// SLOW(>=2s): one approval seeded, read at three widths with a mouse and with a finger, then snoozed twice and read again.
+test("a snoozed approval with no priority keeps the two lines and the height its head had, and says Snoozed where the whole words do not fit", async ({
+  browser,
+}) => {
+  await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
+  const [, , approval] = await seedTitled(LONG_TITLE, { owned: false, urgency: "blocking" });
+  if (approval === undefined) throw new Error("no approval was seeded");
+  const read = async (check: (at: string, card: Locator, width: number) => Promise<void>) => {
+    for (const pointer of ["mouse", "finger"] as const) {
+      const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+      try {
+        const page = await context.newPage();
+        for (const width of [1024, 1440, 1920]) {
+          await page.setViewportSize({ height: 900, width });
+          const card = await openItem(page, approval, "/?assignee=everyone");
+          await frames(page, 4);
+          await check(`${width} px with a ${pointer}`, card, width);
+        }
+      } finally {
+        await context.close();
+      }
+    }
+  };
+  const before = new Map<string, number[]>();
+  await read(async (at, card) => {
+    before.set(at, (await readSnoozedHead(card)).lines);
+  });
+  const soon = new Date(Date.now() + 13 * 3_600_000 - 60_000).toISOString();
+  for (const [until, whole] of [
+    ["9999-12-31T00:00:00.000Z", /^Snoozed until you clear it$/u],
+    [soon, /^Back in 1[23] hours$/u],
+  ] as const) {
+    await snoozeAsk(approval.row, until);
+    await read(async (at, card, width) => {
+      const place = `${at}, ${until === soon ? "until a time" : "until cleared"}`;
+      const words = card.locator("[data-ask-card-head] [data-inbox-snoozed-until]");
+      await expect(words, `${place}: the whole words`).toContainText(whole.source.slice(1, 8));
+      const { lines, shown } = await readSnoozedHead(card);
+      expect.soft(lines, `${place}: the two lines' heights`).toEqual(before.get(at));
+      if (width === 1920) expect.soft(shown.join(), `${place}: the words drawn`).toMatch(whole);
+      if (width === 1024) {
+        expect.soft(shown, `${place}: the words drawn`).toEqual(["Snoozed"]);
+        await expect
+          .soft(words.locator("[aria-hidden]"), `${place}: the short word's tooltip`)
+          .toHaveAttribute("title", /^Snoozed until /u);
+        await expect
+          .soft(words.locator("span:not([aria-hidden])").first(), `${place}: the words read out`)
+          .toHaveText(whole);
+      }
+      const line = await readControlsLine(card);
+      expect
+        .soft({ clear: line.clear, lines: line.lines }, `${place}: the controls`)
+        .toEqual({ clear: true, lines: 1 });
+    });
+  }
+});
+
+// SLOW(>=2s): a question and a question the reader replied to seeded and snoozed, then each head read at two widths with a mouse and with a finger.
+test("beside Dismiss, and beside Pin in an issue's Threads tab, the snoozed head of a Blocking question with no priority keeps two lines in the narrowest pane, with Un-snooze as its icon", async ({
+  browser,
+}) => {
+  await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
+  const items = await seedTitled(LONG_TITLE, { owned: false, urgency: "blocking" });
+  const [question, , , asked] = items;
+  if (question === undefined || asked === undefined) throw new Error("a question was not seeded");
+  for (const { thread } of [question, asked]) await snoozeAsk(thread, "9999-12-31T00:00:00.000Z");
+  for (const [pointer, height] of [
+    ["mouse", 80],
+    ["finger", 96],
+  ] as const) {
+    const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+    try {
+      const page = await context.newPage();
+      for (const width of [1024, 1280]) {
+        await page.setViewportSize({ height: 900, width });
+        for (const [beside, control] of [
+          ["Dismiss", "[data-inbox-dismiss]"],
+          ["Pin", "[data-card-pin]"],
+        ] as const) {
+          const at = `${width} px with a ${pointer}, beside ${beside}`;
+          const card =
+            beside === "Pin"
+              ? await openInThreadsTab(page, question)
+              : await openItem(page, asked, "/?assignee=everyone");
+          const head = card.locator("[data-ask-card-head]");
+          await expect(head.locator(control), `${at}: ${beside} on the line`).toBeVisible();
+          const back = head.getByRole("button", { name: /^Un-snooze INFRA-\d+/u });
+          await expect(back, `${at}: Un-snooze`).toBeVisible();
+          await frames(page, 4);
+          const { lines, shown } = await readSnoozedHead(card);
+          const row = await readControlsLine(card);
+          expect
+            .soft(
+              {
+                assign: row.assign,
+                clear: row.clear,
+                height: lines[0] + lines[1],
+                rows: row.lines,
+              },
+              `${at}: the head of ${row.names.join(", ")}`
+            )
+            .toEqual({ assign: ["More"], clear: true, height, rows: 1 });
+          expect.soft(shown, `${at}: the snooze's words drawn`).toEqual(["Snoozed"]);
+          const box = await back.boundingBox();
+          expect.soft(box?.width ?? 0, `${at}: Un-snooze's width`).toBeLessThanOrEqual(44);
+          await expect
+            .soft(back, `${at}: Un-snooze's tooltip`)
+            .toHaveAttribute("title", /^Un-snooze INFRA-\d+/u);
+        }
       }
     } finally {
       await context.close();
