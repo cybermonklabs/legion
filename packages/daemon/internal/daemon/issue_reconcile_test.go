@@ -445,8 +445,11 @@ func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T)
 	if got := viewOf(t, rig.w.pool, reconcileRunning); got != want {
 		t.Fatalf("%s after the reconcile = %+v, want it as the delivered event leaves it, %+v", reconcileRunning, got, want)
 	}
-	if listings, rows, _ := rig.client.reads(); listings != 0 || !maps.Equal(rows, map[string]int{reconcileRunning: 1}) {
-		t.Fatalf("the give-up's pass read %d listings and the rows %v, want no listing and %s's row once", listings, rows, reconcileRunning)
+	// The give-up reads its own issue and no listing (R53). The stop of a root reads its row again to
+	// confirm that it is still a root at the read's revision (taskRootIssueAt), so the count of its row
+	// reads is not held here.
+	if listings, rows, _ := rig.client.reads(); listings != 0 || len(rows) != 1 || rows[reconcileRunning] == 0 {
+		t.Fatalf("the give-up's pass read %d listings and the rows %v, want no listing and %s's row alone", listings, rows, reconcileRunning)
 	}
 	rig.client.assertNoWrite(t)
 }
