@@ -10,6 +10,8 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The entry: the claims, the turn outcomes reported to the daemon, the stall watch and the role's skills.
   The daemon client, the claim boot, the phase ops and the phase reminder are pi-shared's.
+  In a plain Lattice pane, the `tool_result` hook asks the launcher's Unix socket to save after every tool that can write.
+  It appends the reported durability and any uncovered data to the tool result, with a two-second limit on waiting for the launcher.
 
 - `agents/`: the one set of task agents Legion's prompts dispatch, for every install and launch; claude-envoy's build converts them for Claude Code.
 

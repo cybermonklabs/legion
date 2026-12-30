@@ -202,7 +202,10 @@ func Run(ctx context.Context, cfg Config) error {
 	for _, m := range managers {
 		m.watchmanSock = sock
 	}
-	lattice := serveLattice(ctx, cfg, os.Getenv(workspace.LatticeServerEnv), latticeProcess{cfg: cfg, guard: pids}, managers[0].log.linef)
+	saveSocket, lattice := serveLattice(ctx, cfg, os.Getenv(workspace.LatticeServerEnv), latticeProcess{cfg: cfg, guard: pids}, managers[0].log.linef)
+	for _, m := range managers {
+		m.latticeSaveSocket = saveSocket
+	}
 	var testPG <-chan struct{}
 	if cfg.TestPostgres {
 		testPG = serveTestPG(ctx, cfg, managers[0].log, pids)
@@ -784,6 +787,7 @@ type manager struct {
 	guard              *pidGuard
 	metadataAddress    string
 	watchmanSock       string
+	latticeSaveSocket  string
 	memoryGuard        *memoryguard.Guard
 	memoryKills        []shimwire.LauncherMemoryKill
 	reportWriter       *shimwire.Writer
@@ -992,6 +996,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	}
 	env = metadataEnv(env, m.metadataAddress)
 	env = watchmanEnv(env, m.watchmanSock)
+	if m.latticeSaveSocket != "" {
+		env = mergeEnv(env, []string{latticeSaveSocketVariable + "=" + m.latticeSaveSocket})
+	}
 	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
 	if command.Agent != nil {
