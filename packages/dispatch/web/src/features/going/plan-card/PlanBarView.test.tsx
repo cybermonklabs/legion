@@ -212,6 +212,32 @@ test("a row taller than the view is scrolled to its end before Enter approves", 
   }
 });
 
+test("a row taller than the view whose middle was never in view stays unseen after a jump to its end, and Enter brings in the middle before it approves", async () => {
+  const bar = openBar();
+  const place = placePlan([100, 900]);
+  try {
+    await planSeen(bar, rowsOf(2));
+    await scrollTo(720);
+    await tick(700, 100);
+    expect(enterHint()).toBe("Enter to see the rest of the plan");
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+    expect(runView().scrollTop).toBe(320);
+    await tick(700, 100);
+    expect(enterHint()).toBe("Enter to see the rest of the plan");
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
+    expect(runView().scrollTop).toBe(640);
+    await tick(700, 100);
+    expect(enterHint()).toBe("Enter to approve");
+    await enter(bar);
+    expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+  } finally {
+    place.restore();
+    bar.restore();
+  }
+});
+
 test("a plan that fits in the view is approved by the first Enter, as before", async () => {
   const bar = openBar();
   const place = placePlan([140, 140, 140], 700);

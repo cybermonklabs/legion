@@ -372,10 +372,12 @@ function focusHint(
   }
 }
 
-interface Marks {
-  readonly bottom: boolean;
-  readonly top: boolean;
+interface Span {
+  readonly from: number;
+  readonly to: number;
 }
+
+type Marks = readonly Span[];
 
 interface Reading {
   marks: Map<number, Marks>;
@@ -411,11 +413,26 @@ function rowOf(element: HTMLElement): number {
   return Number(element.getAttribute("data-plan-row"));
 }
 
-function seen(marks: Marks | undefined): boolean {
-  return marks?.top === true && marks.bottom;
+function seen(marks: Marks | undefined, height: number): boolean {
+  return marks?.some((span) => span.from <= 1 && span.to >= height - 1) === true;
 }
 
-const WHOLE: Marks = { bottom: true, top: true };
+const WHOLE: Marks = [{ from: Number.NEGATIVE_INFINITY, to: Number.POSITIVE_INFINITY }];
+
+const NONE: Marks = [];
+
+function withSpan(marks: Marks, from: number, to: number): Marks {
+  if (to <= from) return marks;
+  const apart = marks.filter((span) => span.to < from - 1 || span.from > to + 1);
+  const joined = marks.filter((span) => !apart.includes(span));
+  return [
+    ...apart,
+    {
+      from: Math.min(from, ...joined.map((span) => span.from)),
+      to: Math.max(to, ...joined.map((span) => span.to)),
+    },
+  ];
+}
 
 function fitsIn(place: PlanView, at: DOMRect): boolean {
   return at.bottom - at.top <= place.bottom - place.top + 1;
@@ -435,18 +452,20 @@ function markRows(view: HTMLElement, marks: Map<number, Marks>): Looked {
   let fresh = false;
   for (const element of place.rows) {
     const at = element.getBoundingClientRect();
-    const was = marks.get(rowOf(element));
+    const height = at.bottom - at.top;
+    const was = marks.get(rowOf(element)) ?? NONE;
     const now = fitsIn(place, at)
-      ? seen(was) || (shows(at.top) && shows(at.bottom))
+      ? seen(was, height) || (shows(at.top) && shows(at.bottom))
         ? WHOLE
-        : (was ?? { bottom: false, top: false })
-      : {
-          bottom: was?.bottom === true || shows(at.bottom),
-          top: was?.top === true || shows(at.top),
-        };
+        : was
+      : withSpan(
+          was,
+          Math.max(place.top, at.top) - at.top,
+          Math.min(place.bottom, at.bottom) - at.top
+        );
     marks.set(rowOf(element), now);
-    if (seen(now)) count += 1;
-    if (seen(now) && !seen(was)) fresh = true;
+    if (seen(now, height)) count += 1;
+    if (seen(now, height) && !seen(was, height)) fresh = true;
   }
   const read = count === place.rows.length ? "all" : count === 0 ? "none" : "some";
   return { drawn: place.key, fresh, read };
@@ -460,20 +479,24 @@ function lineOf(element: HTMLElement): number {
 function readOn(view: HTMLElement, marks: Map<number, Marks>): boolean {
   const { read } = markRows(view, marks);
   const place = planView(view);
-  const next = place?.rows.find((element) => !seen(marks.get(rowOf(element))));
+  const next = place?.rows.find((element) => {
+    const at = element.getBoundingClientRect();
+    return !seen(marks.get(rowOf(element)), at.bottom - at.top);
+  });
   if (place === undefined || next === undefined || read === "all") return false;
   const at = next.getBoundingClientRect();
   const line = lineOf(view);
   const room = place.bottom - place.top;
-  if (fitsIn(place, at) || marks.get(rowOf(next))?.top !== true) {
+  const head = marks.get(rowOf(next))?.find((span) => span.from <= 1);
+  if (fitsIn(place, at) || head === undefined) {
     const fromStart = read === "none" && place.start > place.top && place.start < at.top;
     const kept = Math.max(0, Math.min(line, room - (at.bottom - at.top)));
     view.scrollTop += fromStart ? place.start - place.top : at.top - place.top - kept;
     return true;
   }
-  const page = Math.max(room - line, line);
-  view.scrollTop +=
-    at.bottom > place.bottom ? Math.min(at.bottom - place.bottom, page) : at.bottom - place.bottom;
+  const kept = Math.max(0, Math.min(line, room - line));
+  const step = at.top + head.to - place.top - kept;
+  view.scrollTop += step > 0 ? Math.min(step, Math.max(at.bottom - place.bottom, 0)) : step;
   return true;
 }
 

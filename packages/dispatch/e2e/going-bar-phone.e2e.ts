@@ -145,10 +145,32 @@ interface Reading {
   readonly unseen: () => string | undefined;
 }
 
+interface Span {
+  readonly from: number;
+  readonly to: number;
+}
+
+const WHOLE: readonly Span[] = [{ from: Number.NEGATIVE_INFINITY, to: Number.POSITIVE_INFINITY }];
+
+function withSpan(marks: readonly Span[], from: number, to: number): readonly Span[] {
+  if (to <= from) return marks;
+  const apart = marks.filter((span) => span.to < from - 1 || span.from > to + 1);
+  const joined = marks.filter((span) => !apart.includes(span));
+  return [
+    ...apart,
+    {
+      from: Math.min(from, ...joined.map((span) => span.from)),
+      to: Math.max(to, ...joined.map((span) => span.to)),
+    },
+  ];
+}
+
 function readingOf(card: Locator): Reading {
-  const marks = new Map<string, { bottom: boolean; top: boolean }>();
+  const marks = new Map<string, readonly Span[]>();
+  const heights = new Map<string, number>();
   let ids: readonly string[] = [];
-  const seen = (id: string) => marks.get(id)?.top === true && marks.get(id)?.bottom === true;
+  const seen = (id: string) =>
+    (marks.get(id) ?? []).some((span) => span.from <= 1 && span.to >= (heights.get(id) ?? 0) - 1);
   return {
     look: async () => {
       const spots = await card.evaluate((view) => {
@@ -169,18 +191,20 @@ function readingOf(card: Locator): Reading {
       const room = spots.bottom - spots.top;
       ids = spots.rows.map((row) => row.id);
       for (const row of spots.rows) {
-        const was = marks.get(row.id);
-        const whole = shows(row.top) && shows(row.bottom);
+        const height = row.bottom - row.top;
+        heights.set(row.id, height);
+        const was = marks.get(row.id) ?? [];
         marks.set(
           row.id,
-          row.bottom - row.top <= room + 1
-            ? seen(row.id) || whole
-              ? { bottom: true, top: true }
-              : (was ?? { bottom: false, top: false })
-            : {
-                bottom: was?.bottom === true || shows(row.bottom),
-                top: was?.top === true || shows(row.top),
-              }
+          height <= room + 1
+            ? seen(row.id) || (shows(row.top) && shows(row.bottom))
+              ? WHOLE
+              : was
+            : withSpan(
+                was,
+                Math.max(spots.top, row.top) - row.top,
+                Math.min(spots.bottom, row.bottom) - row.top
+              )
         );
       }
       return spots;
