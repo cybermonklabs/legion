@@ -245,18 +245,19 @@ export const ConversationTab = memo(function ConversationTab({
     },
   });
   const { actionFailure } = commentActions;
+  const refusedAsDecided = actionFailure?.decided === true ? actionFailure.id : undefined;
   const shown = useMemo(
     () =>
       reached.filter(
         (conversation) =>
           matchesFilter(conversation, filter) ||
           (conversation.kind === "comment" &&
-            (conversation.root.id === actionFailure?.id ||
+            (conversation.root.id === refusedAsDecided ||
               openThreads.has(conversation.root.id) ||
               phone.holds(conversation.root.id) ||
               heldCardReplies.some((held) => held.request.replyTo?.id === conversation.root.id)))
       ),
-    [actionFailure, filter, heldCardReplies, openThreads, phone.holds, reached]
+    [filter, heldCardReplies, openThreads, phone.holds, reached, refusedAsDecided]
   );
   const [drawnFocus, setDrawnFocus] = useState<string>();
   const unreadCount = shown.filter((conversation) => isUnread(conversation.at, unreadFrom)).length;

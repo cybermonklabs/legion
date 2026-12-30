@@ -92,8 +92,7 @@ test.each([
       expect(failure()).toBeUndefined();
 
       press.mockRejectedValue(new ApiError(403, { code: "FORBIDDEN", error: "not your thread" }));
-      act(() => hook.result.current.mutateItem({ id: "thread", kind }));
-      await tick(1_000);
+      await act(async () => hook.result.current.mutateItem({ id: "thread", kind }));
       expect(failure()).toEqual({ id: "thread", message: "not your thread", retryable: true });
     } finally {
       hook.unmount();

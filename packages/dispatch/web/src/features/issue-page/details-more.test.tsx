@@ -1748,7 +1748,7 @@ test("on a closed issue a comment's facts draw no Resolve, Reopen, Accept, Rejec
 
 const REPLACED = { accepted: null, replace_with: "the drafts store" };
 
-test("an Accept refused because the suggestion was already decided takes Accept and Reject away at once and reads the comments again", async () => {
+test("an Accept refused because the suggestion was already decided takes Accept, Reject and Resolve away until a new read shows the decision", async () => {
   const suggestion = bobsComment("comment-7", {
     anchor: HELD_ANCHOR,
     suggestion: REPLACED,
@@ -1766,14 +1766,14 @@ test("an Accept refused because the suggestion was already decided takes Accept 
     expect(facts.control(CONTROL_LABELS.accept)).toBeNull();
     expect(facts.control(CONTROL_LABELS.reject)).toBeNull();
     expect(facts.control(CONTROL_LABELS.retry)).toBeNull();
-    expect(facts.control(CONTROL_LABELS.resolve)).toHaveFocus();
+    expect(facts.control(CONTROL_LABELS.resolve)).toBeNull();
+    expect(facts.control(CONTROL_LABELS.pin)).toHaveFocus();
 
-    await act(async () =>
-      reread.resolve([
-        { ...suggestion, resolved: true, suggestion: { ...REPLACED, accepted: false } },
-      ])
-    );
+    const rejected = { ...suggestion, suggestion: { ...REPLACED, accepted: false } };
+    await act(async () => reread.resolve([{ ...rejected, resolved: true }]));
     await waitFor(() => expect(facts.control(CONTROL_LABELS.reopen_thread)).not.toBeNull());
+    facts.read({ ...rejected, resolved: false });
+    expect(facts.control(CONTROL_LABELS.resolve)).not.toBeNull();
     expect(listComments).toHaveBeenCalledTimes(1);
     expect(acceptComment).toHaveBeenCalledTimes(1);
   } finally {

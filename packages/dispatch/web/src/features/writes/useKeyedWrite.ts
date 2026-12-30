@@ -10,6 +10,7 @@ import {
   useMutation,
 } from "@tanstack/react-query";
 import {
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -284,6 +285,17 @@ export function useRefusalOfSubject<TVariables>(
     if (gone) reset();
   }, [gone, reset]);
   return write.isError && !gone;
+}
+
+export function useDrawn<T>(shown: T): RefObject<T | undefined> {
+  const drawn = useRef<T | undefined>(undefined);
+  useLayoutEffect(() => {
+    drawn.current = shown;
+    return () => {
+      drawn.current = undefined;
+    };
+  }, [shown]);
+  return drawn;
 }
 
 function pressCallbacks<TData, TVariables, TContext>(

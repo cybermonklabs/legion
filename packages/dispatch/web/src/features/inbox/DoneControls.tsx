@@ -10,7 +10,7 @@ import {
   useRef,
 } from "react";
 
-import { agreementRequest } from "../../api/client";
+import { agreementRequest, apiErrorCodeIn } from "../../api/client";
 import type { Result } from "../../api/paths";
 import { myAgreementsKey } from "../../api/queries";
 import type { MyAnswerRow, MyAnswerToken } from "../../api/types";
@@ -27,7 +27,7 @@ import {
 } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { AgentName } from "../refs/AgentName";
-import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
+import { refusedNote, useDrawn, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import {
   answeredThroughApproveToken,
   handledWord,
@@ -110,18 +110,16 @@ interface AgreePress {
   readonly eventId: number;
 }
 
+const replacedRefusals = new Set(["ANSWER_NOT_CURRENT"]);
+
+const answerReplaced = (refusal: unknown) => apiErrorCodeIn(refusal, replacedRefusals);
+
 function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }): ReactNode {
   const view = useContext(DoneViewContext);
   const queryClient = useQueryClient();
-  const drawn = useRef(false);
-  useLayoutEffect(() => {
-    drawn.current = true;
-    return () => {
-      drawn.current = false;
-    };
-  }, []);
+  const drawn = useDrawn(answer.event_id);
   const write = useKeyedWrite<Result<"/api/v1/asks/{id}/agreement", "put">, AgreePress>({
-    inline: () => drawn.current,
+    inline: (press, refusal) => drawn.current === press.eventId && !answerReplaced(refusal),
     label: (press) => (press.agreed ? "Answer agreed" : "Agree taken off"),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: myAgreementsKey }),
     request: (press) =>
@@ -130,7 +128,7 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
   });
   const stood = view?.marks.byEvent.get(answer.event_id)?.current === true;
   const pressedHere = (sent: AgreePress) => sent.eventId === answer.event_id;
-  const refused = useRefusalOfSubject(write, pressedHere);
+  const refused = useRefusalOfSubject(write, pressedHere) && !answerReplaced(write.error);
   const out = write.isPending ? write.variables : undefined;
   const agreed = out !== undefined && pressedHere(out) ? out.agreed : stood;
   const earlierOut = out !== undefined && !pressedHere(out);
