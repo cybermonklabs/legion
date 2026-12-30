@@ -7,6 +7,7 @@ import (
 	"iter"
 	"maps"
 	"slices"
+	"sort"
 
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/parser"
@@ -96,6 +97,27 @@ type goldmarkLinkParser interface {
 
 var imageNestingKey = parser.NewContextKey()
 
+type lineSeeker struct {
+	gmtext.Reader
+	lines *gmtext.Segments
+}
+
+func (r lineSeeker) Value(segment gmtext.Segment) []byte {
+	lines, source := r.lines.Sliced(0, r.lines.Len()), r.Source()
+	first := sort.Search(len(lines), func(index int) bool { return lines[index].Start > segment.Start }) - 1
+	value := make([]byte, 0, segment.Stop-segment.Start+1)
+	for _, line := range lines[first:] {
+		value = line.ConcatPadding(value)
+		if start, stop := max(segment.Start, line.Start), min(segment.Stop, line.Stop); start < stop {
+			value = append(value, source[start:stop]...)
+		}
+		if line.Stop > segment.Stop {
+			break
+		}
+	}
+	return value
+}
+
 func (p imageNesting) Parse(parent ast.Node, block gmtext.Reader, pc parser.Context) ast.Node {
 	if line, _ := block.PeekLine(); line[0] != ']' {
 		node := p.goldmarkLinkParser.Parse(parent, block, pc)
@@ -107,7 +129,7 @@ func (p imageNesting) Parse(parent ast.Node, block gmtext.Reader, pc parser.Cont
 	}
 	delimiters, _ := pc.Get(delimitersKey).(*delimiterList)
 	bottom, open := delimiters.closeLabel()
-	node := p.goldmarkLinkParser.Parse(parent, block, pc)
+	node := p.goldmarkLinkParser.Parse(parent, lineSeeker{Reader: block, lines: parent.Lines()}, pc)
 	switch node.(type) {
 	case nil:
 		mergeTrailingText(parent)
