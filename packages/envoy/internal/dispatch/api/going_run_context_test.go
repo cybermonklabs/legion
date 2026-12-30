@@ -208,10 +208,11 @@ func TestThePlannerKeepsTheSelectedTextOnlyWhereThePersonMayReadBlocksThatHoldIt
 		if len(states) == 0 {
 			t.Fatalf("%s: the planner asked the model nothing", name)
 		}
+		shown := false
 		for _, state := range states {
 			var given struct {
 				Text   *string `json:"selected_text"`
-				Blocks []struct {
+				Blocks *[]struct {
 					Ref  string `json:"ref"`
 					Text string `json:"text"`
 				} `json:"selected_blocks"`
@@ -220,15 +221,18 @@ func TestThePlannerKeepsTheSelectedTextOnlyWhereThePersonMayReadBlocksThatHoldIt
 				t.Fatal(err)
 			}
 			var read []string
-			for _, block := range given.Blocks {
-				read = append(read, block.Ref)
+			if given.Blocks != nil {
+				shown = true
+				for _, block := range *given.Blocks {
+					read = append(read, block.Ref)
+				}
 			}
 			switch {
 			case tc.kept == "" && given.Text != nil:
 				t.Errorf("%s: the planner was shown the selected text %q, want none", name, *given.Text)
-			case tc.kept != "" && (given.Text == nil || *given.Text != tc.kept):
+			case tc.kept != "" && given.Blocks != nil && (given.Text == nil || *given.Text != tc.kept):
 				t.Errorf("%s: the planner was shown %s, want the selected text %q", name, state, tc.kept)
-			case !slices.Equal(read, tc.read):
+			case given.Blocks != nil && !slices.Equal(read, tc.read):
 				t.Errorf("%s: the planner was shown the blocks %q, want %q", name, read, tc.read)
 			case strings.Contains(state, "vault opens"):
 				t.Errorf("%s: the planner was shown %s, which tells of %s that alice cannot read", name, state, vault.Key)
@@ -236,6 +240,9 @@ func TestThePlannerKeepsTheSelectedTextOnlyWhereThePersonMayReadBlocksThatHoldIt
 				continue
 			}
 			break
+		}
+		if !shown {
+			t.Errorf("%s: no judgment showed the selected blocks:\n%s", name, strings.Join(states, "\n"))
 		}
 	}
 }
