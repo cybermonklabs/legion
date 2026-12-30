@@ -1,0 +1,307 @@
+import { expect, test } from "bun:test"
+import { addCardMarks, readCardMarks } from "@legion/envoy-client/host/card-correlation"
+import { until } from "@legion/test-fixtures/wait"
+import { MOD_MIN_CLAUDE_VERSION, MOD_TURN_PROMPT_CLAUDE_VERSION } from "../hooks/mod-protocol"
+import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
+import { attributeModRow } from "../src/envoy-channel-server"
+
+const cardOf = (mark: string): string => `envoy:\n  mark: ${mark}\n  id: event`
+
+const settled = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+function host() {
+  let appends = 0
+  const releasedRows: Readonly<Record<string, unknown>> = {
+    "message:session:event": { as: "row", uuid: "old-private-record" },
+  }
+  const engine: WriterHost = {
+    async append({ message }) {
+      appends++
+      return { uuid: `row-${appends}`, message }
+    },
+    async submit({ text }) {
+      return { text }
+    },
+    rowStands: async () => undefined,
+    async storeGet(key) {
+      return releasedRows[key]
+    },
+    async storeSet() {
+      throw new Error("the records remember this message")
+    },
+    storeDelete: async () => undefined,
+    storeKeys: async () => [],
+  }
+  return { engine, appends: () => appends }
+}
+
+test("a restarted mod never answers a delivery from its private repeat store", async () => {
+  const f = host()
+  const writer = createMessageWriter({
+    claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
+    engine: () => f.engine,
+    send: () => undefined,
+    sleep: async () => new Promise(() => undefined),
+    sessionId: () => "session",
+    isSessionOver: async () => false,
+    attribute: async () => ({ saved: true }),
+  })
+  writer.turnStarted("busy")
+  const result = await writer.writeOnce(f.engine, "event", {
+    content: [{ type: "text", text: cardOf("mark") }],
+    message: { kind: "card", text: cardOf("mark") },
+    recordName: "mark",
+  })
+  expect(result).toEqual({ as: "row", uuid: "row-1", waits: true })
+  expect(f.appends()).toBe(1)
+})
+
+test("two messages under one event id both enter a running turn, and the row that today's release stored for it is still named", async () => {
+  const f = host()
+  const writer = createMessageWriter({
+    claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
+    engine: () => f.engine,
+    send: () => undefined,
+    sleep: async () => new Promise(() => undefined),
+    sessionId: () => "session",
+    isSessionOver: async () => false,
+    attribute: async () => ({ saved: true }),
+  })
+  writer.turnStarted("busy")
+  const write = (mark: string) =>
+    writer.writeOnce(f.engine, "event", {
+      content: [{ type: "text", text: cardOf(mark) }],
+      message: { kind: "card", text: cardOf(mark) },
+      recordName: mark,
+    })
+  expect(await write("of-a-session")).toEqual({ as: "row", uuid: "row-1", waits: true })
+  expect(await write("of-Dispatch")).toEqual({ as: "row", uuid: "row-2", waits: true })
+  expect(await write("of-a-session")).toEqual({ as: "row", uuid: "row-1", waits: true })
+  expect(f.appends()).toBe(2)
+  expect(await writer.recordedRow(f.engine, "event")).toBe("old-private-record")
+})
+
+test("one event by two routes enters a running turn once, though its cards have other keys", async () => {
+  const f = host()
+  const writer = createMessageWriter({
+    claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
+    engine: () => f.engine,
+    send: () => undefined,
+    sleep: async () => new Promise(() => undefined),
+    sessionId: () => "session",
+    isSessionOver: async () => false,
+    attribute: async () => ({ saved: true }),
+  })
+  writer.turnStarted("busy")
+  const write = (source: string, dedupeKey: string) => {
+    const text = addCardMarks(
+      "envoy:\n  id: event\n  from: github\n  summary: the build is green",
+      { sessionId: "session", source, eventId: "event", dedupeKey },
+      "secret",
+    )
+    const recordName = readCardMarks(text)?.[0]
+    if (recordName === undefined) throw new Error("the card carries no mark")
+    return writer.writeOnce(f.engine, "event", {
+      content: [{ type: "text", text }],
+      message: { kind: "card", text },
+      recordName,
+    })
+  }
+  expect(await write("dispatch", "issue.CORE-1.c1")).toEqual({
+    as: "row",
+    uuid: "row-1",
+    waits: true,
+  })
+  expect(await write("dispatch", "agent.session.c1")).toEqual({
+    as: "row",
+    uuid: "row-1",
+    waits: true,
+  })
+  expect(await write("github", "issue.CORE-1.c1")).toEqual({
+    as: "row",
+    uuid: "row-2",
+    waits: true,
+  })
+  expect(f.appends()).toBe(2)
+})
+
+test.each(["idle", "in a turn"] as const)(
+  "a person's prompt whose row Claude Code refuses, sent to a session %s, waits and comes again as one row",
+  async (session) => {
+    const f = host()
+    const read: string[] = []
+    const writer = createMessageWriter({
+      claudeVersion: () => MOD_TURN_PROMPT_CLAUDE_VERSION,
+      engine: () => f.engine,
+      send: (event) => {
+        if (event.kind === "rows-read") read.push(...event.uuids)
+      },
+      sleep: async () => new Promise(() => undefined),
+      sessionId: () => "session",
+      isSessionOver: async () => false,
+      attribute: async () => ({ saved: true }),
+    })
+    const content = [{ type: "text", text: "words" }]
+    const write = () =>
+      writer.writeOnce(f.engine, "event", {
+        eventId: "event",
+        content,
+        attributionToken: "owned",
+        message: { kind: "person", messageId: "person", text: "words" },
+      })
+    if (session === "in a turn") writer.turnStarted("earlier")
+    const written = write()
+    await settled()
+    const claim = writer.claimRow(content)
+    if (claim === undefined) throw new Error("the prompt's row was not claimed")
+    writer.rowRefused(claim)
+    expect(await written).toEqual({ as: "prompt", waits: true })
+    await settled()
+    expect(writer.unread()).toEqual(["person"])
+
+    writer.turnStarted("busy")
+    expect(await write()).toEqual({ as: "prompt", waits: true })
+    writer.stepRequested()
+    await settled()
+    expect(f.appends()).toBe(1)
+    expect(await write()).toEqual({ as: "row", uuid: "row-1", waits: true })
+    expect(read).toEqual([])
+    writer.stepRequested()
+    expect(read).toEqual(["row-1"])
+    expect(f.appends()).toBe(1)
+  },
+)
+
+test.each([
+  ["with a record is read only by the next request", "mark", []],
+  ["without one is read at once", undefined, ["row-1"]],
+] as const)(
+  "after an Escape, a card %s, though its row stands in the conversation",
+  async (_, recordName, readAtOnce) => {
+    const text = cardOf("mark")
+    const f = host()
+    const engine: WriterHost = {
+      ...f.engine,
+      rowStands: async () => true,
+      storeGet: async () => undefined,
+      storeSet: async () => undefined,
+    }
+    const read: string[] = []
+    const writer = createMessageWriter({
+      claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
+      engine: () => engine,
+      send: (event) => {
+        if (event.kind === "rows-read") read.push(...event.uuids)
+      },
+      sleep: async () => new Promise(() => undefined),
+      sessionId: () => "session",
+      isSessionOver: async () => false,
+      attribute: async () => ({ saved: true }),
+    })
+    writer.turnStarted("busy")
+    writer.stepRequested()
+    await writer.writeOnce(engine, "event", {
+      content: [{ type: "text", text }],
+      message: { kind: "card", text },
+      ...(recordName === undefined ? {} : { recordName }),
+    })
+    writer.responded()
+    await writer.turnEnded("busy", "aborted")
+    expect(read).toEqual([...readAtOnce])
+
+    writer.turnStarted("next")
+    writer.stepRequested()
+    expect(read).toEqual(["row-1"])
+  },
+)
+
+test("an event is written again once its conversation was left, since only the stored rows come back", async () => {
+  const f = host()
+  const held = Promise.withResolvers<void>()
+  const engine: WriterHost = {
+    ...f.engine,
+    async append(input) {
+      const row = await f.engine.append(input)
+      if (f.appends() === 2) await held.promise
+      return row
+    },
+  }
+  const writer = createMessageWriter({
+    claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
+    engine: () => engine,
+    send: () => undefined,
+    sleep: async () => new Promise(() => undefined),
+    sessionId: () => "session",
+    isSessionOver: async () => false,
+    attribute: async () => ({ saved: true }),
+  })
+  const write = (eventId: string) =>
+    writer.writeOnce(engine, eventId, {
+      content: [{ type: "text", text: eventId }],
+      attributionToken: eventId,
+      message: { kind: "person", messageId: eventId, text: eventId },
+    })
+  writer.turnStarted("busy")
+  expect(await write("earlier")).toEqual({ as: "row", uuid: "row-1", waits: true })
+  expect(await write("earlier")).toEqual({ as: "row", uuid: "row-1", waits: true })
+  const leaving = write("leaving")
+  await until("the append that the conversation's end finds under way", () => f.appends() === 2)
+  writer.sessionEnded()
+  held.resolve()
+  expect(await leaving).toEqual({ as: "row", uuid: "row-2", waits: true })
+  writer.turnStarted("busy again")
+  expect(await write("earlier")).toEqual({ as: "row", uuid: "row-3", waits: true })
+  expect(await write("leaving")).toEqual({ as: "row", uuid: "row-4", waits: true })
+})
+
+const before = {
+  token: "owned",
+  uuid: "row-1",
+  door: "prompt",
+  submitted: false,
+  phase: "before-next",
+} as const
+
+function attributing(
+  attribute: () => Promise<string | undefined>,
+  options: { readonly warned?: string[] } = {},
+) {
+  return {
+    attribute,
+    warn: (text: string) => {
+      options.warned?.push(text)
+    },
+  }
+}
+
+test("a row is answered saved only when its message was found and its save finished", async () => {
+  const warned: string[] = []
+  expect(
+    await attributeModRow(
+      before,
+      attributing(async () => "message-1"),
+    ),
+  ).toEqual({
+    saved: true,
+  })
+  expect(
+    await attributeModRow(
+      before,
+      attributing(async () => undefined, { warned }),
+    ),
+  ).toEqual({
+    saved: false,
+  })
+  expect(warned).toEqual([])
+  const failing = async (): Promise<never> => {
+    throw new Error("no space left")
+  }
+  expect(await attributeModRow(before, attributing(failing, { warned }))).toEqual({ saved: false })
+  expect(
+    await attributeModRow(
+      { token: "owned", door: "note", phase: "before-write" },
+      attributing(failing),
+    ),
+  ).toEqual({ saved: false, ended: true })
+  expect(warned).toEqual([expect.stringContaining("no space left")])
+})
