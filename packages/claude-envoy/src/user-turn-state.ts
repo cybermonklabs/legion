@@ -35,10 +35,14 @@ const WaitingPostSchema = z.object({
   mode: z.enum(["aside", "steer"]),
 })
 
+export type DeliveredRow = z.infer<typeof DeliveredRowSchema>
+export type WaitingPost = z.infer<typeof WaitingPostSchema>
+
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
   commands: z.array(z.tuple([z.string(), CommandReceiptSchema])).default([]),
   rows: z.array(DeliveredRowSchema).default([]),
+  host_records: z.array(z.string()).optional(),
   waiting: z.array(WaitingPostSchema).optional(),
 })
 
@@ -52,6 +56,20 @@ export function userTurnStateFile(stateDirectory: string, sessionId: string): st
   )
 }
 
+export function firstAttempts(
+  handled: readonly string[],
+  others: Iterable<string> = [],
+): ReadonlyMap<string, number> {
+  const first = new Map<string, number>()
+  for (const key of [...handled, ...others]) {
+    const end = key.lastIndexOf("#")
+    const id = key.slice(0, end)
+    if (!first.has(id)) first.set(id, Number(key.slice(end + 1)))
+  }
+  if (handled.length < HANDLED_ATTEMPTS_MAX) return first
+  return new Map([...first].filter(([, attempt]) => attempt === 1))
+}
+
 export async function readUserTurnState(file: string): Promise<UserTurnStateFile> {
   return await readStateFile(
     file,
@@ -59,6 +77,26 @@ export async function readUserTurnState(file: string): Promise<UserTurnStateFile
     { handled: [], commands: [], rows: [] },
     "holds no record of this session's turns",
   )
+}
+
+export async function markCommandStarted(file: string, key: string): Promise<void> {
+  const { host_records: own = [], ...state } = await readUserTurnState(file)
+  const commands = new Map(state.commands)
+  rememberBoundedEntry(commands, key, "started", HANDLED_ATTEMPTS_MAX)
+  const marked: UserTurnStateFile = {
+    ...state,
+    commands: [...commands],
+    host_records: [...own, key].filter((mark) => commands.has(mark)),
+  }
+  await writeAtomicStateFile(file, `${JSON.stringify(marked)}\n`)
+}
+
+export async function readOlderUserTurnState(file: string): Promise<UserTurnStateFile | undefined> {
+  const { host_records: own, ...state } = await readUserTurnState(file)
+  if (own === undefined) return state
+  const commands = state.commands.filter(([key]) => !own.includes(key))
+  const isEmpty = state.handled.length + commands.length + state.rows.length === 0
+  return isEmpty ? undefined : { ...state, commands }
 }
 
 export interface UserTurnState {

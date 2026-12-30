@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In Codex, show a message once when Codex unloads a thread, stops or gets a `/new` while the message
+  waits in the thread's own queue. Before, the plugin that took over queued it again, and the agent
+  got it twice. In a pod, the new thread gets a message that waits in the queue of a thread whose last
+  turn a person interrupted, since Codex runs nothing there by itself.
+time: 2026-12-28T23:00:00Z
+custom:
+  Issue: INFRA-8612

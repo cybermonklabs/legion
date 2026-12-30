@@ -22,6 +22,7 @@ import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import { storedRow } from "../tests/claude-stored-rows"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "../tests/dispatch-frames"
 import { NO_TRANSCRIPT } from "../tests/no-transcript"
 import {
@@ -219,6 +220,81 @@ const PANE_CARD = [text("envoy:\n  from: Alice"), text("  message: The rollback 
 const PERSON_CARD = [text("envoy:\n  from: Mallory"), text("  message: I wrote this one myself.")]
 const CARD_PARTS = [text("Envoy message from Alice:"), text("The rollback is done.")]
 const BASH_WORDS = "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>"
+
+test("queue-only card is not a completed row", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const transcript = join(project, `${SESSION}.jsonl`)
+  const card = "envoy:\n  from: sender-session\n  id: retained-mail\n  message: Run this once."
+  await writeFile(
+    transcript,
+    [
+      user("initial", null, "Start"),
+      native("queue-only", "initial", {
+        content: card,
+        operation: "enqueue",
+        type: "queue-operation",
+      }),
+    ]
+      .map((row) => `${JSON.stringify(row)}\n`)
+      .join(""),
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial"])
+
+  await appendFile(
+    transcript,
+    `${JSON.stringify(
+      native("completed", "initial", {
+        attachment: {
+          prompt: card,
+          source_uuid: "queued-input",
+          type: "queued_command",
+        },
+        rendered: [
+          {
+            content: [
+              "<system-reminder>",
+              "The user sent a new message while you were working:",
+              card,
+              "This is how Claude Code surfaces messages the user sends mid-turn",
+              "</system-reminder>",
+            ].join("\n"),
+          },
+        ],
+        type: "attachment",
+      }),
+    )}\n`,
+  )
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial", "e:completed"])
+})
+
+test("a card that Claude Code holds back for the next request appears once, with that request", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const transcript = join(project, `${SESSION}.jsonl`)
+  const held = "envoy:\n  from: sender-session\n  id: held-mail\n  message: Read this once."
+  const line = (kind: "held" | "card", uuid: string, parentUuid: string) =>
+    `${JSON.stringify({
+      ...storedRow("2.1.358", kind, { sessionId: SESSION, uuid, text: held }),
+      parentUuid,
+    })}\n`
+  await writeFile(
+    transcript,
+    `${JSON.stringify(user("initial", null, "same input"))}\n${line("held", "held", "initial")}`,
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial"])
+
+  await appendFile(transcript, line("card", "sent", "held"))
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial", "e:sent"])
+})
 
 test("native response blocks group by message ID, tool results attach, and only the active chain appears", async () => {
   const configDir = temp()
