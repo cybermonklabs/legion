@@ -138,6 +138,7 @@ func (p copyProgress) requireScrubIdentity(ctx context.Context, opts copyOptions
 		return fmt.Errorf("decode the privacy rules of copy %q: %w", p.copyID, err)
 	}
 	var others []string
+	remedy := restore
 	if held.Rules != want.Rules {
 		others = append(others, "privacy rules")
 	}
@@ -145,9 +146,10 @@ func (p copyProgress) requireScrubIdentity(ctx context.Context, opts copyOptions
 		others = append(others, "-scrub-seed")
 	} else if (opts.PrivateProjects != nil || !opts.CheckComplete) && held.PrivateProjects != want.PrivateProjects {
 		others = append(others, "-private-projects")
+		remedy = "names that a scrub replaced cannot be classified again, and the same dump still calls the project public: " + closedProjectsRemedy + ", which is copied under a new copy id"
 	}
 	if len(others) > 0 {
-		return fmt.Errorf("copy %q was scrubbed with other %s; %s", p.copyID, strings.Join(others, " and other "), restore)
+		return fmt.Errorf("copy %q was scrubbed with other %s; %s", p.copyID, strings.Join(others, " and other "), remedy)
 	}
 	return nil
 }
