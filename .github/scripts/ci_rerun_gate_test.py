@@ -989,6 +989,14 @@ class InfrastructureTest(unittest.TestCase):
                 given = gate.decide(jobs, attempt, RUNNER, read_from({1: log}))
                 self.assertIn(f"but line {number} of its log shows a failure outside the build", given.message)
 
+    def test_a_line_keeps_its_number_past_blank_lines(self):
+        # A step's log holds a line for each empty line of output, with only its timestamp, and real step logs hold
+        # thousands. The gate skips them when it reads, and still names a line by its number in the log.
+        jobs, attempt, _, _ = CASES["exit 124 when the tests ran out of time"]
+        log = step_log(124, PROGRESS, "", "  ", REMOTE, SUMMARY, TERM)
+        given = gate.decide(jobs, attempt, RUNNER, read_from({1: log}))
+        self.assertIn(f"but line {line_of(log, REMOTE)} of its log shows a failure outside the build", given.message)
+
     def test_a_re_run_after_every_test_passed_says_so(self):
         given = verdict("exit 124 when the build ran out of time after every test passed")
         self.assertEqual(given, gate.Verdict(False, 'Attempt 1 of this job ran out of time in "Build and test" at 3592 s, but '
