@@ -1157,6 +1157,12 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
 });
 
 // SLOW(>=2s): it seeds an issue and loads its Threads tab.
+declare global {
+  interface Window {
+    zz: string[];
+  }
+}
+let zzPage: Page | undefined;
 test("Shift+S that folds the focused filter chip away moves the focus to +1 more, and the next one back to the chip @webkit @firefox", async ({
   browser,
 }) => {
@@ -1166,9 +1172,52 @@ test("Shift+S that folds the focused filter chip away moves the focus to +1 more
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.addInitScript(() => localStorage.setItem("dispatch.shell.sidebar:alice", "hidden"));
+    await page.addInitScript(() => {
+      localStorage.setItem("dispatch.shell.sidebar:alice", "hidden");
+      window.zz = [];
+      const say = (words: string) => window.zz.push(`${performance.now().toFixed(0).padStart(6)} ${words}`);
+      const frame = window.requestAnimationFrame.bind(window);
+      let asked = 0;
+      window.requestAnimationFrame = (run) => {
+        asked += 1;
+        const id = asked;
+        say(`asks frame ${id}`);
+        return frame((at) => {
+          say(`gets frame ${id}`);
+          run(at);
+        });
+      };
+      const later = window.setTimeout.bind(window);
+      window.setTimeout = ((run: () => void, ms?: number, ...rest: unknown[]) =>
+        later(
+          () => {
+            if (ms === 100) say("100 ms timer runs");
+            run();
+          },
+          ms,
+          ...rest
+        )) as typeof window.setTimeout;
+      const Native = window.ResizeObserver;
+      window.ResizeObserver = class extends Native {
+        constructor(report: ResizeObserverCallback) {
+          super((entries, observer) => {
+            const strip = entries.find((entry) => entry.target.querySelector("[data-chip-strip]"));
+            if (strip) say(`size report of the row or its box: ${strip.contentRect.width}`);
+            report(entries, observer);
+          });
+        }
+      };
+      for (const kind of ["keydown", "focusin", "focusout"]) {
+        document.addEventListener(
+          kind,
+          (event) => say(`${kind} ${event.target instanceof Element ? event.target.getAttribute("aria-label") : ""}`),
+          true
+        );
+      }
+    });
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto(`/issues/${issue.key}/threads?threads=1&type=question`);
+    zzPage = page;
     const chip = page.getByRole("button", { name: "Remove Type: Question filter" });
     await chip.focus();
     await expect(chip).toBeFocused();
@@ -1180,6 +1229,9 @@ test("Shift+S that folds the focused filter chip away moves the focus to +1 more
     await page.keyboard.press("Shift+S");
     await expect(chip).toBeFocused();
   } finally {
+    const lines = (await zzPage?.evaluate(() => window.zz)) ?? [];
+    const from = lines.findIndex((line) => line.includes("keydown"));
+    for (const line of lines.slice(Math.max(from - 6, 0), from + 60)) console.log(`ZZ ${browser.browserType().name()} ${line}`);
     await alice.close();
   }
 });
