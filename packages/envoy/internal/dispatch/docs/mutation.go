@@ -956,7 +956,14 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		write := target
 		if len(reanchors) > 0 {
-			if write, err = markedOnScratch(target, func(txn *crdt.Transaction, finder *pmdoc.QuoteFinder, writer *pmdoc.MarkWriter) error {
+			scratch := newDocumentCopy()
+			scratchFragment := scratch.GetXmlFragment(fragmentName)
+			if err := scratch.TransactE(func(txn *crdt.Transaction) error {
+				if err := writeJudged(txn, scratchFragment, target); err != nil {
+					return err
+				}
+				finder := pmdoc.NewQuoteFinder(target)
+				writer := pmdoc.NewMarkWriter(scratchFragment)
 			reanchors:
 				for _, reanchor := range reanchors {
 					occurrences, err := finder.NearestFirst(reanchor.mark.anchor.Quote, reanchor.range_.From)
@@ -980,7 +987,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 					}
 					return reanchorError(reanchor.mark, notAllowed...)
 				}
-				return nil
+				var err error
+				write, err = pmdoc.ReadInTransaction(txn, scratchFragment)
+				return err
 			}); err != nil {
 				return err
 			}
@@ -1012,26 +1021,6 @@ var anchorKinds = map[string]string{
 	string(MarkAsk):        "ask",
 	string(MarkComment):    "comment",
 	string(MarkSuggestion): "suggestion",
-}
-
-// markedOnScratch is target with the marks that mark writes over its quotes, made on a document that
-// nobody reads.
-func markedOnScratch(target *pmdoc.Node, mark func(txn *crdt.Transaction, finder *pmdoc.QuoteFinder, writer *pmdoc.MarkWriter) error) (*pmdoc.Node, error) {
-	scratch := newDocumentCopy()
-	fragment := scratch.GetXmlFragment(fragmentName)
-	var marked *pmdoc.Node
-	err := scratch.TransactE(func(txn *crdt.Transaction) error {
-		if err := writeJudged(txn, fragment, target); err != nil {
-			return err
-		}
-		if err := mark(txn, pmdoc.NewQuoteFinder(target), pmdoc.NewMarkWriter(fragment)); err != nil {
-			return err
-		}
-		var err error
-		marked, err = pmdoc.ReadInTransaction(txn, fragment)
-		return err
-	})
-	return marked, err
 }
 
 func reanchorError(mark anchoredMark, causes ...error) error {

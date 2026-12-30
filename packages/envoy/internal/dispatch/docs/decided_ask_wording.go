@@ -146,7 +146,7 @@ func heldOrWhole[Words comparable](held, whole []*pmdoc.Node, words func(*pmdoc.
 			}
 			want := words(node)
 			for index, candidate := range held {
-				if used[index] || heldWords[index] != want || sameFormatting && !pmdoc.StripAnchorMarks(candidate).Equal(pmdoc.StripAnchorMarks(node)) {
+				if used[index] || heldWords[index] != want || sameFormatting && !pmdoc.StripAnchorMarks(candidate).Equal(node) {
 					continue
 				}
 				chosen[at], used[index] = candidate, true
@@ -232,7 +232,10 @@ func (source *versionAsk) nameBlocks(ctx context.Context, tx pgx.Tx, artifactID 
 // replaced where it stands.
 func nameItems(replaced, whole *pmdoc.Node) {
 	held, written := listItems(askBlockLists(replaced)), listItems(askBlockLists(whole))
-	left, restored := nodesWithout(held, written), nodesWithout(written, held)
+	without := func(items, others []*pmdoc.Node) []*pmdoc.Node {
+		return slices.DeleteFunc(slices.Clone(items), func(item *pmdoc.Node) bool { return slices.Contains(others, item) })
+	}
+	left, restored := without(held, written), without(written, held)
 	itemOf := map[string]string{}
 	eachItem := func(items []*pmdoc.Node, visit func(item *pmdoc.Node, paragraph string)) {
 		for _, item := range items {
@@ -250,23 +253,9 @@ func nameItems(replaced, whole *pmdoc.Node) {
 			item.Attrs.BlockID = pmdoc.Some(id)
 		}
 	})
-	if was, now := replacedInPlace(held, written); was != nil {
-		now.Attrs.BlockID = was.Attrs.BlockID
+	if len(left) == 1 && len(restored) == 1 && slices.Index(held, left[0]) == slices.Index(written, restored[0]) {
+		restored[0].Attrs.BlockID = left[0].Attrs.BlockID
 	}
-}
-
-func nodesWithout(nodes, others []*pmdoc.Node) []*pmdoc.Node {
-	return slices.DeleteFunc(slices.Clone(nodes), func(node *pmdoc.Node) bool { return slices.Contains(others, node) })
-}
-
-// replacedInPlace is the one node of held that written leaves out and the one that it holds in the same
-// place. With more than one of either, the place no longer tells which stands for which.
-func replacedInPlace(held, written []*pmdoc.Node) (was, now *pmdoc.Node) {
-	left, restored := nodesWithout(held, written), nodesWithout(written, held)
-	if len(left) != 1 || len(restored) != 1 || slices.Index(held, left[0]) != slices.Index(written, restored[0]) {
-		return nil, nil
-	}
-	return left[0], restored[0]
 }
 
 func blockIDsAtVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, sums []string) (map[string][]string, error) {

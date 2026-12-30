@@ -63,11 +63,6 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		}
 		return settleDone, st.abandon(err)
 	}
-	if st.reconciliation.wordingPutBack && !versioning {
-		if err := s.refreshAnchors(ctx, tx, room, st.versioned, st.credit.versionActor()); err != nil {
-			return settleDone, st.abandon(err)
-		}
-	}
 	if err := ledger.writes.Send(ctx); err != nil {
 		return settleDone, st.abandon(err)
 	}

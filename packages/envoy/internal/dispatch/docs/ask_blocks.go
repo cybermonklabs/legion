@@ -33,7 +33,6 @@ type settlementReconciliation struct {
 	events           []settlementEvent
 	retracted        []asks.Ask
 	answeredGone     bool
-	wordingPutBack   bool
 	owedCopies       []string
 	copied           []copiedBlock
 	indexedAskBlocks []string
@@ -530,9 +529,6 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			}
 			changed := false
 			if err == nil {
-				if err := s.putAnchorsBack(ctx, tx, artifactID, tree, block.node, whole); err != nil {
-					return settlementReconciliation{}, err
-				}
 				changed, err = putDecidedWordingBack(block.node, whole, ask)
 			}
 			switch {
@@ -541,7 +537,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", LoggedError(err))
 			case changed:
 				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(whole, ask)))
-				reworded, reconciled.wordingPutBack = true, true
+				reworded = true
 				s.log().Info("dispatch: wrote a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "state", ask.State)
 			}
