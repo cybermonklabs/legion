@@ -14,7 +14,7 @@ import {
   editComment,
   getIssue,
 } from "./api";
-import { designFindings, NOTHING_READ } from "./design-audits";
+import { coveredPresses } from "./design-audits";
 import { documentEditor } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
 import { openIssueDetails } from "./issue-details";
@@ -179,10 +179,7 @@ Draw the panel.
     await expect(documentEditor(page)).toContainText("Draw the panel.");
     const root = '[data-plan-task="t1"]';
     const task = page.locator(root);
-    const covered = async () =>
-      (await designFindings(page, root, "presses")).filter(
-        (finding) => finding.startsWith(NOTHING_READ) || finding.endsWith("'s press square")
-      );
+    const covered = () => coveredPresses(page, root);
 
     const toggle = task.getByRole("button", { exact: true, name: "Referenced by" });
     await toggle.scrollIntoViewIfNeeded();
