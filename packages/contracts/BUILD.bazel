@@ -67,6 +67,7 @@ bun_test(
         "testdata/entry-fixture-examples/**",
     ]) + [
         "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-events/node-changed.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/subject-project.json",
         "schemas/launcher.schema.json",
@@ -467,6 +468,7 @@ exports_files(
 exports_files(
     [
         "fixtures/dispatch-events/check-state-changed.json",
+        "fixtures/dispatch-events/node-changed.json",
     ],
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
