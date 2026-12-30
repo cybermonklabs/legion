@@ -172,6 +172,14 @@ func admittedWithoutKnownSessions(ctx context.Context, d *listenerDeps, hold *pr
 	return entryAdmittedWithoutKnownSessions(hold, entry)
 }
 
+func registrationAdmittedWithoutKnownSessions(ctx context.Context, d *listenerDeps, hold *privateHold, sessionID string) error {
+	entry, found, err := d.sessions.StoredByWriter(ctx, sessionID)
+	if err != nil || !found || d.clk().Now().Sub(time.UnixMilli(entry.UpdatedAt)) >= d.sessions.TTL() {
+		return err
+	}
+	return entryAdmittedWithoutKnownSessions(hold, entry)
+}
+
 func sessionMutationHidden(ctx context.Context, r *http.Request, private *privateProjects, sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {
 	if caller, bound := brokerCaller(r); bound && caller.Session == sessionID {
 		_, _, err := ownSessionAuthority(ctx, r, known, sessionID, nil)

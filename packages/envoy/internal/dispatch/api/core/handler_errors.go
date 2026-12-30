@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
@@ -311,10 +312,19 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeAmbiguousID(w, r, ambiguousID)
 		return
 	}
+	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) && !errors.Is(err, docs.ErrServiceUnavailable) {
+		err = fmt.Errorf("%w: %w", docs.ErrSchemaChangedDuringRead, err)
+	}
 	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
-		WriteError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
+		message := docs.ErrServiceUnavailable.Error()
+		for _, changed := range []error{docs.ErrSchemaChangedDuringWrite, docs.ErrSchemaChangedDuringRead} {
+			if errors.Is(err, changed) {
+				message = changed.Error()
+			}
+		}
+		WriteError(w, r, documentCode, message)
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
 		WriteError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
@@ -520,6 +530,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		WriteError(w, r, apicode.NotFound, "not found")
+		return
+	}
+	if writeSignInUnavailable(w, r, err) {
 		return
 	}
 	WriteError(w, r, apicode.InternalError, "internal server error")
