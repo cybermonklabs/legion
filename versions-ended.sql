@@ -14,7 +14,6 @@ select v.*, coalesce((select min(l.started_at) from public.search_text_versions 
   from public.search_text_versions v;
 
 alter table public.search_text_versions_ended add primary key (kind, id, event_seq);
-create index on public.search_text_versions_ended (kind, id, started_at) include (event_seq);
 create index on public.search_text_versions_ended using gin (search) with (fastupdate = off);
 analyze public.search_text_versions_ended;
 
