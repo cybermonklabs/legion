@@ -63,7 +63,12 @@ async function showStatusLines({ pluginData, session_id }: OwnPrompt): Promise<v
       throw new Error("the hook's output was not written in full")
     }
   } catch (error) {
-    for (const { name } of taken) retryHookTake(inbox, name)
+    const returns = await Promise.allSettled(
+      taken.map(async ({ name }) => retryHookTake(inbox, name)),
+    )
+    for (const each of returns) {
+      if (each.status === "rejected") say("put a status line back")(each.reason)
+    }
     throw error
   }
 }

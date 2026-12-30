@@ -1,5 +1,5 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
-import { codexSourceReads, sourceReadsBySession } from "../src/codex/codex-source-reads"
+import { codexSourceReads } from "../src/codex/codex-source-reads"
 
 const LIMIT_MS = 60_000
 
@@ -22,8 +22,16 @@ function sources() {
         () => "waits",
       )
     },
+    refusesBehind: async (name: string, behind: string): Promise<"waits" | "goes on"> => {
+      const read = reads.read(name, async () => {
+        await reads.read(behind, () => Promise.reject(new Error("the disk is gone")))
+      })
+      return await read.then(
+        () => "goes on",
+        () => "waits",
+      )
+    },
     answers: async (name: string) => await reads.read(name, async () => name),
-    reads,
   }
 }
 
@@ -48,17 +56,8 @@ test("a source that was read before has the whole limit, though another one neve
 })
 
 test("a source has the whole limit of its own, though one behind it did not answer until then", async () => {
-  const { passes, reads, refuses } = sources()
-  const both = async () => {
-    const inner = async () => {
-      await reads.read("the rollout behind it", () => Promise.reject(new Error("the disk is gone")))
-    }
-    return await reads.read("the rollout", inner).then(
-      () => "goes on",
-      () => "waits",
-    )
-  }
-  expect(await both()).toBe("waits")
+  const { passes, refuses, refusesBehind } = sources()
+  expect(await refusesBehind("the rollout", "the rollout behind it")).toBe("waits")
   passes(LIMIT_MS - 1)
   expect(await refuses("the rollout")).toBe("waits")
   passes(1)
@@ -68,13 +67,23 @@ test("a source has the whole limit of its own, though one behind it did not answ
   expect(await refuses("the rollout")).toBe("goes on")
 })
 
+test("a rollout that goes on from itself has one limit, and is told once", async () => {
+  const { told, passes, refusesBehind } = sources()
+  expect(await refusesBehind("the rollout", "the rollout")).toBe("waits")
+  passes(LIMIT_MS)
+  expect(await refusesBehind("the rollout", "the rollout")).toBe("goes on")
+  expect(await refusesBehind("the rollout", "the rollout")).toBe("goes on")
+  expect(told).toHaveLength(1)
+})
+
 test("a session has the whole limit for its sources, though a source of the one before it never answered", async () => {
   const { passes, refuses } = sources()
-  const readsOf = sourceReadsBySession(LIMIT_MS, () => undefined)
-  expect(await refuses("the left fork's source", readsOf("left"))).toBe("waits")
+  const left = codexSourceReads(LIMIT_MS)
+  const next = codexSourceReads(LIMIT_MS)
+  expect(await refuses("the left fork's source", left)).toBe("waits")
   passes(LIMIT_MS)
-  expect(await refuses("the source", readsOf("next"))).toBe("waits")
-  expect(await refuses("the left fork's source", readsOf("left"))).toBe("goes on")
+  expect(await refuses("the source", next)).toBe("waits")
+  expect(await refuses("the left fork's source", left)).toBe("goes on")
   passes(LIMIT_MS)
-  expect(await refuses("the source", readsOf("next"))).toBe("goes on")
+  expect(await refuses("the source", next)).toBe("goes on")
 })

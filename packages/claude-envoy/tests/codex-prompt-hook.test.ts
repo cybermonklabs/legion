@@ -1,5 +1,13 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
-import { appendFileSync, existsSync, readdirSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import {
@@ -81,13 +89,17 @@ const startedBy = (turn_trigger: string) => ({
   turn_attribution: { turn_id: TURN, turn_trigger },
 })
 
-const promptHook = (data: string, input: Readonly<Record<string, unknown>>) =>
-  hook("prompt", data, input)
+const promptHook = (
+  data: string,
+  input: Readonly<Record<string, unknown>>,
+  output?: "pipe" | number,
+) => hook("prompt", data, input, output)
 
 async function hook(
   name: "prompt" | "tool",
   data: string,
   input: Readonly<Record<string, unknown>>,
+  output: "pipe" | number = "pipe",
 ) {
   const child = Bun.spawn(
     [process.execPath, join(import.meta.dir, `../hooks/codex-${name}-hook.ts`)],
@@ -105,12 +117,12 @@ async function hook(
           ...input,
         }),
       ),
-      stdout: "pipe",
+      stdout: output,
       stderr: "pipe",
     },
   )
   const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(child.stdout).text(),
+    child.stdout instanceof ReadableStream ? new Response(child.stdout).text() : "",
     new Response(child.stderr).text(),
     child.exited,
   ])
@@ -246,8 +258,9 @@ test("a prompt on a shared app server, which keeps a record for each thread, wri
 const UNAVAILABLE = { content: "notice: Envoy inbound unavailable", status: true } as const
 const RESTORED = { content: "notice: Envoy inbound restored", status: true } as const
 
-const waitingIn = (data: string, thread: string): string[] =>
-  readdirSync(join(codexInboxDirectory(data, thread), "waiting")).sort()
+const linesIn = (place: "waiting" | "taken", data: string, thread: string): string[] =>
+  readdirSync(join(codexInboxDirectory(data, thread), place)).sort()
+const waitingIn = (data: string, thread: string): string[] => linesIn("waiting", data, thread)
 
 test("a prompt shows the waiting status lines of its own thread and takes no message", async () => {
   const { data, source } = await onTheFork()
@@ -302,6 +315,43 @@ test("a prompt that cannot show the waiting status lines still records the retur
   expect((await readCodexSessionRecord(file))?.session_id).toBe(SOURCE)
   expect(waitingIn(data, SOURCE)).toHaveLength(1)
 })
+
+for (const [does, isStuck, waiting, taken] of [
+  ["puts both status lines back", false, ["1.json", "2.json"], []],
+  ["puts the second status line back although the first is stuck", true, ["2.json"], ["1.json"]],
+] as const) {
+  test.skipIf(process.platform !== "linux")(
+    `a prompt whose output cannot be written ${does}`,
+    async () => {
+      const { data, source } = await onTheFork()
+      startsTurn(source, startedBy("queue"))
+      const own = codexInboxDirectory(data, SOURCE)
+      await putInbox(own, UNAVAILABLE, "1.json")
+      await putInbox(own, RESTORED, "2.json")
+      if (isStuck) {
+        mkdirSync(join(own, "takes", "1.json"), { recursive: true })
+        writeFileSync(join(own, "takes", "1.json", "note.json"), "{}")
+        mkdirSync(join(own, "finished", "note.json"), { recursive: true })
+      }
+
+      const full = openSync("/dev/full", "r+")
+      try {
+        const { exitCode, stderr } = await promptHook(data, { transcript_path: source.path }, full)
+        expect(exitCode).toBe(0)
+        expect({
+          waiting: linesIn("waiting", data, SOURCE),
+          taken: linesIn("taken", data, SOURCE),
+        }).toEqual({ waiting: [...waiting], taken: [...taken] })
+        expect(stderr).toMatch(
+          /could not show the session its waiting status lines — .*(ENOSPC|no space left on device|not written in full)/i,
+        )
+        expect(stderr.includes("could not put a status line back")).toBe(isStuck)
+      } finally {
+        closeSync(full)
+      }
+    },
+  )
+}
 
 test("a sub-agent's prompt leaves the waiting status lines to the session", async () => {
   const { data, source } = await onTheFork()

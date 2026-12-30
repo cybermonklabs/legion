@@ -19,7 +19,6 @@ import { personIdentity, takeOverClaudeRecords } from "../src/claude-record-take
 import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex-host-records"
 import { codexInboxDirectory, inboxContext } from "../src/codex/codex-inbox"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
-import { codexSourceReads } from "../src/codex/codex-source-reads"
 import { hostFileSteps } from "../src/host-file-records"
 import { codexPhaseNewsDirectory, prepareManagedCodexHandoff } from "../src/legion/codex-phase-news"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
@@ -285,7 +284,6 @@ test("unchanged legacy replay bytes on a new inode preserve newer follows and re
       binding,
       records,
       stateDirectory: run.state,
-      sourceReads: codexSourceReads(Infinity),
       listenerTopics: async () => [],
     })
   try {

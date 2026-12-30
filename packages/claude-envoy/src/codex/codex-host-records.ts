@@ -91,6 +91,7 @@ export type CodexHeldInput = HostRecordPayloads["queued-input"] & {
 }
 
 export interface CodexHostRecords extends HostFileRecords {
+  readonly sourceReads: CodexSourceReads
   nameThread(): Promise<HostRead<readonly string[]>>
   sourceThreads(): Promise<readonly string[]>
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
@@ -641,6 +642,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       threads = [...new Set([...named, thread])]
       return { kind: "found", value: threads }
     },
+    sourceReads,
     sourceThreads: () => forkSources(options.codexHome, threads, sourceReads),
     async prepareCard(identity, content) {
       if (identity.sessionId !== binding.sessionId) {

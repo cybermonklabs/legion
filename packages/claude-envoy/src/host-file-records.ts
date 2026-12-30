@@ -23,7 +23,6 @@ import {
   type RecordView,
   type RowReference,
   sameBinding,
-  UNSUPPORTED_RECORD,
   type Unavailable,
 } from "@legion/envoy-client/host/records"
 
@@ -218,6 +217,8 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
   })
   const lost = (reason: string): Unavailable => ({ kind: "unavailable", reason, lost: true })
   const damaged = (reason: string): Unavailable => ({ kind: "unavailable", reason, damaged: true })
+  const notSaved = (refused: { readonly kind: "absent" } | Unavailable) =>
+    refused.kind === "absent" ? refused : unavailable(refused.reason)
   const locked = <T>(operation: (lock: FileHandle) => Promise<T>) =>
     withHostFileLock(path, operation, options.steps, !recordSeen)
 
@@ -275,8 +276,6 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       )
       const projection = previous?.projection ?? createRecordProjection(binding)
       const prepared = projection.prepare(pending)
-      if (prepared.kind === "unavailable" && prepared.reason !== UNSUPPORTED_RECORD)
-        return damaged(prepared.reason)
       if (prepared.kind !== "found") return prepared
       let secret = previous?.secret
       for (const raw of pending) {
@@ -353,7 +352,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       }) + "\n"
     const lines = [header, ...(imports ?? []).map((record) => JSON.stringify(record) + "\n")]
     const prepared = createRecordProjection(binding).prepare(lines)
-    if (prepared.kind !== "found") return prepared
+    if (prepared.kind !== "found") return notSaved(prepared)
     let file: FileHandle
     let created = false
     try {
@@ -481,7 +480,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
           .map((record) => JSON.stringify(record) + "\n")
           .filter((line) => !pending.has(line))
         const prepared = current.value.projection.prepare([...current.value.pending, ...encoded])
-        if (prepared.kind !== "found") return prepared
+        if (prepared.kind !== "found") return notSaved(prepared)
         const suffix = Buffer.from(encoded.join(""))
         const file = await open(path, constants.O_RDWR | OPEN)
         let stamp: Stats

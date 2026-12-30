@@ -55,10 +55,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Codex writes on in a rollout that is archived or deleted while its session runs, so the transcript follower leaves its file only for a newer one.
   The reader keeps each rollout open and knows it by its inode, so it still reads one that is archived or deleted while the session runs.
   Opening a session's records again uses the store of the first opening, since only that store still holds a rollout that was deleted meanwhile.
-  A rollout that holds a broken row, or whose last read failed, is read again from its first byte, since its end does not show whether an earlier row was put right.
+
+- A rollout that holds a broken row, or whose last read failed, is read again from its first byte, since its end does not show whether an earlier row was put right.
   A broken row of the rollout that the thread writes is passed over, so a message that stands only there counts as not shown.
   A broken row in the part of an older rollout that a later one goes on from makes the thread's records unavailable.
-  Outside a pod the same minute counts for it.
+  Outside a pod, the minute that a fork waits for a source counts for it too.
   A broken first row ends the search for older rollouts at once, since only that row names the one before.
   Only a file that is still at a path can confirm a row.
 
@@ -67,7 +68,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Nothing goes to Codex before it has answered, and a place that cannot be read holds the message.
   After a minute of that, the agent gets one status line with the reason.
   A status line waits for the next prompt or tool call of its thread, whichever comes first (`hooks/codex-prompt-hook.ts`, `hooks/codex-tool-hook.ts`).
-  The one about a damaged record file says to repair or remove it, and what a removal loses (`damaged` in `src/host-file-records.ts`).
+  The one about a damaged record file says to repair or remove it, and what a removal loses (`damaged` in `packages/envoy-client/src/host/records.ts`).
+  A whole file of another session, or one with a record that only a newer release can read, gets no such advice.
   A message that waits for such a place, for Codex or for the server's own next look lets later mail pass after about ten seconds at the longest.
   `codex queue` tells nobody the client ID of the entry that it makes, so the server knows that entry by its words and the time in its ID.
   A session that goes on after `/new` or `/resume` outside a pod asks the same about each session that it left in the last 72 hours, but only about what that session had when it was left: what it showed, or what Codex already held for it, does not show in the new one.

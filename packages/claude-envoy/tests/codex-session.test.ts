@@ -67,7 +67,6 @@ import {
   writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
-import { codexSourceReads } from "../src/codex/codex-source-reads"
 import {
   CODEX_BETWEEN_SESSIONS_REFUSAL,
   CODEX_COMMAND_REFUSAL,
@@ -749,7 +748,6 @@ describe("the Codex router of a person's messages", () => {
       binding,
       records,
       stateDirectory: home,
-      sourceReads: codexSourceReads(Infinity),
       listenerTopics: async () => undefined,
     })
     if (opened.kind !== "found") throw new Error(`no records: ${JSON.stringify(opened)}`)
