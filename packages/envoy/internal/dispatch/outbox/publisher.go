@@ -2391,7 +2391,7 @@ func asPublished(event model.Event) (published model.Event, asksUnfollow bool) {
 	if event.Type != "subscription.remove_requested" {
 		return event, false
 	}
-	if request, _ := model.SubscriptionRemoveRequested.Payload(event); request.Pending {
+	if request, err := model.SubscriptionRemoveRequested.Payload(event); err == nil && request.Pending {
 		return event, false
 	}
 	event.Type = "subscription.removed"
@@ -2699,7 +2699,10 @@ func namedTargets(event model.Event) []string {
 	if event.Type != model.AskAnswered.Type() {
 		return nil
 	}
-	answered, _ := model.AskAnswered.Payload(event)
+	answered, err := model.AskAnswered.Payload(event)
+	if err != nil {
+		return nil
+	}
 	return answered.NamedTargets
 }
 

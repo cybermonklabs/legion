@@ -538,7 +538,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 					ProjectKey: &projectKey,
 					Type:       "project.updated",
 					Actor:      alice,
-					Payload:    map[string]any{"name": "Project A"},
+					Payload:    model.ProjectUpdatedEventPayload{Project: model.Project{Key: projectKey, Name: "Project A"}},
 				})
 				_ = appendViaBroker(t, tx, model.Event{
 					Type:    "priority.updated",

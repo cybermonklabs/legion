@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -139,9 +140,21 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			step.checks(t, appended)
 			for _, event := range appended {
 				var stored string
-				if err := database.Pool.QueryRow(ctx, `select type from events where id = $1`, event.ID).Scan(&stored); err != nil || stored != event.Type {
+				var raw []byte
+				if err := database.Pool.QueryRow(ctx, `select type, payload from events where id = $1`, event.ID).Scan(&stored, &raw); err != nil || stored != event.Type {
 					t.Fatalf("event %d stored as %q, %v, want %s committed with the write", event.ID, stored, err, event.Type)
 				}
+				if change, err := model.ProjectAccessChanged.Payload(event); err == nil {
+					payloadcases.Require(t, "../model/testdata/event_payloads/project.access_changed-writer.json", raw, map[string]any{
+						"project": change.Project, "change": change.Change, "visibility": change.Visibility, "rank_revision": *change.RankRevision,
+					})
+					continue
+				}
+				change, err := model.AccessGroupChanged.Payload(event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				payloadcases.Require(t, "../model/testdata/event_payloads/access_group.changed-writer.json", raw, map[string]any{"name": change.Name, "change": change.Change})
 			}
 		})
 	}

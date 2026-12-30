@@ -19,11 +19,6 @@ type projectDefaultAssignee struct {
 	Assignee string `json:"assignee"`
 }
 
-type projectDefaultAssigneeUpdated struct {
-	projectDefaultAssignee
-	ThreadLogins []string `json:"thread_logins"`
-}
-
 func (s *server) listProjectDefaultAssignees(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.ActingPerson(w, r); !ok {
 		return
@@ -113,10 +108,9 @@ func (s *server) writeProjectDefaultAssignee(ctx context.Context, tx pgx.Tx, act
 	if _, err := tx.Exec(ctx, `update projects set default_assignee = $2 where key = $1`, key, assignee); err != nil {
 		return model.Event{}, err
 	}
-	return s.AppendEvent(ctx, tx, core.ProjectOwner(key).Event(
-		"settings.project_default_assignee.updated", actor, projectDefaultAssigneeUpdated{
-			projectDefaultAssignee: projectDefaultAssignee{Project: key, Assignee: assignee},
-			ThreadLogins:           events.MovedLogins(nil, previous, assignee),
+	return s.AppendEvent(ctx, tx, model.ProjectDefaultAssigneeUpdated.New(
+		model.Event{ProjectKey: &key}, actor, model.ProjectDefaultAssigneeEventPayload{
+			Project: key, Assignee: assignee, ThreadLogins: events.MovedLogins(nil, previous, assignee),
 		},
 	))
 }
