@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natslayout"
@@ -111,7 +112,8 @@ func TestAccountGateCompareRegistersAHookThatEndsAnUpdate(t *testing.T) {
 }
 
 // The hub says itself which accounts its file declares: none where the file names none, with a login level
-// or without one, and else the digest that AccountGate asks each server for.
+// or without one, and else the digest that AccountGate asks each server for. It says too which ConfigMap
+// holds that file: one of its own where the file declares accounts, and else the one of the chart.
 func TestAccountGateCompareIsToldTheAccountsByTheHub(t *testing.T) {
 	t.Parallel()
 	for name, level := range loginLevelNames() {
@@ -122,13 +124,16 @@ func TestAccountGateCompareIsToldTheAccountsByTheHub(t *testing.T) {
 				args.AccountLayout, args.LoginLevel = string(step), level
 				resolved, err := gcp.ResolveClusteredNatsHub(args)
 				require.NoError(t, err)
-				want := accountgate.NoAccounts
+				want, file := accountgate.NoAccounts, "envoy-nats-config"
 				if step != natslayout.StepNone {
 					want, err = natslayout.DeclaredGraphDigestOf([]byte(resolved.AuthConf))
+					require.NoError(t, err)
+					file, err = hubfile.ConfigMapName("envoy-nats", []byte(resolved.AuthConf))
 					require.NoError(t, err)
 				}
 				_, err = runClustered(t, "example-clustered-hub", args, func(h *gcp.ClusteredNatsHub) {
 					require.Equal(t, want, awaitAny(t, h.Accounts))
+					require.Equal(t, file, awaitAny(t, h.FileConfigMapName))
 				})
 				require.NoError(t, err)
 			})

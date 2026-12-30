@@ -3,7 +3,7 @@
 # must fail: TestAccountGateCompareAsksNothingOfAHubThatKeepsALoginLevelAlone
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -51,13 +51,6 @@
+@@ -53,13 +53,6 @@
  // AccountsOf is Request.Accounts for a hub whose file is authConf. A file with a login level alone declares
  // no accounts.
  func AccountsOf(authConf []byte) (string, error) {

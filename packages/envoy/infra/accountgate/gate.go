@@ -27,11 +27,13 @@ const (
 )
 
 // Request is what a deploy says of its hub. Accounts is natslayout.DeclaredGraphDigestOf of the file that
-// this deploy gives the hub, or NoAccounts. RollPartition is the partition at which the stack's setting
+// this deploy gives the hub, or NoAccounts, and FileConfigMap the name of the ConfigMap that holds it.
+// RollPartition is the partition at which the stack's setting
 // holds the roll of the StatefulSet, 0 where it holds none. Stores is nil where no Job makes stores.
 type Request struct {
 	Hub
 	Accounts      string
+	FileConfigMap string
 	RollPartition int
 	Job           Job
 	Stores        *StoresJob
@@ -66,6 +68,9 @@ func (r Request) Refusal() (input, problem string) {
 	if !accountsForm.MatchString(r.Accounts) {
 		return "accounts", "it is the digest that declaredGraphDigest gives of the hub's file, or " + NoAccounts + " for a hub without accounts"
 	}
+	if r.FileConfigMap == "" {
+		return "fileConfigMapName", "it is the output fileConfigMapName of the hub, and is not empty"
+	}
 	if r.RollPartition < 0 {
 		return "rollPartition", "it is 0 or more"
 	}
@@ -86,16 +91,20 @@ type gate struct {
 // Gate lets a deploy go on, or fails it. It gives back what the next deploy names as last, and nothing
 // beside an error. say gets each line that is for the person who deploys.
 //
+// It fails, and takes the proofs away, where the StatefulSet's pod template names another file than
+// r.FileConfigMap: a deploy that was killed wrote it, and the program that deploys does not know that.
+//
 // It compares, by a Job, where natsproof.LayoutKey is missing or is not r.Accounts, where the StatefulSet
 // is not the one of last, and where the Job that makes stores is another or has not succeeded. The key is
 // gone before the Job starts, and stands again only after a pass.
 //
-// Where servers lack the pod template of now, it takes the proofs away and compares nothing. It passes
-// where r.RollPartition or an entry of topology.LackingServers holds each of them, and names them. The Job
-// that makes stores then has to ask for the key itself. It fails where nothing holds one. A server without
-// a pod that comes back with the template lacks it only where a comparison is due.
+// Where servers lack the pod template of now, it takes the proofs away. It waits for those that nothing
+// holds, and fails where the StatefulSet does not give them the template, or not within ten minutes. It
+// passes without a comparison where r.RollPartition or an entry of topology.LackingServers holds each of
+// the others, and names them. The Job that makes stores then has to ask for the key itself. A server
+// without a pod that comes back with the template lacks it only where a comparison is due.
 //
-// On a hub without accounts it takes the proofs away where they still stand, and does nothing else.
+// On a hub without accounts it takes the proofs away where they still stand, and compares nothing.
 func Gate(ctx context.Context, kubeconfig string, r Request, last Passed, now clock.Clock, say func(line string)) (Passed, error) {
 	if input, problem := r.Refusal(); input != "" {
 		return Passed{}, fmt.Errorf("%s: %s", input, problem)
@@ -105,10 +114,21 @@ func Gate(ctx context.Context, kubeconfig string, r Request, last Passed, now cl
 		return Passed{}, err
 	}
 	g := gate{request: r, client: client, proofs: proofs{client.CoreV1().ConfigMaps(r.Namespace)}, clock: now, say: say}
-	if r.Accounts == NoAccounts {
-		return Passed{}, g.withdrawStanding(ctx)
+	passed, err := g.pass(ctx, last)
+	if errors.Is(err, errAnotherFile) {
+		return Passed{}, errors.Join(err, g.withdraw(ctx))
 	}
-	return g.ask(ctx, last)
+	return passed, err
+}
+
+func (g gate) pass(ctx context.Context, last Passed) (Passed, error) {
+	if g.request.Accounts != NoAccounts {
+		return g.ask(ctx, last)
+	}
+	if _, err := g.hub(ctx); err != nil {
+		return Passed{}, err
+	}
+	return Passed{}, g.withdrawStanding(ctx)
 }
 
 func (g gate) withdrawStanding(ctx context.Context) error {
@@ -122,7 +142,14 @@ func (g gate) withdrawStanding(ctx context.Context) error {
 	if !standing(held) {
 		return nil
 	}
-	return withdraw(ctx, g.proofs)
+	return g.withdraw(ctx)
+}
+
+func (g gate) withdraw(ctx context.Context) error {
+	if err := withdraw(ctx, g.proofs); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return nil
 }
 
 func standing(held natsproof.ConfigMap) bool {
@@ -140,31 +167,33 @@ func (g gate) ask(ctx context.Context, last Passed) (Passed, error) {
 	if err != nil {
 		return Passed{}, err
 	}
-	if slices.ContainsFunc(lacking, func(s server) bool { return !s.returns }) {
-		return Passed{}, g.halted(ctx, hub, lacking)
-	}
 	held, err := g.proofs.Get(ctx)
 	if err != nil && (len(lacking) == 0 || !apierrors.IsNotFound(err)) {
 		return Passed{}, fmt.Errorf("the ConfigMap %s/%s: %w", g.request.Namespace, natsproof.ProofsConfigMap, err)
 	}
 	now := passedOf(hub)
-	why, err := g.due(ctx, held, last, now)
-	if err != nil {
-		return Passed{}, err
-	}
-	if why == "" {
-		return now, nil
-	}
-	if len(lacking) > 0 {
-		return Passed{}, g.halted(ctx, hub, lacking)
-	}
-	if now != last {
-		if last != (Passed{}) && standing(held) {
-			g.say("The proofs of the hub's accounts still stood after " + g.name() + " had changed. Either something outside this deploy changed it, such as a restart by hand, or the hook that takes them away before did not run: a transform of this stack that gives the StatefulSet other options drops the hooks of those that it got.")
-		}
-		if err := withdraw(ctx, g.proofs); err != nil {
+	why := "a server lacked the pod template of " + g.name()
+	if !slices.ContainsFunc(lacking, func(s server) bool { return !s.returns() }) {
+		if why, err = g.due(ctx, held, last, now); err != nil {
 			return Passed{}, err
 		}
+		if why == "" {
+			return now, nil
+		}
+	}
+	if now != last || len(lacking) > 0 {
+		if now != last && last != (Passed{}) && standing(held) {
+			g.say("The proofs of the hub's accounts still stood after " + g.name() + " had changed. Either something outside this deploy changed it, such as a restart by hand, or the hook that takes them away before did not run: a transform of this stack that gives the StatefulSet other options drops the hooks of those that it got.")
+		}
+		if err := g.withdraw(ctx); err != nil {
+			return Passed{}, err
+		}
+	}
+	if len(lacking) > 0 {
+		if hub, err = g.rolled(ctx); err != nil || hub == nil {
+			return Passed{}, err
+		}
+		now = passedOf(hub)
 	}
 	if err := g.prove(ctx, now); err != nil {
 		return Passed{}, fmt.Errorf("the deploy ends here, before a store opens in a new account or a kind of client changes over. The accounts of the servers were compared because %s: %w", why, err)

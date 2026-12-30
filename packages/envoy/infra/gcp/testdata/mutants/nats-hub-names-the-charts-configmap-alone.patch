@@ -1,0 +1,14 @@
+# nats-hub-names-the-charts-configmap-alone: the hub names the ConfigMap of the chart as that of its file, though the file has its own.
+# package: ./infra/gcp/
+# must fail: TestAccountGateCompareIsToldTheAccountsByTheHub
+--- a/packages/envoy/infra/gcp/clusteredhub.go
++++ b/packages/envoy/infra/gcp/clusteredhub.go
+@@ -746,7 +746,7 @@
+ 	comp.PodSelector = pulumi.ToStringMap(clusteredHubSelector(s.name)).ToStringMapOutput()
+ 	comp.StatefulSetName = pulumi.String(s.name).ToStringOutput()
+ 	comp.Accounts = pulumi.String(accounts).ToStringOutput()
+-	comp.FileConfigMapName = pulumi.String(cmp.Or(s.fileConfigMap, hubfile.SharedConfigMapName(s.name))).ToStringOutput()
++	comp.FileConfigMapName = pulumi.String(cmp.Or(hubfile.SharedConfigMapName(s.name), s.fileConfigMap)).ToStringOutput()
+ 	comp.TailnetNatsUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
+ 	comp.TailnetEnvoyUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
+ 	if t := s.tailnet; t != nil {

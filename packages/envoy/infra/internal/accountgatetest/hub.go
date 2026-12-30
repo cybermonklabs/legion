@@ -44,6 +44,7 @@ const (
 	Image        = "example.invalid/envoy@sha256:example"
 
 	natsConfAnnotation = "example.org/nats-conf"
+	natsConf           = "include ./auth.conf\n"
 	monitorPort        = "8222"
 	routePort          = "6222"
 )
@@ -131,10 +132,16 @@ func (h *Hub) OpenAsJob() (kubernetes.Interface, error) {
 }
 
 // File is an auth.conf with these accounts, which names itself.
-func (h *Hub) File(accounts string) string {
+func (h *Hub) File(accounts string) string { return h.file(accounts, "") }
+
+// FileWithRight is File(accounts) whose user may publish on subject alone.
+func (h *Hub) FileWithRight(accounts, subject string) string {
+	return h.file(accounts, fmt.Sprintf(", \"permissions\": {\"publish\": [%q]}", subject))
+}
+
+func (h *Hub) file(accounts, right string) string {
 	h.t.Helper()
-	text := fmt.Sprintf("accounts {\n  EXAMPLE_USERS {\n    jetstream: enabled\n    users: [{\"nkey\": %q}]\n  }\n%s}\n", h.user, accounts)
-	return h.named(text)
+	return h.named(fmt.Sprintf("accounts {\n  EXAMPLE_USERS {\n    jetstream: enabled\n    users: [{\"nkey\": %q%s}]\n  }\n%s}\n", h.user, right, accounts))
 }
 
 // WithoutAccounts is an auth.conf that declares no accounts and gives each server one entry of metadata.
@@ -225,6 +232,13 @@ func (h *Hub) Give(server int, text string) {
 // Stop ends one server, whose pod stays.
 func (h *Hub) Stop(server int) { h.members[server].stop() }
 
+// Restart starts a server that Stop ended, at its addresses of before, on text.
+func (h *Hub) Restart(server int, text string) {
+	h.t.Helper()
+	m := h.members[server]
+	m.server, m.stop = testnats.StartOptions(h.t, h.options(m, text))
+}
+
 // Unserve takes the pod of one server out of the Service, as the end of that pod does.
 func (h *Hub) Unserve(server int) {
 	served := read[corev1.Endpoints](h.Kube, "endpoints", Namespace, Service).Subsets[0]
@@ -249,12 +263,30 @@ func revisionOf(text string) string {
 	return hex.EncodeToString(hash[:5])
 }
 
+// FileConfigMap is the name of the ConfigMap that a deploy of text gives the pod template: one of its own
+// where text declares accounts, and else the one that the chart renders.
+func (h *Hub) FileConfigMap(text string) string {
+	h.t.Helper()
+	accounts, err := accountgate.AccountsOf([]byte(text))
+	require.NoError(h.t, err)
+	if accounts == accountgate.NoAccounts {
+		return hubfile.SharedConfigMapName(StatefulSet)
+	}
+	name, err := hubfile.ConfigMapName(StatefulSet, []byte(text))
+	require.NoError(h.t, err)
+	return name
+}
+
 // Write gives the StatefulSet the pod template that mounts text. No pod has it yet.
 func (h *Hub) Write(text string) {
 	h.t.Helper()
-	file, err := hubfile.ConfigMapName(StatefulSet, []byte(text))
-	require.NoError(h.t, err)
-	h.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: file, Namespace: Namespace}, Immutable: new(true), Data: map[string]string{"auth.conf": text}})
+	file := h.FileConfigMap(text)
+	own := file != hubfile.SharedConfigMapName(StatefulSet)
+	data := map[string]string{"auth.conf": text}
+	if !own {
+		data["nats.conf"] = natsConf
+	}
+	h.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: file, Namespace: Namespace}, Immutable: new(own), Data: data})
 	set, before := h.set(), revisionOf(text)
 	if set != nil {
 		before = set.Status.CurrentRevision
@@ -262,10 +294,13 @@ func (h *Hub) Write(text string) {
 		set = &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: StatefulSet, Namespace: Namespace}, Spec: appsv1.StatefulSetSpec{Replicas: new(int32(len(Members)))}}
 	}
 	set.Generation++
-	set.Spec.Template = corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{natsConfAnnotation: "include ./auth.conf\n"}}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: hubfile.OwnVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{
+	set.Spec.Template = corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{natsConfAnnotation: natsConf}}, Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: hubfile.OwnVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{
 		{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: file}, Items: []corev1.KeyToPath{{Key: "auth.conf", Path: "auth.conf"}}}},
 		{DownwardAPI: &corev1.DownwardAPIProjection{Items: []corev1.DownwardAPIVolumeFile{{Path: "nats.conf", FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['" + natsConfAnnotation + "']"}}}}},
 	}}}}}}}
+	if !own {
+		set.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: file}}}}}
+	}
 	set.Status = appsv1.StatefulSetStatus{ObservedGeneration: set.Generation, Replicas: int32(len(Members)), CurrentRevision: before, UpdateRevision: revisionOf(text)}
 	h.Put(set)
 }

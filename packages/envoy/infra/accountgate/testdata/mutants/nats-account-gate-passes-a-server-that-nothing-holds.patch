@@ -3,12 +3,12 @@
 # must fail: TestAccountGateCompareWaitsForARollThatASettingHolds
 --- a/packages/envoy/infra/accountgate/roll.go
 +++ b/packages/envoy/infra/accountgate/roll.go
-@@ -83,7 +83,7 @@
+@@ -148,7 +148,7 @@
  	if err != nil {
- 		return err
+ 		return nil, err
  	}
--	free := slices.DeleteFunc(slices.Clone(lacking), func(s server) bool { return s.held || entry })
-+	free := slices.DeleteFunc(slices.Clone(lacking), func(s server) bool { return s.held || entry || s.name != "" })
- 	if len(free) > 0 {
- 		return fmt.Errorf("%s: %s lack its pod template, and neither the stack's setting of the roll nor an entry of the ConfigMap %s holds them, so their accounts cannot be compared", g.name(), namesOf(free), topology.LackingServers)
+-	if len(last.free) > 0 {
++	if len(last.free) > 0 && last.hub == nil {
+ 		return nil, fmt.Errorf("%s: %s lack its pod template, and neither the stack's setting of the roll nor an entry of the ConfigMap %s holds them, so their accounts cannot be compared", g.name(), namesOf(last.free), topology.LackingServers)
  	}
+ 	if len(last.lacking) == 0 {

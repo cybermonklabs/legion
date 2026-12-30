@@ -7722,6 +7722,7 @@
       "shape": "clustered-hub",
       "state": {
         "accounts": "none",
+        "fileConfigMapName": "example-nats-config",
         "podSelector": {
           "app.kubernetes.io/component": "nats",
           "app.kubernetes.io/instance": "example-nats",
@@ -9433,6 +9434,7 @@
       "shape": "clustered-hub-with-tailnet",
       "state": {
         "accounts": "none",
+        "fileConfigMapName": "example-nats-config",
         "podSelector": {
           "app.kubernetes.io/component": "nats",
           "app.kubernetes.io/instance": "example-nats",
@@ -11809,6 +11811,7 @@
       "shape": "clustered-hub-with-tailnet-identity",
       "state": {
         "accounts": "none",
+        "fileConfigMapName": "example-nats-config",
         "podSelector": {
           "app.kubernetes.io/component": "nats",
           "app.kubernetes.io/instance": "example-nats",

@@ -5,6 +5,7 @@ package gcp_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -16,24 +17,31 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
+	"github.com/pulumi/pulumi/sdk/v3/go/auto/optrefresh"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/workspace"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+	appsv1 "k8s.io/api/apps/v1"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natsproof"
 )
 
 const (
@@ -50,6 +58,8 @@ type hubAPI struct {
 	created map[string]bool
 	writes  []string
 	closed  string
+	last    string
+	written chan struct{}
 }
 
 var hubAPIKinds = map[string]map[string]string{
@@ -159,6 +169,14 @@ func (a *hubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		a.writes = append(a.writes, "WRITE "+at)
 		a.objects[at], a.created[at] = object, r.Method == http.MethodPost
+		if at == a.last {
+			a.last = ""
+			close(a.written)
+			a.mu.Unlock()
+			<-r.Context().Done()
+			a.mu.Lock()
+			return
+		}
 	}
 	answer(200, object)
 }
@@ -210,6 +228,13 @@ func (a *hubAPI) close(at string) {
 	a.closed = at
 }
 
+func (a *hubAPI) answersNoWriteOf(at string) (written <-chan struct{}) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.last, a.written = at, make(chan struct{})
+	return a.written
+}
+
 func (a *hubAPI) remove(at string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -227,12 +252,13 @@ func (a *hubAPI) writesOf(deploy func()) []string {
 }
 
 type hubStack struct {
-	t         *testing.T
-	api       *hubAPI
-	stack     auto.Stack
-	args      *gcp.ClusteredNatsHubArgs
-	partition int
-	limit     time.Duration
+	t                *testing.T
+	api              *hubAPI
+	stack            auto.Stack
+	home, kubeconfig string
+	args             *gcp.ClusteredNatsHubArgs
+	partition        int
+	limit            time.Duration
 }
 
 func newHubStack(t *testing.T) *hubStack {
@@ -248,8 +274,8 @@ func newHubStack(t *testing.T) *hubStack {
 
 func newHubStackOn(t *testing.T, kubeconfig string, limit time.Duration) *hubStack {
 	t.Helper()
-	h := &hubStack{t: t, limit: limit}
 	home := t.TempDir()
+	h := &hubStack{t: t, limit: limit, home: home, kubeconfig: kubeconfig}
 	plugin := os.Getenv("ENVOY_INFRA_KUBERNETES_PLUGIN")
 	require.NotEmpty(t, plugin, "the target must declare the pinned Kubernetes v4.35.0 provider")
 	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && !filepath.IsAbs(plugin) {
@@ -261,8 +287,13 @@ func newHubStackOn(t *testing.T, kubeconfig string, limit time.Duration) *hubSta
 	require.NoError(t, err, "%s", output)
 	program := func(ctx *pulumi.Context) error {
 		h.args.Kubeconfig = pulumi.String(kubeconfig)
-		_, err := gcp.NewClusteredNatsHub(ctx, "envoy-nats", h.args, pulumi.Transforms([]pulumi.ResourceTransform{withoutAwait, h.partitioned}))
-		return err
+		hub, err := gcp.NewClusteredNatsHub(ctx, "envoy-nats", h.args, pulumi.Transforms([]pulumi.ResourceTransform{withoutAwait, h.partitioned}))
+		if err != nil {
+			return err
+		}
+		ctx.Export("accounts", hub.Accounts)
+		ctx.Export("fileConfigMapName", hub.FileConfigMapName)
+		return nil
 	}
 	ws, err := auto.NewLocalWorkspace(t.Context(), auto.Program(program), auto.WorkDir(t.TempDir()),
 		auto.Project(workspace.Project{Name: tokens.PackageName("hub-file"), Runtime: workspace.NewProjectRuntimeInfo("go", nil)}),
@@ -336,10 +367,10 @@ func (h *hubStack) up(opts ...optup.Option) error {
 	return h.within(ctx, "the update", err)
 }
 
-func (h *hubStack) refresh() error {
+func (h *hubStack) refresh(opts ...optrefresh.Option) error {
 	ctx, cancel := context.WithTimeout(h.t.Context(), h.limit)
 	defer cancel()
-	_, err := h.stack.Refresh(ctx)
+	_, err := h.stack.Refresh(ctx, opts...)
 	return h.within(ctx, "the refresh", err)
 }
 
@@ -414,6 +445,12 @@ func before(t *testing.T, writes []string, first, second string) {
 // Where the object of the file in use is gone, a deploy alone does not bring it back. A refresh and a deploy
 // do, and the pod template stays the same.
 //
+// A deploy to B that is killed after it has written the StatefulSet leaves a record that says A. The way
+// back to A then writes no StatefulSet, and the servers finish the roll to B. AccountGate's Gate fails that
+// deploy, with the names that the hub gives it, and names the refresh of the StatefulSet. After that
+// refresh, a deploy gives the StatefulSet A, and Gate passes. B has other accounts, or another user's
+// right alone, or A has no accounts.
+//
 // The setting takes auth.conf out of the old place in the deploy after the comparison that wrote the
 // key, and no later deploy needs the key. A file without accounts brings it back there before the first
 // server restarts.
@@ -425,6 +462,7 @@ func TestHubFileByPulumi(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
 	t.Run("forward, back and forward again", hubFileForwardBackAndForwardAgain)
 	t.Run("a deploy that ends before the servers", hubFileOfADeployThatEndsBeforeTheServers)
+	t.Run("the way back from a deploy that was killed after it had written the servers", hubFileOfTheWayBackFromAKilledDeploy)
 	t.Run("a file that somebody deleted while a server needs it", hubFileDeletedWhileInUse)
 	t.Run("the old place after the comparison", hubFileLeavesTheOldPlaceAfterTheComparison)
 	t.Run("a new hub", hubFileOfANewHub)
@@ -527,6 +565,117 @@ func hubFileOfADeployThatEndsBeforeTheServers(t *testing.T) {
 		require.NotEmpty(t, writes, "to %s: the deploy ends on its way", step.to)
 		require.Equal(t, servers, h.api.held(statefulSetPath), "to %s", step.to)
 	}
+}
+
+func hubFileOfTheWayBackFromAKilledDeploy(t *testing.T) {
+	t.Parallel()
+	containment := accountsHub("example.a")
+	containment.AccountLayout = string(natslayout.StepContainment)
+	for _, row := range []struct {
+		name         string
+		back, killed *gcp.ClusteredNatsHubArgs
+		sameAccounts bool
+	}{
+		{"from other accounts", accountsHub("example.a"), containment, false},
+		{"from another right of a user", accountsHub("example.a"), accountsHub("example.b"), true},
+		{"to no accounts", flatHub(), accountsHub("example.a"), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHubStack(t)
+			h.deploy(row.killed)
+			killed := h.outputs()
+			h.deploy(row.back)
+			wanted, back := h.api.held(statefulSetPath), h.outputs()
+			require.Equal(t, row.sameAccounts, killed["accounts"].Value == back["accounts"].Value)
+
+			h.killAfterItWrote(statefulSetPath, row.killed)
+			require.NotEqual(t, wanted, h.api.held(statefulSetPath))
+			h.args = row.back
+			require.NotContains(t, h.api.writesOf(func() { require.NoError(t, h.up()) }), "WRITE "+statefulSetPath, "Pulumi does not know the file of now")
+			require.ErrorContains(t, h.gate(), "pulumi refresh --target")
+
+			require.NoError(t, h.refresh(optrefresh.Target([]string{h.urnOf("kubernetes:apps/v1:StatefulSet")})))
+			require.Contains(t, h.api.writesOf(func() { require.NoError(t, h.up()) }), "WRITE "+statefulSetPath)
+			require.Equal(t, wanted["spec"], h.api.held(statefulSetPath)["spec"])
+			require.NoError(t, h.gate())
+		})
+	}
+}
+
+func (h *hubStack) outputs() auto.OutputMap {
+	h.t.Helper()
+	outputs, err := h.stack.Outputs(h.t.Context())
+	require.NoError(h.t, err)
+	return outputs
+}
+
+func (h *hubStack) killAfterItWrote(at string, args *gcp.ClusteredNatsHubArgs) {
+	h.t.Helper()
+	written := h.api.answersNoWriteOf(at)
+	h.args = args
+	ended := make(chan error, 1)
+	go func() { ended <- h.up() }()
+	select {
+	case <-written:
+	case err := <-ended:
+		require.FailNow(h.t, "the update ended before it wrote "+at, "%v", err)
+	}
+	processes, err := filepath.Glob("/proc/[0-9]*/environ")
+	require.NoError(h.t, err)
+	for _, process := range processes {
+		held, err := os.ReadFile(process)
+		if err != nil || !slices.Contains(strings.Split(string(held), "\x00"), "PULUMI_HOME="+h.home) {
+			continue
+		}
+		pid, err := strconv.Atoi(filepath.Base(filepath.Dir(process)))
+		require.NoError(h.t, err)
+		if err := syscall.Kill(pid, syscall.SIGKILL); !errors.Is(err, syscall.ESRCH) {
+			require.NoError(h.t, err)
+		}
+	}
+	require.ErrorContains(h.t, <-ended, "killed")
+	require.NoError(h.t, h.stack.Cancel(h.t.Context()))
+}
+
+func (h *hubStack) urnOf(typ string) string {
+	h.t.Helper()
+	state, err := h.stack.Export(h.t.Context())
+	require.NoError(h.t, err)
+	var held struct{ Resources []struct{ URN, Type string } }
+	require.NoError(h.t, json.Unmarshal(state.Deployment, &held))
+	var urns []string
+	for _, resource := range held.Resources {
+		if resource.Type == typ {
+			urns = append(urns, resource.URN)
+		}
+	}
+	require.Len(h.t, urns, 1)
+	return urns[0]
+}
+
+func (h *hubStack) gate() error {
+	h.t.Helper()
+	outputs := h.outputs()
+	accounts := outputs["accounts"].Value.(string)
+	set := h.api.held(statefulSetPath)
+	revision := set["status"].(map[string]any)["updateRevision"]
+	object := func(kind, name string, rest map[string]any) map[string]any {
+		object := map[string]any{"apiVersion": "v1", "kind": kind, "metadata": map[string]any{"name": name, "namespace": "envoy", "labels": map[string]any{appsv1.ControllerRevisionHashLabelKey: revision}}}
+		maps.Copy(object, rest)
+		return object
+	}
+	for i := range int(set["spec"].(map[string]any)["replicas"].(float64)) {
+		name := fmt.Sprintf("envoy-nats-%d", i)
+		h.api.put("/api/v1/namespaces/envoy/pods/"+name, object("Pod", name, nil))
+	}
+	h.api.put(proofsPath, object("ConfigMap", natsproof.ProofsConfigMap, map[string]any{"data": map[string]any{natsproof.LayoutKey: accounts}}))
+	metadata := set["metadata"].(map[string]any)
+	_, err := accountgate.Gate(h.t.Context(), h.kubeconfig, accountgate.Request{
+		Hub:      accountgate.Hub{Namespace: "envoy", StatefulSet: "envoy-nats", Service: "envoy-nats"},
+		Accounts: accounts, FileConfigMap: outputs["fileConfigMapName"].Value.(string),
+	}, accountgate.Passed{UID: metadata["uid"].(string), Generation: int64(metadata["generation"].(float64))}, clock.Real(), func(string) {})
+	return err
 }
 
 func hubFileDeletedWhileInUse(t *testing.T) {

@@ -3,7 +3,7 @@
 # must fail: TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -201,8 +201,6 @@
+@@ -230,8 +230,6 @@
  		return "no proof of them stands", nil
  	case layout != g.request.Accounts:
  		return "the proof of them is of another file", nil

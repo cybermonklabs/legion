@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"math/big"
@@ -215,12 +216,13 @@ func (r *ClusteredHubRouteAuthorizationArgs) Annotate(a infer.Annotator) {
 
 type ClusteredNatsHub struct {
 	pulumi.ResourceState
-	ServiceUrl      pulumi.StringOutput    `pulumi:"serviceUrl"`
-	PodSelector     pulumi.StringMapOutput `pulumi:"podSelector"`
-	StatefulSetName pulumi.StringOutput    `pulumi:"statefulSetName"`
-	TailnetNatsUrl  pulumi.StringPtrOutput `pulumi:"tailnetNatsUrl"`
-	TailnetEnvoyUrl pulumi.StringPtrOutput `pulumi:"tailnetEnvoyUrl"`
-	Accounts        pulumi.StringOutput    `pulumi:"accounts"`
+	ServiceUrl        pulumi.StringOutput    `pulumi:"serviceUrl"`
+	PodSelector       pulumi.StringMapOutput `pulumi:"podSelector"`
+	StatefulSetName   pulumi.StringOutput    `pulumi:"statefulSetName"`
+	TailnetNatsUrl    pulumi.StringPtrOutput `pulumi:"tailnetNatsUrl"`
+	TailnetEnvoyUrl   pulumi.StringPtrOutput `pulumi:"tailnetEnvoyUrl"`
+	Accounts          pulumi.StringOutput    `pulumi:"accounts"`
+	FileConfigMapName pulumi.StringOutput    `pulumi:"fileConfigMapName"`
 }
 
 type clusteredHubSettings struct {
@@ -744,6 +746,7 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 	comp.PodSelector = pulumi.ToStringMap(clusteredHubSelector(s.name)).ToStringMapOutput()
 	comp.StatefulSetName = pulumi.String(s.name).ToStringOutput()
 	comp.Accounts = pulumi.String(accounts).ToStringOutput()
+	comp.FileConfigMapName = pulumi.String(cmp.Or(s.fileConfigMap, hubfile.SharedConfigMapName(s.name))).ToStringOutput()
 	comp.TailnetNatsUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	comp.TailnetEnvoyUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	if t := s.tailnet; t != nil {

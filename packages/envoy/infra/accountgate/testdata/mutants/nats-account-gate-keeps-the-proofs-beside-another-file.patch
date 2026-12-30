@@ -1,0 +1,14 @@
+# nats-account-gate-keeps-the-proofs-beside-another-file: the proofs stand on a hub whose StatefulSet names another file.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRefusesAHubThatHasAnotherFile
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -116,7 +116,7 @@
+ 	g := gate{request: r, client: client, proofs: proofs{client.CoreV1().ConfigMaps(r.Namespace)}, clock: now, say: say}
+ 	passed, err := g.pass(ctx, last)
+ 	if errors.Is(err, errAnotherFile) {
+-		return Passed{}, errors.Join(err, g.withdraw(ctx))
++		return Passed{}, err
+ 	}
+ 	return passed, err
+ }

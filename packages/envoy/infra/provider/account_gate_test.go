@@ -24,12 +24,12 @@ var (
 	_ infer.CustomUpdate[provider.AccountGateInputs, provider.AccountGateState]   = (*provider.AccountGate)(nil)
 )
 
-func accountGateInputs(hub *accountgatetest.Hub, accounts string) property.Map {
+func accountGateInputs(hub *accountgatetest.Hub, text string) property.Map {
 	object := func(values map[string]property.Value) property.Value { return property.New(property.NewMap(values)) }
 	return property.NewMap(map[string]property.Value{
 		"kubeconfig": property.New(hub.Kubeconfig).WithSecret(true), "namespace": property.New(accountgatetest.Namespace),
 		"statefulSetName": property.New(accountgatetest.StatefulSet), "serviceName": property.New(accountgatetest.Service),
-		"accounts": property.New(accounts), "rollPartition": property.New(0.0),
+		"accounts": property.New(hub.Digest(text)), "fileConfigMapName": property.New(hub.FileConfigMap(text)), "rollPartition": property.New(0.0),
 		"compareJob": object(map[string]property.Value{
 			"namespace": property.New(accountgatetest.JobNamespace), "serviceAccountName": property.New(accountgatetest.JobAccount),
 			"image": property.New(accountgatetest.Image), "podLabels": object(map[string]property.Value{"example": property.New("label")}),
@@ -44,7 +44,7 @@ func TestAccountGateCompareAsksInAnUpdateAndNeverInAPreview(t *testing.T) {
 	hub, server := accountgatetest.Start(t), censusServer(t)
 	text := hub.File(accountgatetest.Accounts)
 	digest := hub.Digest(text)
-	checked, err := server.Check(p.CheckRequest{Urn: accountGateURN, Inputs: accountGateInputs(hub, digest)})
+	checked, err := server.Check(p.CheckRequest{Urn: accountGateURN, Inputs: accountGateInputs(hub, text)})
 	require.NoError(t, err)
 	require.Empty(t, checked.Failures)
 	inputs := checked.Inputs
@@ -111,13 +111,15 @@ func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 		{"accounts", property.New("none"), false},
 		{"accounts", property.New(property.Computed), false},
 		{"accounts", property.New("example"), true},
+		{"fileConfigMapName", property.New(property.Computed), false},
+		{"fileConfigMapName", property.New(""), true},
 		{"rollPartition", property.New(-1.0), true},
 		{"storesJob", stores(property.New("example")), false},
 		{"storesJob", stores(property.New(property.Computed)), false},
 		{"storesJob", property.New(property.Computed), false},
 		{"storesJob", stores(property.New("")), true},
 	} {
-		checked, err := server.Check(p.CheckRequest{Urn: accountGateURN, Inputs: accountGateInputs(hub, hub.Digest(hub.File(accountgatetest.Accounts))).Set(row.input, row.value)})
+		checked, err := server.Check(p.CheckRequest{Urn: accountGateURN, Inputs: accountGateInputs(hub, hub.File(accountgatetest.Accounts)).Set(row.input, row.value)})
 		require.NoError(t, err)
 		if !row.fails {
 			require.Empty(t, checked.Failures)
@@ -130,5 +132,5 @@ func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 	gate, found := servedSchema(t).Resources["envoy-infra:index:AccountGate"]
 	require.True(t, found)
 	require.True(t, gate.InputProperties["kubeconfig"].Secret)
-	require.ElementsMatch(t, []string{"kubeconfig", "namespace", "statefulSetName", "serviceName", "accounts", "compareJob"}, gate.RequiredInputs)
+	require.ElementsMatch(t, []string{"kubeconfig", "namespace", "statefulSetName", "serviceName", "accounts", "fileConfigMapName", "compareJob"}, gate.RequiredInputs)
 }

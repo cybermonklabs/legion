@@ -442,24 +442,29 @@ _GCPAUTOMATION_SRCS = [
 ]
 
 _GCPAUTOMATION_DEPS = [
+    "//packages/envoy/clock",
+    "//packages/envoy/infra/accountgate",
     "//packages/envoy/infra/core",
     "//packages/envoy/infra/hubfile",
     "//packages/envoy/infra/internal/natschart",
     "//packages/envoy/infra/nats",
     "//packages/envoy/internal/testwait",
     "//packages/envoy/natslayout",
+    "//packages/envoy/natsproof",
     "//packages/envoy/natsversion",
     "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes",
     "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/core/v1:core",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optdestroy",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optpreview",
+    "@com_github_pulumi_pulumi_sdk_v3//go/auto/optrefresh",
     "@com_github_pulumi_pulumi_sdk_v3//go/auto/optup",
     "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
     "@com_github_pulumi_pulumi_sdk_v3//go/common/workspace",
     "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
     "@com_github_stretchr_testify//require",
     "@in_gopkg_yaml_v3//:yaml_v3",
+    "@io_k8s_api//apps/v1:apps",
 ]
 
 # keep
@@ -495,7 +500,6 @@ go_tagged_test(
     tags = ["manual"],
     deps = _GCPAUTOMATION_DEPS + [
         "//packages/envoy/infra/internal/kubeclient",
-        "//packages/envoy/natsproof",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@io_k8s_client_go//kubernetes",

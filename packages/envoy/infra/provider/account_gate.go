@@ -37,14 +37,15 @@ func (*AccountGateStoresJob) Annotate(annotation infer.Annotator) {
 
 // AccountGateInputs is what a stack says of its hub.
 type AccountGateInputs struct {
-	Kubeconfig      string                `pulumi:"kubeconfig" provider:"secret"`
-	Namespace       string                `pulumi:"namespace"`
-	StatefulSetName string                `pulumi:"statefulSetName"`
-	ServiceName     string                `pulumi:"serviceName"`
-	Accounts        string                `pulumi:"accounts"`
-	RollPartition   int                   `pulumi:"rollPartition,optional"`
-	CompareJob      AccountGateJob        `pulumi:"compareJob"`
-	StoresJob       *AccountGateStoresJob `pulumi:"storesJob,optional"`
+	Kubeconfig        string                `pulumi:"kubeconfig" provider:"secret"`
+	Namespace         string                `pulumi:"namespace"`
+	StatefulSetName   string                `pulumi:"statefulSetName"`
+	ServiceName       string                `pulumi:"serviceName"`
+	Accounts          string                `pulumi:"accounts"`
+	FileConfigMapName string                `pulumi:"fileConfigMapName"`
+	RollPartition     int                   `pulumi:"rollPartition,optional"`
+	CompareJob        AccountGateJob        `pulumi:"compareJob"`
+	StoresJob         *AccountGateStoresJob `pulumi:"storesJob,optional"`
 }
 
 // AccountGateState is the inputs and the hub's StatefulSet as the last comparison that passed saw it.
@@ -96,7 +97,7 @@ func requestOf(inputs AccountGateInputs) accountgate.Request {
 	job := inputs.CompareJob
 	request := accountgate.Request{
 		Hub:      accountgate.Hub{Namespace: inputs.Namespace, StatefulSet: inputs.StatefulSetName, Service: inputs.ServiceName},
-		Accounts: inputs.Accounts, RollPartition: inputs.RollPartition,
+		Accounts: inputs.Accounts, FileConfigMap: inputs.FileConfigMapName, RollPartition: inputs.RollPartition,
 		Job: accountgate.Job{Namespace: job.Namespace, ServiceAccount: job.ServiceAccountName, Image: job.Image, PodLabels: job.PodLabels},
 	}
 	if stores := inputs.StoresJob; stores != nil {

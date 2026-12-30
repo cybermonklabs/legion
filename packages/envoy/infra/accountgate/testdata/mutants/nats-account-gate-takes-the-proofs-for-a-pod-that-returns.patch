@@ -3,12 +3,13 @@
 # must fail: TestAccountGateCompareLeavesTheProofsWhileAPodIsAway
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -140,7 +140,7 @@
- 	if err != nil {
- 		return Passed{}, err
+@@ -178,6 +178,9 @@
+ 			return Passed{}, err
+ 		}
+ 		if why == "" {
++			if len(lacking) > 0 {
++				return now, g.withdraw(ctx)
++			}
+ 			return now, nil
+ 		}
  	}
--	if slices.ContainsFunc(lacking, func(s server) bool { return !s.returns }) {
-+	if slices.ContainsFunc(lacking, func(s server) bool { return s.name != "" }) {
- 		return Passed{}, g.halted(ctx, hub, lacking)
- 	}
- 	held, err := g.proofs.Get(ctx)

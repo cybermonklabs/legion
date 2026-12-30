@@ -3,12 +3,12 @@
 # must fail: TestAccountGateCompareLeavesTheProofsWhileAPodIsAway
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -140,7 +140,7 @@
- 	if err != nil {
- 		return Passed{}, err
+@@ -173,7 +173,7 @@
  	}
--	if slices.ContainsFunc(lacking, func(s server) bool { return !s.returns }) {
-+	if slices.ContainsFunc(lacking, func(s server) bool { return s.name == "" }) {
- 		return Passed{}, g.halted(ctx, hub, lacking)
- 	}
- 	held, err := g.proofs.Get(ctx)
+ 	now := passedOf(hub)
+ 	why := "a server lacked the pod template of " + g.name()
+-	if !slices.ContainsFunc(lacking, func(s server) bool { return !s.returns() }) {
++	if len(lacking) >= 0 {
+ 		if why, err = g.due(ctx, held, last, now); err != nil {
+ 			return Passed{}, err
+ 		}

@@ -1,6 +1,7 @@
 package accountgate_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -121,10 +123,13 @@ func TestAccountGateCompareLeavesNoProofWhereADeployIsCutOff(t *testing.T) {
 	s.withdraw()
 	s.Write(first)
 	require.NotContains(t, s.Proofs(accountgatetest.Namespace), natsproof.LayoutKey)
-	s.requireRefused(first, accountgatetest.Members[2])
-	require.Zero(t, s.Jobs())
+	now, ended := s.requireWaiting(first, 0, accountgatetest.Members[2])
 	s.Take(2, first)
-	s.requireCompared(first)
+	now.Advance(time.Minute)
+	require.NoError(t, <-ended)
+	require.Equal(t, 1, s.Jobs())
+	require.Equal(t, s.Digest(first), s.Proofs(accountgatetest.Namespace)[natsproof.LayoutKey])
+	s.clock = clock.Real()
 	s.requireNothing(first)
 }
 
@@ -139,25 +144,29 @@ func TestAccountGateCompareWaitsForARollThatASettingHolds(t *testing.T) {
 	s.requireCompared(first)
 	s.SetProof(natsproof.ApartKey, "example")
 	s.Roll(second, 2)
+	s.holdFrom(2)
 
 	requireHeld := func(partition int, words ...string) {
 		t.Helper()
-		require.NoError(t, s.gate(s.Digest(second), partition))
+		require.NoError(t, s.gate(second, partition))
 		require.Zero(t, s.Jobs())
-		require.Len(t, s.lines, 1)
+		held := s.lines[len(s.lines)-1]
 		for _, word := range append(words, accountgatetest.Members[0], accountgatetest.Members[1]) {
-			require.Contains(t, s.lines[0], word)
+			require.Contains(t, held, word)
 		}
-		require.NotContains(t, s.lines[0], accountgatetest.Members[2])
+		require.NotContains(t, held, accountgatetest.Members[2])
 		require.Equal(t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace))
 	}
 	requireHeld(2, "setting")
+	require.Len(t, s.lines, 2)
+	require.Contains(t, s.lines[0], "transform")
 	requireHeld(3, "setting")
+	require.Len(t, s.lines, 1)
 
-	err := s.gate(s.Digest(second), 1)
+	err := s.gate(second, 1)
 	require.ErrorContains(t, err, accountgatetest.Members[1])
 	require.NotContains(t, err.Error(), accountgatetest.Members[0])
-	require.ErrorContains(t, s.gate(s.Digest(second), 0), accountgatetest.Members[0]+", "+accountgatetest.Members[1])
+	require.ErrorContains(t, s.gate(second, 0), accountgatetest.Members[0]+", "+accountgatetest.Members[1])
 
 	entry := func(text string) {
 		s.Put(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: topology.LackingServers, Namespace: accountgatetest.Namespace}, Data: map[string]string{"example": text}})
@@ -167,20 +176,167 @@ func TestAccountGateCompareWaitsForARollThatASettingHolds(t *testing.T) {
 	entry(`an entry that nobody can read`)
 	requireHeld(1, topology.LackingServers)
 	entry(`{"by": "hold", "since": "2026-12-01T00:00:00Z", "stores": ["EXAMPLE"], "explained": {"` + accountgatetest.Members[0] + `": 1}}`)
-	require.ErrorContains(t, s.gate(s.Digest(second), 1), accountgatetest.Members[1])
+	require.ErrorContains(t, s.gate(second, 1), accountgatetest.Members[1])
 	s.Refuse("GET", "configmaps", accountgatetest.Namespace, topology.LackingServers, 403)
-	require.ErrorContains(t, s.gate(s.Digest(second), 1), topology.LackingServers)
+	require.ErrorContains(t, s.gate(second, 1), topology.LackingServers)
 	s.Refuse("GET", "configmaps", accountgatetest.Namespace, topology.LackingServers, 0)
 	require.Zero(t, s.Jobs())
 
 	s.Take(1, second)
-	require.NoError(t, s.gate(s.Digest(second), 1))
+	require.NoError(t, s.gate(second, 1))
 	require.Contains(t, s.lines[0], accountgatetest.Members[0])
 	require.NotContains(t, s.lines[0], accountgatetest.Members[1])
 	s.Take(0, second)
-	require.NoError(t, s.gate(s.Digest(second), 3))
+	require.NoError(t, s.gate(second, 3))
 	require.Equal(t, 1, s.Jobs())
 	require.Equal(t, s.Digest(second), s.Proofs(accountgatetest.Namespace)[natsproof.LayoutKey])
+}
+
+func (s *stack) holdFrom(partition int32) {
+	s.ChangeSet(func(set *appsv1.StatefulSet) {
+		set.Spec.UpdateStrategy.RollingUpdate = &appsv1.RollingUpdateStatefulSetStrategy{Partition: new(partition)}
+	})
+}
+
+func (s *stack) requireWaiting(text string, partition int, servers ...string) (now *clocktest.Fake, ended <-chan error) {
+	s.t.Helper()
+	now = clocktest.Held()
+	s.clock = now
+	end := make(chan error, 1)
+	go func() { end <- s.gate(text, partition) }()
+	s.requireStillWaiting(now, servers...)
+	return now, end
+}
+
+func (s *stack) requireStillWaiting(now *clocktest.Fake, servers ...string) {
+	s.t.Helper()
+	now.AwaitArmed(s.t, "the gate waits for the servers", 2)
+	require.Equal(s.t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace))
+	require.Zero(s.t, s.Jobs())
+	for _, name := range accountgatetest.Members {
+		require.Equal(s.t, slices.Contains(servers, name), strings.Contains(s.lines[len(s.lines)-1], name), "%s in: %s", name, s.lines)
+	}
+}
+
+// A deploy waits for each server that nothing holds and that the StatefulSet still gives its pod template,
+// also for one without a pod. The proofs are gone before it waits. It does not wait for a server that the
+// setting holds. After ten minutes it fails, and the next deploy compares.
+func TestAccountGateCompareWaitsForTheServersThatNothingHolds(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	zero, one, two := accountgatetest.Members[0], accountgatetest.Members[1], accountgatetest.Members[2]
+	first := s.File(accountgatetest.Accounts)
+	second := s.File(moreAccounts)
+	s.requireCompared(first)
+	s.SetProof(natsproof.ApartKey, "example")
+	s.Write(second)
+	s.holdFrom(1)
+
+	now, ended := s.requireWaiting(second, 1, one, two)
+	s.Take(2, second)
+	now.Advance(time.Minute)
+	s.requireStillWaiting(now, one, two)
+	s.Take(1, second)
+	now.Advance(time.Minute)
+	require.NoError(t, <-ended)
+	held := s.lines[len(s.lines)-1]
+	require.Contains(t, held, "setting")
+	require.Contains(t, held, zero)
+	require.NotContains(t, held, one)
+	require.Zero(t, s.Jobs())
+	require.Equal(t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace))
+
+	s.holdFrom(0)
+	s.Delete("pods", accountgatetest.Namespace, zero)
+	now, ended = s.requireWaiting(second, 0, zero)
+	s.Take(0, second)
+	now.Advance(time.Minute)
+	require.NoError(t, <-ended)
+	require.Equal(t, 1, s.Jobs())
+	require.Equal(t, s.Digest(second), s.Proofs(accountgatetest.Namespace)[natsproof.LayoutKey])
+
+	s.withdraw()
+	s.Write(first)
+	s.Take(2, first)
+	passed := s.last
+	now, ended = s.requireWaiting(first, 0, zero, one)
+	now.Advance(9 * time.Minute)
+	s.requireStillWaiting(now, zero, one)
+	now.Advance(time.Minute)
+	err := <-ended
+	require.ErrorContains(t, err, zero+", "+one)
+	require.ErrorContains(t, err, "ten minutes")
+	require.ErrorContains(t, err, "next deploy compares")
+	require.Zero(t, s.Jobs())
+	require.Equal(t, passed, s.last)
+	require.NotContains(t, s.Proofs(accountgatetest.Namespace), natsproof.LayoutKey)
+	s.clock = clock.Real()
+	s.Take(1, first)
+	s.Take(0, first)
+	s.requireCompared(first)
+}
+
+// A pod has the template of now before its server answers. The comparison asks that server again until it
+// does, so a deploy passes that finds the last server while it starts.
+func TestAccountGateCompareWaitsForAServerThatStillStarts(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(accountgatetest.Accounts)
+	s.Stop(0)
+	started := make(chan struct{})
+	s.BeforeJob = func() {
+		go func() {
+			defer close(started)
+			testwait.Pause(1500 * time.Millisecond)
+			s.Restart(0, text)
+		}()
+	}
+	s.requireCompared(text)
+	<-started
+}
+
+// A deploy that was killed after it had written the StatefulSet leaves a Pulumi record that does not know
+// the file of now. The way back then writes nothing. So the deploy fails where the StatefulSet names
+// another file than its own, also where both files declare the same accounts, where this one declares none
+// and where nothing is due. No proof stands after it.
+func TestAccountGateCompareRefusesAHubThatHasAnotherFile(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	accounts := s.File(accountgatetest.Accounts)
+	right := s.FileWithRight(accountgatetest.Accounts, "example.project-7.>")
+	require.Equal(t, s.Digest(accounts), s.Digest(right))
+	none := s.WithoutAccounts(natslevel.MetadataKey, "1")
+	requireAnotherFile := func(name, back, killed string) {
+		t.Helper()
+		s.SetProof(natsproof.LayoutKey, s.Digest(back))
+		s.SetProof(natsproof.ApartKey, "example")
+		for _, partition := range []int{0, 3} {
+			err := s.gate(back, partition)
+			require.ErrorContains(t, err, accountgatetest.Namespace+"/"+accountgatetest.StatefulSet+" has another file", name)
+			require.ErrorContains(t, err, "pulumi refresh --target", name)
+			require.ErrorContains(t, err, s.FileConfigMap(killed), name)
+			require.Zero(t, s.Jobs(), name)
+			require.Empty(t, s.lines, name)
+			require.Equal(t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace), name)
+		}
+		s.Delete("configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap)
+		require.ErrorContains(t, s.gate(back, 0), "has another file", name)
+		s.SetProofs(accountgatetest.Namespace, map[string]string{"other": "kept"})
+	}
+	for _, row := range []struct{ name, back, killed string }{
+		{"other accounts", accounts, s.File(moreAccounts)},
+		{"the same accounts and another right", accounts, right},
+		{"no accounts", none, accounts},
+	} {
+		s.Roll(row.killed, 0)
+		require.NoError(t, s.gate(row.killed, 0), row.name)
+		s.Jobs()
+		requireAnotherFile(row.name, row.back, row.killed)
+		s.Roll(row.back, 0)
+		require.NoError(t, s.gate(row.back, 0), row.name)
+		s.Jobs()
+	}
+	requireAnotherFile("accounts after none", accounts, none)
 }
 
 // A server without a pod lacks the template. A StatefulSet whose controller has not seen its last change
@@ -190,7 +346,10 @@ func TestAccountGateCompareCountsAServerWithoutAPod(t *testing.T) {
 	s := newStack(t)
 	text := s.File(accountgatetest.Accounts)
 	s.Delete("pods", accountgatetest.Namespace, accountgatetest.Members[1])
-	s.requireRefused(text, accountgatetest.Members[1])
+	now, ended := s.requireWaiting(text, 0, accountgatetest.Members[1])
+	now.Advance(10 * time.Minute)
+	require.ErrorContains(t, <-ended, accountgatetest.Members[1])
+	s.clock = clock.Real()
 	s.Take(1, text)
 	s.Refuse("GET", "pods", accountgatetest.Namespace, accountgatetest.Members[1], 403)
 	s.requireRefused(text, accountgatetest.Members[1])
@@ -229,22 +388,25 @@ func TestAccountGateCompareWaitsUntilTheControllerHasSeenTheWrite(t *testing.T) 
 }
 
 // On a hub whose file declares no accounts, a deploy takes both proofs away where one still stands, and
-// reads no more than that one ConfigMap. It passes where the hub never had one.
+// reads no more than the StatefulSet and that one ConfigMap. It passes where the hub never had one.
 func TestAccountGateCompareAsksNothingOfAHubWithoutAccounts(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
 	s.requireCompared(s.File(accountgatetest.Accounts))
+	none := s.WithoutAccounts("example", "example")
+	s.Roll(none, 0)
 	s.SetProof(natsproof.ApartKey, "example")
 	s.Requests()
 	for range 2 {
-		require.NoError(t, s.gate(accountgate.NoAccounts, 0))
+		require.NoError(t, s.gate(none, 0))
 		require.Equal(t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace))
 		require.Zero(t, s.last)
 	}
 	proofs := "/api/v1/namespaces/" + accountgatetest.Namespace + "/configmaps/" + natsproof.ProofsConfigMap
-	require.Equal(t, []string{"GET " + proofs, "GET " + proofs, "GET " + proofs, "PUT " + proofs, "GET " + proofs}, s.Requests())
+	set := "GET /apis/apps/v1/namespaces/" + accountgatetest.Namespace + "/statefulsets/" + accountgatetest.StatefulSet
+	require.Equal(t, []string{set, "GET " + proofs, "GET " + proofs, "GET " + proofs, "PUT " + proofs, set, "GET " + proofs}, s.Requests())
 	s.Delete("configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap)
-	require.NoError(t, s.gate(accountgate.NoAccounts, 0))
+	require.NoError(t, s.gate(none, 0))
 	require.Zero(t, s.Jobs())
 	require.Empty(t, s.lines)
 }
@@ -327,16 +489,14 @@ func TestAccountGateCompareAsksNothingOfAHubThatKeepsALoginLevelAlone(t *testing
 	s := newStack(t)
 	s.requireCompared(s.File(accountgatetest.Accounts))
 	text := s.WithoutAccounts(natslevel.MetadataKey, "1")
-	accounts, err := accountgate.AccountsOf([]byte(text))
-	require.NoError(t, err)
 	s.SetProof(natsproof.ApartKey, "example")
 	s.Roll(text, 0)
-	require.NoError(t, s.gate(accounts, 0))
+	require.NoError(t, s.gate(text, 0))
 	require.Zero(t, s.Jobs())
 	require.Equal(t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace))
 
 	text = s.File(accountgatetest.Accounts)
-	accounts, err = accountgate.AccountsOf([]byte(text))
+	accounts, err := accountgate.AccountsOf([]byte(text))
 	require.NoError(t, err)
 	require.Equal(t, s.Digest(text), accounts)
 }
@@ -358,7 +518,9 @@ func TestAccountGateCompareRunsOneJobOfItsOwn(t *testing.T) {
 	}
 	s.requireRefused(text, "changed while")
 	s.BeforeJob = nil
-	s.requireRefused(s.File(moreAccounts), "input accounts")
+	another := s.request(text, 0)
+	another.Accounts = s.Digest(s.File(moreAccounts))
+	require.ErrorContains(t, s.ask(another), "input accounts")
 	require.Equal(t, 2, s.Jobs())
 	s.requireCompared(text)
 
@@ -366,13 +528,13 @@ func TestAccountGateCompareRunsOneJobOfItsOwn(t *testing.T) {
 	s.Refuse("POST", "jobs", accountgatetest.JobNamespace, "", 403)
 	s.requireRefused(text, accountgatetest.JobNamespace+"/"+accountgate.JobName)
 	s.Delete("configmaps", accountgatetest.Namespace, natsproof.ProofsConfigMap)
-	require.ErrorContains(t, s.gate(s.Digest(text), 0), natsproof.ProofsConfigMap)
+	require.ErrorContains(t, s.gate(text, 0), natsproof.ProofsConfigMap)
 }
 
 // What the stack gives is checked before anything is read.
 func TestAccountGateCompareRefusesAnInputOfAnotherForm(t *testing.T) {
 	t.Parallel()
-	for _, r := range []accountgate.Request{{}, {Accounts: "None"}, {Accounts: strings.Repeat("A", 64)}, {Accounts: accountgate.NoAccounts, RollPartition: -1}, {Accounts: accountgate.NoAccounts, Stores: &accountgate.StoresJob{Namespace: "example", Name: "example"}}} {
+	for _, r := range []accountgate.Request{{}, {FileConfigMap: "example", Accounts: "None"}, {FileConfigMap: "example", Accounts: strings.Repeat("A", 64)}, {Accounts: accountgate.NoAccounts}, {FileConfigMap: "example", Accounts: accountgate.NoAccounts, RollPartition: -1}, {FileConfigMap: "example", Accounts: accountgate.NoAccounts, Stores: &accountgate.StoresJob{Namespace: "example", Name: "example"}}} {
 		input, _ := r.Refusal()
 		require.NotEmpty(t, input)
 		_, err := accountgate.Gate(t.Context(), "no kubeconfig", r, accountgate.Passed{}, clock.Real(), nil)

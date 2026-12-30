@@ -2299,6 +2299,7 @@ So a deploy that compares opens no store in a new account, and gives no store a 
 |`namespace`, `statefulSetName`|The hub's StatefulSet.|
 |`serviceName`|A Service that selects the hub's pods. Its Endpoints say where each server is.|
 |`accounts`|The output `accounts` of `gcp:ClusteredNatsHub`. It is `none` for a hub whose file declares no accounts, with a login level or without one, and else what `envoy-infra:index:declaredGraphDigest` gives of the file.|
+|`fileConfigMapName`|The output `fileConfigMapName` of `gcp:ClusteredNatsHub`: the ConfigMap that this deploy gives the hub's servers.|
 |`rollPartition`|The partition at which a setting of the stack holds the StatefulSet's roll. Leave it out where none does.|
 |`compareJob`|Where and as whom the comparison runs: `namespace`, `serviceAccountName`, `image` with the `envoy-infra` of the plugin's release, and `podLabels`.|
 |`storesJob`|The Job that makes the stores: `namespace`, `name` and `hash`. The hash changes with everything that this Job is told to make, and is not empty. Leave `storesJob` out where the stack has no such Job.|
@@ -2331,6 +2332,16 @@ The Job finds one at the addresses of `serviceName` and among the peers that eac
 After a pass, the deploy writes the key `layout`.
 A failed run leaves no key and no state, so the next deploy compares again.
 
+**It fails where the StatefulSet names another file than this deploy gave it,** also on a hub without accounts and where nothing is due.
+A deploy that was killed can have written that file, and Pulumi's record does not know it, so a deploy back to the file before changes no server.
+The error names the refresh that comes first ("Going back" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
+
+**It waits for the servers that start.**
+While the StatefulSet still gives its pod template to a server that nothing holds, the update waits for that server, ten minutes at most, and names it in one line.
+Then it compares, and the comparison asks a server that does not answer yet again, for five minutes.
+If the ten minutes end first, the update fails, both keys are gone, and the next deploy compares.
+So a hub whose StatefulSet has the annotation `pulumi.com/skipAwait` still gets its comparison in the same deploy.
+
 **The hub component takes the keys `layout` and `apart` away before it writes the StatefulSet.**
 So neither stands from the first server that a change can reach until a comparison has passed, also where a deploy is cut off.
 The component does this with a Pulumi resource hook.
@@ -2348,7 +2359,7 @@ It compares in both cases.
 Where `rollPartition` or an entry in `envoy-lacking-servers` holds each of them, the update passes, compares nothing and names them in one line.
 The key `layout` is gone then.
 The Job that makes the stores has to ask for it before it makes a new one: `AccountGate` does not stop that Job.
-A server that lacks the template and that nothing holds fails the update.
+A server that nothing holds and that the StatefulSet does not give the template, such as one below a `partition` that `rollPartition` does not name, fails the update.
 Once each server has the template, the next update compares.
 
 **On a hub whose file declares no accounts,** with a login level or without one, the update compares nothing and takes both keys away where they still stand.

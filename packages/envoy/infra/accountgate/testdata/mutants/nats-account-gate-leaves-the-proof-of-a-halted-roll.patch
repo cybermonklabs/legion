@@ -1,15 +1,15 @@
 # nats-account-gate-leaves-the-proof-of-a-halted-roll: the proofs stand while servers lack the pod template of now.
 # package: ./infra/accountgate/
 # must fail: TestAccountGateCompareWaitsForARollThatASettingHolds
---- a/packages/envoy/infra/accountgate/roll.go
-+++ b/packages/envoy/infra/accountgate/roll.go
-@@ -76,9 +76,6 @@
- }
- 
- func (g gate) halted(ctx context.Context, hub *appsv1.StatefulSet, lacking []server) error {
--	if err := withdraw(ctx, g.proofs); err != nil && !apierrors.IsNotFound(err) {
--		return err
--	}
- 	entry, err := g.entryStops(ctx, hub)
- 	if err != nil {
- 		return err
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -185,9 +185,6 @@
+ 		if now != last && last != (Passed{}) && standing(held) {
+ 			g.say("The proofs of the hub's accounts still stood after " + g.name() + " had changed. Either something outside this deploy changed it, such as a restart by hand, or the hook that takes them away before did not run: a transform of this stack that gives the StatefulSet other options drops the hooks of those that it got.")
+ 		}
+-		if err := g.withdraw(ctx); err != nil {
+-			return Passed{}, err
+-		}
+ 	}
+ 	if len(lacking) > 0 {
+ 		if hub, err = g.rolled(ctx); err != nil || hub == nil {

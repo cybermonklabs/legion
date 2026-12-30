@@ -3,13 +3,13 @@
 # must fail: TestAccountGateCompareRefusesAnInputOfAnotherForm
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -68,9 +68,6 @@
- 	}
+@@ -74,9 +74,6 @@
  	if r.RollPartition < 0 {
  		return "rollPartition", "it is 0 or more"
--	}
+ 	}
 -	if r.Stores != nil && r.Stores.Hash == "" {
 -		return "storesJob", "its hash is empty, and it changes with all that the Job is told to make"
- 	}
+-	}
  	return "", ""
  }
+ 

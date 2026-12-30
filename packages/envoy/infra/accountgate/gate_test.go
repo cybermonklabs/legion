@@ -23,22 +23,35 @@ type stack struct {
 	t      *testing.T
 	last   accountgate.Passed
 	stores *accountgate.StoresJob
+	clock  clock.Clock
 	lines  []string
 }
 
 func newStack(t *testing.T) *stack {
 	t.Helper()
-	return &stack{Hub: accountgatetest.Start(t), t: t}
+	return &stack{Hub: accountgatetest.Start(t), t: t, clock: clock.Real()}
 }
 
-func (s *stack) gate(accounts string, partition int) error {
+func (s *stack) request(text string, partition int) accountgate.Request {
+	s.t.Helper()
+	accounts, err := accountgate.AccountsOf([]byte(text))
+	require.NoError(s.t, err)
+	return accountgate.Request{
+		Hub:      accountgate.Hub{Namespace: accountgatetest.Namespace, StatefulSet: accountgatetest.StatefulSet, Service: accountgatetest.Service},
+		Accounts: accounts, FileConfigMap: s.FileConfigMap(text), RollPartition: partition, Stores: s.stores,
+		Job: accountgate.Job{Namespace: accountgatetest.JobNamespace, ServiceAccount: accountgatetest.JobAccount, Image: accountgatetest.Image, PodLabels: map[string]string{"example": "label"}},
+	}
+}
+
+func (s *stack) gate(text string, partition int) error {
+	s.t.Helper()
+	return s.ask(s.request(text, partition))
+}
+
+func (s *stack) ask(request accountgate.Request) error {
 	s.t.Helper()
 	s.lines = nil
-	passed, err := accountgate.Gate(testwait.Context(s.t), s.Kubeconfig, accountgate.Request{
-		Hub:      accountgate.Hub{Namespace: accountgatetest.Namespace, StatefulSet: accountgatetest.StatefulSet, Service: accountgatetest.Service},
-		Accounts: accounts, RollPartition: partition, Stores: s.stores,
-		Job: accountgate.Job{Namespace: accountgatetest.JobNamespace, ServiceAccount: accountgatetest.JobAccount, Image: accountgatetest.Image, PodLabels: map[string]string{"example": "label"}},
-	}, s.last, clock.Real(), func(line string) { s.lines = append(s.lines, line) })
+	passed, err := accountgate.Gate(testwait.Context(s.t), s.Kubeconfig, request, s.last, s.clock, func(line string) { s.lines = append(s.lines, line) })
 	for _, line := range s.lines {
 		accountgatetest.RequireNoPrivate(s.t, line)
 	}
@@ -53,7 +66,7 @@ func (s *stack) gate(accounts string, partition int) error {
 
 func (s *stack) requireCompared(text string) {
 	s.t.Helper()
-	require.NoError(s.t, s.gate(s.Digest(text), 0))
+	require.NoError(s.t, s.gate(text, 0))
 	require.Equal(s.t, 1, s.Jobs(), "the Jobs that ran")
 	require.Equal(s.t, s.Digest(text), s.Proofs(accountgatetest.Namespace)[natsproof.LayoutKey])
 	require.Equal(s.t, "kept", s.Proofs(accountgatetest.Namespace)["other"])
@@ -62,7 +75,7 @@ func (s *stack) requireCompared(text string) {
 
 func (s *stack) requireNothing(text string) {
 	s.t.Helper()
-	require.NoError(s.t, s.gate(s.Digest(text), 0))
+	require.NoError(s.t, s.gate(text, 0))
 	require.Zero(s.t, s.Jobs(), "the Jobs that ran")
 	require.Equal(s.t, s.Digest(text), s.Proofs(accountgatetest.Namespace)[natsproof.LayoutKey])
 	require.Empty(s.t, s.lines)
@@ -70,7 +83,7 @@ func (s *stack) requireNothing(text string) {
 
 func (s *stack) requireRefused(text string, words ...string) {
 	s.t.Helper()
-	err := s.gate(s.Digest(text), 0)
+	err := s.gate(text, 0)
 	require.Error(s.t, err)
 	for _, word := range words {
 		require.ErrorContains(s.t, err, word)
@@ -127,7 +140,7 @@ func TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers(t *testing
 	require.Contains(t, s.Proofs(accountgatetest.Namespace), natsproof.ApartKey)
 
 	s.Roll(text, 0)
-	require.NoError(t, s.gate(s.Digest(text), 0))
+	require.NoError(t, s.gate(text, 0))
 	require.Equal(t, 1, s.Jobs())
 	require.Len(t, s.lines, 2)
 	require.Contains(t, s.lines[0], "transform")
@@ -160,5 +173,5 @@ func TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded(t *test
 	require.Contains(t, s.Proofs(accountgatetest.Namespace), natsproof.ApartKey)
 
 	s.Refuse("GET", "jobs", accountgatetest.Namespace, "example-stores", 403)
-	require.ErrorContains(t, s.gate(s.Digest(text), 0), "example-stores")
+	require.ErrorContains(t, s.gate(text, 0), "example-stores")
 }

@@ -12,14 +12,22 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/natsproof"
 	"github.com/sjawhar/envoy/topology"
 )
 
-const settleBound = time.Minute
+const (
+	settleBound = time.Minute
+	rollBound   = 10 * time.Minute
+)
 
-var errSettleBound = errors.New("its controller has not observed its last change within a minute")
+var (
+	errSettleBound = errors.New("its controller has not observed its last change within a minute")
+	errRollBound   = errors.New("after ten minutes, servers that nothing holds still lack its pod template, so no accounts were compared. The proofs of them are gone, and the next deploy compares")
+	errAnotherFile = errors.New("has another file than this deploy gave it")
+)
 
 func (g gate) name() string {
 	return fmt.Sprintf("the StatefulSet %s/%s", g.request.Namespace, g.request.StatefulSet)
@@ -29,6 +37,13 @@ func (g gate) hub(ctx context.Context) (*appsv1.StatefulSet, error) {
 	hub, err := g.client.AppsV1().StatefulSets(g.request.Namespace).Get(ctx, g.request.StatefulSet, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", g.name(), kubeclient.WithoutAddress(err))
+	}
+	file, err := hubfile.ConfigMapOf(hub.Spec.Template.Spec)
+	if err != nil {
+		return nil, fmt.Errorf("the file of %s: %w", g.name(), err)
+	}
+	if file != g.request.FileConfigMap {
+		return nil, fmt.Errorf("%s %w: its pod template names the ConfigMap %q, and this deploy's is %q. A deploy that was killed can have written it, and Pulumi's record does not know that. Run `pulumi refresh --target` with the URN of this StatefulSet, which `pulumi stack --show-urns` lists, and then deploy again", g.name(), errAnotherFile, file, g.request.FileConfigMap)
 	}
 	return hub, nil
 }
@@ -48,9 +63,11 @@ func passedOf(hub *appsv1.StatefulSet) Passed {
 }
 
 type server struct {
-	name          string
-	held, returns bool
+	name             string
+	held, away, gets bool
 }
+
+func (s server) returns() bool { return s.away && s.gets }
 
 func (g gate) lacking(ctx context.Context, hub *appsv1.StatefulSet) ([]server, error) {
 	var lacking []server
@@ -61,7 +78,7 @@ func (g gate) lacking(ctx context.Context, hub *appsv1.StatefulSet) ([]server, e
 			return nil, fmt.Errorf("the pod %s/%s: %w", hub.Namespace, name, kubeclient.WithoutAddress(err))
 		}
 		if err != nil || pod.Labels[appsv1.ControllerRevisionHashLabelKey] != hub.Status.UpdateRevision {
-			lacking = append(lacking, server{name: name, held: i < g.request.RollPartition, returns: err != nil && getsTemplate(hub, i)})
+			lacking = append(lacking, server{name: name, held: i < g.request.RollPartition, away: err != nil, gets: getsTemplate(hub, i)})
 		}
 	}
 	return lacking, nil
@@ -75,24 +92,74 @@ func getsTemplate(hub *appsv1.StatefulSet, place int) bool {
 	return rolling != nil && rolling.Partition != nil && place >= int(*rolling.Partition)
 }
 
-func (g gate) halted(ctx context.Context, hub *appsv1.StatefulSet, lacking []server) error {
-	if err := withdraw(ctx, g.proofs); err != nil && !apierrors.IsNotFound(err) {
-		return err
+type look struct {
+	hub           *appsv1.StatefulSet
+	lacking, free []server
+}
+
+func (g gate) look(ctx context.Context) (l look, err error) {
+	if l.hub, err = g.hub(ctx); err != nil {
+		return look{}, err
 	}
-	entry, err := g.entryStops(ctx, hub)
+	if l.lacking, err = g.lacking(ctx, l.hub); err != nil {
+		return look{}, err
+	}
+	free := slices.DeleteFunc(slices.Clone(l.lacking), func(s server) bool { return s.held })
+	if len(free) == 0 {
+		return l, nil
+	}
+	entry, err := g.entryStops(ctx, l.hub)
 	if err != nil {
-		return err
+		return look{}, err
 	}
-	free := slices.DeleteFunc(slices.Clone(lacking), func(s server) bool { return s.held || entry })
-	if len(free) > 0 {
-		return fmt.Errorf("%s: %s lack its pod template, and neither the stack's setting of the roll nor an entry of the ConfigMap %s holds them, so their accounts cannot be compared", g.name(), namesOf(free), topology.LackingServers)
+	if !entry {
+		l.free = free
+	}
+	return l, nil
+}
+
+func (l look) waits() bool {
+	if l.hub.Status.ObservedGeneration != l.hub.Generation {
+		return true
+	}
+	return len(l.free) > 0 && !slices.ContainsFunc(l.free, func(s server) bool { return !s.gets })
+}
+
+func (g gate) rolled(ctx context.Context) (*appsv1.StatefulSet, error) {
+	bounded, cancel := g.clock.WithTimeoutCause(ctx, rollBound, errRollBound)
+	defer cancel()
+	var last look
+	said := false
+	err := g.until(bounded, func() (bool, error) {
+		now, err := g.look(bounded)
+		if err != nil {
+			return false, err
+		}
+		if now.waits() && len(now.free) > 0 && !said {
+			said = true
+			g.say(fmt.Sprintf("The deploy waits, ten minutes at most, until these servers have the pod template of %s: %s.", g.name(), namesOf(now.free)))
+		}
+		last = now
+		return !now.waits(), nil
+	})
+	if errors.Is(err, errRollBound) {
+		return nil, fmt.Errorf("%s: %w: %s", g.name(), err, namesOf(last.free))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(last.free) > 0 {
+		return nil, fmt.Errorf("%s: %s lack its pod template, and neither the stack's setting of the roll nor an entry of the ConfigMap %s holds them, so their accounts cannot be compared", g.name(), namesOf(last.free), topology.LackingServers)
+	}
+	if len(last.lacking) == 0 {
+		return last.hub, nil
 	}
 	by := "The stack's setting of the roll"
-	if slices.ContainsFunc(lacking, func(s server) bool { return !s.held }) {
+	if slices.ContainsFunc(last.lacking, func(s server) bool { return !s.held }) {
 		by = "An entry of the ConfigMap " + topology.LackingServers
 	}
-	g.say(fmt.Sprintf("%s holds these servers, which lack the pod template of %s: %s. So no accounts were compared, and the key "+natsproof.LayoutKey+" is gone until a later deploy finds the template on each server.", by, g.name(), namesOf(lacking)))
-	return nil
+	g.say(fmt.Sprintf("%s holds these servers, which lack the pod template of %s: %s. So no accounts were compared, and the key "+natsproof.LayoutKey+" is gone until a later deploy finds the template on each server.", by, g.name(), namesOf(last.lacking)))
+	return nil, nil
 }
 
 func namesOf(servers []server) string {
