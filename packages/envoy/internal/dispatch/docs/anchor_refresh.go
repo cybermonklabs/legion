@@ -103,7 +103,7 @@ type batchSender interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }
 
-func (s *Service) anchoredMarks(ctx context.Context, tx batchSender, artifactID string, surviving []string) (open, closed []anchoredMark, err error) {
+func (s *Service) anchoredMarks(ctx context.Context, tx batchSender, artifactID string, cleared, unplaced []string) (open, closed []anchoredMark, err error) {
 	pending := pendingAnchorsOf(ctx, artifactID)
 	closing, reopening := []string{}, []string{}
 	for _, row := range pending {
@@ -118,9 +118,11 @@ func (s *Service) anchoredMarks(ctx context.Context, tx batchSender, artifactID 
 	b := &pgx.Batch{}
 	queueOpenAnchoredMarks(b, artifactID, openRows)
 	b.Queue(closedAnchoredRowsQuery, artifactID, closing, reopening).Query(scanAnchoredRows("closed", true, &closedRows))
-	if len(surviving) > 0 {
-		b.Queue(clearedClosedRowsQuery, artifactID, surviving).Query(scanAnchoredRows("cleared closed", true, &clearedRows))
-		b.Queue(unplacedClosedRowsQuery, artifactID, surviving).Query(scanAnchoredRows("unplaced closed", true, &unplacedRows))
+	if len(cleared) > 0 {
+		b.Queue(clearedClosedRowsQuery, artifactID, cleared).Query(scanAnchoredRows("cleared closed", true, &clearedRows))
+	}
+	if len(unplaced) > 0 {
+		b.Queue(unplacedClosedRowsQuery, artifactID, unplaced).Query(scanAnchoredRows("unplaced closed", true, &unplacedRows))
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
 		return nil, nil, err
@@ -434,11 +436,12 @@ func (s *Service) refreshSettledAnchors(ctx context.Context, tx pgx.Tx, artifact
 }
 
 func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, refreshing anchorRefreshing) error {
-	var surviving []string
+	var cleared, unplaced []string
 	if refreshing.settled != nil {
-		surviving = anchorMarkIDs(tree)
+		unplaced = refreshing.settled.blockless
+		cleared = append(anchorMarkIDs(tree), unplaced...)
 	}
-	open, closed, err := s.anchoredMarks(ctx, tx, artifactID, surviving)
+	open, closed, err := s.anchoredMarks(ctx, tx, artifactID, cleared, unplaced)
 	if err != nil {
 		return err
 	}

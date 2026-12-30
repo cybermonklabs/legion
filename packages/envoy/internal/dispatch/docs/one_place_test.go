@@ -419,3 +419,18 @@ func TestAClosedCommentInDoubtIsAnOrphanThatKeepsItsQuote(t *testing.T) {
 		t.Errorf("the resolved comment is an orphan = false, want true: %s", row.raw)
 	}
 }
+
+func TestAClosedRowWhoseDeletedBlockComesBackTwiceIsAnOrphan(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceDocument(t, newOnePlaceService(t), onePlaceText, "blue", onePlaceResolvedComment, onePlaceAnsweredAsk)
+	var held *pmdoc.Node
+	d.run(t, []onePlaceStep{
+		{[]onePlaceEdit{cutBlock(1, &held)}, onePlaceWant{drawn: "Intro. | Other. | Tail.", quote: "blue", cleared: true}},
+		{[]onePlaceEdit{putBlock(1, &held), putBlock(3, &held)}, onePlaceWant{drawn: "Intro. | A blue sky. | Other. | A blue sky. | Tail.", quote: "blue", cleared: true}},
+	})
+	for _, anchor := range d.anchors {
+		if row := d.row(t, anchor); !row.orphaned {
+			t.Errorf("%s is an orphan = false, want true: %s", anchor.name, row.raw)
+		}
+	}
+}

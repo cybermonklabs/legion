@@ -10,8 +10,9 @@ import (
 )
 
 type settledPlaces struct {
-	blocks   map[anchorRowKey]*string
-	doubtful map[anchorRowKey]bool
+	blocks    map[anchorRowKey]*string
+	doubtful  map[anchorRowKey]bool
+	blockless []string
 }
 
 func (p *settledPlaces) blockNamedBy(mark anchoredMark) *string {
@@ -62,7 +63,7 @@ func (s *Service) marksToPlace(ctx context.Context, tx batchSender, artifactID s
 			several = append(several, id)
 		}
 	}
-	open, closed, err := s.anchoredMarks(ctx, tx, artifactID, several)
+	open, closed, err := s.anchoredMarks(ctx, tx, artifactID, several, several)
 	if err != nil {
 		return nil, fmt.Errorf("read the anchored marks to place in %s: %w", artifactID, err)
 	}
@@ -84,6 +85,9 @@ func decidePlaces(tree *pmdoc.Node, marks []anchoredMark) (placeDecision, error)
 		attrs, marked := finder.Marked(row.Mark)
 		if !marked {
 			continue
+		}
+		if mark.closed && mark.anchor.BlockID == nil {
+			decision.blockless = append(decision.blockless, mark.anchor.MarkID)
 		}
 		place, found, err := finder.Find(row)
 		if err != nil {
