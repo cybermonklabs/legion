@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -169,6 +170,39 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 		awaitLines("listener received", map[string]any{"event_id": item.EventID, "topic": item.Topic}, 1)
 	}
 	awaitLines("listener delivery mode cannot be read unambiguously", map[string]any{"event_id": badMode.EventID, "session_id": follower}, 1)
+
+	const earlier, repeated, walked = "ses_log_text_earlier", "log-text-repeated", "log-text-walked"
+	claimRoleWith(t, harness, earlier, repeated, liveRoleActEntry)
+	again, copied := logTextMessage(contracts.RoleTopicPrefix+repeated), contracts.LegacyAgentSubject(earlier)
+	unread, err := client.JS().Publish(copied, logTextUnreadable(copied, `"issued_at":`+logTextNumber), natsgo.MsgId(roleForward{item: again, sessionID: earlier}.msgID(copied)))
+	if err != nil {
+		t.Fatalf("store the unreadable copy that a forward repeats: %v", err)
+	}
+	lane(&natsgo.Msg{Subject: again.Topic, Data: marshalListenerEnvelope(t, again)})
+	awaitLines("listener could not read the copy that its role forward repeated", map[string]any{"event_id": again.EventID, "session_id": earlier}, 1)
+
+	kept := logTextMessage(contracts.RoleTopicPrefix + walked)
+	if _, err := keepRoleMessage(cfg, walked, kept, bus.Keep{}); err != nil {
+		t.Fatalf("keep a message for role %s: %v", walked, err)
+	}
+	cfg.dedupeCache.Record(bus.MsgIDKey(kept), earlier)
+	cfg.dedupeCache.RecordForward(forwardDigest(earlier, kept.SourceSession, kept.DedupeKey, kept), earlier, unread.Sequence)
+	claimRoleWith(t, harness, earlier, walked, liveRoleActEntry)
+	drainClock, draining := clocktest.New(time.Now()), cfg
+	draining.clock = drainClock
+	drainCtx, endDrain := context.WithCancel(t.Context())
+	defer endDrain()
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		runKeptRoleDrain(drainCtx, draining, walked)
+	}()
+	drainClock.AwaitArmedAt(t, "the drain's pause after the copy that it cannot read", drainClock.Now().Add(roleKeepDrainRetryPause))
+	endDrain()
+	testwait.Receive(t, "the drain's end", drained)
+	if line := awaitLines(keptRoleDrainFailedLine, map[string]any{"role": walked}, 1)[0]; !strings.Contains(fmt.Sprint(line["error"]), "is no int64") {
+		t.Errorf("the drain that cannot read its holder's copy says %v, want what the copy's field is not", line["error"])
+	}
 
 	refused := logTextMessage(followed)
 	refused.DedupeKey = ""

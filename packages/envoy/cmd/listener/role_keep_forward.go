@@ -95,7 +95,9 @@ func readHoldersCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, hol
 	var held contracts.Envelope
 	stored, err := storedMessageOn(ctx, cfg.client, subject, seq)
 	if err == nil {
-		err = json.Unmarshal(stored.Data, &held)
+		if unread := json.Unmarshal(stored.Data, &held); unread != nil {
+			err = contracts.DecodeFault(unread)
+		}
 	}
 	if err != nil {
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: %w", errStoredCopyUnread, err)
