@@ -454,13 +454,15 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 	}
 	var claims []supervise.Claim
 	var leaves map[claim.Token]bool
+	var claimsErr error
 	err := r.tryBounded(ctx, r.retry, "project release: read the claims, or which of them the next boot starts, at its end; reading them again", func() error {
-		var err error
-		if claims, err = r.store.IssuesClaims(ctx, r.project, issues); err != nil || r.bootLeaves == nil {
-			return err
+		claims, claimsErr = r.store.IssuesClaims(ctx, r.project, issues)
+		if claimsErr != nil || r.bootLeaves == nil {
+			return claimsErr
 		}
-		leaves, err = r.bootLeaves(ctx, run.stop)
-		return err
+		var forecastErr error
+		leaves, forecastErr = r.bootLeaves(ctx, run.stop)
+		return forecastErr
 	}, "release", run.id)
 	var unread string
 	if err != nil {
@@ -476,7 +478,7 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 	defer run.mu.Unlock()
 	for i := range run.result.Claims {
 		line := &run.result.Claims[i]
-		if err != nil {
+		if claimsErr != nil {
 			line.Detail, line.Ended, line.BootStarts = unread, "", false
 			continue
 		}
@@ -493,7 +495,10 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 			continue
 		}
 		line.Ended = api.ReleasedClaimEndOf(c)
-		line.BootStarts = c.ProjectReleased() && !leaves[line.Token]
+		line.BootStarts = err == nil && c.ProjectReleased() && !leaves[line.Token]
+		if err != nil {
+			line.Detail = unread
+		}
 	}
 }
 
