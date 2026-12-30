@@ -675,26 +675,28 @@ func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 	}
 }
 
-// One jsread entry admits the diagnostic reader of each store account: service for the global
-// account's streams, as with no layout, and one user of its own for each other store account that
-// the step declares, which the step places in that account's reader account whatever kinds have
-// changed over. A reader of no declared store account asks for no entry.
+// One jsread entry admits service, which reads the stores until the readers have changed over, and a
+// diagnostic reader of each store account that the step declares, the global account among them,
+// which the step then places in that account's reader account. A reader of no declared store account
+// asks for no entry.
 func TestTheJSReadEntryAdmitsOneReaderPerStoreAccount(t *testing.T) {
 	t.Parallel()
 	entry := NATSService{Kind: NATSJSRead}
 	readers := map[string]string{
-		"jsread-mailboxes": "READER_MAILBOXES", "jsread-roleleases": "READER_ROLELEASES",
+		"jsread-notifications": "READER_NOTIFICATIONS", "jsread-mailboxes": "READER_MAILBOXES", "jsread-roleleases": "READER_ROLELEASES",
 		"jsread-rolesuccession": "READER_ROLESUCCESSION", "jsread-store": "READER_STORE",
 	}
 	require.ElementsMatch(t, append(slices.Collect(maps.Keys(readers)), natscred.ServiceUser), entry.Users())
 	require.Equal(t, natscred.ServiceUser, entry.User())
 	layout, err := natslayout.Declared(natslayout.StepSession, natslayout.Inputs{})
 	require.NoError(t, err)
-	require.Len(t, layout.StoreAccounts(), len(readers)+1, "a store account without a reader")
+	require.Len(t, layout.StoreAccounts(), len(readers), "a store account without a reader")
+	changed, err := natslayout.ParseKinds("jsread")
+	require.NoError(t, err)
 	for user, account := range readers {
-		require.Equal(t, account, layout.Place(natslayout.Occupant{Kind: string(NATSJSRead), User: user}, natslayout.Kinds{}), user)
+		require.Equal(t, account, layout.Place(natslayout.Occupant{Kind: string(NATSJSRead), User: user}, changed), user)
 	}
-	for _, user := range append(entry.Users(), "jsread-unknown", "jsread-notifications", "operator-mailboxes", natscred.StepDownUser) {
+	for _, user := range append(entry.Users(), "jsread-unknown", "operator-mailboxes", natscred.StepDownUser) {
 		require.Equal(t, slices.Contains(entry.Users(), user), entry.HasUser(user), "HasUser(%q)", user)
 	}
 }
