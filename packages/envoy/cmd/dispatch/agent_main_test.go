@@ -117,3 +117,17 @@ func TestTheAgentBuildsItsModelsFromTheSettingsItsServerPassesIt(t *testing.T) {
 		})
 	}
 }
+
+func TestTheAgentReadsTheSocketItsServerSets(t *testing.T) {
+	t.Parallel()
+	const path = "/run/dispatch/agent.sock"
+	env := readSettings(func(name string) (string, bool) {
+		if name == agentwire.SocketSetting {
+			return path, true
+		}
+		return "", false
+	})
+	if got := env.get(agentwire.SocketSetting); got != path {
+		t.Fatalf("the agent read %s as %q, want the %q its server set", agentwire.SocketSetting, got, path)
+	}
+}
