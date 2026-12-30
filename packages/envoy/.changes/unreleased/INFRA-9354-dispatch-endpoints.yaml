@@ -27,9 +27,6 @@ body: |-
   that connects as a static NATS user, and one with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` whose
   endpoints are off. With the endpoints on, that setting no longer stops the listener's read of the
   list.
-
-  The listener's log line `listener received` no longer holds `payload_summary`, which could hold
-  words of a private message. Its `event_id` names the message.
 time: 2026-12-28T06:00:00Z
 custom:
     Issue: INFRA-9354

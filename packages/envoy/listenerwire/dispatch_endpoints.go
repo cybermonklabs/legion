@@ -92,13 +92,15 @@ type bodyShape struct {
 	most     int
 }
 
+// A refusal says where the body is wrong and how, and quotes no value of it: the listener logs the
+// refusal, and a body can hold a message.
 func decodeBody[T any](what string, shape bodyShape, raw []byte) (T, error) {
 	var body, none T
 	if err := shape.check("the body", raw); err != nil {
 		return none, fmt.Errorf("%s: %w", what, err)
 	}
-	if err := json.Unmarshal(raw, &body); err != nil {
-		return none, fmt.Errorf("%s: %w", what, err)
+	if json.Unmarshal(raw, &body) != nil {
+		return none, fmt.Errorf("%s: the body does not decode", what)
 	}
 	return body, nil
 }
@@ -154,7 +156,7 @@ func (s bodyShape) check(at string, raw json.RawMessage) error {
 		}
 	case bodyEnvelope:
 		if _, err := DecodeEnvelope(raw); err != nil {
-			return fmt.Errorf("%s: %w", at, err)
+			return fmt.Errorf("%s does not decode as a message", at)
 		}
 	}
 	return nil
@@ -168,7 +170,7 @@ func (s bodyShape) checkFields(at string, fields map[string]json.RawMessage) err
 				return arm.checkFields(at, fields)
 			}
 		}
-		return fmt.Errorf("%s has the %s %s, which it knows no form of", at, s.tag, word)
+		return fmt.Errorf("%s has a %s that names no form", at, s.tag)
 	}
 	for _, key := range s.required {
 		if _, held := fields[key]; !held {

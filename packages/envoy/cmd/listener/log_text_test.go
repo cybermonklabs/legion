@@ -29,6 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -266,6 +268,29 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	wakeClock.AwaitArmedAt(t, "the attempt after it", wakeClock.Now().Add(2*reportRetry))
 	keeper.terminate()
 	awaitLines(wakeReportLostLine, map[string]any{"dedupe_key": wakeKey, "attempts": float64(2)}, 1)
+
+	endpoints := newEndpointsRig(t)
+	endpoints.harness.config.logger = logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug))
+	endpoints.deps.delivery.logger = endpoints.harness.config.logger
+	endpoints.serve(t)
+	sent := logTextMessage(contracts.LegacyAgentSubject(absent))
+	unread := json.RawMessage(logTextUnreadable(sent.Topic, `"issued_at":`+logTextNumber))
+	for _, row := range []struct {
+		endpoint, refusal string
+		request           map[string]any
+	}{
+		{native.DispatchEndpointSendsResolve, "", resolveRequest(sent, absent)},
+		{native.DispatchEndpointSendsResolve, "envelope does not decode as a message", resolveRequest(sent, absent, map[string]any{"envelope": unread})},
+		{native.DispatchEndpointInterestsUnfollow, "asker has a kind that names no form",
+			map[string]any{"session_id": absent, "topics": []string{followed}, "asker": map[string]any{"kind": logTextWords}}},
+	} {
+		answer := endpoints.ask(t, row.endpoint, row.request)
+		refusal, _ := answer["error"].(string)
+		if refused := answer["outcome"] == listenerwire.DispatchOutcomeBadRequest; refused != (row.refusal != "") || !strings.Contains(refusal, row.refusal) {
+			t.Errorf("%s answered %v, want the refusal %q", row.endpoint, answer, row.refusal)
+		}
+		awaitLines("listener answered a request to an endpoint for Dispatch", map[string]any{"endpoint": row.endpoint, "outcome": answer["outcome"]}, 1)
+	}
 
 	const delivery, redelivery = "log-text-delivery-1", "log-text-delivery-2"
 	github := webhook.GitHubHandler(webhookTestSecret, "", "", client, noCI{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithBodies(true))
