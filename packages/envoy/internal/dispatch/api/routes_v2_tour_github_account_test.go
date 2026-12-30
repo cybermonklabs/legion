@@ -24,6 +24,9 @@ func (i *onePrincipalIdentity) Login(r *http.Request) (string, error) {
 }
 
 func (i *onePrincipalIdentity) Principal(_ *http.Request, email string) (auth.Principal, bool, error) {
+	if reader, linked := tourGitHubReaders[email]; linked {
+		return reader.principal, true, nil
+	}
 	if email != i.login {
 		return auth.Principal{}, false, nil
 	}
