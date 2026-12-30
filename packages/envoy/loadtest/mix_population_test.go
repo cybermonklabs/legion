@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -130,6 +131,9 @@ func TestDumpDocumentReadsKeepOwnerAndSlugMarginals(t *testing.T) {
 	}
 }
 
+// TestDeployWritesUseEligibleCopiedRepositoryAndProgram: the replay's deploys name the eligible
+// repositories and programs of the copy at the share each had of the deploys of the mix's day, and
+// of the copy's last full day when the mix's day lies after its recovery point.
 func TestDeployWritesUseEligibleCopiedRepositoryAndProgram(t *testing.T) {
 	t.Parallel()
 	database, handler, _ := copyWithIssues(t, 4)
@@ -165,6 +169,13 @@ func TestDeployWritesUseEligibleCopiedRepositoryAndProgram(t *testing.T) {
 	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Source: mixSource{From: from, To: time.Now().UTC()}, Routes: []mixRoute{
 		readRoute(http.MethodPost, "/api/v1/deploys", 2*mixRefuseAbove)}}
 	s := planAsTheRunDoes(t, database, doc, copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: 4}}})
+	recovery := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	later := doc
+	later.Source = mixSource{From: recovery.Add(72 * time.Hour), To: recovery.Add(96 * time.Hour)}
+	shift := from.Sub(recovery.Add(-24 * time.Hour))
+	if of := planAsTheRunDoes(t, database, later, dumpCopyRecord(recovery, shift, 4)); !slices.Equal(of.pools.deployCum, s.pools.deployCum) {
+		t.Errorf("a mix of a later day weighs the copy's repositories and programs %v, want %v, by the same deploys as its last full day's", of.pools.deployCum, s.pools.deployCum)
+	}
 	var marker int64
 	d := newMixDrawer(s, s.sessionIDs(), 7159, func() int64 { marker++; return marker })
 	r := rand.New(rand.NewPCG(7159, 262))
@@ -297,5 +308,55 @@ func TestDumpDocumentReadsUseEligibleTailWithoutRecordedTops(t *testing.T) {
 	}
 	if len(named) != 3 {
 		t.Errorf("tail-only reads named %d owners, want all 3: %v", len(named), named)
+	}
+}
+
+// TestTheReplaysProjectDocumentReadsDrawDocumentsOfNoIssue: GET /api/v1/artifacts/{id}/asks and
+// /comments read a project's documents, and the server refuses an issue's document 400
+// ARTIFACT_LINKED. On a copy of three issues beside its project's documents, the replay draws each
+// route's recorded top document at its weight and the rest of the route's spread from the
+// documents of no issue alone, and every read is answered 2xx. The control is the plain artifacts
+// pool, whose rest draws the issues' specs too.
+func TestTheReplaysProjectDocumentReadsDrawDocumentsOfNoIssue(t *testing.T) {
+	t.Parallel()
+	database, handler, _ := copyWithIssues(t, 3)
+	ctx := context.Background()
+	copyTestPost(t, handler, "/api/v1/projects/ACME/artifacts", `{"name":"notes.md","content":"# Notes\n\nOne.\n"}`)
+	var top string
+	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where kind = 'doc' and issue_key is null order by created_at, id limit 1`).Scan(&top); err != nil {
+		t.Fatalf("read a project document: %v", err)
+	}
+	ids := mixKeySpread{Hole: "id", Top: []mixKeyWeight{{Key: top, Weight: 0.6}}, Distinct: 6, RestWeight: 0.4}
+	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: []mixRoute{
+		readRoute(http.MethodGet, "/api/v1/artifacts/{id}/asks", 2*mixRefuseAbove, ids),
+		readRoute(http.MethodGet, "/api/v1/artifacts/{id}/comments", 2*mixRefuseAbove, ids),
+	}}
+	s := planAsTheRunDoes(t, database, doc, copyRecord{Multiple: 1, Source: copySource{Kind: copySourceDump},
+		ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: 3}}})
+	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
+	r := rand.New(rand.NewPCG(7159, 265))
+	const draws = 400
+	named, refused := 0, 0
+	var first string
+	for range draws {
+		req, held := d.draw(r)
+		if !held {
+			t.Fatal("a project document read has no eligible document")
+		}
+		if strings.Split(req.path, "/")[4] == top {
+			named++
+		}
+		if answer := sendAsTheReplay(t, ctx, handler, req); answer.Code/100 != 2 {
+			refused++
+			if first == "" {
+				first = fmt.Sprintf("%s answered %d %s", req.path, answer.Code, strings.TrimSpace(answer.Body.String()))
+			}
+		}
+	}
+	if refused > 0 {
+		t.Errorf("%d of %d project document reads were refused, the first: %s", refused, draws, first)
+	}
+	if share := float64(named) / draws; share < 0.5 || share > 0.7 {
+		t.Errorf("the recorded top document took %.3f of reads, want its weight 0.6", share)
 	}
 }
