@@ -263,8 +263,8 @@ func TestAStartThatCannotCompareThePrivateProjectsServes(t *testing.T) {
 		if waited := process.waited(t, notComparedLine); waited < limit {
 			t.Errorf("Dispatch waited %s for a preparation that could not be stored, want %s", waited, limit)
 		}
-		if lines := process.logLines(comparedLine); len(lines) != 0 {
-			t.Errorf("Dispatch says that it compared the list without TWO's preparation:\n%s", strings.Join(lines, "\n"))
+		if lines := process.linesMatching(comparedLine); len(lines) != 0 {
+			t.Errorf("Dispatch says that it compared the list without TWO's preparation:\n%s", rawLines(lines))
 		}
 		waitsFor := func() []string {
 			answer := process.send(t, http.MethodGet, "/api/v2/projects/TWO/access", "", asUser(privateStartOwner))

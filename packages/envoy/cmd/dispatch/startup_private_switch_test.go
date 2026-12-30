@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+var refusedStart = logLine("dispatch: refusing the start")
+
 func privateSwitchOn() map[string]string {
 	return map[string]string{
 		"DISPATCH_PRIVATE_SWITCH": "on",
@@ -75,7 +77,7 @@ func TestAStartWithTheSwitchOnRefusesALoginThatCannotWriteTheList(t *testing.T) 
 				process.Terminate(t)
 			}
 			process.WaitExit(t, "its refused start")
-			lines := process.logLines("level=ERROR", "dispatch: refusing the start", "DISPATCH_PRIVATE_SWITCH is on", refused.says)
+			lines := process.linesMatching(refusedStart.at("ERROR").holding("error", privateSwitchSetting+" is on").holding("error", refused.says))
 			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || len(lines) != 1 {
 				t.Errorf("exit code %d and %d lines that name the setting and %q, want exit 1 and one line:\n%s", code, len(lines), refused.says, process.Output.String())
 			}
@@ -144,8 +146,8 @@ func TestAStartTellsTheAccessAnswersWhatItsListWasComparedWith(t *testing.T) {
 			if click.status != http.StatusConflict || click.code() != started.answered {
 				t.Errorf("the owner makes TWO private: %d %s, want 409 %s", click.status, click.body, started.answered)
 			}
-			if lines := process.logLines("dispatch: refusing the start"); len(lines) != 0 {
-				t.Errorf("Dispatch refused a start it made:\n%s", strings.Join(lines, "\n"))
+			if lines := process.linesMatching(refusedStart); len(lines) != 0 {
+				t.Errorf("Dispatch refused a start it made:\n%s", rawLines(lines))
 			}
 		})
 	}
@@ -163,13 +165,13 @@ func TestAStartWithTheSwitchOnServesWhileNATSIsAway(t *testing.T) {
 	}()
 	process, first := restored.start(t, relay.url)
 	first.require(t, process, http.StatusOK)
-	const unchecked = "dispatch: starting without having checked that Dispatch may write Envoy's list of private projects"
-	if lines := process.logLines("level=WARN", unchecked); len(lines) != 1 {
+	unchecked := logLine("dispatch: starting without having checked that Dispatch may write Envoy's list of private projects").at("WARNING")
+	if lines := process.linesMatching(unchecked); len(lines) != 1 {
 		t.Errorf("%d lines say that the login was not checked, want one:\n%s", len(lines), process.Output.String())
 	}
 	process.waited(t, notComparedLine)
-	if lines := process.logLines("dispatch: refusing the start"); len(lines) != 0 {
-		t.Errorf("Dispatch refused a start it made:\n%s", strings.Join(lines, "\n"))
+	if lines := process.linesMatching(refusedStart); len(lines) != 0 {
+		t.Errorf("Dispatch refused a start it made:\n%s", rawLines(lines))
 	}
 }
 
