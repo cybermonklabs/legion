@@ -108,16 +108,22 @@ func readPassedSend(pass native.RolePassRequest) (listenerwire.PublishRequest, *
 		return refuse("the envelope's expects_reply cannot be read: %w", err)
 	}
 	request.ConnectedOnly = pass.DeliveryMode == native.RoleDeliveryConnectedOnly
+	claim, _ := contracts.RoleClaimOf(lane)
+	attempt, ok := bus.RolePublicationAttempt(pass.PublicationID, envelope.DedupeKey, claim.Key, pass.Attempt)
+	if !ok {
+		return refuse("publication_id %q, with attempt %d stated (0 for none), is not the envelope's dedupe_key and names no such attempt at keeping its message for role %s",
+			pass.PublicationID, pass.Attempt, claim.Key)
+	}
 	if pass.Caller.Kind != native.RoleCallerDispatch {
-		if pass.PublicationID != envelope.DedupeKey {
-			return refuse("publication_id %q is not the envelope's dedupe_key", pass.PublicationID)
+		if attempt > 1 {
+			return refuse("publication_id %q names attempt %d, and only Dispatch makes a later attempt, not a %s", pass.PublicationID, attempt, pass.Caller.Kind)
 		}
 		if pass.Caller.Kind == native.RoleCallerDaemon {
 			request.Keep, request.Handoff = new(false), new(false)
 		}
 		return request, nil, nil
 	}
-	vouched := &vouchedSend{envelope: envelope, attempt: 1}
+	vouched := &vouchedSend{envelope: envelope, attempt: attempt}
 	switch kind := bus.ClassifyKeptCopy(envelope); {
 	case kind == bus.KeptCopyOutbox && namesDispatchEvent(envelope):
 		request.Handoff = new(false)
@@ -125,13 +131,6 @@ func readPassedSend(pass native.RolePassRequest) (listenerwire.PublishRequest, *
 	default:
 		return refuse("the envelope is neither a post of Dispatch's nor an event of an issue: its source is %q, its dedupe_key %q and its source_event_id %q",
 			envelope.Source, envelope.DedupeKey, envelope.SourceEventID)
-	}
-	if pass.PublicationID != envelope.DedupeKey {
-		claim, _ := contracts.RoleClaimOf(lane)
-		vouched.attempt = bus.KeptCopyAttempt(pass.PublicationID, envelope.DedupeKey, claim.Key)
-		if vouched.attempt < 2 || pass.PublicationID != bus.KeptAttemptMsgID(envelope.DedupeKey, claim.Key, vouched.attempt) {
-			return refuse("publication_id %q is neither the envelope's dedupe_key nor the id of a later attempt to keep it for role %s", pass.PublicationID, claim.Key)
-		}
 	}
 	return request, vouched, nil
 }
@@ -179,6 +178,7 @@ func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
 	if err := keepsNothing(*s.d.delivery, s.role); err != nil {
 		return keptRoleCopy{}, err
 	}
+	retention.Attempt = s.vouched.attempt
 	return keepRoleMessageUnder(*s.d.delivery, s.role, s.item, bus.KeptAttemptMsgID(s.item.DedupeKey, s.role, s.vouched.attempt), retention)
 }
 

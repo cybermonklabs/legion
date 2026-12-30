@@ -537,6 +537,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So does a copy that is too large under the caller's key, and a copy with no mark, which an older listener kept or which had no room for the mark under the server's max payload.
   A repeat of such a message can arrive a second time.
 
+- `Envoy-Keep-Attempt` (`bus.Keep.Attempt`) names the attempt that a role's kept copy was stored for, from 2 up, and a first attempt's copy has no such header.
+  The outbox and the listener write it, and the walk that ends the copy names that attempt in the expiry notice (`bus.KeptCopyAttempt`), so no reader needs the copy's message id for it.
+  A copy without the header can come from a release that stored each copy under a clear message id, so for that one alone the walk reads the attempt from that text, which no change of `bus.KeptAttemptMsgID` moves.
+  The header is never left out for size: a copy that does not fit with it is refused as too large.
+  A copy that is handed to a holder has no such header.
+
+- A role send's publication id is clear text that `bus.RolePublicationID` makes, and a kept copy's message id is what `bus.KeptAttemptMsgID` makes.
+  The role service and the listener read a publication id with `bus.RolePublicationAttempt` alone, which takes a later attempt's id with or without the `attempt` beside it and refuses an `attempt` that the id does not name.
+  So a sender that states no `attempt` keeps working, and the form of a stored id can change without a change to either check.
+
 - A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), read with JetStream's header syntax and judged by the subject it is stored under.
   Its raw header block must be one JetStream itself reads as written: canonical CRLF lines up to its first empty line and nothing after it, one `Nats-Msg-Id`, and no header a direct get adds.
   `ENVOY_NOTIFICATIONS` keeps each `Nats-Msg-Id` for its whole retention, so the stream applies each key once and a replay aimed at a lane stores nothing.

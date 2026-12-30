@@ -122,7 +122,10 @@ The service refuses, before it hands anything over and also while every place fo
 - a request that it cannot read, and an envelope whose topic is not the request's role (error `400`);
 
 - a `publication_id` that is not the envelope's `dedupe_key` (error `400`).
-  From a `dispatch` caller it takes `bus.KeptAttemptMsgID` of that key, the role and an attempt of 2 or more too, which is Dispatch's repeat of a message whose kept copy expired;
+  A `dispatch` caller repeats a message whose kept copy expired under `envoybus.RolePublicationID` of that key, the role and the attempt, and may state that `attempt` too, a whole number from 2 up.
+  The service takes a later attempt's id with no `attempt`, and reads the attempt from the id.
+  It refuses an `attempt` that the id does not name, and a later attempt from any other caller.
+  A role service that does not know `attempt` refuses a send that states it, so each one runs a release that does before a Dispatch states one;
 
 - a source that the caller may not state (error `403`): a Dispatch states `dispatch`, and every other caller `agent`.
   So no agent writes to a role as a person or as another publisher.

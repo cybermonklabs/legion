@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  A role send of Dispatch's that keeps a message again can state its `attempt`, a whole number from
+  2 up, beside the `publication_id`, and the role service hands both to the listener. A later
+  attempt's id with no `attempt` is still taken, and the attempt is read from the id. The role
+  service and the listener answer `400` where the `attempt` is not the one that the id names, and
+  where any caller but Dispatch makes a later attempt. `envoybus.RolePublicationID` makes the
+  `publication_id` and replaces `envoybus.KeptAttemptMsgID`; its text is unchanged.
+  The kept copy of a later attempt names it in the header `Envoy-Keep-Attempt`, and the notice that
+  a copy expired reads it there. For a copy with no such header, as an older release stores it, the
+  notice still reads the attempt from the message id.
+  Upgrade every role service before a Dispatch that states `attempt`, since an older one refuses the
+  request. An older listener takes the send, because it does not read `attempt`.
+time: 2026-12-29T08:15:00Z
+custom:
+    Issue: INFRA-9913

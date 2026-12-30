@@ -15,8 +15,10 @@ func DispatchPostEventID(post listenerwire.DispatchPost) string {
 	return bus.DispatchPostEventID(post)
 }
 
-// KeptAttemptMsgID is the publication id of the attempt-th copy of an event that Envoy keeps for role
-// under dedupeKey. A later attempt under the first one's id would be dropped as its repeat.
-func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
-	return bus.KeptAttemptMsgID(dedupeKey, role, attempt)
+// RolePublicationID is the publication id that a role send states for its attempt at keeping a message
+// for role: dedupeKey itself for the first, and an id of its own for each later one, since a later
+// attempt under the first one's id would be dropped as its repeat. The send states attempt beside it,
+// from 2 up. A kept copy's message id is another thing, whose form may differ.
+func RolePublicationID(dedupeKey, role string, attempt int) string {
+	return bus.RolePublicationID(dedupeKey, role, attempt)
 }

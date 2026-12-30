@@ -445,7 +445,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		}, refusedFor(ErrWindowEndedBeforePublish), nil},
 		{"a publish window's send", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
 			lastWindow = freshWindow()
-			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID)
+			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID, Keep{})
 		}, sent, pinned},
 		{"a publish window's request", "its deadline live", core, windowHeader(forwardID), func(payload string) error {
 			lastWindow = freshWindow()
@@ -498,7 +498,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		send func(payload string) error
 	}{
 		{"a publish window's send", func(payload string) error {
-			return <-spentWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID)
+			return <-spentWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID, Keep{})
 		}},
 		{"a publish window's request", func(payload string) error {
 			return <-spentWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})

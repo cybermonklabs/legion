@@ -28,6 +28,7 @@ type Keep struct {
 	Since    time.Time
 	Receipts bool
 	Keyed    bool
+	Attempt  int
 	Receipt  KeptReceipt
 	Origin   string
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
@@ -39,6 +40,7 @@ const (
 	KeptSinceHeader          = "Envoy-Keep-Since"
 	KeptReceiptsHeader       = "Envoy-Keep-Receipts"
 	KeptKeyedHeader          = "Envoy-Keep-Keyed"
+	KeptAttemptHeader        = "Envoy-Keep-Attempt"
 	KeptReceiptIDHeader      = "Envoy-Receipt-Id"
 	KeptReceiptKeyHeader     = "Envoy-Receipt-Key"
 	KeptReceiptRoleHeader    = "Envoy-Receipt-Role"
@@ -68,6 +70,7 @@ func KeepOf(subject string, header nats.Header) Keep {
 	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
 	if _, _, kept := ParseKeptRoleSubject(subject); kept {
 		keep.Keyed = header.Get(KeptKeyedHeader) == "true"
+		keep.Attempt = laterAttempt(header.Get(KeptAttemptHeader))
 	}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
@@ -100,9 +103,9 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Keyed || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
+	if k.Receipts || k.Keyed || k.Attempt > 1 || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
 		if header == nil {
-			header = make(nats.Header, 7)
+			header = make(nats.Header, 8)
 		}
 		if !k.Since.IsZero() {
 			header.Set(KeptSinceHeader, strconv.FormatInt(k.Since.UnixMilli(), 10))
@@ -112,6 +115,9 @@ func (k Keep) header() nats.Header {
 		}
 		if k.Keyed {
 			header.Set(KeptKeyedHeader, "true")
+		}
+		if k.Attempt > 1 {
+			header.Set(KeptAttemptHeader, strconv.Itoa(k.Attempt))
 		}
 		if k.Receipt.ID != "" {
 			header.Set(KeptReceiptIDHeader, k.Receipt.ID)
@@ -223,6 +229,40 @@ func KeptExpiryMsgID(role string, seq uint64) string {
 	return "envoy.kept-expired." + role + "." + strconv.FormatUint(seq, 10)
 }
 
+// RolePublicationID is the publication id that a role send states for its attempt at keeping a
+// message for role: dedupeKey itself for the first, and for each later one a clear text that names it.
+// Only another publication id is compared with it: KeptAttemptMsgID makes a stored copy's message id,
+// whose form may differ.
+func RolePublicationID(dedupeKey, role string, attempt int) string {
+	if attempt <= 1 {
+		return dedupeKey
+	}
+	return laterPublicationPrefix(dedupeKey, role) + strconv.Itoa(attempt)
+}
+
+// RolePublicationAttempt is the attempt, 1 for the first, that publicationID names at keeping the
+// message of dedupeKey for role, where stated is the attempt that the request states beside it, or 0
+// for none. A later attempt's id counts without a stated one, since a sender can leave it out. It is
+// not ok where the id is not the exact text of RolePublicationID, or names another attempt than stated.
+// Only Dispatch may make a later attempt, which the caller checks.
+func RolePublicationAttempt(publicationID, dedupeKey, role string, stated int) (attempt int, ok bool) {
+	attempt = stated
+	if stated == 0 {
+		attempt = 1
+		if digits, later := strings.CutPrefix(publicationID, laterPublicationPrefix(dedupeKey, role)); later {
+			attempt = laterAttempt(digits)
+		}
+	}
+	if attempt < 1 || publicationID != RolePublicationID(dedupeKey, role, attempt) {
+		return 0, false
+	}
+	return attempt, true
+}
+
+func laterPublicationPrefix(dedupeKey, role string) string {
+	return dedupeKey + ":" + KeptRoleSubject(role) + ":attempt:"
+}
+
 const keptAttemptSeparator = ":attempt:"
 
 func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
@@ -233,19 +273,25 @@ func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
 	return id + keptAttemptSeparator + strconv.Itoa(attempt)
 }
 
-func KeptCopyAttempt(msgID, dedupeKey, role string) int {
-	rest, ok := strings.CutPrefix(msgID, KeptMsgID(dedupeKey, role))
-	if !ok {
-		return 1
+// KeptCopyAttempt is the attempt that a stored copy was kept for, as its KeptAttemptHeader names it. A
+// copy without that header is a first attempt's, or one of a release that stored each copy under a
+// clear message id, which then names the attempt.
+func KeptCopyAttempt(stored StoredMessage, dedupeKey, role string) int {
+	if stored.Keep.Attempt > 1 {
+		return stored.Keep.Attempt
 	}
-	digits, ok := strings.CutPrefix(rest, keptAttemptSeparator)
-	if !ok {
+	digits, named := strings.CutPrefix(stored.MsgID, laterPublicationPrefix(dedupeKey, role))
+	if !named {
 		return 1
 	}
 	digits, _, _ = strings.Cut(digits, ":")
+	return max(laterAttempt(digits), 1)
+}
+
+func laterAttempt(digits string) int {
 	attempt, err := strconv.Atoi(digits)
 	if err != nil || attempt < 2 {
-		return 1
+		return 0
 	}
 	return attempt
 }

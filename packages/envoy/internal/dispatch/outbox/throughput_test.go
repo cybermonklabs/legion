@@ -413,8 +413,8 @@ func (s outstandingWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	return s.count(s.Sender.PublishAsync(item))
 }
 
-func (s outstandingWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	return s.count(s.Sender.PublishStoredAsync(subject, item, msgID))
+func (s outstandingWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) <-chan error {
+	return s.count(s.Sender.PublishStoredAsync(subject, item, msgID, keep))
 }
 
 func (s outstandingWindow) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {

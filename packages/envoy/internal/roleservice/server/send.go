@@ -66,8 +66,8 @@ func checkMessage(kind string, request native.RoleSendRequest, stated contracts.
 	if err != nil || lane == stated.Topic || claim.Project != request.Project || claim.Role != request.Role {
 		return refuse(http.StatusBadRequest, "the envelope's topic %q does not name role %q of project %q", stated.Topic, request.Role, request.Project)
 	}
-	if !namesOneMessage(kind, request.PublicationID, stated.DedupeKey, claim.Key) {
-		return refuse(http.StatusBadRequest, "publication_id must equal the envelope's dedupe_key, or, from dispatch alone, be the id of attempt 2 or later at keeping that message for role %s", claim.Key)
+	if !namesOneMessage(kind, request, stated.DedupeKey, claim.Key) {
+		return refuse(http.StatusBadRequest, "publication_id must equal the envelope's dedupe_key, or, from dispatch alone, be the id of attempt 2 or later at keeping that message for role %s, and of the attempt that the request states, if any", claim.Key)
 	}
 	if own := sourceOf(kind); stated.Source != own {
 		return refuse(http.StatusForbidden, "a %s states the source %s, not %s", kind, own, stated.Source)
@@ -82,12 +82,9 @@ func sourceOf(kind string) string {
 	return "agent"
 }
 
-func namesOneMessage(kind, publicationID, dedupeKey, role string) bool {
-	if publicationID == dedupeKey {
-		return true
-	}
-	attempt := bus.KeptCopyAttempt(publicationID, dedupeKey, role)
-	return kind == native.RoleCallerDispatch && attempt >= 2 && publicationID == bus.KeptAttemptMsgID(dedupeKey, role, attempt)
+func namesOneMessage(kind string, request native.RoleSendRequest, dedupeKey, role string) bool {
+	attempt, ok := bus.RolePublicationAttempt(request.PublicationID, dedupeKey, role, request.Attempt)
+	return ok && (attempt == 1 || kind == native.RoleCallerDispatch)
 }
 
 func refusalOf(caller native.VerifiedDelegatedCaller, stated contracts.Envelope) string {

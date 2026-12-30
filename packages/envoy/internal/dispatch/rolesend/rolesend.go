@@ -28,9 +28,12 @@ type Request struct {
 	Role string
 	// Envelope is stored as it is, so its EventID and DedupeKey are Dispatch's own.
 	Envelope contracts.Envelope
-	// PublicationID is the id by which Envoy drops a repeat: the envelope's DedupeKey, or an id of
-	// its own for a copy that is kept again under the same key.
+	// PublicationID is the id by which Envoy drops a repeat: the envelope's DedupeKey, or
+	// envoybus.RolePublicationID for a copy that is kept again under the same key.
 	PublicationID string
+	// Attempt is the attempt at keeping the message for Role that PublicationID names, from 2 up, or 0
+	// for the first.
+	Attempt int
 	// Projects is every project that the message names, as the function Projects lists them.
 	Projects []string
 	// ConnectedOnly asks for a running session. Without one Envoy stores nothing and answers
