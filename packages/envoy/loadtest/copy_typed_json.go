@@ -251,7 +251,7 @@ type copyJSONImage func(kind, value string) (string, error)
 func keepJSONValue(_, value string) (string, error) { return value, nil }
 
 func copyJSONPerson(kind, value string) bool {
-	return kind == copyJSONTarget && strings.HasPrefix(value, "user:")
+	return false
 }
 
 func (s *copyJSONShape) rewrite(raw []byte, image copyJSONImage) ([]byte, error) {
