@@ -1,0 +1,12 @@
+[
+  {
+    "accept": "network: 127.0.0.1:5432: *",
+    "program": ["internal/testpg/server-identity.sh"],
+    "says": "rest on the server at 127.0.0.1:5432; what one leaves there for another isn't seen"
+  },
+  {
+    "accept": "network: [::1]:5432: *",
+    "program": ["internal/testpg/server-identity.sh"],
+    "says": "rest on the server at [::1]:5432; what one leaves there for another isn't seen"
+  }
+]
