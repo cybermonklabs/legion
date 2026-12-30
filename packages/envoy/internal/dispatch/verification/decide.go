@@ -86,30 +86,28 @@ type CheckResult struct {
 // Reader reads the records a decision is made of. Every read answers its error; Decide answers no
 // decision where a read fails. Decide makes each read at most once.
 type Reader interface {
-	// DesignGateOpen reports whether the issue's design gate stands open as the daemon publishes it.
 	DesignGateOpen(ctx context.Context, issueKey string) (bool, error)
-	// Checks answers the issue's before-merge checks that apply to pr, read at pr.Head.
 	Checks(ctx context.Context, issueKey string, pr PR) ([]Check, error)
-	// Plan answers the issue's newest plan, or nil.
-	Plan(ctx context.Context, issueKey string) (*workflowstore.Plan, error)
-	// Steps answers the issue's step records (workflowstore.IssueSteps).
 	Steps(ctx context.Context, issueKey string) ([]workflowstore.StepRead, error)
-	// Attestations answers the issue's attestation records (workflowstore.IssueAttestations).
+	TaskRunNames(ctx context.Context, issueKey, repo string, number int) (bool, error)
 	Attestations(ctx context.Context, issueKey string) ([]workflowstore.Attestation, error)
-	// TaskWorkflow answers the issue's task workflow as the merge gate reads it.
 	TaskWorkflow(ctx context.Context, issueKey string) (*workflowstore.TaskWorkflow, error)
 }
 
 // Decide decides pr at pr.Head for the issue (spec R25). pr is a Legion pull request where its head
-// branch is the issue's Legion branch or a proven daemon run names it (workflowstore.LegionPROf), or
-// where a task attempt's launch or report names it (attemptNames); one read of the step records
-// decides that and the acceptance rule both. On a Legion pull request the design gate must stand
-// open. Under a task plan the decision reads the task evidence the merge gate reads
-// (taskEvidence). Under a plan of steps each task the pull request carries must hold a passing
-// attestation of each of its attesters, and the daemon's acceptance must name the head. On any
-// other pull request the assignee's acceptance must. Each applicable before-merge check must hold
-// a standing pass at the head. A record at another commit counts nothing. Each counted record
-// names its source (spec R31).
+// branch is the issue's Legion branch, a proven daemon run names it (workflowstore.LegionPROf), or a
+// task run names it (workflowstore.TaskRunNames): a launch placed on it or a report, in any state,
+// whose result names it. On a Legion pull request Decide reads the task workflow once and decides
+// from its plan; the design gate must stand open. Under a task plan it reads the task evidence the
+// merge gate reads (TaskWorkflow.MergeEvidence), with no carry, so a report counts only at the
+// head. It counts a report only where the report's attempt was made for the role and type its task
+// has now, refuses a testing or review report whose launch names another pull request, and counts
+// an acceptance only from an acceptance task's report whose launch names pr. A work task that no
+// testing or review task attests is missing, and an acceptance task's report must accept the head.
+// Under a plan of steps each task the pull request carries must hold a passing attestation of each
+// of its attesters, and the daemon's acceptance must name the head. On any other pull request the
+// assignee's acceptance must. Each applicable before-merge check must hold a standing pass at the
+// head. A record at another commit counts nothing. Each counted record names its source (spec R31).
 func Decide(ctx context.Context, r Reader, issueKey string, pr PR) (Decision, error) {
 	d := decider{ctx: ctx, r: r, issue: issueKey, pr: pr}
 	if err := d.classify(); err != nil {
@@ -135,56 +133,38 @@ func Decide(ctx context.Context, r Reader, issueKey string, pr PR) (Decision, er
 }
 
 type decider struct {
-	ctx          context.Context
-	r            Reader
-	issue        string
-	pr           PR
-	decision     Decision
-	steps        []workflowstore.StepRead
-	plan         *workflowstore.Plan
-	planRead     bool
-	workflow     *workflowstore.TaskWorkflow
-	workflowRead bool
+	ctx      context.Context
+	r        Reader
+	issue    string
+	pr       PR
+	decision Decision
+	steps    []workflowstore.StepRead
+	workflow *workflowstore.TaskWorkflow
 }
 
-// classify reads the step records once and decides whether pr is a Legion pull request. Where
-// neither its branch nor a step record makes it one, it reads the task workflow: a task attempt is
-// a run of the daemon too, and no step record names its pull request.
 func (d *decider) classify() error {
 	steps, err := d.r.Steps(d.ctx, d.issue)
 	if err != nil {
 		return err
 	}
 	d.steps = steps
-	if d.decision.LegionPR = workflowstore.LegionPROf(steps, d.issue, d.pr.Repo, d.pr.Number, d.pr.HeadRef); d.decision.LegionPR {
-		return nil
+	legion := workflowstore.LegionPROf(steps, d.issue, d.pr.Repo, d.pr.Number, d.pr.HeadRef)
+	if !legion {
+		if legion, err = d.r.TaskRunNames(d.ctx, d.issue, d.pr.Repo, d.pr.Number); err != nil {
+			return err
+		}
 	}
-	w, err := d.readWorkflow()
-	if err != nil {
-		return err
+	if d.decision.LegionPR = legion; legion {
+		d.workflow, err = d.r.TaskWorkflow(d.ctx, d.issue)
 	}
-	d.decision.LegionPR = attemptNames(w, d.pr)
-	return nil
+	return err
 }
 
-// attemptNames reports whether a task attempt of w names pr: the placement of one of its launches,
-// or its reported pull request, in any plan generation and whether or not the attempt ended.
-func attemptNames(w *workflowstore.TaskWorkflow, pr PR) bool {
-	if w == nil {
-		return false
+func (d *decider) plan() *workflowstore.Plan {
+	if d.workflow == nil {
+		return nil
 	}
-	for i := range w.Attempts {
-		a := &w.Attempts[i]
-		if pull := workflowstore.ResultPullRequest(a); pull != nil && pull.Number == pr.Number && strings.EqualFold(pull.Repository, pr.Repo) {
-			return true
-		}
-		for _, launch := range a.Launches {
-			if place := launch.Placement; place != nil && place.PullRequest == pr.Number && strings.EqualFold(place.Repository, pr.Repo) {
-				return true
-			}
-		}
-	}
-	return false
+	return d.workflow.Plan
 }
 
 func (d *decider) count(record Record) {
@@ -237,35 +217,8 @@ func (d *decider) checks() error {
 	return nil
 }
 
-func (d *decider) readPlan() (*workflowstore.Plan, error) {
-	if !d.planRead {
-		plan, err := d.r.Plan(d.ctx, d.issue)
-		if err != nil {
-			return nil, err
-		}
-		d.plan, d.planRead = plan, true
-	}
-	return d.plan, nil
-}
-
-func (d *decider) readWorkflow() (*workflowstore.TaskWorkflow, error) {
-	if !d.workflowRead {
-		w, err := d.r.TaskWorkflow(d.ctx, d.issue)
-		if err != nil {
-			return nil, err
-		}
-		d.workflow, d.workflowRead = w, true
-	}
-	return d.workflow, nil
-}
-
-// legionEvidence decides a Legion pull request's attestations and acceptance: from the task
-// evidence under a task plan, else from the attestation records and the daemon's acceptance.
 func (d *decider) legionEvidence() error {
-	plan, err := d.readPlan()
-	if err != nil {
-		return err
-	}
+	plan := d.plan()
 	if plan.TaskForm() {
 		return d.taskEvidence()
 	}
@@ -416,18 +369,8 @@ func newerAttestation(a, b *workflowstore.Attestation) bool {
 	return cmp.Or(a.WrittenAt.Compare(b.WrittenAt), cmp.Compare(a.Attempt, b.Attempt), cmp.Compare(a.Entry, b.Entry)) > 0
 }
 
-// acceptance counts the newest acceptance of the kind pr requires among the step records the
-// decision read (workflowstore.AcceptanceOf): the daemon's of the newest plan's generation on a
-// Legion pull request, else the assignee's.
 func (d *decider) acceptance() error {
-	var plan *workflowstore.Plan
-	if d.decision.LegionPR {
-		var err error
-		if plan, err = d.readPlan(); err != nil {
-			return err
-		}
-	}
-	step, found := workflowstore.AcceptanceOf(d.steps, d.decision.LegionPR, plan, d.pr.Repo, d.pr.Number)
+	step, found := workflowstore.AcceptanceOf(d.steps, d.decision.LegionPR, d.plan(), d.pr.Repo, d.pr.Number)
 	if !found {
 		d.miss(KindAcceptance, "no acceptance names #%d", d.pr.Number)
 		return nil

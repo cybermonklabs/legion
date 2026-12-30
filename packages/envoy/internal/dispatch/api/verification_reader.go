@@ -81,9 +81,6 @@ func orNoHead(sha string) string {
 	return sha
 }
 
-// standingResults names each result a check's pass stands on. A CI result names its own runs, its
-// id, the repository of the commit it read and its App; the check's CI answer gives its URL only
-// where that answer is this result.
 func standingResults(block displaymodel.CheckBlock) []verification.CheckResult {
 	var standing []verification.CheckResult
 	for _, id := range block.PassStands.Results {
@@ -114,24 +111,19 @@ func standingResults(block displaymodel.CheckBlock) []verification.CheckResult {
 
 func ciResultSource(block displaymodel.CheckBlock, result displaymodel.CheckResult) string {
 	source := "ci job " + block.CICheck + ": run " + result.Run + " (" + result.ID + ")"
-	repo := ""
 	if result.CommitRepo != nil {
-		repo = *result.CommitRepo
-	} else if block.CI != nil && block.CI.Result == result.ID {
-		repo = block.CI.Repo
+		source += " in " + *result.CommitRepo
 	}
-	if repo != "" {
-		source += " in " + repo
-	}
-	if result.Actor.ID != "" {
+	if !strings.Contains(result.ID, "+") && result.Actor.ID != "" {
 		source += ", App " + result.Actor.ID
 	}
 	return source
 }
 
-// Plan answers the issue's newest plan.
-func (v *VerificationReader) Plan(ctx context.Context, issueKey string) (*workflowstore.Plan, error) {
-	return workflowstore.NewestPlan(ctx, v.gate.s.Deps.Store.Pool, issueKey)
+// TaskRunNames reports whether a task run of the issue names the pull request
+// (workflowstore.TaskRunNames).
+func (v *VerificationReader) TaskRunNames(ctx context.Context, issueKey, repo string, number int) (bool, error) {
+	return workflowstore.TaskRunNames(ctx, v.gate.s.Deps.Store.Pool, issueKey, repo, number)
 }
 
 // Steps answers the issue's step records.

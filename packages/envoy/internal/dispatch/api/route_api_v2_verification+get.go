@@ -12,10 +12,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight:    core.SightOpenOnlyForAPI,
 		Resource: "verification", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
 		Description: "Dispatch verification's decision for the pull request number of repo (owner/name, read in lower case) at the head Dispatch stores for it. " +
-			"The pull request's issue is the one its stored head row names, else the least issue key that links it from another repository. " +
+			"The pull request's issue is the one its stored head row names, else the least issue key that links it from another repository, where that row was not read through another repository. " +
+			"The pull request is a Legion pull request (legion_pr) where its head branch is its issue's Legion branch, a proven Legion daemon session's step record names it, " +
+			"or a task run of the issue names it: a launch placed on it, or a report, in any state, whose result names it, in any plan generation and whether or not the run has ended. " +
 			"The answer gives repo, number, head, issue, revision (0: a decision made for this read and stored nowhere), pass and legion_pr. " +
 			"counted lists each record the decision counted, with its kind, id, commit, source and detail: a check's result with its recording session, role or CI job; " +
 			"an attestation record with its task, step and session; the acceptance step record with its writer and the session it acted through; and, on a Legion pull request, the open design gate. " +
+			"Under a task plan the decision reads the task evidence the merge gate reads, with no carry: it counts a testing or review task's report at the head as an attestation " +
+			"and an acceptance task's report at the head as the acceptance, each with its session, attempt and report. " +
+			"It counts a report only where its attempt was made for the role and type its task has now, refuses a testing or review report whose launch names another pull request, " +
+			"and counts an acceptance task's report only where its launch names this pull request. " +
+			"A work task that no testing or review task of the plan attests is missing, and a Legion pull request needs an acceptance task's report at the head. " +
 			"A check result an agent recorded at the head as carried from an earlier commit names that commit in carried.from. " +
 			"missing lists each item the decision found missing, with its kind and a detail that names it. pass is true when missing is empty. " +
 			"A record at another commit than the head counts nothing. " +

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -32,6 +31,7 @@ type fakeReader struct {
 	checks       []Check
 	plan         *workflowstore.Plan
 	steps        []workflowstore.StepRead
+	taskRuns     bool
 	attestations []workflowstore.Attestation
 	workflow     *workflowstore.TaskWorkflow
 	fail         string
@@ -58,8 +58,8 @@ func (f *fakeReader) Checks(context.Context, string, PR) ([]Check, error) {
 	return f.checks, f.err("checks")
 }
 
-func (f *fakeReader) Plan(context.Context, string) (*workflowstore.Plan, error) {
-	return f.plan, f.err("plan")
+func (f *fakeReader) TaskRunNames(context.Context, string, string, int) (bool, error) {
+	return f.taskRuns, f.err("task runs")
 }
 
 func (f *fakeReader) Steps(context.Context, string) ([]workflowstore.StepRead, error) {
@@ -71,6 +71,9 @@ func (f *fakeReader) Attestations(context.Context, string) ([]workflowstore.Atte
 }
 
 func (f *fakeReader) TaskWorkflow(context.Context, string) (*workflowstore.TaskWorkflow, error) {
+	if f.workflow == nil {
+		return &workflowstore.TaskWorkflow{Plan: f.plan}, f.err("task workflow")
+	}
 	return f.workflow, f.err("task workflow")
 }
 
@@ -103,7 +106,6 @@ func accepted(head string, by model.Actor) workflowstore.StepRead {
 		Generation: 1, PullRequest: pull(), Result: workflowstore.ResultPassed, EndCommit: head, MadeBy: by, Session: "session-accept"}}
 }
 
-// withoutAcceptance leaves out of r's step records each acceptance.
 func withoutAcceptance(r *fakeReader) {
 	r.steps = slices.DeleteFunc(r.steps, func(step workflowstore.StepRead) bool { return step.Role == workflowstore.RoleAcceptance })
 }
@@ -227,7 +229,7 @@ func TestDecideRequiresEveryAttesterOfEveryCarriedTask(t *testing.T) {
 		{ID: "mid", Needs: needs("base"), Attesters: attesters(workflowstore.PlanAttester{Task: "mid", Place: 2})},
 		{ID: "impl", Needs: needs("mid"), Attesters: attesters(workflowstore.PlanAttester{Task: "impl", Place: 2})},
 	}
-	r.steps = []workflowstore.StepRead{run("impl", 1, "implementer"), run("impl", 2, "tester")}
+	r.steps = []workflowstore.StepRead{run("impl", 1, "implementer"), run("impl", 2, "tester"), accepted(headA, daemon)}
 	r.attestations = []workflowstore.Attestation{pass("impl", 2, headA), pass("mid", 2, headA)}
 	wantMissing(t, decide(t, r, headA), "attestation: task base: step 2 of task base has no attestation record at aaaaaaaaaa")
 	r.attestations = append(r.attestations, pass("base", 2, headA))
@@ -386,63 +388,42 @@ func TestDecideNamesTheSourceOfEachCountedRecord(t *testing.T) {
 	}
 }
 
-// TestDecideTakesAPRThatATaskAttemptNamesAsLegion decides #7, on no Legion branch and named by no
-// step record, with the assignee's acceptance at the head: a task attempt whose launch was placed
-// on #7, or whose report names #7, makes it a Legion pull request, so the design gate and a plan are
-// required and the assignee's acceptance counts for nothing. An attempt that names another pull
-// request is the control: #7 stays off Legion and passes.
-func TestDecideTakesAPRThatATaskAttemptNamesAsLegion(t *testing.T) {
+// TestDecideTakesAPRThatATaskRunNamesAsLegion decides #7, on no Legion branch and named by no step
+// record, with the assignee's acceptance at the head: where a task run names #7
+// (workflowstore.TaskRunNames), #7 is a Legion pull request, so the design gate and a plan are
+// required and the assignee's acceptance counts for nothing. Where none does, #7 stays off Legion
+// and passes.
+func TestDecideTakesAPRThatATaskRunNamesAsLegion(t *testing.T) {
 	t.Parallel()
 	owner := model.Actor{Kind: "user", ID: "owner@example.com"}
-	launched := workflowstore.TaskAttempt{ID: "attempt-1", Launches: []workflowstore.AttemptLaunch{{Number: 1,
-		Placement: &report.Placement{Workspace: "issue", Repository: repo, PullRequest: number}}}}
-	reported := workflowstore.TaskAttempt{ID: "attempt-2", Report: &report.Receipt{ID: "report-2",
-		Facts: report.Facts{PullRequest: &report.ResultPullRequest{Repository: "ACME/Widgets", Number: number}}}}
-	elsewhere := launched
-	elsewhere.Launches = []workflowstore.AttemptLaunch{{Number: 1, Placement: &report.Placement{Workspace: "issue", Repository: repo, PullRequest: number + 1}}}
-	for _, row := range []struct {
-		name    string
-		attempt workflowstore.TaskAttempt
-		legion  bool
-	}{
-		{"a launch placed on the pull request", launched, true},
-		{"a report that names the pull request", reported, true},
-		{"a launch placed on another pull request", elsewhere, false},
-	} {
-		r := &fakeReader{checks: []Check{agentPass("k1", headA)}, steps: []workflowstore.StepRead{accepted(headA, owner)},
-			workflow: &workflowstore.TaskWorkflow{TaskWorkflow: report.TaskWorkflow{Attempts: []workflowstore.TaskAttempt{row.attempt}}}}
+	for _, legion := range []bool{true, false} {
+		r := &fakeReader{checks: []Check{agentPass("k1", headA)}, steps: []workflowstore.StepRead{accepted(headA, owner)}, taskRuns: legion}
 		d := decideOn(t, r, headA, "feature/widgets")
-		if d.LegionPR != row.legion {
-			t.Errorf("%s: legion_pr=%t, want %t", row.name, d.LegionPR, row.legion)
-			continue
+		want := []string{}
+		if legion {
+			want = []string{"design_gate: the design gate of ACME-1 is not open", "attestation: ACME-1 records no plan", "acceptance: no acceptance names #7"}
 		}
-		if !row.legion {
-			if !d.Pass {
-				t.Errorf("%s: Decide missing %q, want a pass on the assignee's acceptance", row.name, missingDetails(d))
-			}
-			continue
-		}
-		want := []string{"design_gate: the design gate of ACME-1 is not open", "attestation: ACME-1 records no plan", "acceptance: no acceptance names #7"}
-		if got := missingDetails(d); !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: Decide missing %q, want %q", row.name, got, want)
+		if got := missingDetails(d); d.LegionPR != legion || !reflect.DeepEqual(got, want) {
+			t.Errorf("with a task run naming #7 %t: legion_pr=%t, missing %q; want legion_pr=%t, missing %q", legion, d.LegionPR, got, legion, want)
 		}
 	}
 }
 
-// TestDecideReadsTheStepRecordsOnce decides a Legion pull request from one read of its step records,
-// plan and task workflow: whether it is Legion's and which acceptance it needs come from the same
-// read.
+// TestDecideReadsTheStepRecordsOnce decides a Legion pull request from one read of its step records
+// and one of its task workflow, whose plan it decides from: whether it is Legion's and which
+// acceptance it needs come from the same read of the steps. Off Legion it reads the steps and the
+// task runs once each, and no task workflow.
 func TestDecideReadsTheStepRecordsOnce(t *testing.T) {
 	t.Parallel()
 	r := legionReader()
 	wantMissing(t, decide(t, r, headA))
-	if r.reads["steps"] != 1 || r.reads["plan"] != 1 || r.reads["task workflow"] != 0 {
-		t.Fatalf("Decide on a Legion branch read %v, want the steps and the plan once each and no task workflow", r.reads)
+	if r.reads["steps"] != 1 || r.reads["task workflow"] != 1 || r.reads["task runs"] != 0 {
+		t.Fatalf("Decide on a Legion branch read %v, want the steps and the task workflow once each and no task runs", r.reads)
 	}
 	off := &fakeReader{checks: []Check{agentPass("k1", headA)}, steps: []workflowstore.StepRead{accepted(headA, model.Actor{Kind: "user", ID: "owner@example.com"})}}
 	wantMissing(t, decideOn(t, off, headA, "feature/widgets"))
-	if off.reads["steps"] != 1 || off.reads["task workflow"] != 1 || off.reads["plan"] != 0 {
-		t.Fatalf("Decide off Legion read %v, want the steps and the task workflow once each and no plan", off.reads)
+	if off.reads["steps"] != 1 || off.reads["task runs"] != 1 || off.reads["task workflow"] != 0 {
+		t.Fatalf("Decide off Legion read %v, want the steps and the task runs once each and no task workflow", off.reads)
 	}
 }
 
@@ -461,23 +442,18 @@ func TestDecideReadsTheTaskEvidenceUnderATaskPlan(t *testing.T) {
 		t.Fatal("the fixture's plan is not task-form")
 	}
 	r.fail = "attestations"
-	r.workflow = &workflowstore.TaskWorkflow{Plan: r.plan}
 	wantMissing(t, decide(t, r, headA),
 		"attestation: task_pull_request_binding",
-		"acceptance: no acceptance of #7 counts at aaaaaaaaaa while no task binds it")
-	r.workflow = nil
-	wantMissing(t, decide(t, r, headA),
-		"attestation: ACME-1 holds no task workflow of its task plan",
-		"acceptance: no acceptance of #7 counts at aaaaaaaaaa")
+		"acceptance: no acceptance names #7: no standing report of an acceptance task accepts it at aaaaaaaaaa")
 }
 
 func TestDecideAnswersAFailedReadAsItsError(t *testing.T) {
 	t.Parallel()
-	for _, read := range []string{"steps", "design gate", "checks", "plan", "attestations", "task workflow"} {
+	for _, read := range []string{"steps", "task runs", "task workflow", "design gate", "checks", "attestations"} {
 		r := legionReader()
 		r.fail = read
 		headRef := "legion/" + issue
-		if read == "task workflow" {
+		if read == "task runs" {
 			r.steps, headRef = nil, "feature/widgets"
 		}
 		d, err := Decide(t.Context(), r, issue, PR{Repo: repo, Number: number, Head: headA, HeadRef: headRef})

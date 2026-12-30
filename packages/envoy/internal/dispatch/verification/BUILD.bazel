@@ -5,10 +5,12 @@ go_library(
     srcs = [
         "decide.go",
         "repos.go",
+        "task_evidence.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/verification",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/workflowstore",

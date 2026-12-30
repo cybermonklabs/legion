@@ -380,8 +380,9 @@ func TestTheVerificationRouteDecidesAMergedPullRequestBesideAnUnorderedMerge(t *
 }
 
 // TestTheVerificationRouteNamesEachRunOfAMappedCICheck maps c1's job to two jobs, both passed at
-// #70's head: the counted result names both runs, its own id, the repository of the commit it read
-// and its App, and no URL, as the check's CI answer names none for two runs.
+// #70's head: the counted result names both runs, its own id and the repository of the commit it
+// read, and names no App, as the runs of a mapped result can come from more than one App, and no
+// URL, as the check's CI answer names none for two runs.
 func TestTheVerificationRouteNamesEachRunOfAMappedCICheck(t *testing.T) {
 	t.Parallel()
 	const job, unit, race = "test / test", "go / unit", "go / race"
@@ -389,7 +390,7 @@ func TestTheVerificationRouteNamesEachRunOfAMappedCICheck(t *testing.T) {
 	apitest.StoreCIChecksMap(t, api.ServerDepsForTest(r.served).Store, r.repo, apitest.CiMapCommit, nil, nil, map[string][]string{job: {unit, race}})
 	r.github.Deliver(t, r.repo, apitest.HeadCommit, apitest.CompletedRun(62, unit, "success"), apitest.CompletedRun(61, race, "success"))
 	answer := readVerification(t, r.handler, "alice", r.repo, 70)
-	want := []string{"c1 at " + apitest.HeadCommit + " by ci job " + job + ": run " + unit + " + " + race + " (ci-run:62+61) in " + r.repo + ", App github-actions"}
+	want := []string{"c1 at " + apitest.HeadCommit + " by ci job " + job + ": run " + unit + " + " + race + " (ci-run:62+61) in " + r.repo}
 	if got := answer.counted("check"); !slices.Equal(got, want) || answer.Counted[0].Detail != "pass" {
 		t.Fatalf("the decision of #70 with c1 mapped to two passing jobs counted %+v; want %q with the detail pass", answer.Counted, want)
 	}

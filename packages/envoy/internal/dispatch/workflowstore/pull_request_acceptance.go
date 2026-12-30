@@ -36,6 +36,22 @@ func LegionPROf(runs []StepRead, issueKey, repo string, number int, headBranch s
 	return IsLegionBranch(issueKey, headBranch) || hasProvenDaemonRun(runs, repo, number)
 }
 
+// TaskRunNames reports whether a task run of the issue names the pull request: a launch of the
+// issue placed on it, or a report of the issue, in any state, whose result names it. It reads every
+// plan generation and every launch, ended or not.
+func TaskRunNames(ctx context.Context, q store.Queryer, issueKey, repo string, number int) (bool, error) {
+	var named bool
+	err := q.QueryRow(ctx, `
+		select exists (
+			select 1 from workflow_run_launches
+			where issue_key = $1 and lower(placement->>'repository') = lower($2) and placement->'pull_request' = to_jsonb($3::int)
+		) or exists (
+			select 1 from workflow_run_reports
+			where issue_key = $1 and lower(result_pull_request->>'repository') = lower($2) and result_pull_request->'number' = to_jsonb($3::int)
+		)`, issueKey, repo, number).Scan(&named)
+	return named, err
+}
+
 // IsLegionBranch reports whether headBranch is the issue's default or task branch.
 func IsLegionBranch(issueKey, headBranch string) bool {
 	branch, ok := strings.CutPrefix(headBranch, "legion/")

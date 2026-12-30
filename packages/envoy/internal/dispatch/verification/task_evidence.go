@@ -6,14 +6,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// noCarry answers TaskWorkflow.MergeEvidence's revision questions with no conflict worker or GitHub
-// read: no report at another commit carries to the head across merges of the base, no joined head
-// keeps a component reviewed before the join, and no merge candidate holds the joined scopes. So a
-// report counts only at the head itself, and a joined input whose components were checked before
-// the join stays missing until the decision reads the conflict worker's carry (R41).
 type noCarry struct{}
 
 func (noCarry) Carries(context.Context, string, string) (bool, error) { return false, nil }
@@ -26,26 +22,8 @@ func (noCarry) JoinedTree(context.Context, string, string, []workflowstore.Joine
 	return "", nil
 }
 
-// taskEvidence decides a Legion pull request under a task plan from the task evidence the merge
-// gate reads: the issue's task workflow and its one R24 decision, TaskWorkflow.MergeEvidence, read
-// with noCarry. No step or attestation record is written for a task plan. Each report that
-// decision counted as a pass at the head counts here with its attempt, report and session: a
-// testing or review task's report as an attestation, an acceptance task's report as the
-// acceptance. Each item of evidence it found missing is a missing attestation. Two rules hold the
-// decision tighter than the gate: a work task that no testing or review task of the plan attests
-// is missing (R25 (2)), whatever the plan's group waives, and the acceptance stands only where a
-// counted report of an acceptance task accepts the head (R25 (3)), where the gate reads a plan
-// with no acceptance task as accepted.
 func (d *decider) taskEvidence() error {
-	w, err := d.readWorkflow()
-	if err != nil {
-		return err
-	}
-	if w == nil || !w.Plan.TaskForm() {
-		d.miss(KindAttestation, "%s holds no task workflow of its task plan", d.issue)
-		d.miss(KindAcceptance, "no acceptance of #%d counts at %s", d.pr.Number, d.head10())
-		return nil
-	}
+	w := d.workflow
 	decided, err := w.MergeEvidence(d.ctx, noCarry{}, d.pr.Head, d.pr.Repo, "", d.pr.Number)
 	if err != nil {
 		return err
@@ -56,14 +34,28 @@ func (d *decider) taskEvidence() error {
 		if task == nil || !task.Checking() {
 			continue
 		}
-		record := Record{ID: deciding.Receipt, Commit: deciding.Commit, Source: reportSource(w, deciding)}
+		role := cmp.Or(task.Role, task.Type)
+		a := w.Attempt(deciding.Attempt)
+		made := a != nil && a.Definition.Role == task.Role && a.Definition.Type == task.Type
+		place := launchPlacement(a, deciding.Launch)
+		record := Record{ID: deciding.Receipt, Commit: deciding.Commit, Source: reportSource(a, deciding)}
 		if task.Role == workflowstore.RoleAcceptance {
-			record.Kind, record.Detail = KindAcceptance, "task "+task.ID+" (acceptance): pass"
-			acceptances = append(acceptances, record)
+			if made && d.placedOn(place) {
+				record.Kind, record.Detail = KindAcceptance, "task "+task.ID+" (acceptance): pass"
+				acceptances = append(acceptances, record)
+			}
 			continue
 		}
-		record.Kind, record.Detail = KindAttestation, "task "+task.ID+" ("+cmp.Or(task.Role, task.Type)+") attests "+strings.Join(task.Attests, ", ")+": pass"
-		d.count(record)
+		switch {
+		case !made:
+			d.miss(KindAttestation, "task %s (%s): report %s was made for %s", task.ID, role, deciding.Receipt, madeFor(a))
+		case place != nil && place.PullRequest != 0 && !d.placedOn(place):
+			d.miss(KindAttestation, "task %s (%s): report %s was launched on %s#%d, not on #%d", task.ID, role, deciding.Receipt,
+				place.Repository, place.PullRequest, d.pr.Number)
+		default:
+			record.Kind, record.Detail = KindAttestation, "task "+task.ID+" ("+role+") attests "+strings.Join(task.Attests, ", ")+": pass"
+			d.count(record)
+		}
 	}
 	for _, item := range workflowstore.ValidMissingEvidence(decided.Missing) {
 		d.miss(KindAttestation, "%s", evidenceDetail(w, item))
@@ -71,23 +63,39 @@ func (d *decider) taskEvidence() error {
 	if decided.Producer != nil {
 		d.unattestedWork(w, decided.Producer)
 	}
-	switch {
-	case decided.Producer == nil:
-		d.miss(KindAcceptance, "no acceptance of #%d counts at %s while no task binds it", d.pr.Number, d.head10())
-	case !decided.Accepted:
-		d.miss(KindAcceptance, "an acceptance task of the plan holds no standing pass of #%d at %s", d.pr.Number, d.head10())
-	case len(acceptances) == 0:
-		d.miss(KindAcceptance, "no report of an acceptance task accepts #%d at %s", d.pr.Number, d.head10())
-	default:
-		for _, record := range acceptances {
-			d.count(record)
+	if !decided.Accepted || len(acceptances) == 0 {
+		d.miss(KindAcceptance, "no acceptance names #%d: no standing report of an acceptance task accepts it at %s", d.pr.Number, d.head10())
+		return nil
+	}
+	for _, record := range acceptances {
+		d.count(record)
+	}
+	return nil
+}
+
+func (d *decider) placedOn(place *report.Placement) bool {
+	return place != nil && place.PullRequest == d.pr.Number && strings.EqualFold(place.Repository, d.pr.Repo)
+}
+
+func launchPlacement(a *workflowstore.TaskAttempt, launch uint64) *report.Placement {
+	if a == nil {
+		return nil
+	}
+	for _, made := range a.Launches {
+		if uint64(made.Number) == launch {
+			return made.Placement
 		}
 	}
 	return nil
 }
 
-// unattestedWork names each work task the pull request carries that no testing or review task of
-// the plan attests.
+func madeFor(a *workflowstore.TaskAttempt) string {
+	if a == nil {
+		return "no attempt of the workflow"
+	}
+	return "role " + orNone(a.Definition.Role) + ", type " + orNone(a.Definition.Type)
+}
+
 func (d *decider) unattestedWork(w *workflowstore.TaskWorkflow, producer *workflowstore.TaskAttempt) {
 	contributors := w.MergeContributors(producer)
 	for _, task := range w.Plan.Tasks {
@@ -96,24 +104,21 @@ func (d *decider) unattestedWork(w *workflowstore.TaskWorkflow, producer *workfl
 			continue
 		}
 		if !slices.ContainsFunc(w.Plan.Tasks, func(check workflowstore.PlanTask) bool {
-			return check.Checking() && check.Role != workflowstore.RoleAcceptance && slices.Contains(check.Attests, task.ID)
+			return (check.Testing() || check.ReviewsWork()) && slices.Contains(check.Attests, task.ID)
 		}) {
 			d.miss(KindAttestation, "the plan records no attesters for task %s", task.ID)
 		}
 	}
 }
 
-// reportSource names the session that filed a counted report, its attempt and the report.
-func reportSource(w *workflowstore.TaskWorkflow, deciding workflowstore.DecidingReport) string {
+func reportSource(a *workflowstore.TaskAttempt, deciding workflowstore.DecidingReport) string {
 	source := "attempt " + deciding.Attempt + ", report " + deciding.Receipt
-	if a := w.Attempt(deciding.Attempt); a != nil && a.Report != nil && a.Report.Session != "" {
+	if a != nil && a.Report != nil && a.Report.Session != "" {
 		return "session " + a.Report.Session + " (" + source + ")"
 	}
 	return source
 }
 
-// evidenceDetail names one item of missing task evidence by the merge gate's word for it
-// (FailingName), the plan id of the task it names, and the revision it needs and the one found.
 func evidenceDetail(w *workflowstore.TaskWorkflow, item workflowstore.MissingEvidence) string {
 	detail := item.FailingName()
 	if item.Task != "" {
