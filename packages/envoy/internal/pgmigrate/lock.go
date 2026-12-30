@@ -362,6 +362,11 @@ func lostDeadlock(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == deadlockDetected
 }
 
+func ranPastStatementTimeout(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == queryCanceled && strings.Contains(pgErr.Message, "statement timeout")
+}
+
 func refusedAtOnce(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable && strings.HasPrefix(pgErr.Message, "could not obtain lock")
@@ -402,6 +407,8 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 			lost = what + " lost a deadlock"
 		case refusedAtOnce(err):
 			lost = what + " was refused a lock"
+		case ranPastStatementTimeout(err):
+			lost = what + " ran past its statement_timeout"
 		}
 		giveUp := func(why string) error {
 			slog.Warn("pgmigrate: "+lost+" on its last attempt; "+why+", so the runner fails", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "reason", err.Error())
@@ -576,6 +583,9 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 	if migration.Baseline != nil || IsBaselineText(migration.SQL) {
 		return fmt.Errorf("migration %s is a baseline; Exec runs an ordinary migration, and a runner runs a baseline only on an empty version table (ExecBaseline)", migration.Name)
 	}
+	if migration.OneQuery {
+		return fmt.Errorf("migration %s is marked %s; Exec holds the migration's locks over several trips (ExecOneQuery holds them for one)", migration.Name, OneQueryMarker)
+	}
 	if err := migration.statementTimeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
@@ -616,14 +626,7 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 			return fmt.Errorf("migration %s: set first-lock lock_timeout: %w", migration.Name, err)
 		}
 	}
-	qualified := make([]string, len(tables))
-	for i, table := range tables {
-		qualified[i] = table.Qualified
-		if table.Only {
-			qualified[i] = "only " + qualified[i]
-		}
-	}
-	lock := "lock table " + strings.Join(qualified, ", ") + " in share update exclusive mode"
+	lock := lockTables(tables, "share update exclusive mode")
 	err = l.watchExec(ctx, tx.Conn(), LockTimeoutError{Migration: migration.Name, FirstLock: true, Timeout: firstTimeout}, signIn, false, func(ctx context.Context) error {
 		_, err := tx.Exec(ctx, lock)
 		return err
@@ -638,6 +641,17 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 		}
 	}
 	return nil
+}
+
+func lockTables(tables []FirstLockTable, mode string) string {
+	qualified := make([]string, len(tables))
+	for i, table := range tables {
+		qualified[i] = table.Qualified
+		if table.Only {
+			qualified[i] = "only " + qualified[i]
+		}
+	}
+	return "lock table " + strings.Join(qualified, ", ") + " in " + mode
 }
 
 func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), opts ...watchOption) error {
@@ -715,7 +729,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 
 func mayBeTheCutsCancel(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == queryCanceled && !strings.Contains(pgErr.Message, "statement timeout")
+	return errors.As(err, &pgErr) && pgErr.Code == queryCanceled && !ranPastStatementTimeout(err)
 }
 
 func DiagnoseLockTimeout(ctx context.Context, err error) {
@@ -1007,14 +1021,15 @@ const watchReadings = 25
 func watchInterval(timeout time.Duration) time.Duration { return timeout / watchReadings }
 
 const (
-	lockWaitColumns = `
-	select w.locktype, w.mode, coalesce(w.relation::regclass::text, w.locktype),
-		coalesce((
+	selectSessions = `
 			select json_agg(json_build_object(
 				'pid', a.pid, 'user', a.usename, 'application', a.application_name,
 				'state', a.state, 'xact_age', (extract(epoch from now() - a.xact_start) * 1000000000)::bigint)
 				order by a.xact_start)
-			from pg_stat_activity a
+			from pg_stat_activity a`
+	lockWaitColumns = `
+	select w.locktype, w.mode, coalesce(w.relation::regclass::text, w.locktype),
+		coalesce((` + selectSessions + `
 			where a.pid = any((select pg_blocking_pids(w.pid))::int[])
 		), '[]'),
 		statement_timestamp()`
