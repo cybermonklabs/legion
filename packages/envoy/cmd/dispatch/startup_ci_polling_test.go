@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +78,20 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		default:
 		}
 	})
+}
+
+func TestLegacyCIPollingWaitsLongerAfterEachFailure(t *testing.T) {
+	t.Parallel()
+	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second}
+	var got []time.Duration
+	var wait time.Duration
+	for range want {
+		wait = legacyCIPollingBackoff.Next(wait)
+		got = append(got, wait)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the waits after failures in a row = %v, want %v", got, want)
+	}
 }
 
 func TestTheCIPollingLoopsStopOnTheServingModesNotification(t *testing.T) {

@@ -53,6 +53,7 @@ The log takes the pool's name from `store.PoolTable`, and the `pool` label of `/
 | `listener` | `listen` |
 | `delivery relay` | `relay` |
 | `room appends` | `room-appends` |
+| `document checks` | `document-checks` |
 | `event horizon` | `horizon` |
 | `event wakes` | `event-wakes` |
 | `display tree fill` | `text-trees` |

@@ -49,10 +49,10 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 		"display tree fill": "DISPATCH_POOL_SIZE_TEXT_TREES",
 		"lease":             "DISPATCH_POOL_SIZE_LEASES",
 	}
-	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize}
+	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize, "document checks": DocumentChecksPoolSize}
 	rows := PoolTable()
-	if len(rows) != 20 {
-		t.Errorf("pool inventory has %d rows, want 20", len(rows))
+	if len(rows) != 21 {
+		t.Errorf("pool inventory has %d rows, want 21", len(rows))
 	}
 	seen := make(map[string]bool)
 	for _, row := range rows {
@@ -230,7 +230,7 @@ func TestOpenGivesThePoolOfEveryRequestTheWholeSharedSize(t *testing.T) {
 			sizes PoolSizes
 			want  int32
 		}{
-			{"default", PoolSizes{}, 51},
+			{"default", PoolSizes{}, 48},
 			{"smallest", PoolSizes{Shared: new(2)}, 2},
 		} {
 			t.Run(set.String()+"/"+tc.name, func(t *testing.T) {
@@ -250,13 +250,13 @@ func TestTheSharedPoolIsDividedByWhatAProcessServes(t *testing.T) {
 		set                     roles.Set
 		shared, request, system int
 	}{
-		{roles.All, 51, 38, 13},
-		{roles.Of(roles.API, roles.Rooms), 51, 38, 13},
-		{roles.Of(roles.Rooms), 51, 38, 13},
-		{roles.Of(roles.API, roles.Worker), 102, 76, 26},
+		{roles.All, 48, 35, 13},
+		{roles.Of(roles.API, roles.Rooms), 48, 35, 13},
+		{roles.Of(roles.Rooms), 48, 35, 13},
+		{roles.Of(roles.API, roles.Worker), 96, 70, 26},
 		{roles.All, 4, 2, 2},
 		{roles.All, 16, 12, 4},
-		{roles.Of(roles.Worker), 51, 2, 49},
+		{roles.Of(roles.Worker), 48, 2, 46},
 		{roles.Of(roles.Worker), 4, 2, 2},
 	} {
 		if request, system := SharedPartsFor(tc.set, PoolSizes{Shared: new(tc.shared)}); request != tc.request || system != tc.system {
@@ -545,6 +545,7 @@ func roleTestPools(p *Pool) []testPoolOpener {
 	return []testPoolOpener{
 		{sharedPool, "", func() (*pgxpool.Pool, error) { return p.pool, nil }},
 		{roomsPool, "dispatch-rooms", p.Rooms},
+		{documentChecksPool, "dispatch-document-checks", p.DocumentChecks},
 		{roomAppendsPool, "dispatch-room-appends", p.RoomAppends},
 		{compactionPool, "dispatch-compaction", p.Compaction},
 		{horizonPool, "dispatch-horizon", p.Horizon},
