@@ -32,6 +32,7 @@ type SearchParameters struct {
 	Since          *time.Time  `json:"-" dispatch:"private"`
 	Until          *time.Time  `json:"-" dispatch:"private"`
 	Kinds          SearchKinds `json:"-" dispatch:"private"`
+	KindsNamed     bool        `json:"-" dispatch:"private"`
 	Limit          int         `json:"-" dispatch:"private"`
 	Offset         int         `json:"-" dispatch:"private"`
 	KeywordsOnly   bool        `json:"-" dispatch:"private"`
@@ -191,6 +192,13 @@ func searchKeyForms(q string) (keys []string, number int) {
 		return nil, number
 	}
 	return text.CompactIssueKeys(q), 0
+}
+
+func SearchKeyProjectsSQL(words string) string {
+	project, number := `left(`+words+`, cut.at)`, `substr(`+words+`, cut.at + 1)`
+	return `(select upper(` + project + `) from generate_series(2, 10) as cut (at)
+		where ` + number + ` ~ '^` + text.WrittenKeyGapShape + `*` + text.WrittenNumberShape + `$' and ` + number + ` ~ '[1-9]'
+		  and ` + project + ` ~ '^` + text.WrittenProjectShape + `$')`
 }
 
 func searchKeysIn(words []string) []string {
