@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,12 +17,50 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 const closeCommentSettle = 3 * time.Minute
 
 const closeCommentSkew = time.Minute
+
+const int4Overflow = "greater than maximum value for int4"
+
+var closeCommentParkedAt = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+
+type unrecordedCloseComment struct {
+	repo      ghrepo.Repository
+	number    int
+	commentID int64
+	marker    string
+	err       error
+}
+
+func (e *unrecordedCloseComment) Error() string {
+	return fmt.Sprintf("the comment %d on %s#%d (marker %s) is on GitHub, and this release cannot record its id: %v",
+		e.commentID, e.repo, e.number, e.marker, e.err)
+}
+
+func (e *unrecordedCloseComment) Unwrap() error { return e.err }
+
+func unrecorded(err error, repo ghrepo.Repository, number int, commentID int64, marker string) error {
+	if commentID <= math.MaxInt32 || !strings.Contains(err.Error(), int4Overflow) {
+		return err
+	}
+	return &unrecordedCloseComment{repo: repo, number: number, commentID: commentID, marker: marker, err: err}
+}
+
+func (r *outbox) parkUnrecordedCloseComment(ctx context.Context, row record.OutboxRow, comment *unrecordedCloseComment, cause error) {
+	if err := r.retryAt(ctx, row, closeCommentParkedAt, cause); err != nil {
+		r.log.Error("outbox close row park not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+		return
+	}
+	r.log.Error("outbox close row parked: GitHub holds its comment, whose id this release cannot record, so the row stays queued and does not run again",
+		"row", row.ID, "kind", row.Kind, "issue", row.Issue, "repo", comment.repo.String(), "pullRequest", comment.number,
+		"comment_id", comment.commentID, "marker", comment.marker, "attempts", row.Attempts+1, "next_at", closeCommentParkedAt,
+		"error", storetext.FarSideError(cause.Error()))
+}
 
 func (r *outbox) closeComment(ctx context.Context, row record.OutboxRow, issue string, github githubrest.Client, repo, recorded ghrepo.Repository, number int, body string) error {
 	if err := ghbranch.CheckComment(ctx, body, r.privateNameRules); err != nil {
@@ -55,7 +95,7 @@ func (r *outbox) closeComment(ctx context.Context, row record.OutboxRow, issue s
 		}
 		if found {
 			if err := r.recordCloseComment(ctx, key, commentID, now); err != nil {
-				return err
+				return unrecorded(err, repo, number, commentID, id)
 			}
 			r.log.Info("outbox close comment found from an earlier send", "row", row.ID, "issue", issue, "pullRequest", number,
 				"marker", id, "comment_id", commentID, "attempted_at", attempted)
@@ -79,7 +119,7 @@ func (r *outbox) closeComment(ctx context.Context, row record.OutboxRow, issue s
 	commentID, err := ghbranch.PostComment(ctx, github, repo, number, body, id, r.privateNameRules)
 	if err == nil {
 		if err := r.recordCloseComment(ctx, key, commentID, r.now().UTC()); err != nil {
-			return err
+			return unrecorded(err, repo, number, commentID, id)
 		}
 		r.log.Info("outbox close comment written", "row", row.ID, "issue", issue, "pullRequest", number, "marker", id, "comment_id", commentID)
 		return nil
