@@ -603,10 +603,8 @@ fn tool_of(project: &Project, step: &Step) -> Result<(cc::Identity, Vec<String>)
     let (tool, link) = match step.made {
         Made::Object => (cc::compiler(tools, &compile_args(tools, lib), &project.sysroot, root), Vec::new()),
         Made::ModuleLib | Made::LibraryLib => {
-            let mut opts = vec!["-shared".to_owned()];
             let link = link_args(project, step)?;
-            opts.extend(link.iter().skip(step.inputs.len()).cloned());
-            (cc::linker(tools, &opts, &project.sysroot, root), link)
+            (cc::linker(tools, &link_opts(tools, lib), &project.sysroot, root), link)
         }
     };
     let tool = tool.map_err(|why| Error::new(format!("what the C compiler is can not be told: {why}")))?;
@@ -619,6 +617,38 @@ fn compile_args(tools: &Tools, lib: &Lib) -> Vec<String> {
     args.extend(tools.cc_flags.iter().chain(&lib.weak_leanc_args).chain(&lib.leanc_args).cloned());
     args.push("-DLEAN_EXPORTING".to_owned());
     args
+}
+
+/// The arguments of a library's link that the linker's identity holds: all of [`link_args`] but the inputs, after
+/// `-shared`.
+fn link_opts(tools: &Tools, lib: &Lib) -> Vec<String> {
+    let mut opts = vec!["-shared".to_owned()];
+    opts.extend(lib.link_args.iter().cloned());
+    opts.extend(["-L".to_owned(), tools.lean_lib_dir.display().to_string()]);
+    opts.extend(tools.link_flags.iter().cloned());
+    opts
+}
+
+/// Begins to find what the C compiler and the linker are as soon as lakeside has said what the tools are, beside the making
+/// of the graph and of the units: with the arguments of each library whose native code can be made ([`cc::begin`]). A step
+/// that asks later waits for that answer. Where no library makes native code, no module loads any, and nothing begins.
+pub fn begin_finding_tools(project: &Project) {
+    let Some(tools) = &project.native else { return };
+    let natives = || project.libs.iter().map(|lib| &lib.native);
+    if !natives().any(|native| native.should_precompile || native.precompile_imports) {
+        return;
+    }
+    let (mut compiles, mut links) = (Vec::new(), Vec::new());
+    for native in natives().filter(|native| native.unsupported.is_none()) {
+        let (args, opts) = (compile_args(tools, native), link_opts(tools, native));
+        if !compiles.contains(&args) {
+            compiles.push(args);
+        }
+        if !links.contains(&opts) {
+            links.push(opts);
+        }
+    }
+    cc::begin(tools, &compiles, &links, &project.sysroot, &project.root);
 }
 
 /// `text` with each path below `place` as a path from `name`. A path ends at the boundary of a name, so `<place>2/x`
