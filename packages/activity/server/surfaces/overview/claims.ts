@@ -1,6 +1,9 @@
 import type { Database } from "bun:sqlite";
 import type { Coverage } from "../../../shared/contract";
-import { sessionMembershipGapReason } from "../../../shared/session-membership";
+import {
+  sessionMembershipGapReason,
+  unverifiedSessionMembershipReason,
+} from "../../../shared/session-membership";
 import { type SurfacePreparation, spansDescribe, surfacePreparation } from "../../model";
 import {
   type Bindings,
@@ -257,7 +260,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const unverifiedEmptySessionCount =
     sessionCount?.recorded === 0 && !sessionCount.membershipComplete;
   const unknownSessionCount = unverifiedEmptySessionCount
-    ? "Activity could not verify which sessions belong to this selection."
+    ? unverifiedSessionMembershipReason
     : noSessions;
   const lagging = hosts
     .filter(laggingHost)

@@ -3,6 +3,9 @@ import { type Receipt, sessionsBeingAddedSource } from "./contract";
 const issueMembershipSources = ["issue links", "memberships"];
 const experimentMembershipSource = "experiment membership";
 
+export const unverifiedSessionMembershipReason =
+  "Activity could not verify which sessions belong to this selection.";
+
 export function sessionMembershipGaps(receipt: Receipt) {
   const experiments = receipt.scope.kind === "experiments";
   return receipt.coverage.filter(
@@ -16,17 +19,13 @@ export function sessionMembershipGaps(receipt: Receipt) {
 }
 
 export function sessionMembershipGapReason(receipt: Receipt) {
-  const gaps = sessionMembershipGaps(receipt);
-  const pending = receipt.coverage.find(
+  if (sessionMembershipGaps(receipt).length > 0) return unverifiedSessionMembershipReason;
+  const pending = receipt.coverage.some(
     ({ source, state }) => source === sessionsBeingAddedSource && state !== "complete"
   );
-  if (pending) gaps.push(pending);
-  if (gaps.length > 0)
-    return gaps
-      .map(({ source, detail }) => detail || `Coverage for ${source} is incomplete.`)
-      .join(" ");
+  if (pending) return unverifiedSessionMembershipReason;
   const required =
     receipt.scope.kind === "experiments" ? [experimentMembershipSource] : issueMembershipSources;
   if (!required.every((source) => receipt.coverage.some((row) => row.source === source)))
-    return "This receipt does not establish session membership coverage.";
+    return unverifiedSessionMembershipReason;
 }

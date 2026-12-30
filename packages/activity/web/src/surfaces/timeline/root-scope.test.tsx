@@ -525,17 +525,16 @@ test.each([
       [...(inspector?.querySelectorAll("dd") ?? [])].map((fact) => fact.textContent).join(" "),
     ];
     if (gap) {
-      const detail = gap.detail ?? "";
-      expect(
-        counts.map((text) => ({
-          unknown: /\bunknown\b/i.test(text),
-          reason: text.includes(detail),
-          zero: /\b0 sessions\b/i.test(text),
-        }))
-      ).toEqual([
-        { unknown: true, reason: true, zero: false },
-        { unknown: true, reason: true, zero: false },
-      ]);
+      const detail = gap.detail ?? expect.unreachable();
+      const reason = row?.getAttribute("title")?.trim();
+      expect(reason).toBeTruthy();
+      for (const count of counts) {
+        expect(count).toMatch(/\bunknown\b/i);
+        expect(count).toContain(reason ?? expect.unreachable());
+        expect(count).not.toContain(detail);
+        expect(count).not.toMatch(/\b0 sessions\b/i);
+      }
+      expect(container.querySelector("#timeline-coverage")?.textContent).toContain(detail);
     } else {
       for (const text of counts) expect(text).toMatch(/\b0 sessions\b/i);
     }
@@ -581,7 +580,8 @@ test.each([
     const { container } = render(view(client, page.receipt.scope, page.receipt.window));
     const screen = within(container);
     fireEvent.click(await screen.findByRole("button", { name: `Expand ${recordedIssue}` }));
-    const hours = (await screen.findByRole("region", { name: "Issue hours" })).textContent ?? "";
+    const region = await screen.findByRole("region", { name: "Issue hours" });
+    const hours = region.textContent ?? "";
     if (fixture.membershipsPartial) {
       const gap = issueRoles.response.receipt.coverage.find(
         ({ source }) => source === "memberships"
@@ -589,7 +589,8 @@ test.each([
       expect(gap?.state).toBe("partial");
       expect(hours).not.toMatch(/\b0 sessions\b/);
       expect(hours).toMatch(/\bunknown\b/i);
-      expect(hours).toContain(gap?.detail ?? expect.unreachable());
+      expect(region.querySelector(".work-coverage-note")?.textContent?.trim()).toBeTruthy();
+      expect(hours).not.toContain(gap?.detail ?? expect.unreachable());
     } else {
       expect(hours).toMatch(/\b0 sessions\b/);
     }
