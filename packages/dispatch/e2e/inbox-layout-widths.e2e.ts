@@ -357,8 +357,7 @@ async function swipeItem(page: Page, way: "left" | "right"): Promise<void> {
 // it - a swipe to the left the next, to the right the previous - as the strip's Previous and
 // Next do; one swipe is one navigation, to that item, and never the browser's own back gesture;
 // a scroll down opens no other item; and a pan inside a code block or a table scrolls that block.
-// SLOW(>=2s): five questions, two threads and an approval seeded, then three windows, each swiped
-// through four times, stepped with Previous and Next, scrolled with a thumb and panned inside two blocks.
+// SLOW(>=2s): eight items seeded, then three windows, each swiped, stepped, scrolled and panned.
 test("a swipe opens the next or the previous item @phone", async ({ baseURL }) => {
   test.slow();
   const names = ["eastern", "northern", "western", "southern", "coastal"];
@@ -421,7 +420,6 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
         page.locator("[data-inbox-row]"),
         `${named}: the eight seeded items`
       ).toHaveCount(8);
-      // The list has drawn its eight rows, which the line above waited for, so this reads them.
       const drawn = await drawnIds(page);
       const from = Math.max(0, drawn.indexOf(approval) - 1);
       const [start, next, after] = drawn.slice(from, from + 3);
