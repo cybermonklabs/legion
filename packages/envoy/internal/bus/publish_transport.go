@@ -112,7 +112,7 @@ func (c *Client) storedEnvelopeAt(ctx context.Context, item contracts.Envelope, 
 	}
 	var held contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &held); err != nil {
-		return contracts.Envelope{}, fmt.Errorf("decode sequence %d of %s: %w", seq, item.Topic, err)
+		return contracts.Envelope{}, fmt.Errorf("decode sequence %d of %s: %w", seq, item.Topic, contracts.DecodeFault(err))
 	}
 	if held.DedupeKey != item.DedupeKey {
 		return contracts.Envelope{}, fmt.Errorf("sequence %d of %s holds dedupe key %q, not %q", seq, item.Topic, held.DedupeKey, item.DedupeKey)

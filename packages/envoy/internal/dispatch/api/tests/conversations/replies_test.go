@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
@@ -305,6 +306,9 @@ func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 	if login != "alice" || thread != root.ID || project != "TEST" || notify {
 		t.Fatalf("event = %s %s %s notify=%v, want alice's mark on %s owned by TEST, not notifying", login, thread, project, notify, root.ID)
 	}
+	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"user_thread_state.updated-writer.json", map[string]any{
+		"login": "alice", "thread_id": root.ID,
+	})
 	if response := apitest.MarkThreadRead(t, handler, "alice", root.ID, first.CreatedAt); response.Code != http.StatusNoContent {
 		t.Fatalf("repeat mark: status=%d body=%s", response.Code, response.Body.String())
 	}
