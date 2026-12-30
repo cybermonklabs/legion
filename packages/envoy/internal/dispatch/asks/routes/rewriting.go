@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"io"
 	"maps"
@@ -130,34 +131,39 @@ func refuseBody(r *http.Request) error {
 }
 
 func jsonHeld(body []byte) string {
-	var value any
-	if json.Unmarshal(body, &value) != nil {
+	kind := jsontext.Value(body).Kind()
+	var members map[string]*any
+	var held any = &members
+	if kind != '{' {
+		held = new(any)
+	}
+	if json.Unmarshal(body, held) != nil {
 		return "bytes that are not JSON"
 	}
-	switch value := value.(type) {
-	case map[string]any:
-		if len(value) == 0 {
-			return "an empty JSON object"
-		}
-		names := slices.Sorted(maps.Keys(value))
-		held := "the member " + quotedNames(names)
-		if len(names) > 1 {
-			held = "the members " + quotedNames(names)
-		}
-		if slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, "instructions") }) {
-			held += ": a Rewrite's instructions go to POST /asks/{id}/instructed-rewrites"
-		}
-		return held
-	case []any:
+	switch kind {
+	case 'n':
+		return "JSON null"
+	case '[':
 		return "a JSON array"
-	case string:
+	case '"':
 		return "a JSON string"
-	case float64:
+	case '0':
 		return "a JSON number"
-	case bool:
+	case 't', 'f':
 		return "a JSON boolean"
 	}
-	return "JSON null"
+	if len(members) == 0 {
+		return "an empty JSON object"
+	}
+	names := slices.Sorted(maps.Keys(members))
+	text := "the member " + quotedNames(names)
+	if len(names) > 1 {
+		text = "the members " + quotedNames(names)
+	}
+	if slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(name, "instructions") }) {
+		text += ": a Rewrite's instructions go to POST /asks/{id}/instructed-rewrites"
+	}
+	return text
 }
 
 func quotedNames(names []string) string {
@@ -210,7 +216,7 @@ func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request, selector 
 		invalid = err != nil
 	}
 	options := draftstream.Options{Poll: draftstream.Poll, Bound: h.Asks.Reads.RewriteBound, Clock: h.Clock}
-	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
+	r, source := h.Kit.Stream(r, func(ctx context.Context) (json.RawMessage, bool, error) {
 		if invalid {
 			return nil, true, nil
 		}
@@ -223,4 +229,5 @@ func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request, selector 
 		}{*draft})
 		return encoded, false, err
 	})
+	draftstream.Serve(w, r, options, source)
 }

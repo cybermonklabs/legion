@@ -2,6 +2,10 @@
 @import "@legion/design/theme.css";
 @plugin "@tailwindcss/typography";
 
+/* The editor's theme package, @milkdown/theme-nord, puts this class on each document, and Tailwind reads no
+   package under node_modules. Without it a document's text is dark on dark. */
+@source inline("dark:prose-invert");
+
 @custom-variant narrow-or-short {
   @media (max-width: 767px), (max-height: 500px) {
     @slot;
@@ -87,6 +91,7 @@ a {
   --app-empty-state: var(--color-empty-state);
   --app-primary: var(--color-primary);
   --app-on-primary: var(--color-on-primary);
+  --app-success: var(--color-success);
 }
 
 [data-palette="page"] {
@@ -105,6 +110,7 @@ a {
   --color-empty-state: var(--color-page-quiet);
   --color-primary: var(--color-page-ink);
   --color-on-primary: var(--color-page-paper);
+  --color-success: var(--color-page-passed);
 }
 
 [data-palette="page"] > :not([data-palette="page"]) {
@@ -123,6 +129,7 @@ a {
   --color-empty-state: var(--app-empty-state);
   --color-primary: var(--app-primary);
   --color-on-primary: var(--app-on-primary);
+  --color-success: var(--app-success);
 }
 
 html[data-issue-page-drawn] {
@@ -428,13 +435,15 @@ html[data-issue-page-drawn] {
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
-  [data-node-row] button:is([data-node-bullet], .dispatch-inline-link),
+  [data-node-row]
+    button:is([data-node-bullet], .dispatch-inline-link, [data-design-inline="show-more"]),
   [data-node-words] a[data-row-reference][href] {
     min-width: 0;
     min-height: 0;
   }
 
-  [data-node-row] button.dispatch-inline-link:not([data-pick-option]) {
+  [data-node-row] button.dispatch-inline-link:not([data-pick-option]),
+  [data-node-row] button[data-design-inline="show-more"]:not([data-pick-option]) {
     display: inline-block;
   }
 
@@ -693,12 +702,15 @@ html[data-issue-page-drawn]
   border-bottom: 2px dashed var(--color-mark-compose-line);
 }
 
-.dispatch-doc .mark-insert {
+.dispatch-doc .mark-insert,
+:is(.dispatch-doc, .dispatch-markdown) span[data-proof="suggestion"][data-kind="insert"] {
   background-color: color-mix(in oklab, var(--color-mark-insert) 25%, transparent);
   border-bottom: 2px solid var(--color-mark-insert);
 }
 
-.dispatch-doc .mark-delete {
+.dispatch-doc .mark-delete,
+:is(.dispatch-doc, .dispatch-markdown)
+  span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
   background-color: color-mix(in oklab, var(--color-mark-delete) 20%, transparent);
   color: var(--color-mark-delete-ink);
   text-decoration: line-through;

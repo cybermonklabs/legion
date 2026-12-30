@@ -19,7 +19,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "The draft of the ask's Rewrite as the model writes it, as server-sent events to the person who " +
 			"pressed: an `event: draft` frame whose `data:` is {\"body\": the question so far} each time the draft " +
 			"changes, and `data:` null where a new try of the model call starts again, then one `event: end` frame with " +
-			"`data:` {} once the run no longer runs or its bound passed. Any other caller who reads the ask gets the end " +
+			"`data:` {} once the run no longer runs or its bound passed. The stream ends with no end frame once the " +
+			"credential that opened it no longer resolves. Any other caller who reads the ask gets the end " +
 			"frame alone. A reader that connects again gets the whole draft at once, so it takes no Last-Event-ID. An ask " +
 			"with no run in progress answers one end frame. Supply the Rewrite response's at to read only that run. " +
 			"If that run is not current or at is invalid, the stream sends one end frame. It reads as the ask reads: " +

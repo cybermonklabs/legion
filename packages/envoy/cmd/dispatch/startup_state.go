@@ -60,6 +60,7 @@ type startupState struct {
 	holdStop     bool
 	ctx          context.Context
 	cancel       context.CancelFunc
+	cancelWork   context.CancelCauseFunc
 
 	listener     net.Listener
 	server       *http.Server
@@ -77,6 +78,7 @@ type startupState struct {
 	leases          bootLeases
 	declaredCallers []string
 
+	natsTries        bus.StartTries
 	natsClient       *bus.Client
 	replyPath        *bus.ReplyPath
 	outboxLaneWindow int
