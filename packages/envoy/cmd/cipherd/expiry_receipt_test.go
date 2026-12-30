@@ -113,6 +113,7 @@ func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *test
 		sessionlessNamed = "tester-session"
 		fallback         = "fallback-reviewer"
 		revoked          = "revoked-reviewer"
+		revokedNamed     = "revoked-target-session"
 	)
 	receipts := newReceiptListener(t)
 	f := newApprovalFixture(t)
@@ -153,7 +154,7 @@ func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *test
 	controllerNamesWorker := ask("requesting-controller-pod", otherController, "legion-acme-controller", namedWorker)
 	workerNamesController := ask("controller-naming-pod", planner, "legion-demo-demo-7-planner", controller)
 	sessionless := ask("sessionless-pod", "", "legion-acme-acme-5-tester", sessionlessNamed)
-	revokedRequest := ask("revoked-receipt-pod", revoked, "legion-acme-acme-9-reviewer", "")
+	revokedRequest := ask("revoked-receipt-pod", revoked, "legion-acme-acme-9-reviewer", revokedNamed)
 	fallbackRequest := ask("fallback-receipt-pod", fallback, "legion-acme-acme-8-reviewer", "")
 	if tag, err := db.Exec(ctx, `update enrollments set revoked_at=now() where id=(select enrollment_id from requests where id=$1)`, revokedRequest); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("cannot revoke the enrollment of request %s: %v (%d rows)", revokedRequest, err, tag.RowsAffected())
@@ -164,25 +165,36 @@ func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *test
 		awaitExpired(id)
 	}
 	expire(fallbackRequest)
-	seen := testwait.UntilPolling(t, 100*time.Millisecond, "the fallback worker's receipt after its request expires", func() ([]listenerwire.SendRequest, bool) {
+	testwait.UntilPolling(t, 100*time.Millisecond, "the fallback worker's receipt after its request expires", func() ([]listenerwire.SendRequest, bool) {
 		sends := receipts.received()
 		return sends, slices.ContainsFunc(sends, func(send listenerwire.SendRequest) bool { return send.TargetSession == fallback })
 	})
 	awaitExpired(fallbackRequest)
+	// Each wake stays queued until the listener's answer is read, so a queue with none left means
+	// every send has been answered, and no send can still arrive after the snapshot below.
+	testwait.UntilPolling(t, 100*time.Millisecond, "the broker to owe no wake", func() (int, bool) {
+		var owed int
+		if err := db.QueryRow(ctx, `select count(*) from session_wakes`).Scan(&owed); err != nil {
+			t.Fatal(err)
+		}
+		return owed, owed == 0
+	})
+	seen := receipts.received()
 
 	wants := map[string]string{
-		controller:      controllersOwn,
-		otherController: controllerNamesWorker,
-		planner:         workerNamesController,
-		fallback:        fallbackRequest,
+		controller:       controllersOwn,
+		otherController:  controllerNamesWorker,
+		planner:          workerNamesController,
+		sessionlessNamed: sessionless,
+		fallback:         fallbackRequest,
 	}
 	var targets []string
 	for _, send := range seen {
 		targets = append(targets, send.TargetSession)
 	}
 	if len(seen) != len(wants) {
-		t.Fatalf("broker sent automatic expiry receipts to %v, want one to each session a requesting enrollment records: %s (its own), %s (not %s, which its request named), %s (not %s, which its request named) and %s; none for the request of the enrollment that records no session, which named %s, and none for the revoked enrollment's %s",
-			targets, controller, otherController, namedWorker, planner, controller, fallback, sessionlessNamed, revoked)
+		t.Fatalf("broker sent automatic expiry receipts to %v, want one to each session a requesting enrollment records: %s (its own), %s (not %s, which its request named), %s (not %s, which its request named) and %s; one to %s, which the request of the enrollment that records no session named; and none for the revoked enrollment's %s or the %s its request named",
+			targets, controller, otherController, namedWorker, planner, controller, fallback, sessionlessNamed, revoked, revokedNamed)
 	}
 	for _, send := range seen {
 		id, ok := wants[send.TargetSession]
