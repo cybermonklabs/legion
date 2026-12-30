@@ -31,6 +31,8 @@ var ownerRunFunctions = []string{
 	"delivery_rank_setting_revision",
 	"delivery_rank_visibility_revision",
 	"priority_members_recompute",
+	"user_agent_thread_dismissed_clear",
+	"user_threads_message",
 }
 
 var (
