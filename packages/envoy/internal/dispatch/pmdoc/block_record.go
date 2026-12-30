@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strings"
 )
 
 // MeasureBlocks records the rendering's block measurements once, without retaining its nodes.
@@ -20,9 +19,8 @@ func (l *Layout) MeasureBlocks(markdown string, read func(int) (*Node, error)) (
 	if l.BlocksMeasured() {
 		return nil
 	}
-	end := int(l.ends[len(l.ends)-1])
-	if !(len(markdown) == end+1 && strings.HasSuffix(markdown, "\n") || end == 0 && markdown == "") {
-		return fmt.Errorf("%w: a markdown of %d bytes is not the rendering of a layout ending at byte %d", ErrSchema, len(markdown), end)
+	if !l.endsItsRendering(markdown) {
+		return fmt.Errorf("%w: a markdown of %d bytes is not the rendering of a layout ending at byte %d", ErrSchema, len(markdown), l.ends[len(l.ends)-1])
 	}
 	l.records.mu.Lock()
 	defer l.records.mu.Unlock()
@@ -54,6 +52,14 @@ func (l *Layout) MeasureBlocks(markdown string, read func(int) (*Node, error)) (
 	}
 	l.records.measured.Store(measuredLeaf(blocks))
 	return nil
+}
+
+func (l *Layout) endsItsRendering(markdown string) bool {
+	if l == nil || len(l.ends) == 0 {
+		return false
+	}
+	end := int(l.ends[len(l.ends)-1])
+	return len(markdown) == end+1 && markdown[end] == '\n' || end == 0 && markdown == ""
 }
 
 func (l *Layout) spanCharge(index int) int {
@@ -318,7 +324,7 @@ func (l *Layout) carryPartialMeasurements(next *Layout, oldMarkdown, markdown st
 }
 
 func (l *Layout) measuredFromBytes(markdown string, index int) (measuredBlock, bool) {
-	if !l.blocksReadAlone() || index < 0 || index >= len(l.ends) || len(markdown) != int(l.ends[len(l.ends)-1])+1 {
+	if !l.blocksReadAlone() || index < 0 || index >= len(l.ends) || !l.endsItsRendering(markdown) {
 		return measuredBlock{}, false
 	}
 	own := markdown[l.start(index):l.ends[index]]
