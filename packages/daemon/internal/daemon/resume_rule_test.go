@@ -399,7 +399,11 @@ func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 	r := newBusRig(t)
 	ctx := t.Context()
 	root := r.key(1)
-	r.seedRoot(r.rootAt(root, phase.Admitted))
+	const revision = 6
+	issue := r.rootAt(root, phase.Admitted)
+	issue.LastDispatchSeq = revision
+	r.seedRoot(issue)
+	r.board.sequence(root, issue.Rank, revision)
 	holdSlot(t, r.st.Pool(), root)
 	worker, err := claim.NewToken(r.project, root, claim.RoleImplementer)
 	if err != nil {
@@ -416,7 +420,7 @@ func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 	hostWorkspace(t, r.cfg.StateDir, liveRepo, root)
 
 	const task, attempt = "build", custodyTestAttempt
-	take, err := r.st.ReserveTaskTake(ctx, root, task, 5)
+	take, err := r.st.ReserveTaskTake(ctx, root, task, revision-1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,10 +434,10 @@ func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 	}
 	definition := dispatch.WorkflowTask{ID: task, Role: string(claim.RoleImplementer), Type: "implementation"}
 	snapshot := dispatch.WorkflowSnapshot{
-		Issue: root, Project: r.cfg.Project, Open: true, Labeled: true, Status: "in_progress", Revision: 6,
+		Issue: root, Project: r.cfg.Project, Open: true, Labeled: true, Status: "in_progress", Revision: revision,
 		Repository: new(liveRepo),
 		Plan:       &dispatch.WorkflowPlan{ID: "selected", Generation: 1, Source: "owner", Tasks: []dispatch.WorkflowTask{definition}},
-		Tasks:      []dispatch.WorkflowTaskSlot{{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: attempt, ReadinessRevision: 6, LaunchReady: true}},
+		Tasks:      []dispatch.WorkflowTaskSlot{{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: attempt, ReadinessRevision: revision, LaunchReady: true}},
 		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, TaskKey: task, Task: task, Definition: definition,
 			TeamRun: take.TeamRun, TeamProject: r.cfg.Project, PlanID: "selected", Current: true}},
 	}
@@ -446,7 +450,7 @@ func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 		case req.Method == http.MethodPut && req.URL.Path == launchPath:
 			var binding report.Binding
 			if err := json.NewDecoder(req.Body).Decode(&binding); err != nil || binding.TeamRun != take.TeamRun ||
-				binding.BindingID != saved.BindingID || binding.ReadinessRevision != 6 {
+				binding.BindingID != saved.BindingID || binding.ReadinessRevision != revision {
 				t.Errorf("confirm resumed worker launch = %+v, %v, want its retained task binding", binding, err)
 				w.WriteHeader(http.StatusConflict)
 				return true
