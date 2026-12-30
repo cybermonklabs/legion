@@ -63,7 +63,17 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
-  The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
+  An end of a turn that was saved before a restart goes out under the run and the conversation in which the turn ran, not under the one that sends it, and the hello says which of these frames the daemon takes.
+  A living process is served according to its recorded order, across a configuration change or daemon restart; the configuration chooses the next process.
+  An agent run becoming idle wakes its issue's task pass, including when a restarted daemon learns that its turn ended, because command tasks carry no pending delivery to wake that pass.
+  A launch reserved for the run answers `wait` until its session is bound, and tells the agent to end its turn so that binding can happen.
+  A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
+  A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
+  Retained news-only rows finish without starting that process; other retained starts keep their start record and omit their words with a warning.
+  Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
+  An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.
+
+- The launcher's keeper of saved conversations takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
   Each conversation's source list goes with its transcript: the keeper claims, saves and reads both again under that conversation's fence, and a list whose row holds entries already goes on growing where the transcript beside it is no longer saved.
   When the keeper first changes to a conversation that an earlier launcher saved, the disk can lack the end of that conversation's list, also from the middle of an entry.
   The keeper appends that end only where the list on the disk is within its limit and is an exact beginning of the saved one, and the transcript there holds no words beyond its row.
@@ -75,15 +85,6 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Without an answer of the database it writes that entry also where there is no list, and for the rest of the run it puts nothing back on that list: a cut line there can be the plugin's own, and can begin as a saved entry does.
   Where a later launcher holds the claim, the run does not open the conversation, as a start under that claim is refused too.
   The run waits for each save that the keeper takes before this one and for this one, at most 10 seconds each, so about 20 seconds where one save already runs.
-  An end of a turn that was saved before a restart goes out under the run and the conversation in which the turn ran, not under the one that sends it, and the hello says which of these frames the daemon takes.
-  A living process is served according to its recorded order, across a configuration change or daemon restart; the configuration chooses the next process.
-  An agent run becoming idle wakes its issue's task pass, including when a restarted daemon learns that its turn ended, because command tasks carry no pending delivery to wake that pass.
-  A launch reserved for the run answers `wait` until its session is bound, and tells the agent to end its turn so that binding can happen.
-  A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
-  A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
-  Retained news-only rows finish without starting that process; other retained starts keep their start record and omit their words with a warning.
-  Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
-  An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.
 
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
