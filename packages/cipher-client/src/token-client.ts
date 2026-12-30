@@ -85,7 +85,8 @@ export interface BrokerToken {
   readonly listDiffers: string;
   /** What this token may do. A renewed token brings its own, so take it, and whatever is computed
    *  from it, from one token. It is null where the answer named none, as an auth service of an earlier
-   *  release does, or one outside the form: such a token serves everything but a send to a role. */
+   *  release does, or one outside the form: such a token serves everything but a role send through
+   *  the role service. */
   readonly authority: TokenAnswer | null;
 }
 
