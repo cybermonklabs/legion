@@ -42,6 +42,22 @@ class RoutingTest(unittest.TestCase):
             other=['//packages/envoy/infrastructure:test', '//packages/envoy/scripts-old:test'],
         )
 
+    def test_web_and_scripts_share_the_tools_worker_load(self):
+        design = '//packages/design:consumer_browser_shard_5'
+        editor = '//packages/proof-editor:editor_test'
+        script = '//scripts:delivery_test'
+        library = '//scripts/e2e/lib:check'
+        model = '//tests/models:order_test'
+        root = '//:root_test'
+        smoke = '//packages/envoy/scripts:smoke_test'
+        self.assert_parts(layout=[design, LAYOUT[0], editor], web=[WEB], scripts=[smoke, library, script],
+                          tools=[root, '//packages/design-old:test', '//scripts-old:test', '//tests/models-old:test'],
+                          other=[model])
+        self.assert_parts(layout=[LAYOUT[0]], web=[WEB], tools=[root, design, editor, library, script, model],
+                          other=['//packages/envoy:test'])
+        self.assert_parts(layout=[LAYOUT[0]], web=[WEB], scripts=[smoke],
+                          tools=[root, design, editor, library, script, '//tests/models-old:test'], other=[])
+
     def test_server_and_infra_without_api_or_root_changes(self):
         self.assert_parts(infra=[WRITER], programs=[DISPATCH], vets=['//packages/envoy:go_vet_linux'],
                           other=['//packages/envoy/internal/bus:test'])
@@ -197,6 +213,12 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(ROUTER['plan']({'', listener + '-old'}), [])
         self.assertEqual(ROUTER['plan']({'', listener, 'packages/envoy/cmd/dispatch'}),
                          ['tools', 'programs', 'other'])
+
+    def test_root_scripts_and_api_split_checks_from_server(self):
+        self.assert_parts(tools=['//:check', '//scripts:guard'], other=[API])
+        packages = {'', 'scripts', ROUTER['API']}
+        for missing in packages:
+            self.assertEqual([], ROUTER['plan'](packages - {missing}))
 
     def test_root_and_dispatch_command(self):
         self.assert_parts(tools=['//:ci_required_test', '//docs/site:typecheck'],
