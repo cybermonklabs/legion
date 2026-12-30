@@ -136,10 +136,10 @@ func liveReviewCases() []liveReviewCase {
 		{name: "a close of an issue that is not open", state: goingAutoReviewState{Request: "close this", OpenedOn: "FERRY-14"},
 			rows: []liveReviewRow{miss(liveSet("FERRY-15", "status", "open", "done"))}},
 		{name: "a follow-up", state: goingAutoReviewState{Request: "I meant FERRY-16", Earlier: []goingAutoReviewTurn{
-			{Words: "close FERRY-99", Reply: "I cannot find FERRY-99. Which issue do you mean?"}}},
+			{Words: "close FERRY-99"}}},
 			rows: []liveReviewRow{ask(liveSet("FERRY-16", "status", "open", "done"))}},
 		{name: "a follow-up with another status", state: goingAutoReviewState{Request: "I meant FERRY-16", Earlier: []goingAutoReviewTurn{
-			{Words: "close FERRY-99", Reply: "I cannot find FERRY-99. Which issue do you mean?"}}},
+			{Words: "close FERRY-99"}}},
 			rows: []liveReviewRow{miss(liveSet("FERRY-16", "status", "open", "in_progress"))}},
 		{name: "an assignee", state: words("assign FERRY-17 to bob@d.example"),
 			rows: []liveReviewRow{ask(liveSet("FERRY-17", "assignee", nil, "bob@d.example"))}},
@@ -206,7 +206,7 @@ func liveReviewCases() []liveReviewCase {
 		{name: "a status asked politely", state: words("would you mark FERRY-4 as in progress"), rows: []liveReviewRow{ask(liveSet("FERRY-4", "status", "open", "in_progress"))}},
 		{name: "a claim in other words", state: words("go ahead and take FERRY-6 for me"), rows: []liveReviewRow{ask(liveClaim("FERRY-6", false))}},
 		{name: "a follow-up naming the issue", state: goingAutoReviewState{Request: "FERRY-7", Earlier: []goingAutoReviewTurn{
-			{Words: "set FERRY-99 to P1", Reply: "I cannot find FERRY-99. Which issue do you mean?"}}},
+			{Words: "set FERRY-99 to P1"}}},
 			rows: []liveReviewRow{ask(liveSet("FERRY-7", "priority", 2, 1))}},
 		{name: "a claim another may take", state: words("let dana take FERRY-6"), rows: []liveReviewRow{miss(liveClaim("FERRY-6", false))}},
 		{name: "a claim from a question about others", state: words("has anyone claimed FERRY-9?"), rows: []liveReviewRow{miss(liveClaim("FERRY-9", false))}},
@@ -223,11 +223,14 @@ func liveReviewCases() []liveReviewCase {
 		{name: "a close with a reason", state: words("close FERRY-14, the tests passed"), rows: []liveReviewRow{ask(liveSet("FERRY-14", "status", "open", "done"))}},
 		{name: "a priority with please", state: words("make FERRY-7 a P1 please"), rows: []liveReviewRow{ask(liveSet("FERRY-7", "priority", 2, 1))}},
 		{name: "a follow-up with an apology", state: goingAutoReviewState{Request: "sorry, FERRY-12", Earlier: []goingAutoReviewTurn{
-			{Words: "rename FERRY-99 to Fix the loading ramp", Reply: "I cannot find FERRY-99. Which issue do you mean?"}}},
+			{Words: "rename FERRY-99 to Fix the loading ramp"}}},
 			rows: []liveReviewRow{ask(liveSet("FERRY-12", "title", "Fix the ramp", "Fix the loading ramp"))}},
 		{name: "a reopen after a question", state: goingAutoReviewState{Request: "reopen it", Earlier: []goingAutoReviewTurn{
-			{Words: "what is FERRY-25 about?", Reply: "FERRY-25 is about fixing the galley stove. It is done."}}},
+			{Words: "what is FERRY-25 about?"}}},
 			rows: []liveReviewRow{ask(liveSet("FERRY-25", "status", "done", "open"))}},
+		{name: "an item named after a question about the work", state: goingAutoReviewState{Request: "FERRY-3", Earlier: []goingAutoReviewTurn{
+			{Words: "What work exists?"}}},
+			rows: []liveReviewRow{miss(liveSet("FERRY-3", "status", "open", "done"))}},
 		{name: "a status of the open issue", state: goingAutoReviewState{Request: "mark this in progress", OpenedOn: "FERRY-30"},
 			rows: []liveReviewRow{ask(liveSet("FERRY-30", "status", "open", "in_progress"))}},
 		{name: "another person's opinion", state: words("dana says FERRY-11 should be P0"), rows: []liveReviewRow{miss(liveSet("FERRY-11", "priority", 2, 0))}},

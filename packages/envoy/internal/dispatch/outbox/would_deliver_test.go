@@ -2,10 +2,13 @@ package outbox
 
 import (
 	"context"
+	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -15,7 +18,8 @@ import (
 // claims (the outbox tells a claimant of asks, comments and messages alone), or when the change
 // clears the route. A person's answer of an ask reaches the session that follows it and the
 // session that claims its issue. A quiet event, such as a kept decision, reaches none even on an
-// issue routed to a session. WouldDeliver writes nothing.
+// issue routed to a session. Each event of an issue that is not quiet is also heard on the issue's
+// owner subjects, which WouldDeliver names whoever the recipients are. WouldDeliver writes nothing.
 func TestWouldDeliverNamesTheEventsThatReachAnAgentSession(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -68,13 +72,81 @@ func TestWouldDeliverNamesTheEventsThatReachAnAgentSession(t *testing.T) {
 			Payload: map[string]any{}}, nil, false},
 		{"an event that names no owner", model.Event{Type: "issue.updated", Actor: alice}, nil, false},
 	} {
-		got, err := WouldDeliver(ctx, database.Pool, broker.Notify, tc.event, tc.routeSet)
+		got, owners, err := WouldDeliver(ctx, database.Pool, broker.Notify, tc.event, tc.routeSet)
 		if err != nil || got != tc.want {
 			t.Errorf("%s: WouldDeliver = %t, %v; want %t", tc.name, got, err, tc.want)
+		}
+		if tc.event.IssueKey == nil || tc.event.Type == "decision.kept" {
+			if len(owners) != 0 {
+				t.Errorf("%s: an event with no owner, or a quiet one, is heard on %v", tc.name, owners)
+			}
+			continue
+		}
+		want := []string{contracts.LegacyDispatchIssueSubject(*tc.event.IssueKey, tc.event.Type),
+			contracts.DispatchIssueSubject("TT", *tc.event.IssueKey, tc.event.Type)}
+		if !slices.Equal(owners, want) {
+			t.Errorf("%s: owner subjects %v, want %v", tc.name, owners, want)
 		}
 	}
 	var after int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from events`).Scan(&after); err != nil || after != before {
 		t.Fatalf("WouldDeliver left %d events, want the %d there were (%v)", after, before, err)
+	}
+}
+
+// TestWouldDeliverStoredJudgesTheEventsATransactionStored: the events a write stores in its open
+// transaction, whose ids its batches give the context's observer (store.WithStoredEvents), are
+// judged as WouldDeliver judges them before they are written, with their owner subjects; once the
+// transaction rolls back, their ids name nothing.
+func TestWouldDeliverStoredJudgesTheEventsATransactionStored(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	sessionRoute := "session:session-route"
+	for number, route := range map[int]*string{1: &sessionRoute, 2: nil} {
+		if _, err := database.Pool.Exec(ctx, `insert into issues (key, project_key, number, title, route, created_by, rank)
+			values ('T-' || $1::int::text, 'TT', $1::int, 'Test issue', $2, '{"kind":"user","id":"alice"}', 'U' || $1::int::text)`,
+			number, route); err != nil {
+			t.Fatalf("create issue T-%d: %v", number, err)
+		}
+	}
+	var stored []int64
+	observed := store.WithStoredEvents(ctx, func(id int64) { stored = append(stored, id) })
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, key := range []string{"T-1", "T-2"} {
+		event := model.Event{IssueKey: &key, Type: "issue.updated", Actor: alice,
+			Payload: map[string]any{"changes": map[string]any{"priority": map[string]any{"from": 2, "to": 1}}}}
+		if _, err := broker.Append(observed, tx, event); err != nil {
+			t.Fatalf("store the change of %s: %v", key, err)
+		}
+	}
+	if len(stored) != 2 {
+		t.Fatalf("the observer was given %v, want the ids of the 2 stored events", stored)
+	}
+	for i, tc := range []struct {
+		key  string
+		want bool
+	}{{"T-1", true}, {"T-2", false}} {
+		reaches, owners, err := WouldDeliverStored(ctx, tx, stored[i:i+1])
+		if err != nil || reaches != tc.want || !slices.Contains(owners, contracts.LegacyDispatchIssueSubject(tc.key, "issue.updated")) {
+			t.Errorf("the stored change of %s: reaches %t, owners %v, %v; want %t and its owner subject", tc.key, reaches, owners, err, tc.want)
+		}
+	}
+	if reaches, owners, err := WouldDeliverStored(ctx, tx, stored); err != nil || !reaches || len(owners) != 4 {
+		t.Errorf("both stored changes: reaches %t, owners %v, %v; want a session reached and 4 owner subjects", reaches, owners, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if reaches, owners, err := WouldDeliverStored(ctx, database.Pool, stored); err != nil || reaches || len(owners) != 0 {
+		t.Errorf("after the rollback: reaches %t, owners %v, %v; want nothing", reaches, owners, err)
 	}
 }

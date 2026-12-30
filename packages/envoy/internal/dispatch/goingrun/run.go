@@ -14,9 +14,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// The persisted shapes of a run. A build claims the runs whose shape is at most its Shape.
+const (
+	// AskShape is the shape of a run in Ask: each row of its plans waits for the person.
+	AskShape = 1
+	// AutoReviewShape is the shape of a run in Auto-review: a plan of it can hold rows Auto-review
+	// approved beside rows that wait for the person, which a build that claims only AskShape runs
+	// would end as done, so only a build that knows Auto-review claims it.
+	AutoReviewShape = 2
+)
+
 const (
 	// Shape is the highest persisted run shape this package can claim.
-	Shape         = 1
+	Shape         = AutoReviewShape
 	RunsChannel   = "dispatch_going_runs"
 	EventsChannel = "dispatch_going_run_events"
 	FrameBatch    = 256
@@ -164,7 +174,7 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		values ($1::uuid, $2, $3, $4::jsonb, $5::uuid, $6::uuid, nullif($7, ''), $8, $9, nullif($10, ''),
 		  'queued', $11, $12, $13, $14)
 		returning `+runColumns,
-		run.ID, run.Login, run.Words, chip, conversation, run.Continues, run.Kind, run.Level, run.Mode, run.Line, Shape,
+		run.ID, run.Login, run.Words, chip, conversation, run.Continues, run.Kind, run.Level, run.Mode, run.Line, shapeOf(run.Mode),
 		run.Origin.Client(), run.Origin.CallerKind(), run.Origin.CallerID()))
 	if err != nil {
 		return Run{}, fmt.Errorf("record the run: %w", err)

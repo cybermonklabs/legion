@@ -22,6 +22,14 @@ var Modes = []string{ModeAsk, ModeAutoReview}
 // KnownMode reports whether mode is one of Modes.
 func KnownMode(mode string) bool { return slices.Contains(Modes, mode) }
 
+// shapeOf is the persisted shape of a run in mode: AutoReviewShape in Auto-review, else AskShape.
+func shapeOf(mode string) int {
+	if mode == ModeAutoReview {
+		return AutoReviewShape
+	}
+	return AskShape
+}
+
 // SavedMode is the approval mode login saved for new conversations, ModeAsk where they saved none.
 func SavedMode(ctx context.Context, q store.Queryer, login string) (string, error) {
 	var mode string

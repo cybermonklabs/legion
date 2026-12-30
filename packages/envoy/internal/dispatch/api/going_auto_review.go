@@ -25,9 +25,14 @@ import (
 // DeliveryRule reports whether event, were its actor to write it now, would reach an agent
 // session: a session's own subject or a role's topic among the destinations the outbox selects
 // for it, read over routeSet, the route the write sets on its issue ("" clears it), nil for a
-// write that sets none. outbox.WouldDeliver is the rule; this package takes it as a dependency
-// because the outbox's tests import this package.
-type DeliveryRule func(ctx context.Context, db store.Queryer, notify func(model.Event) bool, event model.Event, routeSet *string) (bool, error)
+// write that sets none. It also answers the owner subjects the outbox sends the event on for
+// whoever follows its owner, whom only the listener knows. outbox.WouldDeliver is the rule; this
+// package takes it as a dependency because the outbox's tests import this package.
+type DeliveryRule func(ctx context.Context, db store.Queryer, notify func(model.Event) bool, event model.Event, routeSet *string) (bool, []string, error)
+
+// StoredDeliveryRule is DeliveryRule over the events stored with ids, read through db, also the
+// open transaction that stored them (outbox.WouldDeliverStored).
+type StoredDeliveryRule func(ctx context.Context, db store.Queryer, ids []int64) (bool, []string, error)
 
 const (
 	reviewAsked        = "asked"
@@ -49,12 +54,15 @@ var goingAutoReviewClasses = map[goingtools.WriteClass]bool{
 
 // autoReviewOptIn is the one place the gate learns whether a row's write may run in Auto-review:
 // "" when it may go on to the judgment, else the reason it waits for the person. Today it reads the
-// row's operation binding: an operation marked AlwaysAsks, a write that carries text and a write
-// class outside field, link, claim and plain create wait, so a row of any other class, such as a
-// route call, waits. A route's own declaration of whether it may run in Auto-review replaces this
-// method's body; nothing else in the gate reads the bindings.
+// row's operation binding: an operation the registry does not hold, one marked AlwaysAsks, a write
+// that carries text and a write class outside field, link, claim and plain create wait, so a row of
+// any other class, such as a route call, waits. A route's own declaration of whether it may run in
+// Auto-review replaces this method's body; nothing else in the gate reads the bindings.
 func (s *server) autoReviewOptIn(row goingplan.Row) string {
-	tool, _ := goingtools.Lookup(row.Tool)
+	tool, found := goingtools.Lookup(row.Tool)
+	if !found {
+		return reviewAlwaysWaits
+	}
 	return autoReviewBindingOptIn(tool, row)
 }
 
@@ -85,6 +93,7 @@ type goingRowEvent struct {
 type goingRowLookups struct {
 	parentOf    func(key string) (string, error)
 	descendants func(key string) ([]string, error)
+	openAsks    func(key string) ([]string, error)
 }
 
 func goingRowEvents(row goingplan.Row, login string, look goingRowLookups) ([]goingRowEvent, error) {
@@ -145,6 +154,15 @@ func goingRowEvents(row goingplan.Row, login string, look goingRowLookups) ([]go
 			updated.routeSet = &route
 		}
 		events = append(events, updated)
+		if kind == "issue.closed" {
+			open, err := look.openAsks(row.Issue)
+			if err != nil {
+				return nil, err
+			}
+			for _, ask := range open {
+				events = append(events, issueEvent(row.Issue, "ask.resolved", map[string]any{"id": ask}))
+			}
+		}
 		parent, err := goingShownParent(row, look)
 		if err != nil {
 			return nil, err
@@ -193,17 +211,14 @@ func goingShownParent(row goingplan.Row, look goingRowLookups) (string, error) {
 	return look.parentOf(row.Issue)
 }
 
-func (s *server) autoReviewHolds(ctx context.Context, q store.Queryer, row goingplan.Row, login string, written bool) (string, error) {
-	if row.Issue != "" && !(written && row.Class == goingtools.Claim) {
-		var session bool
-		err := q.QueryRow(ctx, `select coalesce(claimed_by ->> 'kind', '') = 'session' from issues where key = $1`, row.Issue).Scan(&session)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-		case err != nil:
-			return "", fmt.Errorf("read the claim of %s: %w", row.Issue, err)
-		case session:
-			return reviewAgentSession, nil
-		}
+// autoReviewHolds answers why a row Auto-review would pass must wait for the person, or "": an
+// agent session holds the claim of its issue, or an event its write is modelled to store
+// (goingRowEvents) would reach an agent session, by the outbox's destinations or by a session that
+// listens on one of its owner subjects. The model foresees the events a write stores most often;
+// autoReviewWritten checks the ones it did store before it commits.
+func (s *server) autoReviewHolds(ctx context.Context, q store.Queryer, row goingplan.Row, login string) (string, error) {
+	if held, err := autoReviewSessionClaims(ctx, q, row.Issue); err != nil || held {
+		return reviewAgentSession, err
 	}
 	events, err := goingRowEvents(row, login, goingRowLookups{
 		parentOf: func(key string) (string, error) {
@@ -225,28 +240,104 @@ func (s *server) autoReviewHolds(ctx context.Context, q store.Queryer, row going
 			}
 			return pgx.CollectRows(rows, pgx.RowTo[string])
 		},
+		openAsks: func(key string) ([]string, error) {
+			rows, err := q.Query(ctx, `select id::text from asks where issue_key = $1 and state = 'open' order by id`, key)
+			if err != nil {
+				return nil, err
+			}
+			return pgx.CollectRows(rows, pgx.RowTo[string])
+		},
 	})
 	if err != nil {
 		return "", err
 	}
 	rule := s.deps.WouldDeliver
+	var owners []string
 	for _, event := range events {
 		if rule == nil {
 			return reviewAgentSession, nil
 		}
-		routeSet := event.routeSet
-		if written {
-			routeSet = nil
-		}
-		delivers, err := rule(ctx, q, s.deps.Events.Notify, event.event, routeSet)
+		delivers, subjects, err := rule(ctx, q, s.deps.Events.Notify, event.event, event.routeSet)
 		if err != nil {
 			return "", err
 		}
 		if delivers {
 			return reviewAgentSession, nil
 		}
+		owners = append(owners, subjects...)
+	}
+	if s.autoReviewHeard(ctx, owners) {
+		return reviewAgentSession, nil
 	}
 	return "", nil
+}
+
+// autoReviewWritten answers, inside the write of a row Auto-review passed and before it commits,
+// why the row must wait for the person after all, or "": an agent session now holds the claim of
+// its issue (not asked of a claim row, whose own write sets the claim), or an event the write
+// stored, stored with an id in stored, would reach an agent session, by the outbox's destinations
+// or by a session that listens on one of its owner subjects. These are the events the outbox will
+// send, whatever goingRowEvents foresaw.
+func (s *server) autoReviewWritten(ctx context.Context, tx store.Queryer, row goingplan.Row, stored []int64) (string, error) {
+	if row.Class != goingtools.Claim {
+		if held, err := autoReviewSessionClaims(ctx, tx, row.Issue); err != nil || held {
+			return reviewAgentSession, err
+		}
+	}
+	rule := s.deps.WouldDeliverStored
+	if rule == nil {
+		return reviewAgentSession, nil
+	}
+	delivers, owners, err := rule(ctx, tx, stored)
+	if err != nil {
+		return "", err
+	}
+	if delivers || s.autoReviewHeard(ctx, owners) {
+		return reviewAgentSession, nil
+	}
+	return "", nil
+}
+
+func autoReviewSessionClaims(ctx context.Context, q store.Queryer, issue string) (bool, error) {
+	if issue == "" {
+		return false, nil
+	}
+	var session bool
+	err := q.QueryRow(ctx, `select coalesce(claimed_by ->> 'kind', '') = 'session' from issues where key = $1`, issue).Scan(&session)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the claim of %s: %w", issue, err)
+	}
+	return session, nil
+}
+
+// autoReviewHeard reports whether an agent session listens on one of subjects, the owner subjects of
+// a change's events: whether the listener holds a session's subscription to a topic that delivers a
+// message sent on one (envoy.Client.ListInterests), as the write's recipients name them. With no
+// listener, or one that does not answer, it reports true, so the row waits.
+func (s *server) autoReviewHeard(ctx context.Context, subjects []string) bool {
+	if len(subjects) == 0 {
+		return false
+	}
+	if s.deps.Envoy == nil {
+		return true
+	}
+	slices.Sort(subjects)
+	for _, subject := range slices.Compact(subjects) {
+		interests, err := s.deps.Envoy.ListInterests(ctx, subject)
+		if err != nil {
+			s.log().Warn("dispatch: Auto-review could not read who listens on a change's subject", "subject", subject, "error", err)
+			return true
+		}
+		for _, interest := range interests {
+			if len(interest.Topics) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func goingRowWords(row goingplan.Row, titles map[string]string) string {
@@ -303,10 +394,10 @@ const autoReviewYes = 0.8
 
 const autoReviewNo = 0.3
 
-const goingAutoReviewReading = "The person's words are `request`. Read it after the `earlier` turns of the same " +
-	"conversation: when `request` answers a question the assistant asked in the last earlier turn, it continues that " +
-	"turn, and the earlier words and `request` together are one request (the request may only name the item the earlier " +
-	"words meant). `opened_on` is the item the person had open. The words may ask for several changes."
+const goingAutoReviewReading = "The person's words are `request`. `earlier` holds what the same person said before it in the " +
+	"same conversation, oldest first: when `request` only names an item or a value, it continues their last earlier words, " +
+	"and those words and `request` together are one request. The assistant's replies are left out: only the person's own " +
+	"words can ask for a change. `opened_on` is the item the person had open. The words may ask for several changes."
 
 // goingAutoReviewQuestions are the judgment's questions for each candidate row: a choice of whether
 // the row is one of the changes the words ask for (same item, action and value), and three
@@ -351,17 +442,18 @@ func goingCriteria(criteria map[string]string) json.RawMessage {
 
 // goingAutoReviewVerdict reads the judgment's answers for one row: asked when the choice is yes and
 // every yes-or-no judgment is at least autoReviewYes; not asked when the choice is no or a judgment
-// is below autoReviewNo; unsure otherwise, also when an answer is missing.
+// is below autoReviewNo; unsure otherwise, also when an answer is missing, is of another type, or
+// holds a judgment outside 0 to 1.
 func goingAutoReviewVerdict(answers map[string]agentloop.Decision, index int) string {
 	id := fmt.Sprintf("row_%d", index)
 	choice, found := answers[id]
-	if !found {
+	if !found || choice.Type != "choice" {
 		return reviewUnsure
 	}
 	least := 1.0
 	for _, judgment := range []string{"_directed", "_now", "_decided"} {
 		answer, found := answers[id+judgment]
-		if !found || answer.Type != "noul" {
+		if !found || answer.Type != "noul" || !(answer.Noul >= 0 && answer.Noul <= 1) {
 			return reviewUnsure
 		}
 		least = min(least, answer.Noul)
@@ -375,9 +467,11 @@ func goingAutoReviewVerdict(answers map[string]agentloop.Decision, index int) st
 	return reviewUnsure
 }
 
+// goingAutoReviewTurn is one earlier turn of the person in the conversation: their words alone. The
+// assistant's reply to it is left out, so that text the assistant wrote, which may carry what a
+// page or an issue said, never reads as the person asking for a change they then seem to confirm.
 type goingAutoReviewTurn struct {
 	Words string `json:"words"`
-	Reply string `json:"reply,omitempty"`
 }
 
 type goingAutoReviewState struct {
@@ -393,7 +487,7 @@ func goingAutoReviewWords(ctx context.Context, q store.Queryer, run goingrun.Run
 		return nil, err
 	}
 	for _, turn := range turns {
-		state.Earlier = append(state.Earlier, goingAutoReviewTurn{Words: turn.Words, Reply: turn.Reply})
+		state.Earlier = append(state.Earlier, goingAutoReviewTurn{Words: turn.Words})
 	}
 	page, err := goingrun.ReadContext(ctx, q, run.ID, login)
 	if err != nil {
@@ -484,7 +578,7 @@ func (a *AgentListener) autoReview(ctx context.Context, request agentwire.CallRe
 			reviews[i] = reviewWaits(reason)
 			continue
 		}
-		reason, err := a.s.autoReviewHolds(ctx, pool, row, lease.Login, false)
+		reason, err := a.s.autoReviewHolds(ctx, pool, row, lease.Login)
 		if err != nil {
 			return nil, err
 		}
@@ -531,7 +625,7 @@ func (a *AgentListener) keepAutoReview(ctx context.Context, request agentwire.Ca
 		if reviews[i].Outcome != goingplan.ReviewPassed {
 			continue
 		}
-		reason, err := a.s.autoReviewHolds(ctx, tx, row, login, false)
+		reason, err := a.s.autoReviewHolds(ctx, tx, row, login)
 		if err != nil {
 			return nil, err
 		}

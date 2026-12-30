@@ -13,7 +13,8 @@ const goingApprovalModePath = "/api/v2/me/approval-mode"
 // TestTheApprovalModeIsThePersonsOwnAndStartsNewConversations: a person's approval mode is ask
 // until they save another, an unknown mode is refused and saves nothing, and one person's mode is
 // never another's. A run started with no mode takes the mode of the run it continues, else the
-// person's saved mode; a mode the start names wins over both.
+// person's saved mode; a mode the start names wins over both. A run in Auto-review is stored with a
+// shape that a build which claims only runs in Ask does not claim.
 func TestTheApprovalModeIsThePersonsOwnAndStartsNewConversations(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
@@ -53,8 +54,22 @@ func TestTheApprovalModeIsThePersonsOwnAndStartsNewConversations(t *testing.T) {
 	if first.Mode != goingrun.ModeAutoReview {
 		t.Fatalf("a run started with no mode took %q, want the saved auto_review", first.Mode)
 	}
-	if bobs := start(w.bob, "start bob's run with no mode", goingRunInput{Words: "rename FERRY-1"}); bobs.Mode != goingrun.ModeAsk {
+	bobs := start(w.bob, "start bob's run with no mode", goingRunInput{Words: "rename FERRY-1"})
+	if bobs.Mode != goingrun.ModeAsk {
 		t.Fatalf("bob's run took %q, want his own ask", bobs.Mode)
+	}
+	for _, run := range []goingrun.Run{first, bobs} {
+		var shape int
+		if err := w.db.Pool.QueryRow(t.Context(), `select shape from going_runs where id = $1::uuid`, run.ID).Scan(&shape); err != nil {
+			t.Fatal(err)
+		}
+		want := goingrun.AskShape
+		if run.Mode == goingrun.ModeAutoReview {
+			want = goingrun.AutoReviewShape
+		}
+		if shape != want || want == goingrun.AutoReviewShape && shape <= goingrun.AskShape || goingrun.Shape < shape {
+			t.Fatalf("a run in %s is stored with shape %d, want %d, above %d, which this build claims (%d)", run.Mode, shape, want, goingrun.AskShape, goingrun.Shape)
+		}
 	}
 	seedExec(t, w.db, "end the first run", `update going_runs set state = 'done', finished_at = now() where id = $1`, first.ID)
 	again := dispatchRequest(t, w.alice, http.MethodPut, goingApprovalModePath, goingApprovalMode{Mode: goingrun.ModeAsk}, "")

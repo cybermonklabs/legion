@@ -181,6 +181,7 @@ func (startup *startupState) configureRuntime() {
 		built.Answerer = answerer
 		built.ChangeWriter = changeWriter
 		built.WouldDeliver = outbox.WouldDeliver
+		built.WouldDeliverStored = outbox.WouldDeliverStored
 		built.AnswerModel = boot.Writing.CommandBarModel.Deployment
 	}
 	if boot.PodView.Enabled() {
