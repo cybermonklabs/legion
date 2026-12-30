@@ -22,9 +22,9 @@ The script compares `PARENT_WAITS_DECLARED_PARTS` from Bazel with its matrix and
 
 | Part | Case | What the driver asserts |
 | :--- | :--- | :--- |
-| `released-and-closed` | `TestParentWaitsLive` | On a default plan with a preceding task, a task bound to the child and a tester that needs the child's result, the architect's todo releases the child and the child's task starts once. Only the tester waits: the parent keeps its slot and preceding attempt, a later owner plan's independent reviewer starts while the child is open, and the daemon never asks to take the tester before Dispatch makes it ready. Dispatch refuses the architect's close over the open child. The child's verified close starts the tester once and then the parent's own close at a later revision. No effect happens twice (see below). |
+| `released-and-closed` | `TestParentWaitsLive` | On a default plan with a preceding task, a task bound to the child and a tester that needs the child's result, the architect's todo releases the child and the child's task starts once. Only the tester waits: the parent keeps its slot and preceding attempt, a later owner plan's independent reviewer starts while the child is open, and the daemon never asks to take the tester before Dispatch makes it ready. Dispatch refuses the architect's close over the open child. The child's verified close starts the tester once and then the parent's own close at a later revision. The stand-in's final ledger holds the takes and close requests the case advertises and no other, and no effect happens twice (see below). |
 | `released-and-closed` | `TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive` | A person's move of a closed child that was a tree of its own to `in_progress` without a Legion label leaves the parent's work and durable outbox history undisturbed before and after the child's event. |
-| `no-child-input` | `TestParentWaitsWithoutAChildInputLive` | A default plan and an owner plan that bind no task to their open child start their work beside it and keep their slots, with no wait on the child. Dispatch refuses each parent's own close while the child is open, and the child's close starts a new close decision at a later revision. |
+| `no-child-input` | `TestParentWaitsWithoutAChildInputLive` | A default plan and an owner plan that bind no task to their open child start their work beside it and keep their slots, with no wait on the child. Dispatch refuses each parent's own close while the child is open, and the child's close starts a new close decision at a later revision. The stand-in's final ledger holds the takes and close requests the case advertises and no other. |
 | `older-wire` | `TestParentWaitsOnTheOlderWireLive` | Dispatch serves a plan whose tasks name no role (`PositionalPlan`). The release of a child that no task binds leaves the implementing root in its slot with its implementer working, and a root that already waited on its open child before the conversion keeps that wait (R20, R31). |
 | `held-boot` | `TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive` | An already-applied `todo` at the same sequence in the boot listing cannot replace the child's recorded close or disturb the parent's work. |
 | `stream-orders` | `TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive` | Order rows 1 to 3, below. |
@@ -48,6 +48,7 @@ The parent with no child input starts its work, keeps its slot, and has its own 
 
 An effect here is something the daemon did, as the receiver saw it: a process the fake runtime started, a take or close the Dispatch stand-in accepted, or a notice the daemon published (its `outbox notice published` line).
 Each case counts those effects; a notice row published twice, or a notice whose text matches one already published for the same issue and input, fails the case.
+`TestParentWaitsLive` and `TestParentWaitsWithoutAChildInputLive` end by comparing the stand-in's final ledger with the takes and close requests they advertise, over 2 seconds: any take beyond them, a refused or not-ready attempt included, and any close request beyond them, fails the case.
 A person's move of the child after its close is a new input: the notices the daemon writes after that move are counted apart from the ones before it, so the child's admission notice after the person's `todo` is not a repeat.
 A notice row the outbox writes but never publishes is not an effect and is listed, not counted: for example, a catch-up that a newer catch-up for the same architect replaced before it was sent.
 
@@ -105,6 +106,10 @@ A control must reach its named assertion and exit nonzero there.
 
 - After the daemon records a take, ask Dispatch to take the same task again.
   `TestParentWaitsLive` fails at step 5: the second take of `waiting` came while it was not ready.
+
+- After each case's last advertised effect, send the task stand-in one more take and one more close request: a second take of `waiting` and a second close of the child in `TestParentWaitsLive`, and a second take of `checker` and a second close of the default parent in `TestParentWaitsWithoutAChildInputLive`.
+  The stand-in accepts both, as Dispatch accepts a repeated take by the same team run and a close of an issue that is already closed.
+  Each case fails at its final ledger check, which names the second take, made while the task was not ready, and the extra close.
 
 - Make `usesLegacyChildWaits` in `admit.go` return true for every plan, and in `record.ChildOpen` move the `ClosedByItsRecord` branch above the own-tree branch.
   In `closed-root-child`, the assertion that moving the child to `in_progress` leaves the parent's work unchanged fails before the child's event: the parent is in `awaiting_children` with no slot.
