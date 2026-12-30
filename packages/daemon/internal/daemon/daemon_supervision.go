@@ -327,6 +327,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PaneDataDirs:        paneDataDirs(rt, cfg),
 		StopRow:             outboxStopRow(st),
 		LiftStop:            st.LiftClaimStop,
+		PutSend:             st.PutSend,
 	}
 	recorder := registryRecorder(cfg, p, st, log)
 	restoreRegistry := func(ctx context.Context) {

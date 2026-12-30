@@ -417,6 +417,7 @@ type Deps struct {
 	RoleCommits             plan.RoleCommits
 	DeliveryWaits           func(c Claim, reviews bool, source string) error
 	DeliveryHoldEnds        func(c Claim, source string)
+	PutSend                 func(ctx context.Context, token claim.Token, d Delivery, start int64) error
 	CommentReviews          bool
 	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
 	StepStands              func(ctx context.Context, c Claim, d Delivery) (bool, error)

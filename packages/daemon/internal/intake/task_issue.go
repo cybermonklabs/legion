@@ -521,11 +521,12 @@ type TaskMissedEvent struct {
 
 // ReadTaskMissedStops reads the issue's stored events after `after` through `through` and answers, in
 // sequence order, each park, each label removal, each move to todo that can resume the issue (a
-// person's or the controller's, TaskIssueLifecycle.Resumed, or the daemon's own, OwnTodo) and each
-// issue.stopped notice. It drops none: the issue worker takes each at its own event (R36), so a stop
-// it missed still ends the run that stop reached, and a later move resumes only what it resumes. A
-// stored move to todo proves no run, so it outdates no notice: only a readmission the daemon proved
-// does (settleStopReached).
+// person's or the controller's, TaskIssueLifecycle.Resumed, or the daemon's own, OwnTodo), each other
+// move to a status outside the parked statuses, which ends a park so that the next park is a
+// new stop, and each issue.stopped notice. It drops none: the issue worker takes each at its own event
+// (R36), so a stop it missed still ends the run that stop reached, and a later move resumes only what
+// it resumes. A stored move to todo proves no run, so it outdates no notice: only a readmission the
+// daemon proved does (settleStopReached).
 func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) ([]TaskMissedEvent, error) {
 	var missed []TaskMissedEvent
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
@@ -541,7 +542,7 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 			if err != nil {
 				return err
 			}
-			if change.Resumed || change.OwnTodo || change.Parked || change.RemovedLabel {
+			if change.Resumed || change.OwnTodo || change.Parked || change.RemovedLabel || fact.StatusChanged && !TaskIssueParked(fact.Status) {
 				missed = append(missed, TaskMissedEvent{Lifecycle: &TaskStopEvent{Change: change, Issue: fact,
 					Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}}})
 			}

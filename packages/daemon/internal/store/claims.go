@@ -1061,6 +1061,30 @@ func ClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, start int
 	return stop, nil
 }
 
+// PutSend records the send of d, the write made before its prompt goes out, in one transaction with the read of the
+// claim's stop mark. The read takes a share lock on the claim's row, which conflicts with the stop's own write of the
+// mark (RecordClaimStartStop): a stop that committed first is seen, and a stop that commits later waits for this
+// write and so follows the send. A mark at or after start records nothing and returns supervise.ErrSendStopped.
+func (s *Store) PutSend(ctx context.Context, token claim.Token, d supervise.Delivery, start int64) error {
+	var stop int64
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		stop = 0
+		err := tx.QueryRow(ctx, `select stopped_start_row from claims where token = $1 for share`, string(token)).Scan(&stop)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("read the stop mark of claim %s before the send of %s: %w", token, d.ID, err)
+		}
+		if stop > 0 && stop >= start {
+			return nil
+		}
+		stop = 0
+		return putDelivery(ctx, tx, token, d)
+	})
+	if err == nil && stop != 0 {
+		return fmt.Errorf("send %s of claim %s, last started at row %d, after its stop at row %d: %w", d.ID, token, start, stop, supervise.ErrSendStopped)
+	}
+	return err
+}
+
 func (s *Store) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
 	c, found, err := s.claimWhere(ctx, "c.token = $1", string(token))
 	if err != nil {
