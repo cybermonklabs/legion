@@ -1,9 +1,11 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
 import type { SearchResult } from "../../../api/types";
+import * as rum from "../../../lib/rum";
+import { TIMING_MARK } from "../../../lib/timing-contract";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { appKeymap } from "../../shell/keymap";
 import { panelState, resetPanel } from "../panel/panel-store";
@@ -754,6 +756,107 @@ test("an answer whose source the person lost leaves the run, streamed or whole",
     expect(runView().querySelector("[data-plan-answer]")).toBeNull();
   } finally {
     bar.restore();
+  }
+});
+
+function watchRunTiming() {
+  const clock = { now: 1_000 };
+  const now = spyOn(performance, "now").mockImplementation(() => clock.now);
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  return {
+    clock,
+    marks: () =>
+      mark.mock.calls
+        .filter(([name]) => name === TIMING_MARK.modelAid)
+        .map(([, context]) => context),
+    restore: () => {
+      now.mockRestore();
+      mark.mockRestore();
+    },
+  };
+}
+
+test("a change request sends one bar-plan action, timed from the press to its first plan row", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    expect(watch.marks()).toEqual([]);
+    watch.clock.now = 1_900;
+    await showPlan(bar, changePlan(threeRows));
+    await tick(700, 100);
+    expect(planRowElement(0)).toBeTruthy();
+    expect(watch.marks()).toEqual([
+      { aid: "bar-plan", first_word_ms: 900, outcome: "shown", whole_ms: 900 },
+    ]);
+  } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
+test("a run that ends on its answer sends one bar-run action, timed to its first step, first word and whole answer", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    watch.clock.now = 1_300;
+    await give(bar, "run-1", "call", { label: "Read DEMO-15" });
+    watch.clock.now = 1_700;
+    await give(bar, "run-1", "text", { text: "DEMO-15 is P2 already." });
+    watch.clock.now = 2_400;
+    await give(bar, "run-1", "reply", { text: "DEMO-15 is P2 already." });
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(watch.marks()).toEqual([
+      { aid: "bar-run", first_step_ms: 300, first_word_ms: 700, outcome: "shown", whole_ms: 1_400 },
+    ]);
+  } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
+test("a change request that fails before its plan sends one bar-plan action, failed, with no time", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "failed", stop_reason: "CALL_FAILED" });
+    await give(bar, "run-1", "end", { offers: [], reason: "CALL_FAILED", state: "failed" });
+    expect(watch.marks()).toEqual([{ aid: "bar-plan", outcome: "failed" }]);
+  } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
+test("a change request the person stopped sends one bar-plan action, stopped, with no time", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "stopped", stop_reason: "STOPPED" });
+    await give(bar, "run-1", "end", { offers: [], reason: "STOPPED", state: "stopped" });
+    expect(watch.marks()).toEqual([{ aid: "bar-plan", outcome: "stopped" }]);
+  } finally {
+    bar.restore();
+    watch.restore();
+  }
+});
+
+test("a change request left with Escape before its plan sends one bar-plan action, abandoned", async () => {
+  const watch = watchRunTiming();
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+    expect(watch.marks()).toEqual([{ aid: "bar-plan", outcome: "abandoned" }]);
+  } finally {
+    bar.restore();
+    watch.restore();
   }
 });
 

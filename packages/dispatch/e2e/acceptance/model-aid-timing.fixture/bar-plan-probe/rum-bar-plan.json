@@ -1,0 +1,568 @@
+{
+  "meta": {
+    "status": "done",
+    "page": {}
+  },
+  "data": [
+    {
+      "type": "rum",
+      "id": "event-1",
+      "attributes": {
+        "timestamp": "2026-12-21T10:00:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 3100,
+            "whole_ms": 3100
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-2",
+      "attributes": {
+        "timestamp": "2026-12-21T10:01:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 3600,
+            "whole_ms": 3600
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-3",
+      "attributes": {
+        "timestamp": "2026-12-21T10:02:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 4100,
+            "whole_ms": 4100
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-4",
+      "attributes": {
+        "timestamp": "2026-12-21T10:03:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 4700,
+            "whole_ms": 4700
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-5",
+      "attributes": {
+        "timestamp": "2026-12-21T10:04:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 5200,
+            "whole_ms": 5200
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-6",
+      "attributes": {
+        "timestamp": "2026-12-21T10:05:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 5600,
+            "whole_ms": 5600
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-7",
+      "attributes": {
+        "timestamp": "2026-12-21T10:06:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 6100,
+            "whole_ms": 6100
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-8",
+      "attributes": {
+        "timestamp": "2026-12-21T10:07:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 6500,
+            "whole_ms": 6500
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-9",
+      "attributes": {
+        "timestamp": "2026-12-21T10:08:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 7000,
+            "whole_ms": 7000
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-10",
+      "attributes": {
+        "timestamp": "2026-12-21T10:09:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 7400,
+            "whole_ms": 7400
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-11",
+      "attributes": {
+        "timestamp": "2026-12-21T10:10:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 7900,
+            "whole_ms": 7900
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-12",
+      "attributes": {
+        "timestamp": "2026-12-21T10:11:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 8300,
+            "whole_ms": 8300
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-13",
+      "attributes": {
+        "timestamp": "2026-12-21T10:12:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 8700,
+            "whole_ms": 8700
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-14",
+      "attributes": {
+        "timestamp": "2026-12-21T10:13:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 9100,
+            "whole_ms": 9100
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-15",
+      "attributes": {
+        "timestamp": "2026-12-21T10:14:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 9500,
+            "whole_ms": 9500
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-16",
+      "attributes": {
+        "timestamp": "2026-12-21T10:15:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 9900,
+            "whole_ms": 9900
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-17",
+      "attributes": {
+        "timestamp": "2026-12-21T10:16:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 10200,
+            "whole_ms": 10200
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-18",
+      "attributes": {
+        "timestamp": "2026-12-21T10:17:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 10558,
+            "whole_ms": 10558
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-19",
+      "attributes": {
+        "timestamp": "2026-12-21T10:18:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 11200,
+            "whole_ms": 11200
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-20",
+      "attributes": {
+        "timestamp": "2026-12-21T10:19:00.000Z",
+        "tags": [
+          "env:prod",
+          "version:/assets/index-after111.js"
+        ],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "bar-plan",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 12400,
+            "whole_ms": 12400
+          }
+        }
+      }
+    }
+  ]
+}

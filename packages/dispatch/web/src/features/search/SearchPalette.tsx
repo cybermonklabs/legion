@@ -921,7 +921,7 @@ function PaletteDialog({
   useCloseOnNavigation(true, onClose);
 
   const toPanel = (words: string) => {
-    askInPanel({ context: scope.context, line: "ask", words });
+    askInPanel({ context: scope.context, line: "ask", pressedAt: performance.now(), words });
     onClose();
   };
   const keepAtTheSide = () => {

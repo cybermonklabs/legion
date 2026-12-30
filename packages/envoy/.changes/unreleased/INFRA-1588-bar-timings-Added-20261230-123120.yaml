@@ -1,0 +1,5 @@
+kind: Added
+body: 'Command bar: the page records how long a run takes to show, from the press. An Ask records its first step, its first word and its whole answer (bar-run); a change records its first plan row (bar-plan). A run that fails, that the person stops, or that the person leaves records that outcome with no time. The server also logs one bar-plan record when a run parks its first plan, and e2e/acceptance/model-aid-timing.sh reads both aids, with the first step for bar-run.'
+time: 2026-12-30T12:31:20.000000Z
+custom:
+  Issue: INFRA-1588

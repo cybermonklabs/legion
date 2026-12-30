@@ -10,6 +10,7 @@ export interface PanelAsk {
   readonly key: string;
   readonly kind: "ask";
   readonly line: RunLine;
+  readonly pressedAt?: number;
   readonly words: string;
 }
 
@@ -55,16 +56,18 @@ export function panelOpen(): boolean {
 export function askInPanel({
   context,
   line,
+  pressedAt,
   words,
 }: {
   readonly context: RunContext;
   readonly line: RunLine;
+  readonly pressedAt?: number;
   readonly words: string;
 }): void {
   told({
     ...state,
     open: true,
-    taking: { context, key: newSendKey(), kind: "ask", line, words },
+    taking: { context, key: newSendKey(), kind: "ask", line, pressedAt, words },
   });
 }
 

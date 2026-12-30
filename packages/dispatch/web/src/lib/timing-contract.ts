@@ -120,9 +120,15 @@ type SendTiming = {
   duration_ms?: number;
 };
 
-export type ModelAid = "rewrite" | "define" | "bar-card";
+export type ModelAid = "rewrite" | "define" | "bar-card" | "bar-run" | "bar-plan";
 type ModelAidTiming = { instructions?: boolean } & (
-  | { aid: ModelAid; outcome: "shown"; first_word_ms: number; whole_ms: number }
+  | {
+      aid: ModelAid;
+      outcome: "shown";
+      first_word_ms: number;
+      whole_ms: number;
+      first_step_ms?: number;
+    }
   | {
       aid: ModelAid;
       outcome: "failed" | "abandoned" | "stopped" | "replaced";

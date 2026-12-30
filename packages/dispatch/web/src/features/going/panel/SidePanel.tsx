@@ -24,6 +24,7 @@ import {
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
+import { notePress } from "../plan-card/RunTiming";
 import { startChangeRun } from "../plan-card/run-api";
 import { type KeptRun, keepRun } from "../plan-card/run-store";
 import { usePlanBar } from "../plan-card/usePlanBar";
@@ -133,6 +134,7 @@ function PanelBody({
         login
       ).then(
         (made) => {
+          if (taking.pressedAt !== undefined) notePress(made.id, taking.pressedAt);
           const kept: KeptRun = {
             context: taking.context,
             draft: "",

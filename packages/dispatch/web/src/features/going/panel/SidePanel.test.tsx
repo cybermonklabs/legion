@@ -1,12 +1,15 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { act, screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
+import * as rum from "../../../lib/rum";
+import { TIMING_MARK } from "../../../lib/timing-contract";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { changePlan, planRow } from "../plan-card/plan-fixture";
 import {
   answered,
   flush,
+  give,
   openShell,
   panel,
   panelBox,
@@ -54,6 +57,40 @@ test("a question given to the panel runs once as an Ask and shows the conversati
     expect(panel().textContent).toContain(ASKED);
   } finally {
     shell.restore();
+  }
+});
+
+test("an Ask the bar gives the panel sends one bar-run action, timed from the press", async () => {
+  const clock = { now: 1_000 };
+  const now = spyOn(performance, "now").mockImplementation(() => clock.now);
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const marks = () =>
+    mark.mock.calls.filter(([name]) => name === TIMING_MARK.modelAid).map(([, context]) => context);
+  const shell = openShell();
+  try {
+    await flush();
+    act(() => askInPanel({ context: CONTEXT, line: "ask", pressedAt: 1_000, words: ASKED }));
+    await flush();
+    clock.now = 1_400;
+    await give(shell, "run-1", "call", { label: "Read DEMO-1" });
+    clock.now = 2_100;
+    await give(shell, "run-1", "text", { text: "Two are open." });
+    expect(marks()).toEqual([]);
+    clock.now = 3_000;
+    await answered(shell, "run-1", "Two are open.");
+    expect(marks()).toEqual([
+      {
+        aid: "bar-run",
+        first_step_ms: 400,
+        first_word_ms: 1_100,
+        outcome: "shown",
+        whole_ms: 2_000,
+      },
+    ]);
+  } finally {
+    shell.restore();
+    now.mockRestore();
+    mark.mockRestore();
   }
 });
 

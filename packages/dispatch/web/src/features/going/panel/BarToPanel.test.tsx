@@ -1,11 +1,14 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
+import * as rum from "../../../lib/rum";
+import { TIMING_MARK } from "../../../lib/timing-contract";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../../shell/userPreference";
 import {
   ASKER,
+  answered,
   flush,
   give,
   openShell,
@@ -69,6 +72,37 @@ test("Enter on Ask closes the bar and runs the question in the panel", async () 
     ]);
   } finally {
     shell.restore();
+  }
+});
+
+test("Enter on Ask times the panel's run from that Enter", async () => {
+  const clock = { now: 5_000 };
+  const now = spyOn(performance, "now").mockImplementation(() => clock.now);
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const shell = openShell();
+  try {
+    await typeInBar(shell, QUESTION);
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    clock.now = 6_200;
+    await give(shell, "run-1", "text", { text: "Two are open." });
+    clock.now = 7_000;
+    await answered(shell, "run-1", "Two are open.");
+    expect(
+      mark.mock.calls
+        .filter(
+          ([name, context]) =>
+            name === TIMING_MARK.modelAid &&
+            context !== undefined &&
+            "aid" in context &&
+            context.aid === "bar-run"
+        )
+        .map(([, context]) => context)
+    ).toEqual([{ aid: "bar-run", first_word_ms: 1_200, outcome: "shown", whole_ms: 2_000 }]);
+  } finally {
+    shell.restore();
+    now.mockRestore();
+    mark.mockRestore();
   }
 });
 

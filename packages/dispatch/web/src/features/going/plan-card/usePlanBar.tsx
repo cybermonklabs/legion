@@ -27,6 +27,7 @@ import {
 } from "./PlanCard";
 import type { Choices, NotKept } from "./plan-review";
 import { partsText, planCount, rowView } from "./plan-rows";
+import { notePress, RunTiming } from "./RunTiming";
 import {
   type ChangePlan,
   type RunContext,
@@ -388,6 +389,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     typed,
     words,
   }: Start) => {
+    const pressedAt = performance.now();
     const ticket: Ticket = { cancelled: false, continues, key, line, typed, words };
     const nothingCarried = (held: string | undefined) => held === undefined && turns.length > 1;
     setShown({
@@ -433,6 +435,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     asked.then(
       (made) => {
         if (ticket.cancelled) return;
+        notePress(made.id, pressedAt);
         if (choices !== undefined) keepChoices(made.id, choices);
         if (input.login !== undefined) {
           keepRun({
@@ -855,9 +858,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         ? () => (id === undefined ? stopBeforeItStarts() : live.stop())
         : undefined,
     view: (
-      <RunView model={model} viewRef={viewRef}>
-        {earlier.length === 0 ? undefined : earlier}
-      </RunView>
+      <>
+        <RunTiming id={id} key={id ?? ticket.key} line={ticket.line} model={model} />
+        <RunView model={model} viewRef={viewRef}>
+          {earlier.length === 0 ? undefined : earlier}
+        </RunView>
+      </>
     ),
   };
 }

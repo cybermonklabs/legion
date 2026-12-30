@@ -83,15 +83,15 @@ rum_read() {
   local actions
   actions="$(jq --arg aid "$1" '[.data[].attributes.attributes
     | select(.action.target.name == "dispatch.model-aid" and .context.aid == $aid)] | length' "$answer")"
-  jq -c --arg env "env:$RUM_ENV" --arg aid "$1" --arg field "${SPLIT:-}" '
+  jq -c --arg env "env:$RUM_ENV" --arg aid "$1" --arg field "${SPLIT:-}" --arg times "$2" '
     .data[] | .attributes as $outer | $outer.attributes as $event
     | select(($outer.tags | index($env)) and $event.action.target.name == "dispatch.model-aid"
         and $event.context.aid == $aid)
     | {build: $event.context.web_build, at: ($outer.timestamp | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601),
        outcome: $event.context.outcome,
-       first_word_ms: (if $event.context.outcome == "shown" then $event.context.first_word_ms else null end),
-       whole_ms: (if $event.context.outcome == "shown" then $event.context.whole_ms else null end),
        split: (if $field == "" then null else $event.context[$field] == true end)}
+      + ([$times | split(" ")[] | {key: ., value: (if $event.context.outcome == "shown" then $event.context[.] else null end)}]
+        | from_entries)
   ' "$answer" >"$work/records"
   if ((actions > 0)) && [[ ! -s "$work/records" ]]; then
     unknown "the RUM actions of $1: none of the $actions read is tagged env:$RUM_ENV; check RUM_ENV"
@@ -188,14 +188,15 @@ split_window() {
 status=0
 for file in "${aid_files[@]}"; do
   [[ -f "$file" ]] || unknown "no file of model-aid-timing.d/ names an aid"
-  RUM_AID='' RECORD_AID='' SHOWN_OUTCOME='' READY=''
+  RUM_AID='' RECORD_AID='' SHOWN_OUTCOME='' READY='' VISIBLE_TIMES=''
   # shellcheck disable=SC1090 # an aid file of model-aid-timing.d/, as AID or the directory names it
   . "$file"
   [[ -n "$RUM_AID" && -n "$RECORD_AID" && -n "$SHOWN_OUTCOME" && "$READY" =~ ^[1-9][0-9]*$ ]] ||
     unknown "$file does not name RUM_AID, RECORD_AID, SHOWN_OUTCOME and READY"
   if [[ "$mode" == visible ]]; then
-    aid="$RUM_AID" shown_outcome=shown times='first_word_ms whole_ms'
-    rum_read "$aid"
+    aid="$RUM_AID" shown_outcome=shown times="${VISIBLE_TIMES:-first_word_ms whole_ms}"
+    [[ "$times" =~ ^[a-z_]+( [a-z_]+)*$ ]] || unknown "$file names VISIBLE_TIMES '$times', not field names apart by spaces"
+    rum_read "$aid" "$times"
   else
     aid="$RECORD_AID" shown_outcome="$SHOWN_OUTCOME" times='first_text_ms whole_ms refined_ms'
     record_read "$aid" "$shown_outcome"

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -75,7 +76,8 @@ func ResumePlan(ctx context.Context, tx pgx.Tx, id, state string) error {
 }
 
 // ParkPlan accepts a worker's waiting result only when there is a waiting plan, and adds what the
-// turn spent to the run's budget, as an end does.
+// turn spent to the run's budget, as an end does. The run's first plan logs a bar-plan record after
+// the commit: first_text_ms runs from the run's start to its plan frame.
 func ParkPlan(ctx context.Context, pool *store.Pool, id, token string, used Used) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -100,7 +102,29 @@ func ParkPlan(ctx context.Context, pool *store.Pool, id, token string, used Used
 	if err := ResumePlan(ctx, tx, id, "waiting"); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	record := modelrun.Record{Aid: "bar-plan", Run: id, Outcome: "waiting"}
+	var planned *time.Time
+	var parked time.Time
+	var plans int
+	if err := tx.QueryRow(ctx, `select r.created_at,
+		  (select min(e.created_at) from going_run_events e where e.run_id = r.id and e.name = $2),
+		  statement_timestamp(), coalesce((r.budget_used->>'tokens')::int, 0),
+		  (select count(*)::int from going_plans p where p.run_id = r.id)
+		from going_runs r where r.id = $1::uuid`, id, framePlan).
+		Scan(&record.Started, &planned, &parked, &record.OutputTokens, &plans); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if plans == 1 {
+		if planned != nil {
+			record.FirstText = planned.Sub(record.Started)
+		}
+		record.Whole = parked.Sub(record.Started)
+		logRecord(ctx, record)
+	}
+	return nil
 }
 
 // FinishPlanReview finishes a rejected or empty approved plan under the run lock.
