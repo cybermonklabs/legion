@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func TestStatusChangeCommentsKeepForeignIssueDetailsPrivate(t *testing.T) {
@@ -435,7 +436,7 @@ func TestAReferenceToAStatusCommentConcealsAPrivateIssue(t *testing.T) {
 		t.Run(route, func(t *testing.T) {
 			path := route + "?" + url.Values{"ref": {address, block}}.Encode()
 			read := func(request *http.Request) []displaymodel.ReferenceTarget {
-				request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+				request.Header.Set(texttrees.Header, "1")
 				response := rig.Serve(request)
 				apitest.RequireTaken(t, "read "+path, response, http.StatusOK)
 				targets := testserver.ReferenceTargetMembers(t, response)

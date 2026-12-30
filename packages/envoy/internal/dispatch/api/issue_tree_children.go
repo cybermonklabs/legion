@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -71,7 +72,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		return displaymodel.IssueTreeRead{}, err
 	}
 	defer tx.Rollback(ctx)
-	answer, _, err := core.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (displaymodel.IssueTreeRead, error) {
+	answer, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (displaymodel.IssueTreeRead, error) {
 		return s.issueChildPage(r.WithContext(ctx), tx, key, branch, after, asked, who)
 	})
 	return answer, err
@@ -156,7 +157,7 @@ func (s *server) issueChildPage(r *http.Request, tx pgx.Tx, key, branch, after s
 		return displaymodel.IssueTreeRead{}, err
 	}
 	used := len(frame) + 1
-	preparer := issueTreeTextSource{query: tx, trees: core.WantsDisplayTrees(r)}
+	preparer := issueTreeTextSource{query: tx, trees: texttrees.Wanted(r)}
 	for i := range children {
 		child := &children[i]
 		child.Needs = slices.DeleteFunc(child.Needs, func(key string) bool { return !allowed[key] })

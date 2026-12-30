@@ -225,12 +225,11 @@ const (
 	noBlockAboveARoot = "the rows are thread roots, which reply to nothing, and a reply_block is the block the " +
 		"post it replies to holds (hydrateThreadReplyBlocks, from in_reply_to_block)"
 	NoSuggestionInAReply = "a write that replies, to a comment or in an ask's thread, may suggest no replacement (comment_create.go)"
-	noAnswerOnAnOpenAsk  = "the rows are open asks, which have neither an answer nor a resolution " +
-		"(inboxsql.AskOpenOf, and inbox_queries.go's shapeAskThread leaves Answers empty)"
-	noThreadOnTheseAsks = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
-		"openIssueAsksV2 (v2_issues.go) completes its rows with thread false (completeAsksV2)"
+	noAnswerOnAnOpenAsk  = "the rows are open asks, which have neither an answer nor a resolution"
+	noThreadOnTheseAsks  = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
+		"openIssueAsksV2 (v2_issues.go) completes its rows without one"
 	noRewriteOnTheseAsks = "these ask rows carry no rewrite: specOpenQuestions (decisions.go) attaches none, " +
-		"where the ask reads a person is shown queue it (queueAskReadDetails, loadAskReadDetails), " +
+		"where the ask reads a person is shown read it (asks.Reads.Queue), " +
 		"/api/v2's decisions read among them"
 	noTextOnACitedDocument = "the document row is built from its artifact columns alone " +
 		"(newArtifactV2 through loadReferenceRowsV2, refs.Outgoing and loadArtifactsByRefKey), " +

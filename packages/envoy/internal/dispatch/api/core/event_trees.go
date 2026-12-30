@@ -16,14 +16,14 @@ import (
 
 const eventPayloadPrefix = "payload"
 
-func AttachEventTrees(events []model.Event, reader *DisplayTreeReader) {
+func AttachEventTrees(events []model.Event, reader *texttrees.Reader) {
 	if reader == nil {
 		return
 	}
 	for index := range events {
 		event := &events[index]
 		eventPayloadTexts(events[index], func(path, text string, mode pmdoc.DisplayMode) {
-			reader.into(mode, func(tree json.RawMessage) {
+			reader.Into(mode, func(tree json.RawMessage) {
 				if event.Trees == nil {
 					event.Trees = make(map[string]json.RawMessage, 1)
 				}
@@ -112,7 +112,7 @@ func visitReplyBlockText(visit eventTextVisit, block *model.ReplyBlock) {
 	if block == nil {
 		return
 	}
-	excerpt, mode := replyBlockMarkdown(*block)
+	excerpt, mode := texttrees.ReplyBlockMarkdown(*block)
 	visitText(visit, mode, eventPayloadPrefix+".reply_block", "text", excerpt)
 }
 

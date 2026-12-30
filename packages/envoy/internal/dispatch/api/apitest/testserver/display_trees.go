@@ -8,12 +8,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func EventDisplayTrees(event model.Event) map[string]json.RawMessage {
-	reader := core.BuiltDisplayTreesForTest(context.Background(), true)
+	reader := texttrees.Built(context.Background(), true)
 	events := []model.Event{event}
 	core.AttachEventTreesForTest(events, reader)
-	core.DisplayTreeReaderResolveForTest(reader)
+	reader.Resolve()
 	return events[0].Trees
 }

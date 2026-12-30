@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -27,7 +28,7 @@ type BlockTreeSource struct {
 	Piece  bool     `json:"-" dispatch:"private"`
 }
 
-func RegisterBlockTree(trees *DisplayTreeReader, mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, markdown string, source BlockTreeSource) {
+func RegisterBlockTree(trees *texttrees.Reader, mode pmdoc.DisplayMode, field *displaymodel.DisplayTree, markdown string, source BlockTreeSource) {
 	if trees == nil || markdown == "" {
 		return
 	}
@@ -38,11 +39,11 @@ func RegisterBlockTree(trees *DisplayTreeReader, mode pmdoc.DisplayMode, field *
 		trees.TextIn(mode, field, markdown)
 		return
 	}
-	trees.project(mode, field, pmdoc.WithStandInDefinitions(markdown, source.Labels), func(schema pmdoc.Schema, tree json.RawMessage) json.RawMessage {
+	trees.Project(mode, field, pmdoc.WithStandInDefinitions(markdown, source.Labels), func(schema pmdoc.Schema, tree json.RawMessage) json.RawMessage {
 		if shown, ok := WithoutStandInDefinitions(tree, len(source.Labels)); ok {
 			return shown
 		}
-		return builtDisplayTreeUnder(schema, pmdoc.TextSum(markdown), markdown, mode)
+		return texttrees.BuildUnder(schema, pmdoc.TextSum(markdown), markdown, mode)
 	})
 }
 
@@ -264,7 +265,7 @@ func ReadFootnoteParse(ctx context.Context, markdown string, ranged, strict bool
 		parse footnoteParse
 		err   error
 	}
-	made, _, err := underDisplaySchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (parsedFootnotes, error) {
+	made, _, err := texttrees.UnderDisplaySchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (parsedFootnotes, error) {
 		parse, err := readFootnoteParseUnder(ctx, markdown, ranged, strict, schema)
 		return parsedFootnotes{parse: parse, err: err}, nil
 	})
@@ -300,7 +301,7 @@ func readFootnoteParseUnder(ctx context.Context, markdown string, ranged, strict
 		if !strict && pmdoc.ServedSchema() == schema {
 			encoded, _ := json.Marshal(footnoteParse{})
 			key := footnoteParseKey{sum: sum, schema: schema, ranged: true}
-			KeepDisplayAnswer(ctx, func() {
+			texttrees.KeepDisplayAnswer(ctx, func() {
 				if pmdoc.ServedSchema() == schema {
 					footnoteParses.PutSize(key, encoded, int64(len(encoded))+footnoteParseEntryBytes)
 				}
@@ -325,7 +326,7 @@ func readFootnoteParseUnder(ctx context.Context, markdown string, ranged, strict
 	if pmdoc.ServedSchema() == schema {
 		encoded, _ := json.Marshal(parse)
 		key := footnoteParseKey{sum: sum, schema: schema, ranged: ranged}
-		KeepDisplayAnswer(ctx, func() {
+		texttrees.KeepDisplayAnswer(ctx, func() {
 			if pmdoc.ServedSchema() == schema {
 				footnoteParses.PutSize(key, encoded, int64(len(encoded))+footnoteParseEntryBytes)
 			}

@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
@@ -44,7 +46,7 @@ type commentBodyBlockV2 struct {
 	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
 }
 
-func (answer *commentBodyV2) shape(reader *core.DisplayTreeReader) {
+func (answer *commentBodyV2) shape(reader *texttrees.Reader) {
 	reader.Body(&answer.BodyTree, answer.Body)
 	for index := range answer.Blocks {
 		block := &answer.Blocks[index]
@@ -127,7 +129,7 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := core.WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	if !trees && core.AnswerNotModified(w, r, answer.etag()) {
 		return
 	}
@@ -180,5 +182,5 @@ func commentBodyUnchanged(actor model.Actor, comment model.Comment, input editCo
 			current.Blocks[index] = itemblocks.Carried{ID: block.ID, From: block.From}
 		}
 	}
-	return core.PutChangesNothing(sent, current, core.SetBy(core.ActorIdentity(comment.Author)), core.ActorIdentity(actor))
+	return apiform.ChangesNothing(sent, current, apiform.SetBy(apiform.IdentityOf(comment.Author)), apiform.IdentityOf(actor))
 }

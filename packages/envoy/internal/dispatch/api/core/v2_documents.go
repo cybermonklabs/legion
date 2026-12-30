@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
@@ -151,7 +153,7 @@ func NewArtifactV2(ctx context.Context, artifact model.Artifact, head ArtifactHe
 }
 
 func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]ArtifactHead, include ArtifactV2Include) ([]ArtifactV2, error) {
-	rows, _, err := PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]ArtifactV2, error) {
+	rows, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]ArtifactV2, error) {
 		return s.artifactRowsV2Under(ctx, r.WithContext(ctx), artifacts, heads, include)
 	})
 	return rows, err
@@ -195,7 +197,7 @@ func (s *Server) artifactRowsV2Under(ctx context.Context, r *http.Request, artif
 			row.Asks = text.Asks
 		}
 	}
-	reader := s.ReadDisplayTrees(ctx, WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
 	for index := range rows {
 		if approval := rows[index].Approval; approval != nil {
 			reader.TextOf(&approval.ReasonTree, approval.Reason)
@@ -290,7 +292,7 @@ func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 	} else {
 		body = V2Body[JsonArtifactUpload](r)
 	}
-	WarnOfALoneCR(r, "name", body.Name)
+	apiform.WarnLoneCR(r.Context(), "name", body.Name)
 	var input artifactUploadInput
 	var err error
 	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "multipart/form-data" {

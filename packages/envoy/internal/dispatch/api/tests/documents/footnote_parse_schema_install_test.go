@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // A document's footnote parse read after a schema install that respells a nested callout answers
@@ -68,7 +69,7 @@ func TestAFootnoteParsePublishesOnlyItsAcceptedResponseAttempt(t *testing.T) {
 			})
 			var schemas []pmdoc.Schema
 			attempts := 0
-			parse, _, err := core.PrepareDisplayResponseForTest(t.Context(), func(ctx context.Context, schema pmdoc.Schema) (core.FootnoteParseForTest, error) {
+			parse, _, err := texttrees.PrepareDisplayResponse(t.Context(), func(ctx context.Context, schema pmdoc.Schema) (core.FootnoteParseForTest, error) {
 				attempts++
 				schemas = append(schemas, schema)
 				parsed, err := core.ReadFootnoteParseForTest(ctx, markdown, true, true)
@@ -116,7 +117,7 @@ func TestAFootnoteParseDoesNotReadANewerSchemaInsideACapturedAttempt(t *testing.
 	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.WithValue(t.Context(), core.DisplaySchemaKeyForTest{}, core.NewDisplaySchemaStateForTest(core.DisplaySchemaStateFieldsForTest{Schema: schema, Pinned: true}))
+	ctx := context.WithValue(t.Context(), texttrees.DisplaySchemaKey{}, &texttrees.DisplaySchemaState{Schema: schema, Pinned: true})
 	parse, err := core.ReadFootnoteParseForTest(ctx, "A captured note[^captured].\n\n[^captured]: Its definition.\n", true, true)
 	if !errors.Is(err, docs.ErrSchemaChangedDuringRead) || parse.Read {
 		t.Fatalf("nested parse=%+v error=%v, want the captured attempt refused without a newer-schema parse", parse, err)

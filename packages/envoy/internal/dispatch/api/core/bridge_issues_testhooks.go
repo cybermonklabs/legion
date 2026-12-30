@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -81,10 +80,6 @@ var DeliveryComponentKeyForTest = deliveryComponentKey
 
 func DeliveryIssueComponentsForTest(v *deliveryIssue) []string { return v.components }
 
-func DisplayTreeReaderErrForTest(v *DisplayTreeReader) error { return v.err }
-
-var DisplayTreeReaderProjectForTest = (*DisplayTreeReader).project
-
 type DocumentSummaryForTest = DocumentSummary
 
 type DrawnTextFieldsForTest struct {
@@ -120,12 +115,12 @@ const GroupInWorkForTest = groupInWork
 
 const GroupNotStartedForTest = groupNotStarted
 
+var HoldClosedIssueForTest = holdClosedIssue
+
 type HolderLivenessFieldsForTest struct {
 	Fetched bool
 	Holder  *envoy.Session
 }
-
-type InboxIssueForTest = inboxIssue
 
 const IssueAdvancesColumnsForTest = IssueAdvancesColumns
 
@@ -250,8 +245,6 @@ var LegionIssueStateOfForTest = legionIssueStateOf
 
 type LogPageForTest[T any] = LogPage[T]
 
-var MovedLoginsForTest = MovedLogins
-
 var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 
 func NewBlockTreeSourceForTest(f BlockTreeSourceFieldsForTest) *BlockTreeSource {
@@ -345,8 +338,6 @@ func QueuedRouteRosterNowForTest(v *queuedRouteRoster) time.Time { return v.now 
 
 var ReadOutageItemForTest = ReadOutageItem
 
-var ReaderIssueAsksQueryOpenForTest = ReaderIssueAsksQueryOpen
-
 const RepoLabelPrefixForTest = repoLabelPrefix
 
 type RepoScanForTest = repoScan
@@ -356,8 +347,6 @@ var RepoScanResolveForTest = (*repoScan).resolve
 var RepoScanTargetsForTest = (*repoScan).targets
 
 var ResolveIssueWaitsForTest = resolveIssueWaits
-
-type RewriteWordingReadForTest = RewriteWordingRead
 
 type RiskTextsForTest = RiskTexts
 
@@ -429,19 +418,11 @@ var StopCauseOfForTest = stopCauseOf
 
 type StopNoticeForTest = stopNotice
 
-type SupersededApprovalGateForTest = supersededApprovalGate
-
-const ThreadActivityTimeForTest = ThreadActivityTime
-
 func TitleWordMarkedForTest(v *titleWord) bool { return v.marked }
 
 func TitleWordTextForTest(v *titleWord) string { return v.text }
 
 var TitleWordsForTest = titleWords
-
-func UnderDisplaySchemaForTest[T any](ctx context.Context, work func(context.Context, pmdoc.Schema) (T, error)) (T, pmdoc.Schema, error) {
-	return underDisplaySchema[T](ctx, work)
-}
 
 type UpdateIssueInputForTest = UpdateIssueInput
 

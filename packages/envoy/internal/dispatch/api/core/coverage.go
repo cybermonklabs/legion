@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -26,7 +27,7 @@ const (
 )
 
 func (s *Server) IssueCoverage(ctx context.Context, q Queryer, who model.Actor, issueKey string, trees bool) (displaymodel.IssueCoverage, error) {
-	coverage, _, err := PrepareDisplayResponse(ctx, func(attempt context.Context, _ pmdoc.Schema) (displaymodel.IssueCoverage, error) {
+	coverage, _, err := texttrees.PrepareDisplayResponse(ctx, func(attempt context.Context, _ pmdoc.Schema) (displaymodel.IssueCoverage, error) {
 		reader := s.ReadDisplayTrees(attempt, trees)
 		coverage, err := s.IssueCoverageUnder(attempt, q, who, issueKey, reader)
 		if err != nil {
@@ -38,7 +39,7 @@ func (s *Server) IssueCoverage(ctx context.Context, q Queryer, who model.Actor, 
 	return coverage, err
 }
 
-func (s *Server) IssueCoverageUnder(ctx context.Context, q Queryer, who model.Actor, issueKey string, trees *DisplayTreeReader) (displaymodel.IssueCoverage, error) {
+func (s *Server) IssueCoverageUnder(ctx context.Context, q Queryer, who model.Actor, issueKey string, trees *texttrees.Reader) (displaymodel.IssueCoverage, error) {
 	coverage := displaymodel.IssueCoverage{Issue: issueKey, Requirements: []displaymodel.RequirementCoverage{}, Gaps: []string{}}
 	var specRefKey string
 	err := q.QueryRow(ctx, `
@@ -128,7 +129,7 @@ func queueRequirementStates(b *pgx.Batch, who model.Actor, refKey string, requir
 	})
 }
 
-func (s *Server) requirementBlocksIn(ctx context.Context, artifactID string, trees *DisplayTreeReader) ([]displaymodel.RequirementCoverage, error) {
+func (s *Server) requirementBlocksIn(ctx context.Context, artifactID string, trees *texttrees.Reader) ([]displaymodel.RequirementCoverage, error) {
 	var requirements []displaymodel.RequirementCoverage
 	var typedTrees []TypedBlockTree
 	err := s.TypedBlocksIn(ctx, artifactID, "requirement", trees != nil, func(node *pmdoc.Node, id string, tree TypedBlockTree) {

@@ -88,15 +88,11 @@ func underDocumentSchema[T any](ctx context.Context, artifactID string, step fun
 }
 
 func (l *Ledger) atWriteStep() {
-	if hook := l.service.commitHooks.beforeWriteStep.Load(); hook != nil {
-		(*hook)(l)
-	}
+	l.service.commitHooks.writeStep(l)
 }
 
 func (l *Ledger) beforeSchemaCheck() {
-	if hook := l.service.commitHooks.beforeWriteSchemaCheck.Load(); hook != nil {
-		(*hook)()
-	}
+	l.service.commitHooks.writeSchemaCheck()
 }
 
 type stagedWrites struct {

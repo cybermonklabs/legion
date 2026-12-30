@@ -22,12 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
@@ -49,7 +49,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer, _, err := core.PrepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (core.PreparedListAnswer, error) {
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (core.PreparedListAnswer, error) {
 		return s.readIssueEventsResponse(r.WithContext(ctx), who, r.PathValue("key"), options, schema)
 	})
 	if err != nil {
@@ -61,7 +61,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) readIssueEventsResponse(r *http.Request, who model.Actor, key string, options core.EventListOptions, schema pmdoc.Schema) (core.PreparedListAnswer, error) {
 	ctx := r.Context()
-	trees := core.WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	cut, atCut := asof.CutFrom(ctx)
 	_, limited := core.RestrictedPersonViewer(ctx)
 	answer := core.PreparedListAnswer{Private: limited}
@@ -93,7 +93,7 @@ func (s *server) readIssueEventsResponse(r *http.Request, who model.Actor, key s
 	reader := s.ReadDisplayTrees(ctx, trees)
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
-	if err := core.DisplayError(ctx); err != nil {
+	if err := texttrees.DisplayError(ctx); err != nil {
 		return core.PreparedListAnswer{}, err
 	}
 	answer.Body, err = core.EncodeListAnswer(core.ScopedEvents(events))
@@ -190,7 +190,7 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, events)

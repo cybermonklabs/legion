@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
@@ -126,7 +127,7 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			<-s.ResultsReads
 		}
 	}()
-	prepared, _, prepareErr := PrepareDisplayResponse(ctx, func(attempt context.Context, _ pmdoc.Schema) (preparedIssueChecks, error) {
+	prepared, _, prepareErr := texttrees.PrepareDisplayResponse(ctx, func(attempt context.Context, _ pmdoc.Schema) (preparedIssueChecks, error) {
 		return s.prepareIssueChecksView(attempt, issueKey, at, readOnly, gate, trees, view, artifact, repo, atCut, &reader, &readTaken)
 	})
 	if errors.Is(prepareErr, pmdoc.ErrSchemaChangedTwice) {

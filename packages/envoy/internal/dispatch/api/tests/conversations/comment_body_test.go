@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -25,8 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func commentBodyWriteAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (api.CommentBodyV2ForTest, string, int) {
@@ -311,7 +313,7 @@ func TestCommentBodyUnderTheTreesHeaderCarriesItsTreesAndTheETagASaveTakes(t *te
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": first + "\n\n" + second}, "alice")
 	_, etag := testserver.CommentBodyRead(t, handler, comment.ID)
 	serve := func(request *http.Request) *httptest.ResponseRecorder {
-		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+		request.Header.Set(texttrees.Header, "1")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		return response

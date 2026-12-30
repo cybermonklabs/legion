@@ -14,7 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type handoffBodies struct {
@@ -39,7 +41,7 @@ func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer, err := answerHandoffBodies(r.Context(), ids, stored, core.WantsDisplayTrees(r))
+	answer, err := answerHandoffBodies(r.Context(), ids, stored, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -81,7 +83,7 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 			"ids names at most %d handoff ids (%d named)", contracts.HandoffBodiesMaxIDs, len(ids))
 	}
 	if notUUID != "" {
-		return nil, core.Errorf(apicode.HandoffIDInput, "ids holds %q: %s", notUUID, core.IdPathProblem("handoff"))
+		return nil, core.Errorf(apicode.HandoffIDInput, "ids holds %q: %s", notUUID, apiform.IDPathProblem("handoff"))
 	}
 	return ids, nil
 }
@@ -116,7 +118,7 @@ func (s *server) readHandoffBodies(ctx context.Context, key string, ids []string
 }
 
 func answerHandoffBodies(ctx context.Context, ids []string, stored map[string]string, trees bool) (handoffBodies, error) {
-	answer, _, err := core.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (handoffBodies, error) {
+	answer, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (handoffBodies, error) {
 		return answerHandoffBodiesUnder(ctx, ids, stored, trees)
 	})
 	return answer, err
@@ -144,7 +146,7 @@ func answerHandoffBodiesUnder(ctx context.Context, ids []string, stored map[stri
 	}
 	if trees {
 		reads := make([]core.HandoffRead, len(entries))
-		core.ShapeBuilt(ctx, true, func(reader *core.DisplayTreeReader) {
+		texttrees.ShapeBuilt(ctx, true, func(reader *texttrees.Reader) {
 			for index, entry := range entries {
 				if entry.Body != nil {
 					reads[index].Body = *entry.Body

@@ -554,8 +554,12 @@ _DISPATCH_TEST_PARTS = [
     ),
     dict(
         cases = [
+            "TestTheProductionBinaryHoldsNoHookPath",
             "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
+            "TestTheProductionServerAnswersARepeatUnderAKeyWithTheFirstAnswer",
+            "TestTheProductionServerAnswersTheNewIssueSettingsOfItsDeployment",
             "TestTheProductionServerRefusesToStartWithATestSetting",
+            "TestTheProductionServerServesNoHook",
             "TestTheProductionSettingsTableHoldsNoTestSetting",
         ],
         rule = dict(
@@ -569,7 +573,7 @@ _DISPATCH_TEST_PARTS = [
             ],
             deadline = 60,
             env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
-            services = [],
+            services = ["postgres"],
             shared = True,
         ),
     ),
@@ -860,6 +864,7 @@ go_test(
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
@@ -1456,6 +1461,7 @@ dispatch_planted_migration_builds(
 
 # keep
 _TWOBUILD_LONG_CASES = [
+    "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
     "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
     "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
     "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
@@ -1484,7 +1490,6 @@ dispatch_build_test(
             "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
             "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
         ]),
-        DISPATCH_TWOBUILD_READ_BACK_RESTORE = "off",
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
@@ -1495,7 +1500,10 @@ dispatch_build_test(
         "release-comparison",
         "x86_64",
     ],
-    tools = ["bun"],
+    tools = [
+        "bun",
+        "postgresql",
+    ],
 )
 
 _BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"
@@ -1655,6 +1663,25 @@ harness_test(
     ],
     data = [
         ":dispatch",
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",
+    ],
+    deadline = 60,
+    tags = ["x86_64"],
+)
+
+# keep
+harness_test(
+    name = "openapi_hooks_check",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:harness.sh",
+    args = [
+        "$(rootpath :dispatch_test_plain)",
+        "openapi",
+        "--check",
+    ],
+    data = [
+        ":dispatch_test_plain",
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
     ],
     deadline = 60,

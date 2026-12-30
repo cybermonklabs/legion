@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -136,7 +137,7 @@ func (s *issueTreeTextSource) blockTree(ctx context.Context, node *displaymodel.
 		}
 	}
 	source.Piece = true
-	tree, fits := boundedBlockTreeUnder(ctx, texttrees.ModeOfKind(node.Kind), core.WithoutPrefix(node.Text, placement.Prefix), source, allowance)
+	tree, fits := boundedBlockTreeUnder(ctx, texttrees.ModeOfKind(node.Kind), asof.WithoutPrefix(node.Text, placement.Prefix), source, allowance)
 	return tree, fits, nil
 }
 
@@ -162,13 +163,13 @@ func (s *issueTreeTextSource) indexedDocument(ctx context.Context, artifactID st
 
 func boundedIssueTreeText(ctx context.Context, markdown string, mode pmdoc.DisplayMode, allowance int) (json.RawMessage, bool) {
 	schema := pmdoc.ServedSchema()
-	if state := core.DisplayState(ctx); state != nil && state.Pinned {
+	if state := texttrees.DisplayState(ctx); state != nil && state.Pinned {
 		schema = state.Schema
 	}
 	sum := pmdoc.TextSum(markdown)
 	tree, fits := pmdoc.DisplayJSONBoundedUnder(schema, sum, markdown, mode, allowance)
 	if fits {
-		core.KeepDisplayAnswer(ctx, func() { pmdoc.PutStoredDisplayTreeUnder(schema, sum, mode, tree) })
+		texttrees.KeepDisplayAnswer(ctx, func() { pmdoc.PutStoredDisplayTreeUnder(schema, sum, mode, tree) })
 	}
 	return tree, fits
 }

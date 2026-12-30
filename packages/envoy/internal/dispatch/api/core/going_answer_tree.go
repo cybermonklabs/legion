@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const goingAnswerTreeMember = "text_tree"
@@ -27,11 +28,11 @@ func (a *GoingAnswerTree) endingWithTree(ctx context.Context, event string, data
 	}
 	text := a.text.String()
 	var tree displaymodel.DisplayTree
-	reader := BuiltDisplayTrees(ctx, true)
+	reader := texttrees.Built(ctx, true)
 	reader.TextIn(pmdoc.DisplayAnswer, &tree, text)
 	reader.Resolve()
-	if reader.err != nil {
-		return nil, false, reader.err
+	if reader.Err() != nil {
+		return nil, false, reader.Err()
 	}
 	if tree == nil {
 		return nil, false, nil
@@ -73,7 +74,7 @@ func framesWithAnswerTree(ctx context.Context, frames []model.GraphFrame) []mode
 	for index, frame := range frames {
 		ending, ok, err := answer.endingWithTree(ctx, frame.Name, frame.Data)
 		if err != nil {
-			displayFailure(ctx, err)
+			texttrees.DisplayFailure(ctx, err)
 			return nil
 		}
 		if ok {

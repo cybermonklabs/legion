@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 //nolint:paralleltest // It installs the process-wide block schema during requests.
@@ -171,7 +173,7 @@ func TestTerminalAnswerTreeConsumesOnlyTheCompleteResponsesBudget(t *testing.T) 
 				t.Fatal(err)
 			}
 			attempts := 0
-			answer, _, err := core.PrepareDisplayResponseForTest(t.Context(), func(ctx context.Context, _ pmdoc.Schema) ([]model.GraphFrame, error) {
+			answer, _, err := texttrees.PrepareDisplayResponse(t.Context(), func(ctx context.Context, _ pmdoc.Schema) ([]model.GraphFrame, error) {
 				attempts++
 				if attempts <= moves {
 					since := 1
@@ -246,7 +248,7 @@ func TestWrittenAskPreparationRetriesWithoutMutatingOrReplayingItsSource(t *test
 			}
 			ctx := context.WithValue(t.Context(), apitest.CountedRead{}, true)
 			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v2/asks/"+ask.ID, nil)
-			request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+			request.Header.Set(texttrees.Header, "1")
 			answer, err := api.ServerCompleteWrittenAskV2ForTest(served, ctx, request, rows)
 			if reads != 2 {
 				t.Fatalf("tree reads=%d error=%v, want two response attempts", reads, err)

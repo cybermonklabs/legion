@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 //nolint:paralleltest // it installs the process-wide block schema.
@@ -26,10 +27,10 @@ func TestDisplayStagesKeepOnlyTheAttemptThatTheResponseAccepts(t *testing.T) {
 	runs, keeps := 0, 0
 	served := &api.ServerForTest{Server: &core.Server{}}
 	handler := api.ServerGuardDisplayAnswerForTest(served, func(w http.ResponseWriter, r *http.Request) {
-		answer, _, err := core.UnderDisplaySchemaForTest(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (int, error) {
+		answer, _, err := texttrees.UnderDisplaySchema(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (int, error) {
 			runs++
 			attempt := runs
-			core.KeepDisplayAnswer(ctx, func() { keeps += attempt })
+			texttrees.KeepDisplayAnswer(ctx, func() { keeps += attempt })
 			if runs == 1 {
 				if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
 					t.Fatal(err)
@@ -55,8 +56,8 @@ func TestTheDisplayResponseGateRefusesAStaleValidatorAndKeepsNothing(t *testing.
 	kept := false
 	served := &api.ServerForTest{Server: &core.Server{}}
 	handler := api.ServerGuardDisplayAnswerForTest(served, func(w http.ResponseWriter, r *http.Request) {
-		_, _, err := core.UnderDisplaySchemaForTest(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (bool, error) {
-			core.KeepDisplayAnswer(ctx, func() { kept = true })
+		_, _, err := texttrees.UnderDisplaySchema(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (bool, error) {
+			texttrees.KeepDisplayAnswer(ctx, func() { kept = true })
 			return true, nil
 		})
 		if err != nil {
@@ -86,8 +87,8 @@ func TestDisplayProjectionPublishesOnlyItsWinningSchema(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	var field displaymodel.DisplayTree
 	runs := 0
-	reader := core.BuiltDisplayTreesForTest(t.Context(), true)
-	core.DisplayTreeReaderProjectForTest(reader, pmdoc.DisplayLatest, &field, apitest.SchemaCommentBody, func(schema pmdoc.Schema, tree json.RawMessage) json.RawMessage {
+	reader := texttrees.Built(t.Context(), true)
+	reader.Project(pmdoc.DisplayLatest, &field, apitest.SchemaCommentBody, func(schema pmdoc.Schema, tree json.RawMessage) json.RawMessage {
 		runs++
 		if field != nil {
 			t.Error("an overtaken projection assigned the response field")
@@ -99,8 +100,8 @@ func TestDisplayProjectionPublishesOnlyItsWinningSchema(t *testing.T) {
 		}
 		return tree
 	})
-	core.DisplayTreeReaderResolveForTest(reader)
-	if core.DisplayTreeReaderErrForTest(reader) != nil || runs != 2 || !bytes.Contains(field, []byte(`"kind":"note"`)) {
-		t.Fatalf("projection attempts=%d error=%v tree=%s, want only the installed schema's second projection", runs, core.DisplayTreeReaderErrForTest(reader), field)
+	reader.Resolve()
+	if reader.Err() != nil || runs != 2 || !bytes.Contains(field, []byte(`"kind":"note"`)) {
+		t.Fatalf("projection attempts=%d error=%v tree=%s, want only the installed schema's second projection", runs, reader.Err(), field)
 	}
 }

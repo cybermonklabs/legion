@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type QueuedLiveEvent struct {
@@ -17,12 +18,12 @@ type QueuedLiveEvent struct {
 }
 
 func EncodeLiveEvent(event model.Event) ([]byte, error) {
-	reader := BuiltDisplayTrees(context.Background(), true)
+	reader := texttrees.Built(context.Background(), true)
 	events := []model.Event{event}
 	AttachEventTrees(events, reader)
 	reader.Resolve()
-	if reader.err != nil {
-		return nil, reader.err
+	if reader.Err() != nil {
+		return nil, reader.Err()
 	}
 	event.Trees = events[0].Trees
 	return json.Marshal(event)

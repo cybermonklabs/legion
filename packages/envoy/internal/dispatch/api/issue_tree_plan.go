@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, query treeQuery, tx store.Queryer) (displaymodel.IssueTreeRead, error) {
@@ -47,7 +48,7 @@ func (s *server) issuePlanPage(r *http.Request, source *issuetree.StoreSource, k
 	}
 	used := len(frame) + 1
 	var digits [20]byte
-	textSource := issueTreeTextSource{query: tx, trees: core.WantsDisplayTrees(r)}
+	textSource := issueTreeTextSource{query: tx, trees: texttrees.Wanted(r)}
 	for i := start; i < end; i++ {
 		node := &plan.Nodes[i]
 		links := plan.Pointers[node.ID]

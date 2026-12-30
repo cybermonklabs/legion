@@ -22,9 +22,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const commentListPieceBytes = 256 << 10
@@ -212,7 +214,7 @@ func (s *Server) CommentListAnswer(ctx context.Context, who model.Actor, owner O
 		key  CommentListKey
 		list *commentList
 	}
-	made, _, err := underDisplaySchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (readAnswer, error) {
+	made, _, err := texttrees.UnderDisplaySchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (readAnswer, error) {
 		key := CommentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees, sight: basis.Sight, schema: schema.Digest()}
 		var answer *commentList
 		var err error
@@ -225,11 +227,11 @@ func (s *Server) CommentListAnswer(ctx context.Context, who model.Actor, owner O
 		return readAnswer{key: key, list: answer}, err
 	})
 	if err != nil {
-		displayFailure(ctx, err)
+		texttrees.DisplayFailure(ctx, err)
 		return nil, err
 	}
 	if basis.Keeps() && !made.list.unstored {
-		KeepDisplayAnswer(ctx, func() { s.CommentLists.put(made.key, made.list) })
+		texttrees.KeepDisplayAnswer(ctx, func() { s.CommentLists.put(made.key, made.list) })
 	}
 	return made.list, nil
 }
@@ -244,7 +246,7 @@ func (s *Server) buildCommentList(ctx context.Context, who model.Actor, owner Ow
 		return nil, err
 	}
 	reader := s.ReadDisplayTrees(ctx, trees)
-	reads := ShapedComments(comments, reader)
+	reads := texttrees.ShapedComments(comments, reader)
 	reader.Resolve()
 	rows, err := newCommentListRows(comments, reads, scopes, readerCredential(who))
 	if err != nil {
@@ -332,10 +334,10 @@ func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 	}
 	projectStatusComments(ctx, fresh)
 	reader := s.ReadDisplayTrees(ctx, trees)
-	reads := ShapedComments(fresh, reader)
-	blocks := make([]*ReplyBlockRead, len(asked))
+	reads := texttrees.ShapedComments(fresh, reader)
+	blocks := make([]*displaymodel.ReplyBlockRead, len(asked))
 	for index := range asked {
-		blocks[index] = newReplyBlockRead(asked[index].ReplyBlock, reader)
+		blocks[index] = texttrees.NewReplyBlockRead(asked[index].ReplyBlock, reader)
 	}
 	reader.Resolve()
 	freshRows, err := newCommentListRows(fresh, reads, scopes, credential)
@@ -419,7 +421,7 @@ var replyBlockMember = []byte(`"reply_block":`)
 
 var questionDocumentMember = []byte(`,"question_document":`)
 
-func newCommentListRows(comments []model.Comment, reads []ShapedComment, scopes map[string]commentScopes, credential string) ([]*commentListRow, error) {
+func newCommentListRows(comments []model.Comment, reads []displaymodel.ShapedComment, scopes map[string]commentScopes, credential string) ([]*commentListRow, error) {
 	rows := make([]*commentListRow, len(reads))
 	for index := range reads {
 		encoded, err := json.Marshal(&reads[index])

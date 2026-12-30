@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
@@ -104,7 +105,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, core.LogPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
@@ -137,7 +138,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	answer, _, err := core.PrepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (core.PreparedListAnswer, error) {
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, schema pmdoc.Schema) (core.PreparedListAnswer, error) {
 		return s.readIssueEventsV2Response(r.WithContext(ctx), who, schema)
 	})
 	if err != nil {
@@ -167,7 +168,7 @@ func (s *server) readIssueEventsV2Response(r *http.Request, who model.Actor, sch
 	if err != nil {
 		return core.PreparedListAnswer{}, err
 	}
-	trees := core.WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	_, limited := core.RestrictedPersonViewer(r.Context())
 	answer := core.PreparedListAnswer{Private: limited}
 	if !limited {
@@ -187,7 +188,7 @@ func (s *server) readIssueEventsV2Response(r *http.Request, who model.Actor, sch
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	core.AttachEventTrees(events.Items, reader)
 	reader.Resolve()
-	if err := core.DisplayError(r.Context()); err != nil {
+	if err := texttrees.DisplayError(r.Context()); err != nil {
 		return core.PreparedListAnswer{}, err
 	}
 	answer.Body, err = core.EncodeListAnswer(core.ScopedEventPage(events))
@@ -219,7 +220,7 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	core.AttachEventTrees(events.Items, reader)
 	reader.Resolve()
 	if _, limited := core.RestrictedPersonViewer(r.Context()); limited {
@@ -318,7 +319,7 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 	response, err := s.readMyReplies(r, caller, myRepliesRead{
 		reply: reply, agent: agent, state: query.State,
 		limit: &limit, offset: query.Offset, from: from, after: after, issue: issue, artifact: artifact,
-		trees:    core.WantsDisplayTrees(r),
+		trees:    texttrees.Wanted(r),
 		afterRaw: core.Deref(query.After),
 	})
 	if err != nil {

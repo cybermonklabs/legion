@@ -8,28 +8,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func varyOnDisplayTrees(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Add("Vary", core.DisplayTreesHeader)
+		w.Header().Add("Vary", texttrees.Header)
 		handler(w, r)
 	}
 }
 
-func shapedAsks(asks []model.Ask, reader *core.DisplayTreeReader) []core.ShapedAsk {
-	if asks == nil {
-		return nil
-	}
-	reads := make([]core.ShapedAsk, len(asks))
-	for index := range asks {
-		reads[index].Ask = asks[index]
-		reads[index].Shape(reader)
-	}
-	return reads
-}
-
-func artifactReviewReads(reviews []model.ArtifactReview, reader *core.DisplayTreeReader) []core.ArtifactReviewRead {
+func artifactReviewReads(reviews []model.ArtifactReview, reader *texttrees.Reader) []core.ArtifactReviewRead {
 	if reviews == nil {
 		return nil
 	}
@@ -43,7 +32,7 @@ func artifactReviewReads(reviews []model.ArtifactReview, reader *core.DisplayTre
 
 func newArtifactApprovalRead(ctx context.Context, approval model.ArtifactApproval, trees bool) displaymodel.ArtifactApprovalWithTree {
 	read := displaymodel.ArtifactApprovalWithTree{ArtifactApproval: approval}
-	core.ShapeBuilt(ctx, trees, func(reader *core.DisplayTreeReader) {
+	texttrees.ShapeBuilt(ctx, trees, func(reader *texttrees.Reader) {
 		reader.TextOf(&read.ReasonTree, approval.Reason)
 	})
 	return read

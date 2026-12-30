@@ -1,5 +1,4 @@
 // Package apicode is the declared list of the codes Dispatch's API refuses a request with.
-// Each code that needs more than its name carries a doc comment that defines its meaning.
 //
 // A Code is a struct with unexported fields, so no package but this one makes a code, and a string
 // literal does not convert to one: the API's error writers take a Code.
@@ -206,8 +205,7 @@ var (
 	//carry:part posts_codes.go
 
 	//carry:part identity_codes.go
-	ShuttingDown    = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
-	SlowWriteCutOff = both("SLOW_WRITE_CUT_OFF", http.StatusServiceUnavailable)
+	ShuttingDown = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
 	//carry:part asks_codes.go
 	//carry:part architecture_codes.go
 

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package texttrees_test
 
 import (
