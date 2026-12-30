@@ -52,6 +52,8 @@ An empty list is the default: the component omits the variable and the merge win
 A non-empty list requires the digest-pinned `mergeWindowImage` and is refused with `clusterOnly`.
 The component refuses invalid repository names and any entry that contains commas or whitespace.
 Dispatch lowercases the names and ignores duplicates.
+A window that reads GitHub through the broker instead of a GitHub App is set up in
+"Broker-backed GitHub reads" below, which also gives the rules that reader puts on this list.
 
 `mergeWindowQueueCaps` is an optional map of a repository's `owner/name` to its configured merge queue cap, a whole number of at least 1.
 The cap applies only while the recorded required checks of the base branch include the exact name `merge-window`.
@@ -1111,7 +1113,9 @@ it directly, never through the front door's SOCKS5 proxy, which only the NATS cl
 without `natsInCluster`: an Internet host through Cloud NAT, an in-cluster Service, or a name a
 private DNS zone on the cluster's VPC resolves to one. A name only the tailnet resolves fails at
 request time, not at boot. The URL is rendered as a plain environment variable, so one carrying a
-user, a password, a query or a fragment is refused, and no refusal quotes it.
+user, a password, a query or a fragment is refused, and no refusal quotes it. An `http` URL is
+taken here, an in-cluster Service among them, but not beside the inputs of "Broker-backed GitHub
+reads" below: those refuse any URL that is not https, except `http` on a loopback host.
 
 The broker accepts that token only once its own configuration names it, so the broker's
 deployment changes in the same deploy as this component's:
@@ -1191,6 +1195,54 @@ The list also needs `ownReplyInbox` and a NATS user whose grant holds the bucket
 Changing the key is one apply that names the new Secret and adds the old public key here, and one apply 30 days later that removes it, under [Changing the access list's key](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#changing-the-access-lists-key).
 Unset, none of the three renders anything.
 
+### Broker-backed GitHub reads
+
+`githubReadBrokerProfile`, `githubReadRepository` and `githubReadBrokerService` let Dispatch
+read one GitHub repository through the broker. The reader uses the token projected for
+`agentSecretsUrl` and `agentSecretsAudience` in place of the primary GitHub App key.
+
+- `githubReadRepository` names the repository as `owner/name` and sets
+  `DISPATCH_GITHUB_READ_REPOSITORY`.
+  The broker reserves `none` as an owner name.
+  The repository name must still be valid after removal of one trailing `.git`.
+- `githubReadBrokerService` sets `DISPATCH_GITHUB_READ_BROKER_SERVICE`. Choose a service name
+  other than `shared` or `person`. In `BROKER_SERVICE_LOGINS`, assign it to Dispatch's dedicated
+  Kubernetes account, `system:serviceaccount:<namespace>:<hostname>`. Choose a `hostname` other
+  than `default` so the broker can register that account.
+- `githubReadBrokerProfile` names the broker profile and sets `DISPATCH_GITHUB_READ_BROKER_PROFILE`.
+  Configure a direct broker release for the named repository with `github.value` set to
+  `installations` or left at that default.
+  Generated GitHub access words such as `github.example.read` return a bare token.
+  Proxy-only profiles such as `DISPATCH_RESULTS_TOKEN` do not release the installation details
+  Dispatch needs.
+
+Use an `envoyImage` that supports broker-backed GitHub reads, including for deployments that
+only serve results. Set all three reader inputs with `agentSecretsUrl` and `agentSecretsAudience`.
+Leave the primary App private-key inputs unset.
+The URL must name a DNS host or IP address.
+A hostname made only of digits and dots must be a valid IPv4 address without a trailing dot.
+Use HTTPS, or use HTTP on a loopback host.
+Use the ASCII Punycode spelling of an internationalized hostname if its Unicode spelling produces different names for DNS lookup and the HTTP `Host` header.
+An IPv6 zone identifier must use ASCII characters.
+Omit the port for the scheme's default, or specify a port from 1 to 65535.
+Kubernetes environment substitutions in the URL are refused.
+Use a token audience without whitespace or control characters.
+The component validates the inputs before rendering resources. The broker checks the account
+binding and profile policy when Dispatch requests credentials.
+
+For a merge window, list only that repository in `mergeWindowRepos`.
+Set `mergeWindowContentsBrokerProfile` to a different direct profile with the same `installations`
+response, scoped to that repository.
+Limit the profile's GitHub permissions to `contents: read` and `metadata: read`.
+The component sets `DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE` for the conflict worker's fetches.
+Use a Dispatch image that also supports broker-backed fetches for the merge window.
+Keep `mergeBotModes` off and leave `mergeWindowCIGateRepos` unset. Leave
+`mergeWindowContentsBrokerProfile` unset when the reader has no merge window.
+
+Set `verdictAppId` to the listener's verdict App ID. The component sets `DISPATCH_VERDICT_APP_ID`
+on the serving Deployments. Dispatch uses it to exclude that App's `legion-verdict` run from
+continuous integration (CI) evidence, including in results-only deployments.
+
 ### GitHub Apps
 
 `appClientId`, `appId` (the App's numeric ID, as a string of digits), `appPrivateKeySecretName`
@@ -1215,21 +1267,18 @@ Unset, neither variable renders and existing pod templates stay unchanged.
 There is no `githubWebOrigin` input: Dispatch uses GitHub's own web origin by default.
 Without the client secret, Dispatch refuses a link start with `503 GITHUB_LINK_UNCONFIGURED` rather than sending a browser to GitHub.
 
-`verdictAppId` (plain, optional, with the App) is the id of the App that writes `legion-verdict`,
-rendered as `DISPATCH_VERDICT_APP_ID` after the App's three variables and only when given: Dispatch's
-CI reconcile pass, which the App's key runs, records a `tester` or `architect` check run only from
-that App and no `legion-verdict` run from any App, and leaves that App's check suites out of the CI
-record, as the listener does under its verdict App. Set this one to the listener's verdict
-App id: `aws:WebhookListener`'s `verdictAppId`, or its `reviewerAppId` where `verdictAppId` is not
-given, since the listener then reads `ENVOY_REVIEWER_APP_ID` as its verdict App, so Dispatch's CI
-reconcile pass accepts the same App's `tester` and `architect` check runs as the listener.
+`verdictAppId` is an optional plain string with the primary App or a broker-backed GitHub reader.
+It sets `DISPATCH_VERDICT_APP_ID` to the ID of the App that writes `legion-verdict`. Give it the
+listener's verdict App ID from `aws:WebhookListener`'s `verdictAppId`, or `reviewerAppId` if the
+listener uses that setting for verdicts. Where Dispatch and the listener consume `tester` and
+`architect` checks as verdicts, they use this App identity to decide which checks to accept.
 
 `mergeGroupCancels`, `cancelAppClientId`, `cancelAppId` (the cancel App's numeric ID), `cancelAppPrivateKeySecretName` and `cancelAppPrivateKeySecretKey` (all plain) turn on Dispatch's merge-group cancel.
 Each entry of `mergeGroupCancels` is `<owner>/<repo>/<workflow file>`, such as `acme/widgets/ci.yaml`: a workflow whose runs of a replaced or removed merge group Dispatch cancels from GitHub's `merge_group` webhook.
 The component renders the list in `DISPATCH_MERGE_GROUP_CANCELS`, in order, as given and separated by commas.
 The cancel runs under a GitHub App of its own, never the App above: `DISPATCH_CANCEL_APP_CLIENT_ID` and `DISPATCH_CANCEL_APP_ID` are plain env vars, and `DISPATCH_CANCEL_APP_PEM_B64` is a `secretKeyRef` to the key `cancelAppPrivateKeySecretKey` of the existing Kubernetes Secret `cancelAppPrivateKeySecretName` in the component's namespace, which holds that App's PEM private key or the base64 of that PEM.
 As with the App's key, the component never creates that Secret, the Deployment does not wait on it, and the key never enters Pulumi config, an output or the state: the component holds the Secret's name and key alone.
-The cancel App's three variables follow the App's three (and `DISPATCH_VERDICT_APP_ID` when given) on the app's `envoy-dispatch` container alone, after the list when it is given, and render only when the cancel App's inputs are set; unset, the app's pod template is unchanged.
+The component renders the three cancel App variables when it has the cancel App's inputs.
 The four cancel App inputs are set all four or none, and a list needs them.
 The cancel App renders without a list too, and Dispatch builds no cancel from it, so unsetting `mergeGroupCancels` alone turns the cancel off.
 The component holds the list, whether the cancel App is set and its ID to the rules Dispatch's boot reads them by: the boot trims each value, counts a blank one as unset and takes a repeated entry once.
@@ -1405,11 +1454,14 @@ Secret's key (as `seedSecretKey`'s rule above), a `githubLinkClientSecretName` o
 `githubLinkClientSecretName` that is not a DNS subdomain, a `githubLinkClientSecretKey` that is no
 Secret's key, an `accessListKeySecretName` or `accessListKeySecretKey` set without the other, an
 `accessListKeySecretName` that is not a DNS subdomain, an `accessListKeySecretKey` that is no
-Secret's key, an `accessListOldPublicKeys` without them, a `verdictAppId` without the App, blank, or not a
-GitHub App id (a whole number above 0 with no leading zero),
+Secret's key, an `accessListOldPublicKeys` without them, a `verdictAppId` without a primary App or
+broker-backed GitHub reader, or a value outside 1 through 9223372036854775807, blank, nonnumeric or
+with a leading zero,
 a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<owner>/<repo>/<workflow file>`, whose repository `mergeWindowRepos` would refuse, or whose workflow is no file name ending in `.yaml` or `.yml` (letters, digits, `_`, `.` and `-`, starting with neither `.` nor `-`, with at most 251 characters before that ending), each checked with the whitespace around it trimmed,
 a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
-and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
+and an `agentSecretsUrl` that is not an absolute http(s) URL with no path, which the inputs of
+"Broker-backed GitHub reads" narrow to https, or http on a loopback host, along with the other
+refusals that section lists; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
 without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither, an
 `azureEmbedKeepWarmInterval` that is empty, no Go duration as written, negative, or above 0 and

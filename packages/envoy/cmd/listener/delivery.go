@@ -62,7 +62,7 @@ type listenerDeliveryHandlerConfig struct {
 	laneRefused                *metrics.Counter
 	originCopiesTooLarge       *metrics.FixedCounter
 	originsDropped             *metrics.FixedCounter
-	formMail                   *formMail
+	mailList                   *mailList
 	edge                       *edgeGrant
 	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
@@ -434,7 +434,7 @@ func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item con
 			defer cancel()
 			var err error
 			if core {
-				_, err = client.PublishAckByKeyWithinKeptFor(ctx, exception, bus.Keep{})
+				_, err = client.PublishAckAsKeptFor(ctx, exception.Topic, exception, bus.KeyedMsgID(exception, exception.Topic), bus.Keep{})
 			} else {
 				err = storeException(ctx, clk, client, exception)
 			}
@@ -453,10 +453,11 @@ func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item con
 }
 
 func storeException(whole context.Context, clk clock.Clock, client *bus.Client, exception contracts.Envelope) error {
+	msgID := bus.KeyedMsgID(exception, exception.Topic)
 	for try := 1; ; try++ {
 		ctx, cancel := clock.WithShownTimeout(clk, whole, bus.PublishBound/exceptionTries)
 		_, err := publishPastInProcess(ctx, clk, func() (bus.StoredAck, error) {
-			return client.PublishAckByKeyWithinKeptFor(ctx, exception, bus.Keep{})
+			return client.PublishAckAsKeptFor(ctx, exception.Topic, exception, msgID, bus.Keep{})
 		})
 		unanswered := ctx.Err() != nil || mayHaveStored(err) || errors.Is(err, nats.ErrNoStreamResponse)
 		cancel()
@@ -541,7 +542,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		defer cfg.reports.raising.Done()
 		var item contracts.Envelope
 		if err := decodeStoredEnvelope(message.data, &item); err != nil {
-			cfg.logger.Error("listener decode failed", slog.String("error", err.Error()))
+			cfg.logger.Error("listener decode failed", slog.String("topic", message.subject), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
 			message.finalize(false)
 			return
 		}
@@ -550,7 +551,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			return
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
-		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
+		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID))
 		if message.mode == coreDelivery {
 			writeCoreLaneRoleSend(item)
 		}

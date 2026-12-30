@@ -1,7 +1,12 @@
 import { Button, Field, Input } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 
-import { armHeldClick, heldField, useHeldThroughAnswer } from "../../components/held-press";
+import {
+  armHeldClick,
+  heldField,
+  refusedFor,
+  useHeldThroughAnswer,
+} from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { backdrop40 } from "../../theme/classes";
 import { card, dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -91,7 +96,7 @@ export function NameVersionDialog({
                 commit();
               }}
               pending={held}
-              refused={refusal}
+              {...refusedFor(refusal)}
               variant="primary"
             >
               {held ? "Saving…" : "Save"}
