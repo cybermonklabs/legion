@@ -95,9 +95,6 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
-	if err := s.verifySupersessionBranch(ctx, repository, annotation.LaterContext.Branch, later.CommitSHA); err != nil {
-		return displaymodel.CheckResultSupersession{}, err
-	}
 
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -107,6 +104,9 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 
 	// Retractions take the same owner lock. Recheck the pair and its repository after GitHub answers.
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(later.CheckIssueKey)); err != nil {
+		return displaymodel.CheckResultSupersession{}, err
+	}
+	if err := s.verifySupersessionBranch(ctx, repository, annotation.LaterContext.Branch, later.CommitSHA); err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
 	current, err := readSupersessionPair(ctx, tx, id, annotation, callerProject)
