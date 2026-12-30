@@ -10923,6 +10923,17 @@ describe("executeDispatchTool", () => {
                 },
               ],
             },
+            {
+              ...threeResults.checks[0],
+              block_id: "k3",
+              ref: "dispatch://DSP-42/artifact/verification-md#b-k3",
+              when: "default_branch",
+              text: "Read the default branch and see it pass.",
+              compared_with: [],
+              compared_nothing: "no_github_reader",
+              pass_stands: { answer: "unknown", reason: "read_failed" },
+              results: [],
+            },
           ],
         });
       }
@@ -10951,6 +10962,9 @@ describe("executeDispatchTool", () => {
     );
     expect(read.text).toContain(
       "Where that commit stands is not known: Dispatch has no GitHub reader configured, so it could not read acme/tools."
+    );
+    expect(read.text).toContain(
+      "- k3 (default_branch). Compared with nothing: Dispatch has no GitHub reader configured, so it read no repository. A pass stands: not known, as Dispatch has no GitHub reader configured."
     );
   });
 
