@@ -56,6 +56,9 @@ func TestANewPullRequestsMergeIsRecordedAsTheRunsDelivery(t *testing.T) {
 	}
 
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveQuietHistory(w, r, key, snapshot.Revision) {
+			return
+		}
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+key+"/workflow" {
 			http.NotFound(w, r)
 			return

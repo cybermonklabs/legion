@@ -3,24 +3,26 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/pull-requests", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}/pull-requests", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "List the pull requests Dispatch credits to this issue, including closed ones, by repository and number. " +
 			"An external link alone does not credit a pull request. limit 1 to 200 (default 50) and offset; " +
 			"{items, total, limit, offset, revision}. Revision is an opaque string for the full ordered list; discard pages whose revisions differ. " +
 			"404 ISSUE_NOT_FOUND for an issue that does not exist.",
-		Handler:  s.listIssuePullRequestsV2,
-		Resource: "pull-requests", Kind: kindCollection,
-		Query:    pageQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: pageOfIssuePullRequestV2{}},
-		Refusals: listRefusals(issueMissingRefusal),
+		Handler:  (&server{Server: s}).listIssuePullRequestsV2,
+		Resource: "pull-requests", Kind: core.KindCollectionForAPI,
+		Query:    core.PageQuery{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: pageOfIssuePullRequestV2{}},
+		Refusals: core.ListRefusals(core.IssueMissingRefusal),
 	}
 })
 
@@ -31,8 +33,8 @@ type issuePullRequestV2 struct {
 }
 
 type pageOfIssuePullRequestV2 struct {
-	page[issuePullRequestV2]
-	Revision string `json:"revision"`
+	core.Page[issuePullRequestV2] `dispatch:"private"`
+	Revision                      string `json:"revision"`
 }
 
 const issuePullRequestsPage = `
@@ -50,20 +52,20 @@ const issuePullRequestsPage = `
 
 func (s *server) listIssuePullRequestsV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	query := v2Query[pageQuery](r)
+	query := core.V2Query[core.PageQuery](r)
 	var pulls []issuePullRequestV2
 	var total int
 	var held bool
 	var revision string
-	if !hidesIssue(r.Context(), key) {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), issuePullRequestsPage, key, query.Limit, query.Offset).Scan(&held, &total, &revision, &pulls); err != nil {
-			s.writeHandlerError(w, r, err)
+	if !access.HidesIssue(r.Context(), key) {
+		if err := s.Deps.Store.Pool.QueryRow(r.Context(), issuePullRequestsPage, key, query.Limit, query.Offset).Scan(&held, &total, &revision, &pulls); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
 	if !held {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
+		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOfIssuePullRequestV2{page: newPage(pulls, total, query), Revision: revision})
+	core.WriteJSON(w, http.StatusOK, pageOfIssuePullRequestV2{Page: core.NewPage(pulls, total, query), Revision: revision})
 }

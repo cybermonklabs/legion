@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -77,7 +78,7 @@ func TestTheGateRetirementAndAHeartbeatBothFinish(t *testing.T) {
 		{"gate retirement", migrationErr},
 	} {
 		if result.err == nil {
-			t.Logf("%s SQLSTATE=00000", result.name)
+			t.Logf("%s SQLSTATE=%s", result.name, pgerrcode.SuccessfulCompletion)
 			continue
 		}
 		var pgErr *pgconn.PgError

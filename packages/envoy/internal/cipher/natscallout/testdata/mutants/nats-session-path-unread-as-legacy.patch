@@ -3,7 +3,7 @@
 # must fail: TestASessionIsRefusedUnlessItsPathIsKnown/a_path_that_cannot_be_read
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -41,7 +41,7 @@
+@@ -53,7 +53,7 @@
  	admission, refused, err := deps.Paths(ctx, sessionpath.LoginOf(answer))
  	switch {
  	case err != nil:

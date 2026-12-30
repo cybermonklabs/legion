@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -275,6 +276,7 @@ func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any)
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
 	}
 	if info.Error != nil {
+		eventline.APIErrorCode("Client.leaderStreamInfo", "STREAM.INFO", int(info.Error.ErrorCode))
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, info.Error)
 	}
 	if err := answeredByLeader(info.Cluster); err != nil {
@@ -528,7 +530,8 @@ func readStoredAt[T any](ctx context.Context, c *Client, request any) (*T, error
 	if err != nil {
 		return nil, err
 	}
-	if err := c.storedReads.take(ctx, c.ownClock()); err != nil {
+	held, err := c.storedReads.take(ctx, c.ownClock())
+	if err != nil {
 		return nil, fmt.Errorf("bus: read %s by number: %w", Stream, err)
 	}
 	type answer struct {
@@ -542,7 +545,7 @@ func readStoredAt[T any](ctx context.Context, c *Client, request any) (*T, error
 		defer cancel()
 		reply, err := c.requestConfirmed(sent, storedMessageAPI, body)
 		if sentUnanswered(sent, err) {
-			c.storedReads.hold()
+			c.storedReads.hold(held)
 			err = fmt.Errorf("%w: %w", ErrStoredReadUnanswered, err)
 		}
 		answers <- answer{reply: reply, err: err}
@@ -554,7 +557,9 @@ func readStoredAt[T any](ctx context.Context, c *Client, request any) (*T, error
 		if answer.err != nil {
 			return nil, answer.err
 		}
-		return decodeStoredMessage[T](answer.reply)
+		message, err := readStoredMessage[T](Stream, answer.reply.Data)
+		eventline.APIError("readStoredAt", "STREAM.MSG.GET", err)
+		return message, err
 	}
 }
 
@@ -586,16 +591,16 @@ func (g *storedReadGate) open() (places, turn, held chan struct{}) {
 
 // take waits for a place, first come first served, and then for the step after the read before it. The step is
 // measured from that read's own start, so a caller that wakes late does not bring the next one forward.
-func (g *storedReadGate) take(ctx context.Context, clk clock.Clock) error {
+func (g *storedReadGate) take(ctx context.Context, clk clock.Clock) (<-chan struct{}, error) {
 	places, turn, held := g.open()
 	if err := waitFor(ctx, places, held); err != nil {
-		return err
+		return nil, err
 	}
 	if err := g.takeTurn(ctx, clk, turn, held); err != nil {
 		<-places
-		return err
+		return nil, err
 	}
-	return nil
+	return held, nil
 }
 
 func waitFor(ctx context.Context, place chan<- struct{}, held <-chan struct{}) error {
@@ -649,11 +654,10 @@ func (g *storedReadGate) leave() {
 	<-places
 }
 
-func (g *storedReadGate) hold() {
-	g.open()
+func (g *storedReadGate) hold(held <-chan struct{}) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.holds {
+	if g.held == held && !g.holds {
 		g.holds = true
 		close(g.held)
 	}
@@ -699,6 +703,7 @@ func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[
 	info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
 		return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: KeptRoleForSubjects(role)}, nats.Context(ctx))
 	})
+	eventline.APIError("Client.KeptRoleForLaneSubjects", "STREAM.INFO", err)
 	if err != nil {
 		return nil, fmt.Errorf("bus: list role %s's keep-time lanes: %w", role, err)
 	}
@@ -708,11 +713,12 @@ func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[
 const KeptRoleClaimWindow = 60 * time.Second
 
 type KeptRoleCursor struct {
-	Kept               uint64 `json:"kept"`
-	Claiming           uint64 `json:"claiming"`
-	DeadLetter         string `json:"dead_letter,omitempty"`
-	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
-	EndID              string `json:"end_id,omitempty"`
+	Kept               uint64         `json:"kept"`
+	Claiming           uint64         `json:"claiming"`
+	DeadLetter         string         `json:"dead_letter,omitempty"`
+	ForwardUnconfirmed uint64         `json:"forward_unconfirmed,omitempty"`
+	EndID              string         `json:"end_id,omitempty"`
+	Notice             NoticeIdentity `json:"notice,omitzero"`
 }
 
 func (c KeptRoleCursor) ClaimOutstanding(written time.Time, now func() time.Time) bool {
@@ -792,22 +798,24 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any, ag
 	if err != nil {
 		return nil, err
 	}
-	return decodeStoredMessage[T](reply)
+	message, err := readStoredMessage[T](Stream, reply.Data)
+	eventline.APIError("requestStoredMessage", "STREAM.MSG.GET", err)
+	return message, err
 }
 
-func decodeStoredMessage[T any](reply *nats.Msg) (*T, error) {
+func readStoredMessage[T any](stream string, answer []byte) (*T, error) {
 	var response struct {
 		Message *T             `json:"message"`
 		Error   *nats.APIError `json:"error"`
 	}
-	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return nil, fmt.Errorf("bus: read the stored-message answer from %s: %w", Stream, err)
+	if err := json.Unmarshal(answer, &response); err != nil {
+		return nil, fmt.Errorf("bus: read the stored-message answer from %s: %w", stream, err)
 	}
 	if response.Error != nil {
 		return nil, response.Error
 	}
 	if response.Message == nil {
-		return nil, fmt.Errorf("bus: the stored-message answer from %s holds no message", Stream)
+		return nil, fmt.Errorf("bus: the stored-message answer from %s holds no message", stream)
 	}
 	return response.Message, nil
 }

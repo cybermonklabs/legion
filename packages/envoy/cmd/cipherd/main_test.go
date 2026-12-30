@@ -293,7 +293,7 @@ func TestBrokerSchedulersUseTheConfiguredTimeUnit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			sweeper := newBrokerSweeper(tc.cfg, nil, nil, nil, nil, nil)
+			sweeper := newBrokerSweeper(tc.cfg, nil, nil, nil, nil)
 			if sweeper.Interval != tc.wantSweep {
 				t.Errorf("newBrokerSweeper().Interval = %s, want %s", sweeper.Interval, tc.wantSweep)
 			}
@@ -347,6 +347,45 @@ func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 	}
 	if len(m.Minters) != len(policy.Types) {
 		t.Errorf("request Machine has %d minters for %d types: %v", len(m.Minters), len(policy.Types), m.Minters)
+	}
+}
+
+// TestTheRequestMachineCarriesTheMintSources: the broker's request machine reads the
+// BROKER_SERVICE_ACCOUNT_MINT_SOURCES that config.Load parses into the policy configuration, the
+// map a release reads to hold a minting source's account (requests.Machine.GoogleMintSources).
+// Without it the release of a name with a minting source would mint while that account's token
+// lives. The control: a configuration with no minting source gives the machine none.
+func TestTheRequestMachineCarriesTheMintSources(t *testing.T) {
+	t.Parallel()
+	const source = "source-robot@example-project.iam.gserviceaccount.com"
+	secretFile := signInClientSecretFile(t)
+	for _, mintSources := range []string{"", "GCP_READER=" + source} {
+		cfg, err := config.Load(func(name string) string {
+			return map[string]string{
+				"BROKER_DATABASE_URL":                 "postgres://unused",
+				"BROKER_PUBLIC_URL":                   "https://secrets.internal.example",
+				"BROKER_MACHINE_LOGIN_URL":            "https://dispatch.example/credentials/machine",
+				"BROKER_SECRETS_PREFIX":               "example/agent-secrets/",
+				"BROKER_SECRETS_KMS_KEY_ARN":          "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+				"BROKER_SIGNIN_ISSUER":                testSignInIssuer,
+				"BROKER_SIGNIN_CLIENT_ID":             ciphertest.SignInClientID,
+				"BROKER_SIGNIN_CLIENT_SECRET_FILE":    secretFile,
+				"BROKER_SIGNIN_DOMAIN":                ciphertest.SignInDomain,
+				"BROKER_SERVICE_ACCOUNT_SECRETS":      "GCP_READER=reader-robot@example-project.iam.gserviceaccount.com",
+				"BROKER_SERVICE_ACCOUNT_MINT_SOURCES": mintSources,
+			}[name]
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{}
+		if mintSources != "" {
+			want["GCP_READER"] = source
+		}
+		m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+		if !maps.Equal(m.GoogleMintSources, want) {
+			t.Errorf("with BROKER_SERVICE_ACCOUNT_MINT_SOURCES=%q the request Machine's GoogleMintSources = %v, want %v", mintSources, m.GoogleMintSources, want)
+		}
 	}
 }
 

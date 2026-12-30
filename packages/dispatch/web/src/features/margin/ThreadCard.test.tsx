@@ -2,10 +2,11 @@ import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ComponentProps, useState } from "react";
+import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { snippetTree } from "../../__tests__/display-trees";
 import {
   endAsAReload,
   newQueryClient,
@@ -26,7 +27,8 @@ import {
   stopSend,
 } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
-import type { Comment } from "../../api/types";
+import type { Comment, DisplayTree } from "../../api/types";
+import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -406,6 +408,59 @@ test("Resolve is held while a write on its card is out: it keeps the focus, says
   }
 });
 
+test("a press begun on a held Resolve and let go after the thread is resolved does not reopen it", async () => {
+  const user = userEvent.setup();
+  const actions: string[] = [];
+  const onAction = (_id: string, action: string) => actions.push(action);
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const resolved = thread({
+    resolved: true,
+    root: {
+      comment: comment("root-1", "Root comment", "2026-09-10T00:00:00Z", {
+        resolved: true,
+        resolved_at: "2026-09-10T00:02:00Z",
+        resolved_by: { id: "bob", kind: "user" },
+      }),
+      kind: "comment",
+    },
+  });
+  const view = renderCard(undefined, { onAction, pendingAction: true }, client);
+  try {
+    await user.pointer({
+      keys: "[MouseLeft>]",
+      target: screen.getByRole("button", { name: "Resolve" }),
+    });
+    view.rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <EditableCard
+            actionFailure={undefined}
+            artifactSlug="spec"
+            expanded
+            hovered={false}
+            isClosed={false}
+            onAction={onAction}
+            onEdit={async () => undefined}
+            onRetryAction={() => {}}
+            onToggle={() => {}}
+            owner={{ key: "CORE-1", kind: "issue" }}
+            pendingAction={false}
+            thread={resolved}
+            viewerLogin="alice"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    expect(screen.getByRole("button", { name: "Reopen" })).toBeTruthy();
+    await user.pointer({ keys: "[/MouseLeft]" });
+    expect(actions).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a saving comment edit hides every Edit control across the card", () => {
   const idle = renderCard(undefined, { savingCommentEditId: undefined });
   try {
@@ -464,6 +519,45 @@ function ToggledCard(props: Omit<EditableCardProps, "expanded" | "onToggle">) {
     <EditableCard {...props} expanded={expanded} onToggle={() => setExpanded((open) => !open)} />
   );
 }
+
+test("an Enter held on Cancel reply closes the thread and does not open it again from its card, until it is let go", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient();
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <ToggledCard
+          actionFailure={undefined}
+          artifactSlug="spec"
+          hovered={false}
+          isClosed={false}
+          onAction={() => {}}
+          onEdit={async () => undefined}
+          onRetryAction={() => {}}
+          owner={{ key: "CORE-1", kind: "issue" }}
+          pendingAction={false}
+          thread={thread()}
+          viewerLogin="alice"
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    act(() => screen.getByRole("button", { name: "Cancel reply" }).focus());
+    await user.keyboard("{Enter>}");
+    const card = await screen.findByRole("button", { expanded: false });
+    expect(card).toHaveFocus();
+    const opens = (repeat: boolean) =>
+      card.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", repeat })
+      );
+    expect(opens(true)).toBe(false);
+    await user.keyboard("{/Enter}");
+    expect(opens(false)).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
 
 const replyKey = marginReplySendKey(root.id);
 
@@ -779,6 +873,101 @@ function suggestionThread(overrides: Partial<Comment> = {}): Thread {
   });
   return thread({ replies: [], root: { comment: suggested, kind: "comment" } });
 }
+
+test.each(["comment", "suggestion"] as const)(
+  "a collapsed wordless %s keeps its first-text presentation over an equal tree and updates for a changed tree",
+  async (kind) => {
+    const current =
+      kind === "suggestion"
+        ? suggestionThread({ anchor: null, body: "Hidden note." })
+        : thread({
+            anchor: null,
+            replies: [],
+            root: {
+              comment: comment("root-1", "Hidden note.", root.created_at, { anchor: null }),
+              kind: "comment",
+            },
+          });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const draw = (tree: DisplayTree): ReactNode => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <TurnFirstScreen.Provider value="first-text">
+            <EditableCard
+              actionFailure={undefined}
+              artifactSlug="spec"
+              expanded={false}
+              hovered={false}
+              isClosed={false}
+              onAction={() => {}}
+              onEdit={async () => undefined}
+              onRetryAction={() => {}}
+              onToggle={() => {}}
+              owner={{ key: "CORE-1", kind: "issue" }}
+              pendingAction={false}
+              thread={{
+                ...current,
+                root: {
+                  comment: { ...current.root.comment, body_tree: tree },
+                  kind: "comment",
+                },
+              }}
+              viewerLogin="alice"
+            />
+          </TurnFirstScreen.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const empty = snippetTree("");
+    const view = render(draw(empty));
+    try {
+      await afterFrameAndTasks();
+      const card = screen.getByTestId("margin-comment-root-1");
+      const firstText = card.querySelector('[elementtiming="first-text"]');
+      expect(firstText?.textContent).toContain(kind === "suggestion" ? "Replacement" : "alice");
+      expect(card.querySelector("[data-markdown-preview]")?.textContent).toBe("");
+
+      view.rerender(draw(structuredClone(empty)));
+      await afterFrameAndTasks();
+      expect(card.querySelector('[elementtiming="first-text"]')).toBe(firstText);
+      expect(firstText?.isConnected).toBe(true);
+      expect(firstText?.textContent).toContain(kind === "suggestion" ? "Replacement" : "alice");
+
+      view.rerender(draw(snippetTree("Visible note.")));
+      await afterFrameAndTasks();
+      expect(card.querySelector("[data-markdown-preview]")?.textContent).toBe("Visible note.");
+      expect(card.querySelector('[elementtiming="first-text"]')?.textContent).toBe("Visible note.");
+      expect(firstText?.isConnected).toBe(false);
+      expect(card.querySelector("ins")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test.each(["Accept suggestion", "Reject suggestion"])(
+  "%s is held while a write on its card is out: it keeps the focus, says it is busy and sends nothing",
+  async (name) => {
+    const user = userEvent.setup();
+    const actions: string[] = [];
+    const view = renderCard(suggestionThread(), {
+      onAction: (_id, action) => actions.push(action),
+      pendingAction: true,
+    });
+    try {
+      const button = screen.getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAttribute("aria-busy", "true");
+      act(() => button.focus());
+      await user.keyboard("{Enter}");
+      await user.click(button);
+      expect(button).toHaveFocus();
+      expect(actions).toEqual([]);
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("a collapsed suggestion card shows its diff and Accept/Reject, and Accept acts without selecting", async () => {
   const user = userEvent.setup();

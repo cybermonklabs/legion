@@ -59,7 +59,7 @@ func readPatches(ctx context.Context, r *gitx.Repo, m Manifest) error {
 		for line := range bytes.SplitSeq(data, []byte{'\n'}) {
 			if bytes.HasPrefix(line, []byte("diff --git ")) {
 				if section && !indexed {
-					return fmt.Errorf("patches %s: each diff requires a full index line; create it with git diff --full-index", refuse.Path(p))
+					return fmt.Errorf("patches %s: each diff requires a full index line; create it with git diff --full-index --binary", refuse.Path(p))
 				}
 				section, indexed = true, false
 			}
@@ -71,12 +71,12 @@ func readPatches(ctx context.Context, r *gitx.Repo, m Manifest) error {
 			}
 			ids := fullIndex.FindSubmatch(line)
 			if ids == nil || len(ids[1]) != len(base) || len(ids[2]) != len(base) {
-				return fmt.Errorf("patches %s: each index line must name full object IDs; create the diff with git diff --full-index", refuse.Path(p))
+				return fmt.Errorf("patches %s: each index line must name full object IDs; create the diff with git diff --full-index --binary", refuse.Path(p))
 			}
 			indexed = true
 		}
 		if !section || !indexed {
-			return fmt.Errorf("patches %s: each diff requires a full index line; create it with git diff --full-index", refuse.Path(p))
+			return fmt.Errorf("patches %s: each diff requires a full index line; create it with git diff --full-index --binary", refuse.Path(p))
 		}
 	}
 	return nil

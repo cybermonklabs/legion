@@ -31,7 +31,13 @@ import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-r
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
-import { afterTask, OWN_SEND_SIZES, pressDown, rest } from "../../__tests__/inbox-send-fixture";
+import {
+  afterTask,
+  OWN_SEND_SIZES,
+  pressDown,
+  rest,
+  travel,
+} from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -45,7 +51,6 @@ import {
 } from "../../__tests__/list-picks";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
-import { expectSameElements } from "../../__tests__/same-elements";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerArtifactReviews,
@@ -124,6 +129,7 @@ import { answerAskInput } from "./answer-ask";
 import { askCommentRequest } from "./ask-comment";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { answerEntry, answersPage } from "./done-fixture";
+import { DONE_WORDS } from "./done-words";
 import { Inbox } from "./Inbox";
 import {
   FIXTURE_PROJECT_DEFAULT,
@@ -808,6 +814,85 @@ test("the switch's count is the needs-you count, and no number while it is not k
     getInbox.mockRestore();
   }
 });
+
+test("in a window of 1024 to 1279 px, Blocked on you shows You and its count, and More ticks Done while it is open", async () => {
+  const user = userEvent.setup();
+  const restoreWidth = setInboxViewport({ width: 1100 });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+  const { unmount } = renderInbox();
+  try {
+    const blocked = await screen.findByRole("button", {
+      name: /^Blocked on you: 1 item, oldest /,
+    });
+    expect(blocked.textContent).toBe("You 1");
+
+    const bar = blocked.closest<HTMLElement>("[data-control='control-row']");
+    if (bar === null) throw new Error("Blocked on you stands in no bar");
+    await user.click(within(bar).getByRole("button", { name: "More" }));
+    const done = await screen.findByRole("menuitemcheckbox", { name: "Done" });
+    expect(done).toHaveAttribute("aria-checked", "false");
+    await user.click(done);
+    await waitFor(() => expect(done).toHaveAttribute("aria-checked", "true"));
+  } finally {
+    unmount();
+    restoreWidth();
+    getInbox.mockRestore();
+  }
+});
+
+test.each([1024, 1279])(
+  "beside the column at %i px Blocked on you draws its short words at one size, and More ticks Done",
+  async (width) => {
+    const user = userEvent.setup();
+    const restoreViewport = setInboxViewport({ width });
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
+    const listed = Promise.withResolvers<{ pending: CredentialPendingRow[] }>();
+    mocks.getCredentialPending.mockReturnValue(listed.promise);
+    const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+      dispatch_sign_in: false,
+      machine_code_page: false,
+    });
+    const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([]));
+    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(threadsAnswer([]));
+    const { unmount } = renderInbox();
+    const hidden = (control: HTMLElement) =>
+      control.querySelector<HTMLElement>("[aria-hidden='true']");
+    const doneItem = () => screen.getByRole("menuitemcheckbox", { name: "Done" });
+    try {
+      const waiting = await screen.findByRole("button", { name: "Blocked on you" });
+      expect(waiting.textContent).toBe("You");
+      expect(hidden(waiting)).toHaveClass("text-xs", "tabular-nums");
+
+      listed.resolve({ pending: [secretRequest()] });
+      const counted = await screen.findByRole("button", {
+        name: /^Blocked on you: 2 items, oldest /,
+      });
+      expect(counted.textContent).toBe("You 2");
+      expect(hidden(counted)).toHaveClass("text-xs", "tabular-nums");
+
+      const [more] = screen
+        .getAllByRole("button", { name: "More" })
+        .filter((button) => button.getAttribute("data-control") === "more-menu");
+      if (more === undefined) throw new Error("the bar drew no More");
+      await user.click(more);
+      expect(doneItem()).toHaveAttribute("aria-checked", "false");
+      expect(hidden(doneItem())).toHaveTextContent("✓");
+      expect(hidden(doneItem())).toHaveClass("invisible");
+
+      await user.click(doneItem());
+      await waitFor(() => expect(doneItem()).toHaveAttribute("aria-checked", "true"));
+      expect(hidden(doneItem())).toHaveTextContent("✓");
+      expect(hidden(doneItem())).not.toHaveClass("invisible");
+    } finally {
+      unmount();
+      listMyReplies.mockRestore();
+      listMyAnswers.mockRestore();
+      getCredentialCapabilities.mockRestore();
+      getInbox.mockRestore();
+      restoreViewport();
+    }
+  }
+);
 
 test("Blocked on you draws no number after the credential list's first read failed", async () => {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
@@ -2810,25 +2895,42 @@ test("the assignee control's trigger counts a selection of several rather than n
   }
 });
 
-test("the people are read on the assignee control's first open and then kept, never on a render", async () => {
+test("the assignee control reads people on opening and refreshes on reopening, never on ordinary renders", async () => {
   const user = userEvent.setup();
   const rows = filterRows();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const listUsers = mockPeople();
-  const { unmount } = renderInbox();
+  const { queryClient, unmount } = renderInbox();
   try {
     await screen.findByText("Which approach?");
+    expect(listUsers).not.toHaveBeenCalled();
+    await act(async () => {
+      queryClient.setQueryData(
+        ["inbox"],
+        rows.map((row) =>
+          row.id === "ask-mine" ? { ...row, question: "Which approach now?" } : row
+        )
+      );
+    });
+    await screen.findAllByText("Which approach now?");
     expect(listUsers).not.toHaveBeenCalled();
 
     const trigger = await openAssignee(user);
     await screen.findByRole("option", { name: /bob/ });
     expect(listUsers).toHaveBeenCalledTimes(1);
+    const search = screen.getByRole("combobox", { name: "Search people" });
+    await user.type(search, "bo");
+    await user.clear(search);
+    expect(listUsers).toHaveBeenCalledTimes(1);
 
     await user.click(trigger);
+    listUsers.mockResolvedValue([{ login: "alice" }, { login: "bob" }, { login: "bea" }]);
     await user.click(trigger);
-    await screen.findByRole("option", { name: /bob/ });
-    expect(listUsers).toHaveBeenCalledTimes(1);
+    await screen.findByRole("option", { name: /bea/ });
+    expect(listUsers).toHaveBeenCalledTimes(2);
+    await user.type(screen.getByRole("combobox", { name: "Search people" }), "be");
+    expect(listUsers).toHaveBeenCalledTimes(2);
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -3052,6 +3154,548 @@ test.each([
       restoreLayout();
       listMyAnswers.mockRestore();
       listMyReplies.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+// Both of Done's reads answer with no row for the filter. Where one of them failed, Done cannot
+// say that nothing matches, since the page it did not read may hold a match.
+test.each([
+  {
+    answers: "empty",
+    dismissed: "empty",
+    line: "Nothing matches these filters",
+    narrows: "project=CORE",
+    says: true,
+  },
+  {
+    answers: "refused",
+    dismissed: "empty",
+    line: "Nothing matches these filters",
+    narrows: "project=CORE",
+    says: false,
+  },
+  {
+    answers: "empty",
+    dismissed: "refused",
+    line: "Nothing matches these filters",
+    narrows: "project=CORE",
+    says: false,
+  },
+  {
+    answers: "empty",
+    dismissed: "empty",
+    line: "Nothing matches this text",
+    narrows: "q=missing",
+    says: true,
+  },
+  {
+    answers: "refused",
+    dismissed: "empty",
+    line: "Nothing matches this text",
+    narrows: "q=missing",
+    says: false,
+  },
+] as const)(
+  "an empty Done narrowed by $narrows says nothing matches only when it read both: answers $answers, dismissed $dismissed",
+  async ({ answers, dismissed, line, narrows, says }) => {
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
+      if (dismissed === "refused") throw new ApiError(403, { code: "TEST_REFUSED" });
+      return { as_of: "2026-10-12T00:00:00Z", limit: 50, offset: 0, rows: [], total: 0 };
+    });
+    const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => {
+      if (answers === "refused") throw new ApiError(403, { code: "TEST_REFUSED" });
+      return answersPage([]);
+    });
+    const { queryClient, unmount } = renderInbox(`/?show=done&${narrows}`);
+    try {
+      const status = (how: "empty" | "refused") => (how === "refused" ? "error" : "success");
+      await waitFor(() =>
+        expect(queryClient.getQueryState(dismissedThreadsQuery().queryKey)?.status).toBe(
+          status(dismissed)
+        )
+      );
+      await waitFor(() =>
+        expect(queryClient.getQueryState(myAnswersQuery().queryKey)?.status).toBe(status(answers))
+      );
+      const list = await screen.findByTestId("inbox-list");
+      if (says) {
+        await within(list).findByText(line);
+      } else {
+        await screen.findAllByRole("alert");
+        expect(within(list).queryByText(line)).not.toBeInTheDocument();
+        expect(
+          within(list).queryByRole("button", { name: "Clear filters" })
+        ).not.toBeInTheDocument();
+      }
+    } finally {
+      unmount();
+      listMyAnswers.mockRestore();
+      listMyReplies.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+test.each(["answers", "dismissed"] as const)(
+  "a failed Done read of the %s offers Retry, which reads it again and keeps the keyboard's focus off the page",
+  async (failed) => {
+    const user = userEvent.setup();
+    let refuse = true;
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
+      if (failed === "dismissed" && refuse) throw new ApiError(403, { code: "TEST_REFUSED" });
+      return { as_of: "2026-10-12T00:00:00Z", limit: 50, offset: 0, rows: [], total: 0 };
+    });
+    const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => {
+      if (failed === "answers" && refuse) throw new ApiError(403, { code: "TEST_REFUSED" });
+      return answersPage([]);
+    });
+    const read = failed === "answers" ? listMyAnswers : listMyReplies;
+    const { unmount } = renderInbox("/?show=done", { main: true });
+    try {
+      const line = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>(`[data-done-${failed}-failed]`);
+        expect(found).not.toBeNull();
+        return found as HTMLElement;
+      });
+      const retry = within(line).getByRole("button", { name: "Retry" });
+      const reads = read.mock.calls.length;
+      refuse = false;
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(retry.isConnected).toBe(false));
+      await afterFrameAndTasks();
+      expect({
+        alerts: screen.queryAllByRole("alert").length,
+        newMessage: screen.getByRole("button", { name: "New message" }) === document.activeElement,
+        read: read.mock.calls.length > reads,
+      }).toEqual({ alerts: 0, newMessage: true, read: true });
+    } finally {
+      unmount();
+      listMyAnswers.mockRestore();
+      listMyReplies.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+test.each([
+  { answers: "answered", dismissed: "answered", says: true },
+  { answers: "refused", dismissed: "answered", says: false },
+  { answers: "answered", dismissed: "refused", says: false },
+] as const)(
+  "Done's Project list says no project matches only when it read both: answers $answers, dismissed $dismissed",
+  async ({ answers, dismissed, says }) => {
+    const user = userEvent.setup();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
+      if (dismissed === "refused") throw new ApiError(403, { code: "TEST_REFUSED" });
+      return { as_of: "2026-10-12T00:00:00Z", limit: 50, offset: 0, rows: [], total: 0 };
+    });
+    const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => {
+      if (answers === "refused") throw new ApiError(403, { code: "TEST_REFUSED" });
+      return answersPage([]);
+    });
+    const { queryClient, unmount } = renderInbox("/?show=done");
+    try {
+      const status = (how: "answered" | "refused") => (how === "refused" ? "error" : "success");
+      await waitFor(() =>
+        expect(queryClient.getQueryState(dismissedThreadsQuery().queryKey)?.status).toBe(
+          status(dismissed)
+        )
+      );
+      await waitFor(() =>
+        expect(queryClient.getQueryState(myAnswersQuery().queryKey)?.status).toBe(status(answers))
+      );
+      await openFilterFields(user);
+      await user.click(screen.getByRole("button", { name: "Filter by project" }));
+      const listbox = await screen.findByRole("listbox", { name: "Project options" });
+      await user.type(screen.getByRole("combobox", { name: "Search project" }), "KEEP");
+      await waitFor(() => expect(within(listbox).queryAllByRole("option")).toEqual([]));
+      expect(screen.queryByText("No matching project.") !== null).toBe(says);
+    } finally {
+      unmount();
+      listMyAnswers.mockRestore();
+      listMyReplies.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+const PROJECT_ROWS_FAILED = "Could not load every row, so a project may be missing.";
+const PROJECT_ROWS_MORE = "More rows to read, so a project may be missing.";
+
+async function searchProjects(user: UserEvent, text: string): Promise<HTMLElement> {
+  await openFilterFields(user);
+  await user.click(screen.getByRole("button", { name: "Filter by project" }));
+  const listbox = await screen.findByRole("listbox", { name: "Project options" });
+  await user.type(screen.getByRole("combobox", { name: "Search project" }), text);
+  return listbox;
+}
+
+/** That list once its search has matched nothing. */
+async function searchProjectsForNone(user: UserEvent, text: string): Promise<HTMLElement> {
+  const listbox = await searchProjects(user, text);
+  await waitFor(() => expect(within(listbox).queryAllByRole("option")).toEqual([]));
+  return listbox;
+}
+
+function projectNote(): { empty: boolean; failed: boolean; loading: boolean; more: boolean } {
+  const says = (words: string) => screen.queryByText(words) !== null;
+  return {
+    empty: says("No matching project."),
+    failed: says(PROJECT_ROWS_FAILED),
+    loading: says("Loading projects…"),
+    more: says(PROJECT_ROWS_MORE),
+  };
+}
+
+test("the Inbox's Project list, after a refused refresh of the replies, says its rows did not all load, not that no project matches", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getIssue = mockIssueReads();
+  const getComment = mockCommentThreadReads([]);
+  let refuse = false;
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
+    if (refuse) throw new ApiError(403, { code: "TEST_REFUSED" });
+    return threadsAnswer([replyRow("c1")]);
+  });
+  const { queryClient, unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toHaveLength(1));
+    refuse = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey }));
+    await waitFor(() => expect(alertsSaying("Could not load your replies.")).toHaveLength(1));
+    expect(rowIds()).toHaveLength(1);
+    await searchProjectsForNone(user, "REVD");
+    expect(projectNote()).toEqual({ empty: false, failed: true, loading: false, more: false });
+  } finally {
+    unmount();
+    listMyReplies.mockRestore();
+    getComment.mockRestore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Done's Project list, while a page of dismissed threads is out, says more rows are still to read, and lists that page's project once it lands", async () => {
+  const user = userEvent.setup();
+  const nextPage = Promise.withResolvers<MyRepliesResponse>();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getIssue = mockIssueReads();
+  const getComment = mockCommentThreadReads([]);
+  const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([]));
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation((input) => {
+    if (input?.state !== "dismissed") return Promise.resolve(threadsAnswer([]));
+    if (input.cursor === "next") return nextPage.promise;
+    return Promise.resolve({
+      ...threadsAnswer([replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" })]),
+      next_cursor: "next",
+    });
+  });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(address()).toContain("item=reply%3Ac1"));
+    const showMore = screen.queryByRole("button", { name: "Show more" });
+    if (showMore !== null) await user.click(showMore);
+    await waitFor(() =>
+      expect(listMyReplies.mock.calls.some(([input]) => input?.cursor === "next")).toBe(true)
+    );
+    const listbox = await searchProjectsForNone(user, "REVD");
+    expect(projectNote()).toEqual({ empty: false, failed: false, loading: false, more: true });
+    await act(async () =>
+      nextPage.resolve(
+        threadsAnswer([
+          replyRow("r1", {
+            dismissed_at: "2026-10-11T01:00:00Z",
+            issue: { key: "REVD-1", title: "Review" },
+            project: "REVD",
+            ref: "/issues/REVD-1/comments/r1",
+          }),
+        ])
+      )
+    );
+    await within(listbox).findByRole("option", { name: /^REVD/ });
+  } finally {
+    unmount();
+    listMyReplies.mockRestore();
+    listMyAnswers.mockRestore();
+    getComment.mockRestore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test.each(["held", "refused"] as const)(
+  "with the replies' first read %s, the Project list says so where no project matches, and Type, Priority and Urgency still say none matches",
+  async (how) => {
+    const user = userEvent.setup();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(() =>
+      how === "held"
+        ? new Promise<never>(() => {})
+        : Promise.reject(new ApiError(500, { code: "TEST_REFUSED", error: "test refusal" }))
+    );
+    const { queryClient, unmount } = renderInbox();
+    try {
+      await waitFor(() =>
+        expect(queryClient.getQueryState(inboxThreadsQuery().queryKey)?.status).toBe(
+          how === "held" ? "pending" : "error"
+        )
+      );
+      await searchProjectsForNone(user, "REVD");
+      expect(projectNote()).toEqual({
+        empty: false,
+        failed: how === "refused",
+        loading: how === "held",
+        more: false,
+      });
+      await user.keyboard("{Escape}");
+      for (const label of ["type", "priority", "urgency"]) {
+        await user.click(screen.getByRole("button", { name: `Filter by ${label}` }));
+        await user.type(screen.getByRole("combobox", { name: `Search ${label}` }), "zzz");
+        expect(
+          screen.queryByText(`No matching ${label}.`) !== null,
+          `${label}, replies ${how}`
+        ).toBe(true);
+        await user.keyboard("{Escape}");
+      }
+    } finally {
+      unmount();
+      listMyReplies.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+/** The pointer travelling on over the list while it draws rows, as its motion hold hears it
+ *  (`useMotionHold`). Where the list draws no rows it has none to hold. */
+function travelOnRows(): void {
+  if (screen.queryByTestId("inbox-list")?.querySelector("ul") != null) travel();
+}
+
+test("the Inbox's Project list, with the pointer holding the rows the refused refresh left standing, says its rows did not all load", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getIssue = mockIssueReads();
+  const getComment = mockCommentThreadReads([]);
+  let refuse = false;
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
+    if (refuse) throw new ApiError(403, { code: "TEST_REFUSED" });
+    return threadsAnswer([replyRow("c1")]);
+  });
+  const { queryClient, unmount } = renderInbox();
+  let moving: number | undefined;
+  try {
+    await waitFor(() => expect(rowIds()).toHaveLength(1));
+    travel();
+    moving = window.setInterval(travelOnRows, 50);
+    refuse = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey }));
+    await waitFor(() =>
+      expect(queryClient.getQueryState(inboxThreadsQuery().queryKey)?.status).toBe("error")
+    );
+    expect({
+      refusal: alertsSaying("Could not load your replies.").length,
+      rows: rowIds().length,
+    }).toEqual({ refusal: 0, rows: 1 });
+    await searchProjectsForNone(user, "REVD");
+    expect(projectNote()).toEqual({ empty: false, failed: true, loading: false, more: false });
+  } finally {
+    window.clearInterval(moving);
+    unmount();
+    listMyReplies.mockRestore();
+    getComment.mockRestore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Done's Project list, opened from the Inbox while the pointer holds the Inbox's rows, says it is reading Done's", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getIssue = mockIssueReads();
+  const getComment = mockCommentThreadReads([]);
+  const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([]));
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation((input) =>
+    input?.state === "dismissed"
+      ? new Promise<never>(() => {})
+      : Promise.resolve(threadsAnswer([replyRow("c1")]))
+  );
+  const { queryClient, unmount } = renderInbox();
+  let moving: number | undefined;
+  try {
+    await waitFor(() => expect(rowIds()).toHaveLength(1));
+    travel();
+    moving = window.setInterval(travelOnRows, 50);
+    act(() => screen.getByRole("button", { name: DONE_WORDS.name }).focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(address()).toContain("show=done"));
+    await waitFor(() =>
+      expect(queryClient.getQueryState(dismissedThreadsQuery().queryKey)?.status).toBe("pending")
+    );
+    await searchProjectsForNone(user, "REVD");
+    expect(projectNote()).toEqual({ empty: false, failed: false, loading: true, more: false });
+  } finally {
+    window.clearInterval(moving);
+    unmount();
+    listMyReplies.mockRestore();
+    listMyAnswers.mockRestore();
+    getComment.mockRestore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Done's Project list, with the answers read refused while the dismissed read is still out, says its rows did not all load", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listMyAnswers = spyOn(api, "listMyAnswers").mockRejectedValue(
+    new ApiError(403, { code: "TEST_REFUSED" })
+  );
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation((input) =>
+    input?.state === "dismissed" ? new Promise<never>(() => {}) : Promise.resolve(threadsAnswer([]))
+  );
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() =>
+      expect(queryClient.getQueryState(myAnswersQuery().queryKey)?.status).toBe("error")
+    );
+    expect(queryClient.getQueryState(dismissedThreadsQuery().queryKey)?.status).toBe("pending");
+    await searchProjectsForNone(user, "REVD");
+    expect(projectNote()).toEqual({ empty: false, failed: true, loading: false, more: false });
+  } finally {
+    unmount();
+    listMyReplies.mockRestore();
+    listMyAnswers.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("the Project list says the rows are still being read beside the projects it already lists", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk({ id: "ask-1" })]);
+  const getAsk = mockAskReads([issueAsk({ id: "ask-1" })]);
+  const getIssue = mockIssueReads();
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(
+    () => new Promise<never>(() => {})
+  );
+  const { unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    const listbox = await searchProjects(user, "CORE");
+    await within(listbox).findByRole("option", { name: /^CORE/ });
+    expect(projectNote()).toEqual({ empty: false, failed: false, loading: true, more: false });
+  } finally {
+    unmount();
+    listMyReplies.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("Done's Project list says more rows are still to read beside the projects it already lists", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getIssue = mockIssueReads();
+  const getComment = mockCommentThreadReads([]);
+  const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([]));
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation((input) => {
+    if (input?.state !== "dismissed") return Promise.resolve(threadsAnswer([]));
+    return Promise.resolve({
+      ...threadsAnswer([replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z", project: "CORE" })]),
+      next_cursor: "next",
+    });
+  });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(address()).toContain("item=reply%3Ac1"));
+    const listbox = await searchProjects(user, "CORE");
+    await within(listbox).findByRole("option", { name: /^CORE/ });
+    expect(projectNote()).toEqual({ empty: false, failed: false, loading: false, more: true });
+  } finally {
+    unmount();
+    listMyReplies.mockRestore();
+    listMyAnswers.mockRestore();
+    getComment.mockRestore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test.each(["no row", "an answered row"] as const)(
+  "a refused Done read of the dismissed threads with %s says so once, on its own line with Retry",
+  async (shown) => {
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    const getIssue = mockIssueReads();
+    const getAsk = mockAskReads([issueAsk({ id: "ask-1" })]);
+    const listMyAgreements = spyOn(api, "listMyAgreements").mockResolvedValue({
+      limit: 200,
+      offset: 0,
+      rows: [],
+      total: 0,
+    });
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (input) => {
+      if (input?.state === "dismissed") throw new ApiError(403, { code: "TEST_REFUSED" });
+      return threadsAnswer([]);
+    });
+    const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(
+      answersPage(shown === "no row" ? [] : [answerEntry()])
+    );
+    const { unmount } = renderInbox("/?show=done");
+    try {
+      const line = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>("[data-done-dismissed-failed]");
+        expect(found).not.toBeNull();
+        return found as HTMLElement;
+      });
+      if (shown !== "no row") await waitFor(() => expect(address()).toContain("item=ask-1"));
+      await afterFrameAndTasks();
+      expect({
+        replies: alertsSaying("Could not load your replies.").length,
+        retry: within(line).queryByRole("button", { name: "Retry" }) !== null,
+      }).toEqual({ replies: 0, retry: true });
+    } finally {
+      unmount();
+      listMyAnswers.mockRestore();
+      listMyReplies.mockRestore();
+      listMyAgreements.mockRestore();
+      getAsk.mockRestore();
+      getIssue.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
+test.each(["listed", "refused"] as const)(
+  "the assignee list says no person matches only when the people list was read: people %s",
+  async (people) => {
+    const user = userEvent.setup();
+    const rows = filterRows();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const listUsers =
+      people === "listed"
+        ? mockPeople()
+        : spyOn(api, "listUsers").mockRejectedValue(new Error("users unreachable"));
+    const { unmount } = renderInbox("/?assignee=everyone");
+    try {
+      await screen.findByText("Bob's question?");
+      await openAssignee(user);
+      if (people === "refused") await screen.findByText("Could not load the people list.");
+      else await screen.findByRole("option", { name: /^bob/ });
+      await user.type(screen.getByRole("combobox", { name: "Search people" }), "zed");
+      const listbox = screen.getByRole("listbox", { name: "Assignee options" });
+      await waitFor(() => expect(within(listbox).queryAllByRole("option")).toEqual([]));
+      expect(screen.queryByText("No matching person.") !== null).toBe(people === "listed");
+    } finally {
+      unmount();
+      listUsers.mockRestore();
       getAsk.mockRestore();
       getInbox.mockRestore();
     }
@@ -3435,6 +4079,62 @@ test("Assign to me hands the focus on once its write lands", async () => {
   }
 });
 
+test("Assign to me pressed again after a stopped save, from another row, hands the focus on once its write lands", async () => {
+  const narrow = widenToReadingPane();
+  const orphan = (id: string, key: string) =>
+    issueAsk(
+      { id, issue: { assignee: null, key, title: "Unassigned issue" }, issue_key: key },
+      null
+    );
+  const first = orphan("ask-a", "CORE-1");
+  const second = orphan("ask-b", "CORE-2");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([first, second]);
+  const getAsk = mockAskReads([first, second]);
+  const getIssue = mockIssueReads();
+  const patch = answerIssuePatches().mockRejectedValue(
+    new RequestTimeoutError("/api/v1/issues/CORE-1", KEYED_SEND_ATTEMPT_MS)
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  const { queryClient, unmount } = renderInbox("/?item=ask-a&assignee=unassigned");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const button = within(pane).getByRole("button", { name: "Assign CORE-1 to me" });
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    act(() => screen.getByRole("checkbox", { name: /CORE-2/ }).focus());
+    await stopTheLateWrite(queryClient);
+    const attempts = patch.mock.calls.length;
+    expect(selectedIds()).toEqual(["ask-a"]);
+
+    const save = Promise.withResolvers<Issue>();
+    patch.mockReturnValue(save.promise);
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await tick(1_000);
+    expect(patch).toHaveBeenCalledTimes(attempts + 1);
+    expect(button).toHaveFocus();
+
+    const assigned = narrowIssueOf(first, "alice");
+    getInbox.mockResolvedValue([{ ...first, issue: assigned, waiting_on_person: "alice" }, second]);
+    await act(async () => save.resolve(assigned));
+    await tick(2_000);
+    expect(rowIds()).toEqual(["ask-b"]);
+    expect(button).not.toBeInTheDocument();
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+  } finally {
+    realClock();
+    unmount();
+    stopFixup();
+    narrow();
+    patch.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("a refused Assign to me keeps its row under the Unassigned filter, with the reason and a working Retry", async () => {
   const user = userEvent.setup();
   const orphan = issueAsk(
@@ -3711,7 +4411,7 @@ test("Hand to hands the focus on once its write lands", async () => {
     await user.click(more);
     await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
     const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
-    await user.click(await within(picker).findByRole("button", { name: /^bob\b/ }));
+    await user.click(await within(picker).findByRole("option", { name: /^bob\b/ }));
     expect(handAskTo).toHaveBeenCalledTimes(1);
     expect(more).toHaveFocus();
     await afterFrameAndTasks();
@@ -4765,7 +5465,7 @@ function layRowsDown(scrollY: number, above: () => number = () => 0): () => void
       const count = document.querySelectorAll("[data-inbox-row]").length;
       return new DOMRect(0, above() - window.scrollY, 200, count * LAID_ROW_PX);
     }
-    const row = this.matches('[data-inbox-row], input[type="checkbox"]')
+    const row = this.matches('[data-inbox-row], [role="checkbox"]')
       ? this.closest("[data-inbox-row]")
       : null;
     if (row === null) return real.call(this);
@@ -7086,13 +7786,17 @@ test("j and k move the selection down and up the list, the address following eac
     await user.keyboard("k");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     expect(address()).toBe("/?item=ask-a");
+    const ticked = () =>
+      rowIds().filter((row) => markOf(row).getAttribute("aria-checked") === "true");
+    const marked: string[] = [];
     for (const [id, key] of [
       ["ask-a", "k"],
       ["ask-b", "j"],
     ] as const) {
       await user.click(shortRow(id));
       await user.keyboard("x");
-      const marked = rowIds().map((row) => (markOf(row) as HTMLInputElement).checked);
+      marked.push(id);
+      expect(ticked()).toEqual(marked);
       const scroller = screen.getByTestId("inbox-pane-scroller");
       act(() => scroller.focus());
       for (const press of [key, `{Shift>}${key}{/Shift}`]) {
@@ -7100,7 +7804,7 @@ test("j and k move the selection down and up the list, the address following eac
         expect(selectedIds()).toEqual([id]);
         expect(address()).toBe(`/?item=${id}`);
         expect(scroller).toHaveFocus();
-        expect(rowIds().map((row) => (markOf(row) as HTMLInputElement).checked)).toEqual(marked);
+        expect(ticked()).toEqual(marked);
       }
     }
   } finally {
@@ -7234,35 +7938,42 @@ test("a burst selects its landing before the pane and address change", async () 
 test.each([
   { from: "ask-a", key: "j", next: "ask-b" },
   { from: "ask-b", key: "k", next: "ask-a" },
-])("0 selects Other after $key while the next split pane is still pending", async ({ from, key, next }) => {
-  const restoreWidth = setInboxViewport({ width: 1024 });
-  const options = Array.from({ length: 9 }, (_, index) => ({ label: `Window ${index + 1}` }));
-  const rows = [
-    inboxIssue("ask-a", "CORE-1", "Which mirror first?", { options }),
-    inboxIssue("ask-b", "CORE-2", "Which mirror next?", { options }),
-  ];
-  const mocks = [spyOn(api, "getInbox").mockResolvedValue(rows), mockAskReads(rows), mockIssueReads()];
-  const { posted, restore: restoreScheduler } = stubScheduler();
-  const { unmount } = renderInbox(`/?group=none&item=${from}`);
-  try {
-    const pane = within(await screen.findByTestId("inbox-pane"));
-    await pane.findByTestId(`ask-${from}`);
-    act(() => fireEvent.keyDown(document.body, { key }));
-    expect(selectedIds()).toEqual([next]);
-    expect(pane.getByTestId(`ask-${from}`)).toBeTruthy();
-    expect(posted.at(-1)?.signal.aborted).toBe(false);
+])(
+  "0 selects Other after $key while the next split pane is still pending",
+  async ({ from, key, next }) => {
+    const restoreWidth = setInboxViewport({ width: 1024 });
+    const options = Array.from({ length: 9 }, (_, index) => ({ label: `Window ${index + 1}` }));
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", "Which mirror first?", { options }),
+      inboxIssue("ask-b", "CORE-2", "Which mirror next?", { options }),
+    ];
+    const mocks = [
+      spyOn(api, "getInbox").mockResolvedValue(rows),
+      mockAskReads(rows),
+      mockIssueReads(),
+    ];
+    const { posted, restore: restoreScheduler } = stubScheduler();
+    const { unmount } = renderInbox(`/?group=none&item=${from}`);
+    try {
+      const pane = within(await screen.findByTestId("inbox-pane"));
+      await pane.findByTestId(`ask-${from}`);
+      act(() => fireEvent.keyDown(document.body, { key }));
+      expect(selectedIds()).toEqual([next]);
+      expect(pane.getByTestId(`ask-${from}`)).toBeTruthy();
+      expect(posted.at(-1)?.signal.aborted).toBe(false);
 
-    act(() => fireEvent.keyDown(document.body, { key: "0" }));
-    const card = await pane.findByTestId(`ask-${next}`, {}, { timeout: 2000 });
-    expect(within(card).getByRole("radio", { name: "Other" })).toBeChecked();
-    expect(card.querySelector("[data-ask-answer]")).toHaveFocus();
-  } finally {
-    unmount();
-    restoreScheduler();
-    restoreWidth();
-    for (const mock of mocks) mock.mockRestore();
+      act(() => fireEvent.keyDown(document.body, { key: "0" }));
+      const card = await pane.findByTestId(`ask-${next}`, {}, { timeout: 2000 });
+      expect(within(card).getByRole("radio", { name: "Other" })).toBeChecked();
+      expect(card.querySelector("[data-ask-answer]")).toHaveFocus();
+    } finally {
+      unmount();
+      restoreScheduler();
+      restoreWidth();
+      for (const mock of mocks) mock.mockRestore();
+    }
   }
-});
+);
 
 test("pointer Dismiss writes the displayed thread while the next pane has not committed", async () => {
   const narrow = widenToReadingPane();
@@ -7610,9 +8321,7 @@ test("a short row's checkbox marks the row without selecting it or writing the a
 
     await user.click(within(shortRow("ask-b")).getByRole("checkbox"));
     await screen.findByText("1 selected");
-    expect((within(shortRow("ask-b")).getByRole("checkbox") as HTMLInputElement).checked).toBe(
-      true
-    );
+    expect(within(shortRow("ask-b")).getByRole("checkbox")).toBeChecked();
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
   } finally {
@@ -7638,7 +8347,7 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
 
   try {
     await screen.findByTestId("inbox-pane");
-    const mark = within(shortRow("ask-b")).getByRole<HTMLInputElement>("checkbox");
+    const mark = within(shortRow("ask-b")).getByRole("checkbox");
     await user.click(mark);
     await screen.findByText("1 selected");
 
@@ -7651,11 +8360,11 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
     expect(screen.queryByRole("dialog", { name: "View" })).not.toBeInTheDocument();
     await waitFor(() => expect(trigger).toHaveFocus());
     expect(screen.getByText("1 selected")).toBeInTheDocument();
-    expect(mark.checked).toBe(true);
+    expect(mark).toBeChecked();
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByText("1 selected")).not.toBeInTheDocument());
-    expect(mark.checked).toBe(false);
+    expect(mark).not.toBeChecked();
   } finally {
     unmount();
     narrow();
@@ -8828,9 +9537,7 @@ test("the keys act on the selected row and the pane: Enter, 1-9, x, h and Escape
     shortRow("ask-a").focus();
     await user.keyboard("x");
     await screen.findByText("1 selected");
-    expect((within(shortRow("ask-a")).getByRole("checkbox") as HTMLInputElement).checked).toBe(
-      true
-    );
+    expect(within(shortRow("ask-a")).getByRole("checkbox")).toBeChecked();
   } finally {
     unmount();
     narrow();
@@ -8876,9 +9583,8 @@ test("the Inbox's range keys", async () => {
     await user.keyboard("{Shift>}X{/Shift}{Shift>}J{/Shift}{Shift>}K{/Shift}");
     expect(document.activeElement).toBe(document.body);
     expect(screen.queryByRole("toolbar", { name: "Selected rows" })).not.toBeInTheDocument();
-    expect(
-      screen.getAllByRole("checkbox").filter((box) => (box as HTMLInputElement).checked)
-    ).toEqual([]);
+    expect(screen.getAllByRole("checkbox", { checked: false })).toHaveLength(rows.length);
+    expect(screen.queryAllByRole("checkbox", { checked: true })).toEqual([]);
     await user.keyboard("{Shift>}");
     await user.click(markOf("ask-c"));
     await user.keyboard("{/Shift}");
@@ -8886,8 +9592,7 @@ test("the Inbox's range keys", async () => {
     expect(markOf("ask-c")).toHaveFocus();
     expect(
       screen
-        .getAllByRole("checkbox")
-        .filter((box) => (box as HTMLInputElement).checked)
+        .getAllByRole("checkbox", { checked: true })
         .map((box) => box.closest("[data-inbox-row]")?.getAttribute("data-inbox-row"))
     ).toEqual(["ask-c"]);
 
@@ -12122,6 +12827,7 @@ function flowAboveList(): string[] {
   for (const element of document.body.querySelectorAll("*")) {
     if (element === first) break;
     if (first.contains(element) || element.contains(first)) continue;
+    if (element.matches("[data-base-ui-focus-guard], span[aria-owns]")) continue;
     const marks = [...element.attributes]
       .filter((mark) => mark.name.startsWith("data-") || mark.name === "role")
       .map((mark) => `[${mark.name}=${mark.value}]`)
@@ -12142,7 +12848,7 @@ test("on a phone, Inbox options opens its panel over the list, and nothing above
     const panel = screen.getByRole("dialog", { name: "Inbox options" });
     expect(options).toHaveAttribute("aria-expanded", "true");
     expect(options).toHaveAttribute("aria-controls", panel.id);
-    expect(panel.parentElement).toBe(document.body);
+    expect(panel.closest("body > *")).not.toBe(options.closest("body > *"));
     expect(
       panel.compareDocumentPosition(shortRow("ask-a")) & Node.DOCUMENT_POSITION_PRECEDING
     ).toBe(Node.DOCUMENT_POSITION_PRECEDING);
@@ -12275,7 +12981,7 @@ function focusPlace(): string {
   const row = focused.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
   const what = focused.matches("[data-inbox-row]")
     ? "the row"
-    : focused.matches('input[type="checkbox"]')
+    : focused.matches('[role="checkbox"]')
       ? "the mark"
       : (focused.getAttribute("aria-label") ?? focused.tagName);
   return row === undefined ? what : `${what} of ${row}`;
