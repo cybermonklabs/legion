@@ -485,21 +485,128 @@ func TestAStartKeepsTheRowsOfAStopFromBeforeTheLoginsOwnList(t *testing.T) {
 	}
 }
 
+const (
+	recordsAnother  = `insert into nats_login_schema_migrations (version, name, checksum) values (9001, '9001_another_branch.up.sql', repeat('ab', 32))`
+	namesTheRefusal = "9001_another_branch.up.sql"
+)
+
+// requireNotJoined waits past the copy's second question about the other copies, which follows the first after 2
+// seconds.
+func requireNotJoined(t *testing.T, broker *brokerProcess, why string) {
+	t.Helper()
+	broker.AwaitListening(t)
+	testwait.Pause(3 * time.Second)
+	if len(recordsWith(broker.Log(), loginAnswering, nil)) > 0 {
+		t.Errorf("the copy joined the hub %s", why)
+	}
+	if status := statusOf(t, http.MethodGet, "http://"+broker.Addr+"/healthz"); status != http.StatusServiceUnavailable {
+		t.Errorf("GET /healthz = %d %s, want 503", status, why)
+	}
+}
+
 func TestAStartRefusesALoginDatabaseThatRecordsOtherMigrations(t *testing.T) {
 	t.Parallel()
+	for _, row := range []struct {
+		name, before string
+		after        string
+		joins        bool
+	}{
+		{name: "recorded-before-the-start", before: recordsAnother},
+		{name: "recorded-after-no-copy-served", after: recordsAnother, joins: true},
+		{name: "recorded-after-another-copy-served", after: recordsAnother,
+			before: `insert into login_copies (copy, served_at) values ('another', clock_timestamp() + interval '1 hour')`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			loginURL := storetest.URL(t)
+			conn := connectTo(t, loginURL)
+			if _, err := conn.Exec(t.Context(), row.before); err != nil {
+				t.Fatal(err)
+			}
+			held, err := conn.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = held.Rollback(context.WithoutCancel(t.Context())) }()
+			if _, err := held.Exec(t.Context(), `select pg_advisory_xact_lock($1)`, migrationsLock); err != nil {
+				t.Fatal(err)
+			}
+			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+			broker := startBroker(t, brokerOptions{Binary: s.binary, NoWaitForListening: true,
+				Env: append(slices.Clone(s.env), config.NATSLoginDatabaseVariable+"="+loginURL, laterRelease(t, loginChange))})
+			if row.joins {
+				broker.AwaitRecord(t, loginAnswering, nil)
+			} else {
+				requireNotJoined(t, broker, "before its migrations could refuse the database")
+			}
+			if _, err := held.Exec(t.Context(), row.after); err != nil {
+				t.Fatal(err)
+			}
+			if err := held.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "the refused copy to end", broker.Exited)
+			exit, refusals := broker.Cmd.ProcessState.ExitCode(), recordsWith(broker.Log(), "broker: fatal", nil)
+			if exit == 0 || len(refusals) != 1 {
+				t.Fatalf("the start exited %d with %d fatal lines, want a refusal:\n%s", exit, len(refusals), broker.Log())
+			}
+			if refusal := fmt.Sprint(refusals[0]["error"]); !strings.Contains(refusal, "NATS login") || !strings.Contains(refusal, namesTheRefusal) {
+				t.Errorf("the start was refused with %q, want the login's tables and the other migration's name", refusal)
+			}
+		})
+	}
+}
+
+func TestARefusalAfterTheLoginsDatabaseWasAwayEndsNoCopyThatServes(t *testing.T) {
+	t.Parallel()
 	loginURL := storetest.URL(t)
-	conn := connectTo(t, loginURL)
-	if _, err := conn.Exec(t.Context(), `update nats_login_schema_migrations set name = '0001_another_branch.up.sql' where version = 1`); err != nil {
+	if _, err := connectTo(t, loginURL).Exec(t.Context(), recordsAnother); err != nil {
 		t.Fatal(err)
 	}
+	through, address, database := awayFrom(t, loginURL)
 	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
-	exit, out := startRefusedBroker(t, s.binary, append(s.env, config.NATSLoginDatabaseVariable+"="+loginURL))
-	refusals := recordsWith(out, "broker: fatal", nil)
-	if exit == 0 || len(refusals) != 1 {
-		t.Fatalf("the start exited %d with %d fatal lines, want a refusal:\n%s", exit, len(refusals), out)
+	s.start(t, []string{operatorAndDaemon, config.NATSLoginDatabaseVariable + "=" + address, laterRelease(t, loginChange)})
+	through.route(database)
+	testwait.Eventually(t, "the copy to log the refusal", func() bool { return strings.Contains(s.brokers[0].Log(), namesTheRefusal) })
+	testwait.Pause(time.Second)
+	if err := s.connectAccount(t, pathOperator); err != nil {
+		t.Errorf("the hub refused the operator after the login's database came back with another build's migration: %v", err)
 	}
-	if refusal := fmt.Sprint(refusals[0]["error"]); !strings.Contains(refusal, "NATS login") || !strings.Contains(refusal, "0001_another_branch.up.sql") {
-		t.Errorf("the start was refused with %q, want the login's tables and the other migration's name", refusal)
+	s.requireSecretReleased(t, "example-host")
+}
+
+func TestACopyThatMakesTheTableOfTheCopiesDoesNotTakeItselfForTheOnlyOne(t *testing.T) {
+	t.Parallel()
+	loginURL := storetest.DatabaseURL(t)
+	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+	release, settings := s.binary, []string{offersNative, startsOnNative, operatorAndDaemon, config.NATSLoginDatabaseVariable + "=" + loginURL}
+	s.binary = releaseBefore(t)
+	s.start(t, settings)
+	p := s.session(t, "ses_during")
+	p.requireAdmittedOn(t, "native")
+
+	held, err := connectTo(t, loginURL).Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := held.Exec(t.Context(), `select from session_path_changes`); err != nil {
+		t.Fatal(err)
+	}
+	broker := startBroker(t, brokerOptions{Binary: release, NoWaitForListening: true,
+		Env: slices.Concat(s.env, settings, []string{laterRelease(t, loginChange)})})
+	watch := connectTo(t, loginURL)
+	testwait.Eventually(t, "the new copy to make the table of the copies", func() bool {
+		return countRows(t, watch, `select count(*) from nats_login_schema_migrations where version = 4`) == 1
+	})
+	requireNotJoined(t, broker, "while a copy of the release before serves, which never writes into the new table")
+	p.requireAdmittedOn(t, "native")
+	if err := held.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	broker.AwaitRecord(t, loginAnswering, nil)
+	if !loginChange.made(t, watch) {
+		t.Error("the new copy joined the hub before it had changed the tables")
 	}
 }
 
