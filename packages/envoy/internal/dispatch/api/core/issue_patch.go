@@ -791,7 +791,15 @@ func (s *Server) PrepareIssueWrite(
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
+	var rankOrdersBefore rankOrders
 	if call.outageEnd != nil {
+		blockers, err := readAdmissionBlockerKeys(ctx, tx, key)
+		if err != nil {
+			return IssueWriteResult{}, err
+		}
+		if rankOrdersBefore, err = s.LockRankOrders(ctx, tx, append(blockers, key), actor, call.outageEnd.project); err != nil {
+			return IssueWriteResult{}, err
+		}
 		replayed, err := call.outageEnd.prepare(ctx, tx, key)
 		if err != nil {
 			return IssueWriteResult{}, err
@@ -1104,8 +1112,7 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	var rankOrdersBefore rankOrders
-	if statusChanged || input.Rank != nil || restoreRank || priorityProvided || parentChanged || waitsProvided || linksMoved || len(above.moves) > 0 {
+	if call.outageEnd == nil && (statusChanged || input.Rank != nil || restoreRank || priorityProvided || parentChanged || waitsProvided || linksMoved || len(above.moves) > 0) {
 		seeds := slices.Concat([]string{key}, before.BlockedBy, targets.targets, above.keys())
 		for _, position := range rankPlaced.Rewritten {
 			seeds = append(seeds, position.Key)
