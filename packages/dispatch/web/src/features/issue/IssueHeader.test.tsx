@@ -1371,6 +1371,7 @@ test.each([
       await afterFrameAndTasks();
       expect(box).toHaveFocus();
       expect(box).toHaveAttribute("aria-disabled", "true");
+      expect(box).toHaveAttribute("tabindex", "-1");
       await view.user.keyboard("9{Enter}");
       expect(box).toHaveValue(value);
       expect(view.patch).not.toHaveBeenCalled();
@@ -1378,6 +1379,41 @@ test.each([
       expect(box).not.toBeInTheDocument();
     } finally {
       stopFocusFixup();
+      await view.finish();
+    }
+  }
+);
+
+test.each([
+  ["Message route", "Messages default to no route", "role:a", "Save route"],
+  ["Parent", "None, set parent issue", "CORE-2", "Save parent"],
+])(
+  "Tab passes %s, open while the issue is closed, and stops at it while the issue is open",
+  async (field, opener, value, saveName) => {
+    const view = renderHeldPatch();
+    try {
+      await openIssueDetails(view.user);
+      await view.user.click(view.q.getByRole("button", { name: opener }));
+      const box = view.q.getByRole("textbox", { name: field });
+      await view.user.type(box, value);
+      const save = view.q.getByRole("button", { name: saveName });
+      await view.user.tab();
+      expect(save).toHaveFocus();
+      await view.user.tab({ shift: true });
+      expect(box).toHaveFocus();
+
+      await view.user.tab();
+      view.rerender(<Header shown={closedIssue} state={unpinnedState} />);
+      expect(save).toHaveFocus();
+      await view.user.tab({ shift: true });
+      const passedTo = document.activeElement;
+      expect(passedTo === box).toBe(false);
+      expect(
+        box.compareDocumentPosition(passedTo as Node) & Node.DOCUMENT_POSITION_PRECEDING
+      ).toBeGreaterThan(0);
+      await view.user.tab();
+      expect(save).toHaveFocus();
+    } finally {
       await view.finish();
     }
   }

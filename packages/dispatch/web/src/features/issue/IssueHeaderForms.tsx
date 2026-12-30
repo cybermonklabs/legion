@@ -111,6 +111,7 @@ export function IssueRouteForm({
             }}
             placeholder="role:legion-controller-core"
             ref={input}
+            tabIndex={isClosed ? -1 : undefined}
             value={drafts.route}
           />
         </Field>
@@ -162,6 +163,7 @@ export function IssueParentForm({
             }}
             placeholder={`${project}-12`}
             ref={input}
+            tabIndex={isClosed ? -1 : undefined}
             value={drafts.parent}
           />
         </Field>
