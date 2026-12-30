@@ -652,11 +652,14 @@ test.each(olderFiles)(
   },
 )
 
-test.each(olderFiles)(
-  "Codex takes its mail where the earlier release's %s is damaged",
-  async (older) => {
+test.each([
+  ...olderFiles.map((older) => [older, "is damaged", "{"] as const),
+  ["list of attempts", "names one without its number", '{"handled":["an-attempt"]}'],
+] as const)(
+  "Codex takes its mail where the earlier release's %s %s",
+  async (older, _, damage) => {
     const { run, journal, shown, file } = await shownBeforeUpgrade(older)
-    writeFileSync(file, "{")
+    writeFileSync(file, damage)
     await run.start(journal)
     expect(run.subscribed()).toBe(true)
     expect(await run.relay(shown)).toBe("done")

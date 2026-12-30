@@ -313,6 +313,7 @@ export interface QueueRun {
 export interface RelayedFrame {
   readonly subject: string
   readonly payload: string
+  readonly scopeSubject?: string
   readonly storedAt?: string
   readonly seq?: number
   readonly delivered?: number

@@ -210,7 +210,8 @@ export function codexWhereabouts(places: CodexPlaces): CodexWhereabouts {
 
   const isTurnOpen = async (look: Look, { thread, turn, held }: GivenTrace): Promise<boolean> => {
     if (turn?.state !== "running") return false
-    const by = thread === look.thread ? undefined : held?.process
+    const isCurrent = thread === look.thread && look.before === Infinity
+    const by = isCurrent ? undefined : held?.process
     if (by !== undefined && (await codexThreadGone(stateDirectory, thread, by))) return false
     const { pid } = by ?? places.process()
     const started = await processStartTime(pid)

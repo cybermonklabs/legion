@@ -347,6 +347,7 @@ interface ChannelNotificationOf<Block> {
   readonly carried?: string
   readonly inputUuid?: string
   readonly repeats?: string
+  readonly cameByMove?: true
 }
 
 export type ChannelNotification = ChannelNotificationOf<ModContentBlock>

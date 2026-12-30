@@ -4,6 +4,7 @@ import { personIdentity, takeOverClaudeRecords } from "../claude-record-takeover
 import { firstAttempts, readUserTurnState, userTurnStateFile } from "../user-turn-state"
 import type { CodexHostRecords, CodexQueueRun } from "./codex-host-records"
 import { codexInboxDirectory, sentRuns } from "./codex-inbox"
+import type { CodexSourceReads } from "./codex-source-reads"
 
 export interface CodexTakeoverOptions {
   readonly binding: Binding
@@ -17,6 +18,7 @@ async function earlierRuns(
   threads: readonly string[],
   sources: readonly string[],
   stateDirectory: string,
+  { read }: CodexSourceReads,
 ): Promise<readonly CodexQueueRun[]> {
   const { sessionId } = binding
   const { handled } = await readUserTurnState(userTurnStateFile(stateDirectory, sessionId))
@@ -46,7 +48,11 @@ async function earlierRuns(
     )
   const runs = await Promise.all([
     ...threads.map((thread) => runsOf(thread, sessionId)),
-    ...sources.map((source) => runsOf(source, source)),
+    ...sources.map(
+      async (source) =>
+        (await read(`the queue history of Codex thread ${source}`, () => runsOf(source, source))) ??
+        [],
+    ),
   ])
   return runs.flat()
 }
@@ -59,7 +65,13 @@ export async function takeOverCodexRecords(
     const threads = await records.nameThread()
     if (threads.kind !== "found") return threads
     const sources = await records.sourceThreads()
-    const runs = await earlierRuns(binding, threads.value, sources, stateDirectory)
+    const runs = await earlierRuns(
+      binding,
+      threads.value,
+      sources,
+      stateDirectory,
+      records.sourceReads,
+    )
     const opened = await takeOverClaudeRecords({
       ...options,
       records: {

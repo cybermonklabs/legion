@@ -94,6 +94,7 @@ export type NoDisplayOutcome =
       readonly shown: false;
       readonly reason: string;
       readonly knownToDispatch?: true | undefined;
+      readonly heldElsewhere?: true | undefined;
     }
   | { readonly kind: "stop-not-known"; readonly shown: false; readonly answer: DispatchAnswer };
 export type LegacyEvidence =
@@ -451,6 +452,7 @@ const answerOutcomes = [
         shown: z.literal(false),
         reason: z.string(),
         knownToDispatch: z.literal(true).optional(),
+        heldElsewhere: z.literal(true).optional(),
       })
       .passthrough()
   ),

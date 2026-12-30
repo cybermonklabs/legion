@@ -276,7 +276,11 @@ function listenerCopy({ payload, subject }: RelayedFrame, { thread }: Rollout): 
           dedupe_key: `envoy.role.forward.publish.${item.event_id}`,
           kept_at: item.issued_at + 1_000,
         }
-  return { subject: legacyAgentSubject(thread), payload: JSON.stringify({ ...item, ...copied }) }
+  return {
+    subject: legacyAgentSubject(thread),
+    payload: JSON.stringify({ ...item, ...copied }),
+    ...(item.topic === subject ? { scopeSubject: subject } : {}),
+  }
 }
 
 async function sentUntilTaken(run: Conversation, frame: RelayedFrame): Promise<Fate> {
@@ -317,6 +321,58 @@ test("with a role, a card that waits in the queue of an interrupted thread stays
     waitsInFirst: true,
   })
 })
+
+async function backAfterAPost(hasRole: boolean) {
+  const run = openConversation(FIRST, { follows: [ISSUE_MESSAGE_TOPIC] })
+  const first = run.rollout({ made: 1 })
+  const next = run.rollout({ thread: NEXT, made: 2 })
+  const serves = (journal: Rollout): Promise<boolean> =>
+    hasRole
+      ? holdsRole(run, journal)
+      : run.until("the session to register", () => run.subscribed(journal.thread))
+  await (hasRole ? startWithRole(run, first) : run.start(first))
+  await serves(first)
+  await run.record(next)
+  await serves(next)
+  const post = run.topicPost("evt-post", "to each session that follows")
+  const sent = run.send(post)
+  const queued = await run.nextRun()
+  queued.end()
+  queued.take()
+  next.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the answer for the left session", () => sent.answers().includes("done"))
+
+  expect(await run.prompt(first, "user")).toBe(FIRST)
+  await serves(first)
+  return { run, post }
+}
+
+test.each([
+  ["without a role", false],
+  ["with a role that moves", true],
+] as const)(
+  "after a /resume %s, a post on a topic that both sessions follow shows in the second one too",
+  async (_, hasRole) => {
+    const { run, post } = await backAfterAPost(hasRole)
+    expect(await run.relay(post)).toBe("queued")
+    expect(await run.relay(post)).toBe("done")
+  },
+)
+
+test.each(["after", "beside"] as const)(
+  "a role's copy that the left session showed does not hide the session's own copy, which comes %s it",
+  async (order) => {
+    const { run, post } = await backAfterAPost(true)
+    const topic = `${ROLE_TOPIC_PREFIX}${ROLE}`
+    const payload = JSON.stringify({ ...JSON.parse(post.payload), topic })
+    const sent = run.send({ subject: topic, payload })
+    const isAnswered = (): boolean => sent.answers().includes("done")
+    if (order === "after") await run.until("the answer for the role's copy", isAnswered)
+    expect(await run.relay(post)).toBe("queued")
+    await run.until("the answer for the role's copy", isAnswered)
+    expect(run.queuedRuns()).toBe(2)
+  },
+)
 
 const RELEASES = ["this release", "the release before it"] as const
 

@@ -21,6 +21,7 @@ import {
   repeatLineConformance,
 } from "@legion/envoy-client/test/host-records-conformance"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import { fitArgument } from "../src/codex/codex-cli"
 import {
   type CodexHostRecords,
@@ -37,6 +38,7 @@ import {
 } from "../src/codex/codex-inbox"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { ancestorRollout } from "../src/codex/codex-rollouts"
+import { type CodexSourceReads, codexSourceReads } from "../src/codex/codex-source-reads"
 import { findTranscripts } from "../src/codex/codex-transcript"
 import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
 import { blockedPaths } from "./blocked-paths"
@@ -69,7 +71,11 @@ function homes(now: () => number = () => 3) {
   const home = join(root, "codex-home")
   const state = join(root, "plugin-data")
   for (const directory of [home, state]) mkdirSync(directory)
-  const open = (thread: string, transcriptPath?: () => string | null): CodexHostRecords => {
+  const open = (
+    thread: string,
+    transcriptPath?: () => string | null,
+    sourceReads?: CodexSourceReads,
+  ): CodexHostRecords => {
     const records = createCodexHostRecords({
       binding: { sessionId: thread, journalId: thread },
       codexHome: home,
@@ -77,6 +83,7 @@ function homes(now: () => number = () => 3) {
       steps: hostFileSteps(),
       now,
       ...(transcriptPath === undefined ? {} : { transcriptPath }),
+      ...(sourceReads === undefined ? {} : { sourceReads }),
     })
     stores.push(records)
     return records
@@ -557,6 +564,61 @@ test.each(Object.keys(BAD_ANCESTORS))(
     expect(row.kind).toBe("unavailable")
   },
 )
+
+test("a fork goes on without a rollout behind it that stays unreadable for the limit, and says so once", async () => {
+  const { home, open } = homes()
+  const source = writeRollout(home, { thread: THREAD, made: 1 })
+  writeRollout(home, { thread: FORK, made: 2, base: source.here(), forkedFrom: THREAD })
+  rmSync(source.path)
+  mkdirSync(source.path)
+  const told: string[] = []
+  const records = open(
+    FORK,
+    undefined,
+    codexSourceReads(50, (text) => told.push(text)),
+  )
+  const binding = { sessionId: FORK, journalId: FORK }
+  const row = async () => (await records.findRow(binding, mail(FORK, "the build is green"))).kind
+  const sources = () => records.sourceThreads().catch(() => "unavailable" as const)
+  expect([await row(), await sources(), told]).toEqual(["unavailable", "unavailable", []])
+
+  await until("the end of the limit", async () => (await row()) === "absent")
+  await until("the end of the limit for its sources", async () => Array.isArray(await sources()))
+  expect([await row(), await sources()]).toEqual(["absent", [THREAD]])
+  expect(found(await records.takenLines()).unread).toEqual([Infinity])
+  expect(told).toEqual([expect.stringContaining(THREAD), expect.stringContaining(THREAD)])
+})
+
+test("while the session's record cannot be read, no answer comes from its rollouts alone", async () => {
+  const { home, state, open } = homes()
+  const records = open(THREAD)
+  const words = "the build is green"
+  const card = found(await records.prepareCard(mail(THREAD, words), cardOf(words)))
+  writeRollout(home, { thread: THREAD, made: 1 }).append(...inputRows(card))
+  const kinds = async () => [
+    (await records.takenLines()).kind,
+    (await records.listLegacyRows()).kind,
+  ]
+  const disk = blockedPaths()
+  disk.block(codexHostRecordsFile(state, THREAD))
+  expect(await kinds()).toEqual(["unavailable", "unavailable"])
+  disk.release()
+  expect(await kinds()).toEqual(["found", "found"])
+})
+
+test("a stray file beside the inboxes keeps no hook's row from being read", async () => {
+  const { home, state, open } = homes()
+  const records = open(THREAD)
+  const words = "the build is green"
+  const card = found(await records.prepareCard(mail(THREAD, words), cardOf(words)))
+  const context = inboxContext([{ content: card }])
+  writeRollout(home, { thread: THREAD, made: 1 }).append(hookContextRow(context))
+  const inboxes = dirname(codexInboxDirectory(state, THREAD))
+  mkdirSync(inboxes)
+  writeFileSync(join(inboxes, "stray"), "")
+  const binding = { sessionId: THREAD, journalId: THREAD }
+  expect((await records.findRow(binding, mail(THREAD, words))).kind).toBe("found")
+})
 
 test("every rollout of a thread is found, oldest first, with one made after an earlier look", async () => {
   const { home } = homes()
