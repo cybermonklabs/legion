@@ -349,7 +349,6 @@ func newReadCacheServiceOnClock(t *testing.T, database *store.Store, persistence
 		Identity:    headerIdentity(database),
 		Origins:     testOrigins,
 		Settle:      time.Hour,
-		TestHooks:   true,
 		Clock:       serviceClock,
 	})
 	testcleanup.Add(t, func() {
