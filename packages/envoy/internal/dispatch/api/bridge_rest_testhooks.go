@@ -54,6 +54,8 @@ var CompressAnswersForTest = compressAnswers
 
 type CompressingWriterForTest = compressingWriter
 
+var DecodeDelegatedBodyForTest = decodeDelegatedBody
+
 var DeniedStepForTest = deniedStep
 
 var DispatchLinkForTest = dispatchLink
@@ -257,6 +259,8 @@ type TypedWriterForTest = typedWriter
 var UnreadableTargetStepForTest = unreadableTargetStep
 
 var V2DecoderReadBodyForTest = (*v2Decoder).readBody
+
+var V2DecoderReadJSONBytesForTest = (*v2Decoder).readJSONBytes
 
 var ValidateCLIMetadataForTest = validateCLIMetadata
 
