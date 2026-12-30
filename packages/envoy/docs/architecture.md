@@ -1122,7 +1122,7 @@ A new run of the same relay counts none, so a reconnect to the same listener cou
 - `other`: a kind outside the list.
 
 A `machine` mark takes precedence over a `binding` judgment, so one start counts one kind.
-The bind's read of the durable (`readListenerDurable`) found another holder when it answered push-bound with a deliver subject other than the one this process subscribes on; at the start of a term, before the process subscribes, any push binding is another holder's, unless the lease record that the term replaced was this process's own and the durable has the subject and the settings of its earlier bind.
+The bind's read of the durable (`readListenerDurable`) found another holder when it answered push-bound with a deliver subject other than the one this process subscribes on; at the start of a term, before the process subscribes, any push binding is another holder's, unless the process holds the lease, has bound before, and since that bind has met no lease record that was gone, unreadable or another process's: then a binding with the subject and the settings of that bind is its own.
 An "already bound" refusal alone is no such evidence, since this process's own earlier attempt can cause it, and the first read of one acquisition that found a holder stands through that acquisition's retries.
 The process's start is the timestamp of the stream info answer the listener reads after it connects and before `/v1` opens (`jetstream.StreamInfo.TimeStamp`): the server's clock, never the operating system's.
 
@@ -1614,7 +1614,7 @@ A purge stores each consumer's acknowledgement floor at the stream's first seque
 
 ### Consumers and restarts
 
-`envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer (`bus.ErrSessionConsumerNotFound`, in `sessionRelays.looked` or at the pull after it) and that have not registered since, and `envoy_session_consumer_missing_total` counts each session that enters the gauge.
+`envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer (`bus.ErrSessionConsumerNotFound`, in `sessionRelays.looked`) and that have not registered since, and `envoy_session_consumer_missing_total` counts each session that enters the gauge.
 
 A relay that finds no consumer looks again 1, 3, 7, 15 and 30 s later (`lookAgain`), and pauses until the session's next registration only when the last look finds none.
 Another listener's restart may have deleted the consumer and not made it again yet.
