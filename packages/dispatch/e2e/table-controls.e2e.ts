@@ -1855,6 +1855,33 @@ test("the Artifacts tab's words round-trip through ?q=, a reload, a link and Bac
   const filter = control(controlRow(main), CONTROL.searchBox);
   const q = () => new URL(page.url()).searchParams.get("q");
 
+  for (let run = 1; run <= 60; run += 1) {
+    const words = `run ${run} a&b`;
+    await filter.fill(words);
+    const filled = performance.now();
+    const at = q();
+    const inside = await page.evaluate(() => new URLSearchParams(location.search).get("q"));
+    while (q() !== words && performance.now() - filled < 5_000)
+      await new Promise((done) => setImmediate(done));
+    if (at !== words || inside !== words || run % 20 === 0)
+      console.log(`PROBE-ADDRESS ${run}: page.url() at once ${JSON.stringify(at)}, the page itself ${JSON.stringify(inside)}, page.url() right after ${(performance.now() - filled).toFixed(1)} ms`);
+  }
+  for (const plant of ["late", "never"] as const) {
+    await page.evaluate((how) => {
+      const real = History.prototype.replaceState;
+      const held = window as unknown as { __real?: typeof real };
+      held.__real ??= real;
+      history.replaceState = (...given) => {
+        if (how === "late") setTimeout(() => held.__real?.apply(history, given), 300);
+      };
+    }, plant);
+    const words = `planted ${plant}`;
+    await filter.fill(words);
+    const old = q() === words;
+    const polled = await expect.poll(q, { timeout: 3_000 }).toBe(words).then(() => true, () => false);
+    console.log(`PROBE-ADDRESS planted ${plant}: one read passes ${old}, the poll passes ${polled}`);
+  }
+  await page.reload();
   await filter.fill("lan");
   await expect(rows, "lan narrows to the plan").toHaveCount(1);
   expect(q(), "the typed words in ?q=").toBe("lan");
