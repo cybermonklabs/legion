@@ -19,20 +19,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
-
-func TestTaskSnapshotCallbackAcceptsOnlyTheSnapshot(t *testing.T) {
-	t.Parallel()
-	var queue taskIssueQueue
-	if _, ok := any(queue.apply).(func(context.Context, dispatch.WorkflowSnapshot) error); !ok {
-		t.Errorf("snapshot callback type = %T, want func(context.Context, dispatch.WorkflowSnapshot) error", queue.apply)
-	}
-}
 
 func TestTaskIssueQueueOrdersAWhileTheSameReceiverRunsB(t *testing.T) {
 	t.Parallel()
@@ -473,7 +466,38 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 	if err := stream.DeleteMsg(ctx, seq); err != nil {
 		t.Fatal(err)
 	}
+	releaseRosterIssue := make(chan struct{})
+	held, err := queue.engine.Offer(ctx, engine.Task{
+		Name: "hold the recovered issue before its snapshot",
+		Keys: []engine.Key{engine.Issue(issue)},
+		Root: engine.NoTree(),
+		Open: func(ctx context.Context) error {
+			select {
+			case <-releaseRosterIssue:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}, nil)
+	if err != nil || !held {
+		t.Fatalf("hold the issue key for the gap recovery: accepted %t, error %v", held, err)
+	}
 	proxy.Restore()
+	var rosterHint intake.IssueHint
+	testwait.WithinPolling(t, taskCutoverObservation, testwait.Poll, "the roster to queue a read for the recovered issue", func() bool {
+		queue.mu.Lock()
+		defer queue.mu.Unlock()
+		if pending := queue.issues[issue]; pending != nil && pending.reload != nil {
+			rosterHint = pending.reload.hint
+			return true
+		}
+		return false
+	})
+	if rosterHint.Issue != issue || !rosterHint.Reload || rosterHint.Event != 0 {
+		t.Fatalf("gap recovery queued %+v, want a roster reload of %s with event ID 0", rosterHint, issue)
+	}
+	close(releaseRosterIssue)
 	snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "the current issue after the stream gap", "only relisting on reconnect can find the suppressed change", applied)
 	if snapshot.Issue != issue || snapshot.Revision != missing.Seq {
 		t.Fatalf("gap recovery applied %s at revision %d, want %s at revision %d from the roster", snapshot.Issue, snapshot.Revision, issue, missing.Seq)
