@@ -210,12 +210,10 @@ else
         version=${latest%.*}.$((${latest##*.} + 1))
       fi
     elif jq -e '.error.code == "E404"' >/dev/null <<< "$latest"; then
-      if [ "$previous" = 0.0.0 ]; then
-        printf 'release-plan.sh: %s is not on npm and has no prior release; skipping\n' "$name" >&2
-        skip_release false
+      if [ -n "$content_decision" ] && [ "$previous" != 0.0.0 ]; then
+        printf 'release-plan.sh: %s returned E404 but has prior release %s; refusing to plan\n' "$name" "$previous" >&2
+        exit 1
       fi
-      printf 'release-plan.sh: %s returned E404 but has prior release %s; refusing to plan\n' "$name" "$previous" >&2
-      exit 1
     else
       printf 'Could not read npm version for %s.\n' "$name" >&2
       exit 1
