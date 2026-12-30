@@ -58,7 +58,7 @@ func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (iss
 					applied.queued++
 				}
 			}
-			restore := action.Satisfied && i == len(actions)-1 && state.CurrentHash != nil && *action.Hash == *state.CurrentHash
+			restore := action.Satisfied && i >= 0
 			writes.Queue(enqueueIssue, key, body, *action.Hash, writtenAt, xid, action.Outcome, action.Satisfied, restore)
 			notify = notify || !action.Satisfied
 		}
