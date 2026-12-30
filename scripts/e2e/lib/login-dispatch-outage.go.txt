@@ -202,6 +202,7 @@ func newOutage(t *testing.T, loss string) *outage {
 		client.UseClock(func() time.Time { return s.clock.Now().Add(time.Duration(o.answersAged.Load())) })
 		client.Keep(kept, slog.Default().With("service", s.name), registry)
 		s.paths.withDispatch(settings, client)
+		member, each := s.paths.memberKinds()
 		scraped := httptest.NewServer(registry.Handler())
 		t.Cleanup(scraped.Close)
 		s.metrics = strings.TrimPrefix(scraped.URL, "http://")
@@ -216,7 +217,7 @@ func newOutage(t *testing.T, loss string) *outage {
 			"limited":   limited,
 			"colleague": colleague,
 		}, natscallout.Deps{
-			Clock: s.clock, Member: s.paths.member, Metrics: natscallout.NewMetrics(registry),
+			Clock: s.clock, Member: member, EachMember: each, Metrics: natscallout.NewMetrics(registry),
 			ServiceToken: func(context.Context, string) (identity.Caller, error) {
 				return identity.Caller{Account: platform, IssuedAt: s.clock.Now(), Expiry: s.clock.Now().Add(outageTokenLasts)}, nil
 			},

@@ -415,6 +415,7 @@ func TestLoginSizeCountsTheKindOfAPerson(t *testing.T) {
 	withoutDispatch := atAnyStep(r.measured(t, settings))[session]
 	r.session.answer.Person, r.session.answer.Service = "person@example.com", ""
 	r.deps.Introspect = introspector(r.session)
+	r.deps.EachMember = true
 	r.deps.Member = func(context.Context, string) (rights.Member, error) { return rights.MemberLimited, nil }
 	longest := 0
 	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {

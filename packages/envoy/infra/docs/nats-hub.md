@@ -665,6 +665,9 @@ Four settings of the broker, all of them optional:
 A copy of the broker without `BROKER_NATS_URLS` takes the four settings too, for the tokens that it gives out.
 Each copy that gives out tokens needs the same four values and the same `BROKER_NATS_LOGIN_DATABASE_URL`.
 Otherwise two copies tell one session different paths, and a copy at the hub that offers `native` refuses an actor that was told `legacy`.
+A copy without `BROKER_NATS_URLS` that a listener asks also needs `BROKER_NATS_ACCESS_LIST_KEYS`, with the two `BROKER_PROJECT_ACCESS_*` settings.
+Without them it lets a listener serve somebody whom Dispatch's list refuses.
+Set the keys there after the copies at the hub have applied a list: until then such a copy, like one at the hub, stores no path for a person's new session.
 A key, an account or an audience of the hub's logins without `BROKER_NATS_URLS` still stops the start.
 
 This release has no rights for a session on `native`. So a broker with `legacy,native` does not
@@ -780,10 +783,11 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
 2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
    The login's own database is restored into a new instance, once the old one is closed. Each pod that
    reaches the hub or gives out tokens gets the new address together with `restore`, never before it.
-   Once the restored database serves, one of these copies marks it and logs
+   Once the restored database serves, one of the copies at the hub marks it and logs
    `people: the login's database counts as restored, so no access list in it counts until Dispatch has answered again`.
    Wait for that line, with a time after the restore.
-   If none comes within a minute, restart one of them, still with `restore`: a copy also marks the database at its start.
+   If none comes within a minute, restart one of them, still with `restore`: a copy at the hub also marks the database at its start.
+   A copy without `BROKER_NATS_URLS` marks none, with the keys of Dispatch's list or without them.
    Then set the row of the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
    `row_exists`, and that row stands. A stop that was held when the backup was taken is
    `held` again under its own hold id, and ends in the ordinary way

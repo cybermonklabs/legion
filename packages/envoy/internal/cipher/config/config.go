@@ -1286,9 +1286,12 @@ type Config struct {
 	// values, since a new session's token names a path before the hub has stored one.
 	// BROKER_NATS_ACCESS_LIST_KEYS lists Dispatch's P-256 public keys, each the standard base64 of
 	// its PKIX DER bytes, parted by commas or whitespace. During rotation list both public keys.
-	// It needs BROKER_PROJECT_ACCESS_URL, BROKER_PROJECT_ACCESS_TOKEN_FILE and the NATS auth
-	// service. Unset, no Dispatch access list is configured. Set, admission requires the applied
-	// signed list in the login database. A failed source read never disables that requirement.
+	// It needs BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE. Unset, no Dispatch
+	// access list is configured. Set, admission requires the applied signed list in the login
+	// database. A failed source read never disables that requirement. A broker without
+	// BROKER_NATS_URLS takes the keys too, and needs them where a listener asks it: it judges the
+	// listener's question by the list that the brokers at the hub apply, and never asks Dispatch
+	// for one. Without the keys it lets the listener serve somebody whom that list refuses.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the

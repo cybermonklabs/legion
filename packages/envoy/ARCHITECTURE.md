@@ -914,7 +914,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An answer that no write kept stands there over an older kept one, and without either the sign-in is refused and tried again, never judged as a limited member's.
   Every other reader of the member kind (`MemberKind`) serves a kept full alone.
   Old stored facts without a kind are compared as a full member's, but a personless session has no member kind to lose.
-  Every admitted person's connection carries its own keyed member label, on either mail path; a connection from an older login has none.
+  The broker can ask for a kind wherever Dispatch's address for access is set, but the sign-in at the hub (`natscallout.Deps.EachMember`) and the check of a token for a listener ask only where the applied list judges.
+  A broker that has the list's keys and could not ask, or whose sign-in would not, refuses its start (`checkJudges` in `cmd/cipherd`), since the sign-in reads each session's right without a check for a missing one.
+  A broker without a hub judges a listener's question (`sessionpath.Store.Serves`) by the same applied list and the same kind as the sign-in at the hub, where it has the keys, and only reads the list.
+  There every admitted person's connection carries its own keyed member label, on either mail path; a connection from an older login has none.
   A personless session carries no member label.
   A token that names no person can still be judged by a person's hold: the operator's of its machine login, or that of the person whose enrolled key let a machine write under their session name.
   The introspection carries that person inside the broker's process alone.
@@ -925,7 +928,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It asks through `projectaccess`, verifies with `accesswire`, applies with its `Store`, and has the cut of `cmd/cipherd` begin with the rows of what was lost.
   `cmd/cipherd` composes it and translates the errors of `projectaccess` to a fixed `people.Cause`, so `people` knows no HTTP client.
   A question to Dispatch holds no transaction and no lock on the state's row, since a Dispatch that answers slowly would then keep the other processes from applying an answer or storing a lost contact.
-  Every process of the login asks for itself over the one state in the login's database, and none leads.
+  Every process of the login that has a hub asks for itself over the one state in the login's database, and none leads.
   Contact counts from the database's request-send time, and with cuts enabled a newer contact cannot extend admission or confirm Dispatch until its durable closure work has begun.
   The preceding usable deadline remains in force meanwhile.
   The metric of the contact is what the follower's own statements find in the state's row, so it covers the other processes and a restart.

@@ -11,8 +11,9 @@ import (
 	"github.com/sjawhar/envoy/accesswire"
 )
 
-// NATSAccessKeysVariable names Dispatch's public keys, by which the auth service verifies Dispatch's
-// list of who may see which project. Without it the stack follows no Dispatch.
+// NATSAccessKeysVariable names Dispatch's public keys, by which a broker verifies Dispatch's list of who
+// may see which project. Without it the broker judges nobody by that list, and its auth service follows no
+// Dispatch.
 const NATSAccessKeysVariable = "BROKER_NATS_ACCESS_LIST_KEYS"
 
 func parseDispatchAccessKeys(raw string) (*accesswire.Keys, error) {
@@ -56,9 +57,6 @@ func loadDispatchAccess(getenv func(string) string, cfg *Config) error {
 	}
 	if cfg.ProjectAccessURL == "" {
 		return fmt.Errorf("%s needs BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE", NATSAccessKeysVariable)
-	}
-	if !cfg.NATS.Enabled() {
-		return fmt.Errorf("%s needs BROKER_NATS_URLS and the NATS auth service", NATSAccessKeysVariable)
 	}
 	cfg.NATS.AccessKeys = keys
 	return nil

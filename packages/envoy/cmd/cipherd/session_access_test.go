@@ -17,12 +17,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/accesswire"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -146,15 +151,36 @@ type hubProcess struct {
 	gate  *hold.Gate
 }
 
+func newLastAnswerStand(t *testing.T) *lastAnswerStand {
+	t.Helper()
+	dsn := storetest.URL(t)
+	address, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("the test database's URL does not parse")
+	}
+	st, err := store.Open(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	s := &lastAnswerStand{store: st, schema: address.Query().Get("search_path"), key: proofKey(t)}
+	s.source = newDispatchSource(t, st.Pool, s.schema)
+	return s
+}
+
 func (s *lastAnswerStand) process(t *testing.T, dispatch string, account projectaccesstest.StaticAccount, now func() time.Time) *hubProcess {
 	t.Helper()
 	client := projectaccess.New(dispatch, account, &http.Client{})
 	client.UseClock(now)
 	quiet := slog.New(slog.DiscardHandler)
 	client.Keep(s.store, quiet, nil)
-	cfg := config.Config{NATS: config.NATSCallout{AccessKeys: &s.source.keys}}
+	return s.composed(client, &s.source.keys, hold.New(hold.Config{Access: client, Log: quiet}))
+}
+
+func (s *lastAnswerStand) composed(client *projectaccess.Client, keys *accesswire.Keys, gate *hold.Gate) *hubProcess {
+	cfg := config.Config{NATS: config.NATSCallout{AccessKeys: keys}}
 	cfg.SignIn.Domain = "example.com"
-	p := &hubProcess{lastAnswerStand: s, gate: hold.New(hold.Config{Access: client, Log: quiet}), paths: newSessionPaths(s.store.Pool, s.schema,
+	p := &hubProcess{lastAnswerStand: s, gate: gate, paths: newSessionPaths(s.store.Pool, s.schema,
 		config.NATSSessionPaths{Rules: sessionpath.Rules{Offer: sessionpath.Offered, NewSessions: sessionpath.Native}}, false, nil)}
 	p.paths.withDispatch(cfg, client)
 	return p
@@ -175,6 +201,7 @@ func (p *hubProcess) signIn(t *testing.T, who, project string) (outcome string, 
 		ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, Thumbprint: thumbprint,
 		ExpiresAt: time.Now().Add(15 * time.Minute).Unix(), ValidFor: new(int64(8)),
 		Path: oauthwire.SessionPath{Path: "native", Programs: []string{"legacy", "native"}}}
+	member, each := p.paths.memberKinds()
 	for range 20 {
 		var unread error
 		ctx, cancel := context.WithTimeout(t.Context(), budget)
@@ -193,7 +220,7 @@ func (p *hubProcess) signIn(t *testing.T, who, project string) (outcome string, 
 				unread = errors.Join(unread, err)
 				return id, differs, err
 			},
-			NativeGrant: natsgrant.Session, Member: p.paths.member,
+			NativeGrant: natsgrant.Session, Member: member, EachMember: each,
 		}, nil, natscallout.Request{Nonce: nonce, Token: token, Sig: base64.RawURLEncoding.EncodeToString([]byte(signed))})
 		took = time.Since(began)
 		cancel()
@@ -213,6 +240,112 @@ func (p *hubProcess) signIn(t *testing.T, who, project string) (outcome string, 
 	}
 	t.Fatalf("the database answered no sign-in of %s in time", who)
 	return "", 0
+}
+
+func (p *hubProcess) listenerServes(t *testing.T, who, project string) {
+	t.Helper()
+	tokens := oauthstore.New(p.store.Pool)
+	if _, err := tokens.Secret(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	provider, err := oauth.New(oauth.Config{DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Minute, ProofSkew: time.Minute, Paths: p.paths.inTokens()}, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := fmt.Sprintf("ses_listener_%d", p.sessions.Add(1))
+	token, err := provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{ID: uuid.NewString(), Session: session, Subject: who, Principal: who, ExpiresAt: time.Now().Add(15 * time.Minute),
+		Claims: oauthwire.Claims{Session: session, Person: who, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}, "a-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := provider.IntrospectServedPathAs(t.Context(), token, identity.Account{Kind: kubernetes.Kind, Address: cutReader})
+	if err != nil || !answer.Active || answer.StoredPath != string(sessionpath.Legacy) || answer.PathProblem != "" {
+		t.Fatalf("the listener is told %+v, %v, want a live token of a session on legacy", answer, err)
+	}
+}
+
+func TestTheBrokerRefusesToApplyAListWithoutAskingForEachPersonsKind(t *testing.T) {
+	t.Parallel()
+	full := func(context.Context, string) (rights.Member, error) { return rights.MemberFull, nil }
+	applied := &people.Access{}
+	for name, row := range map[string]struct {
+		access *people.Access
+		member sessionpath.MemberOf
+		hub    *natscallout.Deps
+		starts bool
+	}{
+		"at the hub, and each person is asked for":  {applied, full, &natscallout.Deps{Member: full, EachMember: true}, true},
+		"at the hub, and nobody is asked for":       {applied, full, &natscallout.Deps{Member: full}, false},
+		"at the hub, and its sign-in has no one":    {applied, full, &natscallout.Deps{EachMember: true}, false},
+		"at the hub, and there is no one to ask":    {applied, nil, &natscallout.Deps{EachMember: true}, false},
+		"at the hub without a list":                 {nil, full, &natscallout.Deps{Member: full}, true},
+		"without a hub, and there is one to ask":    {applied, full, nil, true},
+		"without a hub, and there is no one to ask": {applied, nil, nil, false},
+		"without a hub and without a list":          {nil, nil, nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := sessionPaths{store: sessionpath.Store{Access: row.access}, member: row.member}.checkJudges(row.hub)
+			if starts := err == nil; starts != row.starts {
+				t.Fatalf("the check at the start answers %v, want a start: %t", err, row.starts)
+			}
+		})
+	}
+}
+
+func TestOnlyTheAppliedListMakesTheBrokerAskForThePersonsKind(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct{ dispatch, list bool }{
+		"with Dispatch and its list": {true, true},
+		"with Dispatch and no list":  {true, false},
+		"without Dispatch":           {false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newLastAnswerStand(t)
+			s.source.applyList(t, 10, accesswire.List{Projects: []accesswire.Project{{Key: namesNobody, State: accesswire.Public}}})
+			dispatch := projectaccesstest.NewServer(t, nil, nil)
+			var client *projectaccess.Client
+			if row.dispatch {
+				client = projectaccess.New(dispatch.URL, dispatch.Account, &http.Client{})
+			}
+			var keys *accesswire.Keys
+			if row.list {
+				keys = &s.source.keys
+			}
+			p := s.composed(client, keys, nil)
+
+			outcome := "not asked"
+			for try := 0; try == 0 || try < 20 && outcome == "path_try_again"; try++ {
+				outcome, _ = p.signIn(t, fmt.Sprintf("signs-in-%d@example.com", try), namesNobody)
+			}
+			if outcome != letIn {
+				t.Fatalf("the sign-in ends as %s, want %s", outcome, letIn)
+			}
+			atTheHub := dispatch.Calls()
+			if asked := atTheHub > 0; asked != row.list {
+				t.Errorf("the sign-in at the hub asked Dispatch for the person's kind: %t, want %t", asked, row.list)
+			}
+			p.listenerServes(t, "listened-for@example.com", namesNobody)
+			if asked := dispatch.Calls() > atTheHub; asked != row.list {
+				t.Errorf("the check for a listener asked Dispatch for the person's kind: %t, want %t", asked, row.list)
+			}
+
+			member, _ := p.paths.memberKinds()
+			if !row.dispatch {
+				if member != nil {
+					t.Error("a deployment without Dispatch's address asks somebody for a person's kind")
+				}
+				return
+			}
+			if member == nil {
+				t.Fatal("a deployment with Dispatch's address cannot ask for a person's kind")
+			}
+			if kind, err := member(t.Context(), "asked-for@example.com"); err != nil || kind != rights.MemberFull {
+				t.Errorf("the person's kind is %q, %v, want %q", kind, err, rights.MemberFull)
+			}
+		})
+	}
 }
 
 func TestTheHubJudgesByDispatchsLastAnswerWhileDispatchIsAway(t *testing.T) {
@@ -243,18 +376,7 @@ func TestTheHubJudgesByDispatchsLastAnswerWhileDispatchIsAway(t *testing.T) {
 		{neverAsked, projectaccess.MemberNone, each(tryAgain)},
 	}
 
-	dsn := storetest.URL(t)
-	address, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal("the test database's URL does not parse")
-	}
-	st, err := store.Open(t.Context(), dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
-	s := &lastAnswerStand{store: st, schema: address.Query().Get("search_path"), key: proofKey(t)}
-	s.source = newDispatchSource(t, st.Pool, s.schema)
+	s := newLastAnswerStand(t)
 	kinds, everybody := map[string]string{}, []string{}
 	for _, row := range rows {
 		kinds[row.who], everybody = row.kind, append(everybody, row.who)
@@ -266,7 +388,7 @@ func TestTheHubJudgesByDispatchsLastAnswerWhileDispatchIsAway(t *testing.T) {
 	}, Limited: []string{listLimits}, OnHold: []string{listHolds}})
 	contactIsOld := func(t *testing.T, age time.Duration) {
 		t.Helper()
-		if _, err := st.Pool.Exec(t.Context(), `update `+s.schema+`.dispatch_access_state set contact_at = clock_timestamp() - $1::interval`, age); err != nil {
+		if _, err := s.store.Pool.Exec(t.Context(), `update `+s.schema+`.dispatch_access_state set contact_at = clock_timestamp() - $1::interval`, age); err != nil {
 			t.Fatal(err)
 		}
 	}

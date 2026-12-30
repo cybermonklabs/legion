@@ -17,9 +17,28 @@ func IsDomainName(name string) bool {
 	return len(name) <= maxDomainLength && domainShape.MatchString(name)
 }
 
+// DomainALabels is domain as its A-labels, and whether it is a domain name. It converts domain as it was
+// given, since Go's lower case makes a plain i of U+0130 and so names another domain. A label that begins
+// with xn-- holds ASCII alone (UTS #46, processing step 4). idna decodes one with other letters without an
+// error, so each label is also mapped behind an a, where idna decodes none.
+func DomainALabels(domain string) (string, bool) {
+	ascii, err := idna.Lookup.ToASCII(domain)
+	return ascii, err == nil && IsDomainName(ascii) && !hasBrokenALabel(domain)
+}
+
+func hasBrokenALabel(domain string) bool {
+	for label := range strings.FieldsFuncSeq(domain, func(r rune) bool { return strings.ContainsRune(".\u3002\uff0e\uff61", r) }) {
+		mapped, _ := idna.Lookup.ToUnicode("a" + label)
+		if strings.HasPrefix(mapped, "axn--") && !isASCII(mapped) {
+			return true
+		}
+	}
+	return false
+}
+
 func WorkspaceDomainALabel(entry string) (string, bool) {
-	ascii, err := idna.Lookup.ToASCII(entry)
-	return ascii, err == nil && entry == strings.ToLower(entry) && IsDomainName(ascii)
+	ascii, ok := DomainALabels(entry)
+	return ascii, ok && entry == strings.ToLower(entry)
 }
 
 func DomainNameRefusal(setting, value string) error {

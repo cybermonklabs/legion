@@ -33,6 +33,10 @@ func TestMemberClassificationUsesDispatchAndExactWorkspaceDomains(t *testing.T) 
 		{"local-part-with-two-dots", "none", "ana..b@example.com", []string{"example.com"}, rights.MemberLimited, false},
 		{"local-part-with-a-space", "none", "ana b@example.com", []string{"example.com"}, rights.MemberLimited, false},
 		{"local-part-with-a-control", "none", "ana\x00@example.com", []string{"example.com"}, rights.MemberLimited, false},
+		{"local-part-with-an-invisible-character", "none", "ana\u200b@example.com", []string{"example.com"}, rights.MemberLimited, false},
+		{"local-part-with-an-invisible-letter", "none", "ana\u3164@example.com", []string{"example.com"}, rights.MemberLimited, false},
+		{"local-part-with-letters-outside-ascii", "none", "jürgen.李+o'neil@example.com", []string{"example.com"}, rights.MemberFull, false},
+		{"broken-text", "none", "\xff@example.com", []string{"example.com"}, rights.MemberLimited, false},
 		{"empty-label", "none", "ana@bad..example.com", []string{"example.com"}, rights.MemberLimited, false},
 		{"outside-with-an-empty-label", "none", "ana@bad..outside.net", []string{"example.com"}, rights.MemberLimited, false},
 		{"leading-empty-label", "none", "ana@.example.com", []string{"example.com"}, rights.MemberLimited, false},
@@ -44,6 +48,9 @@ func TestMemberClassificationUsesDispatchAndExactWorkspaceDomains(t *testing.T) 
 		{"international-domain-capitals", "none", "ANA@BÜCHER.EXAMPLE", []string{"xn--bcher-kva.example"}, rights.MemberFull, false},
 		{"another-domain-with-a-dotted-capital-i", "none", "ana@exİt.example", []string{"exit.example"}, rights.MemberLimited, false},
 		{"malformed-punycode", "none", "ana@xn--example-.com", []string{"example.com"}, rights.MemberLimited, false},
+		{"a-label-with-a-letter-outside-ascii", "none", "ana@xn--bücher-.example", []string{"xn--bcher-kva.example"}, rights.MemberLimited, false},
+		{"no-domain-beside-an-empty-configured-one", "none", "ana@", []string{""}, rights.MemberLimited, false},
+		{"single-word-beside-the-same-configured-one", "none", "ana@intranet", []string{"intranet", "INTRANET"}, rights.MemberLimited, false},
 		{"empty-configured-domain", "none", "ana@outside.net", []string{""}, rights.MemberLimited, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

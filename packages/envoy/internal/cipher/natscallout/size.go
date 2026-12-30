@@ -30,7 +30,7 @@ const measuredSession = "00000000-0000-7000-8000-000000000000"
 const measuredID = "measured"
 
 // longestSession is the records behind the labels of the longest login of a session: a person's, whose
-// kind has a label of its own, where the sign-in asks for that, and else that of a service that is judged
+// kind has a label of its own, where the sign-in can ask for that, and else that of a service that is judged
 // by a person's hold.
 func longestSession(deps Deps) []record {
 	login := oauthwire.Introspection{Service: measuredID, HoldPerson: measuredID, Records: oauthwire.TokenRecords{

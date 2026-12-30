@@ -51,6 +51,9 @@ func TestOnWorkspaceDomainHoldsBothCallersCases(t *testing.T) {
 			t.Errorf("OnWorkspaceDomain(%q) = true, want false", at)
 		}
 	}
+	if !OnWorkspaceDomain("intranet", []string{"INTRANET"}) {
+		t.Error(`OnWorkspaceDomain("intranet", ["INTRANET"]) = false: the case of a configured domain decides nothing`)
+	}
 	if OnWorkspaceDomain("example.com", []string{""}) {
 		t.Error(`OnWorkspaceDomain("example.com", [""]) = true: an empty entry is no domain`)
 	}
@@ -85,9 +88,35 @@ func TestWorkspaceDomainALabelWritesAnEntryAsItsALabels(t *testing.T) {
 			t.Errorf("WorkspaceDomainALabel(%q) = %q, %v; want %q, true", entry, got, ok, want)
 		}
 	}
-	for _, entry := range []string{"Second.example", "Bücher.example", "xn--a.example", "second..example", "third", strings.Repeat("a", 64) + ".com"} {
+	for _, entry := range []string{"Second.example", "Bücher.example", "xn--a.example", "xn--bücher-.example", "second..example", "third", strings.Repeat("a", 64) + ".com"} {
 		if _, ok := WorkspaceDomainALabel(entry); ok {
 			t.Errorf("WorkspaceDomainALabel(%q) took it, want it refused", entry)
+		}
+	}
+}
+
+func TestADomainIsConvertedAsItWasGivenAndItsALabelsHoldASCIIAlone(t *testing.T) {
+	for domain, want := range map[string]string{
+		"EXAMPLE.com":                                        "example.com",
+		"B\u00dcCHER.example":                                "xn--bcher-kva.example",
+		"bu\u0308cher\u3002example":                          "xn--bcher-kva.example",
+		"ex\u0130t.example":                                  "xn--exit-swc.example",
+		"XN--BCHER-KVA.example":                              "xn--bcher-kva.example",
+		"\uff58n--bcher-kva.example":                         "xn--bcher-kva.example",
+		"xn--bcher-kva.b\u00fccher.example":                  "xn--bcher-kva.xn--bcher-kva.example",
+		"\u05d0\u05d1.example":                               "xn--4dbc.example",
+		"\u0646\u0627\u0645\u0647\u200c\u0627\u06cc.example": "xn--mgba3gch31f060k.example",
+	} {
+		if got, ok := DomainALabels(domain); !ok || got != want {
+			t.Errorf("DomainALabels(%+q) = %q, %t; want %q, true", domain, got, ok, want)
+		}
+	}
+	for _, domain := range []string{
+		"", "example", "example..com", "example.com.", "exa_mple.com", "exam ple.com", "example.\xff",
+		"xn--b\u00fccher-.example", "XN--B\u00dcCHER-.example", "\uff58n--b\u00fccher-.example", "x\u00adn--b\u00fccher-.example", "eu\u3002xn--b\u00fccher-.example",
+	} {
+		if got, ok := DomainALabels(domain); ok {
+			t.Errorf("DomainALabels(%+q) = %q, true; want it refused", domain, got)
 		}
 	}
 }
