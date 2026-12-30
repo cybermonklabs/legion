@@ -2,11 +2,13 @@ import { ask, isDue, pause, recall, startAgain, type Wait } from "./wait";
 
 export interface Pace {
   readonly wait?: Wait;
-  readonly blockedAt?: number;
+  /**
+   * `blocked`: the service refuses the call, and only a regular heartbeat lets it go again. `repair`: the last receipt
+   * was answered with a lower place than was ever sent, so the wait only spaces out its repeat.
+   */
+  readonly hold?: "blocked" | "repair";
   /** Until when the service has closed the lane. The pause of a newer try can run longer, and other rules can end that. */
   readonly closedUntil?: number;
-  /** The last receipt is answered with a lower place than was ever sent, so the wait only spaces out its repeat. */
-  readonly isRepair?: true;
   /** How many reads in a row have heard `no_list`. What sets the tries of the wait back sets this back too. */
   readonly refused?: number;
 }
@@ -33,12 +35,12 @@ export function refusedAgain(before: Pace, call: number, now: number, random: ()
 
 export function named(before: Pace, ms: number, now: number, random: () => number): Pace {
   const wait = pause(ms, now, random, before.wait);
-  const { blockedAt, closedUntil = wait.until } = before;
+  const { hold, closedUntil = wait.until } = before;
   const until = Math.max(wait.until, closedUntil);
   return {
     wait: { ...wait, missingSince: until, until },
     closedUntil: until,
-    ...(blockedAt === undefined ? {} : { blockedAt }),
+    ...(hold === "blocked" ? { hold } : {}),
   };
 }
 
@@ -48,19 +50,15 @@ export function longer({ wait }: Pace, other: Pace): Pace {
     : other;
 }
 
-export function blocked(before: Pace, now: number): Pace {
-  return { ...before, blockedAt: before.blockedAt ?? now };
-}
+export const blocked = (before: Pace): Pace => ({ ...before, hold: "blocked" });
 
 export function regular(before: Pace, now: number): Pace {
-  const { blockedAt, refused, ...rest } = before;
-  if (blockedAt === undefined) return before;
-  if (rest.wait === undefined) return rest;
-  const until = Math.max(now, rest.closedUntil ?? now);
-  return { ...rest, wait: cutTo({ ...rest.wait, tries: 0 }, until) };
+  const { hold, refused, ...rest } = before;
+  if (hold !== "blocked") return before;
+  return rest.wait === undefined ? opened(rest, now) : reconnect(rest, now);
 }
 
-/** The call goes again at once, unless the service has named a wait. */
+/** The call goes again at once, but for a wait that the service has named and the pause of a list that was overtaken. */
 export function reconnect(before: Pace, now: number): Pace {
   if (before.wait === undefined) return before;
   const { refused, ...rest } = before;
@@ -76,8 +74,8 @@ function cutTo(wait: Wait, until: number): Wait {
 
 /** After an answer that settles the call: of its pauses only a wait that the service has named is left. */
 export function opened(before: Pace, now: number): Pace {
-  const { blockedAt, closedUntil } = before;
-  if (blockedAt !== undefined) return before;
+  const { hold, closedUntil } = before;
+  if (hold === "blocked") return answered(before, now);
   if (closedUntil === undefined || now >= closedUntil) return {};
   const wait = { since: now, missingSince: closedUntil, tries: 0, until: closedUntil };
   return { wait, closedUntil };
@@ -88,29 +86,37 @@ export function heard(pace: Pace, now: number): Pace {
   return pace.wait === undefined ? pace : { wait: startAgain(pace.wait, now) };
 }
 
-/** @internal After the nth list in a row that another program has overtaken: the first retry goes at once, and the next ones wait. */
-export function overtaken(
-  before: Pace,
-  nth: number,
-  call: number,
-  now: number,
-  random: () => number
-): Pace {
-  if (nth < 2 || before.blockedAt !== undefined) return before;
+/**
+ * After a list has heard `no_list`: the next read goes at once. Not from the second read in a row on that has heard it
+ * too: list and read would run in a loop, so its pauses go on until a page comes.
+ */
+export function readAtOnce(before: Pace, now: number): Pace | undefined {
+  const { refused } = before;
+  if ((refused ?? 0) >= 2) return undefined;
+  const pace = unmoved(before, opened(before, now), now);
+  if (refused === undefined || pace.wait === undefined) return pace;
+  return { ...pace, refused, wait: { ...pace.wait, tries: refused } };
+}
+
+/** @internal After the nth list in a row that has to go again: the first retry goes at once, and the next ones wait. This pause names no call, so neither a new connection nor the regular heartbeat ends it. */
+export function overtaken(before: Pace, nth: number, now: number, random: () => number): Pace {
+  if (nth < 2) return before;
   const { until } = ask(
-    call,
+    0,
     now,
     random,
     { since: now, missingSince: now, tries: nth - 2, until: now },
     30_000
   );
-  const pause = { call, since: now, missingSince: now, tries: 0, until };
+  const pause = { since: now, missingSince: now, tries: 0, until };
   return { ...before, wait: { ...pause, until: Math.max(until, before.closedUntil ?? now) } };
 }
 
-/** After an answer that leaves a later try of the same call open: the next silence begins now. */
-export function answered({ wait }: Pace, now: number): Pace {
-  return wait === undefined ? {} : { wait: { ...startAgain(wait, now), tries: 0 } };
+/** After an answer that leaves a later try of the same call open: the next silence begins now. It opens no closed lane. */
+export function answered(before: Pace, now: number): Pace {
+  const wait = before.wait && startAgain(before.wait, now);
+  if (isClosed(before, now)) return wait === undefined ? before : { ...before, wait };
+  return wait === undefined ? {} : { wait: { ...wait, tries: 0 } };
 }
 
 /** @internal After an answer that brings nothing: the call goes again as after any other, and the standstill goes on. */
@@ -120,22 +126,37 @@ export function unmoved({ wait }: Pace, after: Pace, now: number): Pace {
   return { ...after, wait: { ...again, since: wait.since } };
 }
 
-/** While nothing asks for the call: a running wait goes on, and a silence can begin only where it ends. */
+/**
+ * While nothing asks for the call: a running wait goes on, and a silence can begin only where it ends. Of a lane that the
+ * service refuses, only the pause of a list that was overtaken goes on.
+ */
 export function idle(before: Pace, now: number): Pace {
-  const { wait, blockedAt } = before;
-  if (wait === undefined || blockedAt !== undefined) return before;
-  if (isDue(wait, now)) return {};
-  const { until } = wait;
+  const { wait, ...rest } = before;
+  if (wait === undefined) return before;
+  const { call, until } = wait;
+  if (rest.hold === "blocked") {
+    if (call !== undefined || until <= Math.max(now, rest.closedUntil ?? now)) return rest;
+  } else if (isDue(wait, now)) return {};
   return wait.since === until
     ? before
     : { ...before, wait: { ...wait, since: until, missingSince: until, tries: 0 } };
 }
 
+/** Something asks again for a call that the service refuses: its silence begins now. */
+export function wanted(before: Pace, now: number): Pace {
+  const { hold, wait } = before;
+  if (hold !== "blocked" || (wait !== undefined && wait.since <= now)) return before;
+  return {
+    ...before,
+    wait: { since: now, missingSince: now, tries: 0, until: wait?.until ?? now },
+  };
+}
+
 /** The service has closed the lane for a time. */
-export function isClosed({ blockedAt, closedUntil = -Infinity }: Pace, now: number): boolean {
-  return blockedAt !== undefined || now < closedUntil;
+export function isClosed({ hold, closedUntil = -Infinity }: Pace, now: number): boolean {
+  return hold === "blocked" || now < closedUntil;
 }
 
 export function canGo(before: Pace, now: number): boolean {
-  return before.blockedAt === undefined && (before.wait === undefined || isDue(before.wait, now));
+  return before.hold !== "blocked" && (before.wait === undefined || isDue(before.wait, now));
 }

@@ -1,6 +1,8 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   ack,
+  answerTo,
+  beat,
   copy,
   currentReceipt,
   gap,
@@ -119,6 +121,38 @@ test("RD4: completing all put-off copies leaves live delivery free", () => {
   rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(2) } }).run();
   expect(messages(rig)).toEqual(["m1", "m1", "m2"]);
   expect(rig.calls("mail")).toHaveLength(1);
+});
+
+describe("RD13: the answer to a read of a mailbox that was left changes nothing", () => {
+  const notices = (rig: Rig) =>
+    rig.acts.flatMap((act) => (act.kind === "tell" ? [act.notice] : []));
+  const left = () => {
+    const rig = beat(idle(), known(1n));
+    const old = rig.last("mail");
+    const reads = rig.calls("mail").length;
+    beat(rig, { ...known(1n), mailbox_id: "m2" });
+    expect(rig.calls("mail")).toHaveLength(reads);
+    return { rig, old, reads };
+  };
+  const refusal = { code: "bad_request" } as const;
+
+  test("bad_request is not told, and the new mailbox is read at once", () => {
+    const { rig, old, reads } = left();
+    answerTo(rig, old, { refusal });
+    expect(rig.calls("mail")).toHaveLength(reads + 1);
+    expect(rig.last("mail").request.request).toMatchObject({ mailbox_id: "m2" });
+    rig.answer("mail", page([copy(1)], 1n, { mailbox_id: "m2" }));
+    expect(messages(rig)).toEqual(["m1"]);
+    expect(notices(rig)).toEqual([]);
+  });
+
+  test("bad_request to the read of the new mailbox is told, and the read rests", () => {
+    const { rig, old, reads } = left();
+    answerTo(rig, old, { refusal });
+    answerTo(rig, rig.last("mail"), { refusal });
+    expect(notices(rig)).toEqual([{ kind: "call-unfit", call: "mail" }]);
+    expect(rig.advance(60_000).calls("mail")).toHaveLength(reads + 1);
+  });
 });
 
 test("RD8: bad_request unblocks on the regular heartbeat and tells once", () => {

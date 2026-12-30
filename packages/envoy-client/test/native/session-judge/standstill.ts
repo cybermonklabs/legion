@@ -1,0 +1,163 @@
+import { isDeferred } from "./deferral";
+import { isReadingHeld } from "./dropped";
+import type { Facts } from "./facts";
+import { gapName, type Host } from "./host";
+import type { Seen } from "./judge";
+import { callKey, type SessionAnswer } from "./types";
+
+const STILL_MS = 2 * 60_000;
+
+/** @internal Since when each kind of call, the heartbeat and each call of the host has had no answer that counts. */
+export type Stands = ReadonlyMap<string, number>;
+
+export const hostCall = (name: string): string => `host ${name}`;
+
+/** @internal A connection owes a read, and without one no read can go, so the reads stand still from the end of the connection
+ * before or, without that, from this one on. */
+export const CONNECTION = "connection";
+
+const isReadOwed = ({ highestHeard, page, pageThrough, reached, slept }: Facts): boolean =>
+  pageThrough === undefined ||
+  highestHeard > reached ||
+  page?.page.more === true ||
+  page?.page.retry_after_ms !== undefined ||
+  slept.isLost ||
+  slept.after !== undefined;
+
+/** @internal A call goes out. Where an earlier one of its kind still waits, the standstill has begun with that one. */
+export const begins = (stands: Stands, key: string, now: number): Stands =>
+  stands.has(key) ? stands : new Map(stands).set(key, now);
+
+/** @internal The standstill is over, and where a later try is still out the next one begins now. */
+export function moves(stands: Stands, key: string, isOut: boolean, now: number): Stands {
+  const over = key === "mail" ? [key, CONNECTION] : [key];
+  const rest = new Map([...stands].filter(([other]) => !over.includes(other)));
+  return isOut ? rest.set(key, now) : rest;
+}
+
+/** @internal Whether this answer to a read has brought mail: it counts and shows a copy that no answer has shown before, it comes
+ * further than any page before, or nothing is owed to the reads any more, and the read of a recovery is owed until its page. A
+ * refusal brings none, and neither does an empty page. A copy that the library may have forgotten since may be new to it, a new gap
+ * is given like a message and is none, and a page that leads back to a mailbox may come no further than an earlier one there. */
+function brings(
+  before: Facts,
+  after: Facts,
+  call: number,
+  answer: SessionAnswer
+): "yes" | "perhaps" | "no" {
+  if ("refusal" in answer) return "no";
+  const page = after.page?.call === call ? after.page.page : undefined;
+  const known = page?.copies.map(({ message_id }) => before.taken.get(message_id)) ?? [];
+  const hasNewGap = page?.gaps.some((gap) => {
+    const name = gapName(gap);
+    return !before.gaps.has(name) && !before.broughtGaps.has(name);
+  });
+  if (known.includes(undefined) || !isReadOwed(after)) return "yes";
+  const isFurther = after.reached > before.reached;
+  const isBack =
+    after.store !== before.store && after.reached <= (after.heardBefore.get(after.store) ?? -1n);
+  if (isFurther && !isBack) return "yes";
+  return isFurther || hasNewGap || known.some((one) => one?.confirmed === "over")
+    ? "perhaps"
+    : "no";
+}
+
+/** @internal Any answer but "try again" moves the calls of its own kind, and those alone, but for one to a list that a
+ * sign-in has replaced. Reads move only with their mail. */
+export function movedBy(
+  before: Facts,
+  after: Facts,
+  call: number,
+  answer: SessionAnswer,
+  now: number
+): Facts {
+  const asked = before.open.get(call);
+  if (asked === undefined || after.open.has(call)) return after;
+  const key = callKey(asked.request);
+  if (key === "list" && call <= before.listResetThrough) return after;
+  const isPutOff =
+    "refusal" in answer && (answer.refusal.code === "unavailable" || after.bad.has(key));
+  if (isPutOff) return after;
+  const mail = key === "mail" ? brings(before, after, call, answer) : "yes";
+  if (mail === "no") return after;
+  const isOut =
+    (key !== "mail" || isReadOwed(after)) &&
+    [...after.open].some(([other, { request }]) => other > call && callKey(request) === key);
+  const isSignIn =
+    asked.request.verb === "list" &&
+    !("end" in asked.request.request) &&
+    asked.request.request.start &&
+    "result" in answer &&
+    "status" in answer.result &&
+    answer.result.status === "stored";
+  return {
+    ...after,
+    stands: moves(after.stands, key, isOut, now),
+    mayStandSince:
+      key === "mail" ? (mail === "perhaps" ? mailSince(after) : undefined) : after.mayStandSince,
+    signedAt: isSignIn ? now : after.signedAt,
+  };
+}
+
+/** @internal Where nothing asks for a read any more, a lost answer to one that is out is no standstill. The word of a heartbeat that
+ * gaps wait asks for one until a page has come, and so does the question which mailbox stands. Where the service refuses the reads, none goes out, and the standstill begins once
+ * something asks for one. */
+export function readsRest(facts: Facts, { host, now }: Pick<Seen, "host" | "now">): Facts {
+  const isAsked =
+    isReadOwed(facts) || facts.hasGapWord || facts.doubts.size > 0 || isReadingHeld(facts, host);
+  if (isAsked && facts.bad.has("mail"))
+    return { ...facts, stands: begins(facts.stands, "mail", now) };
+  if (!facts.stands.has("mail") || isAsked) return facts;
+  return { ...facts, stands: new Map([...facts.stands].filter(([key]) => key !== "mail")) };
+}
+
+/** @internal The earliest moment since when the reads can stand still. */
+const mailSince = ({ mayStandSince, stands }: Facts): number | undefined =>
+  mayStandSince ?? stands.get("mail") ?? stands.get(CONNECTION);
+
+/** @internal The host hears of a standstill only where something has stood still for two minutes, or can have for a library that
+ * still knows what a page has shown. What the host has put off stands still since the host was first asked. */
+export function toldFaults(facts: Facts, { host, now }: Seen): readonly string[] {
+  const { mayStandSince, putOff, stands } = facts;
+  const names = new Set([...host.open.map(({ name }) => name), ...putOff.keys()].map(hostCall));
+  if (mayStandSince !== undefined && now - mayStandSince >= STILL_MS) return [];
+  const isStill = [...stands].some(
+    ([key, since]) => now - since >= STILL_MS && (!key.startsWith("host ") || names.has(key))
+  );
+  return isStill
+    ? []
+    : ["silence: the host hears of a standstill, and nothing has stood still for two minutes"];
+}
+
+/** @internal Reads that bring nothing for two minutes are told, whatever else has an answer. */
+export function silenceDemands(facts: Facts, now: number): readonly string[] {
+  const since = facts.stands.get("mail");
+  return !facts.isSilent &&
+    isReadOwed(facts) &&
+    since !== undefined &&
+    now - Math.max(since, facts.signedAt) >= STILL_MS
+    ? ["silence: the reads stand still for two minutes, and the host does not hear of it"]
+    : [];
+}
+
+/** @internal When the host has asked for each of its changes. */
+export type AskedAt = ReadonlyMap<string, number>;
+
+/** @internal Each word of the host on a topic is a wish of its own, and only its own age counts. */
+export function silentChangeFaults(
+  { deferred }: Facts,
+  topics: readonly string[],
+  { changes }: Host,
+  now: number,
+  askedAt: AskedAt
+): readonly string[] {
+  const open = topics
+    .filter((topic) => !isDeferred(deferred, topic))
+    .map((topic) => changes.filter((one) => one.topic === topic));
+  if (open.some((words) => words.length === 0))
+    return ["silence: the host hears that a topic waits, and no change of it is open"];
+  const isYoung = ({ id }: Host["changes"][number]) => now - (askedAt.get(id) ?? 0) < STILL_MS;
+  return open.some((words) => words.every(isYoung))
+    ? ["silence: the host hears that a change waits, and it has not waited for two minutes"]
+    : [];
+}

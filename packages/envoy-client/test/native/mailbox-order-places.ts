@@ -34,10 +34,6 @@ export class PlaceJudge {
     return at === "known" ? seq : undefined;
   }
 
-  answeredAt(store: string): bigint | undefined {
-    return store === this.#store ? this.answered : undefined;
-  }
-
   follows(store: string | undefined): void {
     this.#store = store ?? "";
     const place = this.#of(this.#store);
@@ -71,6 +67,7 @@ export class PlaceJudge {
     const place = this.#of(sent.receipt.store);
     place.seq = seq;
     place.at = "known";
+    if (sent.receipt.store === this.#store) this.#known.confirmsPlace(seq);
   }
 
   givesUp(sent: SentReceipt): void {
@@ -82,14 +79,19 @@ export class PlaceJudge {
   }
 
   #of(store: string): Answered {
-    const place = this.#stores.get(store) ?? { seq: 0n, sent: -1n, at: "start" as const };
+    const place = this.#stores.get(store) ?? {
+      seq: 0n,
+      sent: -1n,
+      at: "start" as const,
+    };
     this.#stores.set(store, place);
     return place;
   }
 
   #duty(own: bigint | undefined): Duty {
     const { seq, at } = this.#of(this.#store);
-    if (own !== undefined && (own > seq || (at === "unknown" && own > 0n))) return "must";
+    const isOwed = own !== undefined && (own > seq || (at === "unknown" && own > 0n));
+    if (isOwed) return this.#known.isPastPlace(own) ? "may" : "must";
     return at === "known" && own !== 0n ? "must not" : "may";
   }
 

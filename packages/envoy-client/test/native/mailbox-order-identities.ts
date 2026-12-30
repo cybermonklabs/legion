@@ -36,6 +36,7 @@ export class MailboxIdentities {
   readonly #left = new Map<string, readonly Left[]>();
   readonly #shown = new Map<string, Map<bigint, Shown>>();
   readonly #endings = new Map<string, Map<bigint, SessionPlace>>();
+  #kept: ReadonlySet<bigint> = new Set();
   #told = new Map<string, bigint>();
   #start?: bigint;
   readonly #unseen = new UnseenWords();
@@ -69,6 +70,16 @@ export class MailboxIdentities {
   get owedPlace(): bigint | undefined {
     const seq = this.own?.seq;
     return seq === this.#start ? undefined : seq;
+  }
+
+  /** A place below one that is confirmed since the last page that showed it, and below something unfinished. */
+  isPastPlace(seq: bigint): boolean {
+    const isOver = (other: bigint | undefined): boolean => other !== undefined && other > seq;
+    return !this.#kept.has(seq) && (isOver(this.firstOpen) || isOver(this.firstHeld));
+  }
+
+  confirmsPlace(place: bigint): void {
+    this.#kept = new Set([...this.#kept].filter((seq) => seq >= place));
   }
 
   get highestPlace(): bigint {
@@ -107,6 +118,7 @@ export class MailboxIdentities {
     this.#reading.clear();
     this.#ends.clear();
     this.#prefix.clear();
+    this.#kept = new Set();
     this.#told.clear();
     for (const message of this.#messages.values()) {
       if (message.at === "dropped") message.at = "heard";
@@ -133,11 +145,11 @@ export class MailboxIdentities {
     return message;
   }
 
-  misses(store: string, copies: readonly SessionCopyId[], moment: number, answered = -1n): void {
+  misses(store: string, copies: readonly SessionCopyId[], moment: number): void {
     for (const { message_id: id, seq } of copies) {
       const message = this.#messages.get(id);
       const isKept = message?.at === "finished" && !message.canBeForgotten;
-      if (seq <= answered || isKept) continue;
+      if (isKept) continue;
       const isAway = this.#store !== store;
       this.#unseen.hears({ store, id, seq, moment, isSure: message?.at !== "finished", isAway });
     }
@@ -157,6 +169,7 @@ export class MailboxIdentities {
     this.#spots.set(copy.seq, copy);
     this.#reading.set(copy.seq, copy.message_id);
     this.#here.set(copy.seq, copy);
+    this.#kept = new Set([...this.#kept, copy.seq]);
   }
 
   begins(end: bigint, handled: SessionHandled | null, start: bigint | undefined): void {
@@ -176,6 +189,7 @@ export class MailboxIdentities {
   reaches(spot: SessionPlace): void {
     this.#spots.set(spot.seq, spot);
     this.#ends.add(spot.seq);
+    this.#kept = new Set([...this.#kept, spot.seq]);
     this.#here.set(spot.seq, { ...this.#here.get(spot.seq), ...spot });
     if (this.bound === undefined || spot.seq > this.bound) this.bound = spot.seq;
   }
@@ -231,13 +245,15 @@ export class MailboxIdentities {
   forgets(answered: bigint | undefined, isReadOpen: boolean): void {
     if (isReadOpen || answered === undefined) return;
     const own = this.highestPlace;
-    for (const message of this.#messages.values()) {
+    for (const [id, message] of this.#messages) {
       const isHostHandled = message.at === "finished" && message.handled !== undefined;
       const highest = message.highest.get(this.#store);
       if (!isHostHandled || message.canBeForgotten || highest === undefined) continue;
       if (highest > answered || highest > own) continue;
       message.canBeForgotten = true;
       message.since.clear();
+      for (const [seq, spot] of this.#here)
+        if (spot.message_id === id && seq <= answered) this.#prefix.set(seq, spot);
     }
   }
 
