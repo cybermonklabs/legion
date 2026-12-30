@@ -40,7 +40,7 @@ func TestIndependentVerifiedCloseFollowsARenamedPullWithItsOldOpenObservation(t 
 				Repo: closeRepo, Number: inclusionPull, PullRepositoryID: originalRepo, PullRequestID: originalPull,
 				HeadSHA: headCommit, HeadRef: "topic", BaseRef: "main", State: "open", Title: rig.issue + ": the work",
 				VerifiedHeadRepository: closeRepo,
-				IssueKey: &rig.issue, AttributionSource: "title", AttributionComplete: true,
+				IssueKey:               &rig.issue, AttributionSource: "title", AttributionComplete: true,
 				EventAt: &now, CheckedAt: &now, URL: fmt.Sprintf("https://github.com/%s/pull/%d", closeRepo, inclusionPull),
 			}
 			write := func(head delivery.PullRequestHead) {

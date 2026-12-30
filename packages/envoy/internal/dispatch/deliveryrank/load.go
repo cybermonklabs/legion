@@ -127,6 +127,38 @@ type Each struct {
 	Unread map[string]Unread
 }
 
+type IssueProject struct {
+	Key     string
+	Private bool
+}
+
+// IssueProjects answers the project of each issue of keys, and leaves out an issue that Dispatch
+// does not hold.
+func IssueProjects(ctx context.Context, q store.Queryer, keys []string) (map[string]IssueProject, error) {
+	rows, err := q.Query(ctx, `
+		select i.key, p.key, p.visibility = 'private'
+		from issues i join projects p on p.key = i.project_key
+		where i.key = any($1)
+	`, keys)
+	if err != nil {
+		return nil, readFailure(ctx, "read the projects of issues", err)
+	}
+	defer rows.Close()
+	projects := make(map[string]IssueProject, len(keys))
+	for rows.Next() {
+		var key string
+		var project IssueProject
+		if err := rows.Scan(&key, &project.Key, &project.Private); err != nil {
+			return nil, readFailure(ctx, "scan the projects of issues", err)
+		}
+		projects[key] = project
+	}
+	if err := rows.Err(); err != nil {
+		return nil, readFailure(ctx, "read the projects of issues", err)
+	}
+	return projects, nil
+}
+
 func LoadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(project string, private bool) bool) (Each, error) {
 	return loadEach(ctx, tx, keys, visible, MaxClosure)
 }
@@ -135,31 +167,14 @@ func loadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(string
 	if len(keys) > MaxCandidates {
 		return Each{}, ErrTooManyCandidates
 	}
-	rows, err := tx.Query(ctx, `
-		select i.key, p.key, p.visibility = 'private'
-		from issues i join projects p on p.key = i.project_key
-		where i.key = any($1)
-	`, keys)
+	projects, err := IssueProjects(ctx, tx, keys)
 	if err != nil {
-		return Each{}, readFailure(ctx, "read delivery rank candidates", err)
-	}
-	defer rows.Close()
-	held := make(map[string]bool, len(keys))
-	for rows.Next() {
-		var key, project string
-		var private bool
-		if err := rows.Scan(&key, &project, &private); err != nil {
-			return Each{}, readFailure(ctx, "scan delivery rank candidates", err)
-		}
-		held[key] = covers(project, private, visible)
-	}
-	if err := rows.Err(); err != nil {
-		return Each{}, readFailure(ctx, "read delivery rank candidates", err)
+		return Each{}, err
 	}
 	each := Each{Ranked: make(map[string]Ranked, len(keys)), Unread: map[string]Unread{}}
 	found := make([]string, 0, len(keys))
 	for _, key := range keys {
-		if held[key] {
+		if project, held := projects[key]; held && covers(project.Key, project.Private, visible) {
 			found = append(found, key)
 		} else {
 			each.Unread[key] = Unread{Code: RankInputMissing, Reason: "the issue was not found"}

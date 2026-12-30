@@ -18,6 +18,7 @@ go_test(
         "agent_secrets_env_reads_test.go",
         "block_text_reads_test.go",
         "environment_reads_test.go",
+        "private_project_repair_test.go",
     ],
     args = [
         "-test.skip",

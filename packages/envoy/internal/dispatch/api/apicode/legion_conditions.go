@@ -1,0 +1,94 @@
+package apicode
+
+var (
+	HandoffMissing          = Condition{"handoff missing"}
+	RunReportInputInvalid   = Condition{"run report input invalid"}
+	RunReportCallerWrong    = Condition{"caller is not the issue daemon or the launch's worker as required"}
+	RunReportAbsent         = Condition{"run, launch binding, or report receipt missing"}
+	RunReportDoesNotStand   = Condition{"launch is stale or the receipt state does not permit this write"}
+	RunReportPullUnproved   = Condition{"Dispatch cannot confirm the original repository and pull request IDs yet"}
+	TaskNeedsFleetUnshared  = Condition{"task needs another issue's work before its deployment confirms compatible serving processes"}
+	WorkflowWaitAbsent      = Condition{"this issue does not hold the wait"}
+	WorkflowWaitCallerWrong = Condition{"caller is not the issue's current proven architect"}
+	WorkflowWaitChanged     = Condition{"request does not match the recorded wait or its answer"}
+	WorkflowWaitNotOnPerson = Condition{"declared ask is not with a person and holds no matching person answer"}
+)
+
+var (
+	// StepMissing is a step record's {id} (PUT /api/v2/issues/{key}/steps/{id}, its /rating and
+	// its /experiment) that no record holds, under a write that does not name the run's identity:
+	// the first write of a run makes its record, so only a write that cannot make it meets a
+	// missing step.
+	StepMissing = Condition{"step missing"}
+)
+
+// The conditions of a project's pod view.
+var (
+	PodViewNotConfigured = Condition{"pod view project configured without pod locations"}
+	PodSeriesUnreadable  = Condition{"pods' series unreadable in Cloud Monitoring"}
+)
+
+var (
+	// HandoffInputInvalid is a handoff's phase that is no lowercase slug, or a body that is not one
+	// JSON object as a string.
+	HandoffInputInvalid = Condition{"handoff input invalid"}
+)
+
+var (
+	// RoleHoldersInvalid is a role-holder set the write refuses: holders left out,
+	// a session that is no session id, a session or a claim named twice, a claim that is no claim
+	// token of the issue, works_step with no claim, or a role named twice where the route folds to
+	// one session per role.
+	RoleHoldersInvalid = Condition{"role holders invalid"}
+)
+
+var (
+	// HandoffFromCookie is a handoff a cookie caller writes.
+	HandoffFromCookie = Condition{"handoff from a cookie caller"}
+	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
+	// daemon session.
+	RoleHolderNotTheDaemon = Condition{"role holders from another than the project's daemon"}
+)
+
+var (
+	ParentApprovalNotOwningArchitect = Condition{"approval from another than the child's parent architect"}
+	ParentApprovalExceedsAuthority   = Condition{"the child design needs a person's approval"}
+	// OutageNotYet is an outage write the project's state does not take yet: a join of an item
+	// while another item's outage is open, and an end of an item whose join has not opened its
+	// issue. Each is answered again by the same write once the other has landed, so its answer
+	// releases the request key rather than being kept for a repeat under it.
+	OutageNotYet = Condition{"outage write the project's state does not take yet"}
+	// OutageIssueWithoutGrant is the opening of a project's outage issue by its proven daemon while
+	// issue creation is enforced and the deployment grants that project no outage issue
+	// (DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS). It writes nothing and releases the request key, so
+	// the same join opens the issue once the grant is on.
+	OutageIssueWithoutGrant = Condition{"outage issue opened under issue-create enforcement without the project's outage grant"}
+	// ControllerClearNotTheDaemonOrAPerson is a project controller's binding cleared by any
+	// credential but its project's Legion daemon's and a person's.
+	ControllerClearNotTheDaemonOrAPerson = Condition{"controller clear from another than the project's daemon or a person"}
+	// RoleHolderSessionUnproven is a role-holder set written, on a project whose proven-sessions
+	// setting is on, by a credential that does not prove the daemon's session.
+	RoleHolderSessionUnproven = Condition{"role holders on a credential that does not prove the daemon's session"}
+)
+
+var (
+	StepInputInvalid       = Condition{"step input invalid"}
+	StepOfAnotherIssue     = Condition{"step of another issue"}
+	StepWriterNotTheDaemon = Condition{"step or plan written by another than the project's daemon"}
+	PlanInputInvalid       = Condition{"plan input invalid"}
+	PlanOfAnotherIssue     = Condition{"plan of another issue"}
+)
+
+var (
+	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
+	// UTC date, YYYY-MM-DD.
+	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}
+	// WorkflowChangesDayInvalid is GET /api/v2/workflow-changes's day that is missing or no UTC
+	// date, YYYY-MM-DD.
+	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
+)
+
+var (
+	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
+	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
+)

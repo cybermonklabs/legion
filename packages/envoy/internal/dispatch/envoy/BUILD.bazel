@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",
     ],
@@ -41,6 +42,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerconn/listenerconntest",
         "//packages/envoy/listenerwire",
     ],
 )

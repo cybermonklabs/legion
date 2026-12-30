@@ -155,7 +155,7 @@ With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each 
 PostgreSQL sets no page all-visible while it holds a dead item, so until that vacuum the table's index-only scans also read the heap.
 The newest baseline, `20261223055711`, rewrites `meaning_vectors_fill` too.
 
-The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
+The files the baseline names stay in the set, and the edit rule holds them and the baseline as any landed file.
 `cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove` compares a database built from each baseline with one its source commit's whole set built.
 `baseline_prove_test` runs in the full suite.
 For the Bazel proof, repository loading fetches the pinned history and verifies each pinned commit's archive and Go dependencies.
@@ -605,6 +605,11 @@ The fill takes each source owner's advisory key exclusively and locks no row of 
 The triggers that copy a change of `embeddings` take that key in shared mode before they read, so they wait for an uncommitted copy and then remove or replace it; an exclusive key could deadlock a document rewrite with an embedding commit that holds a window's row.
 The key is one for each owner and not for each window, because each key takes a place in PostgreSQL's shared lock table.
 Write vectors at READ COMMITTED, because a fixed snapshot can miss a copy that the fill committed while the writer waited for the key.
+
+Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockedInKeyOrder` in [`embedqueue/claim.go`](../embedqueue/claim.go) does.
+Two transactions that lock the same rows in different orders can each hold a row that the other waits for, and PostgreSQL ends one of them.
+An insert of several rows takes their keys in the same order, because another insert of the same key waits for it.
+A statement that locks with `skip locked` waits for no row and needs no order.
 
 Queue an owner repair for every owner that an attach moves, because a delete planned before the attach can miss the moved copy.
 Queue one for every owner that changes project too, because the delete and clear triggers read only the owner's project and the project that the row names.

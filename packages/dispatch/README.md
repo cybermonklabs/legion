@@ -420,8 +420,9 @@ step; the database's container stays.
 Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given: it must be a single
 `postgres://` URL whose host (its `host` query parameter when it has one, as for libpq) is
 `127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on
-every start. Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates,
-starts or reuses the `dispatch-pg` container, or refuses one whose image, shared memory size or
+every start.
+A URL that names several hosts, or holds a query key the command does not know, such as `hostaddr` or `service`, is refused.
+Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates, starts or reuses the `dispatch-pg` container, or refuses one whose image, shared memory size or
 server settings are incompatible ([Local Postgres](../../docs/site/src/content/docs/dispatch/server/local-postgres.md)).
 The command then creates database `dispatch_local` in it once.
 That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
@@ -434,7 +435,8 @@ The script refuses a `dispatch-pg` on any other image or major and prints the co
 The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`, `PLAIN_HTTP_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`) are unset unless you need a fixed one:
 unset, the OS chooses each, so two instances never collide.
 Set, the port is used as given, and an occupied one fails with `address already in use`.
-psql runs without `PGHOSTADDR` (`e2e/psql.ts`), and a Ctrl-C ends a psql in flight too.
+The command drops `PGHOSTADDR`, `PGSERVICE`, `PGSERVICEFILE` and `DISPATCH_E2E_PG_RELAY_PORT` and sets `PGPORT` to 5432 where it is unset, so everything it starts connects to the URL's host, and to one port where the URL names none.
+A Ctrl-C ends a psql in flight too.
 
 `DISPATCH_E2E_SPEC_ROOTS` names the roots of The Spec for the server, which `e2e/run-server.sh`
 passes on as `DISPATCH_SPEC_ROOTS`.
@@ -616,8 +618,10 @@ bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
 For a historical `--log-file` read, use a regular file and leave it unchanged until the report
 finishes. The reader scans it twice in file order: first for delivery joins and to check whether
 ask lists are needed, then to collect the evidence needed to rank requests. It refuses the report
-if the file changes across those reads. Go `slog` and JSON objects on separate lines stream during
-each scan. A Cloud Logging JSON array loads in full for each scan for compatibility.
+if the file changes across those reads. Go `slog` text lines and JSON objects on separate lines
+stream during each scan: a JSON object is a Cloud Logging entry, or a line Dispatch wrote on its
+own stderr, such as its access line (one JSON object whose message is its `message`). A Cloud
+Logging JSON array loads in full for each scan for compatibility.
 Include Dispatch request records and, for the listener interval, the accepted Envoy listener records in the same file.
 The reader uses the same metadata and exact joins without a Cloud Logging read.
 It uses only supported request routes, successful statuses and the recorded caller kind.

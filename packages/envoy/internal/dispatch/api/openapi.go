@@ -714,14 +714,14 @@ type RouteFacts struct {
 }
 
 func Extensions(p Policy, facts RouteFacts) map[string]any {
-	extensions := map[string]any{"x-auth": p.Caller.auth()}
+	extensions := map[string]any{"x-auth": callerRuleAuth(p.Caller)}
 	if p.Scope != "" {
 		extensions["x-write-scope"] = string(p.Scope)
 	}
-	if scopes := p.Caller.scopes(); len(scopes) > 0 {
+	if scopes := callerRuleScopes(p.Caller); len(scopes) > 0 {
 		extensions["x-oauth-scopes"] = []string(scopes)
 	}
-	if alternative := p.Caller.alternative(); alternative != NoScopeRule {
+	if alternative := callerRuleAlternative(p.Caller); alternative != NoScopeRule {
 		extensions["x-oauth-alternative"] = alternative.String()
 	}
 	if facts.TestHook {
@@ -806,7 +806,7 @@ func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 		if p.Read.Writes == ReadWritesNothing && p.Read.AsOf == AsOfNoHistory {
 			codes = append(codes, apicode.AsOfTokenNotServed)
 		}
-		if !p.admitsDelegation(facts.Method) || p.Delegation != "" {
+		if !admitsDelegation(p, facts.Method) || p.Delegation != "" {
 			codes = append(codes, apicode.DelegationOnlyToken)
 		}
 	}
@@ -816,8 +816,8 @@ func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 	if p.Caller.Kind == CallerBrowserSignIn || p.CreatesCredential || len(p.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
-	gated := len(p.Caller.scopes()) > 0 || len(p.Authorities) > 0
-	if !p.Caller.Kind.facts().noCredential || gated {
+	gated := len(callerRuleScopes(p.Caller)) > 0 || len(p.Authorities) > 0
+	if !callerKindFactsOf(p.Caller.Kind).noCredential || gated {
 		codes = append(codes, CallerCodes()...)
 	}
 	if facts.List != nil {
@@ -917,7 +917,7 @@ func routeFactsOf(route apiRoute, hook bool) RouteFacts {
 		ApproveStates: route.ApproveStates, List: routeIndexListOf(route), Position: routeIndexPositionOf(route),
 		Body: route.Body.Kind, BodyNamesWriter: bodyNamesWriter(route.Body),
 		AddressesSessions: addressesOneSession(route) || addressesSessions(route.Body),
-		ActsAsPerson:      slices.Contains(route.Caller.scopes(), model.ScopePerson), Keyed: keyedMethod(route),
+		ActsAsPerson:      slices.Contains(callerRuleScopes(route.Caller), model.ScopePerson), Keyed: keyedMethod(route),
 		Tagged: route.tagsItsAnswers(), ReportsRecipients: reportsWriteRecipients(route), AmbiguousID: route.answersAmbiguousID(),
 	}
 	if query, err := compileV2Query(route.Query); err == nil {
@@ -1425,14 +1425,7 @@ func ResponseSet(set AnswerSet, facts RouteFacts) []ResponseEntry {
 		at(http.StatusNotModified).Description = "The answer the caller holds under the ETag it sent in " +
 			"If-None-Match stands: this answer carries that ETag and no body."
 	}
-	refusals := set.Refusals
-	if facts.Decoded {
-		refusals = append(slices.Clip(refusals), StatusBody{Status: http.StatusBadRequest, Body: QueryKeyUnknownBody{}})
-	}
-	if facts.AmbiguousID {
-		refusals = append(slices.Clip(refusals), StatusBody{Status: http.StatusConflict, Body: ambiguousIDError{}})
-	}
-	for _, refusal := range refusals {
+	for _, refusal := range withLayerRefusals(set.Refusals, facts.Decoded, facts.AmbiguousID) {
 		if entry := add(refusal); !entry.Plain {
 			entry.Plain, entry.PlainAt = true, len(entry.Bodies)
 		}
@@ -1602,13 +1595,17 @@ func openAPIResponse(object map[string]any) (*openapi31.Response, error) {
 	return response, nil
 }
 
-func (route apiRoute) richRefusals(shape routeShape) []routeAnswer {
-	refusals := slices.Clip(shape.Refusals)
-	if route.decoded() {
-		refusals = append(refusals, routeAnswer{Status: http.StatusBadRequest, Body: QueryKeyUnknownBody{}})
+func (route apiRoute) richRefusals(shape routeShape) []StatusBody {
+	return withLayerRefusals(shape.Refusals, route.decoded(), route.answersAmbiguousID())
+}
+
+func withLayerRefusals(refusals []StatusBody, decoded, ambiguousID bool) []StatusBody {
+	refusals = slices.Clip(refusals)
+	if decoded {
+		refusals = append(refusals, StatusBody{Status: http.StatusBadRequest, Body: QueryKeyUnknownBody{}})
 	}
-	if route.answersAmbiguousID() {
-		refusals = append(refusals, routeAnswer{Status: http.StatusConflict, Body: ambiguousIDError{}})
+	if ambiguousID {
+		refusals = append(refusals, StatusBody{Status: http.StatusConflict, Body: ambiguousIDError{}})
 	}
 	return refusals
 }

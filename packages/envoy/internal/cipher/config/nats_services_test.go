@@ -151,6 +151,17 @@ func TestEdgeListenersAreTheEdgeListenerEntries(t *testing.T) {
 	require.Empty(t, NATSCallout{}.EdgeListeners())
 }
 
+func TestSessionMoversAreTheSessionMoveEntries(t *testing.T) {
+	const mover, other = "system:serviceaccount:example-ns:example-session-move", "example-session-move@example-project.iam.gserviceaccount.com"
+	services, err := ParseNATSServices("session-move/-/*="+mover+"=second daemon/-/-="+daemonAccount+" session-move/-/*=google:"+other, issuersOf(t, twoIssuers))
+	require.NoError(t, err)
+	require.Equal(t, []api.SessionMover{
+		{Account: inCluster(mover), Issuers: []string{"second"}},
+		{Account: identity.Account{Kind: google.Kind, Address: other}},
+	}, NATSCallout{Services: services}.SessionMovers())
+	require.Empty(t, NATSCallout{}.SessionMovers())
+}
+
 // If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesProjectsForMeasure(t *testing.T) {
 	_, err := ParseNATSServices("measure/-/-=google:"+measureAccount, noIssuers)
@@ -333,6 +344,36 @@ func TestParseNATSServicesRefusesInvalidCaptureReadEntries(t *testing.T) {
 		{"project scope", "capture-read/-/PRIV=" + account, "scope * or - where allowed"},
 		{"Google account", "capture-read/-/*=google:" + measureAccount, "must name a Kubernetes ServiceAccount"},
 		{"duplicate profile", capture + " jsread/-/*=" + account + " " + capture, `both entries are asked for by the user "capture-read"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseNATSServices(tc.raw, noIssuers)
+			require.ErrorContains(t, err, tc.why)
+		})
+	}
+}
+
+func TestParseNATSServicesReadsTheSessionMoveKind(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-session-move"
+	const raw = "session-move/-/*=" + account
+	services, err := ParseNATSServices(raw, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{{Kind: "session-move", Account: inCluster(account), AllProjects: true, Text: raw}}, services)
+	require.Equal(t, "session-move/"+account, services[0].Name())
+	require.Contains(t, NATSServiceKinds(), NATSServiceKind("session-move"))
+
+	named, err := ParseNATSServices(raw+"=second", issuersOf(t, twoIssuers))
+	require.NoError(t, err)
+	require.Equal(t, []string{"second"}, named[0].Issuers)
+}
+
+func TestParseNATSServicesRefusesInvalidSessionMoveEntries(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-session-move"
+	const entry = "session-move/-/*=" + account
+	for _, tc := range []struct{ name, raw, why string }{
+		{"machine ID", "session-move/host-a/*=" + account, "names a machine id, which a session-move's grant does not take"},
+		{"exchange scope", "session-move/-/-=" + account, "holds the move tool to its exchange projects"},
+		{"project scope", "session-move/-/EXAMPLE=" + account, "must be <kind>/<machine id or ->/<scope>=<account>"},
+		{"one account twice", entry + " jsread/-/*=" + account, "one account connects as one service for each CONNECT user"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ParseNATSServices(tc.raw, noIssuers)

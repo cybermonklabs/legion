@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -339,31 +337,33 @@ func isMainListingText(statement string) bool {
 func scanMainListing(ctx context.Context, s *server, statement string, arguments []any, paged bool) ([]displaymodel.IssueSummary, int, error) {
 	issues := []displaymodel.IssueSummary{}
 	total, inPage := 0, true
-	err := s.queryListing(ctx, statement, arguments, func(rows pgx.Rows) error {
-		actors := make(actorDecodeCache)
-		var row issueSummaryRow
-		var leading []any
-		if paged {
-			leading = []any{&total, &inPage}
-		}
-		targets := frozenSummaryTargets(&row, leading...)
-		for rows.Next() {
-			row = issueSummaryRow{}
-			if err := rows.Scan(targets...); err != nil {
-				return err
-			}
-			if !inPage {
-				continue
-			}
-			issue, err := row.resolveWith(actors)
-			if err != nil {
-				return err
-			}
-			issues = append(issues, issue)
-		}
-		return nil
-	})
+	rows, err := s.deps.Store.Pool.Query(ctx, statement, arguments...)
 	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	actors := make(actorDecodeCache)
+	var row issueSummaryRow
+	var leading []any
+	if paged {
+		leading = []any{&total, &inPage}
+	}
+	targets := frozenSummaryTargets(&row, leading...)
+	for rows.Next() {
+		row = issueSummaryRow{}
+		if err := rows.Scan(targets...); err != nil {
+			return nil, 0, err
+		}
+		if !inPage {
+			continue
+		}
+		issue, err := row.resolveWith(actors)
+		if err != nil {
+			return nil, 0, err
+		}
+		issues = append(issues, issue)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
 	if !paged {
