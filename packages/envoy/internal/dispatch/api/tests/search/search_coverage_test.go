@@ -5,7 +5,6 @@ package search_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,23 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func searchCoverageResponse(t *testing.T, handler http.Handler) model.SearchCoverage {
-	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/search/coverage", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("search coverage: status=%d body=%s", response.Code, response.Body.String())
-	}
-	report := apitest.DecodeBody[model.SearchCoverage](t, response)
-	encoded, err := json.Marshal(report)
-	if err != nil {
-		t.Fatalf("encode search coverage: %v", err)
-	}
-	if body := bytes.TrimSuffix(response.Body.Bytes(), []byte("\n")); !bytes.Equal(body, encoded) {
-		t.Fatalf("search coverage body is not model.SearchCoverage's encoding:\nbody  %s\nmodel %s", body, encoded)
-	}
-	return report
-}
 
 func coverageKinds(report model.SearchCoverage) map[string]model.SearchCoverageCounts {
 	return map[string]model.SearchCoverageCounts{
@@ -82,7 +64,7 @@ func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 		t.Fatalf("delete the issue's row: %v", err)
 	}
 
-	report := searchCoverageResponse(t, handler)
+	report := apitest.SearchCoverageResponse(t, handler)
 	requireCoverageIdentity(t, report, embed.BedrockModel, "bedrock", embed.BedrockModel)
 	items := requireEveryKindCovered(t, report)
 	for kind, counts := range coverageKinds(report) {
@@ -109,7 +91,7 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, embedder)
 
-	drained := searchCoverageResponse(t, handler)
+	drained := apitest.SearchCoverageResponse(t, handler)
 	requireCoverageIdentity(t, drained, embed.BedrockModel, "bedrock", embed.BedrockModel)
 	items := requireEveryKindCovered(t, drained)
 	for kind, counts := range coverageKinds(drained) {
@@ -141,7 +123,7 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 		}
 	}
 
-	report := searchCoverageResponse(t, handler)
+	report := apitest.SearchCoverageResponse(t, handler)
 	if counts := report.Kinds.CommentBlock; counts.Failed != 1 || counts.Current != 0 || counts.Lacking != 0 || counts.OldestLackingSeconds != nil {
 		t.Errorf("comment_block = %+v, want the dead row failed, not lacking", counts)
 	}
@@ -168,7 +150,7 @@ func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	if !bytes.HasPrefix(response.Body.Bytes(), []byte(`{"identity":null,"place":null,"model":null,`)) {
 		t.Fatalf("coverage with no embedder: status=%d body=%s, want identity, place and model null", response.Code, response.Body.String())
 	}
-	report := searchCoverageResponse(t, handler)
+	report := apitest.SearchCoverageResponse(t, handler)
 	items := requireEveryKindCovered(t, report)
 	if report.Total.Current != 0 || report.Total.Lacking != items || report.Total.Failed != 0 || report.Total.OldestLackingSeconds == nil {
 		t.Errorf("total = %+v, want current 0, lacking %d, failed 0 and an oldest age", report.Total, items)
