@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -134,6 +135,32 @@ func TestAResultNamesItsRunAndNoPerson(t *testing.T) {
 		if strings.Contains(text.text, person) {
 			t.Errorf("%s names the result entry's person %s: %s", text.what, person, text.text)
 		}
+	}
+	want := map[string]any{
+		"kind": "agent", "session": "ci-results:" + apitest.SpecResultsRepository + "/" + apitest.SpecResultsWorkflowPath,
+		"project": apitest.SpecResultsProject, "project_scope": ciphertoken.ProjectScopeResults,
+		"scopes": []any{}, "sign_in_required": false,
+	}
+	refused := rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), map[string]any{})
+	if refused.Code != http.StatusBadRequest {
+		t.Fatalf("the permitted POST with a refused body answered %d %s, want 400", refused.Code, refused.Body.String())
+	}
+	direct := rig.Serve(rig.Caller.Presenting(t, http.MethodGet, "/api/v2/me", rig.Token(nil), nil))
+	if direct.Code != http.StatusForbidden || apitest.GateRefusalOf(direct).Code != "RESULTS_ONLY_TOKEN" {
+		t.Fatalf("the direct authenticated read answered %d %s, want 403 RESULTS_ONLY_TOKEN", direct.Code, direct.Body.String())
+	}
+	for name, response := range map[string]*httptest.ResponseRecorder{
+		"the successful POST": written, "the refused POST body": refused, "the direct route refusal": direct,
+	} {
+		if problem := callerheadertest.Difference(response.Header().Values(callerheadertest.Header), want); problem != "" {
+			t.Errorf("%s: %s", name, problem)
+		}
+		if strings.Contains(response.Body.String(), person) {
+			t.Errorf("%s names the result entry's person in its body", name)
+		}
+	}
+	if held := rig.Stored(t); held != 1 {
+		t.Errorf("the refusals left %d results, want the successful POST's one result", held)
 	}
 }
 

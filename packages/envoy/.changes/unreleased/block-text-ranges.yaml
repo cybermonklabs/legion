@@ -20,6 +20,11 @@ body: |-
   written version or text every six hours. A pass over the whole table runs every seven days. Each
   pass goes on at its place after a restart.
 
+  A process that runs the `worker` role holds one more PostgreSQL connection, for the lease of the
+  pass: 145 with all roles at the default pool sizes. The lease pool's default is 53 connections, and
+  the Pulumi component's `dispatchConnectionsPerPod` is 145. If you set `connectionBudget`, raise
+  `roles.server` by one for each process that it counts, before you deploy this release.
+
   `card-questions.sh load` writes each block's text to `document_block_text_store` where the
   database has that name, and to `document_block_texts` where it has not.
 time: 2026-12-29T09:01:00Z

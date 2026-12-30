@@ -2,6 +2,7 @@
 # lock_timeout of at most 3 s, or several at once with nowait. The test
 # TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation runs each beside a holder of its tables. A migration
 # that is not here takes ACCESS EXCLUSIVE on no table of the test's held list.
+20261225194950_issue_row_security.up.sql
 #
 # The mark nowait lets a migration ask for its one table without waiting. Only the next one has it. A table such as
 # artifacts is free in so few samples (busy_tables.txt) that a release which never waits for it does not get through.
