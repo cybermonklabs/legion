@@ -38,12 +38,15 @@ const (
 // handoffGrants is a broker's request machine as the grant source of a connection whose handoff
 // the proxy checks: a managed Pod's, whose connections require the Pod's proof, where managed is
 // set, and a legacy owner's, whose connections carry the hard end until, where until is set. Once
-// replaced is set, every read of a connection answers that the managed Pod was replaced.
+// replaced is set, every read of a connection answers that the managed Pod was replaced. Where a
+// row sets afterRead, it runs once, at the end of the next read of a connection that the machine
+// answers.
 type handoffGrants struct {
 	*countedGrants
-	managed  bool
-	until    time.Time
-	replaced atomic.Bool
+	managed   bool
+	until     time.Time
+	replaced  atomic.Bool
+	afterRead atomic.Pointer[func()]
 }
 
 func (g *handoffGrants) AirlockConnection(ctx context.Context, presented string) (requests.AirlockConnection, error) {
@@ -55,6 +58,9 @@ func (g *handoffGrants) AirlockConnection(ctx context.Context, presented string)
 		return requests.AirlockConnection{}, podperson.ErrManagedPodUnverified
 	}
 	conn.RequirePodProof, conn.LegacyOwnerUntil = g.managed, g.until
+	if after := g.afterRead.Swap(nil); after != nil {
+		(*after)()
+	}
 	return conn, nil
 }
 
@@ -77,10 +83,11 @@ type handoffBroker struct {
 }
 
 // newHandoffBroker builds a handoffBroker whose proxy reads the machine through grants, runs on a
-// clock the row moves, and reaches an origin that offers protocol, "h2" or "http/1.1", alone.
-func newHandoffBroker(t *testing.T, grants *handoffGrants, protocol string) *handoffBroker {
+// clock the row moves, and reaches an origin that offers protocol, "h2" or "http/1.1", alone. Its
+// database is opened with params (storetest.Open).
+func newHandoffBroker(t *testing.T, grants *handoffGrants, protocol string, params ...string) *handoffBroker {
 	t.Helper()
-	st := storetest.Open(t)
+	st := storetest.Open(t, params...)
 	local := memory.New(
 		policytest.Proxied(policytest.Secret(heldName, policy.OwnerShared, policy.TierAgent, heldRealValue), heldKind),
 		policytest.Proxied(policytest.Secret(fencedOtherName, policy.OwnerShared, policy.TierAgent, fencedOtherValue), heldKind),
@@ -229,6 +236,42 @@ func (b *handoffBroker) benignWriter(t *testing.T, grantID string, end func()) (
 	}
 }
 
+// heldAtTheDial makes one call through the proxy that carries held, and holds the proxy's dial of
+// the origin until atDial has run, so whatever atDial does comes after every check the proxy makes
+// before the dial. It answers the channel the call's outcome arrives on. A call that answers before
+// the proxy dials fails t.
+func (b *handoffBroker) heldAtTheDial(t *testing.T, client *http.Client, held string, atDial func()) <-chan called {
+	t.Helper()
+	dialing, release := make(chan struct{}), make(chan struct{})
+	var dialed sync.Once
+	released := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(released)
+	b.holdDial = func(ctx context.Context) context.Context {
+		dialed.Do(func() {
+			close(dialing)
+			<-release
+		})
+		return ctx
+	}
+	done := b.callInBackground(client, http.MethodGet, handoffTarget, "", "Authorization", "Bearer "+held)
+	var early called
+	if reached := testwait.Until(t, "the proxy to dial the origin, or the call to answer", func() (bool, bool) {
+		select {
+		case <-dialing:
+			return true, true
+		case early = <-done:
+			return false, true
+		default:
+			return false, false
+		}
+	}); !reached {
+		t.Fatalf("the call answered %s before the proxy dialed the origin; want it to reach the dial", outcomeOf(early))
+	}
+	atDial()
+	released()
+	return done
+}
+
 // pastAWriter makes one call through the proxy that carries held, in which take begins a writer of
 // a grant's row and answers that writer's backend process and a letGo that ends the writer. On a
 // cold connection the proxy's dial of the origin is held until take has begun the writer, so the
@@ -246,32 +289,7 @@ func (b *handoffBroker) pastAWriter(t *testing.T, client *http.Client, held stri
 		pid, letGo = take()
 		done = b.callInBackground(client, http.MethodGet, handoffTarget, "", "Authorization", "Bearer "+held)
 	} else {
-		dialing, release := make(chan struct{}), make(chan struct{})
-		var dialed sync.Once
-		released := sync.OnceFunc(func() { close(release) })
-		t.Cleanup(released)
-		b.holdDial = func(ctx context.Context) context.Context {
-			dialed.Do(func() {
-				close(dialing)
-				<-release
-			})
-			return ctx
-		}
-		done = b.callInBackground(client, http.MethodGet, handoffTarget, "", "Authorization", "Bearer "+held)
-		if reached := testwait.Until(t, "the proxy to dial the origin, or the call to answer", func() (bool, bool) {
-			select {
-			case <-dialing:
-				return true, true
-			case early = <-done:
-				return false, true
-			default:
-				return false, false
-			}
-		}); !reached {
-			t.Fatalf("the call answered %s before the proxy dialed the origin; want it to reach the dial", outcomeOf(early))
-		}
-		pid, letGo = take()
-		released()
+		done = b.heldAtTheDial(t, client, held, func() { pid, letGo = take() })
 	}
 	answered := false
 	testwait.Until(t, "the call to wait behind the writer of its grant's row, or to answer", func() (string, bool) {

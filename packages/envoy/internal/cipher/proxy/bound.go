@@ -134,7 +134,8 @@ func (rate githubRate) fields() []any {
 // the request's authority again without waiting for anything. fence, made once the transport holds
 // the connection and before it writes any byte of the request on it (recheckedOnConnection), waits
 // for every writer of the request's grants, checks the recipient again and reads the grants again
-// (requests.Machine.AirlockHandoffLive). A zero handoff checks nothing.
+// (requests.Machine.AirlockHandoffLive), and then reads the legacy owner's hard end once more,
+// since that last read of the grants can wait for the database. A zero handoff checks nothing.
 type handoff struct {
 	read, fence func() error
 }
@@ -446,9 +447,15 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	password := cmp.Or(info.handledBy, info.password)
 	needsHandoffCheck := connection.RequirePodProof || !connection.LegacyOwnerUntil.IsZero()
 	legacyPodProof := !connection.LegacyOwnerUntil.IsZero() && info.podToken != ""
-	checkRecipient := func(ctx context.Context) error {
+	legacyEnded := func() error {
 		if until := connection.LegacyOwnerUntil; !until.IsZero() && !s.clock.Now().Before(until) {
 			return requests.ErrGrantNotLive
+		}
+		return nil
+	}
+	checkRecipient := func(ctx context.Context) error {
+		if err := legacyEnded(); err != nil {
+			return err
 		}
 		if !connection.RequirePodProof && !legacyPodProof {
 			return nil
@@ -469,7 +476,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if !needsHandoffCheck {
 			return nil
 		}
-		return s.grants.AirlockHandoffLive(ctx, map[string]string{connection.GrantID: connection.EnrollmentID, info.grant.GrantID: info.grant.EnrollmentID}, checkRecipient)
+		if err := s.grants.AirlockHandoffLive(ctx, map[string]string{connection.GrantID: connection.EnrollmentID, info.grant.GrantID: info.grant.EnrollmentID}, checkRecipient); err != nil {
+			return err
+		}
+		return legacyEnded()
 	}
 	handoffRefused := false
 	verifyWith := func(check func(context.Context) error) func() error {
@@ -1039,9 +1049,15 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if refuser, ok := s.grants.(scopeTokenRefuser); ok {
 			// In the background: the handler's return is what ends the answer's stream, and
 			// the confirm, a call to GitHub, must not hold the command's 401 open.
-			check := context.WithoutCancel(r.Context())
+			background := context.WithoutCancel(r.Context())
+			check := background
 			if needsHandoffCheck {
-				check = requests.WithScopeTokenHandoff(check, checkHandoff)
+				fence := func() error {
+					reads, endRead := s.grantReads(background)
+					defer endRead()
+					return checkHandoff(reads)
+				}
+				check = requests.WithScopeTokenHandoff(recheckedOnConnection(background, fence), checkRecipient)
 			}
 			go s.scopeTokenRefused(check, refuser, value)
 		}
@@ -1077,7 +1093,10 @@ func panicText(p any) string {
 // scopeTokenRefused reports GitHub's 401 to a call that carried token to the broker, under the
 // bound of a grant's read (grantReads), and drops the values of every name the broker dropped the
 // token of, so the next call of each grant of that scope reads its grant again and is served a
-// token minted anew.
+// token minted anew. For a call whose handoff serveBound checks, ctx holds that call's checks: its
+// recipient's, which the broker runs before it asks GitHub (requests.WithScopeTokenHandoff), and
+// its handoff's fence, which runs once the transport of that ask holds its connection to GitHub
+// (recheckedOnConnection), so a recipient whose authority ended by then sends GitHub nothing.
 func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuser, token string) {
 	// It runs on a goroutine of its own, where a panic would end the broker: net/http recovers
 	// one only on a handler's own goroutine.
