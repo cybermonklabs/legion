@@ -14,43 +14,26 @@ _PACKAGE_FILES = glob(
     ],
 )
 
-# The license and notice files at the package root, in any case. scripts/build.ts writes each root
-# file named LICENSE, LICENCE, COPYING or NOTICE, alone or followed by `.` or `-` and more, into
-# THIRD_PARTY_NOTICES (scripts/third-party-notices.ts), so every target that builds the package
-# reads them. Prepack (scripts/pack-skills.sh) sets the modes of each root entry named LICENSE* or
-# LICENCE*, a directory with every file in it, and `bun pm pack` ships the LICENSE and LICENCE
-# files whatever package.json's `files` names. _CODE, which every target takes, takes this list,
-# so it leaves out every `*.test.ts` file, as _CODE's glob does; _LICENSE_TESTS holds those that a
-# reader reads.
+# The license and notice files at the package root, in any case, and each file under a root
+# directory so named. scripts/build.ts writes each root file named LICENSE, LICENCE, COPYING or
+# NOTICE, alone or followed by `.` or `-` and more, into THIRD_PARTY_NOTICES, and it reads the
+# names of the root entries to decide whether the package has a license file
+# (scripts/third-party-notices.ts), so every target that builds the package reads them. Prepack
+# (scripts/pack-skills.sh) sets the modes of each root entry named LICENSE* or LICENCE*, a
+# directory with every file in it, and `bun pm pack` ships the LICENSE and LICENCE files whatever
+# package.json's `files` names. _CODE, which every target takes, takes them all.
+#
+# So no `*.test.ts` file may be among them. Through _CODE, every test:main target would hold it,
+# and Bun would run it in each, not only in the one target whose `srcs` hold it. Out of _CODE, the
+# readers above would miss it, or miss its directory. Loading this package fails on such a file.
 _LICENSES = [
-    path
+    path if not path.endswith(".test.ts") else fail(
+        ("packages/claude-envoy/%s is a test file under a root license or notice name. Every " +
+         "target holds the files there for the build and prepack, so every Bun test target " +
+         "would run it. Move it, for example under tests/.") % path,
+    )
     for path in _PACKAGE_FILES
-    if (path.split("/")[0].lower().startswith(("licen", "copying", "notice")) and
-        not path.endswith(".test.ts"))
-]
-
-# The `*.test.ts` files that the readers above read by name: a root file that the notice reader
-# reads, such as LICENSE.test.ts or NOTICE.test.ts, and each file of an entry that prepack sets the
-# modes of, such as LICENSE.d/plant.test.ts. Only the targets that build or pack the package take
-# them. :bun_test runs them, as its `srcs` hold them. The other test:main targets that build the
-# package hold them as data, and _NOT_RUN_HERE tells Bun there not to run them.
-_LICENSE_TESTS = [
-    path
-    for path in _PACKAGE_FILES
-    if (path.endswith(".test.ts") and
-        (path.lower().startswith(("license", "licence")) or
-         ("/" not in path and path.lower().startswith(("copying.", "copying-", "notice.", "notice-")))))
-]
-
-# Bun's arguments that name each of _LICENSE_TESTS as a path not to run. Bun adds them to the six
-# that test:main names (package.json).
-_NOT_RUN_HERE = [
-    argument
-    for path in _LICENSE_TESTS
-    for argument in [
-        "--path-ignore-patterns",
-        path,
-    ]
+    if path.split("/")[0].lower().startswith(("licen", "copying", "notice"))
 ]
 
 # The READMEs at the package root, in any case: prepack (scripts/pack-skills.sh) lists README*,
@@ -170,8 +153,8 @@ _TEST_DATA = _BUILD_DATA + _TEST_FILES + _ROOT_FILES + _RELEASE_SCRIPTS + [
 # directory whose name starts with a dot. _TEST_MAIN_DATA adds each file of _PACKAGE_FILES whose
 # lowercased path ends so, but for the `*.test.ts` files and those that _TEST_DATA already holds
 # (under src/, tests/ and the other directories of _CODE). So each test:main target here holds
-# each of them, as each did when each target held the whole package, and Bun runs each that is
-# not under a dot directory.
+# each of them, as each did when each target held the whole package. Bun runs each that is not
+# under a dot directory or under a path that test:main names with --path-ignore-patterns.
 _BUN_TEST_ENDINGS = tuple([
     kind + "." + extension
     for kind in [
@@ -209,7 +192,7 @@ _BUILT_ENV = {"BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT": "$(rlocationpath :bu
 
 bun_output(
     name = "built",
-    srcs = _BUILD_SOURCES + _LICENSE_TESTS + [_BUILD_SCRIPT],
+    srcs = _BUILD_SOURCES + [_BUILD_SCRIPT],
     command = [
         "bash",
         "packages/claude-envoy/tests/built.sh",
@@ -270,7 +253,7 @@ bun_script_test(
 bun_script_test(
     name = "verify_build",
     bun_args = ["../../../claude-envoy-built.tar"],
-    data = _BUILD_DATA + _LICENSE_TESTS + ["scripts/verify-build.sh"],
+    data = _BUILD_DATA + ["scripts/verify-build.sh"],
     script = "verify-build",
     tools = ["tar"],
 )
@@ -417,8 +400,7 @@ bun_test(
         size = "small",
         srcs = srcs,
         before = _UNPACK_BUILT,
-        bun_args = _NOT_RUN_HERE,
-        data = _TEST_MAIN_DATA + _LICENSE_TESTS + _PACKS + reads + [":built"],
+        data = _TEST_MAIN_DATA + _PACKS + reads + [":built"],
         env = _BUILT_ENV,
         script = "test:main",
         tags = ["cpu:4"],
@@ -546,7 +528,7 @@ bun_test(
     timeout = "long",
     srcs = _ALONE,
     case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
-    data = _TEST_DATA + _LICENSE_TESTS + _CODEX_STAGED,
+    data = _TEST_DATA + _CODEX_STAGED,
     script = "test:alone",
     services = ["nats"],
     tags = [
@@ -566,7 +548,7 @@ bun_script_test(
         "bash",
         _PACK_SCRIPT,
     ],
-    data = _BUILD_SOURCES + _LICENSE_TESTS + _GUIDES + _READMES + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + _CODEX_STAGED + _PACKED_SCRIPTS + [
+    data = _BUILD_SOURCES + _GUIDES + _READMES + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + _CODEX_STAGED + _PACKED_SCRIPTS + [
         _PACK_SCRIPT,
         ":built",
         "//:.github/actions/private-names-packed-plugin/action.yml",
@@ -616,7 +598,7 @@ filegroup(
 
 filegroup(
     name = "channel_server",
-    srcs = _CODE + _LICENSE_TESTS + _TEST_FILES + [
+    srcs = _CODE + _TEST_FILES + [
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
     ],
