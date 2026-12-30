@@ -96,6 +96,8 @@ func TestWindowTextChoosesTheTextAndTheBlocksOfADocumentsWindows(t *testing.T) {
 		{name: "a current index with a block that the text does not hold", stored: both, version: latest,
 			rows: blockNames{"First paragraph.\n\nAnother paragraph.\n", []string{"a", "b"}},
 			text: both, want: map[string]string{"a": "First paragraph."}, refused: refusedIndex},
+		{name: "no live state, and a current index without one of the blocks", stored: both, version: latest, rows: blockNames{first, []string{"a"}},
+			text: both, want: map[string]string{"a": "First paragraph."}, refused: refusedUnnamed},
 		{name: "a stored text that does not parse", live: &blockNames{first, []string{"a"}}, stored: unparsable, version: latest,
 			rows: blockNames{first, []string{"a"}}, text: unparsable, refused: refusedParse},
 		{name: "a stored text of a newer build", unreadable: undecodable, newer: true, stored: both, version: latest, fails: ErrDocNewerContent},
