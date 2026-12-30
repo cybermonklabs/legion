@@ -797,6 +797,10 @@ func TestAStartThatCarriesWorkRelaunchesAFailedChildArchitectWithTaskLaunchHisto
 			rig.sup.deps.TaskClaim = func(ctx context.Context, token claim.Token) (bool, error) {
 				return store.TaskClaimHeld(ctx, rig.pool, token)
 			}
+			holds := openOutboxStore(t, rig.pool)
+			rig.sup.deps.ChildArchitectRetryHolds = func(ctx context.Context, c supervise.Claim, generation uint64) error {
+				return childArchitectRetryHolds(ctx, holds, c, generation)
+			}
 			firstRefusal := clock.Now().Add(-2 * time.Hour)
 			failed := supervise.Claim{Token: mustClaimToken(t, child.Key, claim.RoleArchitect), Project: "legion", Tree: root.Key,
 				Issue: child.Key, Role: claim.RoleArchitect, State: supervise.StateFailed, Generation: 2,

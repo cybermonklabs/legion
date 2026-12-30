@@ -179,7 +179,7 @@ func TestABootLeavesAnUnfinishedChildArchitectRetryToItsOutboxRow(t *testing.T) 
 	wire(rig.sup, st)
 	failed := supervise.Claim{Token: mustClaimToken(t, child, claim.RoleArchitect), Project: "legion", Tree: root, Issue: child,
 		Role: claim.RoleArchitect, State: supervise.StateFailed, Generation: 3, Failure: "launches failed",
-		FailureCause: supervise.CauseLaunchRefused, FailedAt: clock.Now(),
+		FailureCause: supervise.CauseLaunchRefused, FailedAt: clock.Now().Add(-time.Hour),
 		Session: "ses_child_architect", SessionFile: "/sessions/child-architect.jsonl"}
 	if _, err := st.AdmitClaim(ctx, failed); err != nil {
 		t.Fatalf("store the failed child architect: %v", err)

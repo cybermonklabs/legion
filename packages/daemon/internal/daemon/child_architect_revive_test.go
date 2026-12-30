@@ -82,31 +82,42 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAfterItsRetryDelay(t *testi
 
 func TestAFailedChildArchitectsRetryLeavesTheChildsWorkingPlannerInItsTurn(t *testing.T) {
 	t.Parallel()
-	rig := newTaskNativeChildArchitectRig(t)
-	clock := &childArchitectRetryClock{microClock()}
-	rig.sup.deps.Clock = clock
-	machine := admitChildForArchitectRetry(rig)
-	planner := startChildTaskPlanner(rig, clock.Now())
-	before, calls := failChildArchitect(rig, machine, clock.Now())
-	due := clock.Now().Add(time.Hour)
+	for _, tc := range []struct {
+		name string
+		idle bool
+	}{{name: "a planner in its turn"}, {name: "a planner between turns", idle: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskNativeChildArchitectRig(t)
+			clock := &childArchitectRetryClock{microClock()}
+			rig.sup.deps.Clock = clock
+			rig.sup.deps.ChildArchitectRetryHolds = func(ctx context.Context, c supervise.Claim, generation uint64) error {
+				return childArchitectRetryHolds(ctx, rig.sup.store, c, generation)
+			}
+			machine := admitChildForArchitectRetry(rig)
+			planner := startChildTaskPlanner(rig, clock.Now(), tc.idle)
+			before, calls := failChildArchitect(rig, machine, clock.Now())
+			due := clock.Now().Add(time.Hour)
 
-	rig.drain()
-	wantChildArchitectFailureNotice(rig)
-	planner.wantStillInItsTurn("the architect's failure")
+			rig.drain()
+			wantChildArchitectFailureNotice(rig)
+			planner.wantStillRunning("the architect's failure")
 
-	drainChildArchitectRetry(rig, clock, due.Add(-time.Microsecond))
-	wantNoChildArchitectLaunch(rig, before.Token, calls)
-	planner.wantStillInItsTurn("the wait for the architect's retry")
+			drainChildArchitectRetry(rig, clock, due.Add(-time.Microsecond))
+			wantNoChildArchitectLaunch(rig, before.Token, calls)
+			planner.wantStillRunning("the wait for the architect's retry")
 
-	drainChildArchitectRetry(rig, clock, due.Add(time.Minute))
-	planner.wantStillInItsTurn("the architect's retry")
-	wantChildArchitectResume(rig, before, calls)
-	rig.boot(doorChild, claim.RoleArchitect, childRetrySession)
-	rig.drain()
-	if ready := machine.Claim(); ready.State != supervise.StateReady || ready.Session != before.Session {
-		t.Fatalf("the child's architect after its retry registered is %s on session %q, want ready on %q", ready.State, ready.Session, before.Session)
+			drainChildArchitectRetry(rig, clock, due.Add(time.Minute))
+			planner.wantStillRunning("the architect's retry")
+			wantChildArchitectResume(rig, before, calls)
+			rig.boot(doorChild, claim.RoleArchitect, childRetrySession)
+			rig.drain()
+			if ready := machine.Claim(); ready.State != supervise.StateReady || ready.Session != before.Session {
+				t.Fatalf("the child's architect after its retry registered is %s on session %q, want ready on %q", ready.State, ready.Session, before.Session)
+			}
+			planner.wantStillRunning("the retried architect's registration")
+		})
 	}
-	planner.wantStillInItsTurn("the retried architect's registration")
 }
 
 type childTaskPlanner struct {
@@ -114,11 +125,12 @@ type childTaskPlanner struct {
 	token   claim.Token
 	locator runtime.Locator
 	turn    time.Time
+	idle    bool
 	machine *supervise.Machine
 	calls   int
 }
 
-func startChildTaskPlanner(rig *childArchitectRig, at time.Time) childTaskPlanner {
+func startChildTaskPlanner(rig *childArchitectRig, at time.Time, idle bool) childTaskPlanner {
 	rig.t.Helper()
 	token := mustClaimToken(rig.t, doorChild, claim.RolePlanner)
 	locator, err := rig.rt.Spawn(rig.ctx, runtime.SpawnSpec{
@@ -128,27 +140,38 @@ func startChildTaskPlanner(rig *childArchitectRig, at time.Time) childTaskPlanne
 		rig.t.Fatalf("launch the child task's planner: %v", err)
 	}
 	turn := at.Truncate(time.Microsecond)
-	if _, err := rig.sup.deps.Store.PutClaim(rig.ctx, supervise.Claim{
-		Token: token, Project: "legion", Tree: doorChild, Issue: doorChild, Role: claim.RolePlanner,
-		State: supervise.StateWorking, Generation: 1, Session: "ses-child-planner", Locator: &locator, LastTurnStart: turn,
-	}); err != nil {
-		rig.t.Fatalf("record the planner working in the child's own tree: %v", err)
+	planner := supervise.Claim{Token: token, Project: "legion", Tree: doorChild, Issue: doorChild, Role: claim.RolePlanner,
+		State: supervise.StateWorking, Generation: 1, Session: "ses-child-planner", Locator: &locator, LastTurnStart: turn}
+	if idle {
+		planner.State, planner.LastTurnStart, planner.LastTurnEnd = supervise.StateIdle, turn.Add(-time.Minute), turn
+	}
+	if _, err := rig.sup.deps.Store.PutClaim(rig.ctx, planner); err != nil {
+		rig.t.Fatalf("record the planner in the child's own tree: %v", err)
 	}
 	machine, unpin, found, err := rig.sup.MachineOf(rig.ctx, token)
 	if err != nil || !found {
 		rig.t.Fatalf("load the child task's planner: found %t, %v", found, err)
 	}
 	rig.t.Cleanup(unpin)
-	return childTaskPlanner{rig: rig, token: token, locator: locator, turn: turn, machine: machine, calls: len(rig.rt.Calls())}
+	return childTaskPlanner{rig: rig, token: token, locator: locator, turn: turn, idle: idle, machine: machine, calls: len(rig.rt.Calls())}
 }
 
-func (p childTaskPlanner) wantStillInItsTurn(after string) {
+func (p childTaskPlanner) wantStillRunning(after string) {
 	p.rig.t.Helper()
+	testwait.Returns(p.rig.t, "the planner's decisions after "+after, p.machine.Wait)
 	got := p.machine.Claim()
 	turn, open := got.OpenTurn()
-	if got.State != supervise.StateWorking || got.Locator == nil || got.Locator.Incarnation != p.locator.Incarnation ||
-		got.Generation != 1 || got.Session != "ses-child-planner" || got.Tree != doorChild || !open || !turn.Equal(p.turn) {
-		p.rig.t.Fatalf("the planner after %s = %+v, want the same process and session still in the turn it began at %s", after, got, p.turn)
+	if p.idle {
+		if got.State == supervise.StateQueued || got.State == supervise.StateFailed || got.State == supervise.StateLaunching ||
+			got.StopHolds() || !got.ProcessEndedAt().IsZero() {
+			p.rig.t.Fatalf("the planner after %s = %+v, want it still running between turns, not ended or marked to stop", after, got)
+		}
+	} else if got.State != supervise.StateWorking || !open || !turn.Equal(p.turn) {
+		p.rig.t.Fatalf("the planner after %s = %+v, want it still in the turn it began at %s", after, got, p.turn)
+	}
+	if got.Locator == nil || got.Locator.Incarnation != p.locator.Incarnation || got.Generation != 1 ||
+		got.Session != "ses-child-planner" || got.Tree != doorChild {
+		p.rig.t.Fatalf("the planner after %s = %+v, want the same process and session in the child's own tree", after, got)
 	}
 	for _, call := range p.rig.rt.Calls()[p.calls:] {
 		if call.Method == "Stop" && call.Locator.Claim == p.token || call.Method == "Release" && call.Released.Claim == p.token ||
@@ -390,7 +413,8 @@ func wantChildArchitectFailureNotice(rig *childArchitectRig) {
 	notice := failures[0]
 	reason := strings.ToLower(notice.Reason)
 	if !strings.Contains(notice.Reason, doorChild) || notice.Failure == nil ||
-		!strings.Contains(notice.Failure.StartFailure, childRetryRefusal) || strings.Contains(reason, "phase start") {
+		!strings.Contains(notice.Failure.StartFailure, childRetryRefusal) || strings.Contains(reason, "phase start") ||
+		!strings.Contains(reason, "retries the failed claim after its retry delay") {
 		rig.t.Errorf("the parent's notice = %+v with failure %+v, want the child's actual failure", notice, notice.Failure)
 	}
 	if child := rig.noticesTo(doorChild); holdsNotice(child, "worker-died", claim.RoleArchitect) {
