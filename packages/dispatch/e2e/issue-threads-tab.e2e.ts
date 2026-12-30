@@ -24,6 +24,7 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
+import { threadCard } from "./editor";
 import {
   control,
   displayChoice,
@@ -1723,6 +1724,77 @@ test("the open thread's pane resolves and reopens its comment, and New thread in
       if (width === 1440) await expect(row(page, written)).toBeVisible();
       await picture(page, testInfo, `threads-new-sent-${width}.png`);
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+const PLAN_REFUSAL = "only the plan holder's current architect can write the plan";
+const LOST_ACCEPT = "Accepted, but another edit removed the new text from the document.";
+
+// SLOW(>=2s): it opens one issue in the Threads tab and the Conversation tab and sends three Accepts.
+test("a suggestion opened in the Threads tab shows its replacement in its root turn when its document cannot be read, and a refused or lost Accept says what the Conversation tab says", async ({
+  browser,
+}) => {
+  await createProject({ key: "SUGG", name: "Suggestions" });
+  const issue = await createIssue({
+    project: "SUGG",
+    spec: "The quick brown fox",
+    title: ISSUE_TITLE,
+  });
+  const first = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "quick" },
+    body: "Suggested replacement.",
+    suggestion: { replace_with: "swift" },
+  });
+  const second = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "brown" },
+    body: "Suggested replacement.",
+    suggestion: { replace_with: "red" },
+  });
+  const artifact = first.anchor?.artifact_id;
+  if (artifact === undefined) throw new Error("the suggestion has no anchor");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const documentRead = `**/api/v1/artifacts/${artifact}**`;
+    await page.route(documentRead, (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({ json: { error: "not found" }, status: 404 })
+        : route.continue()
+    );
+    const accept = "**/api/v1/comments/*/accept";
+    await page.route(accept, (route) =>
+      route.fulfill({ json: { code: "RUN_REPORT_FORBIDDEN", error: PLAN_REFUSAL }, status: 403 })
+    );
+    await page.goto(threadsAt(issue.key, first.id));
+    const root = page.locator(`[data-inbox-thread-turn="${first.id}"]`);
+    await expect(page.locator("[data-inbox-pane-fallback]")).toHaveCount(1);
+    await expect(root.locator("del")).toHaveText("quick");
+    await expect(root.locator("ins")).toHaveText("swift");
+    await root.getByRole("button", { name: "Accept suggestion" }).click();
+    await expect(root.getByRole("alert")).toHaveText(PLAN_REFUSAL);
+    await page.unroute(documentRead);
+
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const card = threadCard(page, first.id);
+    await card.getByRole("button", { name: "Accept suggestion" }).click();
+    await expect(card.getByText(PLAN_REFUSAL, { exact: true })).toBeVisible();
+
+    await page.unroute(accept);
+    await page.route(accept, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ json: { ...(await response.json()), lost: true }, response });
+    });
+    await card.getByRole("button", { name: "Accept suggestion" }).click();
+    await expect(card.getByText(LOST_ACCEPT, { exact: true })).toBeVisible();
+
+    await page.goto(threadsAt(issue.key, second.id));
+    const secondRoot = page.locator(`[data-inbox-thread-turn="${second.id}"]`);
+    await secondRoot.getByRole("button", { name: "Accept suggestion" }).click();
+    await expect(secondRoot.getByRole("alert")).toHaveText(LOST_ACCEPT);
+    await expect(secondRoot.getByRole("button", { name: "Retry" })).toHaveCount(0);
   } finally {
     await alice.close();
   }

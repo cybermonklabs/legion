@@ -7,7 +7,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment } from "../../api/types";
-import { useCommentActionQueue } from "./useCommentActionQueue";
+import { LOST_ACCEPT_WORDS, useCommentActionQueue } from "./useCommentActionQueue";
 
 const KEY = ["comments", "CORE-1"];
 
@@ -56,5 +56,37 @@ test("a second Resolve is sent though the read after the first got no answer", a
     hook.unmount();
     client.clear();
     resolve.mockRestore();
+  }
+});
+
+test("an Accept the server answers with its new text lost says so for that comment, with no Retry, and an Accept that kept its text says nothing", async () => {
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const accept = spyOn(api, "acceptComment")
+    .mockResolvedValueOnce({ id: "kept", lost: false } as Comment & { lost: boolean })
+    .mockResolvedValueOnce({ id: "gone", lost: true } as Comment & { lost: boolean });
+  const hook = renderHook(() => useCommentActionQueue({ issue: "CORE-1" }), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  try {
+    await act(async () => hook.result.current.mutateItem({ id: "kept", kind: "accept" }));
+    await tick(1_000, 100);
+    expect(hook.result.current.actionFailure).toBeUndefined();
+    await act(async () => hook.result.current.mutateItem({ id: "gone", kind: "accept" }));
+    await tick(1_000, 100);
+    expect(accept).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.actionFailure).toEqual({
+      id: "gone",
+      message: LOST_ACCEPT_WORDS,
+      retryable: false,
+    });
+  } finally {
+    hook.unmount();
+    client.clear();
+    accept.mockRestore();
   }
 });

@@ -1,16 +1,25 @@
-import { afterEach, expect, jest, spyOn } from "bun:test";
+import { afterEach, beforeAll, expect, jest, spyOn } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Comment, CommentRead, IssueDetails, MyReplyRow } from "../../api/types";
+import type {
+  Comment,
+  CommentRead,
+  IssueDetails,
+  MyReplyRow,
+  MyReplyThreadRow,
+} from "../../api/types";
 import type { ThreadTurn } from "../inbox/ThreadBody";
+import { ThreadPane } from "../inbox/ThreadPane";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery } from "../refs/reference-target";
 import { useThreadActions } from "./ThreadActions";
 
@@ -30,6 +39,10 @@ const ANCHORED = {
   },
   suggestion: { accepted: null, replace_with: "Mirror 2" },
 } as Comment;
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 afterEach(() => {
   cleanup();
@@ -142,4 +155,50 @@ test("a reply, a thread of a closed issue and a message thread offer no action",
 
   drawActions(seeded(ROOT), turnOf(ROOT), { kind: "message", thread_id: "m-1" } as MyReplyRow);
   expect(screen.getByTestId("actions").textContent).toBe("none");
+});
+
+function PaneWithActions({ thread }: { readonly thread: MyReplyThreadRow }): ReactNode {
+  const actions = useThreadActions(ISSUE, thread);
+  return <ThreadPane thread={thread} turnActions={actions} />;
+}
+
+test("a suggestion whose text the pane cannot place in its document shows its replacement in the root turn beside Accept", async () => {
+  const client = seeded(ANCHORED, { closed_at: null });
+  const thread: MyReplyThreadRow = {
+    anchor: ANCHORED.anchor ?? undefined,
+    issue: { key: ISSUE, title: "Mirror catch-up" },
+    kind: "comment",
+    priority_from: null,
+    read_through: ROOT.created_at,
+    ref: `/issues/${ISSUE}/comments/${ROOT.id}`,
+    reply: {
+      author: ROOT.author,
+      created_at: ROOT.created_at,
+      first_line: "Mirror 1",
+      id: ROOT.id,
+      kind: "root",
+    },
+    resolved_priority: null,
+    subject: "Mirror 1",
+    thread_id: ROOT.id,
+    unread: false,
+    unread_count: 0,
+    version: 1,
+  };
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <PaneWithActions thread={thread} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const accept = await screen.findByRole("button", { name: "Accept suggestion" });
+  const root = accept.closest<HTMLElement>("[data-inbox-thread-turn]");
+  if (root === null) throw new Error("Accept stands in no turn");
+  expect(root.getAttribute("data-inbox-thread-turn")).toBe(ROOT.id);
+  expect(document.querySelector("[data-inbox-pane-fallback]")).not.toBeNull();
+  const diff = within(root);
+  expect(root.querySelector("del")?.textContent).toBe("Mirror 1");
+  expect(root.querySelector("ins")?.textContent).toBe("Mirror 2");
+  expect(diff.getByRole("button", { name: "Reject suggestion" })).toBeTruthy();
 });
