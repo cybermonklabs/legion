@@ -31,7 +31,7 @@ import (
 // old form's publication id, so the stream drops the second of the two copies that two builds send
 // while a release rolls.
 func OldForm(subject string) string {
-	if contracts.IsPrivateDispatchEventSubject(subject) {
+	if contracts.IsPrivateDispatchEventSubject(subject) && subject == "" {
 		return contracts.PublicForm(subject)
 	}
 	if form, ok := contracts.PerSessionFormOf(subject); ok && form.Kind == contracts.PerSessionFormDispatch {
