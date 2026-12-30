@@ -264,7 +264,7 @@ function wordsUnderRefusal(card: Locator): Promise<{ read: string[]; under: stri
 
 for (const { host, lines, width } of [
   { host: "Threads tab", lines: 1, width: 1728 },
-  { host: "split pane", lines: 2, width: 1024 },
+  { host: "split pane", lines: 1, width: 1024 },
   { host: "drawer", lines: 2, width: 390 },
 ] as const) {
   // SLOW(>=2s): a real issue thread, its priority write refused once, its More opened over the refusal, then Retry.
@@ -534,7 +534,9 @@ async function expectCopyFallbackFits(failure: Locator): Promise<void> {
 
 for (const host of ["split pane", "drawer"] as const) {
   // SLOW(>=2s): seed a real issue and check the opened card's named controls and geometry.
-  test(`an Inbox card in the ${host} leads with issue, priority and status`, async ({ page }) => {
+  test(`an Inbox card in the ${host} leads with priority and status, then the issue`, async ({
+    page,
+  }) => {
     await setLiveSessions([THREAD_SESSION]);
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ priority: 1, project: "CORE", title: "Mirror plan" });
@@ -605,7 +607,7 @@ for (const host of ["split pane", "drawer"] as const) {
             : "status"
       )
     );
-    expect(order.slice(0, 3)).toEqual(["issue", "priority", "status"]);
+    expect(order.slice(0, 3)).toEqual(["priority", "status", "issue"]);
   });
 }
 

@@ -126,6 +126,7 @@ export interface HeadPlaces {
   readonly actions: HeadActions;
   readonly flow: "line" | "wrap";
   readonly issue?: HeadIssue;
+  readonly issueHeld?: boolean;
   readonly kind?: {
     readonly compactInTightHead: keyof typeof TIGHT_KIND | undefined;
     readonly kind: InboxThreadType;
@@ -437,7 +438,7 @@ export function HeadIssuePlace({
   if (issue === undefined) return null;
   return (
     <span
-      className={`flex min-w-0 items-center gap-2 ${inLine ? "flex-1" : ""}`}
+      className={`flex min-w-0 items-center gap-2 ${inLine ? "flex-1 md:@max-[24rem]/askhead:basis-full" : ""}`}
       data-ask-head-issue=""
       ref={box}
     >
@@ -475,7 +476,7 @@ export function HeadControlsPlace({
   const phone = drawn.phone;
   const actsOf = actions.dismiss?.thread_id;
   const pin = actsOf === undefined || phone ? null : headActs(actsOf);
-  const inLine = head.issue !== undefined && !stacked;
+  const inLine = head.issue !== undefined && !stacked && head.issueHeld !== true;
   const wrap = head.flow === "wrap";
   const ofThread =
     wrap && dismiss !== undefined
@@ -486,8 +487,8 @@ export function HeadControlsPlace({
     <span
       className={
         wrap
-          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 pointer-coarse:gap-y-2 md:flex-nowrap ${place}`
-          : `flex min-w-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 ${place}`
+          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 pointer-coarse:gap-y-2 md:@min-[24rem]/askhead:flex-nowrap ${place}`
+          : `flex min-w-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 md:@max-[24rem]/askhead:flex-wrap md:@max-[24rem]/askhead:gap-y-1 ${place}`
       }
       data-ask-head-controls=""
       ref={controlsRef}

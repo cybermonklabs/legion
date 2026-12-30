@@ -128,6 +128,7 @@ export function ThreadHead({
                     : { elementTiming, name: session.name, to: openPage },
               }
             : undefined,
+          issueHeld: opening,
           kind:
             kind === undefined
               ? undefined
