@@ -284,8 +284,8 @@
 #   v1-tenfold    c-v1-tenfold, the /api/v1 list at ten times the data, in three parts, each of which
 #                 runs alone with ISSUE_LIST_V1_PART=1, 2 or 3, and one after another without it.
 #                 Part 1, at ISSUE_LIST_SIDE's commit in load's Job shape: v2-tenfold's seed, whose
-#                 template seed-finish vacuums and analyzes, Dispatch's shared pool set to 51
-#                 connections, and load's step with routes-INFRA-7548-v1-tenfold.txt, its rows taken
+#                 template seed-finish vacuums and analyzes, DISPATCH_POOL_SIZE_SHARED set to
+#                 51 (six of them the background index builds'), and load's step with routes-INFRA-7548-v1-tenfold.txt, its rows taken
 #                 in turn, load's sessions, writes and warm-up and a 30-minute window, in whose last
 #                 5 minutes four readers more take the largest project's list at 1 MB a second each.
 #                 The load client reads each body to its last byte and counts its issues. After the
@@ -3778,7 +3778,7 @@ run_v1_load() {
   logged report "$lt/stack.sh" loadgen accesslog "${judge[@]}" || verdict=$?
   {
     report_head "c-v1-tenfold's load," " ($from to $to)"
-    printf "Dispatch's shared pool: %s connections. The seeded template every reset clones: %s issues in its statistics.\n\n" "$v1_pool" "$analyzed"
+    printf "Dispatch's shared pool: DISPATCH_POOL_SIZE_SHARED is %s, less the background index builds' six connections. The seeded template every reset clones: %s issues in its statistics.\n\n" "$v1_pool" "$analyzed"
     printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
     [ -z "$step_set_aside" ] || printf '%s\n\nThe rows below judge the answers of the base, which is the control. They prove nothing of the load it was given.\n\n' "$step_set_aside"
     # shellcheck disable=SC2016 # Markdown's code span, not a command substitution

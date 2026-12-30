@@ -286,14 +286,19 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			slog.Info("dispatch: building a search index", "index", target, "leftover", !swap && catalog.current == searchIndexLeftover)
 			migration := pgmigrate.Migration{Name: "search index " + target, SQL: statement, NonTransactional: true}
 			var buildErr error
+			var ran, refused bool
 			outlived, buildErr = s.buildOutlivingContext(ctx, pooled, target, "search_items", nil, nil, func(sent func()) error {
-				return locking.ExecNonTransactionalWith(ctx, conn, migration, nil, pgmigrate.ExecOptions{Sent: sent, Before: deferToPartialIndexBuilds})
+				return locking.ExecNonTransactionalWith(ctx, conn, migration, nil, pgmigrate.ExecOptions{
+					Sent:     func() { ran = true; sent() },
+					Answered: func(answer error) { refused = answer != nil },
+					Before:   deferToPartialIndexBuilds,
+				})
 			})
 			if buildErr != nil {
+				if bm25 && heldRows && (outlived || ran && !refused) {
+					logBM25Repack(ranking.version, target)
+				}
 				if outlived {
-					if bm25 && heldRows {
-						logBM25Repack(ranking.version, target)
-					}
 					return built, fmt.Errorf("build the search index %s: %w", target, buildErr)
 				}
 				if errors.Is(buildErr, ErrIndexBuildDeferred) {
