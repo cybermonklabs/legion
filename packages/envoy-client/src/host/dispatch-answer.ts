@@ -4,7 +4,6 @@ import {
   DISPATCH_WRITE_RETRY,
   type DispatchClientOptions,
   DispatchServiceError,
-  DispatchUnreachableError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
   refusedForGood,
@@ -40,18 +39,12 @@ interface DispatchAnswerSend {
   readonly signal: AbortSignal;
   readonly tell: (notice: AnswerNotice) => Promise<void> | void;
   readonly log?: ((line: string) => void) | undefined;
+  readonly mayBeStored?: boolean | undefined;
 }
 
 export type DispatchAnswerEnd =
   | { readonly kind: "stored" }
   | { readonly kind: "refused"; readonly error: DispatchServiceError };
-
-function mayHaveStored(error: unknown): error is Error {
-  return (
-    writeOutcomeUnknown(error) ||
-    (error instanceof DispatchUnreachableError && !error.reachedNothing)
-  );
-}
 
 export async function sendDispatchAnswer({
   delivery,
@@ -60,11 +53,15 @@ export async function sendDispatchAnswer({
   signal,
   tell,
   log,
+  mayBeStored,
 }: DispatchAnswerSend): Promise<DispatchAnswerEnd> {
   let wait = FIRST_WAIT_MS;
   let signInLostAt: number | undefined;
   let waitTold = false;
-  let unsettled: DispatchWriteUnsettledError | undefined;
+  let unsettled: unknown =
+    mayBeStored === true
+      ? new DispatchWriteUnsettledError(new Error("an earlier process sent it"), 1, result.key)
+      : undefined;
   const { target } = delivery.replyFields;
   const answer = `${delivery.resource} ${delivery.id}`;
   const attempt = `${target === undefined ? answer : `${answer}:${target}`}:${delivery.attempt}`;
@@ -92,7 +89,7 @@ export async function sendDispatchAnswer({
         return refused ? { kind: "refused", error } : { kind: "stored" };
       }
       signal.throwIfAborted();
-      if (mayHaveStored(error)) unsettled ??= new DispatchWriteUnsettledError(error, 1, undefined);
+      if (writeOutcomeUnknown(error)) unsettled ??= error;
       log?.(
         `Dispatch has not confirmed the answer to ${answer}; it is sent again: ${messageFor(error)}`
       );
