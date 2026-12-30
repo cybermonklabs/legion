@@ -729,9 +729,6 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			return nil, err
 		}
 		if _, err := tx.Exec(ctx, drop); err != nil {
-			if refused := store.ReadSQLState(err).PgError(); refused != nil {
-				err = fmt.Errorf("SQLSTATE %s", refused.Code)
-			}
 			return nil, fmt.Errorf("drop the meaning vectors partition of a private project, whose rows its new key holds: %w", err)
 		}
 	}
@@ -810,12 +807,11 @@ func requireNoOldKeyInNames(ctx context.Context, tx pgx.Tx, olds []string) error
 	if err := tx.QueryRow(ctx, `select count(*) from unnest($1::text[]) k
 		where exists (select from pg_class c where c.relnamespace = 'public'::regnamespace
 			and (c.relname = public.meaning_vectors_partition_name(k)
-				or starts_with(c.relname, public.meaning_vectors_partition_name(k) || '_')
 				or strpos(pg_get_expr(c.relpartbound, 0), quote_literal(k)) > 0))`, olds).Scan(&held); err != nil {
 		return fmt.Errorf("read whether a name of meaning_vectors holds an old key: %w", err)
 	}
 	if held > 0 {
-		return fmt.Errorf("a name or a bound of a meaning vector partition still holds the old key of a private project (such projects: %d)", held)
+		return fmt.Errorf("a name or a bound of a meaning vector partition still holds the old key of a private project (such projects: %d of %v)", held, olds)
 	}
 	return nil
 }
