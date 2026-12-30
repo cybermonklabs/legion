@@ -230,6 +230,10 @@ func TestACatchUpThatAnOlderDaemonSettledGivesBackAllItNamed(t *testing.T) {
 				c.sends(notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonRecipientRefused})
 				return listenerwire.ReasonRecipientRefused
 			},
+			"the answer to its next send that the message is kept": func(c *publishedCatchUp) string {
+				c.sends(notify.Published{Kept: true}, nil)
+				return listenerwire.ReasonRecipientRefused
+			},
 			"the stored notice while its next send is on its way, and the answer to that send": func(c *publishedCatchUp) string {
 				c.sends(notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired}, func() { c.ends(listenerwire.ReasonExpired) })
 				return listenerwire.ReasonExpired
@@ -244,6 +248,27 @@ func TestACatchUpThatAnOlderDaemonSettledGivesBackAllItNamed(t *testing.T) {
 				c.warnedOnceThatNothingWasRecorded()
 			})
 		}
+	}
+	for name, later := range map[string]bool{"in the same run of its root": false, "in a later run of its root": true} {
+		t.Run("an older daemon told it, and it ends "+name+", which has no gate", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.isToldByAnOlderDaemon()
+			c.settlesAsAnOlderDaemon()
+			c.finished()
+			c.write("take the spec's gate away", func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, "delete from design_gates where issue = 'INFRA-12'")
+				return err
+			})
+			approval := c.approval
+			if later {
+				c.readmit()
+				approval = record.KeptApproval{}
+			}
+			c.ends(listenerwire.ReasonRecipientRefused)
+			c.owes(listenerwire.ReasonRecipientRefused, approval, c.answer, c.review)
+			c.warnedOnceThatNothingWasRecorded()
+		})
 	}
 	t.Run("an older daemon told it with the approval withheld", func(t *testing.T) {
 		t.Parallel()

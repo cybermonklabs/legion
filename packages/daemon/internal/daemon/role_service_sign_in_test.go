@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -79,14 +80,18 @@ func newSignInRigFor(t *testing.T, project string, broker *ciphertest.Rig, serve
 		t.Fatal(err)
 	}
 	row = []byte(strings.NewReplacer(signInProject, project, signInToken, strings.ToLower(project)).Replace(string(row)))
-	socket, port := heldSocket(t)
+	free, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("find a free port for the role service: %v", err)
+	}
+	address := free.Addr().String()
+	_ = free.Close()
 	service := exec.CommandContext(t.Context(), testbuild.EnvoyBinary(t, "./cmd/role-service"))
 	logs := &syncBuffer{}
 	service.Stdout, service.Stderr = logs, logs
-	_ = socket.Close()
 	service.Env = []string{
 		"NATS_URLS=" + hub.URL(), natscred.ServiceTokenFileEnvVar + "=" + r.token(t, signInRoleService),
-		"ENVOY_ROLE_LISTEN_ADDR=127.0.0.1:" + strconv.Itoa(port),
+		"ENVOY_ROLE_LISTEN_ADDR=" + address,
 		"ENVOY_ROLE_TRUSTED_SCOPES=[" + string(row) + "]",
 	}
 	if err := service.Start(); err != nil {
@@ -110,7 +115,7 @@ func newSignInRigFor(t *testing.T, project string, broker *ciphertest.Rig, serve
 		r.listener.bearer = signInShared
 	}
 	testwait.Eventually(t, "the role service to be ready", func() bool {
-		response, err := http.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/readyz")
+		response, err := http.Get("http://" + address + "/readyz")
 		if err != nil {
 			return false
 		}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -124,6 +125,36 @@ func TestAWriteOfWhatACatchUpNamesWaitsForAPassBeforeItsFirstRow(t *testing.T) {
 				run := write(c)
 				if err := duringAPass(t, c.pool, pass, run); err != nil {
 					t.Fatalf("write what the catch-up names: %v", err)
+				}
+			})
+		}
+	}
+	for name, end := range map[string]func(context.Context, *outbox, record.OutboxRow) error{
+		"the end of a catch-up that names only an approval": func(ctx context.Context, r *outbox, row record.OutboxRow) error { return r.finish(ctx, row) },
+		"the end of a catch-up that names only an approval and is refused for what it holds": func(ctx context.Context, r *outbox, row record.OutboxRow) error {
+			return r.finishRefused(ctx, row, notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: "too_large"})
+		},
+	} {
+		for held, pass := range longPasses {
+			t.Run(name+", during a pass "+held, func(t *testing.T) {
+				t.Parallel()
+				c := &publishedCatchUp{storedNoticeRig: newStoredNoticeRig(t), review: record.ParkedDecision{Artifact: "artifact-spec"}}
+				c.root(phase.Implementing, "in_progress")
+				c.gates(record.DesignStepSpec)
+				c.approve(7)
+				c.write("keep only an approval, and queue the catch-up that names it", func(ctx context.Context, tx pgx.Tx) error {
+					if err := c.runner.records.KeepReadmittedApproval(ctx, tx, "INFRA-12", record.KeptApproval{
+						Step: record.DesignStepSpec, Artifact: "artifact-spec", Approved: 7, Latest: 8}); err != nil {
+						return err
+					}
+					return c.runner.engine.CatchUpTheTreesOwed(ctx, tx, []string{"INFRA-12"}, c.clock)
+				})
+				row, notice := leaseCatchUp(t, c.pool, c.runner.records, "INFRA-12", c.clock)
+				if kept := notice.CatchUp.Kept; kept == nil || len(kept.Decisions) != 0 || kept.Approved != 7 {
+					t.Fatalf("UNKNOWN: the catch-up names %+v, want the approval alone", kept)
+				}
+				if err := duringAPass(t, c.pool, pass, func() error { return end(t.Context(), c.runner, row) }); err != nil {
+					t.Fatalf("end the catch-up: %v", err)
 				}
 			})
 		}

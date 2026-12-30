@@ -122,7 +122,7 @@ type Service struct {
 	leases   map[string]native.RoleLeaseRead
 	unread   *native.RoleLeaseRead
 	mute     bool
-	broken   *Reply
+	broken   Reply
 	answered func(Reply)
 }
 
@@ -332,10 +332,10 @@ func (s *Service) takeQuestion(msg *nats.Msg) {
 	case mute:
 		s.silence(msg)
 		return
-	case broken != nil && broken.Unheard:
+	case broken.Unheard:
 		s.respond(msg, nil, []byte("{"))
 		return
-	case broken != nil:
+	case broken.Code != 0:
 		s.fail(msg, broken.Code)
 		return
 	}
@@ -391,11 +391,11 @@ func (s *Service) AnswersEachQuestion(lease *native.RoleLeaseRead) {
 }
 
 // BreaksEachQuestion gives each question who holds a role the error of reply, or an answer that cannot be read
-// where reply is Unheard.
+// where reply is Unheard. A zero Reply ends that.
 func (s *Service) BreaksEachQuestion(reply Reply) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.broken = &reply
+	s.broken = reply
 }
 
 // Mute answers no question while on is set.
