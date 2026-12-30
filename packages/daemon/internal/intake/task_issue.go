@@ -585,9 +585,6 @@ func TaskFailureInClosedPeriod(ctx context.Context, fact DispatchResultChanged, 
 
 var errVerifiedTaskCloseUnavailable = errors.New("the recorded verified close is unavailable in the issue history")
 
-// ErrTaskRootMembershipChanged means the closed root's stored membership changed before recovery.
-var ErrTaskRootMembershipChanged = errors.New("root membership changed after its verified close")
-
 // ReadTaskReopenRecovery reads a complete issue history from the recorded close through the roster revision.
 func ReadTaskReopenRecovery(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, cursor, through int64, closedAt time.Time) (TaskReopenRecovery, error) {
 	recovered, err := ReadTaskReopenProgress(ctx, read, issue, cursor, through, closedAt)
@@ -658,9 +655,6 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 				change, fact, err := decodeTaskIssueLifecycle(event)
 				if err != nil {
 					return TaskReopenRecovery{}, err
-				}
-				if change.ParentChanged || fact.Parent != "" {
-					return TaskReopenRecovery{}, fmt.Errorf("Dispatch history of %s at revision %d: %w", issue, event.Seq, ErrTaskRootMembershipChanged)
 				}
 				if change.Parked || change.RemovedLabel {
 					recovered.Hint, recovered.Issue, recovered.Change = IssueHint{}, DispatchIssue{}, TaskIssueLifecycle{}
@@ -796,27 +790,18 @@ func readTaskResultRetraction(ctx context.Context, read func(context.Context, st
 func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (TaskCloseObservation, error) {
 	var verified TaskCloseObservation
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
-		switch event.Type {
-		case "issue.updated":
-			payload, err := taskLifecyclePayloadOf(event)
-			if err != nil {
-				return err
-			}
-			if slices.Contains(payload.Changed, "parent") {
-				return ErrTaskRootMembershipChanged
-			}
-		case "issue.closed":
-			if verified.Event != 0 {
-				return fmt.Errorf("a second close of %s at revision %d supersedes an unobserved verified close", issue, event.Seq)
-			}
-			fact, err := taskCloseFactOf(event)
-			if err != nil {
-				return err
-			}
-			closed := fact.(DispatchIssue)
-			if closed.VerifiedCloseAt != nil && closed.Parent == "" {
-				verified = TaskCloseObservation{Event: event.ID, Fact: closed}
-			}
+		if event.Type != "issue.closed" {
+			return nil
+		}
+		if verified.Event != 0 {
+			return fmt.Errorf("a second close of %s at revision %d supersedes an unobserved verified close", issue, event.Seq)
+		}
+		fact, err := taskCloseFactOf(event)
+		if err != nil {
+			return err
+		}
+		if closed := fact.(DispatchIssue); closed.VerifiedCloseAt != nil {
+			verified = TaskCloseObservation{Event: event.ID, Fact: closed}
 		}
 		return nil
 	})

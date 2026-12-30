@@ -81,7 +81,7 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	if err != nil || issue == nil {
 		return nil, err
 	}
-	if !taskSynchronize || issue.ClosedOnChecksAt == nil || issue.Parent != nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !taskSynchronize || issue.ClosedOnChecksAt == nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil, nil
 	}
 	if record.OnNextChange(*issue) && issue.Phase != phase.Done {

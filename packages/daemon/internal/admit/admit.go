@@ -1465,7 +1465,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		return a.recordObservation(ctx, tx, stored, o)
 	}
 	if a.engine.NeedsTaskRootReopen(stored) && observation.Status != record.DoneStatus {
-		if observation.Status != "todo" || !handed || observation.Parent != "" || !intake.TaskRootReopened(ctx, observation.Key, observation.Seq) {
+		if observation.Status != "todo" || !handed || !intake.TaskRootReopened(ctx, observation.Key, observation.Seq) {
 			return nil
 		}
 		if !proven {
@@ -1538,8 +1538,7 @@ func (a *Admission) leaveUnproven(ctx context.Context, stored record.Issue, obse
 func NativeOrdinaryRootAdmission(stored record.Issue, observation intake.DispatchIssue) bool {
 	history := observation.TaskRootHistory
 	return stored.Phase == phase.Verifying && !stored.VerifiedClosedRoot() &&
-		stored.Parent == nil && claim.IsTreeRoot(stored.Key, stored.Tree) &&
-		observation.Parent == "" && observation.HandedOver && observation.Status == "todo" &&
+		claim.IsTreeRoot(stored.Key, stored.Tree) && observation.HandedOver && observation.Status == "todo" &&
 		history != nil && history.After == stored.LastDispatchSeq && history.Through == observation.Seq &&
 		stored.Behind(observation.Seq)
 }

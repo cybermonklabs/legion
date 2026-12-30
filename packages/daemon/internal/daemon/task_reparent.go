@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-func (q *taskIssueQueue) tellNewParentOfRoot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+func (q *taskIssueQueue) applyRootParent(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
 	w := q.work
 	if !hint.ParentChanged || hint.Lifecycle || !snapshot.Open || w.engine == nil || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
 		return nil
@@ -22,10 +22,10 @@ func (q *taskIssueQueue) tellNewParentOfRoot(ctx context.Context, snapshot dispa
 		return err
 	}
 	shown, err := w.dispatch.IssueRow(ctx, hint.Issue)
-	if err != nil || shown.Parent == nil {
+	if err != nil {
 		return err
 	}
-	return store.TransactScoped(ctx, w.pool, "tell the new parent of a root", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return w.engine.TellReparented(ctx, tx, hint.Issue, *shown.Parent)
+	return store.TransactScoped(ctx, w.pool, "record the new parent of a root", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		return w.engine.ReparentRoot(ctx, tx, hint.Issue, shown.Parent)
 	})
 }
