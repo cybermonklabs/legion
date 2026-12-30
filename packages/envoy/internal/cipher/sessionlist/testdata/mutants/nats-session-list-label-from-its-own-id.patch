@@ -3,20 +3,20 @@
 # must fail: TestOfTwoFirstLoginsAtOnceOneListIsHeld/the-same
 --- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
 +++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
-@@ -157,17 +157,18 @@
- 	if s.Access != nil {
+@@ -160,10 +160,11 @@
  		judged = &l.Judged
  	}
  	var id *string
 +	brought := logindb.NewID()
  	reading := s.Access.Reading()
--	if err := s.Pool.QueryRow(ctx, s.holdStatement(), session, logindb.NewID(), l.Access, projects, l.Identity, lasts+reserve, requested, l.Member,
-+	if err := s.Pool.QueryRow(ctx, s.holdStatement(), session, brought, l.Access, projects, l.Identity, lasts+reserve, requested, l.Member,
- 		judged, reading.Known()).Scan(append([]any{&id}, reading.Into()...)...); err != nil {
- 		return "", fmt.Errorf("sessionlist: hold the session's list: %w", err)
+ 	write := logindb.Write{
+ 		Table: "session_lists", Session: session, SQL: s.holdStatement(),
+-		Args: []any{session, logindb.NewID(), l.Access, projects, l.Identity, lasts + reserve, requested, l.Member, judged, reading.Known()},
++		Args: []any{session, brought, l.Access, projects, l.Identity, lasts + reserve, requested, l.Member, judged, reading.Known()},
+ 		Read: logindb.Row(append([]any{&id}, reading.Into()...)...),
  	}
- 	now := reading.State()
- 	switch {
+ 	if err := write.Send(ctx, s.Pool, s.Writes); err != nil {
+@@ -174,7 +175,7 @@
  	case now != nil && now.Unread != nil:
  		return "", now.Unread
  	case id != nil:

@@ -1,0 +1,22 @@
+# nats-people-sweep-keeps-its-plan: a connection keeps the plan of a sweep, also one that was made while the table held a single row.
+# package: ./internal/cipher/logindb/
+# must fail: TestNoConnectionKeepsThePlanOfASweep
+--- a/packages/envoy/internal/cipher/logindb/rows.go
++++ b/packages/envoy/internal/cipher/logindb/rows.go
+@@ -5,7 +5,6 @@
+ 	"crypto/rand"
+ 	"encoding/hex"
+ 
+-	"github.com/jackc/pgx/v5"
+ 	"github.com/jackc/pgx/v5/pgxpool"
+ )
+ 
+@@ -29,7 +28,7 @@
+ // round once the table is full.
+ func DeleteInBatches(ctx context.Context, pool *pgxpool.Pool, statement string) error {
+ 	for range 10 {
+-		tag, err := pool.Exec(ctx, statement, pgx.QueryExecModeExec, deleteBatch)
++		tag, err := pool.Exec(ctx, statement, deleteBatch)
+ 		if err != nil || tag.RowsAffected() < deleteBatch {
+ 			return err
+ 		}

@@ -17,11 +17,13 @@ import (
 // Store holds the paths and their changes in the tables of Schema, which logindb makes. A path on Legacy
 // counts for 33 days after its last use. They are counted in hours, since a day of the database's time zone
 // can have 25, and in that hour a path that has lapsed would count again. Access reads Dispatch's access
-// list beside the path of each login, and is nil on a stack without a Dispatch.
+// list beside the path of each login, and is nil on a stack without a Dispatch. The writes of a login go out
+// with those that wait in Writes, and each alone where it is nil.
 type Store struct {
 	Pool   *pgxpool.Pool
 	Schema string
 	Access *people.Access
+	Writes *logindb.Writes
 }
 
 // ErrUnknownPath is a stored word that this release does not know for a path.
@@ -333,11 +335,19 @@ func (s Store) note(ctx context.Context, session string, stored storedPath, hold
 	if !news {
 		return true, nil
 	}
-	tag, err := s.Pool.Exec(ctx, s.updateNote(), session, stored.link, holder, programs, actor, used)
-	if err != nil {
+	noted := false
+	if err := s.write(ctx, session, s.updateNote(), []any{session, stored.link, holder, programs, actor, used}, func(results pgx.BatchResults) error {
+		tag, err := results.Exec()
+		noted = tag.RowsAffected() == 1
+		return err
+	}); err != nil {
 		return false, fmt.Errorf("sessionpath: store what a program can run: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return noted, nil
+}
+
+func (s Store) write(ctx context.Context, session, statement string, args []any, read func(pgx.BatchResults) error) error {
+	return logindb.Write{Table: "session_paths", Session: session, SQL: statement, Args: args, Read: read}.Send(ctx, s.Pool, s.Writes)
 }
 
 func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Path) (Path, error) {
@@ -373,6 +383,24 @@ func (s Store) storedPathAndAccess(ctx context.Context, session, lock string) (p
 	return p, found, reading.State(), nil
 }
 
+func (s Store) askForThePath(ctx context.Context, session string) (stored storedPath, found bool, access *people.State, err error) {
+	ctx, end, err := logindb.Ask(ctx)
+	if err != nil {
+		return storedPath{}, false, nil, fmt.Errorf("sessionpath: read the stored path and Dispatch's access list: %w", err)
+	}
+	defer end()
+	stored, found, access, err = s.storedPathAndAccess(ctx, session, sharedLock)
+	if err != nil || found {
+		return stored, found, access, err
+	}
+	newest, err := s.newestChange(ctx, s.Pool, session)
+	if err != nil {
+		return storedPath{}, false, nil, err
+	}
+	stored.path, stored.link, err = withoutARow(newest)
+	return stored, false, access, err
+}
+
 // PrepareAdmit prepares each statement of Admit on conn, so that a login waits for one answer a
 // statement on it: pgx finds a statement again that was prepared with its text as its name.
 func (s Store) PrepareAdmit(ctx context.Context, conn *pgx.Conn) error {
@@ -400,20 +428,11 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 	}
 	programs := l.programs()
 	for {
-		stored, found, access, err := s.storedPathAndAccess(ctx, l.Session, sharedLock)
+		stored, found, access, err := s.askForThePath(ctx, l.Session)
 		if err != nil {
 			return Admission{}, nil, err
 		}
 		path, link := stored.path, stored.link
-		if !found {
-			newest, err := s.newestChange(ctx, s.Pool, l.Session)
-			if err != nil {
-				return Admission{}, nil, err
-			}
-			if path, link, err = withoutARow(newest); err != nil {
-				return Admission{}, nil, err
-			}
-		}
 		judged := rules.judge(l, path)
 		if judged.refused != "" {
 			return Admission{}, &Refused{Code: judged.refused}, nil
@@ -454,7 +473,7 @@ func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, 
 		hash = &judged.Hash
 	}
 	var kept bool
-	if err := s.Pool.QueryRow(ctx, s.insertPath(), l.Session, path, link, l.Holder, programs, l.Actor, hash).Scan(&kept); err != nil {
+	if err := s.write(ctx, l.Session, s.insertPath(), []any{l.Session, path, link, l.Holder, programs, l.Actor, hash}, logindb.Row(&kept)); err != nil {
 		return false, fmt.Errorf("sessionpath: store a session's first path: %w", err)
 	}
 	return kept, nil
@@ -470,11 +489,13 @@ func (l Login) judgeAccess(state *people.State) error {
 	return l.Judge(state)
 }
 
-// Sweep deletes the rows that count as none, the longest unused first and at most 10,000. It asks for
-// their age once more at the delete: a connection can renew its path while the delete waits for the row.
+// Sweep deletes the rows that count as none, the longest unused first and at most 10,000. It leaves a row
+// that another transaction has locked to a later sweep: a connection can be renewing its path, and a sweep
+// that waits for one row while it has others locked could hold up a batch of logins.
 func (s Store) Sweep(ctx context.Context) error {
-	err := logindb.DeleteInBatches(ctx, s.Pool, `delete from `+s.table("session_paths")+` p where p.session in (select p.session from `+s.table("session_paths")+` p
-		where not `+counts+` order by p.used_at limit $1) and not `+counts)
+	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select p.session from `+s.table("session_paths")+` p
+		where not `+counts+` order by p.used_at limit $1 for update skip locked)
+		delete from `+s.table("session_paths")+` kept using over where kept.session = over.session`)
 	if err != nil {
 		return fmt.Errorf("sessionpath: delete the paths that count as none: %w", err)
 	}
