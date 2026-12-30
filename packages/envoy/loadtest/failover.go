@@ -642,6 +642,12 @@ func (r *failoverRun) readLoad(path string) {
 			if e.Unmeasured {
 				s.Unmeasured = append(s.Unmeasured, shortEntry{Entry: e.Name, Method: e.Method, Route: e.Route, Offered: e.Offered, Sent: e.Sent})
 			}
+			if e.Offered < failoverRouteRequests {
+				s.Rare.Offered, s.Rare.Sent = s.Rare.Offered+e.Offered, s.Rare.Sent+e.Sent
+				if e.Kind == kindWrite {
+					s.Rare.WritesOffered, s.Rare.WritesSent = s.Rare.WritesOffered+e.Offered, s.Rare.WritesSent+e.Sent
+				}
+			}
 		}
 		var offered int64
 		for _, minute := range s.Minutes {
