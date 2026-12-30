@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -116,7 +117,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		}
 		recorder := httptest.NewRecorder()
 		api.ServerWriteHandlerErrorForTest(served, recorder, nil, err)
-		body := apitest.DecodeBody[core.ErrorBodyForTest](t, recorder)
+		body := apitest.DecodeBody[routing.ErrorBody](t, recorder)
 		if recorder.Code != status || body.Code != code || !graphstoretest.NamesAsAWord(body.Error, names...) {
 			t.Errorf("the refusal answers %d %s %q, want %d %s naming %q", recorder.Code, body.Code, body.Error, status, code, names)
 		}

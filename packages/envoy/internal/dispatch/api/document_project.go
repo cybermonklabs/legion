@@ -13,16 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func documentRowOf(route core.ApiRoute) core.ProjectPathForAPI {
+func documentRowOf(route core.ApiRoute) routing.ProjectPath {
 	switch {
 	case route.IDs != nil && route.IDs.Kind == "artifact", holdsSegments(route.Pattern, "/artifacts/{id}"):
-		return core.ProjectPathArtifactForAPI
+		return routing.ProjectPathArtifact
 	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
-		return projectPathMarkedDocument
+		return routing.ProjectPathMarkedDocument
 	}
-	return core.ProjectPathNoneForAPI
+	return routing.ProjectPathNone
 }
 
 func holdsSegments(pattern, part string) bool {
@@ -32,7 +33,7 @@ func holdsSegments(pattern, part string) bool {
 // withinSeenDocument holds a route the sight gate admits every full member to while no statement
 func (s *server) withinSeenDocument(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentRowOf(route)
-	if route.Sight != core.SightUntilPrivateForAPI || of == core.ProjectPathNoneForAPI {
+	if route.Sight != routing.SightUntilPrivate || of == routing.ProjectPathNone {
 		return handler
 	}
 	resolve, _ := s.resolverOf(of)
@@ -45,7 +46,7 @@ func (s *server) withinSeenDocument(route core.ApiRoute, handler http.HandlerFun
 }
 
 // hiddenDocumentAnswer is what route answers a request withinSeenDocument finds naming a document
-func (s *server) hiddenDocumentAnswer(route core.ApiRoute, of core.ProjectPathForAPI, handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) hiddenDocumentAnswer(route core.ApiRoute, of routing.ProjectPath, handler http.HandlerFunc) http.HandlerFunc {
 	missing := s.missingDocumentAnswer(route)
 	if !readsDocumentByID(route, of) {
 		return missing
@@ -53,8 +54,8 @@ func (s *server) hiddenDocumentAnswer(route core.ApiRoute, of core.ProjectPathFo
 	return markedByID(handler, missing)
 }
 
-func readsDocumentByID(route core.ApiRoute, of core.ProjectPathForAPI) bool {
-	return of == projectPathMarkedDocument || of == core.ProjectPathArtifactForAPI && route.IDs != nil && route.IDs.Kind == "artifact"
+func readsDocumentByID(route core.ApiRoute, of routing.ProjectPath) bool {
+	return of == routing.ProjectPathMarkedDocument || of == routing.ProjectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
 }
 
 // or as a mark's target, the paths withinSeenDocument holds: the 404 the route gives an id that

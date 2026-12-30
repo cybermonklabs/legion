@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -113,7 +114,7 @@ func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(projects, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(projects, total, query.PageQuery))
 }
 
 func (s *server) createProjectV2(w http.ResponseWriter, r *http.Request) {
@@ -121,7 +122,7 @@ func (s *server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, projectV2{
+	routing.WriteJSON(w, http.StatusCreated, projectV2{
 		Key: created.Key, Name: created.Name, OpenAsks: created.OpenAsks, GatedSteps: created.GatedSteps,
 		DefaultRepository: created.DefaultRepo, ProvenSessions: created.ProvenSessions, CreatedAt: created.CreatedAt,
 		DefaultAssignee: &created.DefaultAssignee,
@@ -256,7 +257,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.ProjectNotFound, "project not found"))
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, patched[0])
+	routing.WriteJSON(w, http.StatusOK, patched[0])
 }
 
 func (s *server) requireProjectV2(w http.ResponseWriter, r *http.Request, key string) bool {
@@ -296,7 +297,7 @@ func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(finished.Issues, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(finished.Issues, query.PageQuery))
 }
 
 type architectureSourcesV2Query struct {
@@ -313,7 +314,7 @@ func (s *server) listProjectArchitectureSourcesV2(w http.ResponseWriter, r *http
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.V2Query[architectureSourcesV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.V2Query[architectureSourcesV2Query](r).PageQuery))
 }
 
 func (s *server) deleteArchitectureSourceV2(w http.ResponseWriter, r *http.Request) {
@@ -354,7 +355,7 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
+		routing.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
 		return
 	}
 	held, err := namedArchitectureSources(r.Context(), s.Deps.Store.Pool, key, repos)
@@ -375,7 +376,7 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		}
 		sources = append(sources, synced)
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
 }
 
 func projectSourcesRefusal(ctx context.Context, q core.Queryer, key string) error {
@@ -489,7 +490,7 @@ func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(checks, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(checks, total, query.PageQuery))
 }
 
 func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
@@ -512,7 +513,7 @@ func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, check)
+	routing.WriteJSON(w, http.StatusOK, check)
 }
 
 type prioritiesV2Query struct {
@@ -575,7 +576,7 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 		answer.WorkUnderNoPriority.Issues = &body.WorkUnderNoPriority.Issues
 		answer.PriorityWorkParked.Issues = &body.PriorityWorkParked.Issues
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) createPriorityV2(w http.ResponseWriter, r *http.Request) {
@@ -615,7 +616,7 @@ func (s *server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {
 
 type priorityActsV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Sort           core.QuerySort `query:"sort" enum:"at" default:"-at"`
+	Sort           routing.QuerySort `query:"sort" enum:"at" default:"-at"`
 }
 
 func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
@@ -636,7 +637,7 @@ func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapePriorityActs(reader, page.Items)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, page)
+	routing.WriteJSON(w, http.StatusOK, page)
 }
 
 type relatedCheckStatsV2Query struct {
@@ -692,7 +693,7 @@ func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, relatedCheckStatsV2{
+	routing.WriteJSON(w, http.StatusOK, relatedCheckStatsV2{
 		Project: projects, SourceKind: report.SourceKind, From: report.From, To: report.To,
 		Total: report.Total, BySourceKind: report.BySourceKind, ByOutcome: report.ByOutcome, BySearch: report.BySearch,
 		ByReason: report.ByReason, Completed: report.Completed, SkippedForTime: report.SkippedForTime,

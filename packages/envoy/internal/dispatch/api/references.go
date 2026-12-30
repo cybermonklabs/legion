@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -65,7 +66,7 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) readReferences(
@@ -294,7 +295,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", sourceQuestionsCacheControl)
 		w.Header().Add("Vary", sourceQuestionsVary)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) readQuestionMapWithTag(
@@ -682,7 +683,7 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	registerBacklinkExcerpts(answer.ReferencedBy, texttrees.Wanted(r))
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) referencesETag(answer []byte, latestOnly, trees bool) string {

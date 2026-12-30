@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -46,7 +47,7 @@ func (s *server) listProjectDefaultAssignees(w http.ResponseWriter, r *http.Requ
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, defaults)
+	routing.WriteJSON(w, http.StatusOK, defaults)
 }
 
 type projectDefaultAssigneeInput struct {
@@ -85,7 +86,7 @@ func (s *server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.Publish(r.Context(), event)
-	core.WriteJSON(w, http.StatusOK, projectDefaultAssignee{Project: key, Assignee: assignee})
+	routing.WriteJSON(w, http.StatusOK, projectDefaultAssignee{Project: key, Assignee: assignee})
 }
 
 func (s *server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, member, sent string) (string, bool) {

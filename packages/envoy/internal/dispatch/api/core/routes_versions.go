@@ -8,12 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-)
-
-type Versions int
-
-const (
-	OnlyV2 Versions = iota + 1
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func VersionPrefix(version ApiVersion) string {
@@ -56,77 +51,6 @@ func (next Successor) WhenNone(pattern string) Successor {
 	return next
 }
 
-type ResourceKind string
-
-const (
-	KindCollection  ResourceKind = "collection"
-	KindLog         ResourceKind = "log"
-	KindItem        ResourceKind = "item"
-	KindSingleton   ResourceKind = "singleton"
-	KindState       ResourceKind = "state"
-	KindReport      ResourceKind = "report"
-	KindComputation ResourceKind = "computation"
-	KindBytes       ResourceKind = "bytes"
-	KindStream      ResourceKind = "stream"
-)
-
-type PositionType string
-
-const (
-	PositionInteger   PositionType = "integer"
-	PositionTimeAndID PositionType = "time,id"
-)
-
-type PositionField struct {
-	Field string
-	Type  PositionType
-}
-
-type ListBounds struct {
-	Default int
-	Max     int
-	Whole   bool
-	Counts  bool
-}
-
-func (bounds ListBounds) Limits() (least, fallback, most int) {
-	least, fallback, most = 1, bounds.Default, bounds.Max
-	if bounds.Counts {
-		least = 0
-	}
-	if bounds == (ListBounds{}) {
-		fallback, most = DefaultListLimit, MaxListLimit
-	}
-	return least, fallback, most
-}
-
-type BodyKind int
-
-const (
-	BodyNone BodyKind = iota
-	BodyJSON
-	BodyUpload
-	BodyStateUnion
-	BodyKindUnion
-	BodyBytes
-)
-
-type RequestBody struct {
-	Kind        BodyKind
-	Type        any
-	Arms        map[string]any
-	Optional    bool
-	Opaque      string
-	TextChecked bool
-	Sensitive   bool
-}
-
-type BodyLimit struct {
-	Bytes   int64
-	Code    apicode.Code
-	Message string
-}
-
 var (
 	jsonBodyLimit   = BodyLimitOf(MaxJSONRequestBytes, ErrJSONTooLarge)
 	UploadBodyLimit = BodyLimitOf(keyedBodyMax, ErrUploadTooLarge)
@@ -135,11 +59,11 @@ var (
 	FileRoundTripBodyLimit     = BodyLimitOf(FileRoundTripLimit, ErrFileRoundTripTooLarge)
 )
 
-func BodyLimitOf(bytes int64, tooLarge *apicode.Refused) BodyLimit {
-	return BodyLimit{Bytes: bytes, Code: tooLarge.Code, Message: tooLarge.Message}
+func BodyLimitOf(bytes int64, tooLarge *apicode.Refused) routing.BodyLimit {
+	return routing.BodyLimit{Bytes: bytes, Code: tooLarge.Code, Message: tooLarge.Message}
 }
 
-func BodyLimitRefusal(limit BodyLimit) *apicode.Refused {
+func BodyLimitRefusal(limit routing.BodyLimit) *apicode.Refused {
 	switch {
 	case limit.Code.IsZero():
 		return nil
@@ -149,103 +73,58 @@ func BodyLimitRefusal(limit BodyLimit) *apicode.Refused {
 	return Errorf(limit.Code, "%s", limit.Message)
 }
 
-type RequestPart string
-
-const (
-	PartBody RequestPart = "body"
-
-	PartQuery RequestPart = "query"
-)
-
-type AuthorityWhere struct {
-	In   RequestPart
-	Name string
-}
-
-type AuthorityRule struct {
-	Where       AuthorityWhere
-	Value       string
-	Absent      bool
-	Scopes      Scopes
-	Alternative ScopeRule
-}
-
-// resolver the project check calls (withinProjectScope, projectResolver): the project of the
-type ProjectPath int
-
-const (
-	ProjectPathNone ProjectPath = iota
-	ProjectPathIssue
-	ProjectPathProject
-	ProjectPathArtifact
-	ProjectPathAsk
-	ProjectPathComment
-	ProjectPathMessage
-	ProjectPathResult
-	ProjectPathSession
-	ProjectPathMarkedDocument
-)
-
-type DocumentOwnerKind int
-
-const (
-	DocumentOwnerNone DocumentOwnerKind = iota
-	DocumentOwnerIssue
-	DocumentOwnerProject
-)
-
 type RouteRow struct {
 	Method       string
 	Pattern      string
-	Caller       CallerRule
-	Sight        SightClassForAPI
+	Caller       routing.Caller
+	Sight        routing.SightClass
 	Description  string
 	Handler      http.HandlerFunc
 	VariesOnAsks bool
-	Versions     routeVersions
-	OfINFRA979   bool
+	Versions     routing.Versions
+	Undecoded    bool
 
 	Resource     string
-	Kind         resourceKind
+	Kind         routing.ResourceKind
 	Key          string
 	TimeFields   []string
-	Position     PositionFieldForAPI
+	Position     routing.PositionField
 	CrossProject bool
 
 	Query    any
-	Body     RequestBodyForAPI
+	Body     routing.RequestBody
 	Shape    RouteShape
 	Refusals []apicode.Refusal
-	List     ListBoundsForAPI
+	List     routing.ListBounds
 
-	Authorities             []AuthorityRuleForAPI
+	Authorities             []routing.AuthorityRule
 	CreatesCredential       bool
 	CreatesCredentialStates []string
-	Scope                   writeScope
+	Scope                   routing.WriteScope
 	WritesContent           bool
-	ProjectOf               ProjectPathForAPI
+	ProjectOf               routing.ProjectPath
 	HidesRow                func(id string) error
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
 	SessionPath             string
-	IDs                     *IdRoute
-	Read                    ReadEntry
+	IDs                     *routing.IDRoute
+	Read                    routing.Read
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	CallerIntrospection bool
 	DelegationRead      bool
-	Judge               *JudgeAdmission
+	Judge               *routing.JudgeAdmission
 	PublisherReads      bool
 	DeploysScope        bool
 	TargetsPathIssue    bool
 	SendsOnLaterPost    bool
-	OutsideTeam         OutsideTeam
+	OutsideTeam         routing.OutsideTeam
 
-	CLI        []CliBinding
+	CLI        []routing.CLIBinding
 	NoCommand  string
-	DataChecks []dataCheck
+	DataChecks []routing.DataCheck
 
-	BodyLimit              RouteBodyLimit
+	BodyLimit              routing.BodyLimit
 	RefusesClosedOwner     bool
 	NoRequestKey           bool
 	RequiresRequestKey     bool
@@ -263,22 +142,22 @@ type RouteRow struct {
 	KeyedFor               func(*http.Request) (KeyedRoute, bool)
 	AnswerHoldsSecret      bool
 	CacheControl           string
-	DocumentOwner          documentOwnerKind
+	DocumentOwner          routing.DocumentOwnerKind
 	StatusChangeForm       bool
 	AnswersLatency         bool
 	RefusesCut             bool
 	AbsentFields           []asof.AbsentField
-	Freshness              Freshness
-	Deadline               Deadline
-	DecisionBlockExempt    string
-	GoingExempt            string
+	Freshness              routing.Freshness
+	Deadline               routing.Deadline
+
+	GoingExempt string
 }
 
-func (row RouteRow) BodyLimitForAPI() RouteBodyLimit {
+func (row RouteRow) BodyLimitForAPI() routing.BodyLimit {
 	switch {
 	case !row.BodyLimit.Code.IsZero():
 		return row.BodyLimit
-	case row.Body.Kind == BodyUpload:
+	case row.Body.Kind == routing.BodyUpload:
 		return UploadBodyLimit
 	default:
 		return jsonBodyLimit
@@ -296,7 +175,7 @@ type ApiRoute struct {
 	// past refuseLimitedToken on such a route and is held to these states once the decoder has
 	ApproveStates       []string
 	ApproveApprovalAsks bool
-	Delegation          DelegationWriteForAPI
+	Delegation          routing.DelegationWrite
 	DelegationState     string
 	TestHook            bool
 	StoresNothing       bool       `json:"-" dispatch:"private"`
@@ -309,7 +188,7 @@ func (route ApiRoute) ShapeForAPI() RouteShape {
 	shape := route.Shape
 	if ReportsWriteRecipients(route) {
 		if shape.Status == http.StatusNoContent {
-			shape.Also = append(slices.Clone(shape.Also), RouteAnswer{Status: http.StatusOK, Body: writeEmptyResponse{}})
+			shape.Also = append(slices.Clone(shape.Also), routing.StatusBody{Status: http.StatusOK, Body: writeEmptyResponse{}})
 		}
 	}
 	if !route.Columns {
@@ -317,29 +196,29 @@ func (route ApiRoute) ShapeForAPI() RouteShape {
 	}
 	shape.Params = route.Query
 	switch route.Body.Kind {
-	case BodyJSON, BodyUpload:
+	case routing.BodyJSON, routing.BodyUpload:
 		shape.Request = route.Body.Type
-		shape.Multipart = route.Body.Kind == BodyUpload
-	case BodyBytes:
+		shape.Multipart = route.Body.Kind == routing.BodyUpload
+	case routing.BodyBytes:
 		shape.OpaqueRequest = route.Body.Opaque
 	}
 	shape.OptionalRequest = route.Body.Optional
 	return shape
 }
 
-func (declaration RouteDecl) BodyLimitForAPI() RouteBodyLimit {
+func (declaration RouteDecl) BodyLimitForAPI() routing.BodyLimit {
 	if !declaration.BodyLimit.Code.IsZero() {
 		return declaration.BodyLimit
 	}
 	return jsonBodyLimit
 }
 
-func DocumentOwnerOf(pattern string) documentOwnerKind {
+func DocumentOwnerOf(pattern string) routing.DocumentOwnerKind {
 	switch {
 	case addresses(pattern, "/api/v1/issues/{key}/artifacts/{slug}"):
-		return DocumentOwnerIssue
+		return routing.DocumentOwnerIssue
 	case addresses(pattern, "/api/v1/projects/{key}/artifacts/{slug}"):
-		return DocumentOwnerProject
+		return routing.DocumentOwnerProject
 	}
-	return DocumentOwnerNone
+	return routing.DocumentOwnerNone
 }

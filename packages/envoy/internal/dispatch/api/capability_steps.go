@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
@@ -207,9 +208,9 @@ func routeMountedAt(routes []core.ApiRoute, method, pattern string) *core.ApiRou
 
 func stepBodyMembers(route *core.ApiRoute, path core.PathValues, data []byte) (map[string]struct{}, bool) {
 	switch route.Body.Kind {
-	case bodyNone:
+	case routing.BodyNone:
 		return nil, true
-	case core.BodyJSONForAPI, core.BodyUploadForAPI:
+	case routing.BodyJSON, routing.BodyUpload:
 		return core.MembersDeclaredBy(reflect.TypeOf(route.Body.Type)), true
 	}
 	typ, err := mustV2Decoder(*route).armOf(path, data)
@@ -240,8 +241,8 @@ func withStepActor(step plannedStep, actor any) ([]byte, error) {
 
 func cliBindingSteps(routes []core.ApiRoute, command string, arguments map[string]any) ([]plannedStep, []capabilityGapAnswer, bool) {
 	type binding struct {
-		route           *core.ApiRoute
-		core.CliBinding `dispatch:"private"`
+		route              *core.ApiRoute
+		routing.CLIBinding `dispatch:"private"`
 	}
 	var held []binding
 	for index := range routes {
@@ -251,7 +252,7 @@ func cliBindingSteps(routes []core.ApiRoute, command string, arguments map[strin
 		}
 		for _, declared := range route.CLI {
 			if declared.Path == command {
-				held = append(held, binding{route: route, CliBinding: declared})
+				held = append(held, binding{route: route, CLIBinding: declared})
 			}
 		}
 	}
@@ -289,18 +290,18 @@ func cliBindingSteps(routes []core.ApiRoute, command string, arguments map[strin
 		return nil, []capabilityGapAnswer{noDeclarationGap(command, command+" is a read, which no step of a capability check judges")}, true
 	}
 	path, values, query, body := taken.route.Pattern, core.StepPath{}, url.Values{}, map[string]any{}
-	place := func(input core.CLIInput, value any) {
+	place := func(input routing.CLIInput, value any) {
 		text, isText := value.(string)
 		if !isText {
 			text = fmt.Sprint(value)
 		}
 		switch input.In {
-		case PartPath:
+		case routing.PartPath:
 			values[input.Name] = text
 			path = strings.ReplaceAll(path, "{"+input.Name+"}", url.PathEscape(text))
-		case core.PartQuery:
+		case routing.PartQuery:
 			query.Set(input.Name, text)
-		case core.PartBody:
+		case routing.PartBody:
 			body[input.Name] = value
 		}
 	}
@@ -320,7 +321,7 @@ func cliBindingSteps(routes []core.ApiRoute, command string, arguments map[strin
 			gaps = append(gaps, inputNotDeclaredGap(name))
 		}
 	}
-	for _, wildcard := range core.PatternWildcards(taken.route.Pattern) {
+	for _, wildcard := range routing.PatternWildcards(taken.route.Pattern) {
 		if _, filled := values[wildcard]; !filled {
 			return nil, append(gaps, routeNotChosenGap(command+" takes "+taken.route.Method+" "+taken.route.Pattern+", and no argument fills {"+wildcard+"}")), true
 		}
@@ -329,7 +330,7 @@ func cliBindingSteps(routes []core.ApiRoute, command string, arguments map[strin
 		path += "?" + query.Encode()
 	}
 	var encoded []byte
-	if taken.route.Body.Kind != bodyNone {
+	if taken.route.Body.Kind != routing.BodyNone {
 		var err error
 		if encoded, err = json.Marshal(body); err != nil {
 			panic(fmt.Sprintf("api: the binding %q of %s %s fixes a value JSON cannot hold: %v", command, taken.route.Method, taken.route.Pattern, err))

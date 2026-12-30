@@ -62,8 +62,6 @@ type AttemptClaimFieldsForTest struct {
 
 type BlockSchemaReadForTest = blockSchemaRead
 
-const BodyNoneForTest = bodyNone
-
 type BroadcastReadForTest = broadcastRead
 
 type BroadcastTargetFieldsForTest struct {

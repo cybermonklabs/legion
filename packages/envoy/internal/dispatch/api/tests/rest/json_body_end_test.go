@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type jsonBodyTail struct{ name, text string }
@@ -55,7 +56,7 @@ func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 	walked := 0
 	for _, route := range testserver.ReadOnlyTable() {
 		if route.Version != core.ApiV2ForTest || !core.ApiRouteDecodedForTest(route) || route.Body.Sensitive ||
-			!slices.Contains([]api.BodyKindForTest{core.BodyJSONForTest, core.BodyStateUnionForTest, core.BodyKindUnionForTest}, route.Body.Kind) {
+			!slices.Contains([]routing.BodyKind{routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion}, route.Body.Kind) {
 			continue
 		}
 		walked++

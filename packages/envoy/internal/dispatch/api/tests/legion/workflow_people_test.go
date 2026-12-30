@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -696,7 +697,7 @@ func TestWorkflowPeopleDoesNotAssignAKeptRoleReceiptToTheFormerHolder(t *testing
 			return
 		}
 		if send.Role == "" {
-			core.WriteJSON(w, http.StatusOK, map[string]any{
+			routing.WriteJSON(w, http.StatusOK, map[string]any{
 				"event_id": "direct-to-former", "recipient": former, "state": "connected",
 			})
 			return
@@ -707,7 +708,7 @@ func TestWorkflowPeopleDoesNotAssignAKeptRoleReceiptToTheFormerHolder(t *testing
 			return
 		}
 		listener.Claim(role, current, true)
-		core.WriteJSON(w, http.StatusAccepted, map[string]any{
+		routing.WriteJSON(w, http.StatusAccepted, map[string]any{
 			"event_id": "kept-for-role", "recipient": former, "holder": current, "kept": true,
 			"kept_until": time.Now().Add(time.Hour).UnixMilli(),
 		})

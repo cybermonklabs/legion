@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -138,7 +139,7 @@ const issueClaimText = "The status does not move. Answers the issue with legion_
 var parentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
 
 var (
-	v2ClaimRefusals = []core.RouteAnswer{{Status: http.StatusConflict, Body: core.IssueClaimedError{}}}
+	v2ClaimRefusals = []routing.StatusBody{{Status: http.StatusConflict, Body: core.IssueClaimedError{}}}
 )
 
 type issueListV2Query struct {
@@ -540,7 +541,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		reader.TextOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason)
 		reader.Resolve()
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]displaymodel.AskV2, error) {
@@ -626,7 +627,7 @@ func (s *server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request
 			Legion: agent.Legion,
 		})
 	}
-	core.WriteJSON(w, http.StatusOK, issueCollaboratorsV2{
+	routing.WriteJSON(w, http.StatusOK, issueCollaboratorsV2{
 		Page:           core.PageOf(rows, core.V2Query[issueCollaboratorsV2Query](r).PageQuery),
 		IssueKey:       key,
 		LegionRegistry: collaborators.LegionRegistry,
@@ -645,7 +646,7 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees.Resolve()
-	core.WriteJSON(w, http.StatusOK, coverage)
+	routing.WriteJSON(w, http.StatusOK, coverage)
 }
 
 func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
@@ -682,7 +683,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		}
 		answer.OpenQuestions = &questions
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
@@ -718,7 +719,7 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 		present.TextSHA256 = kept.TextSHA256
 		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
 		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
-			core.WriteJSON(w, http.StatusOK, *kept)
+			routing.WriteJSON(w, http.StatusOK, *kept)
 			return
 		}
 	}
@@ -727,7 +728,7 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, keep)
+	routing.WriteJSON(w, http.StatusOK, keep)
 }
 
 func issueReferencesV2ETag(relation string, answer core.Page[referenceRowV2]) (string, error) {
@@ -772,7 +773,7 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 	if core.AnswerNotModified(w, r, etag) {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
@@ -800,7 +801,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	for index, check := range read.Checks {
 		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(r.Context(), reader, check)}
 	}
-	core.WriteJSON(w, http.StatusOK, issueChecksV2{
+	routing.WriteJSON(w, http.StatusOK, issueChecksV2{
 		Page: core.PageOf(checks, query.PageQuery), Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,
 	})
 }
@@ -839,7 +840,7 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(subscribers, core.V2Query[issueSubscribersV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(subscribers, core.V2Query[issueSubscribersV2Query](r).PageQuery))
 }
 
 func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
@@ -899,7 +900,7 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result.Retracted = &retraction
-	core.WriteJSON(w, http.StatusOK, result)
+	routing.WriteJSON(w, http.StatusOK, result)
 }
 
 func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (tasks []model.StepTask, ok bool) {
@@ -924,7 +925,7 @@ func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(core.StepRecordsOf(tasks), query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(core.StepRecordsOf(tasks), query.PageQuery))
 }
 
 func (s *server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
@@ -932,7 +933,7 @@ func (s *server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(tasks, core.V2Query[issueStepTasksV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(tasks, core.V2Query[issueStepTasksV2Query](r).PageQuery))
 }
 
 func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {

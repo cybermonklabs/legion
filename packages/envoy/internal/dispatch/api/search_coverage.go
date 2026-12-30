@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
@@ -43,6 +44,6 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		core.WriteJSON(w, http.StatusOK, report)
+		routing.WriteJSON(w, http.StatusOK, report)
 	}
 }

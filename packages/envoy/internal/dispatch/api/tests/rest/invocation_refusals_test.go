@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
@@ -357,15 +358,15 @@ func TestInvocationRefusalEnriches5xxAndUnboundedStepLists(t *testing.T) {
 				return
 			}
 			if r.PathValue("thing") == "commit-500" {
-				core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "INTERNAL", Error: "failed after commit"})
+				routing.WriteJSON(w, http.StatusInternalServerError, routing.ErrorBody{Code: "INTERNAL", Error: "failed after commit"})
 				return
 			}
 			testserver.AnswerRun(run, w, r)
 		case "fail-500":
-			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "INTERNAL", Error: "later 500"})
+			routing.WriteJSON(w, http.StatusInternalServerError, routing.ErrorBody{Code: "INTERNAL", Error: "later 500"})
 		case "nested-write":
 			core.AdmitCallerForTest(r, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "bob", Credential: core.PersonCredentialForTest, Proven: true}, Human: true}))
-			core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "INTERNAL", Error: "failed after a write of its own"})
+			routing.WriteJSON(w, http.StatusInternalServerError, routing.ErrorBody{Code: "INTERNAL", Error: "failed after a write of its own"})
 		case "refused":
 			core.WriteErrorForTest(w, r, api.RequestKeyMalformedRefusalForTest.Code, "stored refusal")
 		}

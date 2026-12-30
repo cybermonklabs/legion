@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 )
 
@@ -224,5 +225,5 @@ func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(ctx, event)
-	core.WriteJSON(w, http.StatusCreated, event)
+	routing.WriteJSON(w, http.StatusCreated, event)
 }

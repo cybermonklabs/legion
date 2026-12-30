@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *server) listCIReconcilePasses(w http.ResponseWriter, r *http.Request) {
@@ -12,5 +12,5 @@ func (s *server) listCIReconcilePasses(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, passes)
+	routing.WriteJSON(w, http.StatusOK, passes)
 }

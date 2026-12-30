@@ -19,9 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -31,7 +31,7 @@ func requireAnswersRefusal(t *testing.T, what string, response *httptest.Respons
 	if response.Code != status {
 		t.Fatalf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
 	}
-	if body := apitest.DecodeBody[core.ErrorBodyForTest](t, response); body.Code != code {
+	if body := apitest.DecodeBody[routing.ErrorBody](t, response); body.Code != code {
 		t.Fatalf("%s: code %q (%s), want %s", what, body.Code, body.Error, code)
 	}
 }

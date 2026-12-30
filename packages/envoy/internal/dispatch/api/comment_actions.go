@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -49,7 +50,7 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 }
 
 func (s *server) requireCommentReads(w http.ResponseWriter, r *http.Request) bool {
-	return s.RequireCallerReads(w, r, pgx.ErrNoRows, core.ProjectPathCommentForAPI)
+	return s.RequireCallerReads(w, r, pgx.ErrNoRows, routing.ProjectPathComment)
 }
 
 func correctionActorOf(ctx context.Context, q core.Queryer, caller model.Actor, human bool, supplied *model.Actor, sent string) (model.Actor, error) {
@@ -200,7 +201,7 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	s.Publish(r.Context(), *event)
-	core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+	routing.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 }
 
 func reopenRefusal(comment model.Comment) error {
@@ -441,7 +442,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	s.Publish(r.Context(), *event)
 	s.StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
-	core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+	routing.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 }
 
 func editCommentRefusal(input editCommentInput, preconditioned bool) error {
@@ -569,7 +570,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+			routing.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 			return
 		}
 		if comment.Anchor.ArtifactID != effect.Artifact || comment.Anchor.MarkID != comment.ID {
@@ -650,7 +651,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 						s.WriteHandlerError(w, r, err)
 						return
 					}
-					core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+					routing.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 					return
 				}
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
@@ -790,10 +791,10 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			gone := len(lost) > 0
 			accepted.Lost = &gone
 		}
-		core.WriteJSON(w, http.StatusOK, accepted)
+		routing.WriteJSON(w, http.StatusOK, accepted)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+	routing.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 }
 
 func suggestionActionRefusal(ctx context.Context, q core.Queryer, comment model.Comment, action string) (model.Artifact, error) {

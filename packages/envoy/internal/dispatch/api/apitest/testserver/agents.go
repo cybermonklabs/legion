@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -38,7 +39,7 @@ func AnswerListRefilling(w http.ResponseWriter, retryAfter string) {
 	if retryAfter != "" {
 		w.Header().Set("Retry-After", retryAfter)
 	}
-	core.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
+	routing.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
 		"error": "envoy: the agent list is refilling; try again in a moment", "code": "refilling",
 	})
 }

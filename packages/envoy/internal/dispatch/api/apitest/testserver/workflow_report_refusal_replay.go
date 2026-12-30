@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type reportProviderReplayFixture struct {
@@ -81,10 +82,10 @@ func (f *reportProviderReplayFixture) AnswerPull(status int) {
 		f.reads = append(f.reads, status)
 		f.providerMu.Unlock()
 		if status != http.StatusOK {
-			core.WriteJSON(w, status, map[string]string{"message": http.StatusText(status)})
+			routing.WriteJSON(w, status, map[string]string{"message": http.StatusText(status)})
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, map[string]any{
+		routing.WriteJSON(w, http.StatusOK, map[string]any{
 			"id": pull.PullID, "number": pull.Number, "state": "open",
 			"base": map[string]any{"ref": "main", "repo": map[string]any{"id": pull.RepositoryID, "full_name": pull.Repository}},
 			"head": map[string]any{"ref": "legion/work", "sha": f.facts.Commit},

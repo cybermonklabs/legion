@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type issueCloseRefusalBody struct {
@@ -52,10 +53,10 @@ func (s *server) writeCloseRecord(w http.ResponseWriter, record core.IssueCloseR
 		w = wrapped.Unwrap()
 	}
 	if record.Code == nil {
-		core.WriteJSON(w, http.StatusOK, record)
+		routing.WriteJSON(w, http.StatusOK, record)
 		return
 	}
-	core.WriteJSON(w, http.StatusConflict, issueCloseRefusalBody{IssueCloseRecord: record, Error: record.Reason})
+	routing.WriteJSON(w, http.StatusConflict, issueCloseRefusalBody{IssueCloseRecord: record, Error: record.Reason})
 }
 
 func readNewestCloseRecord(ctx context.Context, q core.Queryer, issue string) (*core.IssueCloseRecord, error) {

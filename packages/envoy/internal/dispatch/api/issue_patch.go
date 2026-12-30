@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
@@ -52,11 +53,11 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call c
 		return
 	}
 	if written.AdmissionReply != nil {
-		core.WriteJSON(w, http.StatusOK, written.AdmissionReply)
+		routing.WriteJSON(w, http.StatusOK, written.AdmissionReply)
 		return
 	}
 	core.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &written.Issue)
-	core.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(core.IssuePatchAnswer{Issue: written.Issue, NeedsChange: written.NeedsChange,
+	routing.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(core.IssuePatchAnswer{Issue: written.Issue, NeedsChange: written.NeedsChange,
 		AdmissionChecked: call.Fields.CheckAdmission}, written.Advice))
 }
 
@@ -86,7 +87,7 @@ func (s *server) replayIssueAdmission(w http.ResponseWriter, r *http.Request, po
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.RecipientJSON{Body: reply, Recipients: s.WriteRecipients(ctx, eventIDs)})
+	routing.WriteJSON(w, http.StatusOK, core.RecipientJSON{Body: reply, Recipients: s.WriteRecipients(ctx, eventIDs)})
 }
 
 func (s *server) visibleAdmissionEventIDs(ctx context.Context, ids []int64) ([]int64, error) {

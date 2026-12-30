@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -255,7 +256,7 @@ func putIssueRoleHoldersFrom[A any](
 					return
 				}
 			}
-			core.WriteJSON(w, http.StatusOK, stored)
+			routing.WriteJSON(w, http.StatusOK, stored)
 			return
 		}
 	}
@@ -367,7 +368,7 @@ func putIssueRoleHoldersFrom[A any](
 		return
 	}
 	s.Publish(r.Context(), changed...)
-	core.WriteJSON(w, http.StatusOK, shape.answer(issue, revision, storedV1, storedSession))
+	routing.WriteJSON(w, http.StatusOK, shape.answer(issue, revision, storedV1, storedSession))
 }
 
 func roleHoldersToStore(entries []core.IssueRoleHolderSetEntry, before []core.IssueRoleHolderSetRecord, now time.Time) ([]core.IssueRoleHolderSetRecord, []issueRoleHolderRecord) {
@@ -408,5 +409,5 @@ func getRoleHolders[A any](s *server, w http.ResponseWriter, r *http.Request, re
 		writeRoleHoldersIssueNotFound(w, r, key)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, set)
+	routing.WriteJSON(w, http.StatusOK, set)
 }

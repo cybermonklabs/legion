@@ -6,19 +6,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var goingRunMissingRefusal = apicode.Refusal{Condition: apicode.GoingRunMissing, Code: apicode.GoingRunNotFound}
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/going-runs", Caller: core.CallerRule{Kind: core.CallerPersonalCredentialForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:       core.SightOwnForAPI,
+		Method: http.MethodPost, Pattern: "/going-runs", Caller: routing.Caller{Kind: routing.CallerPersonalCredential}, Versions: routing.OnlyV2,
+		Sight:       routing.SightOwn,
 		Description: "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation.",
-		Handler:     (&server{Server: s}).createGoingRun, Resource: "going-runs", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: goingRunInput{}},
+		Handler:     (&server{Server: s}).createGoingRun, Resource: "going-runs", Kind: routing.KindCollection, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: goingRunInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: goingrun.Run{}},
-		Scope: core.ScopeDeploymentForAPI,
+		Scope: routing.ScopeDeployment,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, goingWordsBlankRefusal, core.ValuePastBoundRefusal, bodyProjectMalformedRefusal, goingRunMissingRefusal,
 			core.ActingSessionMismatchRefusal,

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -48,7 +49,7 @@ var (
 	handoffInputRefusal          = apicode.Refusal{Condition: apicode.HandoffInputInvalid, Code: apicode.HandoffInput}
 )
 
-var correctionPosition = core.PositionFieldForAPI{Field: "edited_at,id", Type: core.PositionTimeAndID}
+var correctionPosition = routing.PositionField{Field: "edited_at,id", Type: routing.PositionTimeAndID}
 
 var postCorrectionsText = fmt.Sprintf("Position: edited_at,id, "+
 	"each bound <RFC3339 time>,<id>, the edited_at and id of an item a page answered, the id breaking a tie "+
@@ -59,15 +60,15 @@ var postCorrectionsText = fmt.Sprintf("Position: edited_at,id, "+
 	"above the newest item, are 400 POSITION_INVALID naming the parameter and edited_at,id.",
 	contracts.PostHistoryPageLimit, contracts.PostHistoryPageLimit)
 
-func v2CommentIDs() *core.IdRoute {
-	return &core.IdRoute{Kind: "comment", NotFound: apicode.CommentNotFound}
+func v2CommentIDs() *routing.IDRoute {
+	return &routing.IDRoute{Kind: "comment", NotFound: apicode.CommentNotFound}
 }
 
-func v2MessageIDs() *core.IdRoute {
-	return &core.IdRoute{Kind: "message", NotFound: apicode.MessageNotFound}
+func v2MessageIDs() *routing.IDRoute {
+	return &routing.IDRoute{Kind: "message", NotFound: apicode.MessageNotFound}
 }
 
-var v2HandoffList = core.ListBoundsForAPI{}
+var v2HandoffList = routing.ListBounds{}
 
 type commentReadV2Query struct {
 	Include []string `query:"include,comma" enum:"blocks"`
@@ -166,9 +167,9 @@ type createBroadcastV2Input struct {
 
 type issueHandoffsV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Phase          string         `query:"phase"`
-	Include        []string       `query:"include,comma" enum:"body" renders:"body"`
-	Sort           core.QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
+	Phase          string            `query:"phase"`
+	Include        []string          `query:"include,comma" enum:"body" renders:"body"`
+	Sort           routing.QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
 }
 
 type handoffV2 struct {
@@ -195,7 +196,7 @@ func missingCommentV2(id string) error {
 }
 
 func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireReadV2(w, r, id, missingCommentV2(id), core.ProjectPathCommentForAPI)
+	return s.RequireReadV2(w, r, id, missingCommentV2(id), routing.ProjectPathComment)
 }
 
 func (s *server) requireAnsweredMessageV2(w http.ResponseWriter, r *http.Request, id string, supplied *model.Actor) bool {
@@ -212,7 +213,7 @@ func (s *server) requireAnsweredMessageV2(w http.ResponseWriter, r *http.Request
 }
 
 func (s *server) requireReadMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireReadV2(w, r, id, core.MissingMessageV2(id), core.ProjectPathMessageForAPI)
+	return s.RequireReadV2(w, r, id, core.MissingMessageV2(id), routing.ProjectPathMessage)
 }
 
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -229,7 +230,7 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, commentReadV2{ShapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
+	routing.WriteJSON(w, http.StatusOK, commentReadV2{ShapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
 }
 
 func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -295,7 +296,7 @@ func (s *server) answerPostCorrectionsV2(w http.ResponseWriter, r *http.Request,
 		reader.Body(&items[index].BodyTree, items[index].Body)
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, postCorrectionsV2{
+	routing.WriteJSON(w, http.StatusOK, postCorrectionsV2{
 		DeletedAt: read.DeletedAt, DeletedBy: read.DeletedBy, Page: core.NewPage(items, tally.total, query.PageQuery),
 	})
 }
@@ -401,10 +402,10 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		comment.Body = core.ShownCommentBody(r.Context(), comment.Author, comment.Body)
 		shaped := texttrees.NewShapedComment(comment, texttrees.Wanted(r))
 		if sent.State == "accepted" {
-			core.WriteJSON(w, http.StatusOK, core.AcceptedComment{ShapedComment: shaped})
+			routing.WriteJSON(w, http.StatusOK, core.AcceptedComment{ShapedComment: shaped})
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, shaped)
+		routing.WriteJSON(w, http.StatusOK, shaped)
 		return
 	}
 	if err := commentStateRefusal(comment, sent.State); err != nil {
@@ -527,7 +528,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 		s.withItemBlockTrees(r, &blocks)
 		answer.Blocks = &blocks
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) editMessageV2(w http.ResponseWriter, r *http.Request) {
@@ -610,7 +611,7 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 			accepter = apiform.SetBy(apiform.IdentityOf(actor))
 		}
 		if apiform.ChangesNothing(body, present, accepter, apiform.IdentityOf(actor)) {
-			core.WriteJSON(w, http.StatusOK, core.AcceptedDelivery{MessageDelivery: attempt, Body: message.Body})
+			routing.WriteJSON(w, http.StatusOK, core.AcceptedDelivery{MessageDelivery: attempt, Body: message.Body})
 			return
 		}
 	}
@@ -665,7 +666,7 @@ func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 	for index, read := range reads {
 		items[index] = messageThreadOf(read)
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(items, listed.Total, query))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, listed.Total, query))
 }
 
 func (s *server) createIssueMessageV2(w http.ResponseWriter, r *http.Request) {
@@ -704,7 +705,7 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 			Unread:                   read.Unread,
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query.PageQuery))
 }
 
 func (s *server) createAgentMessageV2(w http.ResponseWriter, r *http.Request) {
@@ -730,7 +731,7 @@ func (s *server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(summaries, total, query))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(summaries, total, query))
 }
 
 func (s *server) createBroadcastV2(w http.ResponseWriter, r *http.Request) {
@@ -752,7 +753,7 @@ func (s *server) getHandoffV2(w http.ResponseWriter, r *http.Request) {
 	s.WriteHandoff(w, r, missing, handoffByIDQuery, id)
 }
 
-func handoffListOrder(sort core.QuerySort) string {
+func handoffListOrder(sort routing.QuerySort) string {
 	switch {
 	case sort.Field == "version" && sort.Descending:
 		return "version desc, created_at desc, phase"
@@ -817,7 +818,7 @@ func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 			}
 		})
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(handoffs, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(handoffs, total, query.PageQuery))
 }
 
 func (s *server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {

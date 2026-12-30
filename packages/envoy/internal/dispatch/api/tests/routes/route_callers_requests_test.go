@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -581,7 +582,7 @@ func callerTourWrites() map[string]testserver.TourStep {
 		}
 		successor := route.Successor.Method + " /api/v2" + route.Successor.Pattern
 		step, ok := chosen[successor]
-		if !ok || route.Successor.Deleted || !slices.Equal(core.PatternWildcards(route.Pattern), core.PatternWildcards(route.Successor.Pattern)) {
+		if !ok || route.Successor.Deleted || !slices.Equal(routing.PatternWildcards(route.Pattern), routing.PatternWildcards(route.Successor.Pattern)) {
 			continue
 		}
 		for _, row := range table {
@@ -615,7 +616,7 @@ func callerTourWrite(step testserver.TourStep, mount string) callerRequest {
 func callerFilled(t *testing.T, pattern string, path map[string]string, query url.Values) string {
 	t.Helper()
 	target := pattern
-	for _, name := range core.PatternWildcards(pattern) {
+	for _, name := range routing.PatternWildcards(pattern) {
 		value, named := path[name]
 		if !named {
 			t.Fatalf("the request names no {%s} of %s", name, pattern)

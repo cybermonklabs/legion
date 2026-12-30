@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
@@ -53,7 +54,7 @@ func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	reads := core.ArtifactReads(r.Context(), artifacts, reader)
 	reader.Resolve()
 	core.ApprovalsAtTheCut(r.Context(), artifacts)
-	core.WriteJSON(w, http.StatusOK, reads)
+	routing.WriteJSON(w, http.StatusOK, reads)
 }
 
 func (s *server) listLatestIssueArtifacts(w http.ResponseWriter, r *http.Request, includeDeleted bool) {
@@ -86,7 +87,7 @@ func (s *server) listLatestIssueArtifacts(w http.ResponseWriter, r *http.Request
 	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
 	reads := core.ArtifactReadsWithVersionCounts(ctx, artifacts, counts, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, reads)
+	routing.WriteJSON(w, http.StatusOK, reads)
 }
 
 func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
@@ -216,7 +217,7 @@ func (s *server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, path)
+	routing.WriteJSON(w, http.StatusOK, path)
 }
 
 func (s *server) versionHoldsBytes(ctx context.Context, artifactID string, number int) (bool, error) {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const legionFenceRaiseMessage = "dispatch: a raise of a Legion fence"
@@ -51,11 +52,11 @@ func staleAtOwnEpoch(r *http.Request, stale *legion.StaleEpochError) bool {
 
 func refusesFenceRaiser(_ *Server, r *http.Request, actor model.Actor, _ bool) bool {
 	project, daemon := DaemonSessionProject(actor)
-	return !daemon || project != r.PathValue(CallerKindFactsOf(CallerFenceRaiserForAPI).Path) ||
+	return !daemon || project != r.PathValue(CallerKindFactsOf(routing.CallerFenceRaiser).Path) ||
 		!actor.Credential.Holds(model.ScopeLegionStatus) || actor.Credential.Holds(model.ScopePerson)
 }
 
-func (s *Server) refuseFenceRaiser(w http.ResponseWriter, r *http.Request, rule CallerRule) {
+func (s *Server) refuseFenceRaiser(w http.ResponseWriter, r *http.Request, rule routing.Caller) {
 	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
