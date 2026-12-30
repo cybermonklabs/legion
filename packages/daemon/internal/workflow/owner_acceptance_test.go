@@ -265,8 +265,9 @@ func acceptingChildPlan(t *testing.T, pool *pgxpool.Pool) {
 
 func failOwner(t *testing.T, pool *pgxpool.Pool, engine *Engine, n int) (starts []record.SuperviseRequest, died []record.Notice) {
 	t.Helper()
+	execSQL(t, pool, `update claims set generation = $1 where issue = 'LEGION-209' and role = 'architect'`, n)
 	applyOwned(t, pool, engine, "owner-failed:"+string(rune('0'+n)),
-		intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
+		intake.ClaimFailed{Issue: "LEGION-209", Role: claim.RoleArchitect, Launch: uint64(n), Reason: "the launch failed", Cause: supervise.CauseDied})
 	starts = roleStartsOf(t, pool, "LEGION-209", claim.RoleArchitect)
 	died = noticesOf(t, pool, "LEGION-209", "worker-died")
 	execSQL(t, pool, `delete from outbox where issue = 'LEGION-209' and (kind = $1 or kind = $2)`,
@@ -307,12 +308,15 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 			for n := 1; n <= 4; n++ {
 				starts, died := failOwner(t, pool, engine, n)
 				if len(starts) != 1 || starts[0].Op != "start" || starts[0].Tree != "LEGION-208" || starts[0].Generation != 3 ||
-					starts[0].Phase != "" || starts[0].Task != "" || starts[0].FreshSession {
+					starts[0].Phase != "" || starts[0].Task != "" || starts[0].FreshSession ||
+					starts[0].RetryFailedLaunch == nil || *starts[0].RetryFailedLaunch != uint64(n) {
 					t.Fatalf("failure %d queued the architect starts %+v, want the one plain start of LEGION-209's architect", n, starts)
 				}
-				if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
-					t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
+				if len(died) != 1 || died[0].ChildArchitectFailure == nil ||
+					*died[0].ChildArchitectFailure != (record.ChildArchitectFailure{Generation: starts[0].Generation, Launch: uint64(n)}) {
+					t.Fatalf("failure %d told the worker-died notices %+v, want one naming the failed launch and workflow generation", n, died)
 				}
+				checkChildArchitectRetryNotice(t, "LEGION-209", []record.OutboxPayload{died[0]})
 			}
 			if got := issueAt(t, pool, "LEGION-209"); got != phase.Accepting {
 				t.Fatalf("LEGION-209 stands at %s after four failures of its architect, want accepting", got)

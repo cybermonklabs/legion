@@ -1002,7 +1002,8 @@ type ClaimFailed struct {
 
 	PendingLook *supervise.CheckLook `json:",omitempty"`
 
-	StartRow int64 `json:",omitzero"`
+	StartRow int64  `json:",omitzero"`
+	Launch   uint64 `json:",omitzero"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
@@ -1019,7 +1020,7 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow, Launch: c.Generation}
 }
 
 func NamedClaim(c supervise.Claim) claim.Token {

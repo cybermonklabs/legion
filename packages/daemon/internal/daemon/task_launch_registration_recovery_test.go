@@ -17,13 +17,16 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacement(t *testing.T) {
@@ -289,6 +292,219 @@ func TestFailedTaskLaunchNotifiesItsArchitect(t *testing.T) {
 		t.Fatalf("the settled notice did not stay delivered once: %v", err)
 	}
 	t.Logf("the architect %s received and settled the original notice row %d exactly once", architect, id)
+}
+
+func TestFailedOutsideArchitectTaskLaunchNotifiesItsArchitect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, role, agent string
+	}{
+		{name: "architect role", role: "architect"},
+		{name: "owner agent", role: "implementer", agent: "owner"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkFailedOutsideArchitectTask(t, tc.role, tc.agent, false)
+		})
+	}
+}
+
+func TestFailedOutsideArchitectTaskDoesNotRetryTheChildArchitect(t *testing.T) {
+	t.Parallel()
+	checkFailedOutsideArchitectTask(t, "architect", "", true)
+}
+
+func checkFailedOutsideArchitectTask(t *testing.T, role, agent string, ownArchitectFailed bool) {
+	t.Helper()
+	ctx := t.Context()
+	const root, child, source = "LEGION-208", custodyTestIssue, firstReservationSource
+	const task, repository = "design-check", "example/project"
+	st := openOutboxStore(t, isolatedOutboxPool(t))
+	gated := taskImportGatedOutboxPool(t, st.Pool())
+	records := record.NewStore()
+	parentIssue := record.Issue{Key: root, Project: "LEGION", Tree: root, Title: "Parent work",
+		Repo: repository, GitHubRepo: repository, DefaultBranch: "main", HandedOver: true, LastDispatchSeq: 1,
+		Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
+	childIssue := parentIssue
+	childIssue.Key, childIssue.Parent, childIssue.Title, childIssue.Rank = child, new(root), "Executing team", "V"
+	putOutboxIssue(t, st.Pool(), records, parentIssue)
+	putOutboxIssue(t, st.Pool(), records, childIssue)
+	holdSlot(t, st.Pool(), root, child)
+	openTree(t, st.Pool(), "legion", root)
+	team, err := st.EnsureAdmittedTaskTeamRun(ctx, "LEGION", child)
+	if err != nil || team == "" {
+		t.Fatalf("admit the child task team: %q, %v", team, err)
+	}
+	basis, err := json.Marshal(dispatch.TaskTake{TeamIssue: child, TeamRun: team,
+		Capability: &dispatch.TaskCapability{Role: role, Repository: repository}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	take, err := st.ReserveOutsideTaskTake(ctx, child, team, source, task, 7, string(basis))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+
+	rig := newIssueRig(t)
+	clock := &heldClock{at: time.Now().UTC()}
+	rig.sup.store, rig.sup.deps.Store = st, st
+	rig.sup.deps.Clock, rig.sup.deps.TaskClaim = clock, st.HasTaskClaim
+	rig.sup.deps.TaskProcessHeld = st.TaskProcessHeld
+	rig.sup.deps.Limits.LaunchFailures = 1
+	rig.sup.deps.Runtime = &outsideScopeFixture{Runtime: rig.rt, prove: func(ctx context.Context, loc runtime.Locator, generation uint64) error {
+		ended, found, err := st.ReadClaim(ctx, loc.Claim)
+		if err != nil {
+			return err
+		}
+		if !found || ended.Generation != generation || ended.ProcessEnded.Incarnation != loc.Incarnation || ended.ProcessEndedAt().IsZero() {
+			return errors.New("the fake runtime has not ended the requested task scope")
+		}
+		return nil
+	}}
+	owner := supervise.Claim{Token: mustClaimToken(t, child, claim.RoleArchitect), Project: rig.project,
+		Issue: child, Tree: root, Role: claim.RoleArchitect, State: supervise.StateWorking, Generation: 1, Session: "ses-executing-architect"}
+	parent := supervise.Claim{Token: mustClaimToken(t, root, claim.RoleArchitect), Project: rig.project,
+		Issue: root, Tree: root, Role: claim.RoleArchitect, State: supervise.StateWorking, Generation: 1, Session: "ses-parent-architect"}
+	for _, architect := range []supervise.Claim{owner, parent} {
+		if _, _, err := createPinnedForTest(t, rig.sup, ctx, architect); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi" {
+			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+			return
+		}
+		var binding report.Binding
+		if r.Method != http.MethodPut || r.URL.Path != "/api/v2/issues/"+source+"/runs/"+custodyTestAttempt+"/launches/1" ||
+			json.NewDecoder(r.Body).Decode(&binding) != nil || binding.TeamRun != team || binding.BindingID == "" ||
+			binding.Repository != repository || binding.ReadinessRevision != take.ReadinessRevision {
+			t.Errorf("unexpected confirmation of the outside launch: %s %s %+v", r.Method, r.URL.Path, binding)
+			http.NotFound(w, r)
+			return
+		}
+		writeOutsideTaskTestJSON(t, w, report.Confirmation{
+			Placement:        &report.Placement{Repository: repository, Workspace: "issue", PlaceKey: source},
+			ReportWriteRoute: report.DurableWriteRoute,
+		})
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	publisher := &outboxPublisher{}
+	runner := &outbox{pool: gated, records: records, supervisor: rig.sup, log: quietLogger(), now: clock.Now,
+		dispatchProject: "LEGION", project: rig.project, notices: publisher, owedDelivered: tellCoreNothing,
+		corePoint: refuseCorePoint, coreNow: clock.Now}
+	work := &workflowRuntime{pool: gated, bootStore: st, records: records, dispatch: client, dispatchProject: "LEGION",
+		projectID: rig.project, outbox: runner, log: quietLogger(), now: clock.Now, life: ctx, limits: rig.sup.deps.Limits}
+	work.engine = workflow.New(records, workflow.Config{Project: "LEGION", Clock: clock.Now}, work.log, work.workflowCore)
+	work.handlers = []intake.Handler{work.engine}
+	definition := dispatch.WorkflowTask{ID: task, Role: role, Agent: agent}
+	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, Task: task, TaskKey: task, TeamIssue: child,
+		TeamProject: "LEGION", TeamRun: team, Current: true, Definition: definition}
+	slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, Role: role, TeamRun: team, Attempt: attempt.ID,
+		LaunchReady: true, ReadinessRevision: take.ReadinessRevision}
+	snapshot := dispatch.WorkflowSnapshot{Issue: source, Project: "SOURCE", Open: true, Status: "backlog", Repository: new(repository),
+		Plan: &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{definition}}, Attempts: []dispatch.WorkflowAttempt{attempt},
+		Tasks: []dispatch.WorkflowTaskSlot{slot}}
+	if err := work.runSelectedTask(ctx, client, snapshot, slot, attempt); err != nil {
+		t.Fatalf("launch the outside task: %v", err)
+	}
+	launch, found, err := st.LatestTaskLaunch(ctx, source, task, attempt.ID)
+	if err != nil || !found || launch.TeamRun != team || launch.BindingID == "" || launch.Launch != 1 ||
+		launch.ProcessGeneration == 0 || launch.ProcessLocator == nil || len(rig.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("the outside task did not start one exact process: %+v, found %t, %v", launch, found, err)
+	}
+	_, name, named := launch.Claim.Cut()
+	worker, found, err := st.ReadClaim(ctx, launch.Claim)
+	if err != nil || !found || !named || !strings.HasPrefix(string(name), "task-") || launch.Claim == owner.Token ||
+		worker.Role != claim.RoleArchitect || worker.Issue != child || worker.Tree != root ||
+		worker.Generation != launch.ProcessGeneration || launch.ProcessLocator.Claim != worker.Token {
+		t.Fatalf("the outside task did not start a named architect claim in the child team: %+v, found %t, %v", worker, found, err)
+	}
+
+	rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Gone})
+	timeouts := rig.sup.deps.Timeouts
+	clock.advance(runtime.RegistrationDeadline(timeouts.Boot, timeouts.RegistrationIntervals, rig.rt.ProvisionBound()))
+	if n := clock.fireKind(supervise.TimerRegistration); n != 1 {
+		t.Fatalf("fired %d registration deadlines, want one", n)
+	}
+	failed, found, err := st.ReadClaim(ctx, launch.Claim)
+	if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseNeverRegistered ||
+		failed.Generation != launch.ProcessGeneration || failed.ProcessEndedAt().IsZero() ||
+		failed.ProcessEnded.Incarnation != launch.ProcessLocator.Incarnation || failed.Session != "" {
+		t.Fatalf("the named worker did not fail at the exact launch generation: %+v, found %t, %v", failed, found, err)
+	}
+	if ownArchitectFailed {
+		owner, found, err := st.ReadClaim(ctx, owner.Token)
+		if err != nil || !found || owner.State != supervise.StateWorking || owner.Tree != root {
+			t.Fatalf("the child has no working architect before the independent failure: %+v, found %t, %v", owner, found, err)
+		}
+		owner.State, owner.FailedAt, owner.Generation = supervise.StateFailed, clock.Now(), failed.Generation
+		owner.Failure, owner.FailureCause = "local checkout failed", supervise.CauseLaunchRefused
+		if _, err := st.PutClaim(ctx, owner); err != nil {
+			t.Fatal(err)
+		}
+		held, found, err := st.ReadClaim(ctx, owner.Token)
+		if err != nil || !found || held.State != supervise.StateFailed || held.Generation != failed.Generation || held.Tree != root {
+			t.Fatalf("the separate owner claim did not fail at matching generation %d: %+v, found %t, %v",
+				failed.Generation, held, found, err)
+		}
+	}
+	work.claimDurableState(failed, failed.State)
+	var retries int
+	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'start' and payload->>'role' = 'architect'`, child).Scan(&retries); err != nil {
+		t.Fatal(err)
+	}
+	if retries != 0 {
+		t.Fatalf("named worker %s at generation %d queued %d starts for the child's own architect %s",
+			failed.Token, failed.Generation, retries, owner.Token)
+	}
+	if ownArchitectFailed {
+		return
+	}
+
+	for range 2 {
+		if err := work.runSelectedTask(ctx, client, snapshot, slot, attempt); err != nil {
+			t.Fatalf("observe the failed outside task launch: %v", err)
+		}
+	}
+	ended, err := st.ReadTaskLaunch(ctx, launch.TaskLaunch, team)
+	if err != nil || ended.BindingID != launch.BindingID || ended.ProcessGeneration != failed.Generation ||
+		ended.EndedAt == nil || ended.ScopeEnd == nil || ended.ScopeEnd.Generation != failed.Generation {
+		t.Fatalf("reconciliation did not end the exact outside scope: %+v, %v", ended, err)
+	}
+	var id int64
+	var createdAt time.Time
+	var payload []byte
+	var count int
+	if err := st.Pool().QueryRow(ctx, `select id, created_at, payload, count(*) over () from outbox
+		where issue = $1 and kind = 'notice' and payload->>'kind' = 'worker-died'`, child).Scan(&id, &createdAt, &payload, &count); err != nil || count != 1 {
+		t.Fatalf("named worker %s at generation %d has %d durable failed-launch notices, want one: %v",
+			failed.Token, failed.Generation, count, err)
+	}
+	var notice record.Notice
+	if err := json.Unmarshal(payload, &notice); err != nil {
+		t.Fatal(err)
+	}
+	if notice.Role != claim.RoleArchitect || notice.Claim != failed.Token || notice.ChildArchitectFailure != nil ||
+		notice.Failure == nil || notice.Failure.Cause != string(supervise.CauseNeverRegistered) ||
+		!strings.Contains(notice.Reason, task) || !strings.Contains(notice.Reason, attempt.ID) {
+		t.Fatalf("wanted an ordinary failure notice for the exact outside task, got %+v", notice)
+	}
+	if drained, _ := runner.drain(ctx, child, record.LaneKinds(record.LaneBoard)); !drained {
+		t.Fatal("the child's notice lane did not drain")
+	}
+	sent := publisher.publishes()
+	if len(sent) != 1 || sent[0].topic != architectTopic(t, child) || sent[0].key != record.OutboxPublishKey(id, createdAt) {
+		t.Fatalf("the child's working architect should receive the original failed-launch notice once, published %+v", sent)
+	}
+	if _, present := outboxRowOf(t, st.Pool(), id); present {
+		t.Fatalf("the delivered failed-launch notice row %d was not settled", id)
+	}
 }
 
 type registrationRecoveryDispatch struct {

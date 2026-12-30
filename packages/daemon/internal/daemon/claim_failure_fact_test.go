@@ -76,14 +76,14 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	}
 
 	want := intake.ClaimFailed{Issue: issue, Role: claim.RolePlanner, Reason: failed.Failure,
-		Cause: supervise.CauseStalePlugin, Budgets: supervise.Budgets{LaunchFailures: 2}, Limits: limits}
+		Cause: supervise.CauseStalePlugin, Budgets: supervise.Budgets{LaunchFailures: 2}, Limits: limits, Launch: failed.Generation}
 	var applied []intake.ClaimFailed
 	testwait.Eventually(t, "the planner's failure to reach the workflow", func() bool {
 		applied = facts.applied()
 		return len(applied) > 0
 	})
 	if len(applied) != 1 || applied[0] != want {
-		t.Fatalf("the workflow was told %+v, want exactly %+v: the cause, the counters the failure left and the limits they ran out against travel with the sentence", applied, want)
+		t.Fatalf("the workflow was told %+v, want exactly %+v: the launch, cause, counters and limits travel with the sentence", applied, want)
 	}
 }
 

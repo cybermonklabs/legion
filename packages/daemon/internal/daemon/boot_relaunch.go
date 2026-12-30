@@ -9,8 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -99,6 +101,18 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 }
 
 func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.Token, m *supervise.Machine) releaseOutcome {
+	retry, err := s.unfinishedChildArchitectRetry(ctx, m.Claim())
+	if err != nil {
+		s.log.Warn("read the unfinished child architect retry", "claim", token, "error", err)
+		return releaseRefused
+	}
+	if retry {
+		if _, err := m.ReleaseUnfinishedLaunch(ctx); err != nil {
+			s.log.Warn("release the child architect's unfinished retry", "claim", token, "error", err)
+			return releaseRefused
+		}
+		return releaseSettled
+	}
 	if exact, err := s.recoverUnfinishedTaskProcess(ctx, m); exact || err != nil {
 		if err != nil {
 			s.log.Warn("recover the task process", "claim", token, "error", err)
@@ -120,6 +134,34 @@ func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.To
 		return releaseSettled
 	}
 	return releaseQueued
+}
+
+func (s *supervision) unfinishedChildArchitectRetry(ctx context.Context, c supervise.Claim) (bool, error) {
+	st := s.supervisor.store
+	if st == nil || !ownChildArchitect(c) ||
+		c.LastStartRow == 0 || c.Start.Generation == 0 || c.Start.Phase != "" ||
+		c.NativeTaskStartBinding != "" || (c.Pending != nil && c.Pending.TaskLaunch != nil) || !c.UnfinishedLaunch() {
+		return false, nil
+	}
+	records := record.NewStore()
+	return store.ReadOnly(ctx, st.Pool(), "read the unfinished child architect's retry row", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		issue, err := records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil || issue.Tree != c.Tree || issue.Generation != c.Start.Generation {
+			return false, err
+		}
+		return queuedChildArchitectRetry(ctx, tx, records, *issue, c)
+	})
+}
+
+func queuedChildArchitectRetry(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, c supervise.Claim) (bool, error) {
+	run, err := records.RoleRun(ctx, tx, c.Token, issue, claim.RoleArchitect)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(run.Queued, func(q record.QueuedSupervise) bool {
+		return q.ID == c.LastStartRow && q.Request.Tree == c.Tree && q.Request.RetryFailedLaunch != nil &&
+			c.Generation >= *q.Request.RetryFailedLaunch
+	}), nil
 }
 
 func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *supervise.Machine) (bool, error) {

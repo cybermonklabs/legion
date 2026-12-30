@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -73,6 +74,9 @@ func (w *workflowRuntime) noticeTaskLaunchFailure(ctx context.Context, c supervi
 			PromptFailures: record.FailureBudget{Count: fact.Budgets.PromptFailures, Limit: fact.Limits.PromptFailures},
 			PromptRetires:  record.FailureBudget{Count: fact.Budgets.PromptRetires, Limit: fact.Limits.PromptRetires},
 		},
+	}
+	if c.Role == claim.RoleArchitect {
+		notice.Claim = fact.Claim
 	}
 	row, err := record.NewOutboxRow(c.Issue, notice, w.clockNow())
 	if err != nil {

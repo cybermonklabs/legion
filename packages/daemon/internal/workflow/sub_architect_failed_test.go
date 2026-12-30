@@ -27,7 +27,7 @@ func TestASubArchitectsFailedClaimTellsTheArchitectAboveIt(t *testing.T) {
 		Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}
 	apply := func(t *testing.T, pool *pgxpool.Pool) {
 		t.Helper()
-		failed := intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Reason: sentence, Death: "the pod was evicted", Cause: supervise.CauseDied,
+		failed := intake.ClaimFailed{Issue: child.Key, Role: claim.RoleArchitect, Launch: 1, Reason: sentence, Death: "the pod was evicted", Cause: supervise.CauseDied,
 			Budgets: supervise.Budgets{LaunchFailures: 1, Deaths: 3, PromptFailures: 2, PromptRetires: 1},
 			Limits:  supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
 		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "sub-architect-failed", failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
@@ -39,22 +39,23 @@ func TestASubArchitectsFailedClaimTellsTheArchitectAboveIt(t *testing.T) {
 		pool := migratedPool(t)
 		seedAt(t, pool, liveRoot, phase.Implementing)
 		seedAt(t, pool, child, phase.Testing)
+		seedIssuesArchitect(t, pool, child.Key, supervise.StateFailed)
 		before := storedIssue(t, pool, child.Key)
 
 		apply(t, pool)
 		if after := storedIssue(t, pool, child.Key); !reflect.DeepEqual(after, before) || after.Phase != phase.Testing || after.Hold != nil {
 			t.Fatalf("the child after its architect's failure = %#v, want it as it was, in testing and not held", after)
 		}
-		assertOutboxKinds(t, pool, []string{string(record.OutboxKindNotice)})
+		assertOutboxKinds(t, pool, []string{string(record.OutboxKindNotice), string(record.OutboxKindSupervise)})
 		died := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Testing,
-			Reason: "LEGION-209's own architect failed; its notices come to you until it runs again, and the daemon starts it again at LEGION-209's next phase start",
+			ChildArchitectFailure: &record.ChildArchitectFailure{Generation: 1, Launch: 1},
 			Failure: &record.NoticeFailure{Cause: string(supervise.CauseDied), Detail: sentence,
 				LaunchFailures: record.FailureBudget{Count: 1, Limit: 3},
 				Deaths:         record.FailureBudget{Count: 3, Limit: 3},
 				PromptFailures: record.FailureBudget{Count: 2, Limit: 5},
 				PromptRetires:  record.FailureBudget{Count: 1, Limit: 2},
 				Death:          "the pod was evicted"}}
-		if got, want := noticeRows(t, pool), []record.OutboxPayload{died}; !sameNotices(got, want) {
+		if got, want := checkChildArchitectRetryNotice(t, child.Key, noticeRows(t, pool)), []record.OutboxPayload{died}; !sameNotices(got, want) {
 			t.Fatalf("notice rows = %+v, want %+v: one worker-died naming the failure", got, want)
 		}
 		var on string
@@ -102,6 +103,7 @@ func TestASubArchitectsFailedClaimTellsTheArchitectAboveIt(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, tc.root, tc.root.Phase)
 			seedAt(t, pool, tc.child, tc.child.Phase)
+			seedIssuesArchitect(t, pool, tc.child.Key, supervise.StateFailed)
 			before := storedIssue(t, pool, tc.child.Key)
 
 			apply(t, pool)
@@ -148,6 +150,8 @@ func TestTheWorkerDiedNoticeTellsRepeatedDeathsFromFailedLaunches(t *testing.T) 
 			pool := migratedPool(t)
 			seedAt(t, pool, liveRoot, phase.Implementing)
 			seedAt(t, pool, child, phase.Testing)
+			seedIssuesArchitect(t, pool, child.Key, supervise.StateFailed)
+			tc.failed.Launch = 1
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "failed-"+string(tc.failed.Cause), tc.failed,
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact the child architect's failed claim: %v", err)

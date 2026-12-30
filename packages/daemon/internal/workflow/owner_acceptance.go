@@ -213,19 +213,6 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	return ownerRestarted, nil
 }
 
-func childRestartReason(issue record.Issue, restart ownerRestart) string {
-	start := "the daemon starts it again now"
-	switch restart {
-	case ownerRestarted:
-	case ownerStartQueued:
-		start = "a start of it is queued already"
-	default:
-		return fmt.Sprintf("%[1]s's own architect failed; its notices come to you until it runs again, and the daemon starts it again at %[1]s's next phase start", issue.Key)
-	}
-	return fmt.Sprintf("%[1]s's own architect failed at its acceptance, which only it is told: %[2]s, and its notices come to you until it runs again. "+
-		"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park %[1]s", issue.Key, start)
-}
-
 func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 	start := "so the daemon starts it again now"
 	switch restart {
@@ -291,10 +278,20 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if run.Claim == nil || run.Claim.State != supervise.StateFailed {
 			continue
 		}
-		if restart, err := e.restartFailedOwner(ctx, tx, issue); err != nil || restart != ownerRestarted {
-			if err != nil {
-				return err
+		var restart ownerRestart
+		if claim.IsTreeRoot(issue.Key, issue.Tree) {
+			restart, err = e.restartFailedOwner(ctx, tx, issue)
+		} else {
+			failed, wanted, readErr := e.failedChildArchitectRun(ctx, tx, issue, run.Claim.Launch)
+			err = readErr
+			if err == nil && wanted {
+				restart, err = e.queueFailedChildArchitect(ctx, tx, issue, failed)
 			}
+		}
+		if err != nil {
+			return err
+		}
+		if restart != ownerRestarted {
 			continue
 		}
 		if owed, ok, err := e.owedOwnersStep(ctx, tx, issue); err != nil {

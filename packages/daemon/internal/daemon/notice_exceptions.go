@@ -109,6 +109,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		}
 		notice = sent
 	}
+	notice.ChildArchitectFailure = payload.ChildArchitectFailure
 	var notDelivered notify.ErrNotDelivered
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
@@ -142,6 +143,9 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 			row.Issue, architect, notify.StateUnresponsive, published)
 	case !errors.Is(published, notify.ErrNoHolder):
 		return fmt.Errorf("publish notice for %s to its architect %s: %w", row.Issue, architect, published)
+	}
+	if payload.ChildArchitectFailure != nil {
+		return wait.Routine(fmt.Errorf("%w: the child architect's failure waits for %s: %w", errNoticeWaits, architect, published))
 	}
 	if payload.Kind == record.RefreshHeldNotice && record.InWorkflow(tree.root) && !tree.root.Lingers() {
 		return wait.Routine(fmt.Errorf("%w: the held refresh of %s waits for architect %s to return: %w",
@@ -302,6 +306,11 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	}
 	notice.Resends++
 	notice.ResendOf = source
+	if notice.ChildArchitectFailure != nil {
+		failure := *notice.ChildArchitectFailure
+		failure.PreviousParent = reported.architect
+		notice.ChildArchitectFailure = &failure
+	}
 	var copied record.OutboxPayload = notice
 	if reported.proof != nil {
 		copied = record.ClosedChildCheckNotice{Notice: notice, Proof: *reported.proof}
@@ -477,12 +486,42 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception listenerwire.Rol
 		return reportedNotice{}, false, nil
 	}
 	if !createdAt.IsZero() {
-		kept, err := store.PublishedNoticeKeyKept(ctx, r.pool, exception.DedupeKey)
-		if err != nil || !kept {
+		if kind == "worker-died" && notice.Role == claim.RoleArchitect {
+			offered, kept, err := store.KeptPublishedWorkerNotice(ctx, r.pool, exception.DedupeKey)
+			if err != nil || !kept {
+				return reportedNotice{}, false, err
+			}
+			if offered != nil {
+				var saved publishedChildArchitectFailure
+				if err := json.Unmarshal(offered, &saved); err != nil {
+					return reportedNotice{}, false, fmt.Errorf("read the child architect failure kept with %s: %w", exception.DedupeKey, err)
+				}
+				if saved.Issue != issue {
+					return reportedNotice{}, false, nil
+				}
+				notice.ChildArchitectFailure = &saved.Failure
+			}
+		} else if kept, err := store.PublishedNoticeKeyKept(ctx, r.pool, exception.DedupeKey); err != nil || !kept {
 			return reportedNotice{}, false, err
 		}
 	}
 	return reportedNotice{issue: issue, notice: notice, key: exception.DedupeKey, architect: architect}, true, nil
+}
+
+type publishedChildArchitectFailure struct {
+	Issue   string                       `json:"issue"`
+	Failure record.ChildArchitectFailure `json:"failure"`
+}
+
+func (r *outbox) keepNoticePublication(ctx context.Context, issue, key string, notice record.Notice) error {
+	if notice.ChildArchitectFailure == nil {
+		return store.KeepPublishedNoticeKey(ctx, r.pool, key)
+	}
+	offered, err := json.Marshal(publishedChildArchitectFailure{Issue: issue, Failure: *notice.ChildArchitectFailure})
+	if err != nil {
+		return err
+	}
+	return store.KeepPublishedNotice(ctx, r.pool, key, offered)
 }
 
 // closedChildException reads the exception of a closed-child check notice's publish. The publish
