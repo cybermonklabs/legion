@@ -837,7 +837,7 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	subscribers, ok := s.ownerSubscribers(w, r, core.IssueOwner(key), issueSubscriberBases(project, key)...)
+	subscribers, ok := s.ownerSubscribers(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
 	if !ok {
 		return
 	}
@@ -867,7 +867,7 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	s.UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubscriberBases(project, key)...)
+	s.UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubjects(project, key)...)
 }
 
 const resultHeldSQL = `select exists (select 1 from check_results where id = $1)`
