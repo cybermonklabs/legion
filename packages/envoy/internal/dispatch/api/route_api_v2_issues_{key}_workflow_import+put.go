@@ -27,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: workflowstore.TaskWorkflowImport{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
+		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerWalksIssueTree},
 		NoCommand:  "program-only:workflow-import",
 		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
 			runReportConflictRefusal, graphMovedRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),

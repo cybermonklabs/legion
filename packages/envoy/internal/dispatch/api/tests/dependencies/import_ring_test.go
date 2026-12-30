@@ -39,6 +39,17 @@ func TestAnImportThatBindsAChildClosesNoRing(t *testing.T) {
 }
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
+func TestAnImportThatDropsATaskAnotherPlanNeedsIsAConflict(t *testing.T) {
+	rig := newDependencyRig(t)
+	roles := planting("issue", "waiter")(t, rig, "DROPS")
+	roles.selects("issue", apitest.GraphTask("kept"), apitest.GraphTask("dropped"))
+	roles.selects("waiter", apitest.GraphTask("work", taskNeed(roles, "issue", "dropped")))
+	answer := rig.Serve(roles.importRequest("issue", apitest.GraphTask("kept")))
+	apitest.WantStatus(t, "the import", answer, http.StatusConflict)
+	apitest.WantCode(t, answer, "RUN_REPORT_CONFLICT")
+}
+
+//nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestAnImportSentAgainReadsItsReceiptFirst(t *testing.T) {
 	rig := newDependencyRig(t)
 	kind := kindNamed(t, "an import of a plan that needs an issue")

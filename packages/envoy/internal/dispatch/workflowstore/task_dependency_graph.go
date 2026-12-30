@@ -138,7 +138,8 @@ type dependencyIssue struct {
 }
 
 // NewDependencyGraph answers a graph that asks holder for the issues of a level before it reads
-// them. A nil holder reads without locks.
+// them. A nil holder reads without locks. The graph also holds the issues that the caller may not
+// see: a walk that left one out would lock less than the check of the same write reads.
 func NewDependencyGraph(q store.Queryer, holder treelocks.Holder) *DependencyGraph {
 	return &DependencyGraph{q: q, holder: holder, issues: make(map[string]*dependencyIssue)}
 }
@@ -158,36 +159,38 @@ func (g *DependencyGraph) load(ctx context.Context, keys []string) error {
 	if err := g.hold(ctx, unread); err != nil {
 		return err
 	}
-	rows, err := g.q.Query(ctx, `
-		select i.key, coalesce(i.parent_key, ''),
-		       array(select child.key from issues child where child.parent_key = i.key order by child.key),
-		       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key)
-		from issues i where i.key = any($1)`, unread)
-	if err != nil {
-		return err
-	}
-	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
-		var key string
-		var issue dependencyIssue
-		err := row.Scan(&key, &issue.parent, &issue.children, &issue.blockers)
-		loaded[key] = &issue
-		return key, err
+	return store.AsOwnerIn(ctx, g.q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
+			select i.key, coalesce(i.parent_key, ''),
+			       array(select child.key from issues child where child.parent_key = i.key order by child.key),
+			       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key)
+			from issues i where i.key = any($1)`, unread)
+		if err != nil {
+			return err
+		}
+		found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+			var key string
+			var issue dependencyIssue
+			err := row.Scan(&key, &issue.parent, &issue.children, &issue.blockers)
+			loaded[key] = &issue
+			return key, err
+		})
+		if err != nil {
+			return err
+		}
+		if err := g.hold(ctx, found); err != nil {
+			return err
+		}
+		plans, err := NewestPlans(ctx, q, found)
+		if err != nil {
+			return err
+		}
+		for key, plan := range plans {
+			loaded[key].plan = plan
+		}
+		maps.Copy(g.issues, loaded)
+		return nil
 	})
-	if err != nil {
-		return err
-	}
-	if err := g.hold(ctx, found); err != nil {
-		return err
-	}
-	plans, err := NewestPlans(ctx, g.q, found)
-	if err != nil {
-		return err
-	}
-	for key, plan := range plans {
-		loaded[key].plan = plan
-	}
-	maps.Copy(g.issues, loaded)
-	return nil
 }
 
 func (g *DependencyGraph) hold(ctx context.Context, issues []string) error {

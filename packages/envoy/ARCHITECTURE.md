@@ -525,6 +525,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A write of the wait graph (a parent, a blocker, a plan's needs, a create, a close, a reopen, a priority) locks the issue trees that it reads, shared, and those that it changes, exclusive (`internal/dispatch/treelocks`).
   A tree is a root issue and every issue below it, and its lock is keyed by the root.
   The write holds an issue's tree before it reads the issue's parent, children, blockers or plan to decide, also where that read finds nothing, and keeps it until its commit.
+  Its walk and the root of each tree are read as the owner, issues hidden from the caller included, since the checks under the locks read those too; what the caller may name, and what the answer names, stay the caller's.
   So of two writes that would close a ring together, one waits for the other and then sees what it wrote.
   The graph itself names the next tree to read, so a write locks what it knows, walks, and starts another round when the walk leaves those trees; after three rounds it answers `503 WRITE_CONFLICT` and has changed nothing.
   It gives the same answer when a check under the locks meets an issue created after them, and when PostgreSQL ends it as a deadlock.

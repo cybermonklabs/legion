@@ -232,6 +232,10 @@ func (w *walkWitness) QueryRow(ctx context.Context, sql string, args ...any) pgx
 	return w.Queryer.QueryRow(ctx, sql, args...)
 }
 
+func (w *walkWitness) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(w)
+}
+
 func (w *walkWitness) noteRead(args []any) {
 	var issues []string
 	for _, arg := range args {
