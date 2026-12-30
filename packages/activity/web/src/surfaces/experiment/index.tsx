@@ -246,10 +246,6 @@ function Audit({ repositoryId, runKey }: { repositoryId: number; runKey: string 
   );
 }
 
-function timelineHref(issueKey: string, window: Selection["window"]) {
-  return `/timeline?${selectionParams({ scope: { kind: "roots", roots: [issueKey] }, window })}`;
-}
-
 function unmeasuredWorkNote(sessions: number | null): string | null {
   if (sessions === null)
     return "Sessions not measured: unknown for this data set, so some work may not be counted.";
@@ -259,11 +255,11 @@ function unmeasuredWorkNote(sessions: number | null): string | null {
 
 function RoleRows({
   role,
-  timelineWindow,
+  timelineHref,
   toolLimit,
 }: {
   role: Experiment["roles"][number];
-  timelineWindow: Selection["window"];
+  timelineHref: string;
   toolLimit: string | null;
 }) {
   const [open, setOpen] = useState(false);
@@ -311,21 +307,18 @@ function RoleRows({
       </tr>
       <tr hidden={!open}>
         <td colSpan={7} className={`px-2 pt-1 text-xs ${textMutedOnSurface}`}>
-          The {role.top.length} sessions of this role with the most agent work. Switch to an issue
-          tree in the Timeline and open a session to see its tool calls.
+          Top {sessionCount(role.top.length)} for this role by agent work.{" "}
+          <a className={linkText} href={timelineHref}>
+            Open experiment Timeline
+          </a>
+          {" and choose a role and session to see its tool calls."}
         </td>
       </tr>
       {role.top.map((session) => (
         <tr key={`${session.host}/${session.sessionId}`} hidden={!open}>
           <td colSpan={2} className="px-2 py-1">
             <span className="flex flex-wrap gap-x-2">
-              {session.issueKey ? (
-                <a className={linkText} href={timelineHref(session.issueKey, timelineWindow)}>
-                  Switch to issue tree {session.issueKey} in Timeline
-                </a>
-              ) : (
-                <span className={textMutedOnSurface}>No issue</span>
-              )}
+              <span className={textMutedOnSurface}>{session.issueKey ?? "No issue"}</span>
               <span className={textSecondaryOnSurface}>
                 {session.title ?? <span className="font-mono text-xs">{session.sessionId}</span>}
               </span>
@@ -530,6 +523,7 @@ export function ExperimentPage({
   timelineWindow?: Selection["window"];
 }) {
   const { delivered, graded, total, roles, receipt, perProof, cost, tools } = experiment;
+  const timelineHref = `/timeline?${selectionParams({ scope: receipt.scope, window: timelineWindow })}`;
   const gradeMeasures = graded.measures;
   const scopedGrades = graded.scoped === true;
   const gradeSource = experiment.sources.grades;
@@ -703,7 +697,7 @@ export function ExperimentPage({
               <RoleRows
                 key={role.role}
                 role={role}
-                timelineWindow={timelineWindow}
+                timelineHref={timelineHref}
                 toolLimit={toolLimit}
               />
             ))}

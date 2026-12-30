@@ -525,7 +525,8 @@ try {
   await changeScope();
   await browser("find", "label", "Experiment IDs", "fill", "trial-a");
   await click("Apply scope");
-  await text("No experiments in this scope");
+  await text("Experiment list incomplete");
+  await text("Experiment count unknown");
   await showsScope("trial-a");
   assert.deepEqual(await evaluate("[...new URL(location.href).searchParams].sort()"), [
     ["experiment", "trial-a"],

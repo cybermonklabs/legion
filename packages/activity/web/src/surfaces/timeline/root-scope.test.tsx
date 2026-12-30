@@ -1,7 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createHandler } from "../../../../server/http";
+import { openModel } from "../../../../server/model";
+import { createSources } from "../../../../server/sources";
+import type { Sources } from "../../../../server/sources/types";
+import { migrations, routes } from "../../../../server/surfaces/timeline";
 import type { Scope, Selection } from "../../../../shared/contract";
-import type { Timeline, TimelinePage } from "../../../../shared/timeline";
+import { type Timeline, type TimelinePage, timelineSchema } from "../../../../shared/timeline";
 import { registerDom } from "../../../test/dom";
 
 const { act, fireEvent, render, within } = await registerDom("http://activity.test/timeline");
@@ -11,6 +16,9 @@ const firstScope: Scope = { kind: "roots", roots: ["SAMPLE-1"] };
 const nextScope: Scope = { kind: "roots", roots: ["SAMPLE-2"] };
 const window = { from: "2025-04-06T00:00:00.000Z", to: "2025-04-06T00:00:30.000Z" };
 const generation = "fixture-generation";
+const emptyRoot = "SAMPLE-4";
+const emptyScope: Scope = { kind: "roots", roots: [emptyRoot] };
+const recordedIssue = "SAMPLE-5";
 const measures = {
   timeByState: null,
   timeByPart: null,
@@ -91,6 +99,212 @@ function mockTimelineFetch(
   );
 }
 
+async function scopePage(
+  query: string,
+  {
+    missingParent = false,
+    linksComplete = false,
+    membershipsComplete = false,
+  }: { missingParent?: boolean; linksComplete?: boolean; membershipsComplete?: boolean } = {}
+) {
+  const source = createSources({}, async function* () {});
+  const sources: Sources = {
+    async *issues() {
+      yield {
+        key: recordedIssue,
+        project: "SAMPLE",
+        title: "Test issue",
+        status: null,
+        ancestors: missingParent ? null : [],
+      };
+    },
+    async *memberships() {},
+    experimentHosts: { modern: "fixture-host", legacy: null },
+    async *experiments() {},
+    async *markers() {},
+    async *activity() {},
+    async *intervals() {},
+    async transcript() {
+      return [];
+    },
+    async coverage(cut, signal, links) {
+      return (await source.coverage(cut, signal, links)).map((item) =>
+        (linksComplete && item.source === "issue links") ||
+        (membershipsComplete && item.source === "memberships")
+          ? { ...item, state: "complete", through: cut.to, detail: null }
+          : item
+      );
+    },
+  };
+  const from = Date.parse(window.from);
+  const to = Date.parse(window.to);
+  const model = openModel(":memory:", migrations);
+  try {
+    await model.refresh(sources, { from, to, observedAt: to }, new AbortController().signal);
+    const handle = createHandler(routes({ model, sources }));
+    const response = await handle(
+      new Request(`http://activity.test/api/timeline?${query}`, {
+        headers: { "Tailscale-User-Login": "operator@example.test" },
+      })
+    );
+    expect(response.status).toBe(200);
+    return timelineSchema.parse(await response.json());
+  } finally {
+    model.close();
+  }
+}
+
+test.each([
+  {
+    name: "unestablished ancestors and unverified issue links and memberships",
+    missingParent: true,
+    linksComplete: false,
+    membershipsComplete: false,
+    issueReason: "issue snapshots",
+    sessionCountKnown: false,
+  },
+  {
+    name: "complete records",
+    missingParent: false,
+    linksComplete: true,
+    membershipsComplete: true,
+    issueReason: null,
+    sessionCountKnown: true,
+  },
+  {
+    name: "unverified session memberships",
+    missingParent: false,
+    linksComplete: true,
+    membershipsComplete: false,
+    issueReason: "memberships",
+    sessionCountKnown: false,
+  },
+  {
+    name: "unverified issue links alone",
+    missingParent: false,
+    linksComplete: false,
+    membershipsComplete: true,
+    issueReason: "issue links",
+    sessionCountKnown: false,
+  },
+  {
+    name: "partial issue snapshots alone",
+    missingParent: true,
+    linksComplete: true,
+    membershipsComplete: true,
+    issueReason: "issue snapshots",
+    sessionCountKnown: false,
+  },
+  {
+    name: "partial issue snapshots in an empty project",
+    project: "ORCHARD",
+    missingParent: true,
+    linksComplete: true,
+    membershipsComplete: true,
+    issueReason: "issue snapshots",
+    sessionCountKnown: false,
+  },
+])("an empty Timeline with $name", async (fixture) => {
+  const {
+    missingParent,
+    linksComplete,
+    membershipsComplete,
+    issueReason,
+    sessionCountKnown,
+    project,
+  } = fixture;
+  const scope: Scope = project === undefined ? emptyScope : { kind: "project", project };
+  const queryParams = new URLSearchParams(
+    project === undefined ? timelineQuery(emptyRoot) : { ...window, project, compactions: "1" }
+  );
+  queryParams.sort();
+  const query = queryParams.toString();
+  const result = await scopePage(query, { missingParent, linksComplete, membershipsComplete });
+  expect(result.receipt.scope).toEqual(scope);
+  expect(result.issues.rows).toEqual([]);
+  expect(result.totals).toMatchObject({ issues: 0, sessions: 0 });
+  const coverage = (source: string) =>
+    result.receipt.coverage.find((item) => item.source === source);
+  expect(coverage("issue links")?.state).toBe(linksComplete ? "complete" : "unknown");
+  expect(coverage("memberships")?.state).toBe(membershipsComplete ? "complete" : "unknown");
+  expect(coverage("issue snapshots")?.state).toBe(missingParent ? "partial" : undefined);
+
+  const fetchMock = mockTimelineFetch({ [query]: () => Response.json(result) });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    const { container } = render(view(client, scope));
+    const screen = within(container);
+    const empty = await screen.findByTestId("timeline-empty");
+    const summary = container.querySelector<HTMLElement>(".scope-summary")!;
+    const figures = [...summary.children].map((figure) => figure.textContent).join(" ");
+    if (issueReason) {
+      expect(figures).not.toMatch(/\b0 issues?\b/i);
+      expect(empty.textContent).not.toMatch(/\bno issues?\b/i);
+      const count = within(summary).getByText(/^issue count\b[^.]*\bunknown\b/i);
+      expect(count.closest(".scope-summary > span")?.textContent).toContain(
+        String(coverage(issueReason)?.detail)
+      );
+    } else {
+      expect(figures).toMatch(/\b0 issues\b/i);
+      expect(within(empty).getByRole("heading", { name: /\bno issues\b/i })).toBeDefined();
+    }
+    if (sessionCountKnown) {
+      expect(figures).toMatch(/\b0 linked sessions\b/i);
+    } else {
+      expect(figures).not.toMatch(/\b0 linked sessions?\b/i);
+      const count = within(summary).getByText(/^(?:linked )?session count\b[^.]*\bunknown\b/i);
+      const figure = count.closest(".scope-summary > span");
+      if (!membershipsComplete) {
+        expect(figure?.textContent).toContain(String(coverage("memberships")?.detail));
+        expect(figure?.textContent).toMatch(/\bmemberships\b/i);
+      }
+      if (!linksComplete) {
+        expect(figure?.textContent).toContain(String(coverage("issue links")?.detail));
+        expect(figure?.textContent).toMatch(/\bissue links\b/i);
+      }
+      if (missingParent && linksComplete && membershipsComplete)
+        expect(figure?.textContent).toContain(String(coverage("issue snapshots")?.detail));
+    }
+  } finally {
+    client.clear();
+    fetchMock.mockRestore();
+  }
+});
+
+test("Timeline explains an empty experiment when its membership cannot establish a total", async () => {
+  const experiment = "orchard-run";
+  const scope: Scope = { kind: "experiments", ids: [experiment] };
+  const query = new URLSearchParams({ experiment, ...window });
+  query.sort();
+  const result = await scopePage(query.toString(), { missingParent: true });
+  const membership = result.receipt.coverage.find(
+    ({ source }) => source === "experiment membership"
+  );
+  expect(result.receipt.scope).toEqual(scope);
+  expect(result.experiments?.rows).toEqual([]);
+  expect(result.totals).toMatchObject({ experiments: 0, sessions: 0 });
+  expect(membership?.state).toBe("unknown");
+  expect(result.receipt.coverage.some(({ source }) => source === "issue links")).toBe(false);
+  const fetchMock = mockTimelineFetch({ [query.toString()]: () => Response.json(result) });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    const { container } = render(view(client, scope));
+    const screen = within(container);
+    const empty = await screen.findByTestId("timeline-empty");
+    const summary = container.querySelector<HTMLElement>(".scope-summary")!;
+    expect(empty.textContent).not.toMatch(/\bno experiments\b/i);
+    const experiments = within(summary).getByText(/^experiment count\b[^.]*\bunknown\b/i);
+    const sessions = within(summary).getByText(/^(?:linked )?session count\b[^.]*\bunknown\b/i);
+    for (const count of [experiments, sessions])
+      expect(count.closest(".scope-summary > span")?.textContent).toContain(
+        String(membership?.detail)
+      );
+  } finally {
+    client.clear();
+    fetchMock.mockRestore();
+  }
+});
+
 test("the Timeline reports the count and shows a coverage action when transcript evidence is partial", async () => {
   const partialScope: Scope = { kind: "roots", roots: ["SAMPLE-3"] };
   const partial = page(partialScope, "SAMPLE-30");
@@ -132,24 +346,34 @@ test("the Timeline reports the count and shows a coverage action when transcript
   }
 });
 
-test("links the missing-parent caveat to the issue count only for an issue tree", async () => {
+test("describes unknown public ancestry beside the issue tree count only", async () => {
+  const rootScope: Scope = { kind: "roots", roots: [recordedIssue] };
   const projectScope: Scope = { kind: "project", project: "SAMPLE" };
+  const rootQuery = timelineQuery(recordedIssue);
   const projectQuery = new URLSearchParams({ ...window, project: "SAMPLE", compactions: "1" });
   projectQuery.sort();
+  const coverage = { linksComplete: true, membershipsComplete: true };
+  const root = await scopePage(rootQuery, coverage);
+  const project = await scopePage(projectQuery.toString(), coverage);
+  expect(project.receipt.scope).toEqual(projectScope);
+  expect(root.totals.issues).toBe(1);
+  expect(project.totals.issues).toBe(1);
   const fetchMock = mockTimelineFetch({
-    [timelineQuery("SAMPLE-1")]: () => Response.json(page(firstScope, "SAMPLE-10")),
-    [projectQuery.toString()]: () => Response.json(page(projectScope, "SAMPLE-20")),
+    [rootQuery]: () => Response.json(root),
+    [projectQuery.toString()]: () => Response.json(project),
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
-    const { container, rerender } = render(view(client, firstScope));
+    const { container, rerender } = render(view(client, rootScope));
     const screen = within(container);
-    await screen.findByRole("button", { name: "Inspect SAMPLE-10" });
-    expect(screen.getByText(/1 issue\b.*parent records/i)).toBeDefined();
+    const parentReason = /^(?=.*\bparents?\b)(?=.*\bpublic\b)/i;
+    await screen.findByRole("button", { name: `Inspect ${recordedIssue}` });
+    const summary = container.querySelector<HTMLElement>(".scope-summary")!;
+    const reason = within(summary).getByText(parentReason);
+    expect(reason.closest(".scope-summary > span")?.textContent).toMatch(/\b1 issue\b/i);
     rerender(view(client, projectScope));
-    await screen.findByRole("button", { name: "Inspect SAMPLE-20" });
-    expect(screen.getByText("1 issue")).toBeDefined();
-    expect(screen.queryByText(/parent records/i)).toBeNull();
+    await screen.findByText("1 issue");
+    expect(Boolean(screen.queryByText(parentReason))).toBe(false);
   } finally {
     client.clear();
     fetchMock.mockRestore();

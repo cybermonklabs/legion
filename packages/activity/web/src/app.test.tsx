@@ -394,18 +394,18 @@ test.each([
   }
 );
 
-test("a linked Experiment session explicitly switches the shared scope and keeps the rolling window", async () => {
+test("the Experiment role link keeps the shell's scope and rolling window in Timeline", async () => {
   history.replaceState(null, "", "/experiment?experiment=wren-one&hours=168");
   fetchSpy.mockResolvedValueOnce(Response.json(experimentFixture()));
   const page = renderShell();
   await page.findByRole("region", { name: "Summary" });
   fireEvent.click(page.getByRole("button", { name: "prover" }));
-  const link = page.getByRole<HTMLAnchorElement>("link", { name: /FIXTURE-1/ });
+  const link = page.getByRole<HTMLAnchorElement>("link", { name: /experiment.*timeline/i });
   const target = new URL(link.href);
   expect(target.pathname).toBe("/timeline");
   expect([...target.searchParams].sort()).toEqual([
+    ["experiment", "wren-one"],
     ["hours", "168"],
-    ["root", "FIXTURE-1"],
   ]);
 });
 

@@ -755,46 +755,58 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     first !== undefined &&
     Date.parse(first.receipt.window.to) - Date.parse(first.receipt.window.from) >=
       activityResolutionMs;
-  const legacyNotConfigured =
-    experimentScope &&
-    first?.receipt.coverage.some(
-      ({ source, host }) => source === "legacy trial membership" && host === null
-    );
-  const sessionCoverage =
-    first?.receipt.coverage.filter(
-      ({ source, state }) => state !== "complete" && sessionCutCoverageSources.includes(source)
-    ) ?? [];
-  const compactionCoverageIncomplete =
-    sessionCoverage.length > 0 ||
-    first?.receipt.coverage.some(
-      ({ source, state }) =>
-        state !== "complete" &&
-        (source === "transcripts" ||
-          source === "memberships" ||
-          source === "issue links" ||
-          source === "issue snapshots" ||
-          source === sessionsBeingAddedSource)
-    );
+  const readScope = first?.receipt.scope.kind;
+  const incompleteSources =
+    first?.receipt.coverage.filter(({ state }) => state !== "complete") ?? [];
+  const sessionCoverage = incompleteSources.filter(({ source }) =>
+    sessionCutCoverageSources.includes(source)
+  );
+  const membershipGaps = incompleteSources.filter(({ source }) =>
+    readScope === "experiments"
+      ? source === "experiment membership" || source === "legacy trial membership"
+      : source === "issue links" || source === "memberships"
+  );
+  const snapshotGap =
+    readScope === "experiments"
+      ? undefined
+      : incompleteSources.find(({ source }) => source === "issue snapshots");
+  const pendingMembers = incompleteSources.find(
+    ({ source }) => source === sessionsBeingAddedSource
+  );
+  const groupGap =
+    snapshotGap ?? membershipGaps[0] ?? (readScope === "experiments" ? pendingMembers : undefined);
+  const groupCount = experimentScope
+    ? (first?.totals.experiments ?? 0)
+    : (first?.totals.issues ?? 0);
+  const groupCountUnknown = groupCount === 0 && groupGap !== undefined;
+  const sessionCountIncomplete = Boolean(groupGap || pendingMembers);
+  const sessionReadGap = sessionCoverage.find(({ state }) => state === "unknown");
   const sessionCountUnknown =
-    first?.totals.sessions === 0 && sessionCoverage.some(({ state }) => state === "unknown");
-  // The sources whose incomplete coverage leaves the page's own numbers short. A refresh that
-  // holds new members back counts none of their work, and no row of the page marks them, so the
-  // page must say so here.
+    first?.totals.sessions === 0 && (sessionCountIncomplete || sessionReadGap !== undefined);
+  const additionalSessionGap =
+    pendingMembers ?? (membershipGaps.length === 0 ? (snapshotGap ?? sessionReadGap) : undefined);
+  const sessionGaps = additionalSessionGap
+    ? [...membershipGaps, additionalSessionGap]
+    : membershipGaps;
+  const compactionCoverageIncomplete =
+    sessionCountIncomplete ||
+    sessionCoverage.length > 0 ||
+    incompleteSources.some(
+      ({ source }) => source === "transcripts" || source === "issue snapshots"
+    );
   const selectionIncomplete =
     first &&
-    (legacyNotConfigured ||
-      sessionCoverage.length > 0 ||
+    (sessionCoverage.length > 0 ||
       first.totals.partialWorkSessions > 0 ||
       first.totals.activityThrough === null ||
       Date.parse(first.totals.activityThrough) < Date.parse(first.receipt.window.to) ||
-      first.receipt.coverage.some(
-        ({ source, state }) =>
-          state !== "complete" &&
-          (source === "read model" ||
-            source === "activity buckets" ||
-            source === "experiment membership" ||
-            source === "legacy trial membership" ||
-            source === sessionsBeingAddedSource)
+      incompleteSources.some(
+        ({ source }) =>
+          source === "read model" ||
+          source === "activity buckets" ||
+          source === "experiment membership" ||
+          source === "legacy trial membership" ||
+          source === sessionsBeingAddedSource
       ));
 
   return (
@@ -828,17 +840,41 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
         <>
           <div className="scope-summary">
             <span>
-              {countLabel(
-                experimentScope ? (first.totals.experiments ?? 0) : first.totals.issues,
-                groupNoun
+              {groupCountUnknown
+                ? `${words(groupNoun)} count unknown`
+                : countLabel(groupCount, groupNoun)}
+              {!groupCountUnknown && groupGap && " recorded"}
+              {readScope === "roots" && (
+                <small className="work-coverage-note">
+                  {" · "}
+                  {snapshotGap
+                    ? "Parent issues unknown. Activity could not establish some parents from the public history it reads."
+                    : "This tree can omit issues whose parents Activity cannot establish from the public history."}
+                </small>
               )}
-              {first.receipt.scope.kind === "roots" &&
-                " · Some issues may be missing until their parent records reach the store."}
+              {groupGap &&
+                (groupCountUnknown || readScope !== "roots" || groupGap !== snapshotGap) && (
+                  <small className="work-coverage-note">
+                    {" · "}
+                    {words(groupGap.source)}.{" "}
+                    {groupCountUnknown
+                      ? (groupGap.detail ?? "Coverage is incomplete.")
+                      : "Coverage is incomplete."}
+                  </small>
+                )}
             </span>
             <span>
               {sessionCountUnknown
                 ? "Session count unknown"
                 : countLabel(first.totals.sessions, "linked session")}
+              {!sessionCountUnknown && sessionCountIncomplete && " recorded"}
+              {sessionCountUnknown &&
+                sessionGaps.map(({ source, detail }) => (
+                  <small className="work-coverage-note" key={source}>
+                    {" · "}
+                    {words(source)}. {detail ?? "Coverage is incomplete."}
+                  </small>
+                ))}
             </span>
             {first.recordedCompactions !== undefined && (
               <output>{countLabel(first.recordedCompactions, "recorded compaction")}</output>
@@ -899,15 +935,17 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
           >
             {groups.length === 0 ? (
               <div className="empty-timeline" data-testid="timeline-empty">
-                <h2>No {groupNoun}s in this scope</h2>
-                <EmptyState
-                  label="Empty timeline"
-                  message={
-                    legacyNotConfigured
-                      ? "No experiments matched in the available data. This service does not read legacy trials."
-                      : `No ${groupNoun}s matched this scope and window in the available data.`
-                  }
-                />
+                {groupCountUnknown ? (
+                  <h2>{words(groupNoun)} list incomplete</h2>
+                ) : (
+                  <>
+                    <h2>No {groupNoun}s in this scope</h2>
+                    <EmptyState
+                      label="Empty timeline"
+                      message={`No ${groupNoun}s matched this scope and window in the available data.`}
+                    />
+                  </>
+                )}
               </div>
             ) : (
               <>

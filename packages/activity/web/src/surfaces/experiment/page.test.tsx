@@ -140,6 +140,32 @@ function besides(experiment: Experiment) {
   return shown;
 }
 
+test("the role drill-down opens Timeline with both selected experiments and the exact window", () => {
+  const experiment = fixture();
+  experiment.receipt.scope = { kind: "experiments", ids: ["wren-one", "wren-two"] };
+  experiment.receipt.window = {
+    from: "2026-12-20T10:35:00.123Z",
+    to: "2026-12-22T11:50:00.456Z",
+  };
+  const view = render(createElement(ExperimentPage, { experiment }));
+  try {
+    fireEvent.click(view.getByRole("button", { name: "prover" }));
+    const destinations = view
+      .getAllByRole("link")
+      .map((link) => new URL(link.getAttribute("href") ?? "", location.href))
+      .filter(({ pathname }) => pathname === "/timeline");
+    expect(destinations.length).toBeGreaterThan(0);
+    for (const { searchParams } of destinations) {
+      expect(searchParams.getAll("experiment")).toEqual(["wren-one", "wren-two"]);
+      expect(searchParams.has("root")).toBe(false);
+      expect(searchParams.get("from")).toBe("2026-12-20T10:35:00.123Z");
+      expect(searchParams.get("to")).toBe("2026-12-22T11:50:00.456Z");
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the summary shows the delivered proofs, and the work and cost for each, from the read", () => {
   const { figures } = page(fixture());
   expect(figures.get("Delivered proofs")?.value).toBe("9");
