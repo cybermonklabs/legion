@@ -147,7 +147,7 @@ test("the ask card lists the issue's subscribers and marks one whose unsubscribe
 
     await expect(viaIssue.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
     await expect(viaIssue.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
-    await expect(recipients).toContainText("No released agent program can confirm this yet");
+    await expect(recipients).toContainText("the agent's program has not confirmed it yet");
     await expect(recipients).toContainText("Reaches 2");
     await expect(recipients.locator(`[title='${watcher}']`)).toHaveCount(1);
     await expect(recipients.locator(`[title='${asker.id}']`)).toHaveCount(1);
