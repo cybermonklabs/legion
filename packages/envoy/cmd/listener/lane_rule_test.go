@@ -157,31 +157,36 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 			}
 		})
 
-		t.Run("the durable path ends "+name+" on the message's last try", func(t *testing.T) {
-			t.Parallel()
-			harness := unplaceableHarness(t)
-			addStreamSubject(t, harness.client.JS(), native.BrokerWakePrefix+">")
-			acks := watchHarnessAcks(t)
-			cfg := harness.config
-			cfg.storedReader = &laneReReadStandIn{answer: answer}
-			cfg.undecided.begin(0, 0, cfg.now().Add(-undecidedDelayMax))
-			handler := jetStreamDeliveryHandler(cfg)
-			lastTry := func(ctx context.Context, msg *natsgo.Msg) {
-				reply := strings.Split(msg.Reply, ".")
-				reply[4] = strconv.Itoa(consumerMaxDeliver)
-				msg.Reply = strings.Join(reply, ".")
-				handler(ctx, msg)
-			}
-			run := startStoredDeliveryThrough(t, harness, lastTry, session, wake, item, natsgo.Header{natsgo.MsgIdHdr: []string{msgID}})
-			if answer := acks.answer(t, run.consumer, run.seq, consumerMaxDeliver); !answer.acknowledged() {
-				t.Fatalf("the durable path sent %s to a lane message whose re-read failed on its last try, want an acknowledgement", answer)
-			}
-			if ended := linesIn(harness.logs.String(), lastTryFailedLine, map[string]any{"level": "WARN", "stream_seq": float64(run.seq), "delivered": float64(consumerMaxDeliver)}); len(ended) != 1 {
-				t.Fatalf("the durable path logged %v for the lane message it ended, want one WARN %q:\n%s", ended, lastTryFailedLine, harness.logs.String())
-			}
-		})
+		for _, delivered := range []uint64{consumerMaxDeliver, 201} {
+			t.Run(fmt.Sprintf("the durable path ends %s at delivery %d of an old term", name, delivered), func(t *testing.T) {
+				t.Parallel()
+				harness := unplaceableHarness(t)
+				addStreamSubject(t, harness.client.JS(), native.BrokerWakePrefix+">")
+				acks := watchHarnessAcks(t)
+				cfg := harness.config
+				cfg.storedReader = &laneReReadStandIn{answer: answer}
+				cfg.undecided.begin(0, 0, cfg.now().Add(-undecidedDelayMax))
+				handler := jetStreamDeliveryHandler(cfg)
+				lastTry := func(ctx context.Context, msg *natsgo.Msg) {
+					reply := strings.Split(msg.Reply, ".")
+					reply[4] = strconv.FormatUint(delivered, 10)
+					msg.Reply = strings.Join(reply, ".")
+					handler(ctx, msg)
+				}
+				run := startStoredDeliveryThrough(t, harness, lastTry, session, wake, item, natsgo.Header{natsgo.MsgIdHdr: []string{msgID}})
+				if answer := acks.answer(t, run.consumer, run.seq, delivered); !answer.acknowledged() {
+					t.Fatalf("the durable path sent %s to a lane message whose re-read failed on its last try, want an acknowledgement", answer)
+				}
+				if ended := linesIn(harness.logs.String(), lastTryFailedLine, map[string]any{"level": "WARN", "stream_seq": float64(run.seq), "delivered": float64(delivered)}); len(ended) != 1 {
+					t.Fatalf("the durable path logged %v for the lane message it ended, want one WARN %q:\n%s", ended, lastTryFailedLine, harness.logs.String())
+				}
+				if givenUp := linesIn(harness.logs.String(), laneReadGivenUpLine, map[string]any{"level": "WARN"}); len(givenUp) != 1 {
+					t.Fatalf("the durable path logged %v for the lane message whose wake it gave up, want one WARN %q:\n%s", givenUp, laneReadGivenUpLine, harness.logs.String())
+				}
+			})
+		}
 
-		for _, delivered := range []uint64{consumerMaxDeliver, durableMaxDeliver - 1, durableMaxDeliver} {
+		for _, delivered := range []uint64{consumerMaxDeliver, 201} {
 			t.Run(fmt.Sprintf("the durable path in a new term, %s at delivery %d", name, delivered), func(t *testing.T) {
 				t.Parallel()
 				harness := unplaceableHarness(t)
@@ -200,11 +205,9 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 				run := startStoredDeliveryThrough(t, harness, spent, session, wake, item, natsgo.Header{natsgo.MsgIdHdr: []string{msgID}})
 				got := acks.answer(t, run.consumer, run.seq, delivered)
 				ended := len(linesIn(harness.logs.String(), lastTryFailedLine, map[string]any{"level": "WARN"}))
-				if delivered < durableMaxDeliver && (!got.waited(durableRetryDelay) || ended != 0) {
-					t.Fatalf("the durable path sent %s and logged %d ends, want the message sent back for %s and no end", got, ended, durableRetryDelay)
-				}
-				if delivered == durableMaxDeliver && (!got.acknowledged() || ended != 1) {
-					t.Fatalf("the durable path sent %s and logged %d ends at the server's limit, want one end", got, ended)
+				givenUp := len(linesIn(harness.logs.String(), laneReadGivenUpLine, map[string]any{"level": "WARN"}))
+				if !got.waited(durableRetryDelay) || ended != 0 || givenUp != 0 {
+					t.Fatalf("the durable path sent %s and logged %d ends and %d lane give-ups, want the message sent back for %s and neither line", got, ended, givenUp, durableRetryDelay)
 				}
 			})
 		}
@@ -603,7 +606,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			if woken != own {
 				t.Fatalf("%d wake reports named %s, want %d, one for each writer's message", woken, session, own)
 			}
-			requireNoWake(t, newWakeReporter(t.Context(), client), wakes, wakeKindAgent, session)
+			requireNoWake(t, newTestWakeReporter(t, client), wakes, wakeKindAgent, session)
 			requireLaneRefusals(t, harness.metrics, laneRefusedDurable, stored, false)
 		})
 

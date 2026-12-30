@@ -11,6 +11,7 @@ import { type ReactNode, useContext, useEffect, useId, useState } from "react";
 
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { TruncatedText } from "../../components/TruncatedText";
+import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { inlineWarningText, surfaceMutedHoverBg, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -21,7 +22,7 @@ import {
 import { openEntriesFirst, ranWords, splitSubagents } from "./activity";
 import { SubagentOpener, sendsTranscripts } from "./subagent-opener";
 
-interface StateLook {
+export interface StateLook {
   readonly mark: StatusValue;
   readonly tone?: string;
   readonly word: string;
@@ -101,10 +102,11 @@ function phaseRuns(entries: readonly AgentStreamPlanEntry[]): readonly PhaseRun[
 }
 
 function TodoRows({ entries }: { entries: readonly AgentStreamPlanEntry[] }): ReactNode {
+  const keys = occurrenceKeys(entries, (entry) => entry.content);
   return (
     <ul className="flex flex-col gap-2">
       {entries.map((entry, index) => (
-        <TodoRow entry={entry} key={`entry ${index}`} />
+        <TodoRow entry={entry} key={keys[index]} />
       ))}
     </ul>
   );
@@ -112,17 +114,19 @@ function TodoRows({ entries }: { entries: readonly AgentStreamPlanEntry[] }): Re
 
 export function TodoList({ plan }: { plan: AgentStreamPlanFrame }): ReactNode {
   const headings = useId();
+  const runs = phaseRuns(openEntriesFirst(plan.entries));
+  const keys = occurrenceKeys(runs, (run) => run.phase ?? "");
   return (
     <div className="flex flex-col gap-2" data-testid="agent-todo-list">
-      {phaseRuns(openEntriesFirst(plan.entries)).map(({ entries, phase }, index) =>
+      {runs.map(({ entries, phase }, index) =>
         phase === undefined ? (
-          <TodoRows entries={entries} key={`run ${index}`} />
+          <TodoRows entries={entries} key={keys[index]} />
         ) : (
           // biome-ignore lint/a11y/useSemanticElements: a phase holds to-dos, not form fields, and a fieldset's legend would leave the column whose gap spaces it.
           <div
             aria-labelledby={`${headings}-${index}`}
             className="flex flex-col gap-2"
-            key={`run ${index}`}
+            key={keys[index]}
             role="group"
           >
             <p

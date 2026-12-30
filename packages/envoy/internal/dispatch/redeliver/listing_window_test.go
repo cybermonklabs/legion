@@ -363,8 +363,8 @@ func TestASweepGivenAWindowWhoseRecordScanFailsKeepsItsWindow(t *testing.T) {
 	}
 	h.clock.Advance(30 * time.Minute)
 	h.sweep(redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)})
-	if got, want := h.requests(), []int64{newer.ID, older.ID}; !slices.Equal(got, want) {
-		t.Fatalf("requests %v, want %v: both failures the failed sweep's window still owed, newest first", got, want)
+	if got, want := h.requests(), []int64{older.ID, newer.ID}; !slices.Equal(got, want) {
+		t.Fatalf("requests %v, want %v: both failures the failed sweep's window still owed, oldest first", got, want)
 	}
 }
 
