@@ -4,6 +4,7 @@ import {
   observationUtcCoverageSource,
   type Receipt,
 } from "../../../shared/contract";
+import { sessionMembershipGapReason } from "../../../shared/session-membership";
 import type { IssueHours, Summary, WorkStateDuration } from "../../../shared/timeline";
 import {
   activityResolutionMs,
@@ -807,13 +808,14 @@ export class TimelineRead {
         (inheritedTie ? subagents : own).incomplete = true;
       }
     }
+    const membershipIncomplete = sessionMembershipGapReason(this.receipt) !== undefined;
     const hours: IssueHours = {
       own:
-        own.activeMs === 0 && own.incomplete
+        own.activeMs === 0 && (membershipIncomplete || own.incomplete)
           ? null
           : { activeMs: own.activeMs, sessions: own.sessions },
       subagents:
-        subagents.activeMs === 0 && subagents.incomplete
+        subagents.activeMs === 0 && (membershipIncomplete || subagents.incomplete)
           ? null
           : { activeMs: subagents.activeMs, sessions: subagents.sessions },
       sharedSessionMs,

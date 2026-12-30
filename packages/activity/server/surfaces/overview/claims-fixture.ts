@@ -82,7 +82,7 @@ const sources: Sources = {
   async *markers() {},
   async coverage() {
     return [
-      ...["issue links", "memberships"].map((source) => ({
+      ...["issue links", "memberships", "experiment membership"].map((source) => ({
         source,
         host: null,
         through: to,
@@ -342,17 +342,35 @@ function changing(
  * linked sessions on two hosts, one merged and one open pull request, and check-in records.
  * Each `flip` changes one source's state in place, keeps the data rows, and returns its undo.
  */
-export async function overviewFixture(path = ":memory:") {
+export async function overviewFixture(
+  path = ":memory:",
+  { experimentSource = false }: { experimentSource?: boolean } = {}
+) {
   const model = openModel(path, [...pullsMigrations, ...timelineMigrations, ...migrations]);
   const failing = { overview: false, pulls: false };
   const store = overviewStore(() => failing.overview);
   const steps = [...refresh(store), pullsStep(() => failing.pulls), deploysStep()];
+  const fixtureSources: Sources = experimentSource
+    ? {
+        ...sources,
+        async *experiments() {},
+        async coverage(cut, signal, links) {
+          const rows = await sources.coverage(cut, signal, links);
+          return rows.filter(({ source }) => source !== "experiment membership");
+        },
+      }
+    : sources;
   const generation = () =>
     model.db.query<{ id: string }, []>("SELECT id FROM generation").get()?.id ?? "";
   // The Timeline prepares the agent time of each issue tree, and stamps it with the generation
   // it belongs to, so the issue rows read the hours of DEMO-1 and DEMO-3 in one query.
   const publish = async (observedAt = fixtureCut.observedAt) => {
-    await model.refresh(sources, { ...fixtureCut, observedAt }, AbortSignal.timeout(30_000), steps);
+    await model.refresh(
+      fixtureSources,
+      { ...fixtureCut, observedAt },
+      AbortSignal.timeout(30_000),
+      steps
+    );
     stampTargets(model.db, generation(), null);
   };
   await publish();
@@ -402,6 +420,23 @@ export async function overviewFixture(path = ":memory:") {
       }
     },
     flip: {
+      experimentMembership: (state: "complete" | null) =>
+        changing(
+          db,
+          "coverage",
+          "source = 'experiment membership'",
+          state === null
+            ? "DELETE FROM coverage WHERE source = 'experiment membership'"
+            : "UPDATE coverage SET state = 'complete', through = ?1, complete_through = ?1, detail = NULL WHERE source = 'experiment membership'",
+          ...(state === null ? [] : [to])
+        ),
+      issueLinksUnknown: () =>
+        changing(
+          db,
+          "coverage",
+          "source = 'issue links'",
+          "UPDATE coverage SET state = 'unknown', detail = 'Issue links could not be read.' WHERE source = 'issue links'"
+        ),
       /** S2: session periods kept from another generation. */
       staleSessions: () =>
         changing(

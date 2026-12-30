@@ -61,7 +61,8 @@ An experiment selection has sessions but no issue or pull request records, so th
 Each figure takes its claim from the state of its sources at the request.
 The check-in data and the work data are the Overview's own data, and one refresh prepares both.
 A source that is not current never makes a figure complete.
-An unknown figure shows "Unknown" and the reason, with no number, no time and no empty-list text.
+An unknown figure shows its name and reason without giving a numeric result or an empty-list message.
+The experiment session figure still shows the selected period when its count is unknown.
 A partial figure shows its value; the page states each gap once, in one line under its figures.
 A complete figure shows its value alone.
 Each block states once the time its lists are read through.
@@ -74,7 +75,7 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 | Figure | Unknown when | Partial when |
 |---|---|---|
 | Issue count | Never | The Overview's own data is not current, so an issue created after the cut can be counted |
-| Session count | The read model has no session periods for the data it shows | The agent records of a host of the selection's sessions are not complete through the cutoff |
+| Session count | The read model has no session periods for the data it shows, or no sessions were found and the membership records could not be verified | The agent records of a host of the selection's sessions are not complete through the cutoff |
 | Hosts that can hide work | The read model has no session periods for the data it shows | A host's agent records are not complete through the cutoff: each such host shows its read time and the receipt's detail |
 | Merged pull requests | The pull request data is missing, or no merge was found and the Store could not verify the credit census | The credit census may be incomplete, the pull request data is older or still loading, or a linked pull request has an unknown state or kept rows from an older read |
 | Issues done | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments; the Done line then says so too |

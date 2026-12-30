@@ -13,6 +13,7 @@ import {
   type Selection,
   type Window,
 } from "../../../../shared/contract";
+import { sessionMembershipGapReason } from "../../../../shared/session-membership";
 import {
   type ExperimentRow,
   type IssueRow,
@@ -25,7 +26,7 @@ import {
 } from "../../../../shared/timeline";
 import { isStaleGeneration } from "../../api";
 import { activityPageOptions, useActivityPages } from "../../pages";
-import { LoadError, ReplicaStatusNotice, sessionMembershipGapReason } from "../../receipt";
+import { LoadError, ReplicaStatusNotice } from "../../receipt";
 import type { SurfaceProps } from "../../surface";
 import { changeEffectHref, mergedPullChange } from "../change-effect/link";
 import { markerTone } from "./plot";

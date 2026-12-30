@@ -108,13 +108,22 @@ function fixture(): Sources {
     },
     async *markers() {},
     async coverage() {
-      return ["one", "two"].map((host) => ({
-        source: "transcripts",
-        host,
-        through: end,
-        state: "complete" as const,
-        detail: null,
-      }));
+      return [
+        ...["issue links", "memberships"].map((source) => ({
+          source,
+          host: null,
+          through: end,
+          state: "complete" as const,
+          detail: null,
+        })),
+        ...["one", "two"].map((host) => ({
+          source: "transcripts",
+          host,
+          through: end,
+          state: "complete" as const,
+          detail: null,
+        })),
+      ];
     },
     async transcript() {
       return [];

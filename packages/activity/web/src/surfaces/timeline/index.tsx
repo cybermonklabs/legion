@@ -22,6 +22,10 @@ import {
   type Window,
 } from "../../../../shared/contract";
 import {
+  sessionMembershipGapReason,
+  sessionMembershipGaps,
+} from "../../../../shared/session-membership";
+import {
   activityResolutionMs,
   type IssueHours,
   rolesSchema,
@@ -32,12 +36,7 @@ import {
 } from "../../../../shared/timeline";
 import { isStaleGeneration } from "../../api";
 import { useActivityPages } from "../../pages";
-import {
-  CoverageNotice,
-  LoadError,
-  sessionMembershipGapReason,
-  sessionMembershipGaps,
-} from "../../receipt";
+import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import {
   type Group,
@@ -590,10 +589,6 @@ function TimelineRows({
             if (!lane) return null;
             if ("issueHours" in lane) {
               const { own, subagents, sharedSessionMs } = lane.issueHours;
-              const ownCountUnknown =
-                own?.sessions === 0 && issueHoursMembershipReason !== undefined;
-              const subagentCountUnknown =
-                subagents?.sessions === 0 && issueHoursMembershipReason !== undefined;
               return (
                 <div
                   key={lane.id}
@@ -605,16 +600,16 @@ function TimelineRows({
                   <section aria-label="Issue hours" className="grid gap-1 px-3 py-2 text-sm">
                     <p>
                       The issue's own agents:{" "}
-                      {own === null || ownCountUnknown
+                      {own === null
                         ? "unknown"
                         : `${cellHours(own.activeMs)} in ${countLabel(own.sessions, "session")}`}
                       . Their subagents:{" "}
-                      {subagents === null || subagentCountUnknown
+                      {subagents === null
                         ? "unknown"
                         : `${cellHours(subagents.activeMs)} in ${countLabel(subagents.sessions, "session")}`}
                       .
                     </p>
-                    {(ownCountUnknown || subagentCountUnknown) && (
+                    {issueHoursMembershipReason && (own === null || subagents === null) && (
                       <p className="work-coverage-note">{issueHoursMembershipReason}</p>
                     )}
                     {sharedSessionMs > 0 && (

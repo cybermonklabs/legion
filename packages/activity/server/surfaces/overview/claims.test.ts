@@ -700,6 +700,36 @@ test("S5 behind and still loading earlier days: the Pulls figures name both gaps
     await recovers(f);
   }));
 
+test("the Overview API qualifies an empty experiment count with the recorded membership gap", async () => {
+  const f = await overviewFixture(":memory:", { experimentSource: true });
+  try {
+    const query = { root: null, experiment: "case-one" };
+    const response = await f.get("/api/overview", query);
+    expect(response.status).toBe(200);
+    const page = overviewSchema.parse(response.body);
+    expect(page.receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "experiment membership", state: "unknown" })
+    );
+    expect(page.activity.linkedSessions).toBeNull();
+    expect(page.claims.sessions.state).toBe("unknown");
+    expect(page.claims.sessions.detail).toBeTruthy();
+    expect(page.claims.sessions.detail).not.toMatch(/generation|observation|legacy/i);
+
+    const restore = f.flip.experimentMembership("complete");
+    try {
+      const known = await f.get("/api/overview", query);
+      expect(known.status).toBe(200);
+      const covered = overviewSchema.parse(known.body);
+      expect(covered.activity.linkedSessions).toBe(0);
+      expect(covered.claims.sessions.state).toBe("complete");
+    } finally {
+      restore();
+    }
+  } finally {
+    f.close();
+  }
+});
+
 test("S7 a participating host with no transcript receipt: the session count and host receipts are partial, and the host is listed as not read", () =>
   withFixture(async (f) => {
     const restore = f.flip.hostMissing("beta");

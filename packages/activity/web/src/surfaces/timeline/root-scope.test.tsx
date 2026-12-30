@@ -566,7 +566,9 @@ test.each([
   });
   if (!issueRoles) throw new Error("The fixture has no issue roles.");
   const emptyCohort = fixture.recordedWork === "own" ? "subagents" : "own";
-  expect(issueRoles.response.issueHours?.[emptyCohort]).toEqual({ activeMs: 0, sessions: 0 });
+  expect(issueRoles.response.issueHours?.[emptyCohort]).toEqual(
+    fixture.membershipsPartial ? null : { activeMs: 0, sessions: 0 }
+  );
   const fetchMock = mockTimelineFetch({
     [query]: () => Response.json(page),
     [`/api/timeline/roles?${issueRoles.query}`]: () => Response.json(issueRoles.response),

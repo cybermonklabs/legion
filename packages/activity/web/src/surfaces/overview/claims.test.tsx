@@ -16,7 +16,8 @@ const iso = (at: number) => new Date(at).toISOString();
 type Page = { overview: Overview; checkin: Checkin; selection: Selection; since: string | null };
 
 const pages = await (async () => {
-  const f = await overviewFixture();
+  const f = await overviewFixture(":memory:", { experimentSource: true });
+  const experiment = { root: null, experiment: "case-one" };
   const read = async (
     query: Record<string, string | null> = {},
     since: string | null = fixtureSince
@@ -35,7 +36,11 @@ const pages = await (async () => {
       since,
     };
   };
-  const flipped = async (flip: () => () => void, query = {}, since = fixtureSince) => {
+  const flipped = async (
+    flip: () => () => void,
+    query: Record<string, string | null> = {},
+    since: string | null = fixtureSince
+  ) => {
     const restore = flip();
     try {
       return await read(query, since);
@@ -58,8 +63,15 @@ const pages = await (async () => {
         f.flip.pullsLoading(Date.parse("2026-12-23T00:00:00.000Z"))
       ),
       refreshFailed: await flipped(f.flip.refreshFailed),
-      experiments: await read({ root: null, experiment: "case-one" }, null),
+      experiments: await flipped(() => f.flip.experimentMembership("complete"), experiment, null),
+      experimentMembershipUnknown: await read(experiment, null),
+      experimentMembershipMissing: await flipped(
+        () => f.flip.experimentMembership(null),
+        experiment,
+        null
+      ),
       empty: await read({ root: "DEMO-6" }),
+      emptyWithUnknownIssueLinks: await flipped(f.flip.issueLinksUnknown, { root: "DEMO-6" }),
       hostBeforeWindow: await flipped(
         () => f.flip.hostThrough("beta", fixtureCut.to - 27 * hour),
         {},
@@ -103,11 +115,6 @@ const claimsOf = ({ overview, checkin }: Page): Record<string, Coverage> => ({
   ...checkin.claims,
 });
 
-/**
- * Each figure shows its claim's state. An unknown one says "Unknown" and its reason, with no
- * number and no time; a known one never says "Unknown" and never carries its own gap, which the
- * page states once in the line under its figures.
- */
 function expectClaimed(container: HTMLElement, page: Page) {
   for (const [figure, claim] of Object.entries(claimsOf(page))) {
     for (const node of container.querySelectorAll(`[data-figure="${figure}"]`)) {
@@ -116,9 +123,17 @@ function expectClaimed(container: HTMLElement, page: Page) {
       if (claim.state === "unknown") {
         expect([figure, text.startsWith("Unknown")]).toEqual([figure, true]);
         expect(text).toContain(claim.detail ?? expect.unreachable());
-        const rest = text.replace(claim.detail ?? "", "");
-        expect([figure, rest, /\d/.test(rest)]).toEqual([figure, rest, false]);
-        expect([figure, node.querySelector("time")]).toEqual([figure, null]);
+        const dates = [...node.querySelectorAll("time")];
+        const withoutReason = text.replace(claim.detail ?? "", "");
+        const label = dates.reduce(
+          (rest, date) => rest.replace(date.textContent ?? "", ""),
+          withoutReason
+        );
+        const experimentSessions =
+          figure === "sessions" && page.overview.receipt.scope.kind === "experiments";
+        const { from, to } = page.overview.receipt.window;
+        expect(times(node)).toEqual(experimentSessions ? [from, to] : []);
+        expect([figure, label, /\d/.test(label)]).toEqual([figure, label, false]);
         expect(node.querySelector("[data-empty]")).toBeNull();
       } else {
         expect([figure, text.includes("Unknown")]).toEqual([figure, false]);
@@ -715,26 +730,7 @@ test("a failed refresh: every read-through line keeps its time, and the page say
 });
 
 test("an experiment selection: open work, the check-in and the forecast say that experiments have no issue records, never 0", () => {
-  const { overview } = pages.experiments;
-  const container = show({
-    ...pages.experiments,
-    overview: {
-      ...overview,
-      receipt: {
-        ...overview.receipt,
-        coverage: [
-          ...overview.receipt.coverage,
-          {
-            source: "experiment membership",
-            host: null,
-            through: overview.receipt.window.to,
-            state: "complete",
-            detail: null,
-          },
-        ],
-      },
-    },
-  });
+  const container = show(pages.experiments);
   expectClaimed(container, pages.experiments);
   for (const figure of ["merged", "counts", "forecast", "series"])
     expect([figure, rendered(container, figure) > 0]).toEqual([figure, true]);
@@ -759,87 +755,38 @@ test("a ready cohort with no pull credits renders known session and finished cou
   expect(container.querySelector("#not-merged [data-empty]")).toBeNull();
 });
 
-test.each(["complete", "partial", null] as const)(
-  "an empty experiment's session count follows %s membership coverage",
-  (state) => {
-    const { overview } = pages.experiments;
-    const detail = "Some experiment membership records are unavailable.";
-    const container = show({
-      ...pages.experiments,
-      overview: {
-        ...overview,
-        activity: { ...overview.activity, linkedSessions: 0 },
-        claims: {
-          ...overview.claims,
-          sessions: { ...overview.claims.sessions, state: "complete", detail: null },
-        },
-        receipt: {
-          ...overview.receipt,
-          coverage: [
-            ...overview.receipt.coverage.filter(
-              ({ source }) =>
-                source !== "experiment membership" && source !== "legacy trial membership"
-            ),
-            ...(state
-              ? [
-                  {
-                    source: "experiment membership",
-                    host: null,
-                    through: null,
-                    state,
-                    detail: state === "partial" ? detail : null,
-                  },
-                ]
-              : []),
-          ],
-        },
-      },
-    });
-    const marker = container
-      .querySelector("[data-overview-ready]")
-      ?.getAttribute("data-session-count");
-    const sessionFigure = container.querySelector('[data-figure="sessions"]');
-    const figure = sessionFigure?.textContent ?? "";
-    expect(figure).toMatch(/\bsessions?\b.*\bselected experiments\b/is);
-    expect(times(sessionFigure)).toEqual([
-      overview.receipt.window.from,
-      overview.receipt.window.to,
-    ]);
-    if (state !== "complete") {
-      expect(marker).toBe("unknown");
-      expect(figure).toMatch(/^unknown/i);
-      if (state === "partial") expect(figure).toContain(detail);
-      else expect(figure).toMatch(/\bmembership coverage\b/i);
-      expect(figure).not.toMatch(/\b0 sessions\b/i);
-    } else {
-      expect(marker).toBe("0");
-      expect(figure).toMatch(/\b0 sessions\b/i);
-    }
+test.each([
+  ["experiments", "0"],
+  ["experimentMembershipUnknown", "unknown"],
+  ["experimentMembershipMissing", "unknown"],
+] as const)("an empty experiment's session figure reads the API claim for %s", (key, expected) => {
+  const page = pages[key];
+  const container = show(page);
+  const marker = container
+    .querySelector("[data-overview-ready]")
+    ?.getAttribute("data-session-count");
+  const sessionFigure = container.querySelector('[data-figure="sessions"]');
+  const figure = sessionFigure?.textContent ?? "";
+  expectClaimed(container, page);
+  expect(figure).toMatch(/\bsessions?\b.*\bexperiments?\b/is);
+  expect(times(sessionFigure)).toEqual([
+    page.overview.receipt.window.from,
+    page.overview.receipt.window.to,
+  ]);
+  expect(marker).toBe(expected);
+  if (expected === "unknown") {
+    expect(figure).not.toMatch(/\b0 sessions\b/i);
+    expect(sessionFigure?.querySelector(".overview-gap")?.textContent?.trim()).toBeTruthy();
+  } else {
+    expect(figure).toMatch(/\b0 sessions\b/i);
   }
-);
+});
 
 test("a tree's Overview leaves its session count unknown when issue links are incomplete", () => {
-  const { overview } = pages.empty;
-  expect(overview.activity.linkedSessions).toBe(0);
-  const container = show({
-    ...pages.empty,
-    overview: {
-      ...overview,
-      receipt: {
-        ...overview.receipt,
-        coverage: [
-          ...overview.receipt.coverage.filter(({ source }) => source !== "issue links"),
-          {
-            source: "issue links",
-            host: null,
-            through: null,
-            state: "unknown",
-            detail: "The store could not establish the issue links.",
-          },
-        ],
-      },
-    },
-  });
+  const page = pages.emptyWithUnknownIssueLinks;
+  expect(page.overview.activity.linkedSessions).toBeNull();
+  expect(page.overview.claims.sessions.state).toBe("unknown");
+  const container = show(page);
   expect(container.querySelector("[data-overview-ready]")?.getAttribute("data-session-count")).toBe(
     "unknown"
   );
