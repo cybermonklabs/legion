@@ -737,6 +737,17 @@
 #       and tenfold, the one after a failure too. A lock of
 #       another run is deleted only when --run names that run. A run another PID namespace
 #       started keeps its daemons: down says so, and they stop on their own (below).
+#   cluster.sh end-run --namespace NS --job JOB --at TIME   waits until TIME (RFC 3339) and then
+#       deletes, as down does, what is left of the run that the run-job Job JOB made with
+#       --own-names. No deadline ends a run's Dispatch, listener, hub and stand-ins: only the run's
+#       own end does, so a run whose Job is lost keeps them up. Start it with the run, as a Job of
+#       its own (run-job --retries): TIME is fixed, so a pod that takes over after an eviction ends
+#       the run at the same time. Set TIME past JOB's own deadline and its 600 s of clean-up: a JOB
+#       that still runs at TIME is deleted first. It finds the run by the fixed names of its lock,
+#       runner, hub, hub claims, listener and Dispatch, and deletes nothing of another run, no
+#       recall evidence and no campaign record. It fails, naming them, where parts named as JOB's
+#       carry no run label. It ends before TIME, deleting nothing, once JOB has ended and nothing
+#       of its run is left; a JOB that it never saw may still start, so for that it waits. The scratch instance has its own end, --delete-after.
 #   cluster.sh hold --namespace NS [--for DURATION]   holds the run that is up for DURATION
 #       (default 2h), starting its daemons again when they stopped: while the hold lasts its
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
@@ -1610,7 +1621,7 @@
 #       DISPATCH_SESSION_ID.
 #       The Job:
 #       serviceAccountName dispatch-scratch-runner (the one manifest that names a ServiceAccount)
-#       with its token mounted, backoffLimit 0, restartPolicy Never, activeDeadlineSeconds N, a pod
+#       with its token mounted, backoffLimit 0 (--retries N, for end-run alone, gives N), restartPolicy Never, activeDeadlineSeconds N, a pod
 #       the cluster autoscaler may not evict (safe-to-evict false), the --image (the loadtest image,
 #       built from packages/envoy/docker/loadtest.Dockerfile) carrying cluster.sh,
 #       its manifests, kubectl, jq, a static loadgen and fixturebuckets, resources for cluster.sh
@@ -2473,6 +2484,7 @@ DRIVE_STOP_POLL_SECONDS=1
 GCP_PROJECT_URL=http://metadata.google.internal/computeMetadata/v1/project/project-id
 DRIVE_DIR="" DRIVE_POD="" DRIVE_ENDS_AT="" DRIVE_SAMPLER="" DRIVE_RC="" DRIVE_TERMED="" DRIVE_ROWS="" DRIVE_READING=""
 OPEN_DOCS="" OPEN_DOCS_GCP="" OPEN_DOCS_PROJECT="" OPEN_DOCS_SECONDS=""
+END_RUN_POLL_SECONDS=60 END_RUN_LEADER_SECONDS=900 END_RUN_SPARE_SECONDS=1800
 COPY_KINDS=pods,services,deployments,statefulsets,replicasets,jobs,persistentvolumeclaims,configmaps,secrets
 DELETE_KINDS=deployments,statefulsets,pods,services,persistentvolumeclaims,configmaps,secrets
 SSA=(apply --server-side --force-conflicts --field-manager=dispatch-loadtest -f -)
@@ -9344,6 +9356,72 @@ cmd_down() {
   down_run
 }
 
+# end_run_ids JOB: the run ids of the run-job Job JOB's copy, read from the fixed names that
+# --own-names gives its parts, so a run whose name only begins with JOB's is never named. The hub's
+# claims and the lock are among them, since a delete that is cut off leaves those the longest.
+end_run_ids() {
+  local got
+  got=$(kube get "configmap/$1-dispatch-loadtest-lock" "job/$1-runner" "statefulset/$1-nats" "deployment/$1-listener" "deployment/$1-dispatch" \
+    "persistentvolumeclaim/$1-nats-js-$1-nats-0" "persistentvolumeclaim/$1-nats-js-$1-nats-1" "persistentvolumeclaim/$1-nats-js-$1-nats-2" --ignore-not-found -o json) || return 1
+  jq -rs --arg l "$RUN_LABEL" '[.[] | if .kind == "List" then .items[] else . end | .metadata.labels[$l] // empty] | unique | .[]' <<<"$got"
+}
+
+end_run_leader() {
+  local got
+  got=$(kube get "job/$1" --ignore-not-found -o json) || return 1
+  [ -n "$got" ] || { printf 'gone\n'; return 0; }
+  jq -r '[.status.conditions[]? | select(.status == "True" and (.type == "Complete" or .type == "Failed")) | .type][0] // "running"' <<<"$got"
+}
+
+# end_run_none_left JOB: fails, naming them, where parts named as JOB's carry no run label, which
+# no delete by label finds.
+end_run_none_left() {
+  local got
+  got=$(kube get "$COPY_KINDS" -l "!$RUN_LABEL" -o name) || die "end-run: reading the namespace's parts without a run label failed"
+  got=$(grep -F "/$1-" <<<"$got") || return 0
+  die "end-run: these parts are named as $1's and carry no run label, so nothing deleted them: $(tr '\n' ' ' <<<"$got")"
+}
+
+cmd_end_run() {
+  parse "namespace job at" "" "$@"
+  positional 0 "no positional arguments"
+  local job=${OPT[job]:-} at=${OPT[at]:-} end left ids leader id seen=""
+  [[ $job =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] && ((${#job} <= RUN_NAME_MAX)) ||
+    die "end-run: --job <job> is required: the run-job Job, made with --own-names, whose copy is deleted at --at; '$job' is no such name"
+  valid rfc3339 "$at" && end=$(date -u -d "$at" +%s) ||
+    die "end-run: --at <time> is required, as RFC 3339: the fixed time at which the run is deleted; '$at' is no such time"
+  note "end-run: deletes what is left of $job's run at $at; ends sooner once the Job has ended and nothing of its run is left"
+  while ((left = end - $(now), left > 0)); do
+    leader=$(end_run_leader "$job") || leader=unread
+    [ "$leader" = gone ] || [ "$leader" = unread ] || seen=1
+    if [ -n "$seen" ] && [ "$leader" != running ] && [ "$leader" != unread ] && ids=$(end_run_ids "$job") && [ -z "$ids" ]; then
+      end_run_none_left "$job"
+      note "end-run: $job has ended ($leader) and nothing of its run is left"
+      return 0
+    fi
+    sleep "$((left < END_RUN_POLL_SECONDS ? left : END_RUN_POLL_SECONDS))"
+  done
+  leader=$(end_run_leader "$job") || die "end-run: reading the Job $job failed"
+  if [ "$leader" = running ]; then
+    note "end-run: $job still runs at $at; deleting it first, since it would make its parts again"
+    kube delete "job/$job" --ignore-not-found --cascade=foreground --wait=false >/dev/null || die "end-run: deleting the Job $job failed"
+    end=$(($(now) + END_RUN_LEADER_SECONDS))
+    while leader=$(end_run_leader "$job") || leader=unread; [ "$leader" = running ] || [ "$leader" = unread ]; do
+      (($(now) < end)) || die "end-run: the Job $job is still there $END_RUN_LEADER_SECONDS s after its delete"
+      sleep 10
+    done
+  fi
+  ids=$(end_run_ids "$job") || die "end-run: reading what is left of $job's run failed"
+  for id in $ids; do
+    valid run "$id" || die "end-run: $job's copy carries the run id '$id', which is not one cluster.sh makes; nothing of it was deleted"
+    note "end-run: $job's run $id is still up at $at, its Job $leader; deleting it"
+    set_run "$id"
+    down_run
+  done
+  end_run_none_left "$job"
+  note "end-run: nothing of $job's run is left"
+}
+
 cmd_hold() {
   parse "namespace run for" "" "$@"
   positional 0 "no positional arguments"
@@ -9464,7 +9542,7 @@ cmd_run_job() {
   done
   [ "$seen" = 1 ] ||
     die "run-job: the cluster.sh args come after -- (run-job --name <job> --namespace <ns> --image <ref@sha256> --active-deadline-seconds <n> -- <cluster.sh args...>)"
-  parse "namespace name image active-deadline-seconds" "create own-names" "${outer[@]}"
+  parse "namespace name image active-deadline-seconds retries" "create own-names" "${outer[@]}"
   positional 0 "no positional arguments before --"
   local name=${OPT[name]:-} image=${OPT[image]:-} deadline=${OPT[active-deadline-seconds]:-} own=${OPT[own-names]:-}
   ((${#inner[@]} > 0)) || die "run-job: no cluster.sh args after --; the Job runs cluster.sh <args...>"
@@ -9477,6 +9555,17 @@ cmd_run_job() {
   valid image "$image" || die "run-job: --image '$image' is not registry/repository@sha256:<digest>"
   [ -n "$deadline" ] || die "run-job: --active-deadline-seconds <n> is required: the Job's activeDeadlineSeconds, the operator's bound on the run"
   [[ $deadline =~ ^[1-9][0-9]*$ ]] || die "run-job: --active-deadline-seconds '$deadline' is not a whole number of seconds"
+  local retries=${OPT[retries]:-0}
+  [[ $retries =~ ^[0-9]$ ]] || die "run-job: --retries '$retries' is not a whole number from 0 to 9: how many further pods the Job may start"
+  [ "$retries" = 0 ] || [ "${inner[0]}" = end-run ] ||
+    die "run-job: --retries is for end-run alone: a second pod of any other command would start its run again"
+  if [ "${inner[0]}" = end-run ]; then
+    local a at_s=""
+    for ((a = 1; a + 1 < ${#inner[@]}; a++)); do [ "${inner[a]}" != --at ] || ! valid rfc3339 "${inner[a + 1]}" || at_s=$(date -u -d "${inner[a + 1]}" +%s); done
+    [ -n "$at_s" ] || die "run-job: end-run takes --at <time>, as RFC 3339"
+    ((deadline >= at_s - $(now) + END_RUN_SPARE_SECONDS)) ||
+      die "run-job: --active-deadline-seconds $deadline ends the end-run Job before its --at and the $END_RUN_SPARE_SECONDS s it needs to delete the run"
+  fi
   valid issue "${LEGION_ISSUE:-}" ||
     die "run-job: LEGION_ISSUE ('${LEGION_ISSUE:-}') is not an issue key; the Job carries it so up's lock names it (a Legion pod sets LEGION_ISSUE)"
   local mountdir=/etc/loadtest-run-job cmname=$name-files
@@ -9546,7 +9635,7 @@ cmd_run_job() {
   session_opts
   local job
   job=$(jq -n --arg sessionlabel "$SESSION_LABEL" --arg session "$RUN_SESSION" \
-    --arg name "$name" --arg ns "$NS" --arg image "$image" --argjson deadline "$deadline" \
+    --arg name "$name" --arg ns "$NS" --arg image "$image" --argjson deadline "$deadline" --argjson retries "$retries" \
     --arg issue "$LEGION_ISSUE" --arg clustersh "$RUNJOB_CLUSTER_SH" --arg sa "$RUNJOB_SERVICE_ACCOUNT" \
     --arg cpureq "$RUNJOB_CPU_REQUEST" --arg memreq "$RUNJOB_MEM_REQUEST" \
     --arg cpulim "$RUNJOB_CPU_LIMIT" --arg memlim "$RUNJOB_MEM_LIMIT" --arg ephemeral "$RUNJOB_EPHEMERAL" \
@@ -9556,7 +9645,7 @@ cmd_run_job() {
       apiVersion: "batch/v1", kind: "Job",
       metadata: {name: $name, namespace: $ns, labels: {($runlabel): $name}},
       spec: {
-        backoffLimit: 0, activeDeadlineSeconds: $deadline,
+        backoffLimit: $retries, activeDeadlineSeconds: $deadline,
         template: {
           metadata: {labels: ({($runlabel): $name} + (if $session == "" then {} else {($sessionlabel): $session} end)),
             annotations: {"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}},
@@ -9876,6 +9965,7 @@ main() {
     collect) cmd_collect "$@" ;;
     status) cmd_status "$@" ;;
     down) cmd_down "$@" ;;
+    end-run) cmd_end_run "$@" ;;
     all) cmd_all "$@" ;;
     hold) cmd_hold "$@" ;;
     run-job) cmd_run_job "$@" ;;
