@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Said is an answer that a person gave to an ask, or a reply that they wrote in its thread, with
@@ -78,9 +79,24 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 	return r.saidBy(ctx, who, filters, page, nil)
 }
 
-// SaidBy counts and pages the caller's own answers and replies on asks their credential can read.
-func (r *Reads) SaidBy(ctx context.Context, who model.Actor, credential []byte, page Page) ([]Said, int, error) {
-	return r.saidBy(ctx, who, ownhistory.Filters{}, page, credential)
+// SaidAndMarked reads a visible page, its total and its marks in one snapshot.
+func (r *Reads) SaidAndMarked(ctx context.Context, who model.Actor, credential []byte, page Page) (said []Said, marks map[int64]model.MyAgreementRow, total int, err error) {
+	err = r.Snapshot(ctx, func(tx store.Tx) error {
+		reads := r.InRead(tx)
+		said, total, err = reads.saidBy(ctx, who, ownhistory.Filters{}, page, credential)
+		if err != nil {
+			return err
+		}
+		var events []int64
+		for _, one := range said {
+			if one.Event != nil {
+				events = append(events, *one.Event)
+			}
+		}
+		marks, err = reads.agreementsOn(ctx, model.CanonicalLogin(who.ID), events)
+		return err
+	})
+	return said, marks, total, err
 }
 
 func (r *Reads) saidBy(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page, credential []byte) ([]Said, int, error) {

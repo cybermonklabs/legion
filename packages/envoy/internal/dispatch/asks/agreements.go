@@ -141,13 +141,19 @@ func (r *Reads) Agreements(ctx context.Context, login string, ids []string, page
 	return r.readAgreements(ctx, agreementsPage, login, ids, page.Limit, page.Offset)
 }
 
-// AgreementsForAnswers reads the marks of a person on the answer events of the page they read.
-func (r *Reads) AgreementsForAnswers(ctx context.Context, login string, events []int64) ([]model.MyAgreementRow, error) {
+func (r *Reads) agreementsOn(ctx context.Context, login string, events []int64) (map[int64]model.MyAgreementRow, error) {
 	if len(events) == 0 {
 		return nil, nil
 	}
-	marks, _, err := r.readAgreements(ctx, agreementsByEvent, login, events)
-	return marks, err
+	listed, _, err := r.readAgreements(ctx, agreementsByEvent, login, events)
+	if err != nil {
+		return nil, err
+	}
+	marks := make(map[int64]model.MyAgreementRow, len(listed))
+	for _, mark := range listed {
+		marks[mark.AnswerEventID] = mark
+	}
+	return marks, nil
 }
 
 func (r *Reads) readAgreements(ctx context.Context, page string, args ...any) (marks []model.MyAgreementRow, total int, err error) {

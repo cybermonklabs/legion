@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -275,31 +274,10 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query M
 		return
 	}
 	ctx := r.Context()
-	var said []asks.Said
-	var marks []model.MyAgreementRow
-	var total int
-	if err := h.Asks.Reads.Snapshot(ctx, func(tx store.Tx) error {
-		reads := h.Asks.Reads.InRead(tx)
-		var err error
-		said, total, err = reads.SaidBy(ctx, person, credential, asks.Page(query.PageQuery))
-		if err != nil {
-			return err
-		}
-		var events []int64
-		for _, one := range said {
-			if one.Event != nil {
-				events = append(events, *one.Event)
-			}
-		}
-		marks, err = reads.AgreementsForAnswers(ctx, model.CanonicalLogin(person.ID), events)
-		return err
-	}); err != nil {
+	said, marks, total, err := h.Asks.Reads.SaidAndMarked(ctx, person, credential, asks.Page(query.PageQuery))
+	if err != nil {
 		h.Kit.Refuse(w, r, fmt.Errorf("read my answers: %w", err))
 		return
-	}
-	byEvent := make(map[int64]*MyAgreementV2, len(marks))
-	for _, mark := range marks {
-		byEvent[mark.AnswerEventID] = &MyAgreementV2{AgreedAt: mark.AgreedAt, Change: mark.Change, ThroughToken: mark.ThroughToken}
 	}
 	reader := h.Kit.Trees(ctx, texttrees.Wanted(r))
 	rows := make([]displaymodel.MyAnswerRow, len(said))
@@ -315,9 +293,13 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query M
 		}
 		switch myAnswerArms[row.Kind].(type) {
 		case MyAnswerV2:
+			var agreement *MyAgreementV2
+			if mark, marked := marks[*row.EventID]; marked {
+				agreement = &MyAgreementV2{AgreedAt: mark.AgreedAt, Change: mark.Change, ThroughToken: mark.ThroughToken}
+			}
 			items[index].arm = MyAnswerV2{
 				MyAnswerAsk: row.MyAnswerAsk, Answer: *row.Answer, Current: row.Current, NamedDocument: row.NamedDocument,
-				EventID: *row.EventID, ThroughToken: row.ThroughToken, Agreement: byEvent[*row.EventID], WaitingOnPerson: waiting,
+				EventID: *row.EventID, ThroughToken: row.ThroughToken, Agreement: agreement, WaitingOnPerson: waiting,
 			}
 		case MyReplyV2:
 			items[index].arm = MyReplyV2{
