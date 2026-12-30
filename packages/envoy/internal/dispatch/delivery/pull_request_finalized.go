@@ -105,6 +105,39 @@ func joinedFinalizationBlockers(ctx context.Context, tx pgx.Tx, finalized []mode
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+const landedThrough = `
+	with recursive landed as (
+		select bound.repo, bound.number, coalesce(nullif(bound.base, ''), h.base_ref) as base_ref,
+			coalesce(nullif(bound.head, ''), h.head_sha) as head_sha, null::text as issue_key, 0 as depth
+		from unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::text[]) as bound(repo, number, state, base, head)
+		left join pull_request_heads h on lower(h.repo) = lower(bound.repo) and h.number = bound.number
+		where coalesce(nullif(bound.state, ''), h.state) = 'merged' and not exists (
+			select from workflow_task_pull_requests task where task.repo = bound.repo and task.number = bound.number)
+		union
+		select h.repo, h.number, h.base_ref, h.head_sha, h.issue_key, landed.depth + 1
+		from landed
+		join pull_request_heads h on lower(h.repo) = lower(landed.repo) and h.number <> landed.number
+			and h.state = 'merged' and h.base_ref = landed.base_ref and h.merge_commit_sha = landed.head_sha
+		where landed.depth < 8 and landed.head_sha <> ''
+	)
+	select distinct issue_key from landed where issue_key is not null order by issue_key`
+
+// IssuesLandedThrough reads the issues whose pull requests merged into one of pulls, for a write that locks whom it
+// tells before it credits pulls to its issue. It leaves out a pull request that a task holds already. A pull request
+// that no read has stored yet carries its state, base and head itself.
+func IssuesLandedThrough(ctx context.Context, tx pgx.Tx, pulls []PullRequestHead) ([]string, error) {
+	repos, numbers := make([]string, len(pulls)), make([]int, len(pulls))
+	states, bases, heads := make([]string, len(pulls)), make([]string, len(pulls)), make([]string, len(pulls))
+	for i, pull := range pulls {
+		repos[i], numbers[i], states[i], bases[i], heads[i] = pull.Repo, pull.Number, pull.State, pull.BaseRef, pull.HeadSHA
+	}
+	rows, err := tx.Query(ctx, landedThrough, repos, numbers, states, bases, heads)
+	if err != nil {
+		return nil, fmt.Errorf("read the issues that landed through %v %v: %w", repos, numbers, err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 func finalizedWithEligibilityNotices(ctx context.Context, tx pgx.Tx, finalized []model.Event) ([]model.Event, []string, error) {
 	joined, err := joinedFinalizationBlockers(ctx, tx, finalized)
 	if err != nil {

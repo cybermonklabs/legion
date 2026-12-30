@@ -305,18 +305,20 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
 		}
 		receipts[i] = proof.Receipt
 	}
-	tx, err := g.s.Begin(ctx)
+	ctx = store.WithoutTurnRequest(ctx)
+	var held *workflowstore.TaskWorkflow
+	tx, err := g.s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		held = nil
+		if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+			return err
+		}
+		held, err = lockMergeEvidence(ctx, tx, prior.Issue, prior.EvidenceBasis(pull.Repository, pull.Number, receipts))
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return err
-	}
-	held, err := lockMergeEvidence(ctx, tx, prior.Issue, prior.EvidenceBasis(pull.Repository, pull.Number, receipts))
-	if err != nil {
-		return err
-	}
 	current := held.Pull(pull.Repository, pull.Number)
 	if current == nil || current.Head != pull.Head || current.Merge != landed {
 		return core.ErrReportStale
@@ -361,26 +363,25 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
 
 func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, number int, base, head string, evidence taskGateResult, admit bool) error {
 	s := g.s
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
 	decided := evidence.basis
 	if evidence.snapshot == nil || decided.Pull.State != "open" || decided.Pull.Head != head || decided.Pull.Number != number ||
 		!strings.EqualFold(decided.Pull.Repository, repo) || !strings.EqualFold(decided.Pull.HeadRepository, repo) {
 		return core.ErrReportStale
 	}
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+	ctx = store.WithoutTurnRequest(ctx)
+	var held *workflowstore.TaskWorkflow
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		held = nil
+		if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+			return err
+		}
+		held, err = lockMergeEvidence(ctx, tx, issue, decided)
 		return err
-	}
-	// The decision read its snapshot and GitHub outside this transaction. Under the locks of the
-	// issue and of each owner of a deciding report, lockMergeEvidence confirms that the stored rows
-	// still hold all the decision was made from.
-	held, err := lockMergeEvidence(ctx, tx, issue, decided)
+	})
 	if err != nil {
 		return err
 	}
+	defer tx.Rollback(ctx)
 	pull := held.Pull(repo, number)
 	source := held.Attempt(decided.Producer.Attempt)
 	if !admit {
