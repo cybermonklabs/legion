@@ -17,11 +17,9 @@ import (
 
 var OpenAPIVersions = []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest}
 
-var renderedOpenAPI = sync.OnceValues(api.RenderOpenAPI)
-
-func RenderOpenAPI(t testing.TB, version core.ApiVersionForTest) []byte {
+func RenderOpenAPI(t testing.TB, render func() ([]api.OpenAPIFile, error), version core.ApiVersionForTest) []byte {
 	t.Helper()
-	files, err := renderedOpenAPI()
+	files, err := render()
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
@@ -34,9 +32,9 @@ func RenderOpenAPI(t testing.TB, version core.ApiVersionForTest) []byte {
 	return nil
 }
 
-func ReadOpenAPI(t testing.TB, version core.ApiVersionForTest) ([]byte, apitest.OpenAPIDocumentForTest) {
+func ReadOpenAPI(t testing.TB, render func() ([]api.OpenAPIFile, error), version core.ApiVersionForTest) ([]byte, apitest.OpenAPIDocumentForTest) {
 	t.Helper()
-	raw := RenderOpenAPI(t, version)
+	raw := RenderOpenAPI(t, render, version)
 	var document apitest.OpenAPIDocumentForTest
 	if err := json.Unmarshal(raw, &document); err != nil {
 		t.Fatalf("read the emitted /api/v%d document: %v", version, err)
@@ -50,14 +48,14 @@ func EachOpenAPIVersion(t *testing.T, check func(t *testing.T, version core.ApiV
 	}
 }
 
-func ReadOpenAPITree(t testing.TB) (any, apitest.OpenAPIDocumentForTest) {
+func ReadOpenAPITree(t testing.TB, render func() ([]api.OpenAPIFile, error)) (any, apitest.OpenAPIDocumentForTest) {
 	t.Helper()
-	return ReadOpenAPITreeOf(t, core.ApiV1ForTest)
+	return ReadOpenAPITreeOf(t, render, core.ApiV1ForTest)
 }
 
-func ReadOpenAPITreeOf(t testing.TB, version core.ApiVersionForTest) (any, apitest.OpenAPIDocumentForTest) {
+func ReadOpenAPITreeOf(t testing.TB, render func() ([]api.OpenAPIFile, error), version core.ApiVersionForTest) (any, apitest.OpenAPIDocumentForTest) {
 	t.Helper()
-	raw, document := ReadOpenAPI(t, version)
+	raw, document := ReadOpenAPI(t, render, version)
 	var tree any
 	if err := json.Unmarshal(raw, &tree); err != nil {
 		t.Fatalf("read the emitted /api/v%d document: %v", version, err)

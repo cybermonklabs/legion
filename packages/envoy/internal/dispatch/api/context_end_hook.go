@@ -10,10 +10,14 @@ import (
 const contextEndLine = "dispatch: test hook: a request's context ended while its handler ran"
 
 func (s *server) routeOwnHandler(route core.ApiRoute) http.HandlerFunc {
-	if s.Deps.TestHooksEnabled {
-		return s.reportsContextEnd(route.Handler)
+	handler := route.Handler
+	if route.HandlerKey != "" {
+		handler = s.withRequestValue(handler)
 	}
-	return route.Handler
+	if s.Deps.TestHooksEnabled {
+		return s.reportsContextEnd(handler)
+	}
+	return handler
 }
 
 func (s *server) reportsContextEnd(handler http.HandlerFunc) http.HandlerFunc {
