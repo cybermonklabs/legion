@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
@@ -56,23 +57,23 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 	})
 
 	t.Run("an issue.updated with a sequence above Dispatch's", func(t *testing.T) {
+		r.board.feed(sequenced, 1)
 		delivered := r.issueUpdated(sequenced, "in_progress", 50)
 		forged(t, delivered)
 		if root := r.recorded(sequenced); root.LastDispatchSeq != 1 {
 			t.Fatalf("%s's recorded sequence = %d, want 1: Dispatch stores no event of id %d at sequence 50", sequenced, root.LastDispatchSeq, delivered.ID)
 		}
 		dropped(t, delivered)
-		next := r.issueUpdated(sequenced, "in_progress", 2)
-		r.store(next)
-		r.applied(next)
-		if root := r.recorded(sequenced); root.LastDispatchSeq != 2 {
-			t.Fatalf("%s's recorded sequence after its next real event = %d, want 2", sequenced, root.LastDispatchSeq)
-		}
+		next := r.storeNext(sequenced, func(seq int64) busEvent { return r.issueUpdated(sequenced, "in_progress", seq) })
+		r.handled(r.publish(next))
+		testwait.Eventually(t, sequenced+"'s recorded sequence after its next real event to reach 2", func() bool {
+			return r.recorded(sequenced).LastDispatchSeq == 2
+		})
 	})
 
 	t.Run("a copy of a stored event's payload under an id not stored yet", func(t *testing.T) {
-		genuine := r.approval(copied, "spec-"+copied, 1, 2, busPerson)
-		r.store(genuine)
+		r.board.feed(copied, 1)
+		genuine := r.storeNext(copied, func(seq int64) busEvent { return r.approval(copied, "spec-"+copied, 1, seq, busPerson) })
 		forgery := genuine
 		forgery.ID = r.freshID()
 		forged(t, forgery)
@@ -80,16 +81,20 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 			t.Fatalf("the spec step of %s = %s, want it closed: Dispatch stores no event of id %d", copied, gateShown(gate), forgery.ID)
 		}
 		dropped(t, forgery)
-		r.store(forgery)
-		r.applied(forgery)
+		kept := r.storeNext(copied, func(seq int64) busEvent {
+			kept := forgery
+			kept.Seq = seq
+			return kept
+		})
+		r.handled(r.publish(kept))
 		if gate := r.gate(copied); !record.GateOpen(gate) {
 			t.Fatalf("the spec step of %s after the real envelope of dispatch-%d = %s, want it open", copied, forgery.ID, gateShown(gate))
 		}
 	})
 
 	t.Run("an id stored for another issue", func(t *testing.T) {
-		own := r.issueUpdated(stored, "in_progress", 2)
-		r.store(own)
+		r.board.feed(stored, 1)
+		own := r.storeNext(stored, func(seq int64) busEvent { return r.issueUpdated(stored, "in_progress", seq) })
 		onOther := r.issueUpdated(other, "in_progress", 9)
 		onOther.ID = own.ID
 		forged(t, onOther)
@@ -98,10 +103,10 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 				other, root.LastDispatchSeq, root.DispatchStatus, own.ID, stored, other)
 		}
 		dropped(t, onOther)
-		r.applied(own)
-		if root := r.recorded(stored); root.LastDispatchSeq != 2 {
-			t.Fatalf("%s's recorded sequence after its own envelope of dispatch-%d = %d, want 2", stored, own.ID, root.LastDispatchSeq)
-		}
+		r.handled(r.publish(own))
+		testwait.Eventually(t, stored+"'s recorded sequence after its own envelope to reach 2", func() bool {
+			return r.recorded(stored).LastDispatchSeq == 2
+		})
 		if reads := r.board.idReadsOf(own.ID); len(reads) != 2 || reads[1] != (liveDispatchIDRead{Issue: stored, ID: own.ID}) {
 			t.Fatalf("the fake's reads of event %d = %v, want the other root's and then %s's", own.ID, reads, stored)
 		}
