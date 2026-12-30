@@ -130,6 +130,17 @@ func OwePauseLaunchTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStop
 	return true, nil
 }
 
+type pauseStopReplay struct {
+	token      claim.Token
+	generation uint64
+}
+
+// ReplayPauseStopWrite writes the claim of an already committed late pause stop.
+// The replay can preserve the claim's existing wake without recording a new one.
+func ReplayPauseStopWrite(ctx context.Context, stop PauseStopClaim, write func(context.Context) error) error {
+	return write(context.WithValue(ctx, pauseStopReplay{stop.Claim, stop.Generation}, true))
+}
+
 // PauseLaunch names a start owed by an ended pause. Recorded launches use the issue's outbox.
 // An unrecorded launch owes a wake on the claim at ClaimGeneration.
 type PauseLaunch struct {

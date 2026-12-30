@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pause"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -83,6 +86,90 @@ func TestPauseResumeDeliversParkedWakeInEitherOrder(t *testing.T) {
 				t.Fatalf("the replacement left generation %d with process %v, want a recorded process after generation %d", c.Generation, c.Locator, worker.Generation)
 			}
 		})
+	}
+}
+
+func TestPauseResumeKeepsTheLateStopWakeWhenItsCommitReplyIsLost(t *testing.T) {
+	t.Parallel()
+	t.Run("the committed wake is delivered", func(t *testing.T) {
+		checkLatePauseStopReplay(t, nil)
+	})
+	t.Run("a later cancellation stands", func(t *testing.T) {
+		checkLatePauseStopReplay(t, func(c *supervise.Claim) { c.BootRelaunchCancelled = true })
+	})
+	t.Run("a newer generation stands", func(t *testing.T) {
+		checkLatePauseStopReplay(t, func(c *supervise.Claim) { c.Generation++ })
+	})
+}
+
+func checkLatePauseStopReplay(t *testing.T, changeClaim func(*supervise.Claim)) {
+	t.Helper()
+	var fault *testdb.CommitFault
+	w := newParkedPauseWakeWithStore(t, func(r *pauseRig, sup *supervisor) {
+		var proxied *store.Store
+		proxied, fault = faultedStoreOf(t, r.st)
+		r.pauses.store = proxied
+		onTheClaimsStore(sup, proxied, false)
+	})
+	r := w.rig
+	waking := make(chan struct{}, 1)
+	w.sup.beforeDecision = func(token claim.Token, ev supervise.Event) {
+		if spawn, ok := ev.(supervise.RequestSpawn); ok && token == w.worker.Token && spawn.Unfinished &&
+			spawn.UnfinishedGeneration != nil && *spawn.UnfinishedGeneration == w.worker.Generation {
+			select {
+			case waking <- struct{}{}:
+			default:
+			}
+		}
+	}
+	r.resume()
+	fired := fault.Cut("insert into project_pause_stops", testdb.CutAfterCommitRefusing)
+	w.releaseStopWrite()
+	testdb.Met(t, fired)
+	err := testwait.ReceiveWithin(t, pauseWakeWait, "the late stop's lost commit reply", pauseWakeWaitWhy, w.writeResult)
+	if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+		t.Fatalf("the late stop returned %v, want ErrCommitOutcomeUnknown", err)
+	}
+	testwait.ReceiveWithin(t, pauseWakeWait, "the pause timer to finish", pauseWakeWaitWhy, w.timerDone)
+	parked := w.claimIn(r.st)
+	if parked.State != supervise.StateQueued || parked.Generation != w.worker.Generation ||
+		parked.Locator != nil || !parked.BootRelaunchOwed {
+		t.Fatalf("the late stop committed state %s at generation %d with process %+v and wake owed %t, want its queued wake",
+			parked.State, parked.Generation, parked.Locator, parked.BootRelaunchOwed)
+	}
+	wantResumes, wantGeneration := 1, parked.Generation+1
+	if changeClaim != nil {
+		changeClaim(&parked)
+		if _, err := r.st.PutClaim(r.ctx, parked); err != nil {
+			t.Fatalf("write the claim change after the late stop committed: %v", err)
+		}
+		if current := w.claimIn(r.st); current.Generation != parked.Generation || current.BootRelaunchOwed {
+			t.Fatalf("after the later write, stored generation is %d with wake owed %t, want generation %d without a wake",
+				current.Generation, current.BootRelaunchOwed, parked.Generation)
+		}
+		wantResumes, wantGeneration = 0, parked.Generation
+	}
+
+	fault.Refuse(false)
+	testwait.ReceiveWithin(t, pauseWakeWait, "the commit hook's generation-bound wake", pauseWakeWaitWhy, waking)
+	drained := make(chan struct{})
+	w.sup.drained(w.worker.Token, drained)
+	testwait.ReceiveWithin(t, pauseWakeWait, "the supervisor to handle the reconciled wake", pauseWakeWaitWhy, drained)
+	spawns, resumes := w.rt.CallsOf("Spawn"), w.rt.CallsOf("Resume")
+	if len(resumes) != wantResumes || len(spawns) != 0 {
+		t.Fatalf("after reconciling the late stop, got %d spawns and %d resumes, want zero spawns and %d resumes",
+			len(spawns), len(resumes), wantResumes)
+	}
+	if wantResumes != 0 && (resumes[0].Spec.ResumeSession != w.worker.Session || resumes[0].Spec.Generation != wantGeneration) {
+		t.Fatalf("the wake resumed %q at generation %d, want %q at generation %d",
+			resumes[0].Spec.ResumeSession, resumes[0].Spec.Generation, w.worker.Session, wantGeneration)
+	}
+	if c := w.claimIn(r.st); c.Generation != wantGeneration || (c.Locator != nil) != (wantResumes != 0) || c.BootRelaunchOwed {
+		t.Fatalf("after repair, stored generation is %d with process %+v and wake owed %t, want generation %d with process present %t",
+			c.Generation, c.Locator, c.BootRelaunchOwed, wantGeneration, wantResumes != 0)
+	}
+	if stops := r.stopsOf(w.held.ID, w.worker.Token); len(stops) != 1 || stops[0] != (pauseStopRecord{end: store.PauseStopStopped, owed: true}) {
+		t.Fatalf("after repair, stored stops = %+v, want one stopped with a launch owed", stops)
 	}
 }
 
@@ -272,19 +359,28 @@ func TestParkedPauseWakeSurvivesAdmissionAndHonorsAnEnd(t *testing.T) {
 func TestPauseResumeRetriesLiveWakeAfterClaimReadFailure(t *testing.T) {
 	t.Parallel()
 	t.Run("one failed read is retried", func(t *testing.T) {
-		checkPauseWakeRetry(t, false)
+		checkPauseWakeRetry(t, &pauseWakeFailure{}, false)
 	})
 	t.Run("a duplicate fulfills the wake before the retry", func(t *testing.T) {
-		checkPauseWakeRetry(t, true)
+		checkPauseWakeRetry(t, &pauseWakeFailure{}, true)
 	})
 }
 
-func checkPauseWakeRetry(t *testing.T, duplicate bool) {
+func TestPauseResumeRetriesLiveWakeAfterClaimAdmissionFailure(t *testing.T) {
+	t.Parallel()
+	t.Run("one failed admission is retried", func(t *testing.T) {
+		checkPauseWakeRetry(t, &pauseWakeFailure{admit: true}, false)
+	})
+	t.Run("a duplicate fulfills the wake before the retry", func(t *testing.T) {
+		checkPauseWakeRetry(t, &pauseWakeFailure{admit: true}, true)
+	})
+}
+
+func checkPauseWakeRetry(t *testing.T, fault *pauseWakeFailure, duplicate bool) {
 	t.Helper()
-	fault := &pauseWakeReadFailure{failed: make(chan claim.Token, 1)}
-	w := newParkedPauseWakeWithStore(t, func(st supervise.Store) supervise.Store {
-		fault.Store = st
-		return fault
+	fault.failed = make(chan claim.Token, 1)
+	w := newParkedPauseWakeWithStore(t, func(_ *pauseRig, sup *supervisor) {
+		fault.Store, sup.deps.Store = sup.deps.Store, fault
 	})
 	r := w.rig
 	w.releaseStopWrite()
@@ -307,8 +403,8 @@ func checkPauseWakeRetry(t *testing.T, duplicate bool) {
 	if held, err := r.st.PauseByID(r.ctx, w.held.ID); err != nil || !held.Ended() {
 		t.Fatalf("stored pause %d ended = %t (error %v), want a committed resume", w.held.ID, held.Ended(), err)
 	}
-	if token := testwait.ReceiveWithin(t, pauseWakeWait, "the live wake's claim read to fail", pauseWakeWaitWhy, fault.failed); token != w.worker.Token {
-		t.Fatalf("injected the read failure for %s, want %s", token, w.worker.Token)
+	if token := testwait.ReceiveWithin(t, pauseWakeWait, "the live wake's first attempt to fail", pauseWakeWaitWhy, fault.failed); token != w.worker.Token {
+		t.Fatalf("injected the wake failure for %s, want %s", token, w.worker.Token)
 	}
 	drain := func(what string) {
 		t.Helper()
@@ -317,6 +413,11 @@ func checkPauseWakeRetry(t *testing.T, duplicate bool) {
 		testwait.ReceiveWithin(t, pauseWakeWait, what, pauseWakeWaitWhy, drained)
 	}
 	drain("the supervisor to finish handling the failed wake")
+	if parked := w.claimIn(r.st); parked.State != supervise.StateQueued || parked.Generation != w.worker.Generation ||
+		parked.Locator != nil || !parked.BootRelaunchOwed {
+		t.Fatalf("after the failed wake, stored claim is %s at generation %d with process %+v and wake owed %t, want its queued wake",
+			parked.State, parked.Generation, parked.Locator, parked.BootRelaunchOwed)
+	}
 	clock := w.sup.deps.Clock.(*waveClock)
 	probe := w.sup.deps.Timeouts.Probe
 	if duplicate {
@@ -332,7 +433,7 @@ func checkPauseWakeRetry(t *testing.T, duplicate bool) {
 
 	spawns, resumes := w.rt.CallsOf("Spawn"), w.rt.CallsOf("Resume")
 	if got := len(spawns) + len(resumes); got != 1 {
-		t.Fatalf("after the claim read failed, the live supervisor made %d replacement launches (%d resume, %d spawn), want 1", got, len(resumes), len(spawns))
+		t.Fatalf("after the first wake failed, the live supervisor made %d replacement launches (%d resume, %d spawn), want 1", got, len(resumes), len(spawns))
 	}
 	wantGeneration := w.worker.Generation + 1
 	if len(resumes) != 1 || resumes[0].Spec.Claim != w.worker.Token || resumes[0].Spec.ResumeSession != w.worker.Session ||
@@ -367,18 +468,27 @@ func checkPauseWakeRetry(t *testing.T, duplicate bool) {
 	}
 }
 
-type pauseWakeReadFailure struct {
+type pauseWakeFailure struct {
 	supervise.Store
+	admit  bool
 	armed  atomic.Bool
 	failed chan claim.Token
 }
 
-func (s *pauseWakeReadFailure) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
-	if s.armed.CompareAndSwap(true, false) {
+func (s *pauseWakeFailure) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	if !s.admit && s.armed.CompareAndSwap(true, false) {
 		s.failed <- token
 		return supervise.Claim{}, false, errors.New("the live pause wake's claim read failed once")
 	}
 	return s.Store.ReadClaim(ctx, token)
+}
+
+func (s *pauseWakeFailure) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	if s.admit && s.armed.CompareAndSwap(true, false) {
+		s.failed <- c.Token
+		return supervise.Claim{}, &pgconn.PgError{Code: "40001", Message: "the live pause wake's admission could not serialize"}
+	}
+	return s.Store.AdmitClaim(ctx, c)
 }
 
 type parkedPauseWake struct {
@@ -398,7 +508,7 @@ func newParkedPauseWake(t *testing.T) parkedPauseWake {
 	return newParkedPauseWakeWithStore(t, nil)
 }
 
-func newParkedPauseWakeWithStore(t *testing.T, wrap func(supervise.Store) supervise.Store) parkedPauseWake {
+func newParkedPauseWakeWithStore(t *testing.T, configure func(*pauseRig, *supervisor)) parkedPauseWake {
 	t.Helper()
 	r := newPauseRig(t)
 	var err error
@@ -409,8 +519,8 @@ func newParkedPauseWakeWithStore(t *testing.T, wrap func(supervise.Store) superv
 	}
 	sup, rt := r.supervisor()
 	onTheClaimsStore(sup, r.st, false)
-	if wrap != nil {
-		sup.deps.Store = wrap(sup.deps.Store)
+	if configure != nil {
+		configure(r, sup)
 	}
 	r.pauses.supervisor = sup
 	clock := newWaveClock()

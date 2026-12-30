@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-var ErrReadOwedRelaunch = errors.New("read the relaunch owed")
+var ErrRetryOwedRelaunch = errors.New("retry the relaunch owed")
 
 func (m *Machine) pauseHolds() (int64, bool) {
 	return pauseHolding(&m.deps, claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree))
@@ -36,7 +36,7 @@ func (m *Machine) readBootRelaunch(ctx context.Context) (bool, error) {
 	defer cancel()
 	row, found, err := m.deps.Store.ReadClaim(reading, c.Token)
 	if err != nil {
-		return false, fmt.Errorf("%w for %s: %w", ErrReadOwedRelaunch, c.Token, err)
+		return false, fmt.Errorf("%w: read claim %s: %w", ErrRetryOwedRelaunch, c.Token, err)
 	}
 	c.BootRelaunchOwed = found && row.Generation == c.Generation && row.State == StateQueued && row.Locator == nil &&
 		!row.Over && !row.StopHolds() && row.BootRelaunchOwed

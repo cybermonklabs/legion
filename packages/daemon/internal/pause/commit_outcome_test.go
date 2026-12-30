@@ -330,8 +330,10 @@ func TestAResumeWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 		wantCounts(t, r.resumeWork(t), eachResume(0), "before the store answers")
 		r.fault.Refuse(false)
 		testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-			"the resume's lines once the store says it committed", func() bool {
-				return len(lines(t, r.log, "pause: the project is resumed")) == 1 && len(lines(t, r.log, HeldRowReleasedMessage)) == 2
+			"the resume effect registered by the commit hook", func() bool {
+				r.svc.owed.mu.Lock()
+				defer r.svc.owed.mu.Unlock()
+				return slices.ContainsFunc(r.svc.owed.resumes, func(r owedResume) bool { return r.ended.ID == pause.ID })
 			})
 		wantCounts(t, r.resumeWork(t), map[string]int{"Effects.Resumed calls": 0, "flags cleared": 0},
 			"once the store answered and before a Refresh, the flag is the Refresh's to clear:")

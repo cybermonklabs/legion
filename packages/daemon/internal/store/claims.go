@@ -291,6 +291,10 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (storedClaim
 }
 
 func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
+	if c.State == supervise.StateQueued && c.Locator == nil && !c.ProjectReleaseStopped &&
+		ctx.Value(pauseStopReplay{c.Token, c.Generation}) != nil {
+		c.BootRelaunchOwed, c.BootRelaunchCancelled = false, false
+	}
 	for _, fit := range []struct {
 		what  string
 		value uint64

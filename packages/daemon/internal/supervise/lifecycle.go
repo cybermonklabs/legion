@@ -116,7 +116,10 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		return err
 	case err != nil:
 		m.recorded(ctx, err)
-		return m.clearRefused(request, m.writeFailed("AdmitClaim", err))
+		if m.sortWriteFailure("AdmitClaim", err) == WriteOwed && m.claim.BootRelaunchOwed {
+			return fmt.Errorf("%w: admit claim %s: %w", ErrRetryOwedRelaunch, m.claim.Token, err)
+		}
+		return m.clearRefused(request, err)
 	}
 	m.confirmWork(c.WorkAdvance)
 	m.rowState, m.claim.Over = bound.State, bound.Over

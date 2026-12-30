@@ -387,7 +387,7 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 			if err := m.Handle(working, ev); err != nil {
 				retry := s.decisionFailed(token, fmt.Sprintf("%T", ev), err, "supervise: an event failed")
 				if spawn, ok := ev.(supervise.RequestSpawn); retry && ok && spawn.Unfinished && spawn.UnfinishedGeneration != nil &&
-					errors.Is(err, supervise.ErrReadOwedRelaunch) {
+					errors.Is(err, supervise.ErrRetryOwedRelaunch) {
 					s.deps.Clock.AfterFunc(s.deps.Timeouts.Probe, func() { s.post(token, spawn) })
 				}
 			}

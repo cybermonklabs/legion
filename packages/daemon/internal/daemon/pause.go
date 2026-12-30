@@ -140,11 +140,15 @@ func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseI
 		if err != nil {
 			return err
 		}
-		added, err := store.OwePauseLaunchTx(ctx, tx, held, pauseStopClaimOf(c), p.now().UTC())
+		stop := pauseStopClaimOf(c)
+		added, err := store.OwePauseLaunchTx(ctx, tx, held, stop, p.now().UTC())
 		if err != nil {
 			return err
 		}
-		if err := write(ctx); err != nil || !held.Ended() || !added {
+		if held.Ended() && !added {
+			return store.ReplayPauseStopWrite(ctx, stop, write)
+		}
+		if err := write(ctx); err != nil || !held.Ended() {
 			return err
 		}
 		late, err := store.QueueLatePauseLaunchTx(ctx, tx, held, c.Token, pause.OwedStartRow)
