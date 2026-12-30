@@ -219,10 +219,11 @@ describe("rule 7: another program stores a list before each try of ours", () => 
       changed(rig);
       waits(rig, ms);
     }
+    follows(rig, "U");
     const stored = { ...list, list_seq: seq + 1n, topics: ["T"] };
     rig.answer("list", { ...STORED, list: stored, added: ["T"] });
     saveAll(rig);
-    const sent = follows(rig, "U").calls("list").length;
+    const sent = rig.calls("list").length;
     expect(changed(rig)).toBe(sent + 1);
   });
 

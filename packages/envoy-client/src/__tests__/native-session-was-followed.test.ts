@@ -129,6 +129,7 @@ test("FO6: once that save has ended, a list of another program holds no sign-in 
   host.saveAll(rig);
   expect(rig.last("list").request).toMatchObject({ request: { start: true, add: [] } });
   rig.answer("list", { ...changed, list: { ...winner, list_seq: 6n, topics: ["U", "V"] } });
+  rig.advance(rig.now + 5_000);
   expect(rig.state.saving).toBeDefined();
   expect(rig.last("list").request).toMatchObject({
     request: { start: true, base: { log_id: "l2", list_seq: 6n } },
