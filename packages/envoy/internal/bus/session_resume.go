@@ -94,7 +94,7 @@ type restartRecord struct {
 	prior *SessionResumeRecord
 }
 
-func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, name string, floor uint64, judged *judgedEnd, pastEnd bool) (bool, error) {
+func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, name string, floor uint64, judged *judgedEnd, pastEnd bool, startOf string) (bool, error) {
 	last, err := s.client.LastStoredMessage(ctx, SessionResumeSubject(sessionID))
 	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
 		return false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
@@ -126,6 +126,7 @@ func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, na
 		if state, err = s.streamState(ctx); err != nil {
 			return false, err
 		}
+		pastTheEnd = pastTheEnd || startOf != "" && state.id != "" && state.id != startOf
 		if !pastTheEnd {
 			if state, pastTheEnd, err = s.pastStreamEnd(ctx, sessionID, state, floor+1); err != nil {
 				return false, err
@@ -136,7 +137,7 @@ func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, na
 		if preconditionLost(err) {
 			err = fmt.Errorf("%w: %w", errResumeRecordMoved, err)
 		}
-		return false, err
+		return pastTheEnd, err
 	}
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()

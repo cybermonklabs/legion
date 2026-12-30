@@ -20,6 +20,7 @@ type IssueWaitsInput struct {
 	targets  []string
 	Provided bool `json:"-" dispatch:"private"`
 	field    string
+	absent   map[string]bool
 }
 
 type IssueDependencyMembers struct {
@@ -74,7 +75,7 @@ func DecodeIssueWaits(members IssueDependencyMembers, body []byte) (IssueWaitsIn
 	var err error
 	input.targets, err = decodeBlockedByJSON(body)
 	if err != nil {
-		return input, invalidJSONBody(err)
+		return input, InvalidJSONBody(err)
 	}
 	input.Provided = !absentOrNull(members.BlockedBy)
 	return input, nil
