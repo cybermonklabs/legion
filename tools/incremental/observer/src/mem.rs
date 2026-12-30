@@ -942,27 +942,29 @@ fn whose_again(pid: i32, me: i32) -> Whose {
     }
 }
 
-/// The path of each file that a process has mapped, without the program that it runs: the runtime of a language can read the
-/// map as each program starts, to find the stack. That file is known by its device and inode, as the one with the address at
-/// which the program begins, since a path can be another file by now. `None` where nobody says it.
+/// The path of each file that a process has mapped. `None` where nobody says it.
 pub fn mapped(pid: i32) -> Option<Vec<Vec<u8>>> {
-    const AT_ENTRY: u64 = 9;
-    let read = |name: &str| std::fs::read(format!("/proc/{pid}/{name}")).ok();
-    let (map, facts) = (read("maps")?, read("auxv")?);
-    let facts: Vec<u64> = facts.as_chunks::<8>().0.iter().map(|word| u64::from_ne_bytes(*word)).collect();
-    let entry = facts.as_chunks::<2>().0.iter().find(|[kind, _]| *kind == AT_ENTRY).map(|[_, at]| *at);
+    let map = std::fs::read(format!("/proc/{pid}/maps")).ok()?;
     // `start-end rights offset device inode`, and the path after more than one space.
-    let lines: Vec<Vec<&[u8]>> =
-        map.split(|byte| *byte == b'\n').map(|line| line.splitn(6, |byte| *byte == b' ').collect()).collect();
-    let has_entry = |line: &&Vec<&[u8]>| {
-        let range = std::str::from_utf8(line[0]).ok().and_then(|range| range.split_once('-'));
-        let ends =
-            range.and_then(|(from, to)| Some((u64::from_str_radix(from, 16).ok()?, u64::from_str_radix(to, 16).ok()?)));
-        ends.zip(entry).is_some_and(|((from, to), entry)| (from..to).contains(&entry))
-    };
-    let files = lines.iter().filter(|line| line.len() == 6);
-    let program = files.clone().find(has_entry).map(|line| &line[3..5]);
-    Some(files.filter(|line| Some(&line[3..5]) != program).map(|line| line[5].trim_ascii_start().to_vec()).collect())
+    let paths = map.split(|byte| *byte == b'\n').filter_map(|line| line.splitn(6, |byte| *byte == b' ').nth(5));
+    Some(paths.map(|path| path.trim_ascii_start().to_vec()).collect())
+}
+
+/// The path of the C library where a text at this address of a process stands in its file, and the process cannot have written
+/// it. So the library itself made the call that has it. One that is part of the program's own file is not told from the program.
+pub fn libc_at(tid: i32, at: u64) -> Option<Vec<u8>> {
+    let map = std::fs::read(format!("/proc/{tid}/maps")).ok()?;
+    let number = |word: &[u8]| u64::from_str_radix(std::str::from_utf8(word).ok()?, 16).ok();
+    let line = map.split(|byte| *byte == b'\n').find(|line| {
+        let mut ends = line.split(|byte| b"- ".contains(byte)).map(number);
+        matches!((ends.next(), ends.next()), (Some(Some(from)), Some(Some(to))) if (from..to).contains(&at))
+    })?;
+    // `start-end rights offset device inode`, and the path after more than one space.
+    let words: Vec<&[u8]> = line.splitn(6, |byte| *byte == b' ').collect();
+    let [_, rights, _, _, _, path] = words[..] else { return None };
+    let (path, name) = (path.trim_ascii_start(), path.rsplit(|byte| *byte == b'/').next()?);
+    let is_libc = !rights.contains(&b'w') && (name.starts_with(b"libc.so") || name.starts_with(b"libc-"));
+    is_libc.then(|| path.to_vec())
 }
 
 /// The variables with which a program is started, each as `NAME=value`.

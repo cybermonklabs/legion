@@ -843,6 +843,38 @@ pub fn main() {
         println!("{}", std::fs::read(s(2)).unwrap().len());
         return;
     }
+    // Asks the C library for the stack of its first thread, which looks for that in the map. Then reads these files itself.
+    if s(0) == "stack" {
+        unsafe {
+            let mut all = std::mem::zeroed();
+            assert_eq!(pthread_getattr_np(pthread_self(), &raw mut all), 0);
+        }
+        a[1..].iter().for_each(|name| drop(std::fs::read(name).unwrap()));
+        return;
+    }
+    // Opens its map with this name of it: `own`, a text in the read-only part of this program, or one that stands in this
+    // file, which it maps.
+    if s(0) == "opens-its-map-by" {
+        unsafe {
+            let name = if s(1) == "own" {
+                c"/proc/self/maps".as_ptr()
+            } else {
+                let text = must(open(c(s(1)).as_ptr(), O_RDONLY) as _, "open");
+                let at = mmap(std::ptr::null_mut(), 16, PROT_READ, MAP_PRIVATE, text, 0);
+                assert_ne!(at, MAP_FAILED);
+                at.cast::<c_char>().cast_const()
+            };
+            must(open(name, O_RDONLY) as _, "open");
+        }
+        return;
+    }
+    // Reads its map by its own number, and by the number of its thread.
+    if s(0) == "reads-its-map-by-number" {
+        let (own, thread) = (std::process::id(), unsafe { gettid() });
+        let names = [format!("/proc/{own}/maps"), format!("/proc/self/task/{thread}/maps")];
+        drop(std::fs::read(&names[s(1).parse::<usize>().unwrap()]).unwrap());
+        return;
+    }
     // Becomes the program at the second path by this call, with its own variables and the ones that come after it.
     if s(0) == "becomes" {
         let program = c(s(2));
