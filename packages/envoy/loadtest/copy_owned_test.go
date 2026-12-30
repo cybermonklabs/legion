@@ -1010,6 +1010,39 @@ func plantPrivateValueTuples(t *testing.T, ctx context.Context, database *store.
 	return added
 }
 
+// wantPlantedRowsPrivate fails for each table that holds the marker in a row its private rule does
+// not select. The scrub keeps a word of such a row in every table, so one row is enough to leave the
+// marker all over the copy, and what is left there does not name the row.
+func wantPlantedRowsPrivate(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private []string, marker string) {
+	t.Helper()
+	byTable, err := keptTextColumns(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var words []string
+	for _, form := range markerForms(marker, "") {
+		words = append(words, form.token)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, table := range copyIDTables(s.ids, byTable) {
+		if !table.holds {
+			continue
+		}
+		public, err := table.publicWords(ctx, tx, words, private)
+		if err != nil {
+			t.Fatalf("find the marker in the public rows of %s: %v", table.name, err)
+		}
+		if len(public) > 0 {
+			slices.Sort(public)
+			t.Errorf("%s: a row that its private rule does not select holds the marker as %v, so the scrub keeps it in every table", table.name, public)
+		}
+	}
+}
+
 func plantColumn(ctx context.Context, database *store.Store, s *ownedSchema, table string, c ownedColumn, where string, private []string, marker string, forms []markerForm) (markerForm, error) {
 	col := quoteIdent(c.Name)
 	type attempt struct {

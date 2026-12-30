@@ -306,6 +306,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 			t.Errorf("%s: no private node got a value tuple, so the test checks none of its values", table)
 		}
 	}
+	wantPlantedRowsPrivate(t, ctx, database, owned, privateKeys, marker)
 	if t.Failed() {
 		t.FailNow()
 	}
