@@ -97,6 +97,7 @@ func refusedWith(answer *ResolvedMention) sendOutcome {
 }
 
 type resolvedDelivery struct {
+	project        string
 	target         ResolvedMention
 	route          string
 	post           listenerwire.DispatchPost
@@ -107,7 +108,6 @@ type resolvedDelivery struct {
 	frame          []byte
 	connectedOnly  bool
 	directSend     *listenerwire.DirectSend
-	project        string
 	deadline       func() time.Time
 	checked        bool
 }
@@ -161,7 +161,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d preparedDelivery) s
 	if target.redirect == nil {
 		input.Role = routeRole(d.route)
 	}
-	input.DirectSend = d.directSend
+	input.DirectSend, input.Project = d.directSend, d.project
 	input.LimitPassed = d.sendLimitPassed
 	send, err := s.Deps.Envoy.Send(ctx, input)
 	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
@@ -385,15 +385,15 @@ func (s *server) claimCommentDeliveryAttempt(
 	if err != nil {
 		return claimedCommentDelivery{}, err
 	}
-	tx, err := s.Begin(ctx)
+	var stored model.Comment
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		stored, _, err = s.lockedCommentAllowingClosed(ctx, tx, comment.ID)
+		return err
+	})
 	if err != nil {
 		return claimedCommentDelivery{}, err
 	}
 	defer tx.Rollback(ctx)
-	stored, _, err := s.lockedCommentAllowingClosed(ctx, tx, comment.ID)
-	if err != nil {
-		return claimedCommentDelivery{}, err
-	}
 	if stored.DeletedAt != nil {
 		return claimedCommentDelivery{}, core.DeletedPostError(refs.ItemComment)
 	}
@@ -431,8 +431,8 @@ func commentDeliveryReceipt(
 }
 
 const (
-	untriedSupersededText      = "not sent: a later attempt of this mention superseded it"
-	possiblySentSupersededText = "superseded by a later attempt of this mention; it may already have been delivered"
+	untriedSupersededText      = core.UntriedSupersededText
+	possiblySentSupersededText = core.PossiblySentSupersededText
 )
 
 func mentionSupersededText(untried bool) string {
@@ -901,13 +901,12 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	comment, lock, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
+	var comment model.Comment
+	var lock store.OwnerLock
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		comment, lock, err = s.lockedCommentAllowingClosed(ctx, tx, r.PathValue("id"))
+		return err
+	})
 	if err != nil {
 		if core.Unaddressed(err) {
 			core.WriteError(w, r, apicode.CommentNotFound, "comment not found")
@@ -916,6 +915,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	defer tx.Rollback(r.Context())
 	if comment.DeletedAt != nil {
 		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemComment))
 		return

@@ -29,8 +29,8 @@ const deliverySweepWorkers = 4
 func (s *server) sweepBatchSize() int { return cmp.Or(s.SweepBatch, deliverySweepBatch) }
 
 const (
-	undeliverableDocumentGone = "not sent: the document is gone"
-	undeliverableMentionGone  = "not sent: the comment no longer mentions this target"
+	undeliverableDocumentGone = core.UndeliverableDocumentGone
+	undeliverableMentionGone  = core.UndeliverableMentionGone
 )
 
 var (

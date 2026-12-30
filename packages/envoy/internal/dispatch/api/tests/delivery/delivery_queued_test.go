@@ -656,11 +656,11 @@ func TestASwitchLineAnAgentSentForItsPersonIsQueuedForAStoppedSession(t *testing
 func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
-	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url})
+	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url})
 	direct := testserver.DirectServer(deps)
 	ctx := context.Background()
 
-	liveness, err := api.ServerFetchHolderLivenessForTest(direct, ctx, model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s1"}})
+	liveness, err := api.ServerFetchHolderLivenessForTest(direct, ctx, database.Pool, *model.ServerViewer, model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s1"}})
 	if err != nil {
 		t.Fatalf("read the holder's liveness: %v", err)
 	}

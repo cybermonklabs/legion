@@ -7,12 +7,15 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 const (
 	controllerWatchRetry      = time.Second
 	controllerWatchRetryBound = 30 * time.Second
 )
+
+var controllerWatchBackoff = retry.Backoff{Base: controllerWatchRetry, Cap: controllerWatchRetryBound}
 
 type controllerWakes struct {
 	ready    chan struct{}
@@ -64,14 +67,10 @@ func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, fu
 				wait, level = controllerWatchRetry, slog.LevelWarn
 			}
 			o.deps.log().Log(ctx, level, "dispatch outbox: the controller claim watch ended and starts again after a wait; pending controller feeds keep their timed retries", "instance", o.instance, "wait", wait, "error", err)
-			retry := o.clock.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				retry.Stop()
+			if o.clock.Sleep(ctx, wait) != nil {
 				return
-			case <-retry.C():
 			}
-			wait, level = min(2*wait, controllerWatchRetryBound), slog.LevelDebug
+			wait, level = controllerWatchBackoff.Next(wait), slog.LevelDebug
 		}
 	}()
 	return wakes, func() {

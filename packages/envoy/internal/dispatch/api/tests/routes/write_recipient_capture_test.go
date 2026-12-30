@@ -289,3 +289,22 @@ func TestWriteRecipientsDeliverAnArrayPastTheKeptLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestAnArrayAnswerWithoutRecipientsHasOneFormAtEachSize(t *testing.T) {
+	t.Parallel()
+	for _, size := range []int{1, core.KeyedAnswerKeptForTest} {
+		for _, preferred := range []bool{false, true} {
+			request := httptest.NewRequest(http.MethodPost, "/array", nil)
+			if preferred {
+				request.Header.Set("Prefer", core.RecipientPreference)
+			}
+			response := httptest.NewRecorder()
+			answer := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: response, Request: request})
+			core.WriteJSON(answer, http.StatusOK, []string{strings.Repeat("x", size)})
+			core.KeyedAnswerDeliverForTest(answer)
+			if wrapped := strings.HasPrefix(response.Body.String(), "{"); wrapped != preferred || response.Header().Get("Vary") != "Prefer" {
+				t.Errorf("an array of %d bytes, recipients preferred %t: wrapped %t, Vary %q", size, preferred, wrapped, response.Header().Get("Vary"))
+			}
+		}
+	}
+}

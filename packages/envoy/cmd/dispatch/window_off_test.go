@@ -20,7 +20,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -117,7 +119,7 @@ func TestWindowRunsOnScopedBrokerReadsWithoutAnAppKey(t *testing.T) {
 	}
 }
 
-func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store, publisher *bus.Client) {
+func (g *windowOffGitHub) waitForBrokerRead(t *testing.T, database *store.Store, publisher *envoybustest.Client) {
 	t.Helper()
 	f := g.broker
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -363,7 +365,7 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	}
 	process.waitHealthy(t)
 	consumer := func() (bound bool, acknowledged uint64) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return false, 0
 		}
@@ -373,9 +375,9 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		bound, _ := consumer()
 		return bound
 	})
-	sequence := publishWindowOffPullRequest(t, publisher, 7, "ACME-1", "feature", subjectHead)
+	sequence := publishWindowOffPullRequest(t, publisher, github, 7, "ACME-1", "feature", subjectHead)
 	if brokerRead {
-		sequence = publishWindowOffPullRequest(t, publisher, 8, "ACME-2", "queued", github.broker.peer)
+		sequence = publishWindowOffPullRequest(t, publisher, github, 8, "ACME-2", "queued", github.broker.peer)
 		testwait.Eventually(t, "delivery intake to acknowledge both pull requests", func() bool {
 			_, acknowledged := consumer()
 			return acknowledged >= sequence
@@ -403,24 +405,25 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 	return process, github, database
 }
 
-func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client, number int, issue, ref, head string) uint64 {
+func publishWindowOffPullRequest(t *testing.T, publisher *envoybustest.Client, github *windowOffGitHub, number int, issue, ref, head string) uint64 {
 	t.Helper()
 	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	suffix := ""
 	if number != 7 {
 		suffix = fmt.Sprintf("-%d", number)
 	}
+	pull := map[string]any{
+		"number": float64(number),
+		"state":  "open", "title": issue + ": Window test", "user": map[string]any{"login": "octocat"},
+		"body": "Dispatch: " + issue,
+		"head": map[string]any{"sha": head, "ref": ref, "repo": repo},
+		"base": map[string]any{"ref": "main", "repo": repo},
+	}
+	github.answerPull(number, pull)
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: "pull_request", Delivery: "window-off-pr" + suffix, EventID: "window-off-event" + suffix, TraceID: "window-off-trace" + suffix,
 		Body: map[string]any{
-			"action": "opened", "number": float64(number), "repository": repo,
-			"pull_request": map[string]any{
-				"number": float64(number),
-				"state":  "open", "title": issue + ": Window test", "user": map[string]any{"login": "octocat"},
-				"body": "Dispatch: " + issue,
-				"head": map[string]any{"sha": head, "ref": ref, "repo": repo},
-				"base": map[string]any{"ref": "main"},
-			},
+			"action": "opened", "number": float64(number), "repository": repo, "pull_request": pull,
 		},
 	}, "@legion")
 	if len(items) != 1 || items[0].Topic != fmt.Sprintf("notifications.github.acme.window.pr.%d", number) {
@@ -445,6 +448,26 @@ type windowOffGitHub struct {
 	mu      sync.Mutex
 	seen    []windowOffRequest
 	refused []string
+	pulls   map[string]string
+}
+
+func (g *windowOffGitHub) answerPull(number int, pull map[string]any) {
+	body, err := json.Marshal(pull)
+	if err != nil {
+		g.t.Fatalf("encode pull request #%d: %v", number, err)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.pulls == nil {
+		g.pulls = map[string]string{}
+	}
+	g.pulls[fmt.Sprintf("%s/pulls/%d", windowOffRepoPath, number)] = string(body)
+}
+
+func (g *windowOffGitHub) pull(path string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pulls[path]
 }
 
 func (g *windowOffGitHub) requests(windowOnly bool) []string {
@@ -581,6 +604,8 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		kind, data := g.graphQL(query.Query, query.Variables)
 		label += " (" + kind + ")"
 		answer = `{"data":{` + data + `,"rateLimit":{"cost":1}}}`
+	case "GET " + windowOffRepoPath + "/pulls/7", "GET " + windowOffRepoPath + "/pulls/8":
+		window, answer = false, g.pull(r.URL.Path)
 	case "GET " + windowOffRepoPath + "/rules/branches/main":
 		answer = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build"}]}}]`
 		if g.broker != nil {
@@ -717,7 +742,7 @@ func (f *windowOffBrokerFixture) rollup(sha string, run int) string {
 		sha, fmt.Sprintf("check-%d", run), run, f.at, f.at, fmt.Sprintf("status-%d", run), f.at)
 }
 
-func (g *windowOffGitHub) publishBrokerReview(ctx context.Context, publisher *bus.Client) {
+func (g *windowOffGitHub) publishBrokerReview(ctx context.Context, publisher *envoybustest.Client) {
 	g.t.Helper()
 	f := g.broker
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
