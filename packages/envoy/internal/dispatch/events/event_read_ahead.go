@@ -195,10 +195,9 @@ func (r *EventStreamRelay) readPageAheadLocked(ctx context.Context, g *relayGene
 
 	r.mu.Unlock()
 	readCtx, cancel := timers.WithTimeout(poolguard.WithTransactionTracking(ctx), readAheadTimeout)
-	found, err := r.deps.ReadAhead(readCtx, after, gaps, room)
-	var log string
+	found, log, err := r.deps.ReadAhead(readCtx, after, gaps, room)
 	if err == nil {
-		log, err = eventLogIdentity(readCtx, r.deps.Pool)
+		err = knownEventLog(log)
 	}
 	late := errors.Is(readCtx.Err(), context.DeadlineExceeded)
 	cancel()

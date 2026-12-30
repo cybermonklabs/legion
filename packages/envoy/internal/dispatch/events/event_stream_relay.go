@@ -106,8 +106,8 @@ type RelayedEvent struct {
 // as the ordered feed hands them on, and stored as their writers stored them.
 // ReadAhead answers, as stored, in ID order and from one statement, at most limit committed events
 // with IDs above after, and each committed event whose ID is in ids.
-// Neither answers for the log it read. The relay reads the log's identity from Pool after each, and
-// an identity never comes back, so the one it began on proves that the events are of that log.
+// Each also answers the identity of the log it read, from the statement that read the events (OnLog),
+// and does so where it finds none.
 // PageLimit is the most the relay asks either for. Encode is the frame an event is sent as, Log the
 // logger of the relay's lag lines, asked for at each line, and ShuttingDown the error Subscribe
 // answers once the relay has closed.
@@ -116,8 +116,8 @@ type RelayDeps struct {
 	Horizon      func() *Horizon
 	Marks        *EventMarks
 	BootMark     <-chan struct{}
-	ReadLog      func(ctx context.Context, after, through int64, limit int) (page, stored []model.Event, err error)
-	ReadAhead    func(ctx context.Context, after int64, ids []int64, limit int) ([]model.Event, error)
+	ReadLog      func(ctx context.Context, after, through int64, limit int) (page, stored []model.Event, log string, err error)
+	ReadAhead    func(ctx context.Context, after int64, ids []int64, limit int) (found []model.Event, log string, err error)
 	Encode       func(event model.Event) ([]byte, error)
 	PageLimit    int
 	Log          func() *slog.Logger
@@ -441,9 +441,9 @@ func (r *EventStreamRelay) page(ctx context.Context, after, through int64) (page
 			defer ended()
 		}
 	}
-	page, stored, err = r.deps.ReadLog(ctx, after, through, r.deps.PageLimit)
+	page, stored, log, err = r.deps.ReadLog(ctx, after, through, r.deps.PageLimit)
 	if err == nil {
-		log, err = eventLogIdentity(ctx, r.deps.Pool)
+		err = knownEventLog(log)
 	}
 	return page, stored, log, err
 }

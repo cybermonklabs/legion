@@ -460,9 +460,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - An event ID names two events once a reset of the log has restarted the IDs, so the relay and the safe horizon know the log by an identity: a hash of the file numbers of `public.events` and `public.events_id_seq` (`store.StorageIdentity`).
   Each supported reset, a truncate that restarts the IDs or a delete with `alter sequence ... restart`, gives the sequence a new file; `RaiseIDs` keeps both files.
-  An identity never comes back, so a reader that reads events first and the identity after them knows which log the events are of.
-  An observation of the horizon reads the identity in the statement that reads the newest event, and one of a new log forgets what the horizon held.
-  A relay belongs to the log it began on: it checks the identity after each read of events, before it hands any on, and ends both feeds when it finds another.
+  An observation of the horizon, a page of the ordered feed and a read ahead each read the identity in the statement that reads their events, so both are of one log.
+  An observation of a new log forgets what the horizon held.
+  A relay belongs to the log it began on: it checks the identity of each read before it hands an event on, and ends both feeds when it finds another.
+  Its start takes several statements, so it reads the identity before and after them; an identity never comes back.
   A statement that rewrites the table, such as `vacuum full`, also makes a new identity: the feeds end, and their readers subscribe again.
 
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`): their verdict depends on approved heads, so waiting for either as approval evidence would create a cycle.

@@ -441,12 +441,21 @@ func TestACommitOfThreePagesTakesThreeReadAheadStatements(t *testing.T) {
 	t.Parallel()
 	const count = 2*core.MaxEventReplay + 501
 	database := storetest.Open(t)
+	sent := &storetest.SentStatements{}
 	lifetime, stop := context.WithCancel(t.Context())
-	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(core.Deps{Store: database}), lifetime)
+	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(core.Deps{Store: storetest.SentStore(t, database, sent)}), lifetime)
 	registry := metrics.New()
 	relay.Count(registry)
 	fake := newRelayClock(t, relay, database)
 	reads := reportRelayReads(relay)
+	begin, orderedEnd := make(chan struct{}), make(chan int, 1)
+	relay.AroundReadForTest(func() func() {
+		select {
+		case <-begin:
+		case <-lifetime.Done():
+		}
+		return func() { orderedEnd <- sent.StatementCount() }
+	})
 	testcleanup.Add(t, func() {
 		stop()
 		testwait.Returns(t, "the relay's goroutines to return once its lifetime ended", relay.Wait)
@@ -456,9 +465,6 @@ func TestACommitOfThreePagesTakesThreeReadAheadStatements(t *testing.T) {
 		t.Fatalf("subscribe to the relay's committed events: %v", err)
 	}
 	testcleanup.Add(t, feed.Cancel)
-	untilOn(t, fake, "the relay's catch-up after its LISTEN, its read ahead included", func() bool {
-		return len(reads) > 0 && !relay.StateForTest().ReadingAhead
-	})
 	counters := []string{"envoy_dispatch_list_read_ahead_turns_total", "envoy_dispatch_list_read_ahead_statements_total"}
 	read := func(name string) int64 {
 		t.Helper()
@@ -473,10 +479,42 @@ func TestACommitOfThreePagesTakesThreeReadAheadStatements(t *testing.T) {
 		}
 		return 0
 	}
-	before := map[string]int64{}
-	for _, name := range counters {
-		before[name] = read(name)
+	// The ordered feed waits before each of its reads, so each statement that a turn sends after its
+	// ordered read is its read ahead's.
+	requireAhead := func(turn string, rows ...int) {
+		t.Helper()
+		before := map[string]int64{}
+		for _, name := range counters {
+			before[name] = read(name)
+		}
+		untilOn(t, fake, "the ordered feed to begin "+turn, func() bool {
+			select {
+			case begin <- struct{}{}:
+				return true
+			default:
+				return false
+			}
+		})
+		from := testwait.Receive(t, "the end of the ordered read of "+turn, orderedEnd)
+		testwait.Receive(t, "the end of "+turn, reads)
+		untilOn(t, fake, "the end of the read ahead of "+turn, func() bool { return !relay.StateForTest().ReadingAhead })
+		var got []int
+		for _, statement := range sent.StatementsSince(from) {
+			if statement.SQL != storetest.PoolPing && !statement.ConnectHook() {
+				got = append(got, statement.Rows)
+			}
+		}
+		if !slices.Equal(got, rows) {
+			t.Errorf("the read ahead of %s sent PostgreSQL statements that answered %v rows, want %v", turn, got, rows)
+		}
+		for _, name := range counters {
+			if rose := read(name) - before[name]; rose != int64(len(rows)) {
+				t.Errorf("%s rose by %d in %s, want %d", name, rose, turn, len(rows))
+			}
+		}
 	}
+	const identityAlone = 1
+	requireAhead("the catch-up after the relay's LISTEN", identityAlone)
 
 	apitest.HoldEventWrite(t, database)
 	low := apitest.EventHead(t, database) + 1
@@ -484,20 +522,22 @@ func TestACommitOfThreePagesTakesThreeReadAheadStatements(t *testing.T) {
 		insert into events (seq, type, actor, payload, notify)
 		select 0, 'seeded', '{"kind":"user","id":"alice"}', '{}', false from generate_series(1, $1::int)
 	`, count)
+	requireAhead("the commit's turn", core.MaxEventReplay, core.MaxEventReplay, 501)
+	requireAhead("the turn that looks at the open write's gap again")
+	apitest.SeedExec(t, database, "a notification with no event", `select pg_notify($1, '')`, events.EventsChannel)
+	requireAhead("a notification's turn with no new event", identityAlone)
+	if blind := sent.Blind(); len(blind) > 0 {
+		t.Errorf("the relay's connections were not read whole: %q", blind)
+	}
+
 	received := map[int64]int{}
-	untilOn(t, fake, "each event of the commit, read ahead of the open write", func() bool {
-		for {
-			select {
-			case event, open := <-feed.Events:
-				if !open {
-					t.Fatal("the feed of committed events closed")
-				}
-				received[event.ID]++
-			default:
-				return len(received) >= count && !relay.StateForTest().ReadingAhead
-			}
+	for len(feed.Events) > 0 {
+		event, open := <-feed.Events
+		if !open {
+			t.Fatal("the feed of committed events closed")
 		}
-	})
+		received[event.ID]++
+	}
 	for id, times := range received {
 		if times != 1 || id <= low {
 			t.Errorf("event %d came %d times, want once and above the open write's %d", id, times, low)
@@ -505,10 +545,5 @@ func TestACommitOfThreePagesTakesThreeReadAheadStatements(t *testing.T) {
 	}
 	if len(received) != count {
 		t.Errorf("%d events came, want the commit's %d", len(received), count)
-	}
-	for _, name := range counters {
-		if rose := read(name) - before[name]; rose != 3 {
-			t.Errorf("%s rose by %d for one commit of %d events, want 3", name, rose, count)
-		}
 	}
 }

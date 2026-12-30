@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
@@ -203,34 +204,34 @@ func EventsAfterIDSQL(prefix, condition string) string {
 	`
 }
 
-func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after, through int64, limit int) (page, stored []model.Event, err error) {
-	stored, err = s.readStoredEvents(ctx, false, EventsAfterIDSQL("", ""), after, through, limit)
+func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after, through int64, limit int) (page, stored []model.Event, log string, err error) {
+	stored, err = s.readStoredEvents(ctx, false, &log, events.OnLog(EventsAfterIDSQL("", "")), after, through, limit)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	page = slices.Clone(stored)
 	if err := s.fillEventPage(ctx, who, page); err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
-	return page, stored, nil
+	return page, stored, log, nil
 }
 
-func (s *Server) readEventsAhead(ctx context.Context, after int64, ids []int64, limit int) ([]model.Event, error) {
-	return s.readStoredEvents(ctx, false, `with picked as materialized (
+func (s *Server) readEventsAhead(ctx context.Context, after int64, ids []int64, limit int) (found []model.Event, log string, err error) {
+	found, err = s.readStoredEvents(ctx, false, &log, events.OnLog(`with picked as materialized (
 		(select e.id from events e where e.id > $1 order by e.id limit $2)
 		union all
 		select e.id from events e where e.id = any($3::bigint[])
 	) `+EventSelect+`
 		where e.id = any(array(select id from picked))
-		order by e.id
-	`, after, limit, ids)
+	`), after, limit, ids)
+	return found, log, err
 }
 
 func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
 	return s.readEventPage(ctx, who, false, query, arguments...)
 }
 
-func (s *Server) readStoredEvents(ctx context.Context, scoped bool, query string, arguments ...any) ([]model.Event, error) {
+func (s *Server) readStoredEvents(ctx context.Context, scoped bool, log *string, query string, arguments ...any) ([]model.Event, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
@@ -257,7 +258,18 @@ func (s *Server) readStoredEvents(ctx context.Context, scoped bool, query string
 	if scoped {
 		destinations = append(destinations, &scope, &quotesAsk, &askScope)
 	}
+	if log != nil {
+		destinations = append(destinations, log)
+	}
 	for rows.Next() {
+		if log != nil && rows.RawValues()[0] == nil {
+			alone := make([]any, len(destinations))
+			alone[len(alone)-1] = log
+			if err := rows.Scan(alone...); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		event = model.Event{}
 		if err := rows.Scan(destinations...); err != nil {
 			return nil, err
@@ -284,7 +296,7 @@ func (s *Server) readStoredEvents(ctx context.Context, scoped bool, query string
 }
 
 func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool, query string, arguments ...any) ([]model.Event, error) {
-	events, err := s.readStoredEvents(ctx, scoped, query, arguments...)
+	events, err := s.readStoredEvents(ctx, scoped, nil, query, arguments...)
 	if err != nil {
 		return nil, err
 	}

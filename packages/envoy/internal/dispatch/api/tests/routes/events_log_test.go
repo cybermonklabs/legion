@@ -328,7 +328,7 @@ func TestEventLogReadsOnlyItsPage(t *testing.T) {
 				})
 			}
 			requireRead("the relay at "+what, page.most, page.mostIssues, func() error {
-				_, _, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, page.after, head, core.MaxEventReplay)
+				_, _, _, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, page.after, head, core.MaxEventReplay)
 				return err
 			})
 		}
@@ -451,7 +451,7 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		}
 	}
 	pages(func(after, through int64, limit int) {
-		page, _, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, after, through, limit)
+		page, _, _, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, after, through, limit)
 		if got, want := encode(page, err), joined(t.Context(), model.Actor{}, "", "", after, through, limit); got != want {
 			t.Errorf("the relay after %d through %d limit %d reads %s, want %s", after, through, limit, got, want)
 		}
@@ -481,7 +481,7 @@ func TestTheRelayReadsAheadTheStoredEventsInOneStatement(t *testing.T) {
 	`)
 	testserver.SettleServed(t, served)
 	head := apitest.EventHead(t, database)
-	page, relayed, err := core.ServerReadEventsAfterIDOnLogForTest(served.Server, t.Context(), model.Actor{}, 0, head, core.MaxEventReplay)
+	page, relayed, log, err := core.ServerReadEventsAfterIDOnLogForTest(served.Server, t.Context(), model.Actor{}, 0, head, core.MaxEventReplay)
 	if err != nil {
 		t.Fatalf("read the relay's page: %v", err)
 	}
@@ -551,7 +551,7 @@ func TestTheRelayReadsAheadTheStoredEventsInOneStatement(t *testing.T) {
 		{"an id that no event has", head, []int64{head + 1}, core.MaxEventReplay, []model.Event{}},
 	} {
 		before := len(recorder.Statements())
-		ahead, err := core.ServerReadEventsAheadForTest(reader, t.Context(), row.after, row.ids, row.limit)
+		ahead, aheadLog, err := core.ServerReadEventsAheadForTest(reader, t.Context(), row.after, row.ids, row.limit)
 		if err != nil {
 			t.Errorf("read %s ahead: %v", row.name, err)
 			continue
@@ -561,6 +561,9 @@ func TestTheRelayReadsAheadTheStoredEventsInOneStatement(t *testing.T) {
 		}
 		if got, want := encode(ahead), encode(row.want); got != want {
 			t.Errorf("%s reads ahead as %s, want the stored %s", row.name, got, want)
+		}
+		if log == "" || aheadLog != log {
+			t.Errorf("%s reads ahead with the log's identity %q, want the ordered page's %q", row.name, aheadLog, log)
 		}
 	}
 }
