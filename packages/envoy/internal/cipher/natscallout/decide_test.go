@@ -1052,7 +1052,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 		{"released", rowOf(signer.reading(t, 1, natsgrant.OperatorPhaseReleased, "h-1")), natsgrant.OperatorPhaseReleased, true},
 		{"prepare", rowOf(signer.reading(t, 2, natsgrant.OperatorPhasePrepare, "h-1")), natsgrant.OperatorPhasePrepare, true},
 		{"held", rowOf(signer.reading(t, 3, natsgrant.OperatorPhaseHeld, "h-1")), natsgrant.OperatorPhaseHeld, true},
-		{"unknown: no row", holdAnswer{}, natsgrant.OperatorPhaseReleased, false},
+		{"unknown: no row", holdAnswer{}, "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			stub.set(row.answer)
