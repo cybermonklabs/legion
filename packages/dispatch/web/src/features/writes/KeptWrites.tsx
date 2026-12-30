@@ -2,12 +2,7 @@ import { Button } from "@legion/design/ui";
 import { type ReactNode, type RefCallback, useCallback, useLayoutEffect, useRef } from "react";
 
 import { focusableIn, focusNoScroll } from "../../components/focus-place";
-import {
-  dangerText,
-  pressClearance,
-  pressClearanceStack,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { discardWrite } from "./discard-write";
 import { endedWithoutVerdict, SendInterruptedError } from "./keyed-write";
 import { EVERY_WRITE } from "./write-groups";
@@ -80,10 +75,10 @@ function WriteList({
       <p className={textSecondaryOnSurface} id={wordsId}>
         {words(first.login)}
       </p>
-      <ul className={`mt-2 space-y-1 ${pressClearanceStack}`}>
+      <ul className="mt-2 space-y-1">
         {rows.map((row) => (
           <li
-            className={`flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}
+            className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
             data-kept-write={row.id}
             key={row.id}
             ref={rowRef}
