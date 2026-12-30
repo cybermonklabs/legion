@@ -3,10 +3,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -17,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -415,6 +419,33 @@ func TestEachSilentConnectionToTheLoginsDatabaseRefusesOneSignInAtMost(t *testin
 	inAfterASilence(sessions[1+poolSize:])
 }
 
+// slowAtASignInsTables passes each connection on, and holds the first message that names a table of a sign-in for wait.
+func slowAtASignInsTables(wait time.Duration) func(ctx context.Context, client, server net.Conn) {
+	return func(ctx context.Context, client, server net.Conn) {
+		go func() {
+			defer client.Close()
+			_, _ = io.Copy(client, server)
+		}()
+		slowed := false
+		sent := make([]byte, 64<<10)
+		for {
+			n, err := client.Read(sent)
+			if err != nil {
+				return
+			}
+			if !slowed && (bytes.Contains(sent[:n], []byte("session_paths")) || bytes.Contains(sent[:n], []byte("nats_hold"))) {
+				slowed = true
+				if clock.Real().Sleep(ctx, wait) != nil {
+					return
+				}
+			}
+			if _, err := server.Write(sent[:n]); err != nil {
+				return
+			}
+		}
+	}
+}
+
 func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 	t.Parallel()
 	type opened struct{ paths, holds, others int }
@@ -441,6 +472,41 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 			return now, now.paths == 3 && now.holds == 4
 		})
 	})
+	const opening = 2 * time.Second
+	for name, tables := range map[string]struct {
+		setting string
+		slow    func(ctx context.Context, client, server net.Conn)
+	}{
+		"a-hub-before-its-first-sign-in": {config.NATSLoginDatabaseVariable, func(ctx context.Context, client, server net.Conn) {
+			if clock.Real().Sleep(ctx, opening) == nil {
+				(&databaseReads{}).pass(ctx, 0, client, server)
+			}
+		}},
+		"a-hub-on-the-auth-services-database-before-its-first-sign-in": {"BROKER_DATABASE_URL", slowAtASignInsTables(opening)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tablesURL := storetest.DatabaseURL(t)
+			slowToOpen, _ := storetest.Relay(t, tablesURL, "disable", tables.slow)
+			holdKey, holdPublic := holdKeyText(t)
+			settings := func(tablesURL string) []string {
+				return []string{offersNative, startsOnNative, tables.setting + "=" + tablesURL,
+					"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic}
+			}
+			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+			s.start(t, settings(tablesURL))
+			s.holdWriters(t, holdKey)
+			p := s.session(t, "ses_first")
+
+			s.start(t, settings(slowToOpen))
+			if !s.operatorMayWrite(t) {
+				t.Errorf("the operator who signs in first after a start has no right to write at the hub during a stop, on a database that opens a connection in %s", opening)
+			}
+			if _, told, problem := p.token(t, s.brokers[0]); told != "native" || problem != "" {
+				t.Errorf("the first token after a start names the path %q and the problem %q, want native and none, on a database that opens a connection in %s", told, problem, opening)
+			}
+		})
+	}
 	for name, settings := range map[string][]string{
 		"no-hub":                         nil,
 		"no-hub-with-the-paths-settings": {offersNative, "BROKER_NATS_NATIVE_SESSIONS=ses_named", "BROKER_NATS_NEW_SESSION_PATH=legacy", namesPrograms},
