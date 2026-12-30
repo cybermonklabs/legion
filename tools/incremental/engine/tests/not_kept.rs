@@ -194,7 +194,7 @@ fn a_result_that_is_withdrawn_while_those_after_it_are_given_out() {
         });
         let mut engine = scratch.engine(&mut plugin);
         engine.hold(&[unit("a"), unit("b")]).unwrap();
-        let given = engine.give_all(&["a", "b"]).unwrap();
+        let given = engine.give_all(&["a", "b"], |_| false).unwrap();
         other.join().unwrap();
         for (name, (given, _)) in ["a", "b"].iter().zip(given) {
             let is_given = matches!(given, Ok(None));
