@@ -1618,6 +1618,10 @@ func transactionHistoryHead(ctx context.Context, tx pgx.Tx, artifactID string) (
 	return stored, err
 }
 
+// lockSettlementCursor takes the room lock of document room in tx for its settlement. It waits for
+// the lock (lockDocumentRoom), except once the room shuts down: then it waits at most 100 ms, under
+// a lock_timeout of its own set in a savepoint and given back after the take, and answers an error
+// where the lock stays held, so a holder cannot stall the shutdown's settlement.
 func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room string) error {
 	if !s.shuttingDown(room) {
 		return lockDocumentRoom(ctx, tx, room)

@@ -41,6 +41,9 @@ const ChangeRetention = 24 * time.Hour
 
 const ChangesChannel = "delivery_changes"
 
+// queueLockChanges queues the change log's lock ahead of a group write, on that write's batch, and
+// tracks it there (advisorystore.Batch.Track), so the registry times the take and records its
+// hold as it does for a take sent alone.
 func queueLockChanges(batch *pgx.Batch, locks *advisorystore.Batch) {
 	take := advisorystore.LockDeliveryChangeLog()
 	sql, args := take.SQL()

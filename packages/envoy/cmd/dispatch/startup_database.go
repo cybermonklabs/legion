@@ -54,6 +54,8 @@ func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.L
 	return database, nil
 }
 
+// openDatabase opens the store for the process's boot. It registers the lock timers
+// (advisorystore.Instrument) first, so each lock the boot takes, a migration's included, is timed.
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
 	advisorystore.Instrument(startup.met)
