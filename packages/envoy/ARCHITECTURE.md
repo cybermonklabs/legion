@@ -543,6 +543,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Other failed reads keep the last list for 30 seconds from that full read, after which the listener refuses acts for projects the token does not name.
   A private-project listing that cannot read a listed project or completion marker is a failed read, never a complete list with that key omitted (`bus.KeyValue.HeldEntries`, `bus.UnreadKeysError`).
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
+  `envoybus.PrivateProjectsReader` uses the same listing under the caller's NATS reply prefix.
+  It requires a complete synchronized list on each read and returns an error if the bucket or connection is unavailable.
 
 - The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
   An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.
