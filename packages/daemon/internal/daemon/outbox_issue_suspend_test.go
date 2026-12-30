@@ -734,6 +734,7 @@ func checkReopenedMembers(t *testing.T) {
 	board := newRetainedBoard(root, member, definition)
 	outboxClient := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}
 	outboxClient.issueRow, outboxClient.statusWritten = board.IssueRow, board.daemonWrite
+	outboxClient.approval = board.specApproval() // TESTER: the outbox reads the approval the board answers
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup,
 		trees: trees, tokens: outboxTokens{}, stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
@@ -874,6 +875,7 @@ func checkReopenedMembers(t *testing.T) {
 	if left != 0 {
 		t.Fatalf("%d supervise rows of the re-admitted member remain, want every start of the new run run", left)
 	}
+	t.Logf("TESTER-DUMP the daemon logged:\n%s", logs.String())
 }
 
 func startRequestsOf(t *testing.T, pool *store.Pool, issue string) []record.SuperviseRequest {
