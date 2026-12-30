@@ -998,3 +998,65 @@ test("a row that cites another row of this tree draws the words and the press go
     await waitFor(() => expect(row(R1).getAttribute("aria-selected")).toBe("true"));
   });
 });
+
+function atWidth(width: number): () => void {
+  const testWindow = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const was = testWindow.innerWidth;
+  testWindow.happyDOM.setViewport({ width });
+  return () => testWindow.happyDOM.setViewport({ width: was });
+}
+
+const wordsOf = (row: HTMLElement): HTMLElement => {
+  const words = row.querySelector<HTMLElement>("[data-tree-words]");
+  if (words === null) throw new Error("the row draws no words");
+  return words;
+};
+
+test("with a mouse, a second press on the words of the reader's own selected row puts the caret at their end; the first press only selects, and a second press on another author's proposal, or one that ends a selection of words, only selects", async () => {
+  const back = atWidth(1440);
+  try {
+    await withTree(server(), async ({ row, user }) => {
+      const field = (id: string) =>
+        within(row(id)).queryByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel });
+      const postText = samplePage().nodes.find((node) => node.id === IDS.post)?.text ?? "";
+      await user.click(wordsOf(row(POST)));
+      expect(row(POST).getAttribute("aria-selected")).toBe("true");
+      expect(field(POST), "the first press only selects").toBeNull();
+
+      const words = within(wordsOf(row(POST))).getByText(postText);
+      await user.pointer([
+        { keys: "[MouseLeft>]", offset: 0, target: words },
+        { offset: postText.length },
+        { keys: "[/MouseLeft]" },
+      ]);
+      expect(window.getSelection()?.toString()).toBe(postText);
+      window.getSelection()?.removeAllRanges();
+      expect(field(POST), "a press that ends a selection of words").toBeNull();
+
+      await user.click(wordsOf(row(POST)));
+      const box = await waitFor(() => {
+        const found = field(POST);
+        if (found === null) throw new Error("the second press opened no field");
+        return found;
+      });
+      expect(document.activeElement).toBe(box);
+      expect(box.value).toBe(postText);
+      expect(box.selectionStart).toBe(postText.length);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(field(POST)).toBeNull());
+      await user.click(row(POST));
+      expect(field(POST), "a second press beside the words only selects").toBeNull();
+
+      await user.click(wordsOf(row(R1)));
+      await user.click(wordsOf(row(R1)));
+      expect(row(R1).getAttribute("aria-selected")).toBe("true");
+      expect(field(R1), "another author's proposal opens with Edit only").toBeNull();
+      expect(document.querySelector("[data-tree-line]")).toBeNull();
+    });
+  } finally {
+    back();
+  }
+});

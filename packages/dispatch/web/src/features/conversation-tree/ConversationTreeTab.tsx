@@ -1116,7 +1116,19 @@ export default function ConversationTreeTab({
     const again = (press === undefined ? selected : press.selected) === id;
     pressedRow.current = id;
     select(id, false);
-    if (again && (press?.touch === true || window.matchMedia(TAP_TWICE).matches)) enter();
+    if (!again) return;
+    if (press?.touch === true || window.matchMedia(TAP_TWICE).matches) {
+      enter();
+      return;
+    }
+    /** With a mouse, a second press on the words of a row the reader wrote puts the caret in
+        them; another author's proposal opens with its Edit button. A press that ends a selection
+        of words keeps the selection. */
+    const row = tree.rows.get(id);
+    const onWords = target.closest("[data-tree-words]") !== null;
+    const selecting = window.getSelection()?.isCollapsed === false;
+    if (row === undefined || !onWords || selecting || !wroteBy(row, reader)) return;
+    startEdit(row);
   };
 
   const onFocus = (event: FocusEvent<HTMLDivElement>) => {
