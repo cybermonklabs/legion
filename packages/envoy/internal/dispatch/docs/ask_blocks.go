@@ -419,7 +419,6 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		return settlementReconciliation{}, err
 	}
 	reconciled := settlementReconciliation{sources: credit.askSources, askAuthors: map[string]model.Actor{}}
-	var unindexed map[string]model.Actor
 	for _, invalid := range invalidBlocks {
 		reason := invalid.reason.Error()
 		ask, indexed := rows[invalid.id]
@@ -475,15 +474,11 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			if !known {
 				continue
 			}
-			reconciled.askAuthors[block.id] = blockActor
+			if _, stored := credit.askSources.recorded[block.id]; !stored {
+				reconciled.askAuthors[block.id] = blockActor
+			}
 			if issueClosed || owner.Retired {
 				reconciled.repair(block.node, block.id, unindexedAskWrite)
-				if _, stored := credit.askSources.recorded[block.id]; !stored {
-					if unindexed == nil {
-						unindexed = make(map[string]model.Actor)
-					}
-					unindexed[block.id] = blockActor
-				}
 				continue
 			}
 			opened := asks.New{
@@ -558,8 +553,10 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			reconciled.repairAsk(block.node, block.id, askReadableWrite(kept, ""), &repaired)
 		}
 	}
-	if err := recordAskAuthors(ctx, tx, artifactID, unindexed); err != nil {
-		return settlementReconciliation{}, err
+	if issueClosed || owner.Retired {
+		if err := recordAskAuthors(ctx, tx, artifactID, reconciled.askAuthors); err != nil {
+			return settlementReconciliation{}, err
+		}
 	}
 
 	for _, ask := range rows {

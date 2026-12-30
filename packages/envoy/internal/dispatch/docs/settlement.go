@@ -24,7 +24,7 @@ type settleStep int
 const (
 	settleDone settleStep = iota
 	settleOn
-	settleStampOnly
+	settleWithoutRepairs
 )
 
 type settlement struct {
@@ -170,9 +170,9 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		return outcome
 	}
 	switch step, outcome := settle.applyStamp(ctx); step {
-	case settleStampOnly:
-		_, stamped := settle.commitStamp(ctx)
-		return stamped
+	case settleWithoutRepairs:
+		_, outcome := settle.commitWithoutRepairs(ctx)
+		return outcome
 	case settleDone:
 		return outcome
 	}
@@ -180,8 +180,8 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		return outcome
 	}
 	switch step, outcome := settle.commitRepairs(ctx); step {
-	case settleStampOnly:
-		return settle.storeStampWithoutRepairs(ctx, outcome)
+	case settleWithoutRepairs:
+		return settle.dropRefusedRepairs(ctx, outcome)
 	case settleDone:
 		return outcome
 	}
@@ -268,13 +268,13 @@ func (st *settlement) refuseWrite(err error) (settleStep, settleOutcome) {
 	default:
 		return settleDone, st.abandon(err)
 	}
-	if st.stamp != nil {
-		return settleStampOnly, settleOutcome{err: err}
+	if st.stamp != nil || len(st.reconciliation.askAuthors) > 0 {
+		return settleWithoutRepairs, settleOutcome{err: err}
 	}
 	return settleDone, settleOutcome{err: err}
 }
 
-func (st *settlement) storeStampWithoutRepairs(ctx context.Context, refused settleOutcome) settleOutcome {
+func (st *settlement) dropRefusedRepairs(ctx context.Context, refused settleOutcome) settleOutcome {
 	st.ledger.Discard()
 	st.ledger = &Ledger{service: st.service, ownTx: true}
 	st.ledger.openQueue(st.tx)
@@ -282,7 +282,7 @@ func (st *settlement) storeStampWithoutRepairs(ctx context.Context, refused sett
 	if err := lockSettlementFence(ctx, st.tx, st.room); err != nil {
 		return st.abandon(err)
 	}
-	if _, outcome := st.commitStamp(ctx); outcome.err != nil || outcome.next != settleEnded {
+	if _, outcome := st.commitWithoutRepairs(ctx); outcome.err != nil || outcome.next != settleEnded {
 		return outcome
 	}
 	return refused
@@ -369,7 +369,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		if len(st.slots) == 0 {
 			return settleDone, settleOutcome{}
 		}
-		return settleStampOnly, settleOutcome{}
+		return settleWithoutRepairs, settleOutcome{}
 	}
 	st.credit.askSources = state.askSources()
 	state.mu.Unlock()
@@ -392,9 +392,8 @@ func (st *settlement) stampRead(ctx context.Context, read settlementRead, render
 	return nil
 }
 
-func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcome) {
-	s, room, tx := st.service, st.room, st.tx
-	if err := st.ledger.storeRepair(ctx, tx, room, st.cursor, st.stamp); err != nil {
+func (st *settlement) storeStamp(ctx context.Context) (settleStep, settleOutcome) {
+	if err := st.ledger.storeRepair(ctx, st.tx, st.room, st.cursor, st.stamp); err != nil {
 		return settleDone, st.abandon(fmt.Errorf("store the block ids alone: %w", err))
 	}
 	if st.roomRefusedUpdate() {
@@ -404,8 +403,18 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := s.srv.BroadcastUpdate(ctx, room, identityUpdate); err != nil {
+	if err := st.service.srv.BroadcastUpdate(ctx, st.room, identityUpdate); err != nil {
 		return settleDone, st.abandon(fmt.Errorf("broadcast the block ids stored alone: %w", err))
+	}
+	return settleOn, settleOutcome{}
+}
+
+func (st *settlement) commitWithoutRepairs(ctx context.Context) (settleStep, settleOutcome) {
+	s, room, tx := st.service, st.room, st.tx
+	if st.stamp != nil {
+		if step, outcome := st.storeStamp(ctx); step != settleOn {
+			return step, outcome
+		}
 	}
 	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.carried); err != nil {
 		return settleDone, st.abandon(err)
@@ -417,7 +426,7 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 		return settleDone, st.abandon(err)
 	}
 	if advanced, err := s.commitSettlement(ctx, tx, st.ledger, room, authorCapture{}, nil); err != nil {
-		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit the block ids alone: %w", err))
+		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit the settlement without its repairs: %w", err))
 	}
 	st.finishSlots()
 	return settleDone, settleOutcome{}

@@ -719,11 +719,14 @@ func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *test
 		return ":::ask{urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
 	}
 	bob, alice := model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}
+	const thisSettlement, overtakenSettlement, malformedQuestion = "", "overtaken", "malformed"
 	for _, test := range []struct {
 		name      string
+		idFrom    string
 		state     pmdoc.AskState
 		closed    bool
 		full      bool
+		unstored  bool
 		lateEdits int
 	}{
 		{name: "the repairs fit"},
@@ -734,22 +737,65 @@ func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *test
 		{name: "an edit lands after each count of the repairs, which change the question", state: "resolved", lateEdits: itemCountAttempts},
 		{name: "the repairs fit on a closed issue", closed: true},
 		{name: "the repairs do not fit on a closed issue", closed: true, full: true},
+		{name: "an edit overtook the settlement that stored the id, and the repairs do not fit", idFrom: overtakenSettlement, full: true},
+		{name: "an edit overtook the settlement that stored the id, and an edit lands after each count of the repairs", idFrom: overtakenSettlement, lateEdits: itemCountAttempts},
+		{name: "an edit overtook the settlement that stored the id, and the repairs do not fit on a closed issue", idFrom: overtakenSettlement, closed: true, full: true},
+		{name: "an edit overtook the settlement that stored the id, and the repairs do not fit while an edit is not stored", idFrom: overtakenSettlement, full: true, unstored: true},
+		{name: "the question got its id while it was malformed, and the repairs do not fit", idFrom: malformedQuestion, full: true},
+		{name: "the question got its id while it was malformed, and an edit lands after each count of the repairs", idFrom: malformedQuestion, lateEdits: itemCountAttempts},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "# First")
+			service, gate := newGatedServiceInstance(t, database)
 			seedServiceText(t, service, artifactID, "Kept.\n")
 			settleNow(service, artifactID)
 			editAsBrowserPeer(t, service, artifactID, 1, bob, func(tree *pmdoc.Node) *pmdoc.Node {
 				tree = appendUnidentifiedBlocks(t, asking(question))(appendBlocks(t, limitedAsk)(tree))
 				emptyMalformedOption(tree)
+				asked := tree.Children[len(tree.Children)-1]
 				if test.state != "" {
-					pmdoc.AskOf(tree.Children[len(tree.Children)-1]).SetState(test.state)
+					pmdoc.AskOf(asked).SetState(test.state)
+				}
+				if test.idFrom == malformedQuestion {
+					asked.Children[0].Children = nil
 				}
 				return tree
 			})
 			waitForLandedAppends(t, service, artifactID)
+			typeAs := func(connection uint64, actor model.Actor, edit func(*pmdoc.Node) *pmdoc.Node) {
+				service.addConnection(artifactID, connection, actor)
+				editAsPeer(t, service, artifactID, edit)
+				service.removeConnection(artifactID, connection)
+			}
+			switch test.idFrom {
+			case overtakenSettlement:
+				service.afterSettleRead = func(string) { typeAs(1, bob, replaceRun("Kept.", "Kept on.")) }
+				settleNow(service, artifactID)
+				service.afterSettleRead = nil
+			case malformedQuestion:
+				settleNow(service, artifactID)
+				typeAs(1, bob, func(tree *pmdoc.Node) *pmdoc.Node {
+					tree.Children[len(tree.Children)-1].Children[0].Children = []*pmdoc.Node{{Type: "text", Text: question}}
+					return tree
+				})
+			}
+			countsOfIDs := 1
+			if test.idFrom != thisSettlement {
+				countsOfIDs = 0
+				waitForLandedAppends(t, service, artifactID)
+				tree, err := treeOf(service.srv.GetDoc(artifactID))
+				if err != nil {
+					t.Fatalf("read the room: %v", err)
+				}
+				if missing := pmdoc.BlockIDRepairCount(tree); missing != 0 {
+					t.Fatalf("%d blocks have no id before the settlement, want none", missing)
+				}
+				if recorded := recordedAskAuthors(t, database, artifactID); len(recorded) != 0 {
+					t.Fatalf("before the settlement the document has the recorded authors %+v, want none", recorded)
+				}
+			}
 			edits := 0
 			nextOfAlice := func() func(*pmdoc.Node) *pmdoc.Node {
 				edits++
@@ -764,18 +810,34 @@ func TestASettlementLeavesANewQuestionItsAuthorWhereItsRepairsAreRefused(t *test
 			counts := 0
 			service.afterSettleItemsCounted = func() {
 				counts++
-				if counts == 1 && test.full {
+				if counts == countsOfIDs && test.full {
 					service.roomItemLimit = 1
 				}
-				if counts > 1 && edits < test.lateEdits {
-					service.addConnection(artifactID, 2, alice)
-					editAsPeer(t, service, artifactID, nextOfAlice())
-					service.removeConnection(artifactID, 2)
+				if counts > countsOfIDs && edits < test.lateEdits {
+					typeAs(2, alice, nextOfAlice())
 				}
+			}
+			if countsOfIDs == 0 && test.full {
+				service.roomItemLimit = 1
+			}
+			if test.unstored {
+				gate.hold()
+				typeAs(1, bob, replaceRun("Kept on.", "Kept on and on."))
 			}
 
 			settleNow(service, artifactID)
+			if test.unstored {
+				if stored := requireStoreNeverTorn(t, database, artifactID, "after the refused repairs"); strings.Contains(stored, "Kept on and on.") {
+					t.Fatalf("the settlement stored an edit it had no repairs for:\n%s", stored)
+				}
+				gate.release()
+			}
 			waitForLandedAppends(t, service, artifactID)
+			if test.unstored {
+				if stored := requireStoreNeverTorn(t, database, artifactID, "after the room's own append"); !strings.Contains(stored, "Kept on and on.") {
+					t.Fatalf("the edit typed before the settlement is not stored:\n%s", stored)
+				}
+			}
 			service.afterSettleItemsCounted, service.roomItemLimit = nil, maxUpdateItems
 			refused := test.full || test.lateEdits > 0
 			if err := service.roomFailure(artifactID); err != nil {
