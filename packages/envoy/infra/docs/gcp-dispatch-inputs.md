@@ -828,11 +828,9 @@ Unset, the component renders what it rendered before these inputs existed.
 | Input | In place of | What the app's container reads |
 | --- | --- | --- |
 | `signingKeys` | `signingKeyGenerations` | `DISPATCH_SIGNING_KEY`: the keys in the list's order, the first of which signs |
-| `agentTokenSecrets` | `sharedAgentToken` | `DISPATCH_AGENT_TOKEN`: the tokens in the list's order; Dispatch accepts each |
 | `pushKeySecretName` and `pushKeySecretKey` | the generated Web Push key | `DISPATCH_PUSH_VAPID_KEY`: a 32-byte P-256 scalar in unpadded base64url |
 | `signInClientSecretName` and `signInClientSecretKey` | `signInClientSecret` | `DISPATCH_SIGNIN_CLIENT_SECRET` |
 
-An entry of `agentTokenSecrets` is `{secretName, secretKey}`.
 An entry of `signingKeys` is `{secretName, secretKey}` or `{generation}`, a generation as `signingKeyGenerations` names it.
 The list holds one generation at most, since `<hostname>-dispatch` holds the generated keys as one value.
 Several entries render as numbered variables, such as `DISPATCH_SIGNING_KEY_1`, which the setting joins with one space.
@@ -849,9 +847,6 @@ To move a running deployment's signing key without signing anyone out, apply the
 
 3. `[{secretName, secretKey}]`: the generated key is destroyed.
    [Changing the session key](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#changing-the-session-key) says how long to wait first.
-
-`agentTokenSecrets` replaces the generated token in one apply and makes the output `agentToken` the empty string.
-An agent that still sends the generated token then gets `401`, unless a Secret that the list names holds that token too.
 
 `deletionProtection` protects the generated Web Push key, and Pulumi refuses to delete a protected resource.
 So unprotect `<hostname>-push-vapid-key` in an update before the one that sets `pushKeySecretName`, with a transform or with `pulumi state unprotect <urn>`.
@@ -1370,10 +1365,9 @@ Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `
 which names no resource, or a repeated one, which would render the same key twice and which the
 server refuses at its boot, a `signingKeys` beside `signingKeyGenerations`, with a second
 generation, a negative one or a repeated entry, or with an entry that gives neither a generation
-nor a Secret or gives both, an `agentTokenSecrets` beside `sharedAgentToken` or with an empty or a
-repeated entry, a `signInClientSecretName` beside `signInClientSecret`, one half of a Secret's name
-and key without the other, a name in one of these that is not a DNS subdomain or a key that is no
-Secret's key, missing inputs, and nkey seeds in its own name and in plain inputs
+nor a Secret or gives both, a `signInClientSecretName` beside `signInClientSecret`, one half of a
+Secret's name and key without the other, a name in one of these that is not a DNS subdomain or a
+key that is no Secret's key, missing inputs, and nkey seeds in its own name and in plain inputs
 before it registers a resource; it refuses the two NATS
 credentials together and neither of them: `natsAudience` beside `natsSeedSecret`, naming
 `natsAudience`, and neither, naming `natsSeedSecret` (`natsSeedSecret is required unless

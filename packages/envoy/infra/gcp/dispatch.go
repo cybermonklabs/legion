@@ -227,8 +227,7 @@ type DispatchArgs struct {
 	SigningKeyGenerations []int                    `pulumi:"signingKeyGenerations,optional"`
 	SigningKeys           []DispatchSigningKeyArgs `pulumi:"signingKeys,optional"`
 
-	SharedAgentToken  *bool                   `pulumi:"sharedAgentToken,optional"`
-	AgentTokenSecrets []DispatchSecretKeyArgs `pulumi:"agentTokenSecrets,optional"`
+	SharedAgentToken *bool `pulumi:"sharedAgentToken,optional"`
 
 	PushKeySecretName string `pulumi:"pushKeySecretName,optional"`
 	PushKeySecretKey  string `pulumi:"pushKeySecretKey,optional"`
@@ -305,9 +304,6 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"The first entry signs and seals, and every entry verifies and opens. "+
 			"An entry is a generation, which the component generates, or the name and key of an existing Secret. "+
 			"The list holds one generation at most.")
-	an.Describe(&a.AgentTokenSecrets,
-		"The shared agent tokens Dispatch accepts, each the name and key of an existing Secret, the current one first. "+
-			"Set, the component generates no agent token and exports agentToken as the empty string.")
 	an.Describe(&a.PushKeySecretName,
 		"The existing Secret that holds the Web Push key, set together with pushKeySecretKey. "+
 			"Set, the component generates no Web Push key.")
@@ -322,16 +318,6 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"Use unique system:serviceaccount:<namespace>:<name>=<issuer name> entries. "+
 			"Requires named oidcIssuer entries and oidcAudience. Unset or empty admits no session move consumers.")
 }
-
-// DispatchSecretKeyArgs name one value of an existing Kubernetes Secret in the component's namespace.
-type DispatchSecretKeyArgs struct {
-	SecretName string `pulumi:"secretName"`
-	SecretKey  string `pulumi:"secretKey"`
-}
-
-// Annotate names the type gcp:DispatchSecretKey in the schema, for the reason NATSUserArgs's
-// gives.
-func (s *DispatchSecretKeyArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchSecretKey") }
 
 // DispatchSigningKeyArgs are one entry of signingKeys: a generation that the component generates,
 // or the name and key of an existing Kubernetes Secret in the component's namespace.
@@ -490,11 +476,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, key := range args.SigningKeys {
 		if bus.HoldsSeed(key.SecretName) || bus.HoldsSeed(key.SecretKey) {
 			return fmt.Sprintf("signingKeys[%d]", i), true
-		}
-	}
-	for i, token := range args.AgentTokenSecrets {
-		if bus.HoldsSeed(token.SecretName) || bus.HoldsSeed(token.SecretKey) {
-			return fmt.Sprintf("agentTokenSecrets[%d]", i), true
 		}
 	}
 	for i, tag := range args.Tags {
@@ -765,7 +746,6 @@ type dispatchSettings struct {
 	signingKeyGenerations                       []int
 	signingKeys                                 []dispatchSecretKey
 	sharedAgentToken                            bool
-	agentTokens                                 []dispatchSecretKey
 	pushKey, signInClientSecret                 dispatchSecretKey
 	listenerSharedToken                         bool
 	appResources                                dispatchAppResources
@@ -1127,7 +1107,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signingKeyGenerations", len(args.SigningKeyGenerations) > 0},
 		{"signingKeys", len(args.SigningKeys) > 0},
 		{"sharedAgentToken", args.SharedAgentToken != nil},
-		{"agentTokenSecrets", len(args.AgentTokenSecrets) > 0},
 		{"pushKeySecretName", args.PushKeySecretName != ""},
 		{"pushKeySecretKey", args.PushKeySecretKey != ""},
 		{"listenerSharedToken", args.ListenerSharedToken != nil},
@@ -2400,9 +2379,7 @@ func (s *dispatchSettings) setDispatchSecretKeys(args *DispatchArgs) error {
 	if s.signingKeyGenerations, s.signingKeys, err = newDispatchSigningKeys(args, own("DISPATCH_SIGNING_KEY")); err != nil {
 		return err
 	}
-	if s.sharedAgentToken, s.agentTokens, err = newDispatchAgentTokens(args, own("DISPATCH_AGENT_TOKEN")); err != nil {
-		return err
-	}
+	s.sharedAgentToken = args.SharedAgentToken == nil || *args.SharedAgentToken
 	s.pushKey = dispatchSecretKey{args.PushKeySecretName, args.PushKeySecretKey}
 	if err := refuseDispatchSecretKey("pushKeySecretName", "pushKeySecretKey", s.pushKey); err != nil {
 		return err
@@ -2454,32 +2431,6 @@ func newDispatchSigningKeys(args *DispatchArgs, own dispatchSecretKey) ([]int, [
 		}
 	}
 	return generations, keys, nil
-}
-
-func newDispatchAgentTokens(args *DispatchArgs, own dispatchSecretKey) (bool, []dispatchSecretKey, error) {
-	if len(args.AgentTokenSecrets) == 0 {
-		if args.SharedAgentToken != nil && !*args.SharedAgentToken {
-			return false, nil, nil
-		}
-		return true, []dispatchSecretKey{own}, nil
-	}
-	if args.SharedAgentToken != nil {
-		return false, nil, core.InputErrorf("agentTokenSecrets", "agentTokenSecrets is set beside sharedAgentToken: the list is every shared agent token Dispatch accepts, and the component generates none; unset sharedAgentToken")
-	}
-	tokens := make([]dispatchSecretKey, len(args.AgentTokenSecrets))
-	for i, entry := range args.AgentTokenSecrets {
-		tokens[i] = dispatchSecretKey{entry.SecretName, entry.SecretKey}
-		if !tokens[i].set() {
-			return false, nil, core.InputErrorf("agentTokenSecrets", "agentTokenSecrets[%d] names no Secret: give secretName and secretKey", i)
-		}
-		if err := refuseDispatchSecretKey(fmt.Sprintf("agentTokenSecrets[%d].secretName", i), fmt.Sprintf("agentTokenSecrets[%d].secretKey", i), tokens[i]); err != nil {
-			return false, nil, err
-		}
-		if slices.Contains(tokens[:i], tokens[i]) {
-			return false, nil, core.InputErrorf("agentTokenSecrets", "agentTokenSecrets[%d] repeats the Secret %s's key %s; the server refuses a repeated DISPATCH_AGENT_TOKEN entry at boot", i, tokens[i].name, tokens[i].key)
-		}
-	}
-	return false, tokens, nil
 }
 
 func dispatchReplicas(input string, value *int, fallback int) (int, error) {
