@@ -33,20 +33,49 @@ const (
 )
 
 func testCrossRankScalePlan(t *testing.T) {
+	started := time.Now()
+	type phaseTime struct {
+		name string
+		wall time.Duration
+	}
+	var phases []phaseTime
+	phase, phaseAt := "clone database and start server", started
+	advance := func(next string) {
+		now := time.Now()
+		phases = append(phases, phaseTime{phase, now.Sub(phaseAt)})
+		phase, phaseAt = next, now
+	}
+	t.Cleanup(func() {
+		advance("")
+		var sum time.Duration
+		for _, phase := range phases {
+			t.Logf("rank profile phase %q wall_ns=%d", phase.name, phase.wall.Nanoseconds())
+			sum += phase.wall
+		}
+		total := phaseAt.Sub(started)
+		t.Logf("rank profile total wall_ns=%d phase_sum_ns=%d unallocated_ns=%d", total.Nanoseconds(), sum.Nanoseconds(), (total - sum).Nanoseconds())
+	})
+	defer advance("server and database cleanup")
 	trace := apitest.NewCrossRankTrace(nil)
 	r := testserver.NewCrossRankRig(t, trace)
+	advance("create the 24 projects")
 	ctx := context.Background()
 	projects := make([]string, scalePlanProjects)
 	for i := range projects {
 		projects[i] = "SC" + string(rune('A'+i))
 		apitest.CreateTestProject(t, r.H, projects[i])
 	}
+	advance("begin fixture transaction")
 	tx, err := r.Db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
-	for _, statement := range []string{
+	defer func() {
+		advance("fixture transaction rollback on exit")
+		tx.Rollback(ctx)
+	}()
+	fixturePhases := [...]string{"set fixture statement timeout", "set fixture trigger mode", "write 221230 issue rows", "write 221230 resolved rows"}
+	for index, statement := range []string{
 		`select set_config('statement_timeout', '0', true)`,
 		`set local session_replication_role = replica`,
 		`insert into issues (key, project_key, number, title, created_by, rank, created_at, route)
@@ -58,6 +87,7 @@ func testCrossRankScalePlan(t *testing.T) {
 		join unnest($3::text[]) with ordinality as p(key, n) on p.n = (g - 1) % $2 + 1`,
 		`insert into issue_resolved (issue_key, repo_too_deep) select key, false from issues`,
 	} {
+		advance(fixturePhases[index])
 		args := []any{}
 		if strings.Contains(statement, "$1") {
 			args = []any{scalePlanIssues, scalePlanProjects, projects}
@@ -66,12 +96,15 @@ func testCrossRankScalePlan(t *testing.T) {
 			t.Fatalf("seed the scale fixture: %v", err)
 		}
 	}
+	advance("commit fixture transaction")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+	advance("analyze issue table")
 	if err := testdb.ExecSetupMaintenance(ctx, r.Db.Pool, `analyze issues`); err != nil {
 		t.Fatal(err)
 	}
+	advance("prepare listing statements and rows")
 	everyProject, oneProject := []string{"issues_rank_order", "issues_rank_list_order"}, []string{"issues_project_rank_order"}
 	var v1Pages []string
 	for _, texts := range []api.ListingTextsForTest{api.RankListingsV1ForTest, api.RankProjectListingsV1ForTest} {
@@ -89,9 +122,20 @@ func testCrossRankScalePlan(t *testing.T) {
 		{"/api/v2/issues?sort=rank&route_status=unknown&limit=250", everyProject},
 	} {
 		t.Run(strings.TrimPrefix(row.target, "/api/"), func(t *testing.T) {
+			advance(row.target + " launch request")
 			requestCtx, cancel := context.WithTimeout(ctx, time.Minute)
-			defer cancel()
-			response := requireCrossRank(t, row.target, r.Send(requestCtx, row.target, http.MethodGet, row.target, nil), http.StatusOK)
+			defer func() {
+				advance(row.target + " finish row")
+				cancel()
+				advance("between rows and test exit")
+			}()
+			if end, ok := testwait.GiveUpAt(t); ok {
+				t.Logf("rank profile %q testwait budget before request: %s", row.target, time.Until(end))
+			}
+			answer := r.Send(requestCtx, row.target, http.MethodGet, row.target, nil)
+			advance(row.target + " wait for HTTP reply or deadline")
+			response := requireCrossRank(t, row.target, answer, http.StatusOK)
+			advance(row.target + " decode reply and find page statement")
 			if rows, _ := crossRankListed(t, response); len(rows) != scalePlanPage {
 				t.Fatalf("%s listed %d rows, want a page of %d", row.target, len(rows), scalePlanPage)
 			}
@@ -108,9 +152,14 @@ func testCrossRankScalePlan(t *testing.T) {
 			if slices.Contains(v1Pages, page.SQL) {
 				within = ""
 			}
+			advance(row.target + " read custom plan")
 			custom := explaintest.AnalyzedPlanUnder(t, ctx, r.Db.Pool, page.SQL, nil, page.Args...)
+			advance(row.target + " check custom plan")
 			requireRankPagePlan(t, "the plan for the request's values", custom, row.indexes, within, true)
-			requireRankPagePlan(t, "the generic plan", genericPlanOf(t, ctx, r, page.SQL), row.indexes, within, false)
+			advance(row.target + " read generic plan")
+			generic := genericPlanOf(t, ctx, r, page.SQL)
+			advance(row.target + " check generic plan")
+			requireRankPagePlan(t, "the generic plan", generic, row.indexes, within, false)
 		})
 	}
 }
