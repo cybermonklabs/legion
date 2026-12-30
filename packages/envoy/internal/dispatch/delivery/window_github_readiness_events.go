@@ -438,6 +438,11 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		if err := recordReadinessPolicy(ctx, tx, source); err != nil {
 			return err
 		}
+		if err := refreshWindowRepositoryRules(ctx, tx, source.repo); err != nil {
+			return err
+		}
+	case windowRulesReadKind:
+		kind = "policy"
 	case "status":
 		if err := lockReadinessPolicyShared(ctx, tx, source.repo); err != nil {
 			return err

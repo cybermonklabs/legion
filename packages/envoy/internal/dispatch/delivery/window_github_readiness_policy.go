@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -30,14 +28,13 @@ type windowReadinessPolicy struct {
 	githubapp.BranchRulesetSnapshot
 }
 
+// recordReadinessPolicy writes the ruleset of a repository_ruleset event (rulesetWitness) into the
+// repository's copy of its rulesets, over an earlier revision. A deletion always replaces it. A
+// witness of the same revision replaces it only where it carries the ruleset, not its id alone.
 func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) error {
-	witness := source.readinessPolicy
-	if witness == nil {
-		id, _ := strconv.ParseInt(source.p["ruleset_id"], 10, 64)
-		witness = &windowReadinessPolicy{Action: source.p["action"], BranchRulesetSnapshot: githubapp.BranchRulesetSnapshot{ID: id}}
-		if at := envelopeTime(source.p["ruleset_updated_at"]); at != nil {
-			witness.UpdatedAt = *at
-		}
+	witness := rulesetWitness(source)
+	if witness.ID <= 0 {
+		return fmt.Errorf("%w: a ruleset delivery names no ruleset", errWindowMalformed)
 	}
 	if err := lockReadinessPolicy(ctx, tx, source.repo); err != nil {
 		return err
@@ -45,62 +42,11 @@ func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) 
 	_, err := tx.Exec(ctx, `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
 		values ($1, $2, clock_timestamp(), $3)
 		on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at, witness = excluded.witness
-		where (merge_window_readiness_policy_fences.witness->>'updated_at')::timestamptz <= (excluded.witness->>'updated_at')::timestamptz
-			or excluded.witness->>'action' = 'deleted'`, source.repo, witness.ID, witness)
+		where excluded.witness->>'action' = 'deleted'
+			or (merge_window_readiness_policy_fences.witness->>'updated_at')::timestamptz < (excluded.witness->>'updated_at')::timestamptz
+			or (merge_window_readiness_policy_fences.witness->>'updated_at')::timestamptz = (excluded.witness->>'updated_at')::timestamptz
+				and coalesce(excluded.witness->>'enforcement', '') <> ''`, source.repo, witness.ID, witness)
 	return err
-}
-
-func (r *WindowReconcile) readReadinessPolicies(ctx context.Context, repo string) ([]windowReadinessPolicy, time.Time, error) {
-	rows, err := r.pool.Query(ctx, `select witness, recorded_at from merge_window_readiness_policy_fences where repo = $1`, repo)
-	if err != nil {
-		return nil, time.Time{}, err
-	}
-	defer rows.Close()
-	var policies []windowReadinessPolicy
-	var policyAt time.Time
-	for rows.Next() {
-		var witness windowReadinessPolicy
-		var at time.Time
-		if err := rows.Scan(&witness, &at); err != nil {
-			return nil, time.Time{}, err
-		}
-		policies = append(policies, witness)
-		if at.After(policyAt) {
-			policyAt = at
-		}
-	}
-	return policies, policyAt, rows.Err()
-}
-
-func (p windowReadinessPolicy) matches(branch string, effective []githubapp.BranchRuleEvidence) bool {
-	if p.ID <= 0 {
-		return false
-	}
-	if p.Action == "deleted" || p.Enforcement == "disabled" || p.Enforcement == "evaluate" {
-		return len(effective) == 0
-	}
-	if p.Enforcement != "active" || p.Rules == nil {
-		return false
-	}
-	if ref := p.Conditions.RefName; ref != nil {
-		condition := *ref
-		if condition.Include == nil {
-			condition.Include = []string{"~ALL"}
-		}
-		applies, err := condition.MatchesBranch(branch, true)
-		if err != nil {
-			return false
-		}
-		if !applies {
-			return len(effective) == 0
-		}
-	}
-	if len(effective) != len(p.Rules) {
-		return false
-	}
-	want := readinessRuleValues(p.Rules)
-	got := readinessRuleValues(effective)
-	return want != nil && got != nil && slices.Equal(want, got)
 }
 
 func readinessRuleValues(rules []githubapp.BranchRuleEvidence) []string {
@@ -125,27 +71,4 @@ func readinessRuleValues(rules []githubapp.BranchRuleEvidence) []string {
 	}
 	slices.Sort(values)
 	return values
-}
-
-func (r *WindowReconcile) verifyReadinessPolicies(ctx context.Context, repo windowRepo, rules windowRulesRead,
-	policies []windowReadinessPolicy) error {
-	for _, p := range policies {
-		actual := rules.byRuleset[p.ID]
-		if p.matches(rules.branch, actual) {
-			continue
-		}
-		if p.ID > 0 && p.Action != "deleted" && p.Rules == nil && !p.UpdatedAt.IsZero() {
-			token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
-			if err != nil {
-				return err
-			}
-			snapshot, err := r.github.BranchRuleset(ctx, token, repo.owner, repo.name, p.ID)
-			if err == nil && !snapshot.UpdatedAt.Before(p.UpdatedAt) &&
-				(windowReadinessPolicy{BranchRulesetSnapshot: snapshot}).matches(rules.branch, actual) {
-				continue
-			}
-		}
-		return fmt.Errorf("effective branch rules do not show the delivered policy of ruleset %d", p.ID)
-	}
-	return nil
 }

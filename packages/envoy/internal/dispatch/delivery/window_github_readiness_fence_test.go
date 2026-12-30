@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/webhooktest"
 )
@@ -199,34 +198,33 @@ func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *test
 	}
 }
 
-// TestReadinessFenceMatchesRulesetPatterns checks when the window can verify
-// a ruleset's contribution to the effective branch rules.
-func TestReadinessFenceMatchesRulesetPatterns(t *testing.T) {
+// TestTheCopyAppliesRulesetPatterns checks which branches the copy of the rulesets has a ruleset
+// apply to, and that a pattern it does not know is an error, not a miss.
+func TestTheCopyAppliesRulesetPatterns(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, branch, condition string
-		effective, verified     bool
+		applies, unknown        bool
 	}{
-		{"known-exclusion", "main", `"include":["~ALL"],"exclude":["refs/heads/main"]`, false, true},
-		{"known-non-match", "main", `"include":["refs/heads/release"],"exclude":["refs/heads/other"]`, false, true},
-		{"unknown-exclusion", "main", `"include":["refs/heads/release"],"exclude":["refs/heads/["]`, false, false},
-		{"unknown-inclusion", "main", `"include":["refs/heads/["],"exclude":["refs/heads/main"]`, false, false},
-		{"unknown-after-match", "main", `"include":["~ALL","~UNKNOWN"]`, true, false},
-		{"missing-includes", "main", `"exclude":["refs/heads/release"]`, false, false},
-		{"null-includes", "main", `"include":null,"exclude":["refs/heads/release"]`, false, false},
-		{"missing-includes-matching-rules", "main", `"exclude":["refs/heads/release"]`, true, true},
-		{"empty-includes", "main", `"include":[],"exclude":["refs/heads/release"]`, false, true},
-		{"missing-includes-known-exclusion", "main", `"exclude":["refs/heads/main"]`, false, true},
-		{"globstar", "qa/a/b", `"include":["refs/heads/qa/**/*"]`, true, true},
-		{"single-star", "qa/a/b", `"include":["refs/heads/qa/*"]`, false, true},
-		{"slash-in-set", "main", `"include":["refs/heads/[m/]ain"]`, true, true},
-		{"inner-bracket", "main", `"include":["refs/heads/[m[^]ain"]`, true, true},
-		{"leading-bracket-match", "main", `"include":["refs/heads/[]m]ain"]`, true, true},
-		{"leading-bracket-non-match", "xain", `"include":["refs/heads/[]m]ain"]`, false, true},
-		{"negated-leading-bracket-match", "!]topic", `"include":["refs/heads/[!]]*"]`, true, true},
-		{"negated-leading-bracket-non-match", "]topic", `"include":["refs/heads/[!]]*"]`, false, true},
-		{"unicode-star-does-not-split-a-rune", "€", `"include":["refs/heads/*??"]`, false, true},
-		{"unicode-two-runes", "€a", `"include":["refs/heads/*??"]`, true, true},
+		{"known-exclusion", "main", `"include":["~ALL"],"exclude":["refs/heads/main"]`, false, false},
+		{"known-non-match", "main", `"include":["refs/heads/release"],"exclude":["refs/heads/other"]`, false, false},
+		{"unknown-exclusion", "main", `"include":["refs/heads/release"],"exclude":["refs/heads/["]`, false, true},
+		{"unknown-inclusion", "main", `"include":["refs/heads/["],"exclude":["refs/heads/main"]`, false, true},
+		{"unknown-after-match", "main", `"include":["~ALL","~UNKNOWN"]`, false, true},
+		{"missing-includes", "main", `"exclude":["refs/heads/release"]`, true, false},
+		{"null-includes", "main", `"include":null,"exclude":["refs/heads/release"]`, true, false},
+		{"empty-includes", "main", `"include":[],"exclude":["refs/heads/release"]`, false, false},
+		{"missing-includes-known-exclusion", "main", `"exclude":["refs/heads/main"]`, false, false},
+		{"globstar", "qa/a/b", `"include":["refs/heads/qa/**/*"]`, true, false},
+		{"single-star", "qa/a/b", `"include":["refs/heads/qa/*"]`, false, false},
+		{"slash-in-set", "main", `"include":["refs/heads/[m/]ain"]`, true, false},
+		{"inner-bracket", "main", `"include":["refs/heads/[m[^]ain"]`, true, false},
+		{"leading-bracket-match", "main", `"include":["refs/heads/[]m]ain"]`, true, false},
+		{"leading-bracket-non-match", "xain", `"include":["refs/heads/[]m]ain"]`, false, false},
+		{"negated-leading-bracket-match", "!]topic", `"include":["refs/heads/[!]]*"]`, true, false},
+		{"negated-leading-bracket-non-match", "]topic", `"include":["refs/heads/[!]]*"]`, false, false},
+		{"unicode-star-does-not-split-a-rune", "€", `"include":["refs/heads/*??"]`, false, false},
+		{"unicode-two-runes", "€a", `"include":["refs/heads/*??"]`, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var policy windowReadinessPolicy
@@ -235,12 +233,9 @@ func TestReadinessFenceMatchesRulesetPatterns(t *testing.T) {
 			if err := json.Unmarshal([]byte(body), &policy); err != nil {
 				t.Fatal(err)
 			}
-			var effective []githubapp.BranchRuleEvidence
-			if tc.effective {
-				effective = []githubapp.BranchRuleEvidence{{Type: "required_status_checks"}}
-			}
-			if got := policy.matches(tc.branch, effective); got != tc.verified {
-				t.Errorf("verified = %t, want %t", got, tc.verified)
+			applies, err := policy.Enforces(tc.branch, true)
+			if (err != nil) != tc.unknown || err == nil && applies != tc.applies {
+				t.Errorf("Enforces = %t, %v; want %t, unknown %t", applies, err, tc.applies, tc.unknown)
 			}
 		})
 	}

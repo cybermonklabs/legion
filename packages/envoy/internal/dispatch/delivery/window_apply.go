@@ -352,6 +352,9 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	if claimed, err := effectClaimed(ctx, in.pool, effectMergeWindow); err == nil && claimed {
 		return nil
 	}
+	if source.p["kind"] == "policy" {
+		source = in.fillRulesetWitness(ctx, source)
+	}
 	queueAt := windowQueueMoveAt(ctx, in.github, in.windowLog(), source)
 	return applyWindowSource(ctx, in.pool, in.windowCI, in.windowLog(), source, queueAt)
 }
