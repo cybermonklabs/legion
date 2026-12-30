@@ -62,6 +62,12 @@ var GoingCLIOnlyForTest = GoingCLIOnly
 
 func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
 
+func GoingAnswerTextForTest(field string) bool { return goingAnswerText[field] }
+
+func GoingAnswerReferenceForTest(field string) bool { return goingAnswerReferences[field] }
+
+var GoingIdentityNamesForTest = goingIdentityNames
+
 type GoingAnswerItemsFieldsForTest struct {
 	Ctx    context.Context
 	Q      Queryer

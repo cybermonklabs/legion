@@ -67,18 +67,19 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 }
 
 func (w *changeWork) noteRead(ctx context.Context, reader model.Actor, before model.Viewer, path string, query url.Values, answer []byte) error {
-	answered := goingNamesIn(string(answer))
+	answered, returned := goingNamesIn(string(answer)), goingIdentityNames(path, answer)
 	seen, mentioned, err := w.a.S.namesSeen(ctx, reader, append(goingNamesIn(query.Encode()), answered...), before)
 	if err != nil {
 		return err
 	}
 	mentioned = slices.DeleteFunc(mentioned, func(name string) bool {
 		_, found := slices.BinarySearch(answered, name)
-		return !found
+		_, identity := slices.BinarySearch(returned, name)
+		return !found || identity
 	})
 	w.reading.Lock()
 	defer w.reading.Unlock()
-	w.unkept = append(append(w.unkept, goingNamesIn(path)...), seen...)
+	w.unkept = append(append(append(w.unkept, goingNamesIn(path)...), returned...), seen...)
 	w.unmentioned = append(w.unmentioned, mentioned...)
 	return nil
 }

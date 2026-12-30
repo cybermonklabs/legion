@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"regexp"
@@ -91,6 +92,65 @@ const goingRunMentionedNames = `select coalesce(string_agg(distinct named[1], ' 
 
 func goingNamesIn(text string) []string {
 	names := append(goingWordsKey.FindAllString(text, -1), goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(text, " "), -1)...)
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+var goingAnswerText = map[string]bool{"title": true, "name": true, "body": true, "question": true, "snippet": true,
+	"markdown": true, "text": true, "label": true, "labels": true, "quote": true}
+
+var goingAnswerReferences = map[string]bool{"blocked_by": true, "needs": true}
+
+const goingProjectList = "/api/v2/projects"
+
+func goingNameWhole(value string) bool {
+	return value != "" && (text.IsIssueKey(value) || goingWordsProject.FindString(value) == value)
+}
+
+func goingIdentityNames(path string, answer []byte) []string {
+	if path == goingProjectList {
+		return nil
+	}
+	type container struct {
+		object, wantKey bool
+		field           string
+	}
+	var open []container
+	var names []string
+	decoder := json.NewDecoder(bytes.NewReader(answer))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			break
+		}
+		top := len(open) - 1
+		if delim, isDelim := token.(json.Delim); isDelim {
+			if delim == '{' || delim == '[' {
+				field := ""
+				if top >= 0 {
+					field = open[top].field
+				}
+				open = append(open, container{object: delim == '{', wantKey: delim == '{', field: field})
+				continue
+			}
+			open = open[:top]
+			if top > 0 && open[top-1].object {
+				open[top-1].wantKey = true
+			}
+			continue
+		}
+		if top >= 0 && open[top].object && open[top].wantKey {
+			open[top].field, _ = token.(string)
+			open[top].wantKey = false
+			continue
+		}
+		if value, isText := token.(string); isText && (top < 0 || !goingAnswerText[open[top].field] && !goingAnswerReferences[open[top].field]) && goingNameWhole(value) {
+			names = append(names, value)
+		}
+		if top >= 0 && open[top].object {
+			open[top].wantKey = true
+		}
+	}
 	slices.Sort(names)
 	return slices.Compact(names)
 }
