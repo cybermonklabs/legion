@@ -32,7 +32,7 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 		if !ok {
 			return
 		}
-		actor, err := s.RecordedActor(r, caller, human, supplied)
+		actor, _, err := s.ResolveRecordedActor(r, caller, human, supplied)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -67,7 +67,7 @@ func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.Han
 		acting := caller
 		var err error
 		if !CredentialProvesSession(caller) {
-			acting, err = s.BearerSessionActor(r, caller, supplied)
+			acting, _, err = s.ResolveBearerSession(r, caller, supplied)
 		}
 		if err == nil && acting.ID != strings.TrimSpace(r.PathValue(sessionPath)) {
 			s.RefuseCaller(w, r, rule)
@@ -109,7 +109,7 @@ func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) 
 			return
 		}
 		proven := CredentialProvesSession(caller)
-		session, err := s.BearerSessionActor(r, caller, supplied)
+		session, _, err := s.ResolveBearerSession(r, caller, supplied)
 		if proven && err == nil && session.ID == r.PathValue(sessionPath) {
 			next(w, r)
 			return
@@ -157,7 +157,7 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 			if !ok {
 				return
 			}
-			acting, err = s.BearerSessionActor(r, caller, supplied)
+			acting, _, err = s.ResolveBearerSession(r, caller, supplied)
 		}
 		if err == nil && acting.ID != addressed {
 			s.RefuseCaller(w, r, rule)
@@ -170,7 +170,7 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 func (s *Server) gateProjectController(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, CallerKindFactsOf(route.Caller.Kind).Path
 	return func(w http.ResponseWriter, r *http.Request) {
-		writer, err := s.RequestWriter(r, V2Body[ProjectControllerInput](r).Actor)
+		writer, _, err := s.ResolveRequestWriter(r, V2Body[ProjectControllerInput](r).Actor)
 		if err != nil {
 			s.WriteAuthenticationError(w, r, err)
 			return
@@ -223,7 +223,7 @@ func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.Han
 func (s *Server) gateProjectDaemon(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, CallerKindFactsOf(route.Caller.Kind).Path
 	return func(w http.ResponseWriter, r *http.Request) {
-		writer, err := s.RequestWriter(r, nil)
+		writer, _, err := s.ResolveRequestWriter(r, nil)
 		if err != nil {
 			s.WriteAuthenticationError(w, r, err)
 			return
@@ -258,7 +258,7 @@ func (s *Server) gateProjectDaemon(route ApiRoute, next http.HandlerFunc) http.H
 func (s *Server) gateRunReport(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, CallerKindFactsOf(route.Caller.Kind).Path
 	return func(w http.ResponseWriter, r *http.Request) {
-		writer, err := s.RequestWriter(r, nil)
+		writer, _, err := s.ResolveRequestWriter(r, nil)
 		if err != nil {
 			s.WriteAuthenticationError(w, r, err)
 			return
