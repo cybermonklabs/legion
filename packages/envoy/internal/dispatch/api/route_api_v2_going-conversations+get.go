@@ -2,13 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/going-conversations", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight: sightOwn,
-		Read:  readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/going-conversations", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOwnForAPI,
+		Read:  core.ReadNoHistory,
 		Description: "The caller's own command-bar conversations, the one whose last turn was saved most recently first. " +
 			"Each is kept for 7 days after its last saved turn (kept_until), and Undo of its changes is offered as long. " +
 			"An item has the first run's words as its title, the page and item it was asked on (context), the state of " +
@@ -19,11 +21,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"conversations whose newest run waits for the caller on its plan, one for each command-bar plan of the " +
 			"caller's Inbox. Another person's conversations are never listed. limit 1 to 200 (default 50) and offset; " +
 			"{items, total, limit, offset}.",
-		Handler:  s.listGoingConversations,
-		Resource: "going-conversations", Kind: kindCollection,
+		Handler:  (&server{Server: s}).listGoingConversations,
+		Resource: "going-conversations", Kind: core.KindCollectionForAPI,
 		Query:    goingConversationsQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[goingConversation]{}},
-		List:     listBounds{Default: defaultListLimit, Max: maxListLimit},
-		Refusals: listRefusals(),
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[goingConversation]{}},
+		List:     core.ListBoundsForAPI{Default: core.DefaultListLimitForAPI, Max: core.MaxListLimitForAPI},
+		Refusals: core.ListRefusals(),
 	}
 })

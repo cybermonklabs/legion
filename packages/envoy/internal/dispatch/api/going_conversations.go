@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -53,13 +54,13 @@ type goingConversationFrame struct {
 }
 
 type goingConversationsQuery struct {
-	pageQuery
-	State string `query:"state" enum:"waiting"`
+	core.PageQuery `dispatch:"private"`
+	State          string `query:"state" enum:"waiting"`
 }
 
 func (s *server) goingConversationOf(c goingrun.Conversation) goingConversation {
-	title, _ := refs.FirstLine(c.Words, s.deps.Origins)
-	latestTitle, _ := refs.FirstLine(c.Latest.Words, s.deps.Origins)
+	title, _ := refs.FirstLine(c.Words, s.Deps.Origins)
+	latestTitle, _ := refs.FirstLine(c.Latest.Words, s.Deps.Origins)
 	state := c.Latest.State
 	if state == "queued" {
 		state = "working"
@@ -70,22 +71,22 @@ func (s *server) goingConversationOf(c goingrun.Conversation) goingConversation 
 }
 
 func (s *server) listGoingConversations(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.actingPerson(w, r)
+	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	query := v2Query[goingConversationsQuery](r)
-	listed, total, err := goingrun.ConversationsOf(r.Context(), s.deps.Store.Pool, model.CanonicalLogin(caller.ID),
+	query := core.V2Query[goingConversationsQuery](r)
+	listed, total, err := goingrun.ConversationsOf(r.Context(), s.Deps.Store.Pool, model.CanonicalLogin(caller.ID),
 		query.State == "waiting", query.Limit, query.Offset)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	items := make([]goingConversation, len(listed))
 	for index, c := range listed {
 		items[index] = s.goingConversationOf(c)
 	}
-	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query.PageQuery))
 }
 
 func (s *server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +94,7 @@ func (s *server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx, pool := r.Context(), s.deps.Store.Pool
+	ctx, pool := r.Context(), s.Deps.Store.Pool
 	login := model.CanonicalLogin(caller.ID)
 	conversation, turns, err := goingrun.ConversationOf(ctx, pool, id, login)
 	switch {
@@ -101,12 +102,12 @@ func (s *server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
 		writeGoingRunNotFound(w, r)
 		return
 	case err != nil:
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader, err := s.goingPlanReader(ctx, pool, caller)
+	reader, err := s.GoingPlanReader(ctx, pool, caller)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	read := goingConversationRead{goingConversation: s.goingConversationOf(conversation), Turns: make([]goingConversationTurn, len(turns))}
@@ -117,8 +118,8 @@ func (s *server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
 			shown.Frames[at] = goingConversationFrame{Sequence: frame.Sequence, Name: frame.Name, Data: frame.Data}
 		}
 		if shown.Plan, err = goingplan.PlanOf(ctx, pool, turn.ID, login); err == nil && shown.Plan != nil {
-			if err = reader.release(ctx, shown.Plan); err == nil {
-				err = reader.tell(ctx, shown.Plan)
+			if err = reader.ReleaseForAPI(ctx, shown.Plan); err == nil {
+				err = reader.TellForAPI(ctx, shown.Plan)
 			}
 			var refused goingplan.Refusal
 			if errors.As(err, &refused) {
@@ -129,10 +130,10 @@ func (s *server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
 			shown.Undoable, err = goingplan.UndoOf(ctx, pool, turn.ID)
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		read.Turns[index] = shown
 	}
-	WriteJSON(w, http.StatusOK, read)
+	core.WriteJSON(w, http.StatusOK, read)
 }
