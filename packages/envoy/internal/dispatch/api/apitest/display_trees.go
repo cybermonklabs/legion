@@ -16,6 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+const (
+	TaskFormTask = "- [x] <!-- -->\n  # KEEP\n"
+	TaskFormHead = TaskFormTask + "\n"
+)
+
 func TreesRequest(t *testing.T, handler http.Handler, target string, trees bool) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -292,4 +297,26 @@ func RequireTreeKeepsTheFooter(t *testing.T, what, want string, tree json.RawMes
 		}
 	}
 	t.Errorf("%s holds no %q, want %s:\n\t%s", what, BodyTreeFooter, want, tree)
+}
+
+type DrawnNode struct {
+	Type    string         `json:"type"`
+	Attrs   map[string]any `json:"attrs"`
+	Content []DrawnNode    `json:"content"`
+}
+
+func DrawnTask(node DrawnNode) (*DrawnNode, bool) {
+	var task *DrawnNode
+	html := node.Type == "html"
+	if _, boxed := node.Attrs["checked"].(bool); node.Type == "list_item" && boxed {
+		task = &node
+	}
+	for _, child := range node.Content {
+		held, holds := DrawnTask(child)
+		if task == nil {
+			task = held
+		}
+		html = html || holds
+	}
+	return task, html
 }

@@ -154,6 +154,8 @@ const ProjectDocumentReferencesSQLForTest = projectDocumentReferencesSQL
 
 type ProjectResolverForTest = ProjectResolver
 
+var ProofStoreFaultForTest = proofStoreFault
+
 var QueueOwnAgentReplyRootLockForTest = queueOwnAgentReplyRootLock
 
 var ReadJSONBodyForTest = ReadJSONBody
