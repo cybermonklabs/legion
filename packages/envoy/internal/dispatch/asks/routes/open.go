@@ -40,6 +40,7 @@ type CreateAskInput struct {
 	Urgency  string             `json:"urgency"`
 	Anchor   *model.AnchorInput `json:"anchor"`
 	AskedOf  *string            `json:"asked_of" description:"A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask."`
+	Under    *string            `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a message, a requirement or a check of the issue, a rejected requirement or check included."`
 	Actor    *model.Actor       `json:"actor"`
 }
 
@@ -54,7 +55,7 @@ func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner) {
 		return
 	}
 	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(displaymodel.AskMentionResponse{
-		ShapedAsk: h.shaped(r, opened.Ask), People: opened.People,
+		ShapedAsk: h.shaped(r, opened.Ask), People: opened.People, Under: opened.Under,
 	}, opened.Advice, suggestions))
 }
 
@@ -71,7 +72,7 @@ func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, i
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(row, opened.Advice, suggestions))
+	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(displaymodel.AskCreatedV2{AskWriteV2: row, Under: opened.Under}, opened.Advice, suggestions))
 }
 
 func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, read asking.ReadBack) (asking.Written, *displaymodel.Suggestions, bool) {
@@ -100,6 +101,16 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 		}
 		ask.AskedOf = &login
 	}
+	if input.Under != nil {
+		if err := refuseUnderBeside(owner, input); err != nil {
+			return refused(err)
+		}
+		reader, err := h.Kit.UnderReader(r)
+		if err != nil {
+			return refused(err)
+		}
+		ask.Under = &asking.Under{Address: *input.Under, Reader: reader}
+	}
 	if owner.Missing != nil {
 		if err := owner.Missing(r.Context()); err != nil {
 			return refused(err)
@@ -112,6 +123,19 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	committed := h.Clock.Now()
 	h.Kit.Wrote(r.Context(), opened.Ask.ID, texttrees.AskWrittenTexts(nil, opened.Ask.Question, opened.Ask.Options), opened.Events...)
 	return opened, offered(opened.Ask, committed), true
+}
+
+// refuseUnderBeside refuses an under that the owner or another member of the input leaves no place for:
+// an ask on a document stands in no tree, and an anchor already says where the ask stands.
+func refuseUnderBeside(owner Owner, input CreateAskInput) error {
+	switch {
+	case owner.IssueKey == nil:
+		return apicode.Refuse(apicode.InvalidAsk,
+			"under places an ask in its issue's conversation tree, and an ask on a project document stands in no tree: send it without under")
+	case input.Anchor != nil:
+		return apicode.Refuse(apicode.InvalidAsk, "under and anchor each say where the ask stands: send one of them")
+	}
+	return nil
 }
 
 // NewAskOf is the ask that a request opens, or why its form is refused. questionSent is false for a

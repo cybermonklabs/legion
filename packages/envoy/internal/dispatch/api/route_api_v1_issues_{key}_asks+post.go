@@ -24,7 +24,7 @@ var routePostV1IssuesKeyAsks = core.DeclareRoute(core.RouteDecl{
 		"An unknown asked_of email is 400 ASSIGNEE_NOT_ALLOWED and creates nothing. An explicitly named " +
 		"recipient remains selected even if they were the issue's assignee at creation and the issue is " +
 		"later reassigned. The create response names the recipient in waiting_on_person, and the " +
-		"ask.opened event records asked_of.",
+		"ask.opened event records asked_of. under names the node of the issue's conversation tree the ask is written under: the issue itself, dispatch://KEY, or the dispatch:// address of an ask, a comment, a message, a requirement or a check of the issue, a rejected requirement or check included; the ask then stands under it by one part_of, and the answer and the ask.opened event repeat its canonical address in under.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).openIssueAsk(arg0, arg1)
 	},

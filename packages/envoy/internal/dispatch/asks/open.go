@@ -35,6 +35,8 @@ type New struct {
 	Anchor   *model.Anchor
 	Approval *model.AskApproval
 	Block    *Block
+	// Under is the node of the issue's conversation tree that the ask is written under, or nil.
+	Under *Under
 
 	// Project is whose people may see the ask in the graph. Without one, the ask's owner says who.
 	Project string
@@ -47,6 +49,12 @@ type New struct {
 type Block struct {
 	ID       string
 	Document model.AskBlockArtifact
+}
+
+// Under is a node of an issue's conversation tree that a new ask stands under, by one part_of:
+// its kind, its id and its canonical dispatch:// address, which the ask.opened event names.
+type Under struct {
+	Kind, ID, Address string
 }
 
 // NewFor starts a new ask of the issue, or else of the document, with an id, the transaction's
@@ -124,6 +132,9 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 	}
 	nodes, facts, marked := graphstore.AskFacts(ask.ID, project, parties, ask.Author, ask.CreatedAt, graphstore.NoEvent, places)
 	nodes[0] = graphstore.Created(nodes[0])
+	if new.Under != nil {
+		facts = append(facts, graphstore.PlacedUnder(graphstore.KindAsk, ask.ID, new.Under.Kind, new.Under.ID, ask.Author, ask.CreatedAt, graphstore.NoEvent))
+	}
 	node := graphstore.PlanUncaused(nodes, facts)
 	nodeKind, nodeAddress := graphstore.AskRowNode(ask.ID, marked)
 	row, err := newAskRow(ask)
@@ -161,7 +172,11 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 	}
 	scope := refs.AskScopeOf(ask, new.Spec)
 	u.open(ask, scope, marked)
-	return ask, u.handOut(ask, "ask.opened", ask.Author, model.NewAskEventPayload(ask, changes, scope), Event{
+	payload := model.NewAskEventPayload(ask, changes, scope)
+	if new.Under != nil {
+		payload.Under = new.Under.Address
+	}
+	return ask, u.handOut(ask, "ask.opened", ask.Author, payload, Event{
 		logins: events.ThreadLoginsOf(ask.ID), stamps: true, facts: []*graphstore.Uncaused{&node, &following},
 	}), nil
 }

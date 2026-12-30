@@ -18,6 +18,15 @@ type NewAsk struct {
 	Multiple                bool
 	AskedOf                 *string
 	Quote                   *model.AnchorInput
+	// Under is the node of the issue's conversation tree that the ask is written under, or nil.
+	Under *Under
+}
+
+// Under is the dispatch:// address that a new ask names as the node it is written under, and the
+// reader whose sight judges it: an address of a node that reader may not read names nothing.
+type Under struct {
+	Address string
+	Reader  model.Actor
 }
 
 // Quoted is the anchor of a new ask, or nothing where the ask quotes nothing. VersionEvent
@@ -42,6 +51,11 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		opening, err := asks.NewFor(ctx, ledger.Asks, ask.Owner.IssueKey, ask.Owner.ArtifactID)
 		if err != nil {
 			return err
+		}
+		if ask.Under != nil && ask.Owner.IssueKey != nil {
+			if opening.Under, err = a.Server.PlaceUnder(ctx, tx, *ask.Owner.IssueKey, *ask.Under); err != nil {
+				return err
+			}
 		}
 		if read == nil {
 			waiting := asks.Ask{IssueKey: ask.Owner.IssueKey, ArtifactID: ask.Owner.ArtifactID, AskedOf: ask.AskedOf}
@@ -70,6 +84,9 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 			return err
 		}
 		written.Ask = opened
+		if opening.Under != nil {
+			written.Under = opening.Under.Address
+		}
 		if quoted.VersionEvent != nil {
 			version, err := quoted.VersionEvent()
 			if err != nil {

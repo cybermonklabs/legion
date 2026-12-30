@@ -55,6 +55,14 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 	return lock, err
 }
 
+func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, under asking.Under) (*asks.Under, error) {
+	place, err := askUnderPlace(ctx, tx, under.Reader, issue, &under.Address)
+	if err != nil || place == nil {
+		return nil, err
+	}
+	return &asks.Under{Kind: place.kind, ID: place.id, Address: place.ref}, nil
+}
+
 func (s askServer) RefuseDeleted(document *asks.Document) error {
 	switch {
 	case document == nil:

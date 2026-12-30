@@ -662,6 +662,14 @@ func issueKeyBodyRows() []issueKeyRow {
 			answered("POST /api/"+version+"/delivery-rank", "issues[]", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"issues": []any{"$"}})),
 			answered("POST /api/"+version+"/search-records/{id}/opened-hits", "id", http.StatusConflict, "OPENED_HIT_NOT_AT_RANK", fromStep("", noProject),
 				setting(map[string]any{"kind": "issue", "id": "$"})),
+			answered("POST /api/"+version+"/issues/{key}/asks", "under", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/issues/{key}/comments", "under", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/asks", "under", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
+				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/comments", "under", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
+				setting(map[string]any{"under": "dispatch://$"})),
 		)
 	}
 	for _, route := range []string{"POST /api/v1/projects/{key}/related", "POST /api/v2/projects/{key}/related-searches"} {
@@ -910,6 +918,7 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 		name    string
 		repeats int
 		writes  []string
+		before  func(*testing.T)
 		send    func(*testing.T)
 		want    []string
 	}{
@@ -920,6 +929,12 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 				t.Fatalf("read %s: status=%d body=%s", issue.Key, read.Code, read.Body.String())
 			}
 		}},
+		{name: "a drain of the search queue row that a write before the window left",
+			before: plant(`insert into search_items_queue (kind, item_id) values ('issue', $1)`, issue.Key),
+			send: func(t *testing.T) {
+				t.Helper()
+				apitest.DrainSearchItems(t, context.Background(), database)
+			}},
 		{name: "a written row without the key", send: plant(`insert into refs (from_kind, from_id, to_kind, to_id)
 			values ('plant', gen_random_uuid()::text, 'issue', 'NONE-1')`), want: []string{"changed table refs"}},
 		{name: "a claim token outside the tables it writes", send: event(claim), want: []string{"changed table events", "events.payload = "}},
@@ -949,6 +964,9 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 	} {
 		t.Run(window.name, func(t *testing.T) {
 			for range max(window.repeats, 1) {
+				if window.before != nil {
+					window.before(t)
+				}
 				opened := openKeyWindow(t, key, window.writes, tour.Served)
 				window.send(t)
 				found, _ := opened.Problems(t, nil, "", "")
@@ -974,6 +992,7 @@ func openKeyWindow(t *testing.T, key string, writes []string, served *api.Server
 	if queued := window.drain(t); queued != "" {
 		t.Fatalf("before the window opened, %s", queued)
 	}
+	apitest.DrainSearchItems(t, context.Background(), window.database)
 	window.before = readWindowState(t, window.database)
 	window.named = window.key.Values(t, window.database, writes)
 	return window
