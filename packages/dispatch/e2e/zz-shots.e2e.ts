@@ -16,14 +16,16 @@ const two = [
   { machine: "build-2", session: "ses-2", title: "Fix import" },
 ];
 const ten = Array.from({ length: 10 }, (_, at) => ({ machine: `build-${at}`, session: `ses-${at}`, title: `Sort numbers ${at}` }));
-for (const [name, viewport] of [
-  ["1440", { height: 900, width: 1440 }],
-  ["390", { height: 844, width: 390 }],
+for (const [name, viewport, colorScheme] of [
+  ["1440", { height: 900, width: 1440 }, "light"],
+  ["390", { height: 844, width: 390 }, "light"],
+  ["1440-dark", { height: 900, width: 1440 }, "dark"],
+  ["390-dark", { height: 844, width: 390 }, "dark"],
 ] as const) {
   test(`shots at ${name}`, async ({ browser }, testInfo) => {
     test.setTimeout(240_000);
     await (await asUser(browser, "grace@example.com")).close();
-    const context = await asUser(browser, OWNER, { deviceScaleFactor: 2, hasTouch: name === "390", viewport });
+    const context = await asUser(browser, OWNER, { colorScheme, deviceScaleFactor: 2, hasTouch: viewport.width === 390, viewport });
     await createProject({ key: "ACME", name: "Acme" }, { login: OWNER });
     await putProjectAccessPerson("ACME", "grace@example.com", { login: OWNER });
     const issue = await createIssue({ project: "ACME", title: "Fix the sorter" });
@@ -87,7 +89,7 @@ for (const [name, viewport] of [
     await at("7-issues-tab", going("Envoy"), "/projects/ACME/issues");
     await expect(page.getByText("Going private", { exact: true })).toBeVisible();
     await shot("7-issues-tab");
-    if (name === "390") {
+    if (viewport.width === 390) {
       await createProject({ key: "LONGPROJEC", name: "A long key" }, { login: OWNER });
       const long = await createIssue({ project: "LONGPROJEC", title: "Fix the sorter" });
       await page.route("**/api/v2/projects/LONGPROJEC/access", async (route) => {
@@ -101,9 +103,9 @@ for (const [name, viewport] of [
         await header.locator("code").evaluate((code) => {
           code.textContent = "LONGPROJEC-12345";
         });
-        await page.screenshot({ path: testInfo.outputPath(`${width}-8-long-key.png`) });
+        await page.screenshot({ path: testInfo.outputPath(`${name.replace("390", String(width))}-8-long-key.png`) });
         const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-        console.log(`long key at ${width}: ${over} px over`);
+        console.log(`long key at ${width}, ${colorScheme}: ${over} px over`);
       }
       await page.setViewportSize(viewport);
     }
