@@ -40,6 +40,19 @@ func (s *Store) TaskTeamRun(ctx context.Context, issue string) (string, error) {
 	})
 }
 
+// TaskTeamTree reads the tree that the issue of a task team is placed in, or "" where the issue has no
+// task team.
+func (s *Store) TaskTeamTree(ctx context.Context, issue string) (string, error) {
+	return ReadOnly(ctx, s.pool, "read the tree of the issue’s task team", func(ctx context.Context, tx pgx.Tx) (string, error) {
+		var tree string
+		err := tx.QueryRow(ctx, `select i.tree from task_issue_custody c join issues i on i.key = c.issue where c.issue = $1`, issue).Scan(&tree)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
+		return tree, err
+	})
+}
+
 // IssueStopSource reads the source of the stop that holds this issue's local work (record.Issue.StoppedBy).
 func (s *Store) IssueStopSource(ctx context.Context, issue string) (string, error) {
 	return ReadIssueStopSource(ctx, s.pool, issue)
@@ -730,9 +743,9 @@ func (s *Store) bindTaskProcess(ctx context.Context, saved SavedTaskLaunch, gene
 		}
 		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = $5, process_locator = coalesce(l.process_locator, $9::jsonb, c.locator)
 			from claims c, task_issue_custody team join issues i on i.key = team.issue
-			where c.token = l.claim_token and c.issue = team.issue and c.generation = $5 and $5 > 0
+			where c.token = l.claim_token and c.issue = team.issue and c.tree = i.tree and c.generation = $5 and $5 > 0
 			  and team.team_run = l.team_run
-			  and (l.issue = team.issue or (c.project = lower(i.project) and c.tree = i.tree
+			  and (l.issue = team.issue or (c.project = lower(i.project)
 			    and i.stopped_by = '' and i.status in ('in_progress', 'testing', 'needs_review', 'retro')
 			    and exists (select 1 from slots where issue = i.key)))
 			  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid

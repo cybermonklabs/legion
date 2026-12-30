@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A child's own task worker now starts in the tree of its root, where the child is placed.
+  Previously it started in a tree named after the child, so the next start for the child ended it
+  as carried from another tree, and the daemon started it again. A task claim an earlier daemon
+  saved in the child's tree now moves to the root's tree before it starts, and a worker no longer
+  starts in a tree its issue left while the launch waited for Dispatch.
+time: 2026-12-30T15:43:09Z
+custom:
+  Issue: INFRA-6469

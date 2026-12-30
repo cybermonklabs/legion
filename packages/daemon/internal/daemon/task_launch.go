@@ -19,9 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) error {
@@ -269,6 +271,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		} else {
 			name = string(podSlot)
 		}
+	} else {
+		placed, err := w.bootStore.TaskTeamTree(ctx, snapshot.Issue)
+		if err != nil || placed == "" {
+			return err
+		}
+		tree = placed
 	}
 	worker, err := claim.AgentToken(w.projectID, issue, claim.Agent(name))
 	if err != nil {
@@ -296,6 +304,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	if exists {
 		defer unpin()
+		if !outsideTask {
+			if err := w.placeTaskClaim(ctx, m, snapshot.Issue, tree); err != nil {
+				return err
+			}
+		}
 		c := m.View().Claim
 		if !found && podPlacement != nil && (c.Locator != nil && c.ProcessEndedAt().IsZero() ||
 			c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil) {
@@ -848,6 +861,26 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		go w.wakeTaskObservation(w.life, snapshot.Issue)
 	}
 	return err
+}
+
+func (w *workflowRuntime) placeTaskClaim(ctx context.Context, m *supervise.Machine, issue, tree string) error {
+	held := m.View().Claim
+	if held.Tree == tree || supervise.ClaimOver(&held) {
+		return nil
+	}
+	still, stopped, err := w.outbox.stopCarried(ctx, m, record.Issue{Key: issue, Tree: tree}, supervise.RequestEnd{})
+	if err != nil {
+		return err
+	}
+	if still != "" {
+		return wait.Errorf("the task launch of %s in tree %s waits for %s to stop", issue, tree, still)
+	}
+	if stopped {
+		if err := w.outbox.wakeTreeCloses(ctx, held.Tree); err != nil {
+			return err
+		}
+	}
+	return m.Retree(ctx, tree)
 }
 
 // takeTaskReadmission has a task launch that reaches the worker take its issue's re-admission, a person's move
