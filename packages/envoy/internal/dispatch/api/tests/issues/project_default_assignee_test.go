@@ -4,11 +4,14 @@ package issues_test
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -215,5 +218,106 @@ func TestPutProjectDefaultAssigneeNamesTheMovedLogins(t *testing.T) {
 	if want := []string{"bob"}; !slices.Equal(namedLogins(t), want) {
 		t.Fatalf("a write naming the person already named has thread_logins %#v, want %#v",
 			namedLogins(t), want)
+	}
+}
+
+// A limited member reads the default assignee of a project only where they may know that person: as its owner, or from
+// an item that they can read, such as an open ask that waits on them. A full member reads each default.
+func TestProjectDefaultAssigneePrivacyForLimitedMembers(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	const (
+		unknownDefault = "hidden.default@example.com"
+		knownDefault   = "known.default@example.com"
+		waitDefault    = "waiting.default@example.com"
+	)
+	for _, email := range []string{unknownDefault, knownDefault, waitDefault} {
+		testserver.SeedMember(t, f.Database, f.Deps, email, string(model.MemberFull), "")
+	}
+	apitest.SeedExec(t, f.Database, "projects with distinct default assignees", `
+		insert into projects (key, name, owner, default_assignee) values
+			('DEFUNK', 'Unknown default', $1, $2),
+			('DEFKNOWN', 'Known default', $3, $3),
+			('DEFWAIT', 'Waiting default', $1, $4),
+			('DEFPRIV', 'Private project', $1, $2)`,
+		apitest.AccessOwner, unknownDefault, knownDefault, waitDefault)
+	apitest.SeedExec(t, f.Database, "the projects' delivery-rank settings", `
+		insert into project_rank_orders (project_key) select key from projects on conflict do nothing`)
+	apitest.SeedExec(t, f.Database, "the limited member's projects", `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		select key, 'person', $1::text, '{"kind":"user","id":"owner@example.com"}'::jsonb from projects where key <> 'DEFPRIV'`, apitest.AccessRestricted)
+	issue := apitest.CreatedIssue(t, "file an unassigned issue in DEFWAIT", f.Send(t, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "DEFWAIT", "title": "Waits on the default", "unassigned": true}, apitest.AccessOwner))
+	apitest.RequireTaken(t, "open an ask that waits on DEFWAIT's default", f.Send(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
+		map[string]any{"question": "Who handles this?"}, apitest.AccessOwner), http.StatusCreated)
+
+	wantDefaults := func(what, login string, want map[string]string) {
+		t.Helper()
+		response := f.Send(t, http.MethodGet, "/api/v2/projects?include=default_assignee", nil, login)
+		apitest.RequireTaken(t, what, response, http.StatusOK)
+		got := map[string]string{}
+		for _, project := range apitest.DecodeBody[core.PageForTest[api.ProjectV2ForTest]](t, response).Items {
+			got[project.Key] = core.DerefForTest(project.DefaultAssignee)
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("%s: default assignees %v, want %v: %s", what, got, want, response.Body)
+		}
+	}
+	limited := map[string]string{"DEFUNK": "", "DEFKNOWN": knownDefault, "DEFWAIT": waitDefault}
+	wantDefaults("every project public, as a limited member", apitest.AccessRestricted, limited)
+	wantDefaults("every project public, as a full member", apitest.AccessFull,
+		map[string]string{"DEFUNK": unknownDefault, "DEFKNOWN": knownDefault, "DEFWAIT": waitDefault, "DEFPRIV": unknownDefault})
+	f.MakePrivate(t, "DEFPRIV")
+	wantDefaults("DEFPRIV private, as a limited member", apitest.AccessRestricted, limited)
+	wantDefaults("DEFPRIV private, as a full member", apitest.AccessFull,
+		map[string]string{"DEFUNK": unknownDefault, "DEFKNOWN": knownDefault, "DEFWAIT": waitDefault})
+}
+
+// An unassigned issue's billing owner is its project's default assignee, so a limited member reads it only where they may
+// know that person. An assignee is named on the issue itself, so everybody who reads the issue reads them here too.
+func TestAnUnassignedIssuesBillingOwnerIsHiddenLikeTheProjectsDefault(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	const (
+		unknownDefault = "hidden.default@example.com"
+		knownDefault   = "known.default@example.com"
+	)
+	for _, email := range []string{unknownDefault, knownDefault} {
+		testserver.SeedMember(t, f.Database, f.Deps, email, string(model.MemberFull), "")
+	}
+	apitest.SeedExec(t, f.Database, "projects with a default that the limited member may and may not know", `
+		insert into projects (key, name, owner, default_assignee) values ('DEFUNK', 'Unknown default', $1, $2), ('DEFKNOWN', 'Known default', $3, $3)`,
+		apitest.AccessOwner, unknownDefault, knownDefault)
+	apitest.SeedExec(t, f.Database, "the projects' delivery-rank settings", `
+		insert into project_rank_orders (project_key) select key from projects on conflict do nothing`)
+	apitest.SeedExec(t, f.Database, "the limited member's projects", `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		select key, 'person', $1::text, '{"kind":"user","id":"owner@example.com"}'::jsonb from projects`, apitest.AccessRestricted)
+	file := func(project string, fields map[string]any) string {
+		t.Helper()
+		fields["project"], fields["title"] = project, "An issue of "+project
+		return apitest.CreatedIssue(t, "file an issue in "+project, f.Send(t, http.MethodPost, "/api/v1/issues", fields, apitest.AccessOwner)).Key
+	}
+	first, second := file("DEFUNK", map[string]any{"unassigned": true}), file("DEFUNK", map[string]any{"unassigned": true})
+	assigned := file("DEFUNK", map[string]any{"assignee": apitest.AccessOwner})
+	known := file("DEFKNOWN", map[string]any{"unassigned": true})
+
+	type listed struct {
+		Key   string          `json:"key"`
+		Owner json.RawMessage `json:"billing_owner_email"`
+	}
+	for _, query := range []string{"include=billing_owner_email", "include=billing_owner_email,steps", "changed_after=0&include=billing_owner_email"} {
+		for login, unknown := range map[string]string{apitest.AccessFull: `"` + unknownDefault + `"`, apitest.AccessRestricted: "null"} {
+			response := f.Send(t, http.MethodGet, "/api/v2/issues?"+query, nil, login)
+			apitest.RequireTaken(t, query+" as "+login, response, http.StatusOK)
+			got := map[string]string{}
+			for _, issue := range apitest.DecodeBody[core.PageForTest[listed]](t, response).Items {
+				got[issue.Key] = string(issue.Owner)
+			}
+			want := map[string]string{first: unknown, second: unknown, assigned: `"` + apitest.AccessOwner + `"`, known: `"` + knownDefault + `"`}
+			if !maps.Equal(got, want) {
+				t.Errorf("%s answers %s the billing owners %v, want %v", query, login, got, want)
+			}
+		}
 	}
 }

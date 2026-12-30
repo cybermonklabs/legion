@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -162,6 +163,36 @@ func TestUnprovenArchitectRefusalUsesStoredProjectVisibility(t *testing.T) {
 	if after := issueBoundaryRevisionOf(t, database, "PUB-1"); after != before {
 		t.Fatal("unproven architect refusal changed the child")
 	}
+}
+
+func TestAStatusChangeKeepsItsRecoveryPointWhereItsCallersRoleReachesNone(t *testing.T) {
+	t.Parallel()
+	rig := newRepeatRig(t)
+	named := rig.File(t, "A status change that its repeat takes over", "in_progress", "")
+	child := rig.File(t, "The child that its first step unlinks", "todo", named)
+	storetest.TurnRowSecurityOn(t, rig.Database)
+	apitest.SeedExec(t, rig.Database, "keep the recovery point from the request role", `
+		alter table public.request_key_steps enable row level security;
+		create policy no_request_role on public.request_key_steps to dispatch_app using (false);
+		create policy the_open_role on public.request_key_steps to dispatch_open using (true);
+		create function public.refuse_recovery_by_the_request_role() returns trigger language plpgsql as $$
+		begin raise exception 'the request role wrote a recovery point'; end $$;
+		create trigger refuse_recovery_by_the_request_role before update of recovery on public.request_keys
+			for each row when (current_user = 'dispatch_app') execute function public.refuse_recovery_by_the_request_role();`)
+	const key = "recover-as-the-owner"
+	write := apitest.StatusChangeOf(named, map[string]any{"status": "done", "unlink_children": true, "expected_sequence": apitest.IssueLastSeq(t, rig.Database, named)})
+	resume := rig.stopAfterStep(t, write, key, 0)
+	rig.lapse(t, key)
+	repeated := rig.KeyedStatusChange(t, write, key)
+	apitest.RequireTaken(t, "finish the recovered status change", repeated, http.StatusOK)
+	changed := map[string]bool{}
+	for _, entry := range apitest.DecodeBody[core.StatusChangeAnswerForTest](t, repeated).Changed {
+		changed[entry.Key] = true
+	}
+	if len(changed) != 2 || !changed[named] || !changed[child] {
+		t.Errorf("the repeat answers the changed issues %v, want %s and the child %s that the first run unlinked", changed, named, child)
+	}
+	apitest.RequireTaken(t, "refuse the superseded attempt", resume(), http.StatusConflict)
 }
 
 func TestRecoveredStatusCommentsUseCurrentStoredProjects(t *testing.T) {

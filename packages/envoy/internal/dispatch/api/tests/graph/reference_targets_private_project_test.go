@@ -122,3 +122,41 @@ func referenceTargetMembers(t *testing.T, response *httptest.ResponseRecorder) [
 	}](t, response)
 	return append(answer.Targets, answer.Items...)
 }
+
+func TestAReferenceAnswerKeptFromBeforeAProjectWasHiddenIsSentAgain(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "An issue with nothing hidden in its references", nil)
+	read := func(path, person, tag string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), person)
+		if tag != "" {
+			request.Header.Set("If-None-Match", tag)
+		}
+		return rig.Serve(request)
+	}
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	paths := []string{"/api/v1/issues/" + issue + "/references", "/api/v2/reference-targets?ref=" + url.QueryEscape("dispatch://"+issue)}
+	kept := map[string]*httptest.ResponseRecorder{}
+	for _, path := range paths {
+		kept[path] = read(path, "bob", "")
+		apitest.RequireTaken(t, path+" with every project public", kept[path], http.StatusOK)
+		apitest.RequireTaken(t, path+" again with every project public", read(path, "bob", kept[path].Header().Get("ETag")), http.StatusNotModified)
+	}
+	rig.MakePrivate(t)
+	for _, path := range paths {
+		tags := map[string]string{}
+		for _, person := range []string{"bob", apitest.BrokerTestPerson} {
+			again := read(path, person, kept[path].Header().Get("ETag"))
+			apitest.RequireTaken(t, path+" as "+person+" with the tag from before a project was private", again, http.StatusOK)
+			if person == "bob" && again.Body.String() != kept[path].Body.String() {
+				t.Errorf("control: %s as %s answers %s, want what it answered before: %s", path, person, again.Body, kept[path].Body)
+			}
+			tags[person] = again.Header().Get("ETag")
+			apitest.RequireTaken(t, path+" as "+person+" with the tag of now", read(path, person, tags[person]), http.StatusNotModified)
+		}
+		if tags["bob"] == tags[apitest.BrokerTestPerson] {
+			t.Errorf("%s gives the tag %s to a person who sees the private project and to one who does not", path, tags["bob"])
+		}
+	}
+}

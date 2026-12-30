@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -59,6 +60,35 @@ func TestPlanEditAdviceNamesThePlanReviewsApprovalItSuperseded(t *testing.T) {
 		t.Fatalf("plan edit superseded_approval = %#v, want version 2 superseding the plan review's "+
 			"approval of 1 by session-plan-review", superseded)
 	}
+}
+
+func TestAnEditsAdviceNamesNoApproverItsWriterMayNotSee(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	const outsider, token, reviewer = "advice-reader@example.com", "a-token-of-the-private-reviewer", "session-private-reviewer"
+	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
+	apitest.PlaceSession(t, rig.Database, reviewer, apitest.PrivateTestProject, apitest.BrokerTestPerson)
+	answer := apitest.LiveNamedToken(rig.Caller.Jkt)
+	answer.Session, answer.Projects = reviewer, []string{apitest.PrivateTestProject}
+	rig.Broker.Says(token, answer)
+	requireApprover := func(writer, want string) {
+		t.Helper()
+		issue := rig.Issue(t, apitest.BrokerTestProject, "A plan that a session of another project reviews", nil)
+		plan := testserver.UploadIssueDocument(t, rig.Handler, issue, "plan.md", "# Plan\n\nThe plan, as reviewed.\n")
+		apitest.RequireTaken(t, "record the plan review", rig.Send(t, token, http.MethodPost, "/api/v1/artifacts/"+plan.ID+"/plan-reviews",
+			map[string]any{"version": 1}), http.StatusCreated)
+		edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+plan.ID+"/edits", map[string]any{
+			"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A step the review never read."}},
+		}, writer)
+		superseded := testserver.AdviceFromResponse(t, edited.Code, edited.Body.String()).SupersededApproval
+		if superseded == nil || superseded.ApprovedVersion != 1 || superseded.Version != 2 || superseded.ApprovedBy != want {
+			t.Errorf("superseded_approval of %s's edit = %#v, want version 2 superseding the approval of 1 by %s", writer, superseded, want)
+		}
+	}
+	requireApprover(outsider, reviewer)
+	rig.MakePrivate(t)
+	requireApprover(outsider, contracts.DispatchHiddenWorkflowActorID)
+	requireApprover(apitest.BrokerTestPerson, reviewer)
 }
 
 func TestDocumentEditAdviceSupersedesNoApprovalWhenThereIsNone(t *testing.T) {

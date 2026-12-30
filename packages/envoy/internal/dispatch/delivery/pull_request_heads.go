@@ -2141,14 +2141,14 @@ func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull 
 }
 
 func stampHeadChecked(ctx context.Context, pool *store.Pool, repoFull string, number int, unreadMarks int64, now time.Time, rule *int) error {
-	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked, repoFull, number, now, rule, unreadMarks); err != nil {
+	if err := execDiscoveryWriteAsOwner(ctx, pool, store.OwnerStoresPullRequestHeads, stampPullRequestHeadChecked, repoFull, number, now, rule, unreadMarks); err != nil {
 		return fmt.Errorf("stamp the head of %s#%d: %w", repoFull, number, err)
 	}
 	return nil
 }
 
 func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull string, number int, unreadMarks int64, now time.Time) error {
-	err := execDiscoveryWrite(ctx, pool, `
+	err := execDiscoveryWriteAsOwner(ctx, pool, store.OwnerStoresPullRequestHeads, `
 		with stamped as (`+stampPullRequestHeadChecked+`
 			returning number, state, issue_key
 		), owed as (
@@ -2213,8 +2213,10 @@ func leaveLinkedHeadUnread(ctx context.Context, pool *store.Pool, repo string, n
 		if err := lockHeadLinkReadOf(ctx, tx, repo, number); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, leaveHeadUnread, repo, number)
-		return err
+		return store.AsOwner(ctx, tx, store.OwnerRefreshesLinkedPullRequests, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, leaveHeadUnread, repo, number)
+			return err
+		})
 	})
 }
 
@@ -2254,8 +2256,10 @@ func (a *Attributor) QueueLinkedReads(b *store.WriteBatch, urls []string) {
 	if len(repos) == 0 {
 		return
 	}
-	b.Queue("owe the merge window the reads of the linked pull requests", linkedReadsOwed,
-		repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+	store.QueueAsOwner(b, store.OwnerRefreshesLinkedPullRequests, func(b *store.WriteBatch) {
+		b.Queue("owe the merge window the reads of the linked pull requests", linkedReadsOwed,
+			repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+	})
 }
 
 const linkedReadsOwed = `

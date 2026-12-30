@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"sync"
 	"sync/atomic"
@@ -14,11 +15,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 type RouteRoster struct {
@@ -28,6 +33,8 @@ type RouteRoster struct {
 	Sessions   []envoy.Session `json:"-" dispatch:"private"`
 	entries    map[string]int
 	holders    map[string]string
+	shown      func(sessionID string) bool
+	hides      func(model.Actor) bool
 	Err        error `json:"-" dispatch:"private"`
 }
 
@@ -106,8 +113,73 @@ func (s *Server) finishRouteRoster(ctx context.Context, roster RouteRoster, fres
 	}
 }
 
-func (s *Server) RouteRosterOrUnknown(ctx context.Context) RouteRoster {
+// ReadShownRoster is ReadRouteRoster as ctx's reader may see it: no route leads to a session that is hidden from them,
+// and a role whose name gives a project hidden from them is a role that nobody holds. Sessions still lists every session.
+func (s *Server) ReadShownRoster(ctx context.Context) (RouteRoster, error) {
 	roster, err := s.ReadRouteRoster(ctx)
+	if err != nil || !roster.Answered {
+		return roster, err
+	}
+	ctx = asof.WithoutCut(ctx)
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return RouteRoster{}, err
+	}
+	if access.SeesEveryRow(viewer) {
+		return roster, nil
+	}
+	ids := make([]string, len(roster.Sessions))
+	for index, session := range roster.Sessions {
+		ids[index] = session.SessionID
+	}
+	if roster.shown, err = ShownSessionsTo(ctx, s.Deps.Store.Pool, viewer, ids); err != nil {
+		return RouteRoster{}, err
+	}
+	hidden, err := hiddenRoleProjects(ctx, s.Deps.Store.Pool, viewer, roster.Sessions)
+	if err != nil {
+		return RouteRoster{}, err
+	}
+	roster.holders = roleHolders(roster.Sessions, roster.shown, hidden)
+	return roster, nil
+}
+
+func hiddenRoleProjects(ctx context.Context, q store.Queryer, viewer model.Viewer, sessions []envoy.Session) ([]string, error) {
+	if !viewer.AnyPrivate {
+		return nil, nil
+	}
+	var named []string
+	for _, session := range sessions {
+		for _, role := range session.Roles {
+			named = append(named, legionclaim.RoleProjects(role)...)
+		}
+	}
+	if len(named) == 0 {
+		return nil, nil
+	}
+	slices.Sort(named)
+	rows, err := q.Query(ctx, `select named.key from unnest($1::text[]) named(key) where not `+
+		access.RoleProjectClause("named.key", "$2"), slices.Compact(named), access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which roles name a hidden project: %w", err)
+	}
+	hidden, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which roles name a hidden project: %w", err)
+	}
+	return hidden, nil
+}
+
+func (s *Server) RouteRosterOrUnknown(ctx context.Context) RouteRoster {
+	return rosterOrUnknown(ctx, s.ReadRouteRoster)
+}
+
+// ShownRosterOrUnknown is ReadShownRoster with every route unknown where the read fails.
+func (s *Server) ShownRosterOrUnknown(ctx context.Context) RouteRoster {
+	return rosterOrUnknown(ctx, s.ReadShownRoster)
+}
+
+func rosterOrUnknown(ctx context.Context, read func(context.Context) (RouteRoster, error)) RouteRoster {
+	roster, err := read(ctx)
 	return routeRosterOrUnknown(ctx, roster, err)
 }
 
@@ -324,22 +396,37 @@ func buildRouteRoster(listed []envoy.Session) RouteRoster {
 		Answered: true,
 		Sessions: listed,
 		entries:  make(map[string]int, len(listed)),
-		holders:  map[string]string{},
+		holders:  roleHolders(listed, everySession, nil),
 	}
-	lastSeen := map[string]int64{}
 	for index, session := range listed {
 		roster.entries[session.SessionID] = index
+	}
+	return roster
+}
+
+func roleHolders(listed []envoy.Session, shown func(sessionID string) bool, hiddenProjects []string) map[string]string {
+	holders := map[string]string{}
+	lastSeen := map[string]int64{}
+	for _, session := range listed {
+		if !shown(session.SessionID) {
+			continue
+		}
 		for _, role := range session.Roles {
-			current, held := roster.holders[role]
+			if len(hiddenProjects) > 0 && slices.ContainsFunc(legionclaim.RoleProjects(role), func(project string) bool {
+				return slices.Contains(hiddenProjects, project)
+			}) {
+				continue
+			}
+			current, held := holders[role]
 			if held && (lastSeen[current] > session.LastSeen ||
 				(lastSeen[current] == session.LastSeen && current < session.SessionID)) {
 				continue
 			}
-			roster.holders[role] = session.SessionID
+			holders[role] = session.SessionID
 			lastSeen[session.SessionID] = session.LastSeen
 		}
 	}
-	return roster
+	return holders
 }
 
 func (r RouteRoster) Reach(route *string) model.IssueRouteReach {
@@ -360,7 +447,9 @@ func (r RouteRoster) Reach(route *string) model.IssueRouteReach {
 	case "role":
 		holder = r.holders[parsed.ID]
 	case "session":
-		holder = parsed.ID
+		if r.shown == nil || r.shown(parsed.ID) {
+			holder = parsed.ID
+		}
 	}
 	switch r.state(holder) {
 	case envoy.StateLive:
@@ -373,6 +462,25 @@ func (r RouteRoster) Reach(route *string) model.IssueRouteReach {
 	return model.IssueRouteReach{RouteStatus: new(model.RouteNoHolder)}
 }
 
+// Judging is r ready to judge claims: it reads which of their claimants are hidden from ctx's reader. A roster of
+// ReadShownRoster needs it before ClaimLiveness; for any other it reads nothing.
+func (r RouteRoster) Judging(ctx context.Context, q store.Queryer, claims ...*model.IssueClaim) (RouteRoster, error) {
+	if r.shown == nil {
+		return r, nil
+	}
+	var claimants []model.Actor
+	for _, claim := range claims {
+		if claim != nil {
+			claimants = append(claimants, claim.Actor)
+		}
+	}
+	var err error
+	r.hides, err = HiddenActorsOf(ctx, q, claimants...)
+	return r, err
+}
+
+// ClaimLiveness gives the state of claim's holder. Of a holder hidden from the reader it says only whether the claim
+// can be taken.
 func (r RouteRoster) ClaimLiveness(claim *model.IssueClaim, now time.Time) model.IssueClaimLiveness {
 	if claim == nil || claim.Actor.Kind != "session" {
 		return model.IssueClaimLiveness{}
@@ -382,10 +490,18 @@ func (r RouteRoster) ClaimLiveness(claim *model.IssueClaim, now time.Time) model
 	}
 	held := r.state(claim.Actor.ID)
 	var lastSeen int64
-	if index, found := r.entries[claim.Actor.ID]; found {
+	index, listed := r.entries[claim.Actor.ID]
+	if listed {
 		lastSeen = r.Sessions[index].LastSeen
 	}
 	judged := judgeClaim(held, lastSeen, now)
+	if r.shown != nil && (listed && !r.shown(claim.Actor.ID) || r.hides(claim.Actor)) {
+		hidden := model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
+		if judged.takeable {
+			hidden.TakeableAt = new(now.UTC())
+		}
+		return hidden
+	}
 	liveness := model.IssueClaimLiveness{HolderState: new(held)}
 	if !judged.lastSeen.IsZero() {
 		liveness.LastSeen = &judged.lastSeen
@@ -396,10 +512,25 @@ func (r RouteRoster) ClaimLiveness(claim *model.IssueClaim, now time.Time) model
 	return liveness
 }
 
-func (r RouteRoster) Judge(issue *displaymodel.IssueSummary, now time.Time) {
-	issue.IssueRouteReach = r.Reach(issue.Route)
-	if claim := issue.Claim; claim != nil && claim.Actor.Kind == "session" {
-		liveness := r.ClaimLiveness(claim, now)
-		issue.ClaimLiveness = &liveness
+// Judge gives each of count issues, which at names by index, its route's reach and its claim's liveness.
+func (r RouteRoster) Judge(ctx context.Context, q store.Queryer, count int, at func(int) *displaymodel.IssueSummary, now time.Time) error {
+	if r.shown != nil {
+		claims := make([]*model.IssueClaim, count)
+		for index := range claims {
+			claims[index] = at(index).Claim
+		}
+		var err error
+		if r, err = r.Judging(ctx, q, claims...); err != nil {
+			return err
+		}
 	}
+	for index := range count {
+		issue := at(index)
+		issue.IssueRouteReach = r.Reach(issue.Route)
+		if claim := issue.Claim; claim != nil && claim.Actor.Kind == "session" {
+			liveness := r.ClaimLiveness(claim, now)
+			issue.ClaimLiveness = &liveness
+		}
+	}
+	return nil
 }

@@ -3,6 +3,8 @@ package access
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -128,5 +130,66 @@ func TestNothingIsHiddenBeforeRowSecurityIsOn(t *testing.T) {
 		if err := inTx(t, database, row.write); err != nil {
 			t.Errorf("%s once row security is on: %v", row.name, err)
 		}
+	}
+}
+
+// TestAMemberIsLimitedByAllTheyHoldWhateverTheWriterSees: an administrator who does not see a private project cannot
+// limit its owner, and the refusal names only the projects that they see. The control, dave, owns nothing: he is limited,
+// and the revocation of his machine logins is owed, since he lost PUB.
+func TestAMemberIsLimitedByAllTheyHoldWhateverTheWriterSees(t *testing.T) {
+	database := seedAccess(t)
+	if _, err := database.Pool.Exec(context.Background(), `update projects set owner = 'carol@example.com' where key = 'PRIV'`); err != nil {
+		t.Fatal(err)
+	}
+	requests := storetest.Request(t, database)
+	ctx := store.WithOwnerRules(store.WithViewer(context.Background(), store.Viewer{Open: true, Sees: []string{"PUB"}}),
+		"PUT /members/{email}", []store.OwnerRule{store.OwnerReadsAccess, store.OwnerManagesProjectAccess})
+	limit := func(email string) error {
+		return pgx.BeginFunc(ctx, requests.Pool, func(tx pgx.Tx) error {
+			var sees []string
+			if err := tx.QueryRow(ctx, `select array(select key from projects order by key)`).Scan(&sees); err != nil {
+				return err
+			}
+			if !slices.Equal(sees, []string{"PUB"}) {
+				t.Fatalf("the administrator's transaction reads the projects %q, want PUB alone", sees)
+			}
+			_, err := SetMemberKind(ctx, tx, email, model.MemberRestricted)
+			return err
+		})
+	}
+	kindOf := func(email string) model.MemberKind {
+		t.Helper()
+		kind, err := MemberKind(context.Background(), database.Pool, email)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kind
+	}
+
+	for email, owns := range map[string][]string{carol: {"PRIV"}, olga: {"OTHER", "PUB"}} {
+		err := limit(email)
+		var refusal *MemberOwns
+		if !errors.As(err, &refusal) || !slices.Equal(refusal.Projects, owns) {
+			t.Errorf("limiting %s, who owns %q, is answered %v, want a refusal that counts each", email, owns, err)
+			continue
+		}
+		message := refusal.Message(func(key string) bool { return key == "PUB" })
+		for _, key := range owns {
+			if named := strings.Contains(message, key); named != (key == "PUB") {
+				t.Errorf("the refusal to an administrator who sees PUB alone names %s: %t: %s", key, named, message)
+			}
+		}
+		if kind := kindOf(email); kind != model.MemberFull {
+			t.Errorf("%s is %q after the refusal, want full", email, kind)
+		}
+	}
+
+	if err := limit(dave); err != nil {
+		t.Fatalf("limit dave, who owns nothing: %v", err)
+	}
+	var owed bool
+	if err := database.Pool.QueryRow(context.Background(), `select exists (select 1 from machine_login_revocations where email = $1 and done_at is null)`,
+		dave).Scan(&owed); err != nil || !owed || kindOf(dave) != model.MemberRestricted {
+		t.Errorf("dave is %q and the revocation of his machine logins is owed: %t (%v), want him limited and it owed", kindOf(dave), owed, err)
 	}
 }

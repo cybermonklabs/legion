@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"bookkeeping and, on a change, its " +
 			"components, and appends architecture.synced or architecture.sync_failed only when the source's state " +
 			"changes. Answers 200 the sources imported in the order they were added: " +
-			architectureSourceText + ". 404 PROJECT_NOT_FOUND for a project that does not exist.",
+			architectureSourceText + ", and " + unknownSourceWriterText + ". 404 PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler: (&server{Server: s}).syncArchitectureV2,
 		// A second run finds what the first imported unchanged, and imports the rest.
 		Resumes:  true,

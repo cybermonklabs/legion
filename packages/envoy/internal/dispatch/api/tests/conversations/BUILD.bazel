@@ -71,6 +71,7 @@ go_test(
         "event_stream_relay_lag_test.go",
         "event_stream_relay_test.go",
         "first_message_mention_test.go",
+        "hidden_issue_writes_test.go",
         "interaction_credential_test.go",
         "interaction_write_transaction_test.go",
         "interactions_test.go",

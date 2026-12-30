@@ -2993,3 +2993,39 @@ func TestOnePullRequestThatHeldBothCommitsIsReadFromStoredRowsAlone(t *testing.T
 		})
 	}
 }
+
+func TestARequestStampsAHeadItsCallerDoesNotSee(t *testing.T) {
+	t.Parallel()
+	for name, stamp := range map[string]func(context.Context, *store.Pool, string, int, int64, time.Time) error{
+		"a head that no read completed": MarkPullRequestHeadChecked, "a head whose window read was refused": stampRefusedWindowHead,
+	} {
+		for _, sees := range [][]string{nil, {deliveryProject}} {
+			t.Run(fmt.Sprintf("%s, seen by %v", name, sees), func(t *testing.T) {
+				t.Parallel()
+				const number = 71
+				database := storetest.Open(t)
+				pool, ctx := database.Pool, t.Context()
+				requestCtx := store.WithOwnerRules(store.WithViewer(ctx, store.Viewer{Session: "head-stamp-reader", Sees: sees}),
+					t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+				issue := seedHeadIssue(t, ctx, pool, 10)
+				if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+					values ($1, $2, $3, 'topic', 'main', 'open', $4)`, gadgetsRepo, number, headReadX, issue); err != nil {
+					t.Fatalf("store the head: %v", err)
+				}
+				requests := storetest.Request(t, database).Pool
+				if _, err := pool.Exec(ctx, `
+					alter table public.pull_request_heads enable row level security;
+					create policy heads_of_seen_issues on public.pull_request_heads to dispatch_app
+						using (issue_key in (select key from public.issues))`); err != nil {
+					t.Fatalf("hide the head of each issue that a request does not see: %v", err)
+				}
+				if err := stamp(requestCtx, requests, gadgetsRepo, number, 0, time.Now()); err != nil {
+					t.Fatalf("stamp the head: %v", err)
+				}
+				if head := readHead(t, ctx, pool, gadgetsRepo, number); head.CheckedAt == nil {
+					t.Errorf("the head is still unread: %+v", head)
+				}
+			})
+		}
+	}
+}

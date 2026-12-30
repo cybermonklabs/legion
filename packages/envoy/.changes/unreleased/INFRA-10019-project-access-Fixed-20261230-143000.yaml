@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  While a private project exists, a person can create a project, and an administrator can read and change who may see a project whose content they do not see. Each answered `404` there under row security.
+  An administrator cannot limit a person who owns a private project that the administrator does not see. The refusal counts that project and does not name it.
+  The exclusion roster, the privacy state and the repositories of a private project answer the services that are configured for them.
+time: 2026-12-30T14:30:00Z
+custom:
+  Issue: INFRA-10019

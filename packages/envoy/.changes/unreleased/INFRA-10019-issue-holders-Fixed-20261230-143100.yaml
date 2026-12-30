@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  An issue and each list of issues show a route to an agent that the reader may not see as `no_holder`, and the filter `route_status=` agrees with it. Of a claim by such an agent, `claim_liveness` tells only whether the claim can be taken.
+  The collaborators of an issue leave out such an agent, its title and its count, and `GET /projects/{key}/controller` answers no session that the reader may not see.
+time: 2026-12-30T14:31:00Z
+custom:
+  Issue: INFRA-10019

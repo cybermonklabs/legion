@@ -131,9 +131,14 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		return createdProject{}, false
 	}
 	defer tx.Rollback(r.Context())
-	created, event, err := access.CreateProject(r.Context(), tx, s.Deps.Events,
-		access.NewProject{Key: input.Key, Name: input.Name, DefaultAssignee: candidate}, actor)
-	if err != nil {
+	var created access.CreatedProject
+	var event model.Event
+	if err := store.AsOwner(r.Context(), tx, store.OwnerCreatesProject, func(tx pgx.Tx) error {
+		var err error
+		created, event, err = access.CreateProject(r.Context(), tx, s.Deps.Events,
+			access.NewProject{Key: input.Key, Name: input.Name, DefaultAssignee: candidate}, actor)
+		return err
+	}); err != nil {
 		s.WriteHandlerError(w, r, projectCreateRefusal(err))
 		return createdProject{}, false
 	}
@@ -141,6 +146,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		s.WriteHandlerError(w, r, err)
 		return createdProject{}, false
 	}
+	holdListedProject(r.Context(), core.ViewerFrom(r.Context()), created.Key)
 	s.Publish(r.Context(), event)
 	return createdProject{Project: created.Project, DefaultAssignee: created.DefaultAssignee}, true
 }

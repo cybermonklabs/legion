@@ -1347,7 +1347,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 	var routed []core.IssueListItemV2ForTest
 	if status != "" {
 		routed, _ = v2GatheringRead(t, cmpr.corpus.database, unpaged, arguments, false)
-		v2AttachRosterJudgement(routed, cmpr.roster, api.ServerClockForTest(cmpr.corpus.served).Now())
+		v2AttachRosterJudgement(t, routed, cmpr.roster, api.ServerClockForTest(cmpr.corpus.served).Now())
 		routed = slices.DeleteFunc(routed, func(item core.IssueListItemV2ForTest) bool {
 			return item.RouteStatus == nil || *item.RouteStatus != status
 		})
@@ -1359,7 +1359,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 		if len(whole) != total {
 			t.Fatalf("the gathering text answered %d issues of its total %d at limit %d", len(whole), total, cmpr.corpus.corpus.Issues)
 		}
-		v2AttachRosterJudgement(whole, cmpr.roster, api.ServerClockForTest(cmpr.corpus.served).Now())
+		v2AttachRosterJudgement(t, whole, cmpr.roster, api.ServerClockForTest(cmpr.corpus.served).Now())
 	}
 	for offset := 0; ; offset += cmpr.limit {
 		target := cmpr.route.Target(cmpr.form, cmpr.limit, offset, 0)
@@ -1374,7 +1374,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 			want, total = whole[min(offset, len(whole)):min(offset+cmpr.limit, len(whole))], len(whole)
 		default:
 			want, total = v2GatheringRead(t, cmpr.corpus.database, paged, append(slices.Clone(arguments), cmpr.limit, offset), true)
-			v2AttachRosterJudgement(want, cmpr.roster, api.ServerClockForTest(cmpr.corpus.served).Now())
+			v2AttachRosterJudgement(t, want, cmpr.roster, api.ServerClockForTest(cmpr.corpus.served).Now())
 		}
 		if got.Total == nil || *got.Total != total {
 			t.Errorf("%s as %s: total %v, want the gathering text's %d", target, cmpr.reader, got.Total, total)
@@ -1408,7 +1408,7 @@ func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 		through, complete := horizon, true
 		if cursor < horizon {
 			want, _ = v2GatheringRead(t, cmpr.corpus.database, paged, append(slices.Clone(cmpr.arguments), cursor, horizon, cmpr.limit), false)
-			v2AttachRosterJudgement(want, cmpr.roster, api.ServerClockForTest(cmpr.corpus.served).Now())
+			v2AttachRosterJudgement(t, want, cmpr.roster, api.ServerClockForTest(cmpr.corpus.served).Now())
 			if len(want) == cmpr.limit {
 				through = *want[len(want)-1].LastEventID
 				complete = through >= horizon
@@ -1547,8 +1547,10 @@ func fillGatheringEligibility(t *testing.T, database *store.Store, items []core.
 	}
 }
 
-func v2AttachRosterJudgement(items []core.IssueListItemV2ForTest, roster core.RouteRosterForTest, now time.Time) {
-	for index := range items {
-		core.RouteRosterJudgeForTest(roster, &items[index].IssueSummary, now)
+func v2AttachRosterJudgement(t *testing.T, items []core.IssueListItemV2ForTest, roster core.RouteRosterForTest, now time.Time) {
+	t.Helper()
+	at := func(index int) *displaymodel.IssueSummary { return &items[index].IssueSummary }
+	if err := core.RouteRosterJudgeForTest(roster, t.Context(), nil, len(items), at, now); err != nil {
+		t.Fatalf("judge the routes of the expected items: %v", err)
 	}
 }

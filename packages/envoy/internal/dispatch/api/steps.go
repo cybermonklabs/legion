@@ -211,7 +211,10 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write workflowstore.StepWrite, actor model.Actor, key string, assignee bool, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	if unchanged != nil && !assignee {
+	repeats, hides := unchanged != nil && !assignee, core.ViewerHidesRows(r.Context())
+	sent := func(session string) bool { return write.Session != nil && *write.Session == session }
+	shown := func(session string) bool { return !hides || sent(session) }
+	if repeats || hides {
 		if id, err := uuid.Parse(r.PathValue("id")); err == nil {
 			steps, err := workflowstore.IssueSteps(r.Context(), s.Deps.Store.Pool, key)
 			if err != nil {
@@ -219,8 +222,16 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 				return
 			}
 			index := slices.IndexFunc(steps, func(step workflowstore.StepRead) bool { return step.ID == id.String() })
-			if index >= 0 && unchanged(steps[index]) {
-				core.WriteJSON(w, http.StatusOK, steps[index].Record())
+			if index >= 0 && !shown(steps[index].Session) {
+				seen, err := s.ShownSessions(r.Context(), []string{steps[index].Session})
+				if err != nil {
+					s.WriteHandlerError(w, r, err)
+					return
+				}
+				shown = func(session string) bool { return seen(session) || sent(session) }
+			}
+			if index >= 0 && repeats && unchanged(steps[index]) {
+				core.WriteJSON(w, http.StatusOK, shownStep(steps[index].Record(), shown))
 				return
 			}
 		}
@@ -276,7 +287,14 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 	record := steps[index].Record()
 	s.commitRecordWrite(w, r, tx, nil, actor, set, model.StepRecordedEventType, func(changed []string) any {
 		return model.StepRecordedEventPayload{StepRecord: record, Changed: changed}
-	}, record)
+	}, shownStep(record, shown))
+}
+
+func shownStep(record model.StepRecord, shown func(session string) bool) model.StepRecord {
+	if !shown(record.Session) {
+		record.Session = ""
+	}
+	return record
 }
 
 func (s *server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, issue *string, actor model.Actor, set []string, eventType string, payloadOf func(changed []string) any, record any, appended ...model.Event) {
@@ -415,5 +433,5 @@ func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSte
 		}
 		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step)
 	}
-	return read, nil
+	return read, s.HideStepSessions(ctx, read.Tasks)
 }
