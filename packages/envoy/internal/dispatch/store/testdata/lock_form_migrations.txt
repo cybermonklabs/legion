@@ -111,3 +111,4 @@
 20261229080229_word_questions_event.up.sql
 20261229080235_issue_list_and_run_security.up.sql
 20261229080239_keys_queue_nothing.up.sql
+20261229080759_staging_unknown_names.up.sql
