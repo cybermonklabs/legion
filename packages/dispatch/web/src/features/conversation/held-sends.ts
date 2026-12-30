@@ -517,7 +517,7 @@ const movedRefusals = new WeakMap<
 
 function movedRefusal(refused: Error, request: SentRequest): SendMovedError {
   const known = movedRefusals.get(refused);
-  if (known?.request === request) return known.refusal;
+  if (known !== undefined && sameAddress(known.request, request)) return known.refusal;
   const refusal = new SendMovedError(request);
   movedRefusals.set(refused, { refusal, request });
   return refusal;

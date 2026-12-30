@@ -1599,7 +1599,7 @@ function replyElsewhere(): Address {
   };
 }
 
-test("a composer for another reply says its Retry kept the earlier try of a moved send, and the words give way when a Retry from Pending changes is stopped again", async () => {
+test("a composer for another reply says its Retry kept the earlier try of a moved send, also after its draft and mentions are kept, and the words give way when a Retry from Pending changes is stopped again", async () => {
   await onFakeClock(async () => {
     const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
       (sessionID, input, bounds) => {
@@ -1659,6 +1659,21 @@ test("a composer for another reply says its Retry kept the earlier try of a move
       }).toMatchObject({ posts, refusal: expect.any(EarlierTryKeptError) });
       restore();
       restore = () => {};
+      for (const seeds of [undefined, [{ target: "session:planner-session", text: "@planner" }]]) {
+        act(() =>
+          composer.result.current.keep({
+            ask: agentSend.ask,
+            draft: { body: `Status please ${seeds?.length ?? 0}`, replacement: "" },
+            seeds,
+          })
+        );
+        await act(settle);
+        expect({
+          posts: createAgentMessage.mock.calls.length,
+          refusal: composer.result.current.refusal,
+          status: held.get(agentKey)?.status,
+        }).toMatchObject({ posts, refusal: expect.any(EarlierTryKeptError), status: "refused" });
+      }
       act(() => {
         writes.retry(held.get(agentKey)?.id ?? 0);
       });
@@ -1674,7 +1689,7 @@ test("a composer for another reply says its Retry kept the earlier try of a move
   });
 });
 
-test("a moved send keeps one refusal across renders of a new address, and a new refusal of its row makes a new one", async () => {
+test("a moved send keeps one refusal across renders of a new address and keeps of its draft and mentions, and a new address or a new refusal of its row makes a new one", async () => {
   await onFakeClock(async () => {
     const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
       (sessionID, input, bounds) => {
@@ -1707,9 +1722,38 @@ test("a moved send keeps one refusal across renders of a new address, and a new 
       const first = refusalOf(before.result.current);
       before.rerender();
       const second = refusalOf(before.result.current);
-      before.unmount();
       expect(first).toBeInstanceOf(SendMovedError);
       expect(second).toBe(first);
+      act(() => {
+        held.keep(agentKey, {
+          ask: agentSend.ask,
+          draft: { body: "Status, again", replacement: "" },
+        });
+        held.keep(agentKey, {
+          ask: agentSend.ask,
+          draft: { body: "Status, @planner", replacement: "" },
+          seeds: [{ target: "session:planner-session", text: "@planner" }],
+        });
+      });
+      before.rerender();
+      expect(refusalOf(before.result.current)).toBe(first);
+      act(() =>
+        held.readdress(agentKey, {
+          ...agentSend,
+          replyTo: {
+            actor: { id: "planner-session", kind: "session" },
+            excerpt: "The relay is fixed",
+            id: "message-3",
+            mentions: [],
+            parentKind: "comment",
+          },
+        })
+      );
+      before.rerender();
+      const readdressed = refusalOf(before.result.current);
+      before.unmount();
+      expect(readdressed).toBeInstanceOf(SendMovedError);
+      expect(readdressed).not.toBe(first);
       writes.retry(held.get(agentKey)?.id ?? 0);
       await stopAgain();
       const after = renderHook(() => useHeldSend(agentKey, replyElsewhere()), { wrapper });
