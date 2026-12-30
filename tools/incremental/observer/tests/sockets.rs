@@ -361,6 +361,23 @@ fn its_own_server_among_many_others_is_no_gap() {
     }
 }
 
+/// The same address in another network is another one: a stranger has it here, and the work has it in a network of its own.
+#[test]
+fn who_answers_is_asked_in_the_network_of_the_caller() {
+    let stranger = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = stranger.local_addr().unwrap().port();
+    let scratch = Scratch::new("sockets-elsewhere");
+    for way in ways() {
+        let (said, gaps) = odd_by(way, &scratch, &format!("netns-own {port}"), None);
+        assert!(said.starts_with("Ok"), "it said {said}");
+        assert!(!gaps.iter().any(|gap| gap.contains(&format!(":{port}"))), "the record has {gaps:?}");
+        // The control: the same call in the network of the stranger.
+        let (_, gaps) = odd_by(way, &scratch, &format!("tcp 127.0.0.1:{port}"), None);
+        let wants = format!("network: 127.0.0.1:{port}: what it answers is not in the record");
+        assert!(gaps.contains(&wants), "the record has {gaps:?}");
+    }
+}
+
 /// Whether this process has a network of its own, where it can give the machine an address and take it away. Where it does
 /// not, this runs the named test alone in such a process, and that one has to pass.
 fn is_in_its_own_network(test: &str) -> bool {

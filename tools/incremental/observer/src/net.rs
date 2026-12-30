@@ -1,12 +1,11 @@
-//! Who would answer a connection on this machine, from the kernel's own table of sockets.
-//!
-//! Not over netlink (sock_diag): a kernel without that module says "no such socket" for every
-//! question, in the same words as for a port that nobody has. The Kata kernel is one.
+//! Who would answer a connection on this machine, from the kernel's own table of sockets, or by a question over netlink
+//! (`sock_diag`, [`asked`]) where that surely says the same.
 
 use libc::{
-    AF_INET, AF_INET6, EADDRNOTAVAIL, EAGAIN, EIO, ENOENT, IP_BIND_ADDRESS_NO_PORT, IPPROTO_IP, IPPROTO_TCP,
-    IPPROTO_UDP, SOCK_CLOEXEC, SOCK_DGRAM, bind, c_int, in_addr, in6_addr, setsockopt, sockaddr_in, sockaddr_in6,
-    socket,
+    AF_INET, AF_INET6, AF_NETLINK, EADDRNOTAVAIL, EAGAIN, EIO, ENOENT, IP_BIND_ADDRESS_NO_PORT, IPPROTO_IP,
+    IPPROTO_TCP, IPPROTO_UDP, MSG_DONTWAIT, MSG_TRUNC, NETLINK_SOCK_DIAG, NLM_F_DUMP, NLM_F_REQUEST, NLMSG_DONE,
+    NLMSG_ERROR, SOCK_CLOEXEC, SOCK_DGRAM, SOCK_RAW, bind, c_int, in_addr, in6_addr, recv, send, setsockopt,
+    sockaddr_in, sockaddr_in6, socket,
 };
 use std::collections::HashSet;
 use std::fs::File;
@@ -15,6 +14,7 @@ use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// Whether the machine has nothing to do with it that a socket can have this address: each one that has a network has it,
 /// or it is no address of one machine.
@@ -96,13 +96,17 @@ pub fn why(error: i32) -> String {
     }
 }
 
+/// The question for the sockets of an address: [`listeners`] or [`holders`].
+pub type Which = fn(&Path, bool, i32, SocketAddr) -> Result<Vec<u64>, i32>;
+
 /// The kernel's numbers of the sockets that a connection to this address can reach: the one that
 /// has the very address, else each one that takes any address. Empty where nobody listens.
-/// `tables` is where the process that connects has the tables: its network may be one of its own.
-pub fn listeners(tables: &Path, protocol: i32, to: SocketAddr) -> Result<Vec<u64>, i32> {
+/// `tables` is where the process that connects has the tables: its network may be one of its own. `is_ours` says that it is
+/// surely the one of this thread.
+pub fn listeners(tables: &Path, is_ours: bool, protocol: i32, to: SocketAddr) -> Result<Vec<u64>, i32> {
     let ip = end(to.ip());
     // An IPv6 socket for any address also takes IPv4 connections.
-    let mut there = on_port(tables, protocol, to.port(), ip.is_ipv4())?;
+    let mut there = on_port(tables, is_ours, protocol, to.port(), ip.is_ipv4())?;
     there.retain(|one| one.takes_calls);
     // Several can share an address, and the kernel picks one of them for each call.
     let at = |is_it: &dyn Fn(IpAddr) -> bool| -> Vec<u64> {
@@ -113,9 +117,9 @@ pub fn listeners(tables: &Path, protocol: i32, to: SocketAddr) -> Result<Vec<u64
 }
 
 /// The kernel's numbers of the sockets that keep this address from another one. Of TCP the kernel shows only those that
-/// listen.
-pub fn holders(tables: &Path, protocol: i32, at: SocketAddr) -> Result<Vec<u64>, i32> {
-    let mut there = on_port(tables, protocol, at.port(), true)?;
+/// listen. `tables` and `is_ours` as for [`listeners`].
+pub fn holders(tables: &Path, is_ours: bool, protocol: i32, at: SocketAddr) -> Result<Vec<u64>, i32> {
+    let mut there = on_port(tables, is_ours, protocol, at.port(), true)?;
     let is_covered = |one: &Socket<SocketAddr>| covers(one.address.ip(), at.ip());
     there.retain(|one| is_covered(one) || covers(at.ip(), one.address.ip()));
     // Beside one that has a part of the address only, somebody else can have another part, and of TCP he need not be listed.
@@ -147,7 +151,21 @@ pub fn has_ports(tables: &Path) -> Result<bool, i32> {
 }
 
 /// The sockets with this port. Those of IPv4 are left out where nobody asks for them.
-fn on_port(tables: &Path, protocol: i32, port: u16, with_four: bool) -> Result<Vec<Socket<SocketAddr>>, i32> {
+fn on_port(
+    tables: &Path,
+    is_ours: bool,
+    protocol: i32,
+    port: u16,
+    with_four: bool,
+) -> Result<Vec<Socket<SocketAddr>>, i32> {
+    let families = [AF_INET, AF_INET6].into_iter().skip(usize::from(!with_four));
+    let is_known = is_ours && protocol == IPPROTO_TCP;
+    let there = is_known.then(|| families.map(|family| asked(family, port)).collect::<Option<Vec<_>>>()).flatten();
+    there.map_or_else(|| in_tables(tables, protocol, port, with_four), |there| Ok(there.concat()))
+}
+
+/// The same by the tables.
+fn in_tables(tables: &Path, protocol: i32, port: u16, with_four: bool) -> Result<Vec<Socket<SocketAddr>>, i32> {
     let (four, six, waits) = match protocol {
         IPPROTO_TCP => ("tcp", "tcp6", 0x0a),
         IPPROTO_UDP => ("udp", "udp6", 0x07),
@@ -179,6 +197,107 @@ fn on_port(tables: &Path, protocol: i32, port: u16, with_four: bool) -> Result<V
         }
     }
     Ok(all)
+}
+
+/// The sockets of TCP that listen at this port, in the network of this thread, as the kernel lists them for a question about
+/// these alone. The end of the listeners in a table costs a walk through the connections of the whole machine, and this does
+/// not. `None` where the table has to say it.
+///
+/// It asks for a list. To a question for one socket, a kernel that does not know them says "no such socket", in the same words
+/// as for a port that nobody has. A list of nobody is empty and ends without an error.
+fn asked(family: c_int, port: u16) -> Option<Vec<Socket<SocketAddr>>> {
+    /// A kernel that does not know the question looks for a module at each one.
+    static IS_KNOWN: AtomicBool = AtomicBool::new(true);
+    if !*LISTENERS_FIRST || !IS_KNOWN.load(Relaxed) {
+        return None;
+    }
+    let one = unsafe { socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG) };
+    if one < 0 {
+        return None;
+    }
+    let one = unsafe { OwnedFd::from_raw_fd(one) };
+    // struct nlmsghdr, then struct inet_diag_req_v2 with the family, the protocol, the states and the port alone.
+    let mut question = [0_u8; 72];
+    question[..4].copy_from_slice(&72_u32.to_ne_bytes());
+    question[4..6].copy_from_slice(&ABOUT_SOCKETS.to_ne_bytes());
+    question[6..8].copy_from_slice(&((NLM_F_REQUEST | NLM_F_DUMP) as u16).to_ne_bytes());
+    (question[16], question[17]) = (family as u8, IPPROTO_TCP as u8);
+    question[20..24].copy_from_slice(&(1_u32 << LISTENS).to_ne_bytes());
+    question[24..26].copy_from_slice(&port.to_be_bytes());
+    if unsafe { send(one.as_raw_fd(), question.as_ptr().cast(), question.len(), 0) } != 72 {
+        return None;
+    }
+    // The kernel writes each message in the call that takes the one before it, so there is nothing to wait for.
+    let next = |into: &mut [u8]| {
+        let got = unsafe { recv(one.as_raw_fd(), into.as_mut_ptr().cast(), into.len(), MSG_DONTWAIT | MSG_TRUNC) };
+        usize::try_from(got).map_err(|_| EAGAIN)
+    };
+    let said = listed(next, family, port);
+    if said == Err(ENOENT) {
+        IS_KNOWN.store(false, Relaxed);
+    }
+    said.ok()
+}
+
+const ABOUT_SOCKETS: u16 = 20; // SOCK_DIAG_BY_FAMILY
+const LISTENS: u8 = 0x0a;
+const IS_INTERRUPTED: u16 = 0x10; // NLM_F_DUMP_INTR
+
+/// The listeners with this port that these messages of the kernel name, and `EAGAIN` where one can be missing.
+///
+/// The kernel goes through each part of its listeners once, and nobody can close or open one there meanwhile, but only while
+/// the message has room. Where it goes on in another one, it can pass over a socket as in a table ([`sockets`]).
+fn listed(
+    mut next: impl FnMut(&mut [u8]) -> Result<usize, i32>,
+    family: c_int,
+    port: u16,
+) -> Result<Vec<Socket<SocketAddr>>, i32> {
+    // A message has 3.7 KiB at least (NLMSG_GOODSIZE), and what it says of one socket takes less than 512 bytes.
+    const HAS_ROOM: usize = 3 << 10;
+    let (mut there, mut is_first) = (Vec::new(), true);
+    let mut text = vec![0_u8; 1 << 15];
+    loop {
+        let got = next(&mut text)?;
+        let mut rest = text.get(..got).ok_or(EAGAIN)?;
+        while let Some(head) = rest.first_chunk::<16>() {
+            let length = u32::from_ne_bytes([head[0], head[1], head[2], head[3]]) as usize;
+            let (kind, flags) = (u16::from_ne_bytes([head[4], head[5]]), u16::from_ne_bytes([head[6], head[7]]));
+            let said = rest.get(16..length).ok_or(EIO)?;
+            if flags & IS_INTERRUPTED != 0 {
+                return Err(EAGAIN);
+            }
+            // The end of the list says too whether there was an error.
+            if [NLMSG_DONE, NLMSG_ERROR].contains(&c_int::from(kind)) {
+                let error = -i32::from_ne_bytes(*said.first_chunk().ok_or(EIO)?);
+                let is_end = error == 0 && c_int::from(kind) == NLMSG_DONE;
+                return if is_end { Ok(there) } else { Err(if error == 0 { EIO } else { error }) };
+            }
+            // struct inet_diag_msg: the family, the state, two bytes, the ports, the addresses and more, and at its end the
+            // kernel's number.
+            let row = said.first_chunk::<72>().filter(|_| kind == ABOUT_SOCKETS).ok_or(EIO)?;
+            if (c_int::from(row[0]), row[1]) != (family, LISTENS) {
+                return Err(EIO);
+            }
+            if !is_first || got > HAS_ROOM {
+                return Err(EAGAIN);
+            }
+            let ip: IpAddr = if family == AF_INET {
+                [row[8], row[9], row[10], row[11]].into()
+            } else {
+                <[u8; 16]>::try_from(&row[8..24]).map_err(|_| EIO)?.into()
+            };
+            let address = SocketAddr::new(ip.to_canonical(), u16::from_be_bytes([row[4], row[5]]));
+            if address.port() == port {
+                let inode = u32::from_ne_bytes([row[68], row[69], row[70], row[71]]).into();
+                there.push(Socket { inode, address, takes_calls: true });
+            }
+            rest = rest.get(length.next_multiple_of(4)..).unwrap_or_default();
+        }
+        if got < 16 {
+            return Err(EIO);
+        }
+        is_first = false;
+    }
 }
 
 /// The kernel's numbers of the sockets that have this abstract Unix address, and whether each takes calls.
@@ -371,7 +490,7 @@ mod tests {
         let mine = vec![inode(any.as_raw_fd())];
         // Where others come and go all the time there is no answer, so it asks again.
         let listeners = |p, a| {
-            let mut asked = std::iter::repeat_with(|| super::listeners(Path::new("/proc/self/net"), p, a));
+            let mut asked = std::iter::repeat_with(|| super::listeners(Path::new("/proc/self/net"), false, p, a));
             asked.by_ref().take(1000).find(|found| *found != Err(EAGAIN)).unwrap_or(Err(EAGAIN))
         };
         assert_eq!(listeners(IPPROTO_TCP, to), Ok(mine.clone()));
@@ -395,6 +514,205 @@ mod tests {
         let at = |ip: &str| SocketAddr::new(ip.parse().unwrap(), 1);
         assert!(is_here(at("127.0.0.1")) && !is_here(at("192.0.2.1")) && !is_here(at("2001:db8::1")));
         assert_eq!((has_address(at("127.0.0.1")), has_address(at("192.0.2.1"))), (Ok(true), Ok(false)));
+    }
+
+    /// A socket of this family and protocol that has the address, with these options set before, and listens where it is to.
+    fn there(at: &str, protocol: c_int, options: &[(c_int, c_int, c_int)], listens: bool) -> Result<OwnedFd, i32> {
+        let last = |done: c_int| match done {
+            0.. => Ok(done),
+            _ => Err(std::io::Error::last_os_error().raw_os_error().unwrap()),
+        };
+        let at: SocketAddr = at.parse().unwrap();
+        let family = if at.is_ipv4() { AF_INET } else { AF_INET6 };
+        unsafe {
+            let one = OwnedFd::from_raw_fd(last(socket(family, libc::SOCK_STREAM | SOCK_CLOEXEC, protocol))?);
+            for (level, name, value) in options {
+                last(setsockopt(one.as_raw_fd(), *level, *name, (&raw const *value).cast(), 4))?;
+            }
+            let mut to: sockaddr_in6 = std::mem::zeroed();
+            let length = match at {
+                SocketAddr::V4(at) => {
+                    let four = (&raw mut to).cast::<sockaddr_in>();
+                    (*four).sin_family = AF_INET as _;
+                    (*four).sin_port = at.port().to_be();
+                    (*four).sin_addr.s_addr = u32::from_ne_bytes(at.ip().octets());
+                    size_of::<sockaddr_in>()
+                }
+                SocketAddr::V6(at) => {
+                    to.sin6_family = AF_INET6 as _;
+                    to.sin6_port = at.port().to_be();
+                    to.sin6_addr.s6_addr = at.ip().octets();
+                    size_of::<sockaddr_in6>()
+                }
+            };
+            last(bind(one.as_raw_fd(), (&raw const to).cast(), length as _))?;
+            if listens {
+                last(libc::listen(one.as_raw_fd(), 9))?;
+            }
+            Ok(one)
+        }
+    }
+
+    /// The same sockets by both ways: the question to the kernel for the listeners alone, and the tables.
+    #[test]
+    fn a_question_for_the_listeners_says_what_the_table_says() {
+        let _alone = crate::mem::STARTS.lock();
+        // Past the capture of the tests, so that nobody takes a pass for an answer.
+        let unknown = |what: &str| std::io::Write::write_all(&mut std::io::stderr(), what.as_bytes()).unwrap();
+        if asked(AF_INET, 1).is_none() {
+            return unknown("UNKNOWN: this kernel has no sock_diag, so nothing compares it with the tables\n");
+        }
+        let port = {
+            let free = TcpListener::bind("127.0.0.1:0").unwrap();
+            free.local_addr().unwrap().port()
+        };
+        let known = |mut all: Vec<Socket<SocketAddr>>| {
+            all.sort_by_key(|one| (one.inode, one.address));
+            all
+        };
+        // What both say of the port, in the network of this thread. There are no tables at the place given to the first one.
+        let both = |what: &str| {
+            let [with_four, without] = [true, false].map(|with_four| {
+                let by_question = on_port(Path::new("/nowhere"), true, IPPROTO_TCP, port, with_four).map(known);
+                let mut tables =
+                    std::iter::repeat_with(|| in_tables(Path::new("/proc/self/net"), IPPROTO_TCP, port, with_four));
+                let by_table = tables.by_ref().take(1000).find(|found| *found != Err(EAGAIN)).unwrap().map(known);
+                assert_eq!(by_question, by_table, "{what}, IPv4 too: {with_four}");
+                by_question.unwrap()
+            });
+            assert!(without.iter().all(|one| with_four.contains(one)), "{what}");
+            with_four.iter().map(|one| one.inode).collect::<Vec<_>>()
+        };
+        let only_six = (libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, 1);
+        let with_four = (libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, 0);
+        let shared = (libc::SOL_SOCKET, libc::SO_REUSEPORT, 1);
+        type One<'a> = (&'a str, c_int, &'a [(c_int, c_int, c_int)]);
+        let cases: &[(&str, &[One])] = &[
+            ("nobody", &[]),
+            ("any address of IPv4", &[("0.0.0.0", 0, &[])]),
+            ("one address", &[("127.0.0.1", 0, &[])]),
+            ("two addresses", &[("127.0.0.1", 0, &[]), ("127.0.0.2", 0, &[])]),
+            ("any address of IPv6, and IPv4 too", &[("[::]", 0, &[with_four])]),
+            ("any address of IPv6 alone", &[("[::]", 0, &[only_six])]),
+            ("any address of each by its own socket", &[("[::]", 0, &[only_six]), ("0.0.0.0", 0, &[])]),
+            ("loopback of IPv6", &[("[::1]", 0, &[])]),
+            ("an address of IPv4 as one of IPv6", &[("[::ffff:127.0.0.1]", 0, &[with_four])]),
+            (
+                "three that share it",
+                &[("127.0.0.1", 0, &[shared]), ("127.0.0.1", 0, &[shared]), ("127.0.0.1", 0, &[shared])],
+            ),
+            (
+                "three that share any address of IPv6",
+                &[
+                    ("[::]", 0, &[shared, with_four]),
+                    ("[::]", 0, &[shared, with_four]),
+                    ("[::]", 0, &[shared, with_four]),
+                ],
+            ),
+            ("MPTCP", &[("0.0.0.0", 262, &[])]),
+            ("MPTCP for both", &[("[::]", 262, &[with_four])]),
+        ];
+        let mut seen = 0;
+        for (what, all) in cases {
+            let held: Result<Vec<OwnedFd>, i32> = all
+                .iter()
+                .map(|(ip, protocol, options)| there(&format!("{ip}:{port}"), *protocol, options, true))
+                .collect();
+            let held = match held {
+                Ok(held) => held,
+                Err(error) => {
+                    unknown(&format!("UNKNOWN: {what}: this machine has no such socket, error {error}\n"));
+                    continue;
+                }
+            };
+            let mut own: Vec<u64> = held.iter().map(|one| inode(one.as_raw_fd())).collect();
+            own.sort_unstable();
+            assert_eq!(both(what), own, "{what}");
+            seen += 1;
+        }
+        assert!(seen > 6, "only {seen}");
+        // Who comes and who goes is in the next answer: nothing is left of the one before.
+        for time in 0..20 {
+            let one =
+                there(&format!("127.0.0.1:{port}"), 0, &[(libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)], true).unwrap();
+            assert_eq!(both("one that came"), vec![inode(one.as_raw_fd())], "time {time}");
+            // Neither an open connection nor a socket that only has the port is one that listens.
+            let _open = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            assert_eq!(both("one with a connection"), vec![inode(one.as_raw_fd())], "time {time}");
+            drop(one);
+            assert_eq!(both("one that went"), Vec::<u64>::new(), "time {time}");
+        }
+        let silent =
+            there(&format!("127.0.0.1:{port}"), 0, &[(libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)], false).unwrap();
+        assert_eq!(both("one that does not listen"), Vec::<u64>::new());
+        drop(silent);
+        // More than one message can hold: the question gives no answer, and the tables do.
+        let many: Vec<OwnedFd> =
+            (0..60).map(|_| there(&format!("127.0.0.1:{port}"), 0, &[shared], true).unwrap()).collect();
+        assert_eq!(on_port(Path::new("/nowhere"), true, IPPROTO_TCP, port, true), Err(ENOENT));
+        let mut all = std::iter::repeat_with(|| on_port(Path::new("/proc/self/net"), true, IPPROTO_TCP, port, true));
+        let all = all.by_ref().take(1000).find(|found| *found != Err(EAGAIN)).unwrap().unwrap();
+        assert_eq!(all.len(), many.len());
+        // A network that is not surely the one of this thread is a matter of its tables.
+        assert_eq!(on_port(Path::new("/nowhere"), false, IPPROTO_TCP, port, true), Err(ENOENT));
+    }
+
+    /// A list that can lack somebody is no answer, and neither is one from a kernel that does not know the question.
+    #[test]
+    fn a_list_of_nobody_is_not_the_same_as_no_list() {
+        const MORE: u16 = 2; // NLM_F_MULTI
+        let message = |kind: u16, flags: u16, said: &[u8]| {
+            let head =
+                [&(16 + said.len() as u32).to_ne_bytes()[..], &kind.to_ne_bytes(), &flags.to_ne_bytes(), &[0; 8]];
+            let mut message = [head.concat(), said.to_vec()].concat();
+            message.resize(message.len().next_multiple_of(4), 0);
+            message
+        };
+        let row = |inode: u32, state: u8, flags: u16| {
+            let mut said = [0_u8; 72];
+            (said[0], said[1]) = (AF_INET as u8, state);
+            said[4..6].copy_from_slice(&80_u16.to_be_bytes());
+            said[8..12].copy_from_slice(&[127, 0, 0, 1]);
+            said[68..].copy_from_slice(&inode.to_ne_bytes());
+            message(ABOUT_SOCKETS, MORE | flags, &said)
+        };
+        let end = |error: i32, flags: u16| message(NLMSG_DONE as u16, MORE | flags, &error.to_ne_bytes());
+        let listed = |messages: Vec<Vec<u8>>| {
+            let mut messages = messages.into_iter();
+            let next = |into: &mut [u8]| {
+                let one = messages.next().ok_or(EAGAIN)?;
+                let fits = one.len().min(into.len());
+                into[..fits].copy_from_slice(&one[..fits]);
+                Ok(one.len())
+            };
+            super::listed(next, AF_INET, 80).map(|there| there.iter().map(|one| one.inode).collect::<Vec<_>>())
+        };
+        let many = |rows: u32| (0..rows).flat_map(|one| row(one, LISTENS, 0)).collect::<Vec<u8>>();
+        for (what, messages, wants) in [
+            ("nobody", vec![end(0, 0)], Ok(vec![])),
+            ("two", vec![[row(7, LISTENS, 0), row(8, LISTENS, 0)].concat(), end(0, 0)], Ok(vec![7, 8])),
+            (
+                "two and the end at once",
+                vec![[row(7, LISTENS, 0), row(8, LISTENS, 0), end(0, 0)].concat()],
+                Ok(vec![7, 8]),
+            ),
+            ("no module, at the end", vec![end(-ENOENT, 0)], Err(ENOENT)),
+            ("no module, by itself", vec![message(NLMSG_ERROR as u16, 0, &(-ENOENT).to_ne_bytes())], Err(ENOENT)),
+            ("no error, by itself", vec![message(NLMSG_ERROR as u16, 0, &0_i32.to_ne_bytes())], Err(EIO)),
+            ("an error after one", vec![row(7, LISTENS, 0), end(-EIO, 0)], Err(EIO)),
+            ("no end", vec![row(7, LISTENS, 0)], Err(EAGAIN)),
+            ("interrupted at one", vec![row(7, LISTENS, IS_INTERRUPTED), end(0, 0)], Err(EAGAIN)),
+            ("interrupted at the end", vec![row(7, LISTENS, 0), end(0, IS_INTERRUPTED)], Err(EAGAIN)),
+            ("more in a second message", vec![row(7, LISTENS, 0), row(8, LISTENS, 0), end(0, 0)], Err(EAGAIN)),
+            ("a full message", vec![many(40), end(0, 0)], Err(EAGAIN)),
+            ("more than fits", vec![many(400), end(0, 0)], Err(EAGAIN)),
+            ("one that does not listen", vec![row(7, 1, 0), end(0, 0)], Err(EIO)),
+            ("another kind", vec![message(3 << 4, 0, &[0; 72]), end(0, 0)], Err(EIO)),
+            ("one cut off", vec![row(7, LISTENS, 0)[..60].to_vec(), end(0, 0)], Err(EIO)),
+            ("nothing at all", vec![vec![]], Err(EIO)),
+        ] {
+            assert_eq!(listed(messages), wants, "{what}");
+        }
     }
 
     #[test]

@@ -899,7 +899,7 @@ pub fn main() {
             show(s(1));
             std::fs::remove_file(s(1)).unwrap();
         }
-        // A network of its own, and a server of its own in it.
+        // A network of its own, and a server of its own in it, at the port that it is told or at any.
         "netns-own" => unsafe {
             must(unshare(CLONE_NEWUSER | CLONE_NEWNET) as _, "unshare");
             let lo = socket(AF_INET, SOCK_DGRAM, 0);
@@ -907,7 +907,8 @@ pub fn main() {
             r.ifr_name[..2].copy_from_slice(&[b'l' as c_char, b'o' as c_char]);
             r.ifr_ifru.ifru_flags = (IFF_UP | IFF_RUNNING) as i16;
             must(ioctl(lo, SIOCSIFFLAGS as _, &r) as _, "ioctl");
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = std::env::args().nth(2).map_or(0, |port| port.parse().unwrap());
+            let l = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
             println!("{:?}", std::net::TcpStream::connect(l.local_addr().unwrap()).map(drop));
         },
         // One thread looks for a file at the moment that another makes it, many times.
