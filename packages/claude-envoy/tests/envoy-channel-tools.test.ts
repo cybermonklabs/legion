@@ -35,6 +35,7 @@ function sessionWith(followed: string[], stopping = false): ChannelSession {
     },
     unfollow: async () => ({ removed: [] }),
     rememberRole: async () => undefined,
+    ensureRegistered: async () => undefined,
     stopping: () => stopping,
     onRoleRegained: () => undefined,
     capabilitiesChanged: () => undefined,
