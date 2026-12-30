@@ -109,7 +109,7 @@ func (kv KeyValue) nextFromLeader(ctx context.Context, keys string, revision uin
 		return nil, fmt.Errorf("decode the stream's answer: %w", err)
 	}
 	if next.Error != nil {
-		eventline.APIError("KeyValue.NextFromLeader", "STREAM.MSG.GET", next.Error)
+		eventline.APIError("KeyValue.nextFromLeader", "STREAM.MSG.GET", next.Error)
 		if errors.Is(next.Error, nats.ErrMsgNotFound) {
 			return nil, nats.ErrKeyNotFound
 		}

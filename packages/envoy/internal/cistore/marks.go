@@ -103,6 +103,9 @@ func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor Mar
 	kv := w.store.kv()
 	stream, err := kv.ReadStreamState(ctx)
 	eventline.APIError("Writer.ReadMarks", "STREAM.INFO", err)
+	if err == nil && !stream.FromLeader {
+		err = kvwatch.ErrNotFromLeader
+	}
 	if err != nil {
 		return Marks{}, err
 	}

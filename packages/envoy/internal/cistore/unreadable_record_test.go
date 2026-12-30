@@ -387,6 +387,57 @@ func TestAReadOfTheMarksBesideWritesThatNeverPauseMissesNoName(t *testing.T) {
 	requireNames(t, marks, rewritten.repo, other.repo)
 }
 
+// TestAReadOfTheMarksTakesNoAnswerOfAMemberThatIsStillStarting: the leader cannot open the block of the
+// newest record, and one answer about the stream is of a member of its copies that has no Raft node yet and
+// holds nothing. The read is an error, so its caller keeps its cursor, and the next read asks for the newest
+// record again. A whole read says no Whole beside that error, so no head is judged by the names it lacks.
+func TestAReadOfTheMarksTakesNoAnswerOfAMemberThatIsStillStarting(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	for _, row := range []struct {
+		name       string
+		ofSubjects bool
+		nth        int32
+		from       MarksCursor
+	}{
+		{"where the stream ends, as the read starts", false, 1, MarksCursor{At: now.Add(-time.Minute)}},
+		{"where the stream ends, as a whole read starts", false, 1, MarksCursor{}},
+		{"whether the newest record is listed", true, 1, MarksCursor{At: now.Add(-time.Minute)}},
+		{"where the stream ends, beside the unread record", false, 2, MarksCursor{At: now.Add(-time.Minute)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			direct, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			h := head{"example-org", "example-repo", "93", fmt.Sprintf("%040x", 0x93)}
+			if err := record(openStore(t, direct), h.check("build", 941, "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
+				t.Fatalf("record %s: %v", h.key(), err)
+			}
+			unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+			member := testnats.StartStartingMember(t, unread.URL(), "KV_"+bus.CIStateBucket)
+			relayed := testnats.Connect(t, member.URL())
+			t.Cleanup(relayed.Close)
+			writer, ctx := dispatchWriter(t, relayed), testwait.Context(t)
+			base := writer.store.kv()
+			watches := &kvwatchtest.EarlyWatches{KeyValue: base.WatchHandle()}
+			writer.store.kv = func() bus.KeyValue { return bus.NewKeyValue(base.Legacy(), watches, base.Streams()) }
+			watches.End(0, 0)
+			unread.FailWhere(func(bustest.StoredRead) bool { return true })
+			var asked atomic.Int32
+			member.Answers(func(ofSubjects bool) bool { return ofSubjects == row.ofSubjects && asked.Add(1) == row.nth })
+			marks, err := writer.ReadMarks(ctx, now, now.Add(-time.Hour), row.from)
+			if notLeader := errors.Is(err, bus.ErrNotFromLeader) || errors.Is(err, kvwatch.ErrNotFromLeader); !notLeader || marks.Whole || marks.Cursor != (MarksCursor{}) {
+				t.Fatalf("ReadMarks = %+v (%v), want no marks, and an error that says that the leader did not answer", marks, err)
+			}
+			member.Answers(nil)
+			watches.End(0, 0)
+			if marks, err := writer.ReadMarks(ctx, now, now.Add(-time.Hour), row.from); !errors.Is(err, bus.ErrUnreadableSubject) || marks.Cursor != row.from {
+				t.Fatalf("the next read, which the leader answers = %+v (%v), want the cursor %+v and bus.ErrUnreadableSubject", marks, err, row.from)
+			}
+		})
+	}
+}
+
 func requireNames(t *testing.T, marks Marks, repos ...string) {
 	t.Helper()
 	for _, repo := range repos {

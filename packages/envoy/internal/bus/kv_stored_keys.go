@@ -188,7 +188,7 @@ func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPa
 }
 
 func current(page subjectsPage, through uint64) error {
-	if err := answeredByLeader(page.Cluster); err != nil {
+	if err := answeredByLeader(page.Cluster, page.Config.Replicas); err != nil {
 		return fmt.Errorf("%w: %w", ErrKeyListBehind, err)
 	}
 	if page.State.LastSeq < through {

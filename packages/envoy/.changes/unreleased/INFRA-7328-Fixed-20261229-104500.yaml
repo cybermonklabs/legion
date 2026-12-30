@@ -20,6 +20,10 @@ body: |-
   for a missing one, nor does the order of the verify queue: such a record keeps its known place,
   and a WARN names the first. A cached role-holder registration is judged for private-project
   access even while its cached revision is zero.
+  A NATS server whose copy of a stream is still starting is no longer taken for the stream's leader.
+  The reads of the CI webhook marks, of the CI copies' epoch, of a bucket's keys and of stored
+  notifications fail beside its answer and are made again, where they could take its copy, which can
+  be empty, for the whole stream.
 time: 2026-12-29T10:45:00Z
 custom:
   Issue: INFRA-7328

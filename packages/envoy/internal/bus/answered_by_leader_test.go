@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -23,21 +24,25 @@ func TestAnAnswerIsTheLeadersExactlyWhenItNamesALeaderAndNoPeerOfThatName(t *tes
 		}
 		return replicas
 	}
+	elected := time.Date(2026, 12, 28, 3, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
 		cluster *jetstream.ClusterInfo
+		copies  int
 		leader  bool
 	}{
 		{name: "no cluster in the answer", cluster: nil},
-		{name: "a member answering while the stream has no leader, listing itself", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Replicas: peers("n1", "n2", "n3")}},
-		{name: "the preferred member of a scale-up, naming the real leader among the peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", Replicas: peers("n1", "n3")}},
-		{name: "the leader, naming itself and every other peer", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", Replicas: peers("n2", "n3")}, leader: true},
-		{name: "a server that runs no cluster, naming itself", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1"}, leader: true},
+		{name: "a member answering while the stream has no leader, listing itself", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Replicas: peers("n1", "n2", "n3")}, copies: 3},
+		{name: "the preferred member of a scale-up, naming the real leader among the peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", Replicas: peers("n1", "n3")}, copies: 3},
+		{name: "a member with no Raft node yet, naming itself alone", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n2"}, copies: 3},
+		{name: "the leader, naming itself and every other peer", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1", LeaderSince: &elected, Replicas: peers("n2", "n3")}, copies: 3, leader: true},
+		{name: "the member that holds a stream's only copy, naming itself", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n2"}, copies: 1, leader: true},
+		{name: "a server that runs no cluster, naming itself", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "n1"}, copies: 1, leader: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if err := answeredByLeader(tc.cluster); (err == nil) != tc.leader || errors.Is(err, ErrNotFromLeader) == tc.leader {
-				t.Fatalf("answeredByLeader(%+v) = %v; want the leader's answer %t, and ErrNotFromLeader for any other", tc.cluster, err, tc.leader)
+			if err := answeredByLeader(tc.cluster, tc.copies); (err == nil) != tc.leader || errors.Is(err, ErrNotFromLeader) == tc.leader {
+				t.Fatalf("answeredByLeader(%+v, %d) = %v; want the leader's answer %t, and ErrNotFromLeader for any other", tc.cluster, tc.copies, err, tc.leader)
 			}
 		})
 	}
@@ -81,8 +86,8 @@ func TestAStreamsEpochIsReadOnlyFromItsLeadersAnswer(t *testing.T) {
 	// The fixture's creation time, 2026-12-28T21:36:48.123456Z, in Unix microseconds: the expected
 	// epoch is written out, not computed with the StreamEpoch the code under test calls.
 	const created = 1798493808123456
-	info := func(cluster string) []byte {
-		return []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"2026-12-28T21:36:48.123456Z","cluster":` + cluster + `}`)
+	info := func(copies int, cluster string) []byte {
+		return fmt.Appendf(nil, `{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"2026-12-28T21:36:48.123456Z","config":{"num_replicas":%d},"cluster":%s}`, copies, cluster)
 	}
 	for _, tc := range []struct {
 		name      string
@@ -91,10 +96,11 @@ func TestAStreamsEpochIsReadOnlyFromItsLeadersAnswer(t *testing.T) {
 		fails     bool
 		notLeader bool
 	}{
-		{name: "the leader of a replicated stream", answer: info(`{"name":"envoy-nats","leader":"n1","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`), epoch: created},
-		{name: "a server that runs no cluster", answer: info(`{"leader":"n1"}`), epoch: created},
-		{name: "a member answering while its group has no leader", answer: info(`{"name":"envoy-nats","replicas":[{"name":"n1"},{"name":"n2"},{"name":"n3"}]}`), fails: true, notLeader: true},
-		{name: "a member naming another peer as the leader", answer: info(`{"name":"envoy-nats","leader":"n1","replicas":[{"name":"n1","current":true},{"name":"n3","current":true}]}`), fails: true, notLeader: true},
+		{name: "the leader of a replicated stream", answer: info(3, `{"name":"envoy-nats","leader":"n1","leader_since":"2026-12-28T21:36:47Z","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`), epoch: created},
+		{name: "a server that runs no cluster", answer: info(1, `{"leader":"n1"}`), epoch: created},
+		{name: "a member with no Raft node yet", answer: info(3, `{"name":"envoy-nats","leader":"n2"}`), fails: true, notLeader: true},
+		{name: "a member answering while its group has no leader", answer: info(3, `{"name":"envoy-nats","replicas":[{"name":"n1"},{"name":"n2"},{"name":"n3"}]}`), fails: true, notLeader: true},
+		{name: "a member naming another peer as the leader", answer: info(3, `{"name":"envoy-nats","leader":"n1","replicas":[{"name":"n1","current":true},{"name":"n3","current":true}]}`), fails: true, notLeader: true},
 		{name: "no stream", answer: []byte(`{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`), fails: true},
 		{name: "another error", answer: []byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`), fails: true},
 		{name: "no creation time", answer: []byte(`{"cluster":{"leader":"n1"}}`), fails: true},

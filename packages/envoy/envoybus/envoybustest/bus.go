@@ -71,6 +71,7 @@ var (
 	ErrSubscriptionHeld          = bus.ErrSubscriptionHeld
 	ErrTooLarge                  = bus.ErrTooLarge
 	ErrUnavailable               = bus.ErrUnavailable
+	ErrUnreadableSubject         = bus.ErrUnreadableSubject
 	ErrWindowDeadline            = bus.ErrWindowDeadline
 )
 
