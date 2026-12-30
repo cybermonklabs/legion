@@ -205,6 +205,28 @@ func TestDaemonMaySubscribeOnlyToTheRepositoryCacheProjection(t *testing.T) {
 	}
 }
 
+func TestRepositoryCachePullGrantUsesTheExactFilter(t *testing.T) {
+	t.Parallel()
+	const logical = "legion-go-ACME-repository-cache"
+	const suffix = "aaaaaaaaaaaaaaaaaaaaaa"
+	const cache = "notifications.github.repository_cache"
+	fixed, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"ACME"}, "daemon-account")
+	require.NoError(t, err)
+	replay, err := natsgrant.DaemonGenerationGrant([]string{"ACME"}, "daemon-account", logical+"/"+suffix)
+	require.NoError(t, err)
+	for _, row := range []struct {
+		name  string
+		grant natsgrant.Permissions
+	}{{logical, fixed}, {logical + "~" + suffix, replay}} {
+		create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + row.name
+		require.True(t, publishes(row.grant, create+"."+cache))
+		require.False(t, publishes(row.grant, create))
+		require.False(t, publishes(row.grant, create+".notifications.github.acme.widgets.push.branch.main"))
+		require.False(t, publishes(row.grant, "$JS.API.STREAM.MSG.GET."+bus.Stream))
+		require.True(t, publishes(row.grant, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+row.name))
+	}
+}
+
 func TestTheGithubRatePublishersReadClickHousesDurable(t *testing.T) {
 	info := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + bus.ClickHouseDurable
 	require.True(t, publishes(natsgrant.Daemon(), info), "Daemon() may not read %s", info)

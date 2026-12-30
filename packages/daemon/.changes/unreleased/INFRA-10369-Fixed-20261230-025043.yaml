@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The daemon replays repository cache notices after reconnecting. It uses the commit or default
+  branch in each notice to check GitHub's answer before keeping it for the ordinary cache lifetime.
+time: 2026-12-30T02:50:43Z
+custom:
+  Issue: INFRA-10369

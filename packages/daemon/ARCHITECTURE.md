@@ -525,9 +525,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails;
   the controller reads its repository's skills at the same commit as its role files.
   A launch reuses a role file held at the branch head the daemon knows.
-  The listener sends the exact branch name after a push, or the repository name and ID after a rename, transfer or default branch edit.
-  The daemon receives only these cache notifications on its GitHub subscription.
-  Both checks run on demand and also run after their time bounds when notifications are unavailable.
+  The listener sends the pushed ref's resulting commit, or the repository name, numeric ID and default branch after a rename, transfer or default branch edit.
+  The daemon acknowledges those notices after it records the invalidations on a project durable filtered to their exact subject.
+  It drains retained notices on reconnect and reads a 30-second overlap on boot to recover recently acknowledged hints.
+  Only a matching GitHub answer gets the ordinary cache age where the notice supplies an expected value.
+  A provisional value gets one retry on use after three seconds, then retries on use at five-minute intervals while the hint remains unresolved.
+  A known loss of retained history makes held entries due on use.
   A 404 saying GitHub knows no such commit is read once more and then fails the read.
   The boot gate checks that Oh My Pi resolves every task agent and skill that Legion's role prompts and pi-legion's shipped skills and agents name (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 

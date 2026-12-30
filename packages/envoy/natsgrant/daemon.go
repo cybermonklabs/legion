@@ -73,6 +73,7 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 		{Name: name(consumernames.DaemonProjectWake), Filter: plain, Probe: true},
 		{Name: name(consumernames.DaemonProjectWake), Filter: private, Probe: true},
 		{Name: consumernames.DaemonHandoffName(token), Filter: listenerwire.LegionHandoffSubject(token, ">")},
+		{Name: name(consumernames.DaemonRepositoryCache), Filter: listenerwire.GitHubRepositoryCacheSubject},
 	}, nil
 }
 

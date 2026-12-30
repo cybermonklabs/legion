@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Repository cache notices carry the pushed commit or the repository's default branch. The daemon's
+  durable subscription can replay these notices after a disconnect.
+time: 2026-12-30T02:50:43Z
+custom:
+  Issue: INFRA-10369
