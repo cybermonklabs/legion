@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Migration `20261230125920_one_process_maintenance` gives Dispatch's database the default
+  `max_parallel_maintenance_workers = 0` (`alter database … set`), so each session there, of every
+  login, builds an index, runs a REINDEX, a CLUSTER or a VACUUM FULL, and cleans a VACUUM's indexes
+  in one process unless the session sets another value. pg_textsearch 1.5.1 can leave rows out of a
+  keyword index that several processes build over rows updated in place; the runner's builds and the
+  store README's commands already set 0 in their sessions, and the default now also covers a build
+  that sets nothing, such as one typed by hand. A session that sets its own value keeps it. The way
+  back is the migration's `.down.sql`, run by hand.
+time: 2026-12-30T13:06:49Z
+custom:
+    Issue: INFRA-8556
