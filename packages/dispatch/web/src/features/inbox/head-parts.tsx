@@ -19,7 +19,6 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
-import type { OwnedAsk } from "./ask-name";
 import { DismissControl } from "./DismissControl";
 import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
@@ -27,7 +26,6 @@ import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isIndefinite } from "./snooze";
-import { useControlName } from "./useControlName";
 
 export interface HeadIssue {
   readonly document?: {
@@ -90,9 +88,8 @@ export interface HeadStatus {
 
 export interface HeadMore {
   readonly askId?: string;
-  readonly name:
-    | { readonly kind: "ask"; readonly ask: OwnedAsk }
-    | { readonly kind: "label"; readonly label: string; readonly namesQuestion: boolean };
+  readonly label: string;
+  readonly namesQuestion: boolean;
   readonly onNextChange?: () => void;
   readonly onShowInDocument?: () => void;
   readonly onSkipToAnswer?: () => void;
@@ -354,38 +351,6 @@ function Snooze({
   );
 }
 
-type MoreMenu = Omit<HeadMore, "name"> & {
-  readonly assign: AssignFacts | undefined;
-  readonly refusalIn: HTMLSpanElement | null;
-};
-
-function AskNamedMore({ ask, ...menu }: MoreMenu & { readonly ask: OwnedAsk }): ReactNode {
-  const { name, reads } = useControlName(ask, undefined);
-  return (
-    <>
-      <AskMoreMenu {...menu} label={name} namesQuestion />
-      {reads}
-    </>
-  );
-}
-
-function More({
-  assign,
-  more: { name, ...more },
-  refusalHost,
-}: {
-  assign: AssignFacts | undefined;
-  more: HeadMore;
-  refusalHost: HTMLSpanElement | null;
-}): ReactNode {
-  const menu: MoreMenu = { ...more, assign, refusalIn: refusalHost };
-  return name.kind === "ask" ? (
-    <AskNamedMore {...menu} ask={name.ask} />
-  ) : (
-    <AskMoreMenu {...menu} label={name.label} namesQuestion={name.namesQuestion} />
-  );
-}
-
 export function HeadIssuePlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const { head, refusalHost } = drawn;
   const { issue, mark } = head;
@@ -481,16 +446,16 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
       <span
         className={
           wrap
-            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1 ${inReadingView ? "min-h-9" : ""} ${ofThread}`
+            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1 ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread}`
             : "ml-auto flex shrink-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1"
         }
       >
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
         {dismiss === undefined ? null : <DismissControl inHead thread={dismiss} />}
-        <More
+        <AskMoreMenu
+          {...more}
           assign={assign?.inMenu === true ? assign.facts : undefined}
-          more={more}
-          refusalHost={refusalHost}
+          refusalIn={refusalHost}
         />
       </span>
     </span>
@@ -501,13 +466,7 @@ export function HeadKindPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const { head } = drawn;
   if (head.kind === undefined) return null;
   return (
-    <span
-      className={
-        head.issue === undefined
-          ? "flex self-center justify-self-end"
-          : "flex self-center justify-self-end @max-[44rem]/askhead:col-start-2 @max-[44rem]/askhead:row-start-1"
-      }
-    >
+    <span className="-col-start-2 row-start-1 flex self-center justify-self-end">
       <KindLabel {...head.kind} />
     </span>
   );

@@ -11,6 +11,7 @@ import {
   getInbox,
   latestVersion,
   patchIssue,
+  renameArtifact,
   requestApproval,
   reviewArtifact,
   rewriteAsk,
@@ -21,7 +22,7 @@ import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
 import { CARD_PARTS, drawnParts, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
 import { recordClipboard } from "./clipboard";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
-import { listTrigger, pickFromList } from "./filters";
+import { listOf, listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
 import { drawer } from "./inbox-drawer";
 import {
@@ -219,6 +220,72 @@ test("the card head names the issue first, then priority, urgency, status and ac
   }
 });
 
+for (const name of ["Priority", "Snooze", "More"] as const) {
+  // SLOW(>=2s): one question seeded, its column taken across 44 rem and back with a head control focused, then open.
+  test(`the head's ${name} keeps the focus and its open menu while the column crosses the width of a one-line head`, async ({
+    page,
+  }) => {
+    const { id, key } = await seedQuestion();
+    const card = await openCard(page, 1440, id);
+    await page.getByRole("button", { name: "Hide sidebar" }).click();
+    await dragDividerTo(page, 0);
+    const head = card.locator("[data-ask-card-head]");
+    const control = {
+      More: head.locator("[data-ask-more]"),
+      Priority: listTrigger(head, `Priority of ${key}`),
+      Snooze: listTrigger(head, new RegExp(`^Snooze ${key}\\b`)),
+    }[name];
+    const cross = async (width: number, lines: number) => {
+      await page.setViewportSize({ height: 900, width });
+      await expect(
+        card.locator("[data-pane-head-second]"),
+        `at ${width} px the head stands on ${lines} line(s)`
+      ).toHaveCount(lines - 1);
+      await twoFrames(page);
+      const line = await boxOf(card.locator("[data-pane-head-line]"), "the head's first line");
+      expect(line.height, `at ${width} px the first line's height`).toBe(44);
+      const frame = await boxOf(card, `the card at ${width} px`);
+      expect(line.top - frame.top, `at ${width} px the first line opens the card`).toBe(1);
+      const stands = await boxOf(control, `${name} at ${width} px`);
+      const over = (stands.top + stands.bottom) / 2 < line.bottom;
+      expect(over, `at ${width} px ${name} stands on the first line`).toBe(lines === 1);
+    };
+    await cross(1440, 1);
+
+    await control.focus();
+    for (const [width, lines] of [
+      [1024, 2],
+      [1440, 1],
+    ] as const) {
+      await cross(width, lines);
+      await expect.soft(control, `${name} keeps the focus at ${width} px`).toBeFocused();
+    }
+
+    await control.click();
+    const menu = name === "More" ? head.locator("[data-ask-more-menu]") : listOf(control).first();
+    await expect(menu, `${name} opens`).toBeVisible();
+    for (const [width, lines] of [
+      [1024, 2],
+      [1440, 1],
+    ] as const) {
+      await cross(width, lines);
+      await expect(menu, `${name} is open at ${width} px`).toBeVisible();
+      const under = await boxOf(menu, `${name}'s menu at ${width} px`);
+      const from = await boxOf(control, `${name} at ${width} px`);
+      expect(
+        Math.abs(under.top - from.bottom),
+        `${name}'s menu hangs from it at ${width} px`
+      ).toBeLessThanOrEqual(60);
+      expect(under.right, `${name}'s menu is on the screen at ${width} px`).toBeLessThanOrEqual(
+        width
+      );
+    }
+    await page.keyboard.press("Escape");
+    await expect(menu, `Escape shuts ${name}`).toBeHidden();
+    await expect(control, `Escape leaves the focus on ${name}`).toBeFocused();
+  });
+}
+
 // SLOW(>=2s): two approvals seeded, and the head of each read at 1024 px.
 test("at 1024 px an approval's head keeps its kind in words beside a short issue title, and leaves half the head to a long one", async ({
   page,
@@ -267,8 +334,9 @@ test("at 1024 px an approval's head keeps its kind in words beside a short issue
     .poll(
       () =>
         under.band.evaluate((band) => {
-          const title = band.querySelector("[data-card-issue-title]");
-          return (title?.getBoundingClientRect().width ?? 0) / band.getBoundingClientRect().width;
+          const wide = (part: string) =>
+            band.querySelector(part)?.getBoundingClientRect().width ?? Number.NaN;
+          return wide("[data-card-issue-title]") / wide("[data-pane-head-line]");
         }),
       { message: "the long title keeps at least half the head" }
     )
@@ -1560,6 +1628,111 @@ for (const width of [1440, 390]) {
       await page.goBack();
       await expect(card.locator("[data-request-document]")).toHaveCount(2);
     }
+  });
+}
+
+const LONG_NAME = `${"x".repeat(197)}.md`;
+
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): one approval over two documents seeded, the second renamed to 200 characters, its card read before and after that document is picked.
+  test(`at ${width} px a document name of 200 characters is cut in its tab and in the list of documents, with its version after it, and nothing of the card scrolls sideways${width < 1024 ? " @phone" : ""}`, async ({
+    page,
+  }) => {
+    await createProject({ key: "LONG", name: "Long" });
+    const issue = await createIssue({
+      project: "LONG",
+      spec: `# ${SPEC_HEADING}\n\nThe mirror moves first and the ledger one day later.\n`,
+      title: "Ledger cluster move",
+    });
+    const verification = await createIssueArtifact(
+      issue.key,
+      { content: "# Verification\n\nThe ledger reads each lease once.\n", name: "verification.md" },
+      agent
+    );
+    await renameArtifact(verification.artifact.id, { name: LONG_NAME }, agent);
+    const { ask } = withOpenedAsk(
+      await requestApproval(
+        issue.primary_artifact_id,
+        { include_verification: true, summary: "The mirror-first plan." },
+        agent
+      )
+    );
+    const card = await openCard(page, width, ask.id);
+    const tab = card.getByRole("tab", { exact: true, name: `${LONG_NAME} v1` });
+    const entry = card.locator("[data-request-document]").last();
+    await expect(tab, "the tab's whole name is its accessible name").toHaveCount(1);
+    await expect(entry.getByRole("link", { exact: true, name: LONG_NAME })).toHaveCount(1);
+    await page.waitForLoadState("networkidle");
+
+    const read = async (when: string) => {
+      expect
+        .soft(
+          await card.evaluate((element) => {
+            const above: Element[] = [];
+            for (let one = element.parentElement; one !== null; one = one.parentElement)
+              above.push(one);
+            return [element, ...element.querySelectorAll("*"), ...above]
+              .filter((one) => {
+                const { overflowX } = getComputedStyle(one);
+                const scrolls =
+                  overflowX === "auto" ||
+                  overflowX === "scroll" ||
+                  one === document.scrollingElement;
+                return (one === element || scrolls) && one.scrollWidth > one.clientWidth;
+              })
+              .map((one) => `${one.tagName} ${one.scrollWidth} > ${one.clientWidth}`);
+          }),
+          `${when} what scrolls sideways`
+        )
+        .toEqual([]);
+      const frame = await boxOf(card, `${when} the card`);
+      for (const [what, part] of [
+        ["its tab", tab],
+        ["the list of documents", entry],
+      ] as const) {
+        const at = `${when} in ${what}`;
+        const words = part.getByText(LONG_NAME, { exact: true });
+        const drawn = await boxOf(words, `${at} the name`);
+        const version = await boxOf(part.getByText("v1", { exact: true }), `${at} the version`);
+        expect(
+          await words.evaluate((element) => element.scrollWidth > element.clientWidth),
+          `${at} the name is cut`
+        ).toBe(true);
+        await expect(words, `${at} the whole name is in the tooltip`).toHaveAttribute(
+          "title",
+          LONG_NAME
+        );
+        expect(version.left, `${at} the version after the name`).toBeGreaterThanOrEqual(
+          drawn.right - 1
+        );
+        expect(
+          Math.abs(version.top + version.bottom - drawn.top - drawn.bottom) / 2,
+          `${at} the version on the name's line`
+        ).toBeLessThanOrEqual(2);
+        expect(version.right, `${at} the version inside the card`).toBeLessThanOrEqual(frame.right);
+      }
+    };
+    const places = async (when: string) => {
+      const frame = await boxOf(card, `${when} the card`);
+      return Promise.all(
+        [card.getByRole("tab").first(), tab].map(async (one, index) => {
+          const { left, right, top } = await boxOf(one, `${when} tab ${index + 1}`);
+          return [left - frame.left, right - frame.left, top - frame.top].map(Math.round);
+        })
+      );
+    };
+    await read("as the card opens,");
+    const drawn = await places("as the card opens,");
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(
+      card.getByRole("heading", { exact: true, name: "Verification" }).first()
+    ).toBeVisible();
+    await read("with that document picked,");
+    expect(
+      await places("with that document picked,"),
+      "each tab's edges once the other document is picked"
+    ).toEqual(drawn);
   });
 }
 

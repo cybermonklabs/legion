@@ -179,7 +179,7 @@ test.each(["page", "drawer"])(
     try {
       await waitFor(() => expect(rowIds()).toEqual(["first", "second", "moved"]));
       await afterFrameAndTasks();
-      expect(new Set(presentation.mock.calls.map(([ask]) => ask.id))).toEqual(
+      expect(new Set(presentation.mock.calls.map(([ask]) => ask?.id))).toEqual(
         new Set(["first", "second", "moved"])
       );
       presentation.mockClear();
@@ -189,7 +189,7 @@ test.each(["page", "drawer"])(
       await waitFor(() => expect(rowIds()).toEqual(["moved", "first", "second"]));
       await afterFrameAndTasks();
       expect(shortRow("moved")).toHaveTextContent("Updated question");
-      expect(new Set(presentation.mock.calls.map(([ask]) => ask.id))).toEqual(new Set(["moved"]));
+      expect(new Set(presentation.mock.calls.map(([ask]) => ask?.id))).toEqual(new Set(["moved"]));
     } finally {
       unmount();
       presentation.mockRestore();
