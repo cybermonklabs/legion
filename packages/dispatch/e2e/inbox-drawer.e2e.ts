@@ -70,7 +70,7 @@ test("a half-typed message in a live conversation survives opening the drawer, a
   }
 });
 
-// SLOW(>=2s): it seeds thirteen rows and picks a filter in the drawer.
+// SLOW(>=2s): it seeds thirteen rows, picks a filter in the drawer and waits for the drawer's read mark of the reply.
 test("with a filter on and a reply unread, every control of the Inbox drawer's bar ends inside the bar at 640 px", async ({
   browser,
 }) => {
@@ -78,7 +78,7 @@ test("with a filter on and a reply unread, every control of the Inbox drawer's b
   for (let index = 1; index < 12; index += 1) {
     await createAsk(issueKey, { question: `Does mirror ${index} run?` }, session);
   }
-  const threadId = await seedCommentThread(
+  const thread = await seedCommentThread(
     issueKey,
     "Is the mirror still nightly?",
     "It moved to the weekend."
@@ -87,7 +87,7 @@ test("with a filter on and a reply unread, every control of the Inbox drawer's b
   try {
     const page = await context.newPage();
     await holdReadMarks(page);
-    const readMark = answerTo(page, "PUT", `/api/v1/me/threads/${threadId}/read`);
+    const readMark = answerTo(page, "PUT", `/api/v1/me/threads/${thread}/read`);
     await page.setViewportSize({ height: 900, width: 673 });
     await page.goto(`/issues/${issueKey}`);
     await openInboxDrawer(page);
