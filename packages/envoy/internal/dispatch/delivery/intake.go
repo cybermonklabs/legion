@@ -20,8 +20,6 @@
 // pass before it answers; that pass otherwise leaves a source unread for an hour, and one whose
 // notes its last sync refused unread until a push marks it, so a hand-off that fails is handed back
 // as well, under the head write's bound (errPushNotHandedOver).
-//
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -79,6 +77,12 @@ type Intake struct {
 	heldDurable
 }
 
+func (in *Intake) readTime() time.Time {
+	if in.clock == nil {
+		return time.Now()
+	}
+	return in.clock.Now()
+}
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github)}
 	in.ciResults.clock = tuning.clock

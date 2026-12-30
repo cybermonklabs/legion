@@ -144,12 +144,6 @@ export function useMarginSheet(
   const [editingCommentId, setEditingCommentId] = useState<string>();
   const [sheetThreadKey, setSheetThreadKey] = useState<string>();
   const [showResolved, setShowResolved] = useState(false);
-  const [reachedIssue, setReachedIssue] = useState<string>();
-  const reach = useCallback(() => {
-    if (issueKey !== undefined && !newPage && reachedIssue !== issueKey) {
-      setReachedIssue(issueKey);
-    }
-  }, [issueKey, newPage, reachedIssue]);
   const readerClosed = useRef({ review: false, thread: false });
   const openReview = useCallback((ownerId: string) => {
     readerClosed.current.review = false;
@@ -177,9 +171,8 @@ export function useMarginSheet(
     () => ({
       everyAskAtOnce: newPage,
       issueRead: !issue.isPending,
-      reached: issueKey !== undefined && reachedIssue === issueKey,
     }),
-    [issue.isPending, issueKey, newPage, reachedIssue]
+    [issue.isPending, newPage]
   );
   const visibleArtifactId = visibleArtifact?.id;
   const documentCompose =
@@ -245,6 +238,7 @@ export function useMarginSheet(
     pendingActionIds,
     openAskCount,
     pinned,
+    pinnedAsksStatus,
     pinnedConversations,
     pinnedIds,
     resolvedThreads,
@@ -401,7 +395,6 @@ export function useMarginSheet(
     (expanded?: boolean) => {
       const nextExpanded = expanded ?? !sheetExpanded;
       readerClosed.current.review = !nextExpanded;
-      if (nextExpanded) reach();
       if (nextExpanded && !sheetExpanded && visibleArtifactId !== undefined) {
         grantComposeFocus(visibleArtifactId);
       }
@@ -410,7 +403,7 @@ export function useMarginSheet(
         closeThread();
       }
     },
-    [closeThread, grantComposeFocus, ownerId, reach, sheetExpanded, visibleArtifactId]
+    [closeThread, grantComposeFocus, ownerId, sheetExpanded, visibleArtifactId]
   );
   const closeComposer = useCallback(
     (composer: MarginComposer, returnToDocument = false) => {
@@ -715,6 +708,7 @@ export function useMarginSheet(
       openAskCount,
       pendingActionIds,
       pinned,
+      pinnedAsksStatus,
       pinnedConversations,
       pinnedIds,
       resolvedThreads,
@@ -746,7 +740,6 @@ export function useMarginSheet(
       closedByReader: (dialog) => readerClosed.current[dialog],
       closeThread,
       expanded: sheetExpanded,
-      reach,
       replySending: sheetReplySending,
       replyTarget: sheetReplyTarget,
       thread: sheetThreadKey === undefined ? undefined : threadsByKey.get(sheetThreadKey),
