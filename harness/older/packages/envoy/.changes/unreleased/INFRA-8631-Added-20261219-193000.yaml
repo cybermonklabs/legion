@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  `listenerwire/native` declares a context the native path cannot resolve and a challenge's report:
+  `GapKindContextUnknown`, whose gap marker carries `HeaderGapContext` and `HeaderGapLoss`, each 64
+  lowercase hexadecimal characters (`ValidGapContextHeader`, `ValidGapLossHeader`), which
+  `DecodeFrame` gives as `FrameGap.Context` and `FrameGap.Loss` and refuses on every other item.
+  `FanoutMarkerID` derives a context_unknown marker's id from its loss identity and mailbox subject,
+  and a registration marker's from `RegistrationOrigin`, a `RegistrationRevision` from 1, its pair
+  and `NotificationsStreamID` under `RegistrationMarkerIDTag`, so every registration marker has a
+  new id. The context operation gains `EncodeContextChallenge` and `DecodeContextChallenge`
+  (`ContextChallengeMaxBytes`, 632), `EncodeContextBinding` and `DecodeContextBinding`
+  (`ContextBindingMaxBytes`, 517, members in any order but none named twice), `ContextHistory`, and
+  `ContextManifest.Acknowledges`, with `ContextManifestMaxBytes` at 43,144; a binding in a challenge
+  answer or a manifest is read from its own raw text, under the binding's bound. `GapLossRecordKey`
+  and `GapChallengeRecordKey` give a gap report's record key.
+time: 2026-12-19T19:30:00Z
+custom:
+    Issue: INFRA-8631

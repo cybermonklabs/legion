@@ -1,0 +1,1 @@
+{"expires_at":"2026-12-02T04:45:31.953317Z","values":{},"airlock":{"proxy_url":"http://airlock.broker.example:3128","ca_certificate":"-----BEGIN CERTIFICATE-----\nMIIAIRLOCKPROXYCERTIFICATE\n-----END CERTIFICATE-----\n","proxy_password":"${PLACEHOLDER_1}","names":{"LEGION_SLACK_BOT_TOKEN":{"value":"${PLACEHOLDER_1}","slots":{"value":"${PLACEHOLDER_1}"},"hosts":["slack.com"]}}}}

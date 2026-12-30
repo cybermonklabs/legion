@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Set `scoped_nats_intake: true` with a broker `daemon/-/-` entry. The daemon keeps its durable positions while switching to the scoped consumer calls and reads JetStream replies on its own account's inbox.
+  The boot line `legion daemon connects to NATS` says which route it takes, as `scopedIntake=true` or `false`.
+  With the setting on, the daemon sends no read for the age of a consumer's oldest waiting message: the state gives it only while the daemon holds that message.
+time: 2026-12-23T09:36:49Z
+custom:
+  Issue: INFRA-9380

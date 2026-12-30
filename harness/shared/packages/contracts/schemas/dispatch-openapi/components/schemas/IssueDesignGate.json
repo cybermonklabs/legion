@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "holds": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "step": {
+      "enum": [
+        "decisions",
+        "criteria",
+        "spec"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "step",
+    "artifact_id",
+    "holds"
+  ],
+  "type": "object"
+}

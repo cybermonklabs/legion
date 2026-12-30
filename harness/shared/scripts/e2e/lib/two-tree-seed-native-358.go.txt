@@ -1,0 +1,34 @@
+package main
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+// putNativeIssue stands issue at its Phase through the rows this release computes where an issue
+// stands from, its plan rows and its runs among them; its store writes no issue at a given phase.
+func putNativeIssue(ctx context.Context, tx pgx.Tx, records *record.Postgres, issue record.Issue) error {
+	_, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase)
+	return err
+}
+
+// seedNativePlan writes no plan: the seed at implementing (putNativeIssue) already wrote version 0
+// of the release's default plan, with its task running at the implementer's step, and the store
+// refuses that version a second time.
+func seedNativePlan(ctx context.Context, tx pgx.Tx, records *record.Postgres, issue record.Issue, steps []record.PlanStep, implementer int) error {
+	return records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, time.Now().UTC(), true)
+}
+
+func startNativeWorker(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, issue record.Issue) (bool, error) {
+	scope, err := engine.PromotedScope(ctx, tx, issue, claim.RoleImplementer)
+	if err != nil {
+		return false, err
+	}
+	return engine.StartPromotedWorker(ctx, tx, scope, claim.RoleImplementer, false, nil)
+}

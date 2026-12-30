@@ -1,0 +1,403 @@
+package intake
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+const dispatchResolvedDir = "testdata/dispatch-resolved"
+
+const resolvedHTTPDir = "../dispatch/testdata/resolved"
+
+const fromAbove = "OTHER-5"
+
+var resolvedLogs = []struct {
+	file     string
+	own      record.Priority
+	resolved record.Resolved
+}{
+	{file: "resolved-0.json", resolved: record.Resolved{Priority: record.P0, From: fromAbove, Known: true}},
+	{file: "resolved-1.json", resolved: record.Resolved{Priority: record.P1, From: fromAbove, Known: true}},
+	{file: "resolved-2.json", resolved: record.Resolved{Priority: record.P2, From: fromAbove, Known: true}},
+	{file: "resolved-3.json", resolved: record.Resolved{Priority: record.P3, From: fromAbove, Known: true}},
+	{file: "resolved-null.json", resolved: record.Resolved{Known: true}},
+	{file: "resolved-own.json", own: record.P2, resolved: record.Resolved{Priority: record.P2, Known: true}},
+}
+
+func resolvedEventLog(t *testing.T, name string) []json.RawMessage {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dispatchResolvedDir, name))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	var events []json.RawMessage
+	if err := json.Unmarshal(data, &events); err != nil {
+		t.Fatalf("decode %s: %v", name, err)
+	}
+	return events
+}
+
+func eventType(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var event struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &event); err != nil {
+		t.Fatalf("read the type of %s: %v", raw, err)
+	}
+	return event.Type
+}
+
+func decodeIssueEvent(t *testing.T, raw []byte) DispatchIssue {
+	t.Helper()
+	issue, unread := decodeIssueEventNoting(t, raw)
+	if len(unread) != 0 {
+		t.Fatalf("decode %s: unread %q", raw, unread)
+	}
+	return issue
+}
+
+func decodeIssueEventNoting(t *testing.T, raw []byte) (DispatchIssue, []string) {
+	t.Helper()
+	var event struct {
+		IssueKey string `json:"issue_key"`
+	}
+	if err := json.Unmarshal(raw, &event); err != nil {
+		t.Fatalf("read the issue of %s: %v", raw, err)
+	}
+	fact, unread, err := DecodeDispatchEvent("ACME", event.IssueKey, raw)
+	if err != nil {
+		t.Fatalf("decode %s: %v", raw, err)
+	}
+	issue, ok := fact.(DispatchIssue)
+	if !ok {
+		t.Fatalf("%s decoded to %#v, want a Dispatch issue", raw, fact)
+	}
+	return issue, unread
+}
+
+func priorityWords(priority record.Priority) string {
+	if name := priority.String(); name != "" {
+		return name
+	}
+	return "none"
+}
+
+func resolvedWords(resolved record.Resolved) string {
+	if !resolved.Known {
+		return "unknown"
+	}
+	return fmt.Sprintf("%s from %q", priorityWords(resolved.Priority), resolved.From)
+}
+
+func withFields(t *testing.T, raw []byte, set map[string]json.RawMessage) []byte {
+	t.Helper()
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		t.Fatalf("read %s as an object: %v", raw, err)
+	}
+	for key, value := range set {
+		if value == nil {
+			delete(object, key)
+			continue
+		}
+		object[key] = value
+	}
+	changed, err := json.Marshal(object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return changed
+}
+
+func withPayloadFields(t *testing.T, raw []byte, set map[string]json.RawMessage) []byte {
+	t.Helper()
+	var event map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &event); err != nil {
+		t.Fatalf("read %s as an event: %v", raw, err)
+	}
+	return withFields(t, raw, map[string]json.RawMessage{"payload": withFields(t, event["payload"], set)})
+}
+
+func withRowFields(t *testing.T, body []byte, set map[string]json.RawMessage) []byte {
+	t.Helper()
+	var rows []json.RawMessage
+	if err := json.Unmarshal(body, &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("the listing body holds %d rows (%v), want one", len(rows), err)
+	}
+	listing, err := json.Marshal([]json.RawMessage{withFields(t, rows[0], set)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return listing
+}
+
+func readHTTPBody(t *testing.T, name string) []byte {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join(resolvedHTTPDir, name))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	return body
+}
+
+func servedBy(t *testing.T, body []byte) *dispatch.HTTPClient {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+	return dispatch.New(server.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-test-token", nil))
+}
+
+func listedFact(t *testing.T, body []byte) DispatchIssue {
+	t.Helper()
+	issues, err := servedBy(t, body).ListIssues(context.Background(), "ACME", nil)
+	if err != nil || len(issues) != 1 {
+		t.Fatalf("list the issues: %d issues, %v; want the one row", len(issues), err)
+	}
+	return ListedIssue(issues[0])
+}
+
+func detailFact(t *testing.T, body []byte) DispatchIssue {
+	t.Helper()
+	var served struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(body, &served); err != nil {
+		t.Fatalf("read the key of %s: %v", body, err)
+	}
+	issue, err := servedBy(t, body).IssueRow(context.Background(), served.Key)
+	if err != nil {
+		t.Fatalf("get %s: %v", served.Key, err)
+	}
+	return ObservedIssue(issue)
+}
+
+func TestEveryDispatchReadDecodesEachPriorityField(t *testing.T) {
+	t.Parallel()
+	owns := []struct {
+		raw  json.RawMessage
+		want record.Priority
+	}{
+		{json.RawMessage(`0`), record.P0}, {json.RawMessage(`1`), record.P1}, {json.RawMessage(`2`), record.P2},
+		{json.RawMessage(`3`), record.P3}, {json.RawMessage(`null`), record.NoPriority},
+	}
+	resolveds := []struct {
+		name        string
+		level, from json.RawMessage
+		want        record.Resolved
+	}{
+		{"P0", json.RawMessage(`0`), json.RawMessage(`"OTHER-5"`), record.Resolved{Priority: record.P0, From: fromAbove, Known: true}},
+		{"P1", json.RawMessage(`1`), json.RawMessage(`"OTHER-5"`), record.Resolved{Priority: record.P1, From: fromAbove, Known: true}},
+		{"P2", json.RawMessage(`2`), json.RawMessage(`"OTHER-5"`), record.Resolved{Priority: record.P2, From: fromAbove, Known: true}},
+		{"P3", json.RawMessage(`3`), json.RawMessage(`"OTHER-5"`), record.Resolved{Priority: record.P3, From: fromAbove, Known: true}},
+		{"null", json.RawMessage(`null`), json.RawMessage(`null`), record.Resolved{Known: true}},
+		{"missing", nil, nil, record.Resolved{}},
+	}
+	event := resolvedEventLog(t, "resolved-0.json")[1]
+	listing := readHTTPBody(t, "listing-resolved-0.json")
+	detail := readHTTPBody(t, "detail-resolved-0.json")
+	check := func(t *testing.T, read string, got DispatchIssue, own record.Priority, resolved record.Resolved) {
+		t.Helper()
+		if got.Priority != own || got.Resolved != resolved {
+			t.Errorf("the %s decoded to own %s and resolved %s, want own %s and resolved %s", read, priorityWords(got.Priority), resolvedWords(got.Resolved),
+				priorityWords(own), resolvedWords(resolved))
+		}
+	}
+	for _, own := range owns {
+		for _, resolved := range resolveds {
+			t.Run(fmt.Sprintf("own %s, resolved %s", own.raw, resolved.name), func(t *testing.T) {
+				set := map[string]json.RawMessage{"priority": own.raw, "resolved_priority": resolved.level, "priority_from": resolved.from}
+				check(t, "issue event", decodeIssueEvent(t, withPayloadFields(t, event, set)), own.want, resolved.want)
+				check(t, "listing row", listedFact(t, withRowFields(t, listing, set)), own.want, resolved.want)
+				check(t, "detail read", detailFact(t, withFields(t, detail, set)), own.want, resolved.want)
+			})
+		}
+	}
+	t.Run("a resolved level Dispatch never writes", func(t *testing.T) {
+		set := map[string]json.RawMessage{"resolved_priority": json.RawMessage(`9`)}
+		none := record.Resolved{From: fromAbove, Known: true}
+		check(t, "listing row", listedFact(t, withRowFields(t, listing, set)), record.NoPriority, none)
+		check(t, "detail read", detailFact(t, withFields(t, detail, set)), record.NoPriority, none)
+	})
+	for _, tc := range []struct {
+		name  string
+		level string
+		from  string
+		want  record.Resolved
+		note  string
+	}{
+		{name: "a resolved level Dispatch never writes, on an issue event", level: `9`, from: `"OTHER-5"`,
+			want: record.Resolved{From: fromAbove, Known: true}, note: "resolved_priority 9 is no level Dispatch writes"},
+		{name: "a resolved level that is no integer, on an issue event", level: `"high"`, from: `"OTHER-5"`,
+			want: record.Resolved{From: fromAbove, Known: true}, note: `resolved_priority "high" is not a priority`},
+		{name: "a priority_from that is no issue key", level: `0`, from: `"not a key"`,
+			want: record.Resolved{Priority: record.P0, Known: true}, note: `priority_from "not a key" is no issue key`},
+		{name: "an empty priority_from", level: `0`, from: `""`, want: record.Resolved{Priority: record.P0, Known: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set := map[string]json.RawMessage{"priority": json.RawMessage(`null`),
+				"resolved_priority": json.RawMessage(tc.level), "priority_from": json.RawMessage(tc.from)}
+			got, unread := decodeIssueEventNoting(t, withPayloadFields(t, event, set))
+			check(t, "issue event", got, record.NoPriority, tc.want)
+			if tc.note == "" && len(unread) != 0 || tc.note != "" && (len(unread) != 1 || !strings.HasPrefix(unread[0], tc.note)) {
+				t.Errorf("the issue event's unread notes are %q, want one starting %q, or none where that is empty", unread, tc.note)
+			}
+			if tc.level == `0` {
+				check(t, "listing row", listedFact(t, withRowFields(t, listing, set)), record.NoPriority, tc.want)
+				check(t, "detail read", detailFact(t, withFields(t, detail, set)), record.NoPriority, tc.want)
+			}
+		})
+	}
+	t.Run("the older capture", func(t *testing.T) {
+		facts := map[string]DispatchIssue{
+			"listing row": listedFact(t, readHTTPBody(t, "listing-acme-1549.json")),
+			"detail read": detailFact(t, readHTTPBody(t, "detail-acme-1549.json")),
+		}
+		for _, raw := range resolvedEventLog(t, "acme-1549-after-0.json") {
+			if typ := eventType(t, raw); IsIssueEvent(typ) {
+				facts[typ] = decodeIssueEvent(t, raw)
+			}
+		}
+		for read, fact := range facts {
+			check(t, read, fact, record.NoPriority, record.Resolved{})
+			if (record.Issue{Priority: fact.Priority, Resolved: fact.Resolved}).StartsNow() {
+				t.Errorf("the %s of an issue with no priority of its own, from a Dispatch that resolves none, makes a record that starts outside the cap", read)
+			}
+		}
+	})
+}
+
+func TestEveryIssueEventKindTheDaemonAdmitsFromCarriesTheResolvedShape(t *testing.T) {
+	t.Parallel()
+	for _, log := range resolvedLogs {
+		events := resolvedEventLog(t, log.file)
+		for _, typ := range issueEventTypes {
+			rows := 0
+			for _, raw := range events {
+				if eventType(t, raw) != typ {
+					continue
+				}
+				rows++
+				fact := decodeIssueEvent(t, raw)
+				if fact.Type != typ || fact.Priority != log.own || fact.Resolved != log.resolved {
+					t.Errorf("%s's %s decoded to type %s, own %s, resolved %s; want own %s, resolved %s", log.file, typ, fact.Type,
+						priorityWords(fact.Priority), resolvedWords(fact.Resolved), priorityWords(log.own), resolvedWords(log.resolved))
+				}
+			}
+			if rows == 0 {
+				t.Errorf("%s holds no %s event: the decoder takes %s as an issue event (issueEventTypes), so each log of the resolved shape holds one", log.file, typ, typ)
+			}
+		}
+	}
+	updates := resolvedEventLog(t, "resolved-only.json")
+	want := []record.Resolved{{Priority: record.P0, From: fromAbove, Known: true}, {Known: true}}
+	if len(updates) != len(want) {
+		t.Fatalf("resolved-only.json holds %d updates, want %d", len(updates), len(want))
+	}
+	for i, raw := range updates {
+		var sent struct {
+			Notify *bool `json:"notify"`
+		}
+		if err := json.Unmarshal(raw, &sent); err != nil || sent.Notify == nil || *sent.Notify {
+			t.Fatalf("update %d of resolved-only.json is sent with notify %v (%v), want false as J3's events are", i, sent.Notify, err)
+		}
+		fact := decodeIssueEvent(t, raw)
+		if fact.Type != "issue.updated" || fact.Priority != record.NoPriority || fact.Resolved != want[i] || !fact.ResolvedOnly {
+			t.Errorf("update %d decoded to type %s, own %s, resolved %s, resolved only %t; want issue.updated, own none, resolved %s, resolved only",
+				i, fact.Type, priorityWords(fact.Priority), resolvedWords(fact.Resolved), fact.ResolvedOnly, resolvedWords(want[i]))
+		}
+	}
+}
+
+func TestTheChangedListDecidesAResolvedOnlyUpdate(t *testing.T) {
+	t.Parallel()
+	update := resolvedEventLog(t, "resolved-only.json")[0]
+	for _, tc := range []struct {
+		name    string
+		changed json.RawMessage
+		want    bool
+	}{
+		{name: "no changed list", changed: nil, want: false},
+		{name: "an empty list", changed: json.RawMessage(`[]`), want: false},
+		{name: "the resolved priority", changed: json.RawMessage(`["resolved_priority"]`), want: true},
+		{name: "the issue it comes from", changed: json.RawMessage(`["priority_from"]`), want: true},
+		{name: "both", changed: json.RawMessage(`["resolved_priority","priority_from"]`), want: true},
+		{name: "both and the title", changed: json.RawMessage(`["resolved_priority","priority_from","title"]`), want: false},
+		{name: "the title", changed: json.RawMessage(`["title"]`), want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fact := decodeIssueEvent(t, withPayloadFields(t, update, map[string]json.RawMessage{"changed": tc.changed}))
+			if fact.ResolvedOnly != tc.want {
+				t.Errorf("changed %s decoded as resolved only %t, want %t", tc.changed, fact.ResolvedOnly, tc.want)
+			}
+			if want := (record.Resolved{Priority: record.P0, From: fromAbove, Known: true}); fact.Resolved != want {
+				t.Errorf("changed %s decoded the resolved priority as %s, want %s whatever the list says", tc.changed, resolvedWords(fact.Resolved), resolvedWords(want))
+			}
+		})
+	}
+}
+
+func TestAnOlderDispatchsEventHasUnknownResolvedPriority(t *testing.T) {
+	t.Parallel()
+	events := resolvedEventLog(t, "acme-1549-after-0.json")
+	for _, typ := range issueEventTypes {
+		rows := 0
+		for _, raw := range events {
+			if eventType(t, raw) != typ {
+				continue
+			}
+			rows++
+			fact := decodeIssueEvent(t, raw)
+			if fact.Resolved != (record.Resolved{}) || fact.Priority != record.NoPriority {
+				t.Errorf("the captured %s decoded to own %s and resolved %s, want own none and an unknown resolved priority", typ,
+					priorityWords(fact.Priority), resolvedWords(fact.Resolved))
+			}
+			if (record.Issue{Priority: fact.Priority, Resolved: fact.Resolved}).StartsNow() {
+				t.Errorf("the captured %s makes a record that starts outside the cap", typ)
+			}
+		}
+		if rows == 0 {
+			t.Errorf("the captured log holds no %s event: the decoder takes %s as an issue event (issueEventTypes), so the older shape needs one", typ, typ)
+		}
+	}
+}
+
+func TestAnIssuePayloadWithADueDateDecodesAsWithoutIt(t *testing.T) {
+	t.Parallel()
+	for _, file := range []string{"acme-1549-after-0.json", "resolved-0.json"} {
+		decoded := map[string]int{}
+		for _, raw := range resolvedEventLog(t, file) {
+			typ := eventType(t, raw)
+			if !IsIssueEvent(typ) {
+				continue
+			}
+			decoded[typ]++
+			without := decodeIssueEvent(t, withPayloadFields(t, raw, map[string]json.RawMessage{"due_date": nil}))
+			for _, day := range []json.RawMessage{json.RawMessage(`"2026-12-03"`), json.RawMessage(`null`)} {
+				if got := decodeIssueEvent(t, withPayloadFields(t, raw, map[string]json.RawMessage{"due_date": day})); !reflect.DeepEqual(got, without) {
+					t.Errorf("%s's %s with due_date %s decoded to %+v, want %+v as without the member", file, typ, day, got, without)
+				}
+			}
+		}
+		for _, typ := range issueEventTypes {
+			if decoded[typ] == 0 {
+				t.Errorf("%s holds no %s event: the decoder takes %s as an issue event (issueEventTypes), so each log read here holds one", file, typ, typ)
+			}
+		}
+	}
+}

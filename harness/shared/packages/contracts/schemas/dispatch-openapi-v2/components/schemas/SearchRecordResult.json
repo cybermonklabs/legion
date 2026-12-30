@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "owner": {
+      "$ref": "#/components/schemas/SearchRecordOwner"
+    },
+    "rank": {
+      "type": "integer"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "rank"
+  ],
+  "type": "object"
+}
