@@ -554,15 +554,7 @@ export default function ConversationTreeTab({
         if (under === undefined) return undefined;
         const over = after === null ? undefined : underAddress(issueKey, after, tree);
         if (after !== null && over === undefined) return undefined;
-        const serves =
-          row.kind === "check" && parent !== null && tree.rows.get(parent)?.kind === "requirement"
-            ? [under]
-            : undefined;
-        return {
-          under,
-          ...(over === undefined ? {} : { after: over }),
-          ...(serves === undefined ? {} : { serves }),
-        };
+        return { under, ...(over === undefined ? {} : { after: over }) };
       };
       const standing = nodeAbove(row.parent);
       if (!takes(standing === null ? undefined : tree.rows.get(standing))) {

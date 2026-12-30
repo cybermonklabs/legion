@@ -927,6 +927,70 @@ test("Shift+Tab takes a requirement out from under the question it stands in, ov
   });
 });
 
+const HELD_CHECK = "8c3e1f72-4b9a-4d06-a5e8-2f7b1c9d0e64";
+
+function nodesWithACheckOfTwoRequirements(): ConversationPage {
+  const page = nodesUnderAnAnsweredQuestion();
+  const rule = page.nodes.find((node) => node.id === HELD_RULE);
+  if (rule === undefined) throw new Error("the tree holds no requirement under the question");
+  const check = treeNode(
+    {
+      attributes: { negative_control: "Two readers share one lease and the run holds." },
+      id: HELD_CHECK,
+      kind: "check",
+      made_at: "2026-12-21T11:25:00Z",
+      revision: "62",
+      serves: [`dispatch://requirement/${HELD_RULE}`, R1_ADDRESS],
+      state: "proposed",
+      text: "A second reader of a held lease is refused.",
+    },
+    rule
+  );
+  return { ...page, nodes: [...page.nodes, check] };
+}
+
+test("a check has no move: Tab and Shift+Tab send nothing and its menu offers neither", async () => {
+  const given = server();
+  given.page = nodesWithACheckOfTwoRequirements();
+  await withTree(given, async ({ row, user }) => {
+    const check = row(`check/${HELD_CHECK}`);
+    act(() => check.focus());
+    await waitFor(() => expect(check.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    await user.keyboard("{Tab}");
+    await user.click(button(check, TREE_WORDS.menu.label));
+    await waitFor(() => expect(menuActs()).not.toHaveLength(0));
+    expect(menuActs()).not.toContain("indent");
+    expect(menuActs()).not.toContain("outdent");
+    expect(given.sent).toEqual([]);
+  });
+});
+
+test("a requirement moved with its check sends its own move alone, and so does the undo: the check's links stay as they are", async () => {
+  const given = server();
+  given.page = nodesWithACheckOfTwoRequirements();
+  await withTree(given, async ({ row, user }) => {
+    const rule = row(`requirement/${HELD_RULE}`);
+    act(() => rule.focus());
+    await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    expect(given.sent[0]).toEqual([
+      {
+        after: `dispatch://${KEY}/ask/${HELD_ASK}`,
+        node: `dispatch://requirement/${HELD_RULE}`,
+        op: "move",
+        revision: "61",
+        under: `dispatch://${KEY}/comment/${IDS.post}`,
+      },
+    ]);
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(given.sent[1]?.map((op) => op.op)).toEqual(["move"]);
+    expect(given.sent[1]?.[0]).not.toHaveProperty("serves");
+  });
+});
+
 test("a requirement under a question of the issue itself has no way out, and the reader's own post indents under the question above it", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {

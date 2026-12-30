@@ -40,7 +40,6 @@ export type ActKind = "accept" | "move" | "reject" | "reopen" | "text" | "undo";
 export interface NodePlace {
   readonly under: string;
   readonly after?: string;
-  readonly serves?: readonly string[];
 }
 
 export interface UndoStep {
@@ -324,15 +323,14 @@ export function useNodeActs({
 
   const placeOps = useCallback(
     (address: string, place: NodePlace): NodeOperation[] => {
-      const moved: NodeOperation = withRevision({
-        node: address,
-        op: "move",
-        under: place.under,
-        ...(place.after === undefined ? {} : { after: place.after }),
-      });
-      return place.serves === undefined
-        ? [moved]
-        : [moved, { node: address, op: "set", serves: place.serves }];
+      return [
+        withRevision({
+          node: address,
+          op: "move",
+          under: place.under,
+          ...(place.after === undefined ? {} : { after: place.after }),
+        }),
+      ];
     },
     [withRevision]
   );
