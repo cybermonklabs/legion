@@ -828,34 +828,11 @@ var errPoolBusy = errors.New("the pool has no free connection")
 func (m *Machine) beginUnwaited(ctx context.Context) (pgx.Tx, error) {
 	acquire, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
 	defer cancel()
-	conn, err := m.Store.Pool.Acquire(acquire)
-	if err != nil {
-		if ctx.Err() == nil && acquire.Err() != nil {
-			return nil, errPoolBusy
-		}
-		return nil, err
+	tx, err := m.Store.Pool.BeginTx(acquire, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil && ctx.Err() == nil && acquire.Err() != nil {
+		return nil, errPoolBusy
 	}
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		conn.Release()
-		return nil, err
-	}
-	return pooledTx{Tx: tx, release: conn.Release}, nil
-}
-
-type pooledTx struct {
-	pgx.Tx
-	release func()
-}
-
-func (t pooledTx) Commit(ctx context.Context) error {
-	defer t.release()
-	return t.Tx.Commit(ctx)
-}
-
-func (t pooledTx) Rollback(ctx context.Context) error {
-	defer t.release()
-	return t.Tx.Rollback(ctx)
+	return tx, err
 }
 
 func (m *Machine) awaitPoolConn(ctx context.Context) error {
