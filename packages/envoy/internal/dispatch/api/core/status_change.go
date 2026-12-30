@@ -44,7 +44,7 @@ type StatusChangeAnswer struct {
 
 type StatusChangeEntry struct {
 	Key             string       `json:"key"`
-	Status          string       `json:"status"`
+	Status          string       `json:"status" closedset:"issue_status"`
 	Parent          *string      `json:"parent"`
 	PreviousLastSeq int          `json:"previous_last_seq"`
 	Issue           *model.Issue `json:"issue,omitempty"`
@@ -73,7 +73,7 @@ type StatusChange struct {
 	statusChangeOptions
 	DryRun      bool   `json:"-" dispatch:"private"`
 	ExpectedSeq *int64 `json:"-" dispatch:"private"`
-	closeEdit   *closeBasisEdit
+	closeEdit   *CloseBasisEdit
 }
 
 func ParseStatusChange(input StatusChangeInput) (StatusChange, error) {
@@ -108,6 +108,7 @@ type StatusChangeStep struct {
 	IssueWriteStep `dispatch:"private"`
 	Option         string `json:"-" dispatch:"private"`
 	LastSeq        int    `json:"-" dispatch:"private"`
+	ProvenSessions bool   `json:"-" dispatch:"private"`
 }
 
 type StatusChangeRead struct {

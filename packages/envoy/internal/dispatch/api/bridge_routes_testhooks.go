@@ -74,6 +74,8 @@ const HorizonLagSecondsForTest = horizonLagSeconds
 
 const HorizonObserveEveryForTest = horizonObserveEvery
 
+type InboxScopeFiltersForTest = inboxScopeFilters
+
 const IncludedPageMaxForTest = includedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
@@ -91,8 +93,6 @@ var MarkPathIDHiddenForTest = markPathIDHidden
 type MarkStaleV2ForTest = markStaleV2
 
 var MaskedBoundaryForTest = maskedBoundary
-
-var MisnamedAbsentPanicsForTest = &misnamedAbsentPanics
 
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 	return &boundaryMask{boundary: f.Boundary, w: f.W}
@@ -112,7 +112,11 @@ func OpenAPIEmitterReflectorForTest(v *openAPIEmitter) *openapi31.Reflector { re
 
 var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 
+var OpenAPIRoutesForTest = openAPIRoutes
+
 var OpenAPITimestampForTest = openAPITimestamp
+
+var ParseInboxScopeFiltersForTest = parseInboxScopeFilters
 
 type PersonNodesV2QueryForTest = personNodesV2Query
 
@@ -135,6 +139,8 @@ type ReadWritesForTest = readWrites
 type ReferenceRowV2ForTest = referenceRowV2
 
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
+
+var ReportMisnamedAbsentForTest = reportMisnamedAbsent
 
 var RequestKeyExpiredForTest = requestKeyExpired
 
@@ -208,6 +214,8 @@ var ServerRenewRequestKeyForTest = (*server).renewRequestKey
 
 func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }
 
+var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
+
 var ServerSettleRequestKeyForTest = (*server).settleRequestKey
 
 var ServerThroughLayersForTest = (*server).throughLayers
@@ -220,6 +228,8 @@ var ServerViewerAtForTest = (*server).ViewerAt
 
 func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) { return v.whoami }
 
+var ServerWithinGoingRunForTest = (*server).withinGoingRun
+
 var ServerWriteRefreshedForTest = (*server).WriteRefreshed
 
 const SessionAnswersOldestForTest = sessionAnswersOldest
@@ -227,6 +237,8 @@ const SessionAnswersOldestForTest = sessionAnswersOldest
 var ShapelessRoutesForTest = shapelessRoutes
 
 const SocketsGaugeForTest = socketsGauge
+
+var SweepRequestInvocationsForTest = sweepRequestInvocations
 
 var TakeFilePickerUploadForTest = takeFilePickerUpload
 

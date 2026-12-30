@@ -65,7 +65,7 @@ type PriorityIssue struct {
 	Key       string         `json:"key"`
 	Title     string         `json:"title"`
 	Project   string         `json:"project"`
-	Status    string         `json:"status"`
+	Status    string         `json:"status" closedset:"issue_status"`
 	Assignee  *string        `json:"assignee"`
 	Claim     *IssueClaim    `json:"claim"`
 	ChangedAt time.Time      `json:"changed_at"`
