@@ -10,7 +10,11 @@ import {
   learningArtifact,
 } from "./learning-direct.ts";
 import { checkDirect } from "./learning-direct-review.ts";
-import { restoreReviewedFile } from "./learning-file-review.ts";
+import {
+  type FileReviewJournal,
+  reconcileReviewedFile,
+  restoredFilePrinciple,
+} from "./learning-file-review.ts";
 import { checkGitHub, type GitHubReceipt } from "./learning-github.ts";
 import { activePrincipleLines, answerText } from "./learning-records.ts";
 import { learningReviewAskId } from "./learning-review-ref.ts";
@@ -20,6 +24,29 @@ import type { Ledger } from "./ledger.ts";
 export function actorFields() {
   const session = proxySession();
   return { kind: "proxy", session, actor: `agent:${session}` };
+}
+
+export function fileReviewJournal(
+  ledger: Ledger,
+  line: Pick<ProxyEntry, "id" | "project">,
+  observed?: ProxyEntry[]
+): FileReviewJournal {
+  return {
+    principleId: line.id,
+    read: () => ledger.readDays(),
+    append: async (fields) => {
+      const row = await ledger.append(
+        newEntry({
+          ...actorFields(),
+          ...fields,
+          project: line.project,
+          principle_id: line.id,
+        })
+      );
+      observed?.push(row);
+      return row;
+    },
+  };
 }
 
 export function latestPublication(records: readonly ProxyEntry[], id: string) {
@@ -34,6 +61,13 @@ export function reviewPrincipleId(line: ProxyEntry): string {
 
 export function learningVerificationKey(line: ProxyEntry): string {
   return `learning-verification:${line.id}`;
+}
+
+export function retryableLearningVerification(line: ProxyEntry): boolean {
+  return (
+    line.verification === "unverified" &&
+    (line.verification_outcome === undefined || line.verification_outcome === "retryable")
+  );
 }
 
 export async function requireLearningLive(config: ProxyConfig, ledger: Ledger, line?: ProxyEntry) {
@@ -68,14 +102,7 @@ function pendingFileReceipt(plan: ProxyEntry, line: ProxyEntry): DirectReceipt |
   };
 }
 
-async function checkPendingDirect(
-  plan: ProxyEntry,
-  line: ProxyEntry,
-  owner: ProxyConfig["owner"],
-  stop: () => Promise<void>
-) {
-  const file = pendingFileReceipt(plan, line);
-  if (file) return { review: await checkDirect(file, owner, stop), link: file.link };
+async function checkPendingDirect(plan: ProxyEntry, line: ProxyEntry, owner: ProxyConfig["owner"]) {
   const target = asObject(plan.target);
   if (target?.kind === "document" && typeof target.ref === "string") {
     const document = await learningArtifact(target.ref);
@@ -98,17 +125,6 @@ async function checkPendingDirect(
       return { review, link: `${target.ref}@v${version}` };
     }
   }
-}
-
-function restoredFilePrinciple(row: ProxyEntry) {
-  if (
-    row.type === "principle_file_restored" ||
-    (row.type === "principle_retired" && row.file_restored === true) ||
-    (row.type === "principle_update" &&
-      row.destination === "file" &&
-      asObject(row.receipt)?.ownerReverted === true)
-  )
-    return row.principle_id ?? row.line_id;
 }
 
 export async function reconcileLearning(
@@ -148,46 +164,39 @@ export async function reconcileLearning(
     let review: ReviewState | undefined;
     let link = publication?.link;
     try {
-      if (reverted.has(line.id)) {
-        const current = await requireLearningLive(config, ledger);
-        if (current.some((row) => restoredFilePrinciple(row) === line.id)) continue;
-        const receipt = plan
-          ? pendingFileReceipt(plan, line)
-          : (publication?.receipt as DirectReceipt | undefined);
+      const file =
+        publication?.destination === "file" && publication.receipt
+          ? (publication.receipt as DirectReceipt)
+          : plan && pendingFileReceipt(plan, line);
+      if (file || reverted.has(line.id)) {
+        const fileLink =
+          answerText(file?.link) ?? answerText(publication?.link) ?? answerText(file?.reviewAsk);
         if (
-          receipt?.destination?.kind !== "file" ||
-          typeof receipt.destination.path !== "string" ||
-          typeof receipt.publishedLine !== "string" ||
-          !receipt.publishedLine ||
-          (receipt.previousLine !== undefined && typeof receipt.previousLine !== "string")
+          file?.destination?.kind !== "file" ||
+          typeof file.destination.path !== "string" ||
+          typeof file.publishedLine !== "string" ||
+          !file.publishedLine ||
+          (file.previousLine !== undefined && typeof file.previousLine !== "string") ||
+          !fileLink
         )
-          throw new Error(
-            "Cannot confirm the retired principle is absent without its file receipt"
-          );
-        await restoreReviewedFile(receipt.destination.path, receipt, stop);
-        await stop();
-        records.push(
-          await ledger.append(
-            newEntry({
-              ...actorFields(),
-              type: "principle_file_restored",
-              project: line.project,
-              principle_id: line.id,
-              link: receipt.link,
-            })
-          )
+          throw new Error("Cannot recover the principles file without its file receipt");
+        await reconcileReviewedFile(
+          { ...file, path: file.destination.path, link: fileLink },
+          config.owner,
+          stop,
+          fileReviewJournal(ledger, line, records)
         );
         continue;
       }
       if (plan) {
-        const pending = await checkPendingDirect(plan, line, config.owner, stop);
+        const pending = await checkPendingDirect(plan, line, config.owner);
         review = pending?.review;
         link = pending?.link;
       } else if (publication?.receipt) {
         review =
           publication.destination === "github"
             ? await checkGitHub(publication.receipt as GitHubReceipt, config.owner)
-            : await checkDirect(publication.receipt as DirectReceipt, config.owner, stop);
+            : await checkDirect(publication.receipt as DirectReceipt, config.owner);
       }
     } catch (error) {
       if (!onReviewError) throw error;
@@ -204,12 +213,6 @@ export async function reconcileLearning(
             principle_id: line.id,
             project: line.project,
             reason: review.reason,
-            file_restored:
-              review.reason === "owner_reverted_file" &&
-              publication?.destination === "file" &&
-              publication.receipt
-                ? true
-                : undefined,
             link,
           })
         )

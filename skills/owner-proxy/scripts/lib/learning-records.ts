@@ -6,8 +6,10 @@ import { asObject } from "./json.ts";
 import { ATTRIBUTION } from "./judge-model.ts";
 import {
   dispatchActTime,
+  isCompletedRepairAlias,
   matchesConfirmedDispatchAnswer,
   matchesRepairedDispatchAnswer,
+  sourceConfirmedDispatchRepair,
 } from "./learning-confirmation.ts";
 import { learningReviewAskId, reviewAskId } from "./learning-review-ref.ts";
 import { decisionAction } from "./learning-types.ts";
@@ -28,6 +30,19 @@ function labels(value: unknown): string[] | undefined {
   return [...new Set<string>(value)].sort();
 }
 
+const proxyAnswerFooter =
+  /^(?:<!-- owner-proxy-repair:[\w-]+ -->|Owner proxy act [0-7][0-9A-HJKMNP-TV-Z]{25} \(judge [^\n]+\)\.)$/;
+
+function dispatchAnswerText(value: unknown): string | undefined {
+  const parts = answerText(value)?.replace(/\r\n?/g, "\n").split("\n\n");
+  if (!parts) return;
+  for (let last = parts.at(-1)?.trim(); last; last = parts.at(-1)?.trim()) {
+    if (last !== ATTRIBUTION && !proxyAnswerFooter.test(last)) break;
+    parts.pop();
+  }
+  return answerText(parts.join("\n\n"));
+}
+
 function sameDispatchAnswer(
   answer: Record<string, unknown>,
   prior: Record<string, unknown>,
@@ -38,14 +53,10 @@ function sameDispatchAnswer(
   if (!selected || !previous) return undefined;
   if (!isDeepStrictEqual(selected, previous)) return false;
   if (selected.length && !compareSelectedText) return true;
-  const actual = answerText(answer.text)?.replace(/\r\n?/g, "\n");
-  const text = answerText(prior.text)
-    ?.replace(/\r\n?/g, "\n")
-    .replace(/(?:^|\n\n)<!-- owner-proxy-repair:[\w-]+ -->$/, "")
-    .trimEnd();
-  const earlier = text?.endsWith(ATTRIBUTION) ? text.slice(0, -ATTRIBUTION.length).trimEnd() : text;
+  const actual = dispatchAnswerText(answer.text);
+  const earlier = dispatchAnswerText(prior.text);
   if (!compareSelectedText && (!actual || !earlier)) return undefined;
-  return selected.length || actual || earlier ? actual === (earlier || undefined) : undefined;
+  return selected.length || actual || earlier ? actual === earlier : undefined;
 }
 
 function comparedDecision(
@@ -99,9 +110,12 @@ export function dispatchLesson(
   if (
     records.some(
       (entry) =>
-        (entry.event_id === event.id &&
-          entry.type === "owner_answer" &&
-          entry.id !== recoveringEntry) ||
+        (entry.type === "owner_answer" &&
+          entry.id !== recoveringEntry &&
+          (entry.event_id === event.id ||
+            (entry.source === "dispatch" &&
+              entry.trigger === "correction" &&
+              entry.answer_event_id === String(event.id)))) ||
         (ask !== undefined && learningReviewAskId(entry) === ask)
     )
   )
@@ -119,16 +133,29 @@ export function dispatchLesson(
       .filter((entry) => ["confirmed", "sending", "sent", "unknown"].includes(entry.type))
       .map((entry) => entry.id)
   );
-  const confirmedIds = new Set(
-    previous.filter((entry) => entry.type === "confirmed").map((entry) => entry.id)
+  const confirmed = new Map(
+    previous.filter((entry) => entry.type === "confirmed").map((entry) => [entry.id, entry])
   );
+  const byId = new Map(records.map((entry) => [entry.id, entry]));
+  const checkpoints = records.filter((entry) => {
+    if (typeof entry.repair_of !== "string" || typeof entry.attempt_id !== "string") return false;
+    const original = confirmed.get(entry.repair_of);
+    return (
+      original !== undefined &&
+      original.project === event.item.project &&
+      sourceConfirmedDispatchRepair(entry, original, byId.get(entry.attempt_id)) &&
+      dispatchActTime(entry, entry.at) < at
+    );
+  });
+  const checkpointIds = new Set(checkpoints.map((entry) => entry.id));
   const sent = records
     .filter(
       (entry) =>
         actIds.has(entry.id) ||
+        checkpointIds.has(entry.id) ||
         (entry.type === "review_repaired" &&
           typeof entry.entry_id === "string" &&
-          confirmedIds.has(entry.entry_id) &&
+          confirmed.has(entry.entry_id) &&
           dispatchActTime(entry, entry.at) <= at)
     )
     .reduce<LearningRecord | undefined>(
@@ -148,14 +175,19 @@ export function dispatchLesson(
       !(
         (sent.type === "confirmed" &&
           matchesConfirmedDispatchAnswer(sent, priorAnswer, event.id)) ||
-        (sent.type === "review_repaired" &&
-          matchesRepairedDispatchAnswer(sent, priorAnswer, event.id, ref))
+        ((sent.type === "review_repaired" || checkpointIds.has(sent.id)) &&
+          matchesRepairedDispatchAnswer(sent, priorAnswer, event.id, ref, owner))
       ) ||
-      sameDispatchAnswer(answer, priorAnswer) !== false
+      sameDispatchAnswer(answer, priorAnswer, sent.type !== "confirmed") !== false
     )
       return;
     trigger = "correction";
-    corrects = sent.id;
+    const checkpoint = checkpoints.findLast(
+      (entry) =>
+        isCompletedRepairAlias(sent, entry) &&
+        matchesRepairedDispatchAnswer(entry, priorAnswer, event.id, ref, owner)
+    );
+    corrects = checkpoint?.id ?? sent.id;
   } else if (verdict?.sample === true) {
     if (comparedDecision(kind, answer, verdict) !== false) return;
     trigger = "sampled_disagreement";
@@ -173,6 +205,7 @@ export function dispatchLesson(
       answer.repository !== undefined && { repository: answer.repository }),
     revision: event.item.revision,
     event_id: event.id,
+    ...(trigger === "correction" && { answer_event_id: String(event.id) }),
     source: "dispatch",
     answered_at: answeredAt,
     answer: content,

@@ -22,10 +22,12 @@ const reviewRef = `dispatch://SMOKE/artifact/owner-proxy-lesson-${lesson.id.toLo
 
 test.each([
   "publish without a review issue",
+  "reuse the snapshot key after a failed create",
   "refuse a write when Dispatch refuses its review",
   "honor Revert before an interrupted file write",
   "honor Revert between checking the ask and writing the file",
   "recover Revert after publication stops following the file write",
+  "recover a late publisher crash after a clean restore",
   "revert with the source kind off",
 ])(
   "outside-checkout file learning can %s",
@@ -36,7 +38,7 @@ test.each([
       const program = `
         import assert from 'node:assert/strict';
         import { publishDirect } from ${JSON.stringify(lib("learning-direct"))};
-        import { reconcileLearning } from ${JSON.stringify(lib("learning-ledger"))};
+        import { fileReviewJournal, reconcileLearning } from ${JSON.stringify(lib("learning-ledger"))};
         import { readJudgeInstructions } from ${JSON.stringify(lib("judge-instructions"))};
         import { recordReviewIntent } from ${JSON.stringify(lib("learning-review-ask"))};
         import { renderLesson } from ${JSON.stringify(lib("learning-types"))};
@@ -46,9 +48,12 @@ test.each([
         if (mode === 'honor Revert before an interrupted file write') lesson.owner.email = 'File-Owner@example.test';
         let reverted = mode === 'revert with the source kind off';
         let readOpenReview = false;
-        const interruptAfterWrite = mode === 'recover Revert after publication stops following the file write';
+        let failedAfterWrite = false;
+        const cleanRestoreBeforeWrite = mode === 'recover a late publisher crash after a clean restore';
+        const interruptAfterWrite = cleanRestoreBeforeWrite || mode === 'recover Revert after publication stops following the file write';
         const asks = [], rows = [];
         const docs = new Map();
+        const snapshotKeys = new Map();
         const file = ${JSON.stringify(file)};
         const base = ${JSON.stringify(base)};
         const reviewPath = ${JSON.stringify(reviewPath)};
@@ -57,7 +62,8 @@ test.each([
         const artifact = ${JSON.stringify(artifact)};
         const target = { kind: 'file', path: file };
         const ledger = { readDays: async () => rows.slice(), append: async (entry) => { rows.push(entry); return entry; } };
-        const plan = { project: lesson.project, target, publication_id: lesson.id, principle_id: lesson.id };
+        const plan = { project: lesson.project, target, publication_id: lesson.id, principle_id: lesson.id, file_transaction: true };
+        const journal = fileReviewJournal(ledger, { id: lesson.id, project: lesson.project });
         const spawn = Bun.spawn;
         Bun.spawn = function(options, ...args) {
           const cmd = Array.isArray(options) ? options : options.cmd;
@@ -65,14 +71,22 @@ test.each([
           assert.equal(cmd[0], 'dispatch');
           const arg = (name) => cmd[cmd.indexOf(name) + 1];
           const response = (async () => {
-            if (cmd[1] === 'artifact') {
-              assert.equal(arg('--project'), 'SMOKE');
-              assert(!cmd.includes('--issue'));
-              const slug = arg('--name').replace(/\\.md$/, '-md');
-              docs.set(slug, { markdown: await options.stdin.text(), id: slug.endsWith('-new-md') ? artifact : 'da24ea29-422f-424d-9cd8-7c0c896ca329' });
+            assert.equal(cmd[1], 'api');
+            const path = arg('--path');
+            if (path === '/api/v1/projects/SMOKE/artifacts' && arg('--method') === 'POST') {
+              const { name, content } = JSON.parse(await options.stdin.text());
+              const slug = name.replace(/\\.md$/, '-md');
+              const key = arg('--idempotency-key');
+              assert.match(key, /^owner-proxy:[0-9a-f]{64}$/);
+              const previous = snapshotKeys.get(slug);
+              if (previous !== undefined) assert.equal(key, previous);
+              snapshotKeys.set(slug, key);
+              if (mode === 'reuse the snapshot key after a failed create' && previous === undefined && slug.endsWith('-old-md'))
+                return { code: 1, status: 503, body: {} };
+              assert(!docs.has(slug), 'a known snapshot must not be created again');
+              docs.set(slug, { markdown: content, id: slug.endsWith('-new-md') ? artifact : 'da24ea29-422f-424d-9cd8-7c0c896ca329' });
               return { body: {} };
             }
-            const path = arg('--path');
             if (path.startsWith('/api/v1/projects/SMOKE/artifacts/')) {
               const doc = docs.get(path.split('/').at(-1));
               return doc ? { body: { id: doc.id, kind: 'doc', versions: [{ number: 1 }] } }
@@ -85,6 +99,9 @@ test.each([
             }
             if (path === reviewPath + '?state=all') return { body: asks };
             if (path === reviewPath && arg('--method') === 'POST') {
+              const key = arg('--idempotency-key');
+              assert.match(key, /^owner-proxy:[0-9a-f]{64}$/);
+              assert.equal(new Set([...snapshotKeys.values(), key]).size, 3);
               if (mode === 'refuse a write when Dispatch refuses its review')
                 return { code: 1, status: 403, body: { code: 'FORBIDDEN', error: 'fixture cannot ask for review' } };
               const payload = JSON.parse(await options.stdin.text());
@@ -93,8 +110,11 @@ test.each([
               return { body: row };
             }
             assert.equal(path, '/api/v1/asks/' + ask);
-            if (interruptAfterWrite && reverted && (await Bun.file(file).text()).includes(publishedLine))
+            if (interruptAfterWrite && !failedAfterWrite && (await Bun.file(file).text()).includes(publishedLine)) {
+              reverted = true;
+              failedAfterWrite = true;
               return { code: 1, status: 503, body: {} };
+            }
             if (!reverted) readOpenReview = true;
             return { body: { ask: reverted
               ? { state: 'answered', answer: { user: nativeOwner, selected: ['Revert'] } }
@@ -118,7 +138,13 @@ test.each([
         if (mode !== 'revert with the source kind off') {
           await Bun.write(file, base);
           const publish = (stop = async () => {}) =>
-            publishDirect(target, lesson, stop, recordReviewIntent(ledger, plan));
+            publishDirect(target, lesson, stop, recordReviewIntent(ledger, plan), journal);
+          if (mode === 'reuse the snapshot key after a failed create') {
+            await assert.rejects(publish(), /Cannot read versions/);
+            assert.equal(snapshotKeys.size, 1);
+            assert.equal(asks.length, 0);
+            assert.equal(await Bun.file(file).text(), base);
+          }
           if (mode === 'refuse a write when Dispatch refuses its review') {
             await assert.rejects(publish(), /owner review ask.*did not read back/);
             console.log(JSON.stringify({ asks, text: await Bun.file(file).text() }));
@@ -136,23 +162,30 @@ test.each([
             rows.push(line);
             const config = { path: file, owner: lesson.owner, projects: {}, principles: { path: file } };
             const publication = publish(async () => {
-              if (readOpenReview && !reverted) {
+              if ((!interruptAfterWrite || cleanRestoreBeforeWrite) && readOpenReview && !reverted) {
                 reverted = true;
                 await reconcileLearning(config, ledger, await ledger.readDays());
+                if (cleanRestoreBeforeWrite) await reconcileLearning(config, ledger, await ledger.readDays());
               }
             });
             let receipt;
             let beforeRestore;
-            if (interruptAfterWrite) {
+            if (cleanRestoreBeforeWrite) {
+              receipt = await publication.catch((error) => {
+                if (!/Could not read file review/.test(String(error))) throw error;
+              });
+              beforeRestore = await ledger.readDays();
+              await reconcileLearning(config, ledger, beforeRestore.slice());
+              assert.equal(await Bun.file(file).text(), base);
+            } else if (interruptAfterWrite) {
               await assert.rejects(publication, /Could not read file review/);
               assert((await Bun.file(file).text()).includes(publishedLine));
-              assert(rows.some((row) => row.type === 'principle_retired'));
               beforeRestore = await ledger.readDays();
               await reconcileLearning(config, ledger, beforeRestore.slice());
             } else {
               receipt = await publication;
             }
-            assert(reverted, 'the owner must answer in the window before the file write');
+            assert(reverted, 'the owner must answer before recovery');
             const judged = await readJudgeInstructions(config, lesson.project, await ledger.readDays());
             console.log(JSON.stringify({ receipt, asks: asks.length, text: await Bun.file(file).text(),
               learned: judged.instructions.learned, configured: judged.instructions.principles.text,
@@ -164,6 +197,10 @@ test.each([
               await reconcileLearning(config, ledger, await ledger.readDays());
               assert.equal(await Bun.file(file).text(), ownerEdit);
               await reconcileLearning(config, ledger, beforeRestore);
+              const staleActive = beforeRestore.filter((row) =>
+                row.type !== 'principle_retired' && row.type !== 'principle_file_restored'
+              );
+              await reconcileLearning(config, ledger, staleActive);
               assert.equal(await Bun.file(file).text(), ownerEdit);
               assert.equal(rows.filter((row) => row.type === 'principle_file_restored').length, 1);
             }
@@ -186,7 +223,7 @@ test.each([
           console.log(JSON.stringify({
             before: before.instructions.learned,
             active: after.instructions.learned,
-            retired: records.at(-1),
+            retired: records.find((row) => row.type === 'principle_retired'),
             text: await Bun.file(file).text()
           }));
         }
@@ -201,7 +238,10 @@ test.each([
       });
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       const read = JSON.parse(result.stdout.toString());
-      if (mode === "publish without a review issue") {
+      if (
+        mode === "publish without a review issue" ||
+        mode === "reuse the snapshot key after a failed create"
+      ) {
         expect(read.receipt).toMatchObject({
           reviewAsk: `${reviewRef}/ask/${ask}`,
           link: reviewRef,
@@ -235,7 +275,10 @@ test.each([
           learned: [],
           configured: base,
         });
-      } else if (mode === "recover Revert after publication stops following the file write") {
+      } else if (
+        mode === "recover Revert after publication stops following the file write" ||
+        mode === "recover a late publisher crash after a clean restore"
+      ) {
         expect(read).toMatchObject({
           retired: { reason: "owner_reverted_file" },
           asks: 1,

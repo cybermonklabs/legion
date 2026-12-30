@@ -148,7 +148,12 @@ console.log(JSON.stringify(output));
           project: "SMOKE",
           issue_key: issue,
           created_at: answered,
-          actor: { kind: "user", id: owner, proven: true, ...(delegated && { act: tokenAct }) },
+          actor: {
+            kind: "user",
+            id: owner,
+            proven: true,
+            ...(delegated && { act: tokenAct }),
+          },
           payload: {
             id: ask,
             kind: "question",
@@ -208,11 +213,19 @@ console.log(JSON.stringify(output));
                   token_id: tokenAct.token_id,
                   read_back: {
                     ask: { id: ask, answer },
-                    answer: { ...previous, act: { ...tokenAct, session_proven: false } },
+                    answer: {
+                      ...previous,
+                      act: { ...tokenAct, session_proven: false },
+                    },
                   },
                 }
               : {
-                  receipt: { answer: { ...previous, id: "0955e090-c6b0-4ddb-ab63-b94a67b7118f" } },
+                  receipt: {
+                    answer: {
+                      ...previous,
+                      id: "0955e090-c6b0-4ddb-ab63-b94a67b7118f",
+                    },
+                  },
                 }),
           })
         );
@@ -225,7 +238,12 @@ console.log(JSON.stringify(output));
               actor: "agent:fixture",
               session: "fixture",
               entry_id: confirmed?.id,
-              repair: { id: repairedAnswerId, link: item, at: opened, source_event_id: 10 },
+              repair: {
+                id: repairedAnswerId,
+                link: item,
+                at: opened,
+                source_event_id: 10,
+              },
             })
           )
         : undefined;
@@ -294,7 +312,11 @@ console.log(JSON.stringify(output));
         expect(teaching).toEqual([]);
         const recorded = afterWake.filter((entry) => entry.type === "owner_answer");
         expect(recorded).toHaveLength(1);
-        expect(recorded[0]).toMatchObject({ owner_answer: answer, event_id: 11, item });
+        expect(recorded[0]).toMatchObject({
+          owner_answer: answer,
+          event_id: 11,
+          item,
+        });
         expect(recorded[0]?.trigger).toBeUndefined();
       } else {
         expect(teaching).toHaveLength(1);
@@ -305,7 +327,9 @@ console.log(JSON.stringify(output));
           item,
           trigger: correcting ? "correction" : "direct",
           answer: sourceText,
-          ...(variant === "corrected_repair" && { repository: "example/bound-repository" }),
+          ...(variant === "corrected_repair" && {
+            repository: "example/bound-repository",
+          }),
         });
         if (confirmed) {
           expect(afterWake.find((entry) => entry.id === teaching[0].entry_id)).toMatchObject({
@@ -345,7 +369,10 @@ test("an owner correction teaches from the Dispatch repair writer's fallback ID"
   const previousAnswer = {
     at: repair.at,
     user: owner,
-    act: { session: "delegated-writer", token_id: "79b2dd96-1d0f-4a49-922d-be74efed494b" },
+    act: {
+      session: "delegated-writer",
+      token_id: "79b2dd96-1d0f-4a49-922d-be74efed494b",
+    },
     selected: ["Remove"],
     text: "Remove the old replica immediately.",
   };
@@ -355,9 +382,18 @@ test("an owner correction teaches from the Dispatch repair writer's fallback ID"
     state: "closed" as const,
     item: { item, project: "SMOKE", revision: null, arrived: null },
     previousAnswer,
-    ownerAnswer: { at: answeredAt, user: owner, selected: ["Keep"], text: sourceText },
+    ownerAnswer: {
+      at: answeredAt,
+      user: owner,
+      selected: ["Keep"],
+      text: sourceText,
+    },
   };
-  const metadata = { actor: "agent:fixture", session: "fixture", at: repair.at };
+  const metadata = {
+    actor: "agent:fixture",
+    session: "fixture",
+    at: repair.at,
+  };
   const confirmed = newEntry({
     ...metadata,
     type: "confirmed",
@@ -370,8 +406,9 @@ test("an owner correction teaches from the Dispatch repair writer's fallback ID"
   const repaired = newEntry({
     ...metadata,
     type: "review_repaired",
-    kind: "proxy",
+    kind: "questions",
     entry_id: confirmed.id,
+    correction_id: "authorizing-owner-answer",
     repair,
   });
   expect(dispatchLesson(event, "questions", owner, [confirmed, repaired])).toMatchObject({
@@ -379,9 +416,109 @@ test("an owner correction teaches from the Dispatch repair writer's fallback ID"
     trigger: "correction",
     corrects: repaired.id,
   });
+  const ownerText = previousAnswer.text;
+  const receiptFooter = "<!-- owner-proxy-repair:fixture-key -->";
+  const note = "The owner's proxy wrote this.";
+  const actFooter = `Owner proxy act ${confirmed.id} (judge delegate).`;
+  const textVariants = [
+    ownerText,
+    `${ownerText}\n\n${note}`,
+    `${ownerText}\n\n${receiptFooter}`,
+    `${ownerText}\n\n${note}\n\n${receiptFooter}`,
+    `${ownerText}\r\n\r\n${note}\r\n\r\n${receiptFooter}`,
+    `${ownerText}\n\n${note}\n\n${actFooter}`,
+  ];
+  for (const recorded of textVariants) {
+    for (const submitted of textVariants) {
+      expect(
+        dispatchLesson(
+          {
+            ...event,
+            previousAnswer: { ...previousAnswer, text: recorded },
+            ownerAnswer: {
+              ...event.ownerAnswer,
+              selected: previousAnswer.selected,
+              text: submitted,
+            },
+          },
+          "questions",
+          owner,
+          [confirmed, repaired]
+        ),
+        `${JSON.stringify(recorded)} → ${JSON.stringify(submitted)}`
+      ).toBeUndefined();
+    }
+  }
+  const writeRequest = {
+    source: "dispatch",
+    authority: "owner",
+    path: `/api/v1/asks/${ask}/answer`,
+  };
+  const attempt = newEntry({
+    ...metadata,
+    type: "review_repair_attempt",
+    stage: "repair",
+    kind: "questions",
+    item,
+    project: "SMOKE",
+    revision: null,
+    mode: "shadow",
+    session: previousAnswer.act.session,
+    repair_of: confirmed.id,
+    correction_id: "authorizing-owner-answer",
+    write_request: writeRequest,
+  });
+  const checkpoint = newEntry({
+    ...attempt,
+    id: undefined,
+    write_request: undefined,
+    stage: "repaired",
+    state: "final",
+    attempt_id: attempt.id,
+    judge_session: previousAnswer.act.session,
+    token_id: previousAnswer.act.token_id,
+    receipt: repair,
+  });
+  const journal = [confirmed, attempt, checkpoint];
+  const correction = dispatchLesson(event, "questions", owner, journal);
+  expect(correction).toMatchObject({
+    answer: sourceText,
+    trigger: "correction",
+    corrects: checkpoint.id,
+    answer_event_id: "11",
+  });
+  expect(dispatchLesson(event, "questions", owner, [...journal, repaired])).toEqual(correction);
+  const recordedAlias = newEntry({
+    ...metadata,
+    ...correction,
+    event_id: undefined,
+    mode: "shadow",
+    corrects: repaired.id,
+  });
+  expect(dispatchLesson(event, "questions", owner, [...journal, recordedAlias])).toBeUndefined();
+  expect(
+    dispatchLesson(event, "questions", owner, [confirmed, { ...checkpoint, stage: "sending" }])
+  ).toBeUndefined();
+  expect(
+    dispatchLesson(event, "questions", owner, [
+      confirmed,
+      { ...attempt, write_request: { ...writeRequest, authority: "session" } },
+      checkpoint,
+    ])
+  ).toBeUndefined();
+  expect(
+    dispatchLesson(event, "questions", owner, [
+      confirmed,
+      attempt,
+      { ...checkpoint, token_id: "other-repair-token" },
+    ])
+  ).toBeUndefined();
   const otherAsk = {
     ...repaired,
-    repair: { ...repair, id: `fd4ab8db-40b6-4653-abec-64071759f213:${repair.at}` },
+    repair: {
+      ...repair,
+      id: `fd4ab8db-40b6-4653-abec-64071759f213:${repair.at}`,
+    },
   };
   expect(dispatchLesson(event, "questions", owner, [confirmed, otherAsk])).toBeUndefined();
   const unchanged = {

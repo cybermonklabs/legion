@@ -61,6 +61,7 @@ const proxyTypes = [
   "grant_request",
   "principle_line",
   "principle_retired",
+  "principle_file_change",
   "principle_file_restored",
   "principle_target",
   "principle_update",

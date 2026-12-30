@@ -1,63 +1,158 @@
-import { randomUUID } from "node:crypto";
-import { open, readFile, rename, stat, unlink } from "node:fs/promises";
-import { dirname } from "node:path";
-import { captureCommand } from "./commands.ts";
+import {
+  lstat,
+  mkdtemp,
+  open,
+  readFile,
+  realpath,
+  rename,
+  rmdir,
+  stat,
+  unlink,
+} from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { replacePrinciple } from "./learning-types.ts";
 
-async function update(path: string, line: string, previous?: string, remove = false) {
+const stagePrefix = ".owner-proxy-learn-";
+
+export function isPrinciplesStage(name: unknown): name is string {
+  return typeof name === "string" && /^\.owner-proxy-learn-[a-zA-Z0-9]{6}$/.test(name);
+}
+
+async function requireCanonicalPath(path: string): Promise<void> {
+  if ((await realpath(path)) !== path) throw new Error("The saved principles file path changed");
+}
+
+export async function withPrinciplesFileLock<T>(
+  file: string,
+  action: (path: string) => Promise<T>
+): Promise<T> {
+  const path = resolve(file);
+  await requireCanonicalPath(path);
+  const child = Bun.spawn(
+    [
+      "flock",
+      "--exclusive",
+      "--wait",
+      "30",
+      "--no-fork",
+      `${path}.lock`,
+      "sh",
+      "-c",
+      "printf 'locked\\n' && exec cat >/dev/null",
+    ],
+    { stdin: "pipe", stdout: "pipe", stderr: "pipe" }
+  );
+  const ready = child.stdout.getReader();
+  const error = new Response(child.stderr).text();
+  try {
+    if ((await ready.read()).done)
+      throw new Error((await error).trim() || "Could not lock the principles file");
+    await requireCanonicalPath(path);
+    return await action(path);
+  } finally {
+    child.stdin.end();
+    ready.releaseLock();
+    await child.exited;
+  }
+}
+
+async function syncDirectory(path: string): Promise<void> {
+  const handle = await open(path, "r");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+function stageDirectory(path: string, name: string): string {
+  if (!isPrinciplesStage(name)) throw new Error("Invalid principles file staging directory");
+  return join(dirname(path), name);
+}
+
+async function unlinkIfPresent(path: string): Promise<void> {
+  await unlink(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+}
+
+export async function discardPrinciplesStage(path: string, name: string): Promise<void> {
+  const dir = stageDirectory(path, name);
+  const info = await lstat(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!info) return;
+  if (!info.isDirectory()) throw new Error("The principles file staging directory was replaced");
+  await unlinkIfPresent(join(dir, "staged"));
+  await rmdir(dir);
+  await syncDirectory(dirname(path));
+}
+
+export async function principlesRenameCommitted(path: string, name: string): Promise<boolean> {
+  const dir = stageDirectory(path, name);
+  if (!(await lstat(dir)).isDirectory())
+    throw new Error("The principles file staging directory was replaced");
+  try {
+    await lstat(join(dir, "staged"));
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  await syncDirectory(dir);
+  await syncDirectory(dirname(path));
+  return true;
+}
+
+export async function stagePrinciplesEdit(
+  path: string,
+  line: string,
+  previous?: string,
+  remove = false
+): Promise<{ name: string; current: string } | undefined> {
   const current = await readFile(path, "utf8");
-  const ending = current.includes("\r\n") ? "\r\n" : "\n";
-  const lines = current.split(/\r?\n/);
   let next: string;
   if (remove) {
+    const lines = current.split(/\r?\n/);
     const index = lines.indexOf(line);
-    if (index < 0) {
-      if (previous && !lines.includes(previous))
-        throw new Error("Neither reviewed version of the principle is in the file");
-      return;
-    }
+    if (index < 0) return;
     if (index !== lines.lastIndexOf(line))
       throw new Error("The reviewed line occurs twice in the file");
     lines.splice(index, 1, ...(previous ? [previous] : []));
-    next = lines.join(ending);
+    next = lines.join(current.includes("\r\n") ? "\r\n" : "\n");
   } else {
     next = replacePrinciple(current, line, previous);
   }
   if (next === current) return;
-  const tmp = `${path}.${randomUUID()}.learn`;
-  const handle = await open(tmp, "wx", (await stat(path)).mode & 0o777);
+  const dir = await mkdtemp(join(dirname(path), stagePrefix));
+  const name = basename(dir);
   try {
-    await handle.writeFile(next);
-    await handle.sync();
-    await handle.close();
-    if ((await readFile(path, "utf8")) !== current)
-      throw new Error("The principles file changed during the edit");
-    await rename(tmp, path);
-    const directory = await open(dirname(path), "r");
+    const handle = await open(join(dir, "staged"), "wx", (await stat(path)).mode & 0o777);
     try {
-      await directory.sync();
+      await handle.writeFile(next);
+      await handle.sync();
     } finally {
-      await directory.close();
+      await handle.close();
     }
-    return;
-  } finally {
-    await handle.close();
-    await unlink(tmp).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-    });
+    await syncDirectory(dir);
+    await syncDirectory(dirname(path));
+    return { name, current };
+  } catch (error) {
+    await discardPrinciplesStage(path, name);
+    throw error;
   }
 }
 
-if (import.meta.main) {
-  try {
-    const path = process.argv[2];
-    if (!path) throw new Error("A principles path is required");
-    const { line, previous, remove } = JSON.parse(await Bun.stdin.text());
-    await update(path, line, previous, remove);
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  }
+export async function commitPrinciplesEdit(
+  path: string,
+  stage: { name: string; current: string }
+): Promise<void> {
+  const dir = stageDirectory(path, stage.name);
+  await requireCanonicalPath(path);
+  if ((await readFile(path, "utf8")) !== stage.current)
+    throw new Error("The principles file changed during the edit");
+  await rename(join(dir, "staged"), path);
+  await syncDirectory(dir);
+  await syncDirectory(dirname(path));
 }
 
 export async function updatePrinciplesFile(
@@ -65,16 +160,14 @@ export async function updatePrinciplesFile(
   line: string,
   previous?: string,
   remove = false
-) {
-  const result = await captureCommand(
-    ["flock", "--exclusive", "--no-fork", `${path}.lock`, process.execPath, import.meta.path, path],
-    {
-      stdin: JSON.stringify({ line, previous, remove }),
-      timeoutMs: 30_000,
+): Promise<void> {
+  await withPrinciplesFileLock(path, async (file) => {
+    const stage = await stagePrinciplesEdit(file, line, previous, remove);
+    if (!stage) return;
+    try {
+      await commitPrinciplesEdit(file, stage);
+    } finally {
+      await discardPrinciplesStage(file, stage.name);
     }
-  );
-  if (result.code !== 0)
-    throw new Error(
-      `Could not edit the principles file: ${result.stderr.trim() || "write did not finish"}`
-    );
+  });
 }

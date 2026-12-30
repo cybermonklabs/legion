@@ -65,6 +65,24 @@ registerEntryType("principle_retired", (entry) => {
 registerEntryType("principle_file_restored", (entry) => {
   fields(entry, ["principle_id", "link"]);
 });
+registerEntryType("principle_file_change", (entry) => {
+  fields(entry, ["principle_id", "path"]);
+  if (entry.operation !== "publish" && entry.operation !== "restore")
+    throw new Error("A principles file change needs a supported operation");
+  switch (entry.state) {
+    case "prepared":
+      fields(entry, ["stage"]);
+      break;
+    case "committed":
+    case "aborted":
+      fields(entry, ["intent_id"]);
+      break;
+    case "unchanged":
+      break;
+    default:
+      throw new Error("A principles file change needs a valid transaction state");
+  }
+});
 registerEntryType("principle_update", (entry) => {
   fields(entry, ["principle_id", "destination", "link"]);
 });

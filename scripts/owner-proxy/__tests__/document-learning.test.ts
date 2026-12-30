@@ -86,6 +86,7 @@ for (const [scope, key, reviewPath, reviewRef] of [
             return { code: 0, body: { markdown: history.get(Number(path.split('/').at(-1))) } };
           if (path === reviewPath + '?state=all') return { code: 0, body: hideAsk ? [] : asks };
           if (path === reviewPath && arg('--method') === 'POST') {
+            assert.match(arg('--idempotency-key'), /^owner-proxy:[0-9a-f]{64}$/);
             const payload = JSON.parse(await stdin.text());
             assert.equal(payload.asked_of, lesson.owner.email);
             assert.ok(payload.question.includes(ref + '@v' + versions.at(-1).number));

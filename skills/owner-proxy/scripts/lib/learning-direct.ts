@@ -1,8 +1,6 @@
-import { readFile } from "node:fs/promises";
-import { captureCommand } from "./commands.ts";
+import { captureCommand, captureKeyedDispatchCreate, dispatchCreateKey } from "./commands.ts";
 import { asObject } from "./json.ts";
-import { updatePrinciplesFile } from "./learning-file.ts";
-import { revertFileIfRequested } from "./learning-file-review.ts";
+import { type FileReviewJournal, publishReviewedFile } from "./learning-file-review.ts";
 import { learningDispatchGet, type ReviewPublisher } from "./learning-review-ask.ts";
 import { type DirectDestination, type Lesson, renderLesson } from "./learning-types.ts";
 import { readDocumentText } from "./record-doc.ts";
@@ -31,8 +29,8 @@ function artifactLocation(ref: string) {
   const key = match?.[1];
   if (!key) throw new Error("The principles document must be a live Dispatch document reference");
   const issue = key.includes("-") ? key : undefined;
-  const path = `/api/v1/${issue ? "issues" : "projects"}/${key}/artifacts/${match[2] ?? match[3]}`;
-  return { path, issue };
+  const collection = `/api/v1/${issue ? "issues" : "projects"}/${key}/artifacts`;
+  return { collection, path: `${collection}/${match[2] ?? match[3]}`, issue };
 }
 
 export async function learningArtifact(ref: string): Promise<LearningDocument> {
@@ -114,7 +112,7 @@ async function ensureSnapshot(
   stop: () => Promise<void>
 ) {
   const ref = `dispatch://${scope}/artifact/${name.replace(/\.md$/, "-md")}`;
-  const { path: route } = artifactLocation(ref);
+  const { collection, path: route } = artifactLocation(ref);
   const first = await learningDispatchGet(route);
   if (first.status !== 200) {
     if (
@@ -124,21 +122,11 @@ async function ensureSnapshot(
       throw new Error(`Cannot read the review snapshot ${ref}`);
     }
     await stop();
-    await captureCommand(
-      [
-        "dispatch",
-        "artifact",
-        scope.includes("-") ? "--issue" : "--project",
-        scope,
-        "--name",
-        name,
-        "--content-file",
-        "-",
-      ],
-      {
-        stdin: content,
-        timeoutMs: 30_000,
-      }
+    await captureKeyedDispatchCreate(
+      collection,
+      dispatchCreateKey("learning-snapshot", scope, name),
+      { name, content },
+      { timeoutMs: 30_000 }
     );
   }
   const document = await learningArtifact(ref);
@@ -186,11 +174,13 @@ export async function publishDirect(
   destination: DirectDestination,
   lesson: Lesson,
   stop: () => Promise<void>,
-  publishReview: ReviewPublisher
-): Promise<DirectReceipt> {
+  publishReview: ReviewPublisher,
+  fileJournal?: FileReviewJournal
+): Promise<DirectReceipt | undefined> {
   const publishedLine = renderLesson(lesson);
   const previousLine = lesson.previousLine;
   if (destination.kind === "file") {
+    if (!fileJournal) throw new Error("File publication requires a learning journal");
     const issue = /^[A-Z][A-Z0-9]*-\d+$/.test(lesson.issue) ? lesson.issue : undefined;
     if (!issue && !/^[A-Z][A-Z0-9]*$/.test(lesson.project))
       throw new Error("An outside-checkout file review needs a Dispatch issue or project");
@@ -216,16 +206,14 @@ export async function publishDirect(
     );
     if (!reviewAsk) throw new Error("The file review ask is missing");
     const receipt = { destination, publishedLine, previousLine, link: next.ref, reviewAsk };
-    if (await revertFileIfRequested(destination.path, receipt, lesson.owner, stop))
-      return { ...receipt, ownerReverted: true };
-    await stop();
-    await updatePrinciplesFile(destination.path, publishedLine, previousLine);
-    const written = await readFile(destination.path, "utf8");
-    if (await revertFileIfRequested(destination.path, receipt, lesson.owner, stop))
-      return { ...receipt, ownerReverted: true };
-    if (!written.split(/\r?\n/).includes(publishedLine))
-      throw new Error("The principles file did not read back");
-    return receipt;
+    const outcome = await publishReviewedFile(
+      { ...receipt, path: destination.path },
+      lesson.owner,
+      stop,
+      fileJournal
+    );
+    if (outcome === "retired") return;
+    return outcome === "owner_reverted" ? { ...receipt, ownerReverted: true } : receipt;
   }
   const { ref } = destination;
   let document = await learningArtifact(ref);

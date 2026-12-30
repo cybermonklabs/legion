@@ -307,7 +307,13 @@ test("an unreadable GitHub destination leaves a usable same-day lesson and pendi
   }
 }, 20_000);
 
-test.each(["unsupported", "duplicate", "outage", "rejected_after_outage"] as const)(
+test.each([
+  "unsupported",
+  "duplicate",
+  "outage",
+  "legacy_outage",
+  "rejected_after_outage",
+] as const)(
   "learning distinguishes final rejection from retryable verification failure (%s)",
   async (scenario) => {
     const dir = await mkdtemp(join(tmpdir(), "owner-proxy-unverified-"));
@@ -319,10 +325,10 @@ test.each(["unsupported", "duplicate", "outage", "rejected_after_outage"] as con
       const issue = "EX-7";
       const item = `dispatch://${issue}/ask/891c55f0-a8ad-4da7-a7de-e42f4af12594`;
       const rejected = scenario === "unsupported" || scenario === "rejected_after_outage";
-      const proposed =
-        scenario === "outage"
-          ? "Keep backups until they pass a restore check."
-          : "Remove the backup before checking that it restores.";
+      const recovers = scenario === "outage" || scenario === "legacy_outage";
+      const proposed = recovers
+        ? "Keep backups until they pass a restore check."
+        : "Remove the backup before checking that it restores.";
       const actor = { kind: "proxy", actor: "agent:fixture", session: "fixture", project: "EX" };
       await writeFile(
         configPath,
@@ -353,9 +359,12 @@ test.each(["unsupported", "duplicate", "outage", "rejected_after_outage"] as con
       const route = arg('--path');
       const askPaths = ['/api/v1/issues/EX-7/asks', '/api/v1/artifacts/' + artifact + '/asks'];
       let response;
-      if (args[0] === 'artifact') {
+      if (['/api/v1/issues/EX-7/artifacts', '/api/v1/projects/EX/artifacts'].includes(route) && arg('--method') === 'POST') {
         if (state.snapshot) throw new Error('Repeated review snapshot write');
-        state.snapshot = { slug: arg('--name').replace(/\\.md$/, '-md'), markdown: await Bun.stdin.text() };
+        const { name, content } = JSON.parse(await Bun.stdin.text());
+        const key = arg('--idempotency-key');
+        if (!/^owner-proxy:[0-9a-f]{64}$/.test(key)) throw new Error('Review snapshot needs a stable key');
+        state.snapshot = { slug: name.replace(/\\.md$/, '-md'), markdown: content, key };
         response = {};
       } else if (/^\\/api\\/v1\\/(?:issues\\/EX-7|projects\\/EX)\\/artifacts\\//.test(route)) {
         if (!state.snapshot || !route.endsWith('/' + state.snapshot.slug)) {
@@ -368,6 +377,9 @@ test.each(["unsupported", "duplicate", "outage", "rejected_after_outage"] as con
       } else if (askPaths.some((path) => route === path + '?state=all')) {
         response = state.asks;
       } else if (askPaths.includes(route) && arg('--method') === 'POST') {
+        const key = arg('--idempotency-key');
+        if (!/^owner-proxy:[0-9a-f]{64}$/.test(key) || key === state.snapshot?.key)
+          throw new Error('Review ask needs its own stable key');
         const input = JSON.parse(await Bun.stdin.text());
         response = { ...input, id, kind: 'question', author: { ...input.actor, proven: true } };
         state.asks.push(response);
@@ -409,7 +421,7 @@ test.each(["unsupported", "duplicate", "outage", "rejected_after_outage"] as con
       await learningModelFixture(
         dir,
         { line: proposed, replaces: previous.id },
-        scenario === "rejected_after_outage"
+        scenario === "rejected_after_outage" || scenario === "legacy_outage"
           ? "outage"
           : scenario === "unsupported"
             ? false
@@ -429,6 +441,11 @@ test.each(["unsupported", "duplicate", "outage", "rejected_after_outage"] as con
         );
       const first = command();
       expect(first.exitCode, first.stdout.toString() + first.stderr.toString()).toBe(0);
+      if (scenario === "legacy_outage") {
+        const stored = await readFile(ledgerPath, "utf8");
+        expect(stored).toContain(',"verification_outcome":"retryable"');
+        await writeFile(ledgerPath, stored.replace(',"verification_outcome":"retryable"', ""));
+      }
       const config = loadConfig(configPath);
       const records = await ledger.readDays();
       await writeJudgeInstructions(dir, config, "EX", records);
@@ -452,7 +469,7 @@ test.each(["unsupported", "duplicate", "outage", "rejected_after_outage"] as con
         // Even if a fresh verifier would approve the exact same line, a rejection is final.
         await learningModelFixture(dir, { line: proposed }, true);
       }
-      if (scenario === "outage")
+      if (recovers)
         await learningModelFixture(dir, { line: "An unrelated draft must not be used." }, true);
       const retried = command();
       expect(retried.exitCode, retried.stdout.toString() + retried.stderr.toString()).toBe(0);
@@ -470,11 +487,15 @@ test.each(["unsupported", "duplicate", "outage", "rejected_after_outage"] as con
       }
       if (scenario !== "unsupported") {
         expect(initialWork).toMatchObject([{ entry_id: answer.id, reason: "teach" }]);
-        expect(
-          records.findLast((row) => row.type === "principle_line" && row.line === proposed)
-        ).toMatchObject({ verification: "unverified", verification_outcome: "retryable" });
+        const draft = records.findLast(
+          (row) => row.type === "principle_line" && row.line === proposed
+        );
+        expect(draft?.verification).toBe("unverified");
+        expect(draft?.verification_outcome).toBe(
+          scenario === "legacy_outage" ? undefined : "retryable"
+        );
       }
-      if (scenario === "outage") {
+      if (recovers) {
         expect(work).toEqual([]);
         expect(reportablePrinciples(updated)).toMatchObject([{ line: proposed }]);
         expect(updated).toContainEqual(

@@ -7,9 +7,11 @@ import { recoverRejectedGitHubAnswer } from "./learning-closed-pull.ts";
 import { publishDirect, publishUnverifiedReview } from "./learning-direct.ts";
 import {
   actorFields,
+  fileReviewJournal,
   latestPublication,
   learningVerificationKey,
   requireLearningLive,
+  retryableLearningVerification,
   reviewPrincipleId,
 } from "./learning-ledger.ts";
 import { draftLearning, learningDestination, sourceIssue } from "./learning-plan.ts";
@@ -29,7 +31,7 @@ async function reportUnverifiedLesson(
 ) {
   const at = new Date().toISOString();
   const key = learningVerificationKey(line);
-  const retryable = line.verification_outcome === "retryable";
+  const retryable = retryableLearningVerification(line);
   if (
     records.some(
       (row) =>
@@ -41,9 +43,7 @@ async function reportUnverifiedLesson(
     return;
   const message = retryable
     ? "The proposed principle remains unverified after retrying the owner's answer."
-    : line.verification_outcome === "rejected"
-      ? "The verifier rejected the proposed principle. The line will not be retried."
-      : "The earlier verification did not record whether the verifier rejected the line or failed.";
+    : "The verifier's rejection is final for this proposed principle.";
   await requireLearningLive(config, ledger, line);
   const result = await reportUsingLedger(
     config,
@@ -180,14 +180,13 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
     (entry) => ["principle_line", "learning_skipped"].includes(entry.type) && entry.answer_id === id
   );
   const line =
-    !existing ||
-    (existing.verification === "unverified" && existing.verification_outcome === "retryable")
+    !existing || retryableLearningVerification(existing)
       ? await recordLesson(config, ledger, records, answer, existing)
       : existing;
   if (line.type === "learning_skipped")
     return { skipped: true, reason: line.reason, principle: line.principle_id };
   const unverified = line.verification === "unverified";
-  if (unverified && line.verification_outcome !== "retryable")
+  if (unverified && !retryableLearningVerification(line))
     await reportUnverifiedLesson(config, ledger, records, answer, line);
   const stop = async () => {
     await requireLearningLive(config, ledger, line);
@@ -250,7 +249,13 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
     plan && target
       ? target.kind === "github"
         ? await publishPlannedGitHub(ledger, records, line, plan, target, lesson, stop)
-        : await publishDirect(target, lesson, stop, recordReviewIntent(ledger, plan))
+        : await publishDirect(
+            target,
+            lesson,
+            stop,
+            recordReviewIntent(ledger, plan),
+            fileReviewJournal(ledger, line)
+          )
       : await publishUnverifiedReview(lesson, stop, (parent, ref, ...request) => {
           const reviewPlan = newEntry({
             ...actorFields(),
@@ -262,8 +267,9 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
           });
           return recordReviewIntent(ledger, reviewPlan)(parent, ref, ...request);
         });
+  if (!receipt) return { skipped: true, reason: "lesson_inactive", principle: line.id };
   const destination = receipt.destination.kind;
-  if ("ownerReverted" in receipt && receipt.ownerReverted) {
+  if (destination === "document" && "ownerReverted" in receipt && receipt.ownerReverted) {
     await requireLearningLive(config, ledger);
     await ledger.append(
       newEntry({
@@ -271,8 +277,7 @@ export async function learnEntry(config: ProxyConfig, ledger: Ledger, id: string
         type: "principle_retired",
         project: line.project,
         principle_id: line.id,
-        reason: destination === "document" ? "owner_reverted_document" : "owner_reverted_file",
-        file_restored: destination === "file" ? true : undefined,
+        reason: "owner_reverted_document",
         link: receipt.link,
       })
     );

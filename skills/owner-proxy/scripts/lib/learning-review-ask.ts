@@ -1,4 +1,10 @@
-import { captureCommand, type DispatchGet, dispatchApiAnswer } from "./commands.ts";
+import {
+  captureCommand,
+  captureKeyedDispatchCreate,
+  type DispatchGet,
+  dispatchApiAnswer,
+  dispatchCreateKey,
+} from "./commands.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { proxySession } from "./failure-report.ts";
 import { asObject } from "./json.ts";
@@ -103,6 +109,7 @@ async function saveIntent(ledger: Ledger, plan: ProxyEntry, intent: ReviewIntent
       principle_id: plan.principle_id,
       publication_id: plan.publication_id,
       target: plan.target,
+      file_transaction: plan.file_transaction,
       previous_line: plan.previous_line,
       review_intent: intent,
       review_ask: ask,
@@ -140,17 +147,20 @@ export function recordReviewIntent(ledger: Ledger, plan: ProxyEntry) {
       await stop();
       await saveIntent(ledger, plan, intent);
       await stop();
-      await captureCommand(
-        ["dispatch", "api", "--method", "POST", "--path", parent, "--body-file", "-"],
+      await captureKeyedDispatchCreate(
+        parent,
+        dispatchCreateKey(
+          "learning-review",
+          String(plan.principle_id ?? plan.id),
+          String(plan.publication_id)
+        ),
         {
-          stdin: JSON.stringify({
-            asked_of: owner.email,
-            question: intent.question,
-            options,
-            actor: { kind: "session", id: intent.session },
-          }),
-          timeoutMs: 30_000,
-        }
+          asked_of: owner.email,
+          question: intent.question,
+          options,
+          actor: { kind: "session", id: intent.session },
+        },
+        { timeoutMs: 30_000 }
       );
       ask = await findReviewAsk([intent]);
     }

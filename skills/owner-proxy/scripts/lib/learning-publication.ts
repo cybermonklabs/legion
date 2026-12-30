@@ -39,6 +39,7 @@ async function appendTarget(
       principle_id: line.id,
       publication_id: publicationId,
       target,
+      file_transaction: target.kind === "file" ? true : undefined,
       previous_line: previousLine,
     })
   );

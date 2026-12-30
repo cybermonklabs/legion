@@ -15,6 +15,7 @@ import { observeGitHubLearning } from "./learning-github-answer.ts";
 import {
   learningVerificationKey,
   reconcileLearning,
+  retryableLearningVerification,
   reviewPrincipleId,
 } from "./learning-ledger.ts";
 import {
@@ -112,7 +113,7 @@ export async function pendingLearningWork(
       if (entry.type === "learning_skipped") return [entry.answer_id];
       if (entry.type !== "principle_line") return [];
       if (entry.verification === "unverified") {
-        return entry.verification_outcome !== "retryable" &&
+        return !retryableLearningVerification(entry) &&
           reported.has(learningVerificationKey(entry)) &&
           published.has(reviewPrincipleId(entry))
           ? [entry.answer_id]
