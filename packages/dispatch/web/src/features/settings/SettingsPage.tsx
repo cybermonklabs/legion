@@ -32,9 +32,7 @@ const PhoneNotifications = lazy(() =>
 // not with the app. Until it is drawn, an empty section holds its id, so an address naming the
 // section places the page there, and again once the broker's read draws the sections above.
 const KeyboardShortcutsSection = lazy(() =>
-  import("./KeyboardShortcutsSection").then(({ KeyboardShortcutsSection }) => ({
-    default: KeyboardShortcutsSection,
-  }))
+  Promise.reject<{ default: () => null }>(new Error("PROBE: the chunk failed to load"))
 );
 
 function fragmentId(hash: string): string | undefined {
