@@ -59,7 +59,9 @@ go_test(
     name = "cmdtest_test",
     size = "small",  # keep
     srcs = [
+        "build_entry_test.go",
         "process_output_test.go",
+        "shared_binaries_test.go",
         "stamped_flags_test.go",
     ],
     data = [

@@ -50,6 +50,7 @@ load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
     "bazel": struct(path = ["//bazel/tools:bazel"]),
+    "bubblewrap": struct(path = ["@bubblewrap//:bwrap"], files = {"LEGION_TEST_BWRAP": "@bubblewrap//:bwrap"}),
     "bun": struct(path = ["@bun//:bun"], data = ["@bun//:bunx"]),
     "bun_checkout": struct(
         path = ["@tar//:tar"],
@@ -124,11 +125,6 @@ TOOLS = {
         files = {"LEGION_GO_PROXY": "@legion_release_modules//:modcache"},
         data = ["//:go_work"],
         env = {"LEGION_GO_RELEASE_CACHE": "1"},
-    ),
-    "go_module_graph": struct(
-        path = ["//bazel/tools:go"],
-        files = {"LEGION_GO_PROXY": "@go_module_proxy_graph//:proxy"},
-        data = ["//:go_work"],
     ),
     "go_stdlib": struct(
         path = ["//bazel/tools:go"],
