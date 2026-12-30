@@ -564,6 +564,11 @@ in the broker's own database, and rows that are there stay.
   healthy, lets the operator alone in, and makes the change as soon as it can, without a restart. That
   another copy serves is what the table `login_copies` says: each copy that lets logins in writes the
   time there every 3 seconds, and one that has not for 10 seconds counts as gone.
+- **Go through the release that first makes `login_copies` before a later one that changes an old
+  table.** A stack that skips it makes both changes in one start, and its new copy cannot know whether
+  an older one serves, since older releases never write there. So it stays away from the hub until both
+  changes are made. If something holds the old table for that long, it gives up after 3 minutes, takes
+  itself for the only copy and joins. Where nobody else serves, the operator is kept out until then.
 - **A change that waits** has a line `the NATS login's database` with `state` `migrating` in the log, and
   none with `ready` after it. Each try that did not get its lock writes a line that begins `pgmigrate:`
   and names the sessions that hold it. End the one that does not end by itself with
