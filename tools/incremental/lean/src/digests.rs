@@ -45,7 +45,7 @@ impl Digests {
         let Some(stamp) = stamp else { return copy(path, None) };
         let is_unsure = std::fs::metadata(path).is_ok_and(|there| may_be_in_a_write(path, &there, looked));
         // Who writes a file can set the time of its bytes, and not that of its state.
-        let (digest, tells) = read_for((stamp[5], stamp[6]), looked, || copy(path, None));
+        let (digest, tells) = read_for(path, (stamp[5], stamp[6]), || copy(path, None));
         let digest = digest?;
         if tells && !is_unsure && stamp_of(path) == Some(stamp) {
             *one = Some((stamp, digest.clone()));

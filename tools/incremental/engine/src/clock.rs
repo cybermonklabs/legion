@@ -49,17 +49,17 @@ pub fn is_since((seconds, nanos): (i64, i64), since: SystemTime) -> bool {
     (seconds + step, nanos) >= time_of(since)
 }
 
-/// Whether a file that had this time when somebody looked at it can change again and keep the time. `looked` is from before that
-/// look.
-fn is_young(changed: (i64, i64), looked: SystemTime) -> bool {
-    is_since(changed, looked - 5 * TICK)
+/// Whether what had this time at a look before `now` can change again and keep the time, where the system does not say it
+/// ([`crate::start::tells`]).
+fn is_young(changed: (i64, i64), now: SystemTime) -> bool {
+    is_since(changed, now - 5 * TICK)
 }
 
 /// Reads something of a file, and says beside it whether that may be kept for the file's stamp: a later change moves the stamp
-/// then, also one behind the reader. `changed` is the time that the file had at a look before the read, and `looked` is from
-/// before that look. Whatever is kept for a stamp is read by this, so the look can't come after it.
-pub fn read_for<T>(changed: (i64, i64), looked: SystemTime, read: impl FnOnce() -> T) -> (T, bool) {
-    let tells = !is_young(changed, looked);
+/// then, also one behind the reader. `changed` is the time that the file had at a look before the read. Whatever is kept for a
+/// stamp is read by this, so the look can't come after it.
+pub fn read_for<T>(path: &Path, changed: (i64, i64), read: impl FnOnce() -> T) -> (T, bool) {
+    let tells = crate::start::tells(path, changed).unwrap_or_else(|| !is_young(changed, SystemTime::now()));
     (read(), tells)
 }
 

@@ -104,11 +104,17 @@ pub fn stamp(there: &stat64) -> Stamp {
     }
 }
 
+/// Whether whatever changes from now on at this path gets a later time than this one, which is the last that it had: the seconds and
+/// the nanoseconds. All that changes within one tick of the clock of the file system gets the same time.
+pub fn tells(path: &[u8], changed: (i64, i64)) -> bool {
+    mem::tells(path, changed)
+}
+
 /// Reads something of what had this stamp right before, and gives with it the stamp that stands for what was read. None does where a
 /// change can keep the stamp: all changes within one tick of the clock have the same time, and one of them can come behind the
 /// reader. So the age that counts is the one from before the read, and whatever is kept for a stamp is read by this.
-pub fn read_for<T>(stamp: Stamp, read: impl FnOnce() -> T) -> (T, Option<Stamp>) {
-    let tells = mem::tells(stamp.ctime);
+pub fn read_for<T>(path: &[u8], stamp: Stamp, read: impl FnOnce() -> T) -> (T, Option<Stamp>) {
+    let tells = mem::tells(path, stamp.ctime);
     (read(), tells.then_some(stamp))
 }
 

@@ -892,9 +892,21 @@ pub fn tick_is_over(t: (i64, i64)) -> bool {
     (now.tv_sec, now.tv_nsec) > (end, t.1)
 }
 
-/// The same, with a margin for a file system whose times come from another clock.
-pub fn tells(t: (i64, i64)) -> bool {
-    tick_is_over(t) && age_ms(t) >= 20
+/// The same for what is at a path. Where the times may come from another clock, it has to be older than any tick on top of that.
+pub fn tells(path: &[u8], t: (i64, i64)) -> bool {
+    tick_is_over(t) && (age_ms(t) >= 50 || has_the_kernels_clock(path))
+}
+
+/// Whether the file system at this path is one that takes its times from this kernel's clock. A layered one (overlayfs) has those
+/// of the file system below it, and does not say which one that is.
+fn has_the_kernels_clock(path: &[u8]) -> bool {
+    // Those of f2fs and XFS have no name in `libc` for every target.
+    const F2FS: i64 = 0xF2F5_2010;
+    const XFS: i64 = 0x5846_5342;
+    let mut of: statfs64 = unsafe { std::mem::zeroed() };
+    let Ok(path) = std::ffi::CString::new(path) else { return false };
+    let is_asked = unsafe { statfs64(path.as_ptr(), &mut of) } == 0;
+    is_asked && [EXT4_SUPER_MAGIC, BTRFS_SUPER_MAGIC, TMPFS_MAGIC, F2FS, XFS].contains(&of.f_type)
 }
 
 /// Whether the `write` that gave a file of this size this time can still go on, since a file gets its time as a write begins. One
@@ -916,6 +928,45 @@ pub fn outlast(t: (i64, i64)) {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    /// The fine clock says nothing of that: the one of the files was up to 20 ms behind it on a busy machine, with ticks of 1 ms.
+    #[test]
+    fn what_changes_once_the_time_of_a_file_tells_gets_a_later_time() {
+        use std::os::unix::ffi::OsStrExt;
+        for dir in [std::env::temp_dir(), "/dev/shm".into()] {
+            let at = dir.join(format!("observer-tells-{}", std::process::id()));
+            let path = at.as_os_str().as_bytes();
+            let write = |text: &str| {
+                std::fs::write(&at, text).unwrap();
+                let there = crate::answer::stat(path, true).unwrap();
+                (there.st_ctime, there.st_ctime_nsec)
+            };
+            let (mut same, mut waited, mut longest) = (0, Duration::ZERO, Duration::ZERO);
+            const TIMES: u32 = 300;
+            for _ in 0..TIMES {
+                // How often two changes have one time where nobody waits: only there the rest shows something.
+                let was = write("one");
+                let first = write("two");
+                same += u32::from(was == first);
+                let from = Instant::now();
+                while !tells(path, first) {
+                    std::thread::sleep(Duration::from_micros(100));
+                }
+                waited += from.elapsed();
+                longest = longest.max(from.elapsed());
+                assert!(write("six") > first, "{}: a later change has the same time", dir.display());
+            }
+            std::fs::remove_file(&at).unwrap();
+            let is_own = has_the_kernels_clock(dir.as_os_str().as_bytes());
+            let mean = waited / TIMES;
+            println!(
+                "{}: the kernel's clock: {is_own}; {same} of {TIMES} changes had the time of the one before; waited {mean:?} for each, \
+                 {longest:?} at most",
+                dir.display()
+            );
+            assert!(!is_own || mean < Duration::from_millis(25), "{mean:?} for each");
+        }
+    }
 
     /// Such a time can not be given to a file on this machine, so it is made up here.
     #[test]

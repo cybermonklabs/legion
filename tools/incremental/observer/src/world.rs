@@ -71,7 +71,8 @@ struct Answers {
     names_at: Option<Stamp>,
     /// The stamp that the file had at the question, and its mode.
     stamp: Option<(Stamp, u32)>,
-    /// What the file held at the question, where the stamp does not stand for that ([`answer::may_be_in_a_write`]).
+    /// What the file held at the question, where the stamp does not stand for that: somebody can be in the
+    /// middle of a write, or the next change can have the same time.
     held: Option<Result<String, i32>>,
     /// The work changed the path after these answers, so they are not asked again.
     closed: bool,
@@ -362,7 +363,7 @@ impl Answers {
     fn list(&mut self, names: impl FnOnce(&[u8]) -> Result<Vec<(Vec<u8>, u32)>, i32>) -> Result<(), i32> {
         let read = || names(&self.path);
         let (names, stamp) = match answer::stat(&self.path, true) {
-            Ok(there) => answer::read_for(answer::stamp(&there), read),
+            Ok(there) => answer::read_for(&self.path, answer::stamp(&there), read),
             Err(_) => (read(), None),
         };
         // gVisor asks another program for its files, and says nothing of when that tells it.
@@ -475,13 +476,16 @@ impl World {
                     // changed, the work waits here until that tick is over, and from then on the stamp tells of each write that
                     // begins. One that began before goes on behind the stamp, so who writes is asked after that.
                     let found = match answer::stamp(found).ctime {
-                        changed if mem::tells(changed) => Some(*found),
+                        changed if mem::tick_is_over(changed) => Some(*found),
                         _ => steady(&had.path, *found),
                     };
                     match found {
                         Some(there) => {
                             had.stamp = Some((answer::stamp(&there), there.st_mode));
-                            if answer::may_be_in_a_write(&had.path, &there) {
+                            // The clock of another machine can be behind this one, so there the content itself has to tell.
+                            if answer::may_be_in_a_write(&had.path, &there)
+                                || !mem::tells(&had.path, answer::stamp(&there).ctime)
+                            {
                                 had.held = Some(answer::digest_at(&had.path));
                             }
                         }
@@ -672,7 +676,7 @@ impl World {
         had.file = Some(match known {
             Some(known) if is_known_same() => Got::Found(known),
             Some(_) => Got::Unknown,
-            None => match answer::read_for(was, || answer::hash(&had.path)) {
+            None => match answer::read_for(&had.path, was, || answer::hash(&had.path)) {
                 // Somebody wrote to it behind the stamp, and the work read it before that, after it or in the middle.
                 (now, _) if held.as_ref().is_some_and(|before| *before != now) => Got::Unknown,
                 (Ok(sum), stamp) if is_same() => {

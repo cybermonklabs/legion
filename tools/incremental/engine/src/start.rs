@@ -162,6 +162,12 @@ pub fn is_open_for_writing(file: &std::fs::File) -> std::result::Result<bool, i3
     watched::is_open_for_writing(file)
 }
 
+/// Whether whatever changes from now on at this path gets a later time than this one, which is the last that it had. `None` where
+/// the system does not say.
+pub fn tells(path: &Path, changed: (i64, i64)) -> Option<bool> {
+    watched::tells(path, changed)
+}
+
 /// Starts a program and does not watch it.
 #[derive(Default)]
 pub struct Plain {
@@ -283,6 +289,10 @@ mod watched {
         Err(libc::ENOSYS)
     }
 
+    pub fn tells(_: &std::path::Path, _: (i64, i64)) -> Option<bool> {
+        None
+    }
+
     pub const NEVER_SEEN: &[&str] = &[];
 }
 
@@ -295,6 +305,10 @@ mod watched {
 
     pub use observer::NEVER_SEEN;
     pub use observer::answer::is_open_for_writing;
+
+    pub fn tells(path: &Path, changed: (i64, i64)) -> Option<bool> {
+        Some(observer::answer::tells(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()), changed))
+    }
 
     pub fn recorder(watch: Watch) -> Result<Box<dyn Start>> {
         Ok(Box::new(Recorder(watch)))

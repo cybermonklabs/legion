@@ -575,8 +575,8 @@ impl Stamp {
     }
 
     /// Reads something of what has this stamp, and says whether that may be kept for it ([`crate::clock::read_for`]).
-    fn read_for<T>(&self, looked: SystemTime, read: impl FnOnce() -> T) -> (T, bool) {
-        crate::clock::read_for(self.changed, looked, read)
+    fn read_for<T>(&self, path: &Path, read: impl FnOnce() -> T) -> (T, bool) {
+        crate::clock::read_for(path, self.changed, read)
     }
 
     /// Whether a file whose stamp is now `now`, with `links` links, has the content that it had with this stamp: the stamp is
@@ -2117,7 +2117,7 @@ impl World {
             may = known.may;
         }
         let is_unsure = may_be_in_a_write(path, there, looked);
-        let (content, tells) = stamp.read_for(looked, read);
+        let (content, tells) = stamp.read_for(path, read);
         let content = content?;
         if stamp == Stamp::of(&fs::metadata(path)?) && tells && !is_unsure && !is_made_up() {
             let known = Known { may, ..Known::content(stamp, content.clone()) };
@@ -2138,13 +2138,13 @@ impl World {
         if self.is_remembered(path, what) {
             return Answer::Found("yes".to_owned());
         }
-        let (true, Some(bit), Ok((there, looked))) =
+        let (true, Some(bit), Ok((there, _))) =
             (self.rights_hold() && !is_made_up(path), right_bit(what), self.looked(path, true))
         else {
             return may();
         };
         let stamp = Stamp::of(&there);
-        let (answer, tells) = stamp.read_for(looked, may);
+        let (answer, tells) = stamp.read_for(path, may);
         let is_same = || fs::metadata(path).is_ok_and(|there| Stamp::of(&there) == stamp);
         if matches!(&answer, Answer::Found(text) if text == "yes") && tells && is_same() {
             let mut seen = self.seen.borrow_mut();
@@ -3265,17 +3265,18 @@ mod tests {
         fs::write(root.join("in"), "1").unwrap();
         fs::write(root.join("late"), "1").unwrap();
         std::thread::sleep(2 * TICK);
-        let tried = (0..50).find_map(|_| {
-            let begun = std::time::Instant::now();
-            fs::write(root.join("late"), "2").unwrap();
+        let late = root.join("late");
+        let tried = (0..1000).find_map(|_| {
+            fs::write(&late, "2").unwrap();
+            let changed = Stamp::of(&fs::metadata(&late).unwrap());
             let world = World::new(&root);
             world.share_looks();
             world.begin_looks(Moment::now(SystemTime::now()));
             let ask = |path: &str, what: &str| world.answer(&Question::May(path.to_owned(), what.to_owned()));
             let yes = Some(Answer::Found("yes".to_owned()));
             assert_eq!([ask("late", "write"), ask("in", "write"), ask(".", "write")], [yes.clone(), yes.clone(), yes]);
-            // Where the machine is busy, the look can come so late that the file did not change just now.
-            let is_soon = begun.elapsed() < TICK;
+            // The look can come so late that the next change has another time. Only where that is not so even now, it was not.
+            let is_soon = !changed.read_for(&late, || ()).1;
             assert_eq!(ask("in", "run"), Some(Answer::Found("no".to_owned())));
             assert_eq!(ask("none", "write"), Some(Answer::Absent));
             let may = |path: &str| world.seen().files.get(&root.join(path)).map(|known| known.may);

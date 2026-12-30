@@ -211,8 +211,11 @@ worker.
 - A thread that rewrites a path in the work's memory between the recorder's read of it and the kernel's would deceive the
   recorder. Nobody has tried that here.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
-  just now is waited for until the clock has moved on. The recorder compares with the clock of its own machine. On a mount
-  whose times come from a clock that is not the same, two changes right after each other can go unnoticed.
+  just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
+  kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than
+  50 ms is read at the first look and again at the end, and the record is incomplete where the two are not the same. Two changes
+  right after each other can go unnoticed there if the second one brings back what was there before, or if that clock is
+  more than 50 ms behind.
 - **A write that goes on behind the time of its file.** A file gets its time as a `write` begins. So at the first look at a
   file of a stranger the recorder asks the kernel, by a lease, whether somebody has it open for writing or mapped so. If so, it
   reads the file then and again at the end, and the record is incomplete where the two are not the same. For the moment of that
