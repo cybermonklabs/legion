@@ -319,6 +319,10 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 	})
 }
 
+const conversationsOnPageSQL = `select count(*), coalesce(array_agg(distinct named.session) filter (where named.session is not null), '{}')
+	from events e cross join lateral (select ` + directConversationSessionSQL + ` as session) named
+	where e.id = any($1::bigint[])`
+
 type conversationAgents struct {
 	login         string
 	asked, others []string
@@ -346,11 +350,11 @@ func (s *server) readEventLogPage(ctx context.Context, caller model.Actor, page 
 		if err != nil || !judged {
 			return core.AnswerEvents(events, err)
 		}
-		sessions, err := s.conversationsOn(ctx, events)
+		sessions, whole, err := s.conversationsOn(ctx, events)
 		if err != nil {
 			return nil, err
 		}
-		if found, err := s.findOthersAgents(ctx, &agents, sessions); err != nil || !found {
+		if found, err := s.findOthersAgents(ctx, &agents, sessions); err != nil || (whole && !found) {
 			return core.AnswerEvents(events, err)
 		}
 	}
@@ -371,13 +375,21 @@ func (s *server) conversationsUpTo(ctx context.Context, caller model.Actor, page
 	if err != nil {
 		return nil, err
 	}
-	return s.conversationSessions(ctx, prefix+` select distinct reached.session from (
+	rows, err := s.Deps.Store.Pool.Query(ctx, prefix+` select distinct reached.session from (
 		select case when `+directConversationEventSQL+` then `+directConversationSessionSQL+` end as session
 		from events e where `+page.within+visible+` order by e.id `+page.order+` limit `+page.reaches+`
 	) reached where reached.session is not null`, arguments...)
+	if err != nil {
+		return nil, fmt.Errorf("read the sessions of the conversations up to the page's end: %w", err)
+	}
+	sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the sessions of the conversations up to the page's end: %w", err)
+	}
+	return sessions, nil
 }
 
-func (s *server) conversationsOn(ctx context.Context, events []model.Event) ([]string, error) {
+func (s *server) conversationsOn(ctx context.Context, events []model.Event) (sessions []string, whole bool, err error) {
 	var ids []int64
 	for _, event := range events {
 		if event.IssueKey == nil && strings.HasPrefix(event.Type, "message.") {
@@ -385,23 +397,13 @@ func (s *server) conversationsOn(ctx context.Context, events []model.Event) ([]s
 		}
 	}
 	if len(ids) == 0 {
-		return nil, nil
+		return nil, true, nil
 	}
-	return s.conversationSessions(ctx, `select distinct named.session from events e
-		cross join lateral (select `+directConversationSessionSQL+` as session) named
-		where e.id = any($1::bigint[]) and named.session is not null`, ids)
-}
-
-func (s *server) conversationSessions(ctx context.Context, statement string, arguments ...any) ([]string, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, statement, arguments...)
-	if err != nil {
-		return nil, fmt.Errorf("read the sessions of the page's conversations: %w", err)
+	var seen int
+	if err := s.Deps.Store.Pool.QueryRow(ctx, conversationsOnPageSQL, ids).Scan(&seen, &sessions); err != nil {
+		return nil, false, fmt.Errorf("read the sessions of the conversations on the page: %w", err)
 	}
-	sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the sessions of the page's conversations: %w", err)
-	}
-	return sessions, nil
+	return sessions, seen == len(ids), nil
 }
 
 func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {

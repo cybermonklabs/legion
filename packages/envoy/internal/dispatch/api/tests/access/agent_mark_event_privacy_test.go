@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/agentframetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -494,6 +496,10 @@ func agentMarkEvents(t *testing.T, database *store.Store, session, person string
 	return count
 }
 
+// TestAgentMarkRecoveryWithholdsRevokedFramesAndKeepsGaps: events wait behind a write that is held on the live socket while the
+// agent that they are about goes to a private project and another project opens, so that no project is lost and the socket reads
+// the waiting events again. The marks on the agent are left out then, except for the person who made them, and the agent's comment
+// arrives without its name.
 func TestAgentMarkRecoveryWithholdsRevokedFramesAndKeepsGaps(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -503,31 +509,32 @@ func TestAgentMarkRecoveryWithholdsRevokedFramesAndKeepsGaps(t *testing.T) {
 	}{
 		{"another person's marks", "alice", false, nil},
 		{"the maker's marks read by their agent", "bob", true, nil},
-		{"the maker's marks read by the maker", "bob", false, []string{"CLOSING-session", "SHUT-session"}},
+		{"the maker's marks read by the maker", "bob", false, []string{"LEAVING-session", "SHUT-session"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			held := &testserver.HeldWrites{}
 			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketPingClock: clocktest.Held(), LiveSocketClock: clocktest.Held()}, held.Listen)
 			issue := testserver.CreatePlainIssue(t, rig.Handler, "OPEN")
-			for _, project := range []string{"SHUT", "CLOSING"} {
+			for _, project := range []string{"SHUT", "OPENING", "LEAVING"} {
 				testserver.CreatePlainIssue(t, rig.Handler, project)
 				apitest.SeedExec(t, rig.Database, "the session in "+project, `insert into agent_sessions (id, project_key, placed_by_broker)
 					values ($1, $2, true)`, project+"-session", project)
 			}
-			closeProject := func(project string) {
+			setVisibility := func(project, visibility string) {
 				t.Helper()
-				apitest.AccessWrite(t, rig.Database, "close "+project, func(tx pgx.Tx) error {
+				apitest.AccessWrite(t, rig.Database, "make "+project+" "+visibility, func(tx pgx.Tx) error {
 					by := model.Actor{Kind: "user", ID: "alice"}
 					if _, _, err := access.SetOwner(t.Context(), tx, rig.Served.Deps.Events, project, "alice", by); err != nil {
 						return err
 					}
-					_, _, err := access.SetVisibility(t.Context(), tx, rig.Served.Deps.Events, project, model.ProjectPrivate, by)
+					_, _, err := access.SetVisibility(t.Context(), tx, rig.Served.Deps.Events, project, visibility, by)
 					return err
 				})
 				api.ServerSocketAccessForTest(rig.Served).Invalidate()
 			}
-			closeProject("SHUT")
+			setVisibility("SHUT", model.ProjectPrivate)
+			setVisibility("OPENING", model.ProjectPrivate)
 			header := apitest.AsUser("bob")
 			if row.agent {
 				header = apitest.WithBearer(testserver.PersonalTokenOwnedBy(t, rig.Database, "bob"))
@@ -539,14 +546,24 @@ func TestAgentMarkRecoveryWithholdsRevokedFramesAndKeepsGaps(t *testing.T) {
 			first := apitest.SeedEvents(t, rig.Database, issue, 1, 0)
 			apitest.WaitUntil(t, "the writer held in the first public frame", func() bool { return held.Waiting.Load() > 0 })
 			markAgent(t, rig.Served, row.maker, "SHUT-session")
-			markAgent(t, rig.Served, row.maker, "CLOSING-session")
-			last := apitest.SeedEvents(t, rig.Database, issue, 1, 0)
-			queued := 2
-			if row.want != nil {
-				queued = 3
+			markAgent(t, rig.Served, row.maker, "LEAVING-session")
+			var written model.Event
+			if err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(tx pgx.Tx) (err error) {
+				written, err = rig.Served.Deps.Events.Append(t.Context(), tx, agentframetest.Event(t, issue, "comment.created",
+					model.Actor{Kind: "session", ID: "LEAVING-session"}, `{"id":"5a660655-04ad-4ce0-8a9b-93dd03c412b7","body":"Readable"}`))
+				return err
+			}); err != nil {
+				t.Fatalf("append a comment of the agent that leaves: %v", err)
 			}
-			apitest.WaitUntil(t, "the marks and the public frame queued behind the held write", func() bool { return len(socket.Stream) >= queued })
-			closeProject("CLOSING")
+			last := apitest.SeedEvents(t, rig.Database, issue, 1, 0)
+			queued := 3
+			if row.want != nil {
+				queued = 4
+			}
+			apitest.WaitUntil(t, "the marks, the comment and the public frame queued behind the held write", func() bool { return len(socket.Stream) >= queued })
+			apitest.SeedExec(t, rig.Database, "the agent goes to the private project", `
+				update agent_sessions set project_key = 'SHUT', target_project_keys = '{SHUT}' where id = 'LEAVING-session'`)
+			setVisibility("OPENING", model.ProjectPublic)
 			held.Release()
 			end := apitest.SeedEvents(t, rig.Database, issue, 1, 0)
 			var ids []int64
@@ -554,6 +571,9 @@ func TestAgentMarkRecoveryWithholdsRevokedFramesAndKeepsGaps(t *testing.T) {
 			for range api.MaxLiveReplayForTest {
 				frame, event := testserver.NextEvent(t, client, "events")
 				ids, frames = append(ids, event.ID), append(frames, frame.Event)
+				if event.ID == written.ID && bytes.Contains(frame.Event, []byte("LEAVING-session")) {
+					t.Errorf("the recovered comment names the agent that left: %s", frame.Event)
+				}
 				if event.ID == end {
 					break
 				}
@@ -561,9 +581,9 @@ func TestAgentMarkRecoveryWithholdsRevokedFramesAndKeepsGaps(t *testing.T) {
 			if got := agentMarkSessions(t, frames, row.maker); !slices.Equal(got, row.want) {
 				t.Errorf("the socket gets %s's marks on %v, want %v", row.maker, got, row.want)
 			}
-			for _, id := range []int64{first, last, end} {
+			for _, id := range []int64{first, written.ID, last, end} {
 				if !slices.Contains(ids, id) {
-					t.Errorf("recovery lost public event %d from %v", id, ids)
+					t.Errorf("recovery lost event %d from %v", id, ids)
 				}
 			}
 		})
