@@ -63,13 +63,13 @@ func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 	return newLiveProofWith(t, natsURL, true, true)
 }
 
-func newLiveProofWith(t *testing.T, natsURL string, createStream, useMigratedClone bool) liveProof {
+func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) liveProof {
 	t.Helper()
 	cfg := workflowConfig(t, natsURL)
-	if !useMigratedClone {
+	if !migrate {
 		cfg.PostgresDSN = testdb.Database(t, "legion_daemon_upgrade")
 	}
-	return newLiveProofWithConfig(t, cfg, createStream, useMigratedClone && testdb.ServerDSN(t) != processDSN)
+	return newLiveProofWithConfig(t, cfg, createStream, migrate)
 }
 
 func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migrate bool) liveProof {
