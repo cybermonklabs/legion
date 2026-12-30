@@ -70,11 +70,12 @@ func newSlowRig(t *testing.T, read, other string) (*rig, *lateGrants, func(calls
 // reading holds the time it ended at against the expiry. The other calls end at the next reading.
 //
 // The negative controls: arm the watch from a reading's end, and the calls of a slow reading's rows
-// stay open, but for those that the slow reading itself ends: where its values read finds the end, the
-// calls that carry a value, and where the grant expired, the calls named above. Let a failed
-// values read end every call that depends on the grant, and the calls that carry no value of it end
-// where the grant is paused or its token refused. Hold the time a reading started at against the
-// expiry, and the calls of an expired grant wait for the next reading.
+// stay open, but for those that the slow reading itself ends: where its values read finds the end,
+// the calls that carry a value and were open before it, and where the grant expired, the calls
+// named above. Let a failed values read end every call that depends on the grant, and the calls
+// that carry no value of it end where the grant is paused or its token refused. Hold the time a
+// reading started at against the expiry, and the calls of an expired grant wait for the next
+// reading.
 func TestAGrantThatChangesDuringAReadingEndsTheCallsThatDependOnIt(t *testing.T) {
 	const (
 		notLive          = "407 " + codeGrantNotLive

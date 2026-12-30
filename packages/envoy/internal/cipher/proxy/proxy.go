@@ -61,10 +61,11 @@ const (
 // thirteen seconds after a revocation commits, even one that commits just after a read. The grant's
 // open calls then end within fifteen seconds while that read, its hold check, any values it reads and
 // the cut finish within two seconds of the read's start. A slower read ends the calls when it
-// finishes. Where a slow read already runs as the revocation commits, the next one begins only as
-// that one ends (watchGrant), so the fifteen seconds do not hold there. A read that fails ends no
-// call (readCarried), so a database failover cuts no stream the airlock carries, and the next read
-// decides. The fifteen-second bound therefore applies while the broker can complete those reads.
+// finishes. Where a read already runs as the revocation commits, and still runs at the next moment
+// of the grid, the next one begins as it ends (watchGrant), and the calls can end later than that.
+// A read that fails ends no call (readCarried), so a database failover cuts no stream the airlock
+// carries, and the next read decides. The fifteen-second bound therefore applies while the broker
+// can complete those reads.
 // Thirteen seconds is short beside the shortest grant the broker issues. A call that ends within the
 // interval reads nothing more. While any call of a grant runs longer, the grant costs one connection
 // read per interval, the three indexed reads AirlockConnection makes, whatever the count of its

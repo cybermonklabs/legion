@@ -4595,7 +4595,8 @@ When the last call of a grant on a pod ends, the watch of that grant stops.
 So the next watch read begins at most 13 seconds after a revocation commits, also when the revocation commits just after a read.
 The revoked grant's calls then end within 15 seconds of the commit while that read, its hold check, any values it reads and the end of the calls finish within 2 seconds of the read's start.
 A slower read ends the calls when it finishes.
-Where a slow read already runs when the revocation commits, the next read begins only when that one ends, up to 25 seconds after its start, so the 15 seconds do not hold there.
+Where a read already runs when the revocation commits, and still runs at the watch's next 13-second moment, the next read begins when it ends, up to 25 seconds after its start.
+The calls can then end later than those 15 seconds.
 A read that fails ends no call, so a database failover cuts no call that the proxy carries, and the next read decides.
 
 A watch read ends calls as follows:
