@@ -4175,6 +4175,7 @@ async function drawRequestAtFive(client: QueryClient, shown: number): Promise<vo
     seed: (seeded) => seedTwoDocuments(seeded, shown),
   });
   await screen.findByRole("region", { name: `Document version ${shown}` });
+  if (shown === 5) await approveOnceShown();
   view.unmount();
 }
 
@@ -4239,6 +4240,62 @@ test.each([
       expect(answers.mock.calls[1]?.[2].key).toBe(key);
     } finally {
       act(() => writes.clear());
+      corner.unmount();
+      client.clear();
+      answers.mockRestore();
+    }
+  }
+);
+
+test.each([
+  { fails: false, name: "has not drawn version 5 yet" },
+  { fails: true, name: "cannot draw version 5" },
+])(
+  "Pending changes holds a kept Inbox Approve of version 4 while the pane $name, and after that pane has closed",
+  async ({ fails }) => {
+    await warmMarkdownRenderer();
+    const user = userEvent.setup();
+    const answers = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await approveKeptAtReload(user, answers);
+    const { client, writes } = reloadWith(key, kept);
+    await loadRequest(client);
+    const ask = twoDocumentApproval(undefined, 5);
+    await readFor(client, inboxQuery().queryKey, async () => [ask]);
+    const corner = render(
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    const drawn = Promise.withResolvers<void>();
+    const { view } = renderPane({
+      ask,
+      client,
+      createEditor: () => async () => {
+        await drawn.promise;
+        throw new Error("no such block");
+      },
+      seed: (seeded) => seedTwoDocuments(seeded, 5),
+    });
+    const expectHeld = async () => {
+      await user.click(cornerRetry());
+      expect(answers.mock.calls.length).toBe(1);
+      expect(reasonOf(cornerRetry())).toBe(
+        "This request is for a newer version than the text you approved. Open the request in your Inbox to read that version."
+      );
+    };
+    try {
+      await screen.findByRole("region", { name: "Document version 5" });
+      if (fails) {
+        await act(async () => drawn.resolve());
+        await screen.findByText("This version could not be rendered: no such block");
+      }
+      await expectHeld();
+
+      view.unmount();
+      await expectHeld();
+    } finally {
+      act(() => writes.clear());
+      view.unmount();
       corner.unmount();
       client.clear();
       answers.mockRestore();

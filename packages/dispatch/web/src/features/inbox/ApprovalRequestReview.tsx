@@ -248,18 +248,21 @@ export function ApprovalRequestReview({
     readonly error: Error;
   } | null>(null);
   const lead = leadOf(artifact, documents);
+  const others = documents
+    .filter((document) => document !== lead)
+    .map(({ document }) => artifactQueryOptions(document.artifact_id).queryKey);
+  const read = artifactQueryOptions(artifact.id).queryKey;
   const covers: ReviewScope = {
-    others: [
-      ...documents
-        .filter((document) => document !== lead)
-        .map(({ document }) => artifactQueryOptions(document.artifact_id).queryKey),
-      ...(textRead === undefined ? [] : [textRead]),
-    ],
-    read: artifactQueryOptions(artifact.id).queryKey,
+    others: [...others, ...(textRead === undefined ? [] : [textRead])],
+    read,
     requested:
       lead === undefined ? null : { artifactId: artifact.id, version: lead.document.version },
   };
-  useDrawnReview(approvalSubject(ask.id), covers, requestApprovalWrite);
+  useDrawnReview(
+    approvalSubject(ask.id),
+    text === "drawn" ? covers : { others, read, requested: null },
+    requestApprovalWrite
+  );
   const chipRead = approvalRefusalRead(artifact);
   const chipShowsFormRefusal = chipRead.key === formRefusalKey && chipRead.versions === versions;
   const approve = useOutstandingAnswerWrite<Ask, ApprovePress>(AskAnswerWritesContext, ask.id, {

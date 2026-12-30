@@ -94,10 +94,10 @@ function retryHeldBecause(
   if ([read, ...texts].some((queryKey) => kindOf(queryKey) === "refused")) return "unreadable";
   if (others.some((queryKey) => kindOf(queryKey) === "refused")) return "unreadable_other";
   if (requested !== null) {
-    if (!drawn && namesNewerThanShown(kept, requested)) return "newer_unshown";
     if (drawn && namesNewer(client, requested)) {
       return kindOf(read) === "old" ? "newer" : "newer_loading";
     }
+    if (namesNewerThanShown(kept, requested)) return "newer_unshown";
   }
   if (!stopped) return null;
   const missing = (drawn ? texts : [read, ...others]).filter(
