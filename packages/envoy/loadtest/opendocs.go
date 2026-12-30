@@ -27,6 +27,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -560,7 +561,7 @@ func (dr *openDocsDrive) hold(ctx context.Context) error {
 			ed.atEnd = true
 			ed.answered = func(marker int64, applied bool) { dr.markers.answer(d, marker, applied) }
 		}
-		path := "/ws/doc/" + doc.id + "?schema_version=" + schema
+		path := "/ws/doc/" + doc.id + "?" + schemapage.Query()
 		for k := range doc.sockets {
 			sockets = append(sockets, &openDocsDriveSocket{doc: d, place: d + k, login: fmt.Sprintf("%s-%d-%d", dr.prefix, d, k), path: path, schema: schema, ed: ed})
 		}

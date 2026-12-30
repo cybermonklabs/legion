@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -198,7 +199,7 @@ func TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs(t *testing.T) {
 	for i := range peers {
 		state := crdt.New()
 		header := http.Header{"X-Dispatch-User": []string{"opendocs-0-0"}}
-		peers[i] = docstest.Dial(t, strings.Replace(urls[i], "http://", "ws://", 1)+"/ws/doc/"+doc+"?schema_version="+schema, header, doc, state)
+		peers[i] = docstest.Dial(t, strings.Replace(urls[i], "http://", "ws://", 1)+"/ws/doc/"+doc+"?"+schemapage.Query(), header, doc, state)
 		if scope, err := peers[i].Authenticate(schema, 5*time.Second); err != nil || scope != "read-write" {
 			t.Fatalf("awareness peer %d granted %q (%v), want read-write", i, scope, err)
 		}
