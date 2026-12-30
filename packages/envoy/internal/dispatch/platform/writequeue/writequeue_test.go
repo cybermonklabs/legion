@@ -3,6 +3,7 @@ package writequeue
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -349,6 +350,43 @@ func TestSendRefusesAStepThatOnlyCommitRuns(t *testing.T) {
 	}
 	if got := probedSteps(t, database); !slices.Equal(got, []int{1, 2}) {
 		t.Fatalf("committed rows %v, want [1 2]", got)
+	}
+}
+
+func TestStepsQueuedSinceAMarkWriteForNoRun(t *testing.T) {
+	t.Parallel()
+	database := openProbe(t)
+	_, writes := begin(t, database, Hooks{})
+	named := map[string]string{}
+	step := func(name string) Step {
+		return func(b *store.WriteBatch) error {
+			named[name] = b.Run()
+			return nil
+		}
+	}
+	after := func(name string) {
+		t.Helper()
+		if err := writes.AfterWrites(step(name)); err != nil {
+			t.Fatalf("queue %s: %v", name, err)
+		}
+	}
+	queueAll(t, writes, step("before"))
+	after("after the writes, before")
+	mark := writes.Mark()
+	queueAll(t, writes, step("since"), step("since too"))
+	after("after the writes, since")
+	writes.WithoutRunSince(mark)
+	queueAll(t, writes, step("later"))
+	after("after the writes, later")
+	if err := writes.Commit(store.WithRun(context.Background(), "the-run")); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	want := map[string]string{
+		"before": "the-run", "since": "", "since too": "", "later": "the-run",
+		"after the writes, before": "the-run", "after the writes, since": "", "after the writes, later": "the-run",
+	}
+	if !maps.Equal(named, want) {
+		t.Fatalf("the steps named the runs %q, want %q", named, want)
 	}
 }
 
