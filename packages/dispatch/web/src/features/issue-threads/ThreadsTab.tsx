@@ -27,7 +27,7 @@ import {
 import { PaintMark } from "../../components/list/paint-mark";
 import { QueryError } from "../../components/QueryError";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
-import { useFootInset } from "../../hooks/useFootInset";
+import { footPassNow, useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -100,7 +100,7 @@ const LIST = "[data-issue-threads-list]";
 
 const AWAY_PX = 48;
 
-function useAwayFromTop(box: HTMLElement | null): boolean {
+function useAwayFromTop(box: HTMLElement | null): readonly [boolean, (away: boolean) => void] {
   const [away, setAway] = useState(false);
   useEffect(() => {
     if (box === null) return;
@@ -111,7 +111,7 @@ function useAwayFromTop(box: HTMLElement | null): boolean {
     box.addEventListener("scroll", scrolled, { capture: true, passive: true });
     return () => box.removeEventListener("scroll", scrolled, { capture: true });
   }, [box]);
-  return away;
+  return [away, setAway];
 }
 
 function useUnreadFrom(issueKey: string): string | undefined {
@@ -547,6 +547,7 @@ export default function ThreadsTab({
   const [box, boxRef, width] = useBox();
   const [listElement, setListElement] = useState<HTMLUListElement | null>(null);
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const [away, setAway] = useAwayFromTop(box);
   const cards = useNearCards(listElement, {
     attribute: "data-inbox-row",
     release: ROW_RELEASE,
@@ -567,6 +568,10 @@ export default function ThreadsTab({
       if (event.key !== "Home" && event.key !== "End") return;
       if (event.altKey || event.metaKey || event.shiftKey || isEditableTarget(event.target)) return;
       event.preventDefault();
+      if (event.key === "End" && scroller.scrollHeight - scroller.clientHeight > AWAY_PX) {
+        flushSync(() => setAway(true));
+        footPassNow();
+      }
       scroller.scrollTop = event.key === "Home" ? 0 : scroller.scrollHeight;
     };
     scroller.addEventListener("scroll", reveal, { passive: true });
@@ -575,7 +580,7 @@ export default function ThreadsTab({
       scroller.removeEventListener("scroll", reveal);
       scroller.removeEventListener("keydown", jump);
     };
-  }, [cards, listElement, scroller]);
+  }, [cards, listElement, scroller, setAway]);
   const [heights] = useState(() => new Map<string, number>());
   const [heightOf, setHeightOf] = useState(() => (id: string) => heldHeight(heights, id));
   useLayoutEffect(() => {
@@ -646,8 +651,8 @@ export default function ThreadsTab({
     unreadFrom === undefined
       ? 0
       : shown.filter((row) => compareTimestamps(rowAt(row), unreadFrom) >= 0).length;
-  const away = useAwayFromTop(box);
-  const jumpShown = away && (record === undefined || columns) && shown.length > 0;
+  const jumpFits = (record === undefined || columns) && shown.length > 0;
+  const jumpShown = away && jumpFits;
   const jumpRef = useRef<HTMLDivElement>(null);
   useFootInset(jumpRef, jumpShown && phone, "top");
   useFloatEdges(jumpRef, jumpShown && phone);
@@ -835,7 +840,7 @@ export default function ThreadsTab({
         </div>
       ) : null}
       {listRows}
-      {jumpShown ? (
+      {jumpShown || (jumpFits && !phone) ? (
         <div
           className={
             phone
@@ -843,6 +848,7 @@ export default function ThreadsTab({
               : "pointer-events-none sticky bottom-3 flex justify-end"
           }
           ref={jumpRef}
+          style={jumpShown ? undefined : { visibility: "hidden" }}
         >
           <div className="pointer-events-auto rounded-md shadow-lg">
             <Button
