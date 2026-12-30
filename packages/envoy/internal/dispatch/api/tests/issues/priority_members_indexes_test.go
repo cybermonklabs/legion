@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -200,17 +201,88 @@ func TestThePrioritiesReadCountsPriorityMembersThroughItsPartialIndexes(t *testi
 					explaintest.RequireControlFails(t, subject, "the control",
 						"a read of every row of the live priorities from a read of each part's rows through its partial index", plan.plan,
 						func(t testing.TB) {
-							requirePriorityMembersReadThroughItsIndexes(t, plan.plan, subject, map[string]bool{})
+							requirePriorityMembersReadThroughItsIndexes(t, plan.plan, subject, false, map[string]bool{})
 						})
 					continue
 				}
-				requirePriorityMembersReadThroughItsIndexes(t, plan.plan, subject, read)
+				requirePriorityMembersReadThroughItsIndexes(t, plan.plan, subject, false, read)
 			}
 		}
 	}
 	for _, index := range priorityMembersReadIndexes {
 		if !read[index] {
 			t.Errorf("no plan of priorityReadQuery or prioritySummaryQuery reads %s, so the read does not use the index its migration builds for it", index)
+		}
+	}
+}
+
+func seedReadersPriorityFixture(t *testing.T) *store.Store {
+	t.Helper()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	seedSmallPriorityWriteFixture(t, handler, database)
+	parked := apitest.SeedPriorityIssue(t, handler, "CORE", "Parked origin", "backlog", "", []string{"storage"})
+	between := apitest.SeedPriorityIssue(t, handler, "CORE", "Parked between", "todo", parked, nil)
+	apitest.SeedPriorityIssue(t, handler, "CORE", "Parked again below its origin", "backlog", between, []string{"storage", "runner"})
+	return database
+}
+
+func TestTheReadersPrioritiesReadAnswersAsTheStoredReadWhereNothingIsHidden(t *testing.T) {
+	t.Parallel()
+	database := seedReadersPriorityFixture(t)
+	counts := func(summary string) string {
+		return `select c.unplaced, c.parked from (` + summary + `) c (unplaced, parked, unplaced_projects, parked_projects)`
+	}
+	for _, projects := range [][]string{{}, {"CORE"}} {
+		for _, form := range []struct{ name, readerRead, storedRead, readerCounts, storedCounts string }{
+			{name: "the read", readerRead: api.PriorityReadReaderQueryForTest, storedRead: api.PriorityReadQueryForTest},
+			{name: "the summary", readerCounts: counts(api.PrioritySummaryReaderQueryForTest), storedCounts: counts(api.PrioritySummaryQueryForTest)},
+		} {
+			got := prioritiesBytesBy(t, database, projects, form.readerRead, form.readerCounts)
+			want := prioritiesBytesBy(t, database, projects, form.storedRead, form.storedCounts)
+			if !bytes.Equal(got, want) {
+				t.Errorf("the reader's text of %s with the projects %v answers\n%s\nwant what the stored text answers\n%s", form.name, projects, got, want)
+			}
+		}
+	}
+}
+
+// TestTheReadersPrioritiesReadGoesThroughThePartialIndexes holds the texts that a reader of fewer projects gets to the
+// check of TestThePrioritiesReadCountsPriorityMembersThroughItsPartialIndexes, under row security. Those texts also look
+// up whether an issue above a parked one states the priority, by both columns of the primary key.
+func TestTheReadersPrioritiesReadGoesThroughThePartialIndexes(t *testing.T) {
+	t.Parallel()
+	database := seedReadersPriorityFixture(t)
+	apitest.SeedExec(t, database, "make SIDE private", `update projects set owner = 'alice', visibility = 'private' where key = 'SIDE'`)
+	apitest.SettleSpeedCorpus(t, database)
+	request := storetest.Request(t, database)
+	ids := livePriorityIDs(t, database)
+	ctx := store.WithViewer(t.Context(), store.Viewer{Open: true, Person: "bob", Sees: []string{"CORE"}})
+	connection, err := request.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+
+	read := map[string]bool{}
+	for textNumber, text := range []struct{ name, sql string }{
+		{"priorityReadReaderQuery", api.PriorityReadReaderQueryForTest},
+		{"prioritySummaryReaderQuery", api.PrioritySummaryReaderQueryForTest},
+	} {
+		for scopeNumber, projects := range [][]string{{}, {"CORE"}} {
+			arguments := []any{ids, projects}
+			parameters, literals := benchtime.PreparedArguments(t, text.name, arguments...)
+			for name, plan := range map[string]json.RawMessage{
+				"the generic plan": explaintest.AnalyzedGenericPlan(t, ctx, connection,
+					fmt.Sprintf("readers_indexes_%d_%d", textNumber, scopeNumber), text.sql, parameters, literals, "set local enable_seqscan = off"),
+				"the plan for its values": explaintest.AnalyzedPlanUnder(t, ctx, request.Pool, text.sql, []string{"set local enable_seqscan = off"}, arguments...),
+			} {
+				requirePriorityMembersReadThroughItsIndexes(t, plan, fmt.Sprintf("%s under %s with the projects %v", text.name, name, projects), true, read)
+			}
+		}
+	}
+	for _, index := range priorityMembersReadIndexes {
+		if !read[index] {
+			t.Errorf("no plan of the reader's texts reads %s, so they do not use the index its migration builds for the read", index)
 		}
 	}
 }
@@ -228,7 +300,7 @@ func livePriorityIDs(t *testing.T, database *store.Store) []string {
 	return ids
 }
 
-func requirePriorityMembersReadThroughItsIndexes(t testing.TB, plan json.RawMessage, subject string, read map[string]bool) {
+func requirePriorityMembersReadThroughItsIndexes(t testing.TB, plan json.RawMessage, subject string, looksUpAncestors bool, read map[string]bool) {
 	t.Helper()
 	reads := 0
 	for _, scan := range explaintest.ScanReads(t, plan) {
@@ -238,6 +310,9 @@ func requirePriorityMembersReadThroughItsIndexes(t testing.TB, plan json.RawMess
 		node := scan.Node
 		reads++
 		if node.Type == "Bitmap Heap Scan" {
+			continue
+		}
+		if looksUpAncestors && node.Index == "priority_members_pkey" && strings.Contains(node.IndexCond, "priority_id") && strings.Contains(node.IndexCond, "issue_key") {
 			continue
 		}
 		if !slices.Contains(priorityMembersReadIndexes, node.Index) {
