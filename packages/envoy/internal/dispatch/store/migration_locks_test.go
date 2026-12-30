@@ -209,9 +209,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261228110421_qualified_need_reader_floor": {
 			"server_processes": {"ShareRowExclusiveLock"},
 		},
+		"20261225215433_search_omit_plan_bindings": {},
+		"20261229185600_search_keep_plan_values":   {},
 		"20261228224100_graph_tuples_requirement_check_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
+		"20261229230807_workflow_step_aggregate_views": {},
 	}
 
 	const catalogOnlyColumn = "a catalog-only ADD COLUMN, nullable or with a constant default, that writes no row, " +

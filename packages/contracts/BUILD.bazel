@@ -566,7 +566,10 @@ exports_files(
         "fixtures/launcher/lines.json",
         "schemas/launcher.schema.json",
     ],
-    visibility = ["//packages/envoy/launcherwire:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/agentrun:__pkg__",
+        "//packages/envoy/launcherwire:__pkg__",
+    ],
 )
 
 # keep
