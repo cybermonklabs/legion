@@ -929,6 +929,18 @@ export const restoreNotices: readonly RestoreNotice[] = [
   { channel: "dispatch_task_progress_owed", payload: "''" },
 ];
 
+function restoreNoticeStatements(): string {
+  return restoreNotices
+    .map((notice) =>
+      "from" in notice
+        ? `        IF to_regclass(${quoted(notice.from)}) IS NOT NULL THEN
+          PERFORM pg_notify(${quoted(notice.channel)}, ${notice.payload}) FROM ${notice.from} AS new;
+        END IF;`
+        : `        PERFORM pg_notify(${quoted(notice.channel)}, ${notice.payload});`
+    )
+    .join("\n");
+}
+
 export interface CatalogNotice {
   /** The channel, or undefined where the call names it by no string literal. */
   readonly channel: string | undefined;
@@ -1124,7 +1136,10 @@ export function restoreStatements(
             snap_sequence.is_called);
         END LOOP;
         RAISE LOG 'restore: sequences % ms', ${elapsed};
-        phase_start := clock_timestamp();`,
+        phase_start := clock_timestamp();
+        -- The notices the ordinary triggers of these tables would have sent for the deletes and
+        -- inserts above (restoreNotices says why); each is delivered at the commit.
+${restoreNoticeStatements()}`,
     declare: `snap record;
         snap_sequence record;
         table_start timestamptz;

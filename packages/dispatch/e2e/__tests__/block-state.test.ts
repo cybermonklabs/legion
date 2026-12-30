@@ -10,7 +10,7 @@ import {
   snapshotDifference,
   snapshotRowCount,
 } from "../harness-postgres";
-import { dropDatabase, resetSession, sql, sqlAt } from "../psql";
+import { dropDatabase, resetSession, spawnPsql, sql, sqlAt } from "../psql";
 import {
   type BlockSeed,
   type BlockStateHarness,
@@ -297,3 +297,107 @@ test("a seed's ids must be plain JSON, so no row gets an instant back as a strin
   };
   await expect(states.state(seed)).rejects.toThrow(/not plain JSON/u);
 });
+
+async function listening(channels: readonly string[]): Promise<{
+  readonly heard: () => Promise<{ channel: string; payload: string }[]>;
+  readonly close: () => void;
+}> {
+  const child = spawnPsql("dispatch-e2e-block-listener");
+  let out = "";
+  let errors = "";
+  let wake = (): void => undefined;
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    out += chunk;
+    wake();
+  });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    errors += chunk;
+  });
+  child.once("exit", () => wake());
+  const answered = async (statements: string): Promise<void> => {
+    const mark = `mark-${randomUUID()}`;
+    child.stdin.write(`${statements} SELECT '${mark}';\n`);
+    while (!out.includes(mark)) {
+      if (child.exitCode !== null) throw new Error(`psql ended before ${mark}: ${errors}`);
+      const woken = Promise.withResolvers<void>();
+      wake = woken.resolve;
+      await woken.promise;
+    }
+  };
+  const done = "e2e_block_listener_done";
+  await answered([...channels, done].map((channel) => `LISTEN ${channel};`).join(" "));
+  out = "";
+  const notices =
+    /^Asynchronous notification "([^"]+)"(?: with payload "(.*)")? received from server process with PID [0-9]+\.$/gmu;
+  return {
+    close: () => child.kill(),
+    heard: async () => {
+      // The listener's server sends a notice once its session is idle, and psql prints it after
+      // the result of its next query, so a query can end before the restore's notices reach
+      // psql. PostgreSQL delivers the notices of committed transactions in commit order, so once
+      // the notice sent after the restore committed is printed, every notice of the restore is.
+      await sql(`NOTIFY ${done}`);
+      while (![...out.matchAll(notices)].some(([, channel]) => channel === done)) {
+        await answered("");
+      }
+      return [...out.matchAll(notices)]
+        .map(([, channel = "", payload = ""]) => ({ channel, payload }))
+        .filter(({ channel }) => channel !== done);
+    },
+  };
+}
+
+test.skipIf(!live)(
+  "a restore sends the notices that the ordinary triggers of the tables it puts back would send",
+  async () => {
+    await sql(
+      // The restore's lock list reads schema_migrations (recordedTables); the toy test above may
+      // not have run before this one.
+      "create table if not exists schema_migrations (version bigint primary key)",
+      `create table delivery_settings (id int primary key, deploy_repo text not null,
+         last_event_at timestamptz, last_reconcile_at timestamptz, last_error text)`,
+      `create function delivery_settings_changed() returns trigger language plpgsql as $$
+       begin
+         perform pg_notify('dispatch_delivery_settings', '');
+         if tg_op <> 'DELETE' then
+           perform pg_notify('delivery_freshness', json_build_object(
+             'last_event_at', new.last_event_at, 'last_reconcile_at', new.last_reconcile_at,
+             'last_error', left(new.last_error, 1000))::text);
+         end if;
+         return null;
+       end $$`,
+      `create trigger delivery_settings_changed after insert or update or delete on delivery_settings
+         for each row execute function delivery_settings_changed()`,
+      "insert into delivery_settings values (1, 'acme/seeded', '2026-01-02T03:04:05Z', null, 'seeded')"
+    );
+    const schema = "e2e_block_00000000000000bb";
+    await snapshotBlock(
+      schema,
+      "SELECT 'delivery_settings'::regclass AS rel, false AS row_locked, NULL::text AS scenario"
+    );
+    await sql("update delivery_settings set deploy_repo = 'acme/row', last_error = 'the row'");
+    const listener = await listening(["dispatch_delivery_settings", "delivery_freshness"]);
+    try {
+      await restoreBlock(schema);
+      expect(await sql("select deploy_repo from delivery_settings")).toBe("acme/seeded");
+      const heard = await listener.heard();
+      expect(heard.map(({ channel }) => channel).sort()).toEqual([
+        "delivery_freshness",
+        "dispatch_delivery_settings",
+      ]);
+      const freshness = JSON.parse(
+        heard.find(({ channel }) => channel === "delivery_freshness")?.payload ?? "{}"
+      ) as { last_event_at?: string; last_error?: string; last_reconcile_at?: unknown };
+      expect(Date.parse(freshness.last_event_at ?? "")).toBe(Date.parse("2026-01-02T03:04:05Z"));
+      expect(freshness.last_error).toBe("seeded");
+      expect(freshness.last_reconcile_at).toBeNull();
+    } finally {
+      listener.close();
+      await sql(
+        `DROP SCHEMA IF EXISTS ${schema} CASCADE`,
+        "drop table delivery_settings",
+        "drop function delivery_settings_changed()"
+      );
+    }
+  }
+);
