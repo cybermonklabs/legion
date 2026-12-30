@@ -4,8 +4,13 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -40,6 +45,9 @@ const (
 	journeyGadgets       = decisionAccount + "/gadgets"
 )
 
+// journeyReadHeader carries the name of one read of the journey, which the proxy forwards with the read.
+const journeyReadHeader = "X-Journey-Read"
+
 // journeyPerson is a person's machine login, and the socket that signs their commands with it.
 type journeyPerson struct {
 	fleetLogin
@@ -56,6 +64,9 @@ type journeyPage struct {
 // journeyAnswer is one read through a broker's proxy: its answer, every request that meanwhile reached the
 // host the proxy forwards to, and the calls of the path read that GitHub's stand-in answered.
 type journeyAnswer struct {
+	// id is the read's own name, which its request carries in journeyReadHeader.
+	id string
+
 	status                int
 	code, forwarded, body string
 	forwards              []proxyrulestest.Request
@@ -73,7 +84,11 @@ var journeyCodes = regexp.MustCompile(`\b[A-Z]+(?:_[A-Z]+)+\b`)
 // The owner withdraws the permit the same way at the other broker. At each broker, the next use of a grant
 // that was live until the withdrawal is then refused, and so is a new request of the member's. From the
 // withdrawal to the last of those four, the test sends the brokers nothing else but the enrollment of the
-// session of each new request.
+// session of each new request, and one read of the metrics of the broker that is behind.
+//
+// The broker where the owner let the member read is behind when its grant is used: the test holds that use in
+// the read that admits it (holdAdmission), and while it waits there the withdrawal is committed, the grant is
+// live and that broker still serves the revision before. It takes the withdrawal to answer the use.
 //
 // The refusal of the second repository is the policy's alone: the owner's own grants read it through both
 // brokers, and the token that carried the member's allowed read reaches it at GitHub's stand-in directly.
@@ -91,15 +106,43 @@ var journeyCodes = regexp.MustCompile(`\b[A-Z]+(?:_[A-Z]+)+\b`)
 // The owner reads each change as applied on its page, and `agent-secrets policy export` holds the permit
 // after the owner confirms the grant and not after the withdrawal.
 //
+// Once both brokers have ended and the host has read all they sent, the test accounts for every request that
+// the host was sent since just before the withdrawal (unaccounted). The brokers' own requests are to be the
+// other member's reads, each once, so the broker that was behind forwarded nothing of the use it refused, then
+// or later. Two controls hold that account, and the other member's reads are in each:
+//   - While the grants are live, the same reads by the same grants go through the same brokers, and the account
+//     rejects each of them. So it sees what a broker forwards, and only the state of the grant differs. The
+//     check of a withdrawn grant's next use (endedUse) fails on each of those reads too.
+//   - After the withdrawal, the test sends the host one read itself, under a name made for it that no broker
+//     was given, and the account rejects that read alone. This is a control of the account, and says nothing
+//     of a broker.
+//
 // What is not real: the sign-in provider, GitHub, and the helper that holds a person's machine login; the
 // people, the App's key, the owner table and the profiles; the settings, which only a test makes, that send a
 // broker's GitHub traffic to the stand-in; and the forwarder, with which the test picks the broker that a
 // command or a page reaches. The test's own code asks for the grants and sends the reads. ciphertest.Browser
 // reads the page and posts its form over HTTP, and runs no script of it.
 //
-// TestAWithdrawalAtOneBrokerEndsTheUseAtAnother holds a call at a broker that is still behind the withdrawal.
+// This test has the owner confirm the permit at the first broker and withdraw it at the second.
+// TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokersInReverse has the two the other way round.
+// TestAWithdrawalAtOneBrokerEndsTheUseAtAnother has either broker behind, on an open and on a new connection.
 func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers(t *testing.T) {
 	t.Parallel()
+	ownerJourney(t, 0)
+}
+
+// TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokersInReverse is the whole of that journey again, with two brokers
+// and a database of its own: the owner proposes and confirms each change that gives access at the second broker
+// and withdraws the permit at the first, so the second broker is the one that is behind at the next use.
+func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokersInReverse(t *testing.T) {
+	t.Parallel()
+	ownerJourney(t, 1)
+}
+
+// ownerJourney is the journey of TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers, where granting is the broker at
+// which the owner confirms what gives access. The owner withdraws at the other one.
+func ownerJourney(t *testing.T, granting int) {
+	withdrawing := 1 - granting
 	appValue, appKey := lifecycleAppValue(t)
 	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
 		Installations:  map[string]int64{decisionAccount: 7},
@@ -118,7 +161,7 @@ func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers(t *testing.T) {
 		return service
 	}
 	github := serve("GitHub's stand-in", proxyrulestest.ServiceOptions{Plain: true})
-	upstream := serve("the host the proxy forwards to", proxyrulestest.ServiceOptions{Hosts: []string{decisionAPIHost}})
+	upstream := serve("the host the proxy forwards to", proxyrulestest.ServiceOptions{Hosts: []string{decisionAPIHost}, HTTP1: true})
 
 	directly := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 	// direct sends one request to GitHub's stand-in, through no broker and no proxy.
@@ -323,6 +366,7 @@ func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers(t *testing.T) {
 	}
 
 	sessions := 0
+	var clients []*http.Client
 	enrolled := func(at int, by fleetLogin) fleetSession {
 		t.Helper()
 		sessions++
@@ -340,7 +384,8 @@ func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers(t *testing.T) {
 		if placeholder == "" || password == "" {
 			t.Fatalf("the release of %s carries no proxy password or no slot for %s", name, decisionAccount)
 		}
-		return proxied{grantID: id, placeholder: placeholder, client: clientAt(t, f, brokers[at], password)}
+		clients = append(clients, clientAt(t, f, brokers[at], password))
+		return proxied{grantID: id, placeholder: placeholder, client: clients[len(clients)-1]}
 	}
 	// denied requires that a new request of the member's, in a session of its own, finds no permit.
 	denied := func(when string, at int) {
@@ -351,8 +396,11 @@ func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers(t *testing.T) {
 				at+1, when, asked.Status, asked.State, asked.Code, policy.ReasonNoPolicyPermits)
 		}
 	}
+	reads := 0
 	read := func(g proxied, repository string) journeyAnswer {
 		t.Helper()
+		reads++
+		id := fmt.Sprintf("read %d under grant %s", reads, g.grantID)
 		path := "/repos/" + repository
 		forwards, calls := len(upstream.Requests()), len(stand.Calls())
 		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "https://"+decisionAPIHost+path, nil)
@@ -360,6 +408,7 @@ func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers(t *testing.T) {
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer "+g.placeholder)
+		request.Header.Set(journeyReadHeader, id)
 		answer, err := g.client.Do(request)
 		if err != nil {
 			t.Fatalf("read %s through the proxy: %v", repository, err)
@@ -370,7 +419,7 @@ func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers(t *testing.T) {
 			t.Fatalf("read the proxy's answer for %s: %v", repository, err)
 		}
 		got := journeyAnswer{
-			status: answer.StatusCode, code: answer.Header.Get("Cipher-Proxy-Code"), forwarded: answer.Header.Get("Cipher-Proxy-Forwarded"),
+			id: id, status: answer.StatusCode, code: answer.Header.Get("Cipher-Proxy-Code"), forwarded: answer.Header.Get("Cipher-Proxy-Forwarded"),
 			body: string(body), forwards: upstream.Requests()[forwards:],
 		}
 		for _, call := range stand.Calls()[calls:] {
@@ -381,7 +430,8 @@ func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers(t *testing.T) {
 		return got
 	}
 	// carried requires that GitHub answered the read once, under a token the App's installation was given, and
-	// returns the credential it was sent.
+	// returns the credential it was sent. served is the path of each such read, by the read's name.
+	served := map[string]string{}
 	carried := func(what string, g proxied, repository string) string {
 		t.Helper()
 		answer := read(g, repository)
@@ -393,6 +443,10 @@ func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers(t *testing.T) {
 			t.Fatalf("%s of %s was forwarded as %s, and its token is GitHub's: %t, of installation %d; want its own path and a token of installation 7",
 				what, repository, answer.forwards[0].Path, call.Minted, call.Installation)
 		}
+		if got := answer.forwards[0].Header.Get(journeyReadHeader); got != answer.id {
+			t.Fatalf("%s of %s was forwarded under the name %q; want its own, %q", what, repository, got, answer.id)
+		}
+		served[answer.id] = answer.forwards[0].Path
 		return answer.forwards[0].Header.Get("Authorization")
 	}
 	// unpermitted requires that no policy permits the read, and that the read was not forwarded.
@@ -415,6 +469,13 @@ func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers(t *testing.T) {
 		}
 	}
 	at := func(broker int) string { return " at broker " + strconv.Itoa(broker+1) }
+	toHost := &http.Transport{
+		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{RootCAs: upstream.Authority().Pool(), MinVersion: tls.VersionTLS12},
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, upstream.Addr())
+		},
+	}
 	// taken has both brokers serve the other member's calls, which brings each to the committed revision.
 	taken := func(kept []proxied, revision int64) {
 		t.Helper()
@@ -458,7 +519,7 @@ func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers(t *testing.T) {
 	}
 
 	t.Log("--- the owner lets an administrator propose, and another member read one repository")
-	rights := offered(0, proposed(owner, 0, puts(
+	rights := offered(granting, proposed(owner, granting, puts(
 		map[string]string{"id": "journey/administrator", "text": `permit (principal in Person::"` + journeyAdministrator +
 			`", action == Action::"administer", resource == Credential::"` + journeyApp + `") when { context.decision == "automatic" };`},
 		readsWidgets(journeyOtherPermit, journeyOther, journeyKept))), "journey/administrator", journeyAdministrator, journeyOtherPermit, journeyOther)
@@ -473,12 +534,12 @@ func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers(t *testing.T) {
 
 	t.Log("--- the member may not propose, and the administrator's proposal waits for the owner")
 	access := puts(readsWidgets(journeyPermit, bob, journeyRead))
-	if ran := propose(member, 0, access); ran.exit != 1 || !strings.Contains(ran.stderr, "POLICY_NOT_ADMINISTERED") {
+	if ran := propose(member, granting, access); ran.exit != 1 || !strings.Contains(ran.stderr, "POLICY_NOT_ADMINISTERED") {
 		t.Fatalf("the member's proposal exited %d with the codes %q; want 1 and POLICY_NOT_ADMINISTERED", ran.exit, journeyCodes.FindAllString(ran.stderr, -1))
 	}
-	change, waiting := proposed(owner, 0, access), proposed(administrator, 0, access)
+	change, waiting := proposed(owner, granting, access), proposed(administrator, granting, access)
 	waits := []string{"<dt>State</dt><dd>pending</dd>", "<li>" + ada + "</li>", "You can confirm this report after all owners approve it."}
-	page := open(journeyAdministrator, 0, waiting)
+	page := open(journeyAdministrator, granting, waiting)
 	shows("the administrator's page of the waiting change", page, waits...)
 	if strings.Contains(page.shown.Body, waiting+"/confirm") {
 		t.Fatal("the administrator's page of the waiting change offers a confirmation; want none before the owner approves")
@@ -501,8 +562,8 @@ func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers(t *testing.T) {
 		t.Fatalf("the administrator moved the policy from revision %d to %d; want it unchanged", before, now)
 	}
 
-	t.Log("--- the owner confirms at the first broker, and the member reads one repository and not the other")
-	grant := offered(0, change, journeyPermit, bob)
+	t.Logf("--- the owner confirms at broker %d, and the member reads one repository and not the other", granting+1)
+	grant := offered(granting, change, journeyPermit, bob)
 	allowed := confirmed(grant)
 	applied(grant, allowed)
 	taken(kept, allowed)
@@ -531,31 +592,117 @@ func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers(t *testing.T) {
 		})
 	}
 
-	t.Log("--- the owner withdraws at the second broker, and both brokers refuse the member")
-	withdrawal := proposed(owner, 1, map[string]any{"format": "cipher-policy/1", "remove": map[string]any{"policies": []string{journeyPermit}}})
+	t.Logf("--- the owner withdraws at broker %d, and both brokers refuse the member", withdrawing+1)
+	withdrawal := proposed(owner, withdrawing, map[string]any{"format": "cipher-policy/1", "remove": map[string]any{"policies": []string{journeyPermit}}})
 	// The withdrawal names the permit alone, so it is the report of what changes that names the member.
-	removal := offered(1, withdrawal, journeyPermit, bob)
+	removal := offered(withdrawing, withdrawal, journeyPermit, bob)
+	holders := map[string]string{}
+	for _, held := range []struct {
+		whose  string
+		grants []proxied
+	}{
+		{"the owner's", owned}, {"the other member's", kept}, {"the member's", members},
+	} {
+		for _, g := range held.grants {
+			if other, twice := holders[g.grantID]; twice {
+				t.Fatalf("grant %s is %s and also %s; want a grant of its own for each, or the end of one is the end of the other", g.grantID, other, held.whose)
+			}
+			holders[g.grantID] = held.whose
+		}
+	}
+	// accounted requires that the account of sent finds the requests of the names given, each once, and nothing
+	// else, beside a read of the other member's at each broker.
+	accounted := func(what string, sent []proxyrulestest.Request, neighbours map[string]string, names ...string) {
+		t.Helper()
+		if len(neighbours) < len(brokers) {
+			t.Fatalf("%s holds %d reads of the other member's; want one at each broker, or it shows nothing that was served", what, len(neighbours))
+		}
+		faults := unaccounted(sent, neighbours)
+		found := len(faults) == len(names)
+		for _, name := range names {
+			found = found && slices.ContainsFunc(faults, func(fault string) bool { return strings.Contains(fault, "named "+strconv.Quote(name)+",") })
+		}
+		if !found {
+			t.Fatalf("the account of %s, %d requests, finds %q; want the requests named %q, each once, and nothing else", what, len(sent), faults, names)
+		}
+		t.Logf("%s: %d requests, %d of them the other member's reads, and the account finds %d", what, len(sent), len(neighbours), len(faults))
+	}
+	clear(served)
+	sentLive := len(upstream.Requests())
+	for broker, g := range kept {
+		carried("the other member's read just before the withdrawal"+at(broker), g, journeyWidgets)
+	}
+	neighbours := maps.Clone(served)
 	for broker, g := range members {
-		carried("the member's read just before the withdrawal"+at(broker), g, journeyWidgets)
+		answer := read(g, journeyWidgets)
+		if answer.status != http.StatusOK || len(answer.forwards) != 1 || len(answer.calls) != 1 {
+			t.Fatalf("the member's read just before the withdrawal%s = %d, with %d requests forwarded and %d calls at GitHub; want 200 and one of each",
+				at(broker), answer.status, len(answer.forwards), len(answer.calls))
+		}
+		if err := endedUse(answer); err == nil {
+			t.Fatalf("the check of a withdrawn grant's next use passes a read that was served%s", at(broker))
+		}
+		served[answer.id] = answer.forwards[0].Path
 		live("the withdrawal", g)
 	}
+	var whileLive []string
+	for name := range served {
+		if _, neighbour := neighbours[name]; !neighbour {
+			whileLive = append(whileLive, name)
+		}
+	}
+	if want := len(members); len(whileLive) != want {
+		t.Fatalf("%d reads of the member's were served just before the withdrawal; want %d, one by each grant", len(whileLive), want)
+	}
+	accounted("what the brokers forwarded while the member's grants were live", upstream.Requests()[sentLive:], neighbours, whileLive...)
+	// What the host is sent from here on is accounted for once both brokers have ended.
+	clear(served)
+	sentBefore := len(upstream.Requests())
 	withdrawn := confirmed(removal)
-	// The first broker gets the next use of the grant and then a new request. The second gets a new request and
-	// then the next use. A new request needs a session, so the test enrolls one at that broker just before it.
-	// From the confirmation to the last of the four, the test sends the brokers nothing else.
+	// The broker that is behind gets the next use of the grant and then a new request. The one that took the
+	// withdrawal gets a new request and then the next use. A new request needs a session, so the test enrolls one
+	// at that broker just before it. From the confirmation to the last of the four, the test sends the brokers
+	// nothing else, except that it reads the metrics of the broker that is behind while its next use waits.
 	nextUse := func(broker int) {
 		t.Helper()
 		live("its next use"+at(broker), members[broker])
-		answer := read(members[broker], journeyWidgets)
-		if answer.status != http.StatusProxyAuthRequired || answer.code != "GRANT_NOT_LIVE" || answer.forwarded != "false" || len(answer.forwards) != 0 || len(answer.calls) != 0 {
-			t.Fatalf("the withdrawn grant's next use%s = %d, Cipher-Proxy-Code %q, Cipher-Proxy-Forwarded %q, with %d requests forwarded and %d calls at GitHub; want 407, GRANT_NOT_LIVE, false and none",
-				at(broker), answer.status, answer.code, answer.forwarded, len(answer.forwards), len(answer.calls))
+		if err := endedUse(read(members[broker], journeyWidgets)); err != nil {
+			t.Fatalf("the withdrawn grant's next use%s = %v", at(broker), err)
 		}
 	}
-	nextUse(0)
-	denied("after the withdrawal", 0)
-	denied("after the withdrawal", 1)
-	nextUse(1)
+	behind := members[granting].client.Transport.(*seenTransport)
+	behind.during = holdAdmission(t, f, "the withdrawn grant's next use"+at(granting), func() {
+		t.Helper()
+		live("its next use"+at(granting)+" was decided", members[granting])
+		served, committed := gauge(t, brokers[granting], servedRevision), f.head(t).revision
+		if served != float64(allowed) || committed != withdrawn {
+			t.Fatalf("broker %d serves revision %v while the use waits, and the policy is at %d; this test rests on that broker being at %d, behind the withdrawal at %d",
+				granting+1, served, committed, allowed, withdrawn)
+		}
+		t.Logf("broker %d serves revision %v while the use waits, and the withdrawal is revision %d", granting+1, served, committed)
+	})
+	nextUse(granting)
+	if behind.during != nil {
+		t.Fatalf("the next use%s did not go through the transport that was to hold it, so nothing shows that the broker was behind", at(granting))
+	}
+	adopted(t, brokers[granting], withdrawn)
+	denied("after the withdrawal", granting)
+	denied("after the withdrawal", withdrawing)
+	nextUse(withdrawing)
+
+	t.Log("--- the test sends the host one read itself, for the account to find")
+	token := minted(`{"repositories": ["widgets"], "permissions": {"contents": "read", "metadata": "read"}}`)
+	synthetic := "synthetic read " + rand.Text()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "https://"+decisionAPIHost+"/repos/"+journeyWidgets, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", token)
+	request.Header.Set(journeyReadHeader, synthetic)
+	if err := reachesHost(toHost, request); err != nil {
+		t.Fatalf("send the host the read that no broker was sent: %v", err)
+	}
+
 	applied(removal, withdrawn)
 	taken(kept, withdrawn)
 	exported(withdrawn, false)
@@ -586,6 +733,74 @@ func TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers(t *testing.T) {
 			t.Errorf("the audit of the member's grant%s is %q; want its request, its release to its session and its end by %s", at(broker), trail, requests.GrantEndedActor)
 		}
 	}
+
+	t.Log("--- from the withdrawal until both brokers ended, the brokers sent the host the other member's reads alone")
+	for _, client := range clients {
+		client.CloseIdleConnections()
+	}
+	for _, broker := range brokers {
+		broker.stop(t)
+	}
+	// A broker can end while the host still reads what it sent, so the host reads each connection to its end.
+	testwait.Until(t, "the host to have no connection left", func() (int, bool) {
+		open := upstream.Open()
+		return open, open == 0
+	})
+	// No broker was given the name of the test's own read, so none of a broker's is left out with it.
+	sent := upstream.Requests()[sentBefore:]
+	with := func(own ...string) []proxyrulestest.Request {
+		return slices.DeleteFunc(slices.Clone(sent), func(r proxyrulestest.Request) bool {
+			name := r.Header.Get(journeyReadHeader)
+			return name == synthetic && !slices.Contains(own, name)
+		})
+	}
+	accounted("what the brokers sent after the withdrawal", with(), served)
+	accounted("the control of the account, with the read that no broker was sent", with(synthetic), served, synthetic)
+}
+
+// endedUse is what is wrong with answer, the next use of a grant whose permit was withdrawn, and nil where
+// the grant had ended for it and nothing of it was forwarded.
+func endedUse(answer journeyAnswer) error {
+	if answer.status == http.StatusProxyAuthRequired && answer.code == "GRANT_NOT_LIVE" && answer.forwarded == "false" && len(answer.forwards) == 0 && len(answer.calls) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%d, Cipher-Proxy-Code %q, Cipher-Proxy-Forwarded %q, with %d requests forwarded and %d calls at GitHub; want 407, GRANT_NOT_LIVE, false and none",
+		answer.status, answer.code, answer.forwarded, len(answer.forwards), len(answer.calls))
+}
+
+// unaccounted is what is wrong with sent, the requests that reached the host, where served is the path of
+// each read that was to reach it once, by the read's name: each request of no such name, each for another
+// path, each that came again, and each read that never came.
+func unaccounted(sent []proxyrulestest.Request, served map[string]string) []string {
+	var faults []string
+	came := map[string]int{}
+	for _, r := range sent {
+		name := r.Header.Get(journeyReadHeader)
+		came[name]++
+		if path, named := served[name]; !named || r.Method != http.MethodGet || r.Path != path || came[name] != 1 {
+			faults = append(faults, fmt.Sprintf("%s %s named %q, for the %d. time", r.Method, r.Path, name, came[name]))
+		}
+	}
+	for name, path := range served {
+		if came[name] == 0 {
+			faults = append(faults, fmt.Sprintf("no GET %s named %q", path, name))
+		}
+	}
+	return faults
+}
+
+// reachesHost sends the host r through no broker, and requires that it is answered 200.
+func reachesHost(host http.RoundTripper, r *http.Request) error {
+	reached, err := host.RoundTrip(r)
+	if err != nil {
+		return err
+	}
+	defer reached.Body.Close()
+	// The end of the answer says that the host has recorded the request and its own answer.
+	if _, err := io.Copy(io.Discard, reached.Body); err != nil || reached.StatusCode != http.StatusOK {
+		return fmt.Errorf("the host answered %d (%v); want 200", reached.StatusCode, err)
+	}
+	return nil
 }
 
 // operatorSocket stands in for the helper that holds login's machine login, and answers each call as

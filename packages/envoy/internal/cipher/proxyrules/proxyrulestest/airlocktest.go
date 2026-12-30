@@ -178,6 +178,9 @@ type ServiceOptions struct {
 	// while every stand-in a call reaches through the proxy is https, which the proxy's own
 	// extra roots cover (BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE).
 	Plain bool
+	// HTTP1 has an https service offer HTTP/1.1 alone. It then takes the requests of a connection one
+	// after the other, so that each is recorded before the connection closes (Open).
+	HTTP1 bool
 	// Body is the line the service answers a request no Answer answered, and "" is "the service
 	// answered".
 	Body string
@@ -200,10 +203,11 @@ type Service struct {
 	mu     sync.Mutex
 	seen   []Request
 	answer Answer
+	open   map[net.Conn]bool
 }
 
 func NewService(o ServiceOptions) (*Service, error) {
-	s := &Service{authority: o.Authority, body: o.Body}
+	s := &Service{authority: o.Authority, body: o.Body, open: map[net.Conn]bool{}}
 	if s.body == "" {
 		s.body = "the service answered"
 	}
@@ -233,13 +237,17 @@ func NewService(o ServiceOptions) (*Service, error) {
 			return nil, err
 		}
 		s.leafPEM = leafPEM
+		protocols := []string{"h2", "http/1.1"}
+		if o.HTTP1 {
+			protocols = protocols[1:]
+		}
 		s.listener = tls.NewListener(listener, &tls.Config{
 			Certificates: []tls.Certificate{*certificate},
 			MinVersion:   tls.VersionTLS12,
-			NextProtos:   []string{"h2", "http/1.1"},
+			NextProtos:   protocols,
 		})
 	}
-	s.server = &http.Server{Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 30 * time.Second}
+	s.server = &http.Server{Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 30 * time.Second, ConnState: s.connState}
 	go func() { _ = s.server.Serve(s.listener) }()
 	return s, nil
 }
@@ -262,6 +270,26 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fmt.Fprintln(w, s.body)
+}
+
+func (s *Service) connState(conn net.Conn, state http.ConnState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch state {
+	case http.StateNew:
+		s.open[conn] = true
+	case http.StateClosed, http.StateHijacked:
+		delete(s.open, conn)
+	}
+}
+
+// Open is how many connections the service has. An https service of HTTP/1.1 alone (HTTP1) reads each to
+// its end, and a client sends it nothing before the handshake, when Open counts the connection. So once
+// a process has ended and Open is 0, Requests holds every request that the process sent whole.
+func (s *Service) Open() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.open)
 }
 
 func (s *Service) Addr() string { return s.listener.Addr().String() }

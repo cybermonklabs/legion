@@ -155,6 +155,8 @@ _HOLDER_BOUND = "TestARevocationStopsEveryHolderWithinTenSeconds"
 
 _OWNER_JOURNEY = "TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokers"
 
+_OWNER_JOURNEY_IN_REVERSE = "TestAnOwnerGrantsUsesAndWithdrawsAtTwoBrokersInReverse"
+
 _SEPARATE_PROCESSES = "TestAWithdrawalAtOneBrokerEndsTheUseAtAnother"
 
 _CIPHERD_BINARIES = [
@@ -737,7 +739,7 @@ go_tagged_test(
     of = "cipherd_test",
     args = [
         "-test.skip",
-        anchored(_ROLLOUT_TESTS.values() + [_OWNER_JOURNEY, _SEPARATE_PROCESSES]),
+        anchored(_ROLLOUT_TESTS.values() + [_OWNER_JOURNEY, _OWNER_JOURNEY_IN_REVERSE, _SEPARATE_PROCESSES]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
@@ -753,6 +755,19 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_OWNER_JOURNEY]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+)
+
+# keep
+go_test_part(
+    name = "cipherd_owner_journey_reverse_test",
+    size = "small",
+    of = "cipherd_multiprocess_test",
+    args = [
+        "-test.run",
+        anchored([_OWNER_JOURNEY_IN_REVERSE]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,

@@ -43,6 +43,9 @@ const (
 // takes the policies that it decides the call under before it sends this read (requests.admitted).
 const admissionRead = "select p.grant_id, g.enrollment_id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),"
 
+// servedRevision is the metric that says which policy revision a broker serves.
+const servedRevision = "broker_policy_revision"
+
 // TestAWithdrawalAtOneBrokerEndsTheUseAtAnother: two processes of the compiled broker serve one
 // database at one address. The first start converts the deployment's GitHub App. The App's owner
 // removes every policy that permits the use of a profile, on the page of one broker, and the other
@@ -188,7 +191,6 @@ func TestAWithdrawalAtOneBrokerEndsTheUseAtAnother(t *testing.T) {
 		answer := refusedConnect(t, airlockProxyAddr(t, brokers[at].brokerProcess), decisionAPIHost, g.password)
 		refused(t, what, at, answer, len(upstream.Requests())-sent)
 	}
-	const servedRevision = "broker_policy_revision"
 	// serves waits for a broker to serve revision, and when is the step of the test that waits. A wait that
 	// ends the test logs the step, the broker, how many of its reads the broker answered and what the last one
 	// said, since the wait can end inside a read, whose own failure says none of that.
