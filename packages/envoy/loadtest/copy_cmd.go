@@ -409,7 +409,7 @@ func copyNodesReservedAmiss(ctx context.Context, pool *store.Pool) ([]string, er
 	var kind, id string
 	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, func() error {
 		var refused *graphstore.VisibilityNotAdmittedError
-		if errors.As(graphstore.CheckVisibilityAdmitted(kind, id, graphstore.VisibilityAuthor), &refused) {
+		if errors.As(graphstore.CheckVisibilityAdmitted(kind, "", graphstore.VisibilityAuthor), &refused) {
 			counts[refused.Kind]++
 		}
 		return nil
