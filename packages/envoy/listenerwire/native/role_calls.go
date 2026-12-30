@@ -95,9 +95,9 @@ type RoleEndAnswer struct {
 	RetryAfterMs uint64
 }
 
-// RoleHoldersRequest reads the held roles of the groups that the service serves, and those alone: the
-// listener lists the roles of its own groups. After is empty for the first page, else the Next
-// of the page before.
+// RoleHoldersRequest reads the held roles of the groups that the service serves and of a group that moves
+// away from it: the listener lists the roles of its own groups. A listener of some projects gets the
+// roles of those projects alone. After is empty for the first page, else the Next of the page before.
 type RoleHoldersRequest struct {
 	After string
 }

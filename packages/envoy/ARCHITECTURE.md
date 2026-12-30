@@ -29,7 +29,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Its image holds only `envoy-intake-receiver` and its runtime and license files.
 
 - The role service (`cmd/role-service`) decides who holds each role, keeps a role's messages until its holder confirms them, and tells the sender of each message that ends unread.
-  It serves a group of roles once that group's record names it, and until then a listener does: the service passes each send for such a role on.
+  It serves a group of roles once that group's record names it, and until then a listener does: the service passes each send for such a role, and each question who holds it, on to one.
   Each package has one job, and the arrows go one way: the program knows the engine and its stores, both know the rules, and the rules know the wire contracts alone.
 
   - `rolelease` holds the rules: a claim, a release, a send, who may read and confirm, a wake, a suspended role.
@@ -44,7 +44,7 @@ The four share one module, which pins their dependency versions, and one image; 
   - `internal/rolestore` and `internal/rolemailbox/jsstore` are those stores on NATS.
     Of the engine's packages they alone import the NATS client.
 
-  - `internal/roleservice/server` is the program: the endpoints, the two connections, and the hand-over to a listener.
+  - `internal/roleservice/server` is the program: the endpoints, the two connections, and what it passes on to a listener.
 
   A caller is one that the NATS auth callout proved, and it has one address for a role, whichever side serves it: the interface `server.Sender` decides that for each send.
   A request comes in on `envoy.roles.v1.send.<kind>.<identity>[.<context>]`, which the callout lets only that caller publish.
@@ -719,6 +719,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The last logged subscription outcome is independent of availability, so an unanswered confirmation cannot hide a later refusal or unguarded-server diagnosis.
   The listener that takes sends also answers the role service's question who holds a role, under a grant, a log and a gauge of its own, so a refusal of the one leaves the other standing.
   It reads the claim and the holder's session at their leaders, and answers a read that failed as unavailable, never as a role that nobody holds.
+
+- A listener calls the role service for its own callers, and states beside each caller its own scope, the ceiling.
+  The service believes a ceiling because the grant lets a listener state no other, and holds each decision about a project to it (`rolelease.Caller.Sees`): a caller's scope such as `public` names no project, so a comparison of the two scopes alone would open every public project to an edge listener.
+  A refusal for the ceiling writes nothing, not even the outcome of a send, because that outcome would also answer the session's own send under the same id.
+  The listener itself holds no role, and a caller whom nobody verified never counts as the same person as another.
+
+- What the listener or the role service passed on, the other one never passes back.
+  For a moment each can believe that the other serves a role, and a call would go to and fro; so the second one answers that it cannot say, and the caller asks again.
+  An unanswered question who holds a role is unavailable too, because a daemon and Dispatch take the word that nobody holds it for a role that nobody has claimed.
 
 - A role's epoch starts at the clock: a new holder gets the epoch above the last one or the time in microseconds, whichever is higher.
   So the first holder after a loss of the leases is above every one before it, and a recovery restores and raises nothing.

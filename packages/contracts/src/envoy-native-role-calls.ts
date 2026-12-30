@@ -155,8 +155,9 @@ export interface RoleGroupState {
 
 /**
  * `holders` stand in the order of their projects and then of their roles, by their bytes. `next` is
- * null on the last page. They are the roles of the groups that the service serves, and those alone:
- * the listener lists the roles of its own groups, so a reader joins the two lists. `groups` says who
+ * null on the last page. They are the roles of the groups that the service serves and of a group that
+ * moves away from it: the listener lists the roles of its own groups, so a reader joins the two lists.
+ * A listener of some projects gets the roles of those projects alone. `groups` says who
  * serves each group of roles, and the number of the record that says so, by which a reader tells two
  * pages of different states apart. `listener_serves_all` is true while the listener serves both
  * groups, and false from the first moment of a move of either.

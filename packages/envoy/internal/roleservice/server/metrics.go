@@ -23,6 +23,7 @@ const unknownCaller = "unknown"
 
 var callerKinds = []string{
 	native.RoleCallerSession, native.RoleCallerListener, native.RoleCallerDispatch, native.RoleCallerDaemon, native.RoleCallerOperator,
+	native.RoleCallerUnnamed,
 }
 
 const (
@@ -33,6 +34,7 @@ const (
 	noAnswer              = "no_answer"
 	tooManySends          = "too_many_sends"
 	storesUnavailable     = "stores_unavailable"
+	listenerServes        = "listener_serves"
 	unreadableAnswer      = "unreadable_answer"
 	listenerUnavailable   = "listener_unavailable"
 	listenerMaybeStored   = "listener_maybe_stored"
@@ -55,7 +57,7 @@ var sendReasons = map[string][]string{
 	},
 	native.RoleSendOutcomeUnavailable: {
 		noConnection, noListener, noAnswer, tooManySends, unreadableAnswer, native.RoleUnavailableSenderRateLimited,
-		listenerUnavailable, listenerMaybeStored, listenerFailed, listenerPublishDenied, storesUnavailable,
+		listenerUnavailable, listenerMaybeStored, listenerFailed, listenerPublishDenied, storesUnavailable, listenerServes,
 	},
 	native.RoleSendOutcomeEnded: {rolelease.EndExpired, rolelease.EndRefused},
 	outcomeError:                {invalidRequest, foreignReply, listenerRefused},

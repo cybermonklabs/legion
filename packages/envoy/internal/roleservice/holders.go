@@ -11,11 +11,11 @@ import (
 
 var errNoGroupRecord = errors.New("a group of roles has no record")
 
-// Holders lists the held roles of the groups that this service serves, as far as their holder has a
-// presence record. It reads a copy of the leases, so no act may rest on it. A lease that cannot be
-// decoded is logged and left out.
-func (e *Engine) Holders(ctx context.Context, ask native.RoleHoldersRequest) native.RoleHoldersAnswer {
-	answer, err := e.holders(ctx, ask.After)
+// Holders lists the held roles that by may see, of the groups that this service serves and of one that moves
+// away from it, as far as their holder has a presence record. It reads a copy of the leases, so no act may
+// rest on it. A lease that cannot be decoded is logged and left out.
+func (e *Engine) Holders(ctx context.Context, by rolelease.Caller, ask native.RoleHoldersRequest) native.RoleHoldersAnswer {
+	answer, err := e.holders(ctx, by, ask.After)
 	if err != nil {
 		return native.RoleHoldersAnswer{Result: native.RoleHoldersResultUnavailable, RetryAfterMs: e.later(ctx, "holders", "", err)}
 	}
@@ -26,7 +26,11 @@ var wireSides = map[Side]string{
 	SideMoving: native.RoleGroupSideMoving, SideListener: native.RoleGroupSideListener, SideService: native.RoleGroupSideService,
 }
 
-func (e *Engine) holders(ctx context.Context, after string) (native.RoleHoldersAnswer, error) {
+func (g Group) hasLeases() bool {
+	return g.Side == SideService || g.Side == SideMoving && g.From == SideService
+}
+
+func (e *Engine) holders(ctx context.Context, by rolelease.Caller, after string) (native.RoleHoldersAnswer, error) {
 	var last rolelease.Role
 	if after != "" {
 		var err error
@@ -52,10 +56,12 @@ func (e *Engine) holders(ctx context.Context, after string) (native.RoleHoldersA
 	if err != nil {
 		return native.RoleHoldersAnswer{}, err
 	}
+	public := e.public(ctx)
 	leases = slices.DeleteFunc(leases, func(l rolelease.Lease) bool {
 		held := rolelease.Facts{Lease: l, Mark: rolelease.Mark{Stands: rolelease.No}, Now: e.now()}.Held()
 		return held.Holds != rolelease.Yes || !known[Process{held.Holder.Session, held.Holder.Process}] ||
-			groups.Of(l.Role).Side != SideService || after != "" && byProject(l.Role, last) <= 0
+			!groups.Of(l.Role).hasLeases() || after != "" && byProject(l.Role, last) <= 0 ||
+			by.Sees(l.Role.Project, public) != rolelease.Yes
 	})
 	slices.SortFunc(leases, func(a, b rolelease.Lease) int { return byProject(a.Role, b.Role) })
 	page := native.RoleHoldersAnswer{

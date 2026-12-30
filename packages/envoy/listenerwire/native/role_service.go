@@ -417,22 +417,24 @@ func delegatedWithin(ceiling, scope CanonicalScope) bool {
 // A session's scope hashes to its context id, and a listener's ceiling to its own; a trusted
 // service's scope equals trustedScope, its configured authority. It proves authority only: the
 // caller checks CanonicalScope.MaySend before a send. A delegation never exceeds its listener's
-// ceiling.
-func ValidateRoleAuthority(caller RoleServiceCaller, authority RoleRequestAuthority, trustedScope *CanonicalScope) (VerifiedDelegatedCaller, error) {
-	refuse := func() (VerifiedDelegatedCaller, error) {
-		return VerifiedDelegatedCaller{}, fmt.Errorf("native: the authority of %s %s does not match its verified context or configured scope", caller.Kind, caller.Identity)
+// ceiling in the projects that it names, but a scope such as public reaches further than it names.
+// So the ceiling comes back too, nil for a caller that is no listener, and whoever decides about a
+// project holds the call to it.
+func ValidateRoleAuthority(caller RoleServiceCaller, authority RoleRequestAuthority, trustedScope *CanonicalScope) (verified VerifiedDelegatedCaller, ceiling *CanonicalScope, err error) {
+	refuse := func() (VerifiedDelegatedCaller, *CanonicalScope, error) {
+		return VerifiedDelegatedCaller{}, nil, fmt.Errorf("native: the authority of %s %s does not match its verified context or configured scope", caller.Kind, caller.Identity)
 	}
 	if _, err := roleCallerSuffix(caller.Kind, caller.Identity, caller.ContextID); err != nil {
-		return VerifiedDelegatedCaller{}, err
+		return VerifiedDelegatedCaller{}, nil, err
 	}
 	body, err := encodeRoleAuthority(authority, decodeRoleAuthority)
 	if err != nil {
-		return VerifiedDelegatedCaller{}, err
+		return VerifiedDelegatedCaller{}, nil, err
 	}
 	if authority, err = decodeRoleAuthority(body); err != nil {
-		return VerifiedDelegatedCaller{}, err
+		return VerifiedDelegatedCaller{}, nil, err
 	}
-	verified := VerifiedDelegatedCaller{Kind: caller.Kind, Identity: caller.Identity}
+	verified = VerifiedDelegatedCaller{Kind: caller.Kind, Identity: caller.Identity}
 	if caller.Kind == RoleCallerListener {
 		if authority.Ceiling == nil {
 			return refuse()
@@ -443,12 +445,12 @@ func ValidateRoleAuthority(caller RoleServiceCaller, authority RoleRequestAuthor
 		}
 		if authority.Delegated == nil {
 			verified.Scope = *authority.Ceiling
-			return verified, nil
+			return verified, authority.Ceiling, nil
 		}
 		if !delegatedWithin(*authority.Ceiling, authority.Delegated.Scope) {
 			return refuse()
 		}
-		return *authority.Delegated, nil
+		return *authority.Delegated, authority.Ceiling, nil
 	}
 	if authority.Scope == nil {
 		return refuse()
@@ -460,7 +462,7 @@ func ValidateRoleAuthority(caller RoleServiceCaller, authority RoleRequestAuthor
 			return refuse()
 		}
 		verified.Session = caller.Identity
-		return verified, nil
+		return verified, nil, nil
 	}
 	if trustedScope == nil {
 		return refuse()
@@ -468,7 +470,7 @@ func ValidateRoleAuthority(caller RoleServiceCaller, authority RoleRequestAuthor
 	if configured, err := EncodeRoleRequestAuthority(RoleRequestAuthority{Scope: trustedScope}); err != nil || !bytes.Equal(configured, body) {
 		return refuse()
 	}
-	return verified, nil
+	return verified, nil, nil
 }
 
 // StatedEnvelope is envelope with an envelope's own members alone, each under its exact name, those of
