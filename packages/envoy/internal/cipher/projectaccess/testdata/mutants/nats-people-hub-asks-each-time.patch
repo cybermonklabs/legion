@@ -3,12 +3,12 @@
 # must fail: TestASignInAtTheHubReusesTheYoungAnswerThatTheHoldGateRead
 --- a/packages/envoy/internal/cipher/projectaccess/person.go
 +++ b/packages/envoy/internal/cipher/projectaccess/person.go
-@@ -61,7 +61,7 @@
- // answers whichever kind Dispatch last answered within KeptAnswerTTL, where MemberKind answers a kept
- // MemberFull alone. An error says that the kind is not known, never that the person is limited.
+@@ -65,7 +65,7 @@
  func (c *Client) MemberKindOrKept(ctx context.Context, person string) (string, error) {
--	return c.memberKind(ctx, person, c.keptOfEachKind)
-+	return c.memberKind(Fresh(ctx), person, c.keptOfEachKind)
+ 	asked, cancel := ReadContext(ctx, 0, keptReadShare)
+ 	defer cancel()
+-	return c.memberKind(asked, person, func(_ context.Context, person string, cause error) (string, error) {
++	return c.memberKind(Fresh(asked), person, func(_ context.Context, person string, cause error) (string, error) {
+ 		return c.keptOfEachKind(ctx, person, cause)
+ 	})
  }
- 
- func (c *Client) memberKind(ctx context.Context, person string, kept func(ctx context.Context, person string, cause error) (string, error)) (string, error) {

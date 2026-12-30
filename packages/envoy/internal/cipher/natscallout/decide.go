@@ -531,7 +531,7 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 		return Decision{}, refused
 	}
 	if deps.EachMember {
-		read, cancel := deps.clock().WithTimeout(ctx, memberLimit)
+		read, cancel := deps.clock().WithDeadline(ctx, memberDeadline(ctx, deps.clock().Now()))
 		right := sessionpath.RightOf(read, answer, deps.Member)
 		cancel()
 		if err := right.Known(); err != nil {

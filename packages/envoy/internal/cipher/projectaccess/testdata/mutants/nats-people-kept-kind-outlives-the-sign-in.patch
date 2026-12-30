@@ -1,0 +1,18 @@
+# nats-people-kept-kind-outlives-the-sign-in: the read of the kept kind has a second of its own at the hub too, after the sign-in's time for it.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestTheKeptKindIsReadInTheTimeOfItsCaller/at-the-hub
+# must fail: TestTheKeptKindIsReadInTheTimeOfItsCaller/at-the-hub-with-hardly-any-time
+# package: ./internal/cipher/natscallout/
+# must fail: TestASignInWhosePartsTakeAllTheirTimeIsAnsweredWithinItsBudget/hold-row-at-once/kept-kind-never
+# must fail: TestASignInWhosePartsTakeAllTheirTimeIsAnsweredWithinItsBudget/slow-hold-row/kept-kind-at-the-last-moment
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -138,7 +138,7 @@
+ }
+ 
+ func (c *Client) keptOfEachKind(ctx context.Context, person string, cause error) (string, error) {
+-	member, found, err := c.readKeptKind(ctx, person, c.kept.unkeptLast)
++	member, found, err := c.readKeptKind(context.WithoutCancel(ctx), person, c.kept.unkeptLast)
+ 	switch {
+ 	case err != nil:
+ 		return "", fmt.Errorf("%w; the member kind kept for %s could not be read either: %v", cause, person, err)
