@@ -612,18 +612,27 @@ fn the_memory_of_a_program_counts_for_a_unit_in_which_another_program_used_it() 
 }
 
 /// The memory of a program can also give the result of work that nobody sees then. The plug-in names the file at which the program
-/// looks where that can be, and all of the memory counts for a unit that looked there.
+/// looks where that can be, and for a unit that looked there all counts that the memory had.
 #[test]
-fn the_memory_of_a_program_counts_as_a_whole_for_a_unit_that_looked_at_the_file_that_the_plug_in_names() {
+fn all_that_the_memory_of_a_program_had_counts_for_a_unit_that_looked_at_the_file_that_the_plug_in_names() {
     let units = [
         "plain=unless:/bin/cat:cat store/x",
         "looks=unless:/bin/cat:cat store/x store/last",
         "below=unless:/bin/cat,/bin/sh:sh -c 'cat store/x; test -e store/last'",
         "other=unless:/bin/cat:cat store/x; head -n 1 store/last",
         "doubts=by:/bin/cat:cat store/x",
+        // Nothing is there when they look.
+        "gone=unless:/bin/cat:cat store/last store/new",
+        "both=unless:/bin/cat:cat store/last store/new; head -n 1 store/new",
+        "fills=unless:/bin/cat,/bin/cp:cat store/last store/made; cp a.txt store/made; cat store/made",
+        "inside=unless:/bin/cat:cat store/last store/dir/in",
+        "lists=unless:/bin/cat,/bin/ls:cat store/last store/new; ls store",
+        "leads=unless:/bin/cat:cat store/last store/link",
     ];
     let project = Project::new(&units, &["--watch", "--accept", "plug-in"]);
     project.scratch.write("store/x", "one\n");
+    project.scratch.write("a.txt", "one\n");
+    symlink("../else", project.scratch.path("store/link")).unwrap();
     project.run();
     let looked = ["below", "looks", "other"];
     assert_eq!(project.ran(), ["doubts"], "it is never kept");
@@ -633,12 +642,30 @@ fn the_memory_of_a_program_counts_as_a_whole_for_a_unit_that_looked_at_the_file_
     };
     assert_eq!(says("plain"), (false, true));
     looked.iter().for_each(|unit| assert_eq!(says(unit), (true, false), "{unit}"));
+    let record = project.records("gone")[0].to_string();
+    assert!(!record.contains(r#""store/new""#) && record.contains(r#""store/last""#), "{record}");
+    assert!(record.contains(r#"{"accepted":"plug-in: it answers for what /bin/cat used of store"}"#), "{record}");
     assert_eq!(says("doubts"), (true, false), "something is missing in its record, and that can be who used what");
     project.scratch.write("store/x", "two\n");
     assert_eq!(project.ran(), ["below", "doubts", "looks", "other"]);
-    // Nothing was there until now.
+    // The memory did not have it, so the unit did what it holds itself. Another program that looked there did not.
+    project.scratch.write("store/new", "1\n");
+    project.scratch.write("store/dir/in", "1\n");
+    assert_eq!(project.ran(), ["both", "doubts", "lists"]);
+    // The link was there, and now it leads to something.
+    project.scratch.write("else", "1\n");
+    assert_eq!(project.ran(), ["doubts", "leads"]);
+    // Nothing was at the file itself until now, and that always counts.
     project.scratch.write("store/last", "1\n");
-    assert_eq!(project.ran(), ["below", "doubts", "looks", "other"]);
+    assert_eq!(
+        project.ran(),
+        ["below", "both", "doubts", "fills", "gone", "inside", "leads", "lists", "looks", "other"]
+    );
+    // These found it there now.
+    project.scratch.write("store/new", "2\n");
+    assert_eq!(project.ran(), ["both", "doubts", "gone", "lists"]);
+    project.scratch.write("store/made", "2\n");
+    assert_eq!(project.ran(), ["doubts", "fills"]);
     assert_eq!(project.ran(), ["doubts"]);
 }
 
@@ -681,6 +708,79 @@ fn a_program_that_uses_its_own_file_after_its_code_began_runs_when_that_changes_
     assert!(!record.contains(r#"{"file":"prog"}"#) && record.contains(r#"{"own":["start","prog"]}"#), "{record}");
     edit_program(&project);
     assert_eq!(project.ran(), ["again", "child", "exe", "late", "link", "named", "reads"]);
+}
+
+/// Runs units whose program is a copy of `prog` that lies in this directory only for this run. Gives those that ran, each with why.
+/// `swaps` has a copy of its own: what it puts there is no longer the same file for any unit beside it.
+fn ran_in(project: &mut Project, dir: &str) -> BTreeMap<String, String> {
+    let (at, own) = (format!("{dir}/prog"), format!("{dir}/own/prog"));
+    fs::create_dir_all(project.scratch.path(dir).join("own")).unwrap();
+    for copy in [&at, &own] {
+        fs::copy(project.scratch.path("prog"), project.scratch.path(copy)).unwrap();
+    }
+    let does = [
+        ("again", "again"),
+        ("cat", "cat:{at}"),
+        ("child", "child"),
+        ("exe", "read:/proc/self/exe"),
+        ("never", "never"),
+        ("nothing", "nothing"),
+        ("read", "read:{at}"),
+        ("swaps", "swaps"),
+    ];
+    let unit = |(name, what): (&str, &str)| {
+        let program = if name == "swaps" { &own } else { &at };
+        format!("{name}=after:{program}:{}", what.replace("{at}", &at))
+    };
+    project.units = does.iter().map(|one| &*unit(*one).leak()).collect();
+    let ran = project.run().into_iter().filter(|(_, how)| how.starts_with("ran")).collect();
+    fs::remove_dir_all(project.scratch.path(dir)).unwrap();
+    ran
+}
+
+/// A plug-in can say what stands for the bytes of a file of the start. Then that can lie elsewhere the next time, and a unit that used
+/// it after its own code began runs only when these bytes change. It has to be one and the same file at each use.
+#[test]
+fn what_stands_for_the_bytes_of_a_program_counts_for_a_unit_that_used_them_after_its_start() {
+    let mut project = Project::new(&[], &["--watch", "--accept", "plug-in"]);
+    fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), project.scratch.path("prog")).unwrap();
+    let after_edit = ["again", "cat", "child", "exe", "never", "read", "swaps"];
+    // One never said that its start was over, and one put another file there.
+    let whole = ["never", "swaps"];
+    assert_eq!(ran_in(&mut project, "one").len(), 8);
+    let ran = ran_in(&mut project, "two");
+    assert!(ran.keys().eq(&whole), "{ran:#?}");
+    edit_program(&project);
+    let ran = ran_in(&mut project, "three");
+    assert!(ran.keys().eq(&after_edit), "{ran:#?}");
+    let ran = ran_in(&mut project, "four");
+    assert!(ran.keys().eq(&whole), "{ran:#?}");
+    let has = |unit: &str| {
+        // Its output can name the program too, so only what it asked counts.
+        let record = project.records(unit).swap_remove(0);
+        let asked = record["asked"].to_string();
+        (asked.contains(r#"{"own":["bytes","prog"]}"#), asked.contains(r#"/prog""#), record)
+    };
+    for (unit, by_bytes, by_file) in [("read", true, false), ("nothing", false, false), ("swaps", false, true)] {
+        let (bytes, file, record) = has(unit);
+        assert_eq!((bytes, file), (by_bytes, by_file), "{unit}: {record:#}");
+    }
+}
+
+/// The memory of a program goes out only where the record has the bytes of that program. What stands for them is not enough: it says
+/// nothing of which file the program was.
+#[test]
+fn a_memory_counts_where_only_something_else_stands_for_the_bytes_of_its_program() {
+    let project = Project::new(&["uses=after:one/prog:memory"], &["--watch", "--accept", "plug-in"]);
+    project.scratch.write("store/x", "one");
+    fs::create_dir(project.scratch.path("one")).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_marked-plugin"), project.scratch.path("one/prog")).unwrap();
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    let record = project.records("uses")[0].to_string();
+    assert!(record.contains(r#"{"own":["bytes","prog"]}"#) && !record.contains(r#""one/prog""#), "{record}");
+    project.scratch.write("store/x", "two");
+    assert_eq!(project.ran(), ["uses"]);
 }
 
 /// A part with both words hides a file only where both hold.
@@ -995,7 +1095,7 @@ fn in_checkout(store: &Path, root: &Path, units: &[&str], given: &[(&str, String
     let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
     engine.arg("run").arg("--store").arg(store).arg("--root").arg(root).arg("--watch");
     // A unit that starts a program names it in a part of its own, for which the plug-in answers.
-    if units.iter().any(|unit| unit.contains("=startby:")) {
+    if units.iter().any(|unit| unit.contains("=startby:")) || given.iter().any(|(name, _)| *name == "HAND_OUT") {
         engine.args(["--accept", "plug-in"]);
     }
     for (name, value) in given {
@@ -1084,6 +1184,52 @@ fn an_argument_of_the_plug_in_that_is_the_root_tells_each_unit_where_it_is() {
     assert_eq!(said.get("plain").map(String::as_str), Some("ran"), "{said:?}");
     let other = names_the_root(false);
     assert_ne!(other.get("plain").map(String::as_str), Some("ran"), "the control: {other:?}");
+}
+
+/// What the engine says of a unit in a second checkout, where the plug-in starts a process for each unit after these words.
+fn handed(words: &[&str], unit: &str) -> String {
+    let name = unit.split('=').next().unwrap();
+    let said = in_another_checkout(&[words, &[unit]].concat(), &|_| vec![("HAND_OUT", "1".to_owned())]);
+    said.get(name).unwrap_or_else(|| panic!("no word of {name}: {said:?}")).clone()
+}
+
+#[test]
+fn a_variable_with_the_root_that_a_plug_in_sets_tells_each_unit_where_it_is_unless_it_hears_who_reads_it() {
+    let plain = "plain=read:data/plain.txt";
+    assert_eq!(handed(&["set:WHERE:{root}/x"], plain), "ran");
+    assert_ne!(handed(&["set:WHERE:nowhere"], plain), "ran", "the control: it names no root");
+    assert_ne!(handed(&["set:WHERE:{root}/x", "hears:WHERE"], plain), "ran", "the plug-in hears who reads it");
+    assert_eq!(handed(&["set:WHERE:{root}/x", "hears:OTHER"], plain), "ran", "it hears of another one");
+    assert_eq!(handed(&["set:WHERE:{root}/x", "set:TOO:{root}", "hears:WHERE"], plain), "ran", "one of two");
+    assert_ne!(handed(&["hears:WHERE"], plain), "ran", "a name that the plug-in does not set is no fault");
+}
+
+#[test]
+fn a_variable_with_the_root_that_a_unit_sets_for_its_own_program_tells_it_where_it_is() {
+    let sets = "sets=sets:data/part.txt";
+    assert_eq!(handed(&[], sets), "ran");
+    assert_ne!(handed(&["hears:WHERE"], sets), "ran", "the plug-in hears who reads it, whoever set it");
+    assert_ne!(handed(&[], "plain=read:data/plain.txt"), "ran", "the control");
+}
+
+/// The place `lib` is another directory in the second run, in the same checkout.
+#[test]
+fn a_variable_with_another_place_in_it_tells_a_unit_where_that_is() {
+    let after_a_move = |value: &str| {
+        let scratch = Scratch::new();
+        scratch.write("data/plain.txt", "the same\n");
+        let run = |at: &str| {
+            let words = [format!("place:lib:{at}"), format!("set:WHERE:{}", value.replace("{lib}", at))];
+            let units = [&words[0], &words[1], "plain=read:data/plain.txt"];
+            in_checkout(&scratch.store_dir(), &scratch.path(""), &units, &[("HAND_OUT", "1".to_owned())])["plain"]
+                .clone()
+        };
+        assert_eq!(run("build/one"), "ran");
+        assert_ne!(run("build/one"), "ran", "the control: it did not move");
+        run("build/two")
+    };
+    assert_eq!(after_a_move("{lib}/x"), "ran");
+    assert_ne!(after_a_move("nowhere"), "ran", "the control: the variable names no place");
 }
 
 /// A plug-in can say that only these programs used something, and what they used alone stays out of the record. The place

@@ -3819,7 +3819,7 @@ impl<'a> Engine<'a> {
         self.struck.insert(unit);
     }
 
-    /// Reads with whom a unit that is to run raced when it ran last, so that it does not run beside one of them again.
+    /// Reads with whom a unit that is to run raced when it ran last, so that nothing runs beside it now.
     pub(crate) fn note_raced(&mut self, unit: &str) {
         let last = self.pending.iter().rfind(|record| record.unit == unit).map(|record| &record.complete);
         let last = last.or_else(|| self.store.records(unit).first().map(|record| &record.complete));
@@ -3831,9 +3831,9 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// With whom a unit raced that [`Engine::note_raced`] was asked about.
-    pub(crate) fn raced_with(&self, unit: &str) -> impl Iterator<Item = &str> {
-        self.raced.get(unit).into_iter().flatten().map(String::as_str)
+    /// Whether a unit raced that [`Engine::note_raced`] was asked about, or raced in this run.
+    pub(crate) fn has_raced(&self, unit: &str) -> bool {
+        self.raced.contains_key(unit)
     }
 
     /// Notes what the next run does with the units whose records this run took back ([`Engine::strike`]), and with those that ran

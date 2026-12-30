@@ -144,6 +144,7 @@ fn a_file_that_a_unit_used_in_part_does_not_tell_it_the_place() {
                 files,
                 asked: vec![got(word.clone(), "1")],
                 start: false,
+                after: Vec::new(),
                 by: Vec::new(),
                 unless: Vec::new(),
             }];

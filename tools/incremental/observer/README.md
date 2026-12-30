@@ -18,9 +18,11 @@ is ever there, and the look is the message:
 - `$INCREMENTAL_MARK/begin/<name>` just before a unit's work, `$INCREMENTAL_MARK/end/<name>` just after it.
 - `$INCREMENTAL_MARK/ready/<name>`, if it wants to, just before the unit's own code. What was used until then was used only to
   start, and the client can ask which files these are (`Watched::at_start`). A file that a process of the unit or of its
-  family still holds then is none of these, since a read of it can come later and does not stop. It can ask as well which
-  files only some programs used, such as a compiler's cache (`Watched::used_by`), and whether the unit looked at a path,
-  whoever did it (`Watched::looked_at`).
+  family still holds then is none of these, since a read of it can come later and does not stop. Nor is one that a unit
+  beside it changed. It can ask as well which files only some programs used, such as a compiler's cache
+  (`Watched::used_by`), which were not there at any look (`Watched::missed`), which of its start were one and the same file
+  at each use after that too (`Watched::unchanged`), and whether the unit looked at a path, whoever did it
+  (`Watched::looked_at`).
 - Any look that does not make the file: `access`, `stat`, `os.path.exists`, `os.Stat`.
 - `<name>` is the unit's name with every byte outside `A-Z a-z 0-9 . _ -` written `%XX` in upper-case hex, so that
   `//pkg:target` is `%2F%2Fpkg%3Atarget`.
@@ -55,6 +57,48 @@ for the others.
 
 What this does not tell: what a unit left in the memory of the process, such as a module that it loaded. The plug-in has to
 ask a question for that.
+
+### Units at work at the same time
+
+A place has many names: through a link, over `..`, from an open directory, by a second name of the file. A question keeps the
+path that the unit used. Who changed what goes by the place itself: the device and the inode of its directory, and the last
+name (`src/name.rs`). So what one unit does under one name closes the answers that another one got under any other.
+
+**A unit raced with another one if that one changed anything that the unit looked at, and had not ended before the look.** Then
+nothing in its record says what it saw, so `Seen::raced` names the place and the other unit, and `Seen::missing` says that the
+record is not whole (`src/races.rs`). These count as a change of a place:
+
+- a write to the file, also by another name of it, and other rights;
+- a name that comes or goes: the place itself, a link on the way there, or an entry of a directory that the unit listed;
+- a directory above it that got another name;
+- a link that the write itself went through, for the unit that took that link away: the write landed elsewhere because of it.
+
+A call that finds nothing to do, such as a `mkdir` of what is there, changes nothing. It counts only if another unit changed
+that name and had not ended before the call, since then nobody knows which of the two did it.
+
+The places that the unit made itself count too: what one unit made and another one took away is "nothing", and that is true at
+the next start as well, so no question says it.
+
+**Nobody asks which of the two came first.** The recorder hears of a call before the kernel makes it, so of two calls at the
+same time it knows no order. And a unit that holds a file open reads there later what others write, in a call that names no
+file. Only the end of a unit is an order that holds: it did all that it did before that.
+
+What belongs to no unit counts for each unit that it reaches, if it was done before the unit began. If a process outside the
+units changes a place while a unit that looks there is at work, the unit has the gap `moved`. So does a unit that works in a
+directory, or has one open, that another one took away or replaced.
+
+So these units are not kept, or not each time:
+
+- **A unit that waits in a loop for a file that another one makes**, such as a socket or a "ready" file of a server. It saw
+  "nothing" and then the file. Let it wait for something of its own (a pipe, an answer), or make both one unit.
+- **Two units that write to one file, or that list one directory in which both make files.** Give each a directory of its own.
+- **Two units that take one lock file in turn while both are at work.** Neither disturbs the other, but no question says so.
+
+What this rule does not see:
+
+- Units that are open together in one process have what they do in common, so none of them races with another one of these.
+- A process or a thread that a unit leaves can have a call under way when the unit ends. The recorder heard of it before the
+  end, and the kernel makes it after that.
 
 ## What the client has to say
 
@@ -111,10 +155,13 @@ namespace) may less than the client, which can then not say what that one may. T
 
 A process starts with the client's identity, limits and priority. The identity and the limits are in every record. The
 priority (`{"host":"nice"}`: the niceness, the way of being scheduled with its priority, and the priority for the disk) is a
-question only where the work asks for its own or sets it, since `renice` changes it between two runs: by `getpriority` and
+question only where a unit asks for its own or sets it, since `renice` changes it between two runs: by `getpriority` and
 `setpriority`, `nice` (which the C library makes of those two), the `sched_get*` and `sched_set*` calls for a priority,
-`ioprio_get`, and `/proc/self/stat` and `/proc/self/sched`. No way to ask for it is left out. The priority of another
-process, also of one of the work's, and of a group of processes is a gap: somebody can change it at any moment.
+`ioprio_get`, and `/proc/self/stat` and `/proc/self/sched`. No way to ask for it is left out. A process starts with the
+priority of its maker, so to ask for that of another process of the same unit is the same question: a program that ends what
+it started reads `/proc/<pid>/stat` of each. The priority of a process outside the unit, also of one of the work's, and of a
+group of processes is a gap: another unit, or somebody else, can have changed it. That somebody outside
+changed the priority of a process of the unit while it ran is not said.
 
 Whether the machine has an address is the question `{"host":"address 10.0.0.5"}`, `here` or `not here`. A unit has it that
 gives a socket that address (`bind`), whether it got it or not, or that calls a server of its own through it. For `127.0.0.1`
@@ -200,6 +247,13 @@ input, and asks the record. Its control takes every call that `src/world.rs` rea
 from the recorder (`--blind`). For each, at least one case has to fail. `tests/marks.rs` does the same for units with a toy
 worker.
 
+`tests/pairs.rs` lets two units work at once in one small tree, by written cases and by chance. What it knows is simple: a unit
+whose record is whole and still holds has to see the same when it runs alone. The record is asked for at the unit's end, as the
+engine does it. In a case a line `early <order>` is done before both units, and `a end` ends one of them before the other one
+goes on. Six looks (a stat, a read, a listing, a link on the way, a directory above, a right) are each held between the
+recorder's yes and the kernel's answer until the other unit has made its change. `PAIRS=20000 PAIRS_FROM=1 cargo test --test
+pairs by_chance` takes other pairs than the 400 of each run, and says for each one that fails how to run it again.
+
 ## What it does not do
 
 - **x86-64 Linux only.** The call numbers and the filter in `src/filter.rs` are of that machine, and `src/trace.rs` reads
@@ -214,6 +268,11 @@ worker.
   which stays. A program that links the recorder itself loses its `fcntl` locks on files that the work looks at.
 - A thread that rewrites a path in the work's memory between the recorder's read of it and the kernel's would deceive the
   recorder. Nobody has tried that here.
+- **What comes and goes while a unit runs, by somebody who is not watched.** Three things leave no trace: a file made where
+  nothing was and gone again before the unit ends; a name that comes to a listed directory and goes within one tick of the
+  clock; and a file that has its old content again at the end, where the unit read it in between.
+- **A file with two names, and a directory that is mounted at two places.** A program that compares inodes sees that two paths
+  are one thing. For directories the record asks for each link on the way, which says it. For these two no question does.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
   just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
   kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than

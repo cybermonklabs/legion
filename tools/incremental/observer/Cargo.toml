@@ -21,6 +21,11 @@ path = "tests/programs/worker.rs"
 test = false
 
 [[bin]]
+name = "pair"
+path = "tests/programs/pair.rs"
+test = false
+
+[[bin]]
 name = "odd"
 path = "tests/programs/odd.rs"
 test = false

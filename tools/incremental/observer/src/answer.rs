@@ -104,6 +104,13 @@ pub fn stat(path: &[u8], follow: bool) -> Result<stat64, i32> {
     Ok(there)
 }
 
+impl Stamp {
+    /// Whether another stamp is of the same file, and nobody wrote to it between the two.
+    pub(crate) fn is_content_of(&self, other: &Stamp) -> bool {
+        (self.dev, self.ino, self.size, self.mtime) == (other.dev, other.ino, other.size, other.mtime)
+    }
+}
+
 /// The stamp of what a look found.
 pub fn stamp(there: &stat64) -> Stamp {
     Stamp {
@@ -807,7 +814,7 @@ pub fn now(ask: &Ask) -> Got {
         Ask::Variable(name) => variable(name),
         Ask::Host(what) => host(what),
         // Only the client knows where a place is.
-        Ask::Place(_) => Got::Unknown,
+        Ask::Place(_) | Ask::Told(..) => Got::Unknown,
     }
 }
 

@@ -5,7 +5,7 @@
 mod common;
 
 use common::{Lists, Scratch, Worker, asked, files, settings};
-use observer::{Ask, Got, Settings, answer};
+use observer::{Ask, Got, Seen, Settings, answer};
 use std::path::PathBuf;
 
 /// For the toy worker: starts a helper that has only its second thread by the time of its first answer. Of such a process the
@@ -983,6 +983,28 @@ fn eight_programs_side_by_side_are_eight_spans() {
     }
 }
 
+/// A program that ends what it started looks at each process below it, and `stat` holds the priority too.
+#[test]
+fn the_priority_of_a_process_of_the_unit_is_a_question_and_that_of_another_one_a_gap() {
+    let unit = |name: &str, work: &str| {
+        format!("/bin/sh -c 'test -e $INCREMENTAL_MARK/begin/{name}; {work}; test -e $INCREMENTAL_MARK/end/{name}' $!")
+    };
+    let own = unit("own", "sleep 5 & cat /proc/$!/stat > /dev/null; kill $!; wait");
+    let line =
+        format!("sleep 5 & {}; {own}; kill $!; echo ok; read stop", unit("other", "cat /proc/$0/stat > /dev/null"));
+    for accepts in [false, true] {
+        let (_scratch, mut worker) = hand_out(&line, if accepts { "priority-family" } else { "priority-of" }, accepts);
+        assert_eq!(worker.hear(), "ok");
+        let own = worker.watched.seen("own", &[], &[]);
+        assert_eq!(own.gaps, Vec::<String>::new());
+        let nice = |asked: &[(Ask, Got)]| asked.iter().any(|(ask, _)| *ask == Ask::Host("nice".to_owned()));
+        assert!(nice(&own.asked), "{:?}", own.asked);
+        let other = worker.watched.seen("other", &[], &[]);
+        assert_eq!(other.gaps, ["process: it asks for the priority of another process"], "accepts {accepts}");
+        worker.end();
+    }
+}
+
 #[test]
 fn a_program_that_the_kernel_refused_changes_no_family() {
     let (scratch, mut settings) = ready("refused-exec");
@@ -1610,12 +1632,21 @@ fn each_call_that_was_made_is_in_the_record_once() {
 #[test]
 fn an_orphan_of_another_recorder_in_this_program_was_not_left_by_a_unit_here() {
     // The second orphan has the memory of its maker and only waits. A recorder that tells no processes apart hears no call of it.
-    for (is_accepted, is_plain) in [(false, false), (true, false), (false, true), (true, true)] {
-        let (there, mut settings) = ready(&format!("orphan-there-{is_accepted}-{is_plain}"));
+    // Where the work starts a program, the copy of the shell that becomes this one says whose the memory is. So it starts none
+    // the last time.
+    let cases =
+        [(false, false, true), (true, false, true), (false, true, true), (true, true, true), (false, true, false)];
+    for (is_accepted, is_plain, starts) in cases {
+        let (there, mut settings) = ready(&format!("orphan-there-{is_accepted}-{is_plain}-{starts}"));
         settings.mark = settings.mark.filter(|_| !is_plain);
-        let line = "mkfifo wait; exec 3<>wait; read go; (/bin/sh -c 'exec sleep 3' &); (read end <&3 & echo ok); read stop; echo >&3";
-        let mut other = Worker::start(&["/bin/sh", "-c", line], &there.at, &settings);
-        let (here, mut settings) = ready(&format!("orphan-here-{is_accepted}-{is_plain}"));
+        // It can only read from `wait`, so it ends with the shell that holds that open, also where this test fails.
+        let wait = std::ffi::CString::new(there.at.join("wait").into_os_string().into_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(wait.as_ptr(), 0o600) }, 0);
+        let first = if starts { "(/bin/sh -c 'exec sleep 3' &); " } else { "" };
+        let line =
+            format!("exec 3<>wait; read go; {first}(exec 4<wait 3<&-; read end <&4 & echo ok); read stop; echo >&3");
+        let mut other = Worker::start(&["/bin/sh", "-c", &line], &there.at, &settings);
+        let (here, mut settings) = ready(&format!("orphan-here-{is_accepted}-{is_plain}-{starts}"));
         settings.accepted.extend(is_accepted.then(|| observer::PLUG_IN.to_owned()));
         here.write("leave.sh", "(sleep 3 >/dev/null &)\n");
         let mut worker = start(&settings, &here.at);
@@ -1625,9 +1656,264 @@ fn an_orphan_of_another_recorder_in_this_program_was_not_left_by_a_unit_here() {
             assert_eq!(worker.ask(order), "ok", "{order}");
         }
         let [one, two] = ["one", "two"].map(|unit| worker.watched.seen(unit, &[], &[]).gaps);
-        assert_eq!(one, Vec::<String>::new(), "{is_accepted} {is_plain}");
-        assert!(two.iter().any(|gap| gap.starts_with("mark: it left the process ")), "{is_accepted}: {two:?}");
+        assert_eq!(one, Vec::<String>::new(), "{is_accepted} {is_plain} {starts}");
+        assert!(two.iter().any(|gap| gap.starts_with("mark: it left the process ")), "{is_accepted} {starts}: {two:?}");
         worker.end();
         other.end();
     }
+}
+
+/// A unit looks at a file while somebody has it open for writing, and has no answer for it. That says nothing for the next unit:
+/// it has none either while the file is still open, and the content once it is closed. The close leaves the time as it was.
+#[test]
+fn a_file_without_an_answer_for_one_unit_is_looked_at_anew_for_the_next_one() {
+    let (scratch, settings) = ready("no-answer");
+    let mut worker = start(&settings, &scratch.at);
+    let path = scratch.at.join("a.txt");
+    let mut answer_of = |unit: &str| {
+        for order in [format!("begin {unit}"), "read a.txt".to_owned(), format!("end {unit}")] {
+            assert_eq!(worker.ask(&order), "ok", "{order}");
+        }
+        asked(&worker.watched.seen(unit, &[], &[]).asked, &Ask::File("a.txt".to_owned()))
+    };
+    let mut writer = std::fs::File::options().write(true).open(&path).unwrap();
+    std::io::Write::write_all(&mut writer, b"x").unwrap();
+    let time = || std::os::unix::fs::MetadataExt::ctime_nsec(&std::fs::metadata(&path).unwrap());
+    let before = time();
+    assert_eq!(answer_of("one"), Some(Got::Unknown));
+    assert_eq!(answer_of("two"), Some(Got::Unknown), "it is still open");
+    drop(writer);
+    // A program that another test starts just now holds all that is open here until it has its own program.
+    let began = std::time::Instant::now();
+    while answer::hash(path.as_os_str().as_encoded_bytes()).is_err() && began.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let three = answer_of("three");
+    assert_eq!(time(), before, "the time moved, so this shows nothing");
+    assert!(matches!(three, Some(Got::Found(_))), "nobody has it open: {three:?}");
+    worker.end();
+}
+
+/// A client leaves these out, because a memory gave the unit nothing there. A path among them at which the unit saw something is a
+/// result that is kept wrongly.
+#[test]
+fn what_was_not_there_whenever_a_unit_looked_is_all_that_its_memory_did_not_give() {
+    // The order `else` is somebody's who is not the work: it puts a file there.
+    let cases: [(&str, &[&str], &[&str]); 10] = [
+        ("nothing is there", &["read tool/none", "runs /bin/cat tool/no/in"], &["tool/no", "tool/no/in", "tool/none"]),
+        ("something is", &["read tool/x"], &[]),
+        ("it made it then", &["read tool/none", "make tool/none", "read tool/none"], &["tool/none"]),
+        ("it took it away", &["read tool/x", "take tool/x", "read tool/x"], &[]),
+        (
+            "somebody else put it there, and it looked again",
+            &["read tool/none", "else tool/none", "read tool/none"],
+            &[],
+        ),
+        ("the same, and it wrote there", &["read tool/none", "else tool/none", "make tool/none"], &[]),
+        ("nobody knows whether it looked again", &["read tool/none", "else tool/none"], &[]),
+        (
+            "a directory was not there, and what is in it was",
+            &["read tool/new", "else tool/new/in", "read tool/new/in"],
+            &[],
+        ),
+        ("the client wants it in each case", &["read tool/last", "read tool/none"], &["tool/none"]),
+        ("the same by a link to the directory", &["read other/last"], &[]),
+    ];
+    for (number, (name, orders, wants)) in cases.into_iter().enumerate() {
+        let (scratch, mut settings) = ready(&format!("missed-{number}"));
+        settings.accepted.push(observer::PLUG_IN.to_owned());
+        scratch.write("tool/x", "x\n");
+        std::os::unix::fs::symlink("tool", scratch.at.join("other")).unwrap();
+        let mut worker = start(&settings, &scratch.at);
+        for order in [&["begin one"], orders, &["end one"]].concat() {
+            match order.strip_prefix("else ") {
+                Some(at) => drop(scratch.write(at, "else\n")),
+                None => assert_eq!(worker.ask(order), "ok", "{name}: {order}"),
+            }
+        }
+        let [files, but] =
+            [["tool", "other"], ["tool/last", "tool/never"]].map(|all| all.map(|one| scratch.at.join(one)));
+        assert_eq!(worker.watched.missed("one", &files, &but), wants, "{name}");
+        worker.watched.seen("one", &[], &[]);
+        assert_eq!(worker.watched.missed("one", &files, &but), Vec::<String>::new(), "{name}: its record is made");
+        worker.end();
+    }
+}
+
+/// The others that a record says it raced with, each with the place.
+fn raced(seen: &Seen) -> Vec<(&str, &str)> {
+    seen.raced.iter().map(|one| (&*one.path, &*one.unit)).collect()
+}
+
+/// What it is, the steps, the files that are handed out, and with whom the unit raced at which place.
+type Beside<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [(&'a str, &'a str)]);
+
+/// Two units at once use one memory. What the other one put there is no entry that the memory did not have for this one, before its
+/// look and after it, since no order counts. It then stays with whom the unit raced.
+#[test]
+fn what_a_unit_beside_put_into_a_memory_was_there_for_the_other_one() {
+    let (none, with_two): (&[&str], &[(&str, &str)]) = (&["tool/none"], &[("tool/none", "two")]);
+    // The order `else` is somebody's who is no unit: it puts a file there.
+    let cases: [Beside; 8] = [
+        ("after its look", &["works one", "ask tool/none", "begin two", "make tool/none", "end two"], &[], with_two),
+        (
+            "and it looked again",
+            &["works one", "ask tool/none", "begin two", "make tool/none", "end two", "ask tool/none"],
+            &[],
+            with_two,
+        ),
+        (
+            "before its look, and it was gone by then",
+            &["works one", "begin two", "make tool/none", "take tool/none", "ask tool/none", "end two"],
+            &[],
+            with_two,
+        ),
+        (
+            "the same, and the other one was over by then",
+            &["works one", "begin two", "make tool/none", "take tool/none", "end two", "ask tool/none"],
+            none,
+            &[],
+        ),
+        ("another entry", &["works one", "ask tool/none", "begin two", "make tool/new", "end two"], none, &[]),
+        (
+            "the other one only looked too",
+            &["works one", "begin two", "read tool/none", "end two", "ask tool/none"],
+            none,
+            &[],
+        ),
+        (
+            "the other one was over before",
+            &["begin two", "make tool/none", "take tool/none", "end two", "works one", "ask tool/none"],
+            none,
+            &[],
+        ),
+        // Nobody can tell whether it was there in the moment of the look.
+        (
+            "somebody else put it there, and only the other one saw that",
+            &["works one", "ask tool/none", "else tool/none", "begin two", "read tool/none", "end two"],
+            &[],
+            &[],
+        ),
+    ];
+    for (number, (name, orders, wants, with)) in cases.into_iter().enumerate() {
+        let (scratch, mut settings) = ready(&format!("missed-at-once-{number}"));
+        settings.accepted.push(observer::PLUG_IN.to_owned());
+        scratch.write("tool/x", "x\n");
+        let mut worker = start(&settings, &scratch.at);
+        for order in [orders, &["ask end"]].concat() {
+            match order.strip_prefix("else ") {
+                Some(at) => drop(scratch.write(at, "else\n")),
+                None => assert_eq!(worker.ask(order), "ok", "{name}: {order}"),
+            }
+        }
+        let missed = worker.watched.missed("one", &[scratch.at.join("tool")], &[]);
+        assert_eq!(missed, wants, "{name}");
+        let parts: Vec<_> = missed.iter().map(|path| scratch.at.join(path)).collect();
+        let seen = worker.watched.seen("one", &[], &parts);
+        assert_eq!(raced(&seen), with, "{name}: {seen:?}");
+        worker.end();
+    }
+}
+
+/// A client says what stands for the bytes of a program that a unit used again after its start. That holds only for the file that
+/// started.
+#[test]
+fn a_file_of_the_start_is_unchanged_only_where_it_was_the_same_at_each_use() {
+    // The order `else` is somebody's who is not the work: it writes there.
+    let cases: [(&str, &[&str], &[&str]); 9] = [
+        ("used to start alone", &["read a.txt", "ready one"], &["a.txt"]),
+        ("and read again", &["read a.txt", "ready one", "read a.txt"], &["a.txt"]),
+        ("and by another program", &["read a.txt", "ready one", "runs /bin/cat a.txt"], &["a.txt"]),
+        ("not used to start", &["ready one", "read a.txt"], &[]),
+        ("it never said that its start was over", &["read a.txt", "read a.txt"], &[]),
+        ("it wrote there", &["read a.txt", "ready one", "make a.txt", "read a.txt"], &[]),
+        ("it put another one there", &["read a.txt", "ready one", "take a.txt", "make a.txt", "read a.txt"], &[]),
+        ("somebody else wrote there", &["read a.txt", "ready one", "else a.txt", "read a.txt"], &[]),
+        ("before it was over", &["read a.txt", "else a.txt", "ready one", "read a.txt"], &[]),
+    ];
+    for (number, (name, orders, wants)) in cases.into_iter().enumerate() {
+        let (scratch, settings) = ready(&format!("unchanged-{number}"));
+        let mut worker = start(&settings, &scratch.at);
+        for order in [&["begin one"], orders, &["end one"]].concat() {
+            match order.strip_prefix("else ") {
+                Some(at) => drop(scratch.write(at, "else\n")),
+                None => assert_eq!(worker.ask(order), "ok", "{name}: {order}"),
+            }
+        }
+        let files = ["a.txt", "b.txt", "."].map(|one| scratch.at.join(one));
+        assert_eq!(worker.watched.unchanged("one", &files), wants, "{name}");
+        worker.end();
+    }
+}
+
+/// The same with a unit beside it that writes to the file: that is no one and the same file at each use, also where the write came
+/// before the first use or after the last one, since no order counts.
+#[test]
+fn a_file_of_the_start_that_a_unit_beside_wrote_was_not_the_same_at_each_use() {
+    let (same, with_two): (&[&str], &[(&str, &str)]) = (&["a.txt"], &[("a.txt", "two")]);
+    // It uses the file as it starts and once more. `U` stands for that, and `V` for the same while `two` is open: the process is then
+    // below both, so its start is over only once that was said for both.
+    let uses = |ready| vec!["ask a.txt", ready, "ask a.txt"];
+    let cases: [Beside; 6] = [
+        ("before the first use", &["works one", "begin two", "make a.txt", "V", "end two"], &[], with_two),
+        ("after the last use", &["works one", "U", "begin two", "make a.txt", "end two"], &[], with_two),
+        ("another file", &["works one", "begin two", "make b.txt", "V", "make b.txt", "end two"], same, &[]),
+        ("it only read it too", &["works one", "begin two", "read a.txt", "V", "read a.txt", "end two"], same, &[]),
+        ("it was over before", &["begin two", "make a.txt", "end two", "works one", "U"], same, &[]),
+        ("nobody is beside it", &["works one", "U"], same, &[]),
+    ];
+    for (number, (name, orders, wants, with)) in cases.into_iter().enumerate() {
+        let (scratch, mut settings) = ready(&format!("unchanged-at-once-{number}"));
+        settings.accepted.push(observer::PLUG_IN.to_owned());
+        let mut worker = start(&settings, &scratch.at);
+        let all = orders.iter().flat_map(|one| match *one {
+            "U" => uses("ask ready"),
+            "V" => uses("ask both"),
+            one => vec![one],
+        });
+        for order in all.chain(["ask end"]) {
+            assert_eq!(worker.ask(order), "ok", "{name}: {order}");
+        }
+        let unchanged = worker.watched.unchanged("one", &[scratch.at.join("a.txt")]);
+        assert_eq!(unchanged, wants, "{name}");
+        let parts: Vec<_> = unchanged.iter().map(|path| scratch.at.join(path)).collect();
+        let seen = worker.watched.seen("one", &[], &parts);
+        assert_eq!(raced(&seen), with, "{name}: {seen:?}");
+        assert_eq!(
+            worker.watched.unchanged("one", &[scratch.at.join("a.txt")]),
+            Vec::<String>::new(),
+            "{name}: its record is made"
+        );
+        worker.end();
+    }
+}
+
+/// What a unit used only as it started goes out too, but not where a unit beside it changed that: the client answers for the file
+/// as it was made, and nobody can say which one the start got.
+#[test]
+fn a_file_that_a_unit_beside_wrote_is_not_of_the_start() {
+    let (same, with_two): (&[&str], &[(&str, &str)]) = (&["a.txt"], &[("a.txt", "two")]);
+    let cases: [Beside; 4] = [
+        ("before", &["works one", "begin two", "make a.txt", "ask a.txt", "ask both", "end two"], &[], with_two),
+        ("after", &["works one", "ask a.txt", "ask ready", "begin two", "make a.txt", "end two"], &[], with_two),
+        ("another file", &["works one", "ask a.txt", "ask ready", "begin two", "make b.txt", "end two"], same, &[]),
+        ("nobody is beside it", &["works one", "ask a.txt", "ask ready"], same, &[]),
+    ];
+    let mut bad = Vec::new();
+    for (number, (name, orders, wants, with)) in cases.into_iter().enumerate() {
+        let (scratch, mut settings) = ready(&format!("start-at-once-{number}"));
+        settings.accepted.push(observer::PLUG_IN.to_owned());
+        let mut worker = start(&settings, &scratch.at);
+        for order in [orders, &["ask end"]].concat() {
+            assert_eq!(worker.ask(order), "ok", "{name}: {order}");
+        }
+        let at_start = worker.watched.at_start("one", &[scratch.at.join("a.txt")]);
+        let parts: Vec<_> = at_start.iter().map(|path| scratch.at.join(path)).collect();
+        let seen = worker.watched.seen("one", &[], &parts);
+        if at_start != wants || raced(&seen) != with {
+            bad.push(format!("{name}: of the start {at_start:?}, raced {:?}", raced(&seen)));
+        }
+        worker.end();
+    }
+    assert_eq!(bad, Vec::<String>::new());
 }

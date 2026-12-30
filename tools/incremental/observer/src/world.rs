@@ -17,18 +17,21 @@ use crate::answer::{self, Stamp};
 use crate::cache::Cache;
 use crate::guard::Guard;
 use crate::mem::Whose;
-use crate::own::{Doer, Owned, Owner, below, join, split, ups};
+use crate::name::Place;
+use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
+use crate::races::{self, Look as Looked};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
-use crate::{Ask, Digest, Fact, Got, Seen, Settings, Way, mem, net};
+use crate::{Ask, Digest, Fact, Got, Raced, Seen, Settings, Way, mem, net};
 use libc::*;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 const EMPTY: u64 = AT_EMPTY_PATH as u64;
 const RESOLVE_IN_ROOT: u64 = 0x10;
@@ -55,6 +58,8 @@ pub struct Call {
 #[derive(Default)]
 struct Answers {
     path: Vec<u8>,
+    /// Where the path leads: for a look at a link itself, and for any other question.
+    leads: [Option<Arc<Place>>; 2],
     /// Which right it is about, or 0, and whether the work has it.
     right: u8,
     may: Option<Got>,
@@ -72,6 +77,8 @@ struct Answers {
     names: Option<Vec<(Vec<u8>, u32)>>,
     /// The stamp that the directory had right before that, where it says whether a name came or went since.
     names_at: Option<Stamp>,
+    /// When it was listed, by the clock of [`Owned`].
+    listed: usize,
     /// The stamp that the file had at the question, and its mode.
     stamp: Option<(Stamp, u32)>,
     /// What the file held at the question, where the stamp does not stand for that: somebody can be in the
@@ -128,9 +135,16 @@ struct State {
     answers: Vec<Answers>,
     /// The open version of each path, and of each right that was asked for there ([`key`]).
     places: HashMap<Vec<u8>, usize>,
+    /// The same versions by the one name of the place that the path leads to, and by each on which it depends that it leads
+    /// there ([`Place`]). Whoever changes a place finds them here, whatever path they were asked by.
+    at: HashMap<Vec<u8>, Vec<usize>>,
     /// The places whose content is not read yet, by the device and the inode of the file.
     by_file: HashMap<(u64, u64), Vec<usize>>,
+    /// The versions of the rights at a file, by its device and inode, since it has the same under each of its names.
+    by_right: HashMap<(u64, u64), Vec<usize>>,
     owned: Owned,
+    /// The directories that got another name, by that: which span moved it, and how many versions of answers there were then.
+    moved: HashMap<Vec<u8>, (usize, usize)>,
     /// The work's own addresses, ports and sockets, each with the span that made it.
     bound: BTreeMap<Peer, usize>,
     own_ports: HashMap<(i32, u16), Vec<OwnPort>>,
@@ -154,6 +168,10 @@ pub struct World {
     settings: Settings,
     /// The value of each variable as the work was given it.
     given: BTreeMap<String, Got>,
+    /// All variables of the work's first program, each as `NAME=value`.
+    born: HashSet<Vec<u8>>,
+    /// What says where a place is, by the name of the place: the root by its whole path, and what the client told of others.
+    places: Mutex<Vec<(String, Vec<u8>)>>,
     st: Mutex<State>,
     cache: Mutex<Cache>,
     /// The files that were read, until the client takes them.
@@ -178,12 +196,19 @@ impl World {
             Some((_, value)) => value.clone().into_string().map_or(Got::Unknown, Got::Found),
         };
         let given = settings.variables.iter().map(|name| (name.clone(), value(name))).collect();
-        let state = State {
+        let born = env.iter().map(|(name, value)| [name.as_bytes(), b"=", value.as_encoded_bytes()].concat()).collect();
+        let root = settings.root.as_os_str().as_encoded_bytes();
+        let roots = [Some(root.to_vec()), mem::realpath(root)].into_iter().flatten().filter(|root| !root.is_empty());
+        let places = roots.map(|root| (String::new(), root)).collect();
+        let mut state = State {
             spans: Spans::new(settings.mark.as_deref(), by_family, name),
             answers: Vec::new(),
             places: HashMap::new(),
+            at: HashMap::new(),
             by_file: HashMap::new(),
+            by_right: HashMap::new(),
             owned: Owned::default(),
+            moved: HashMap::new(),
             bound: BTreeMap::new(),
             own_ports: HashMap::new(),
             own_sockets: HashMap::new(),
@@ -194,6 +219,7 @@ impl World {
             has_netlink: false,
             timers: HashSet::new(),
         };
+        state.owned.races.now = state.spans.now.clone();
         Self {
             mark: settings.mark.as_deref().map(Mark::new),
             st: Mutex::new(state),
@@ -201,6 +227,8 @@ impl World {
             read: Mutex::default(),
             settings,
             given,
+            born,
+            places: Mutex::new(places),
             calls: AtomicU64::new(0),
             first: AtomicU64::new(0),
             guard: OnceLock::new(),
@@ -298,7 +326,33 @@ impl World {
         // a whole path says where the work is whichever program named it.
         let mut state = self.state();
         let target = state.spans.target(tid);
-        state.spans.note(target, Item::Whole, UNKNOWN);
+        state.spans.note(target, Item::Place(String::new()), UNKNOWN);
+    }
+
+    /// Takes what says where the places beside the root are.
+    pub fn places(&self, named: Vec<(String, Vec<u8>)>) {
+        self.places.lock().unwrap_or_else(|held| held.into_inner()).extend(named);
+    }
+
+    /// The places of which this text says where they are.
+    fn told_by(&self, text: &[u8]) -> BTreeSet<String> {
+        let places = self.places.lock().unwrap_or_else(|held| held.into_inner());
+        let is_in = |(_, at): &&(String, Vec<u8>)| !at.is_empty() && text.windows(at.len()).any(|part| part == at);
+        places.iter().filter(is_in).map(|(name, _)| name.clone()).collect()
+    }
+
+    /// A program is started with these variables. Whoever starts it knows them, and so does the program. The client's own are
+    /// no news: it has a question for each already. What the others say of a place is asked once the places are known.
+    fn hands(&self, tid: i32, at: u64) {
+        let handed: Vec<Item> = match mem::variables(tid, at) {
+            Ok(all) => all.into_iter().filter(|one| !self.born.contains(one)).map(Item::Handed).collect(),
+            Err(_) => vec![Item::Place(String::new())],
+        };
+        let mut state = self.state();
+        let target = state.spans.target(tid);
+        for one in handed {
+            state.spans.note(target, one, UNKNOWN);
+        }
     }
 }
 
@@ -310,9 +364,48 @@ impl State {
         had.push(own);
     }
 
-    /// Whose the answer to a question of this kind about a path is.
-    fn owner(&self, path: &[u8], kind: u8, target: usize) -> Owner {
-        self.owned.owner(path, kind, target, &|by| self.spans.is_own(by, target))
+    /// Whose the answer to a question of this kind about a place is.
+    fn owner(&self, at: &Place, kind: u8, target: usize) -> Owner {
+        self.owned.owner(at, kind, target, &|by| self.spans.is_own(by, target))
+    }
+
+    /// Where the path of an open version leads. Nobody of the work changed that since the version was opened.
+    fn leads(&mut self, known: Option<usize>, path: &[u8], kind: u8) -> Arc<Place> {
+        let follow = kind != LINK;
+        let had = known.and_then(|place| self.answers[place].leads[usize::from(follow)].clone());
+        had.unwrap_or_else(|| Arc::new(self.owned.place(path, follow)))
+    }
+
+    /// Notes where the path of a version leads.
+    fn note_leads(&mut self, place: usize, kind: u8, to: &Arc<Place>) {
+        let had = &mut self.answers[place].leads[usize::from(kind != LINK)];
+        if had.is_some() {
+            return;
+        }
+        *had = Some(to.clone());
+        for name in std::iter::once(&to.name).chain(&to.by) {
+            let there = self.at.entry(name.clone()).or_default();
+            if !there.contains(&place) {
+                there.push(place);
+            }
+        }
+    }
+
+    /// The one name of the place that a version is about.
+    fn name_of(&self, place: usize, kind: u8) -> &[u8] {
+        let had = &self.answers[place];
+        had.leads[usize::from(kind != LINK)].as_ref().map_or(&had.path, |to| &to.name)
+    }
+
+    /// The open versions about a place, under whatever path they were asked.
+    fn open_at(&mut self, name: &[u8]) -> Vec<usize> {
+        let Some(there) = self.at.get_mut(name) else { return Vec::new() };
+        there.retain(|place| !self.answers[*place].closed);
+        let there = there.clone();
+        if there.is_empty() {
+            self.at.remove(name);
+        }
+        there
     }
 
     /// Who a thread is: whose use it is what it does, and which program it runs. `None` where it ended before the kernel made
@@ -324,12 +417,12 @@ impl State {
 
     /// A program uses what the span itself did at a path. No question says so, but the look has to be known
     /// ([`World::looked_at`]), and also that another program did it ([`World::used_by`]).
-    fn use_own(&mut self, path: &[u8], who: Doer) {
+    fn use_own(&mut self, path: &[u8], to: &Place, who: Doer) {
         if !self.spans.tells_programs() {
             return;
         }
         self.spans.looks_at_own(who.span, path);
-        if who.program == UNKNOWN || !self.owned.is_only_of(path, who.program) {
+        if who.program == UNKNOWN || !self.owned.is_only_of(&to.name, who.program) {
             self.spans.cross(who.span, path, who.program);
         }
     }
@@ -404,6 +497,7 @@ impl World {
             state.spans.gap(target, "identity", b"", what.to_owned());
         }
         let known = state.places.get(&*key(path, kind)).copied();
+        let to = state.leads(known, path, kind);
         if let Some(place) = known
             && state.spans.has_with(target, &Item::Path(place, kind), who.program)
             // What was shared until now is in records already, and nobody looks at it again at the end of a unit.
@@ -411,38 +505,64 @@ impl World {
         {
             return false;
         }
-        match state.owner(path, kind, target) {
-            Owner::Own if kind != NAMES => {
-                state.use_own(path, who);
+        match state.owner(&to, kind, target) {
+            Owner::Own if kind != NAMES || state.owned.is_alone_in(&to.name, target) => {
+                state.use_own(path, &to, who);
+                state.spans.note_own(target, to.clone(), kind);
+                if kind == NAMES {
+                    state.spans.targets[target].own_listed.insert(path.to_vec());
+                }
                 drop(state);
-                self.links_to(tid, path, kind);
+                self.by_way_of(tid, &to);
                 return false;
             }
-            Owner::Own if state.owned.is_alone_in(path, target) => {
-                state.use_own(path, who);
-                state.spans.targets[target].own_listed.insert(path.to_vec());
+            // A dead end of the span's own making, or of nobody's: what is on the way says which.
+            Owner::Via if to.name == path => {
+                state.spans.note_own(target, to.clone(), kind);
                 drop(state);
-                self.links_to(tid, path, kind);
+                self.by_way_of(tid, &to);
                 return false;
             }
-            Owner::Via(to) => {
+            Owner::Via => {
                 drop(state);
-                self.links_to(tid, path, kind);
-                return self.ask(tid, &to, kind, look);
+                self.by_way_of(tid, &to);
+                return self.ask(tid, &to.name, kind, look);
             }
             Owner::Own | Owner::Outside => {}
+        }
+        if std::str::from_utf8(path).is_err() {
+            // A question is a text, so the engine could not ask for this path again. What is the span's own needs none.
+            state.spans.gap(target, "name", path, "a path that is not UTF-8".to_owned());
+            return false;
         }
         // What another span was told before can be another answer now.
         if let Some(place) = known
             && state.answers[place].by != target
             && !state.answers[place].closed
         {
-            self.is_another_now(&mut state, place);
+            // That one had no answer, as somebody was just writing there. The same stamp does not make it one for this span.
+            if state.answers[place].file == Some(Got::Unknown) {
+                self.close_one(&mut state, place);
+            } else {
+                self.is_another_now(&mut state, place);
+            }
         }
         self.first.fetch_add(1, Relaxed);
         let place = state.place(path, kind);
+        state.note_leads(place, kind, &to);
         state.answers[place].by = target;
+        let was_listed = state.answers[place].names.is_some();
+        if state.answers[place].right != 0
+            && state.answers[place].may.is_none()
+            && let Ok(there) = answer::stat(path, true)
+            && there.st_mode & S_IFMT != S_IFDIR
+        {
+            state.by_right.entry((there.st_dev, there.st_ino)).or_default().push(place);
+        }
         let gap = look(self, &mut state.answers[place]);
+        if !was_listed && state.answers[place].names.is_some() {
+            state.answers[place].listed = state.owned.tick();
+        }
         let had = &state.answers[place];
         for (dev, ino) in [had.stamp.map(|(at, _)| (at.dev, at.ino)), had.link_at.map(|(at, _)| (at.dev, at.ino))]
             .into_iter()
@@ -458,17 +578,44 @@ impl World {
             state.spans.gap(target, kind, path, what);
         }
         drop(state);
+        // Elsewhere there can be the same, and yet the unit makes something there itself, before this look or after it.
+        self.by_way_of(tid, &to);
         self.links_to(tid, path, kind);
         true
     }
 
-    /// Asks where each link on the way to a path leads. Elsewhere there can be the same as here, and yet the unit makes something
-    /// there itself, before this look or after it, and sees that then.
+    /// Asks where each link on the way to a path leads now. The way that was kept for the path can be an older one: somebody
+    /// turned a link on it since another unit asked.
     fn links_to(&self, tid: i32, path: &[u8], kind: u8) {
         // Where a link of `/proc` leads is of one process (`self`, `cwd`, a descriptor), so no other start can ask for it.
         for at in answer::links(path, kind != LINK).iter().filter(|at| !at.starts_with(b"/proc/")) {
-            self.look_at(tid, at);
+            self.itself(tid, at);
         }
+    }
+
+    /// That a path leads to what the unit itself did is no fact of the unit's own where a link is on the way, or a `..`.
+    fn by_way_of(&self, tid: i32, to: &Place) {
+        // Where a link of `/proc` leads is of one process (`self`, `cwd`, a descriptor), so no other start can ask for it.
+        for at in to.by.iter().filter(|at| !at.starts_with(b"/proc/")) {
+            self.itself(tid, at);
+        }
+    }
+
+    /// The same, for a call that changes what is at a path. Gives where the path leads.
+    fn way(&self, tid: i32, path: &[u8], follow: bool) -> Place {
+        self.way_with(tid, path, follow).1
+    }
+
+    /// The same for whoever goes on with the state.
+    fn way_with(&self, tid: i32, path: &[u8], follow: bool) -> (MutexGuard<'_, State>, Place) {
+        let mut state = self.state();
+        let to = state.owned.place(path, follow);
+        if !to.by.is_empty() {
+            drop(state);
+            self.by_way_of(tid, &to);
+            state = self.state();
+        }
+        (state, to)
     }
 
     /// Asks what is at the end of a path and what is in it.
@@ -481,13 +628,15 @@ impl World {
 
     /// The same, where somebody has just looked at the path and found no link.
     fn look_with(&self, tid: i32, path: &[u8], there: Option<stat64>) {
-        let is_shut = Cell::new(false);
+        let (is_shut, is_dir) = (Cell::new(false), Cell::new(false));
         self.ask(tid, path, FILE, &|_, had| {
             if had.file.is_some() || had.stamp.is_some() {
+                is_dir.set(matches!(&had.file, Some(Got::Found(what)) if what == answer::kind(S_IFDIR)));
                 return by_way_of_proc(had.is_by_way_of_proc); // for each unit that asks
             }
             let there = there.map_or_else(|| answer::stat(&had.path, true), Ok);
             is_shut.set(there.as_ref().is_err_and(|error| *error == EACCES));
+            is_dir.set(there.as_ref().is_ok_and(|there| there.st_mode & S_IFMT == S_IFDIR));
             match &there {
                 // What the kernel makes up has no stamp that says anything, so it is read at once.
                 Ok(found) if found.st_mode & S_IFMT == S_IFREG && !answer::is_on_made_up(&had.path, found) => {
@@ -519,6 +668,32 @@ impl World {
         // A file that may not be read has the same answer as one that nobody gets to.
         if is_shut.get() {
             self.right(tid, split(path).0, RUN);
+        }
+        if is_dir.get() {
+            self.which(tid, path);
+        }
+    }
+
+    /// Asks which directory is at a path: whether the path itself and each directory on the way to it is a link, and where one
+    /// is, the same of the place to which it leads.
+    ///
+    /// A look at a directory tells its device and its inode, and the C compiler drops the second of two names of one directory by
+    /// those: it never looks into it, so no other question stands for that. With no link on either way, two paths are two
+    /// directories. A directory that is mounted at two places has no question that says so, and neither has a file with two names.
+    fn which(&self, tid: i32, path: &[u8]) {
+        let root = self.settings.root.as_os_str().as_encoded_bytes();
+        if answer::is_made_up(path) {
+            return; // the kernel has one name for each
+        }
+        let to = self.way(tid, path, true);
+        for path in [path, &to.name] {
+            let is_inside = below(path, root);
+            for at in ups(path).take_while(|at| !(is_inside && below(root, at))) {
+                self.itself(tid, at);
+            }
+            if to.name == path {
+                break;
+            }
         }
     }
 
@@ -557,36 +732,49 @@ impl World {
     /// The call says itself who may do what at a path from now on, so what was asked until now is asked no more, and what
     /// is asked after it is no input. The kernel lets only the owner and root do that.
     fn sets_rights(&self, tid: i32, path: &[u8]) {
+        self.means(tid, path, true);
         let Ok(there) = answer::stat(path, true) else { return };
-        let end = mem::realpath(path).unwrap_or_else(|| path.to_vec());
         let me = unsafe { geteuid() };
-        let mut state = self.state();
+        let (mut state, Place { name, .. }) = self.way_with(tid, path, true);
         let target = state.spans.target(tid);
-        for name in [path, &end] {
-            self.close_rights(&mut state, name);
-            if me == 0 || there.st_uid == me {
-                state.owned.sets_rights(name, target, answer::stamp(&there));
-            }
+        self.close_rights(&mut state, &name);
+        if there.st_nlink > 1 {
+            // The file has them under its other names too.
+            let others = state.by_right.remove(&(there.st_dev, there.st_ino)).unwrap_or_default();
+            others.into_iter().for_each(|place| self.end(&mut state, place));
+        }
+        if me == 0 || there.st_uid == me {
+            state.owned.sets_rights(&name, target, answer::stamp(&there), &there);
         }
     }
 
     /// Asks what is at a path itself, not following a link at its end.
     fn look_at(&self, tid: i32, path: &[u8]) {
-        let file = Cell::new(None);
+        let Some(there) = self.itself(tid, path) else { return };
+        match there.st_mode & S_IFMT {
+            // The look told the file's time and size as well, and its content stands for those.
+            S_IFREG => self.look_with(tid, path, Some(there)),
+            S_IFDIR => self.which(tid, path),
+            _ => {}
+        }
+    }
+
+    /// Asks that, and nothing that follows from it. Gives what is there, where the question is a new one for that unit.
+    fn itself(&self, tid: i32, path: &[u8]) -> Option<stat64> {
+        let found = Cell::new(None);
         let is_new = self.ask(tid, path, LINK, &|_, had| {
             let there = answer::stat(&had.path, false);
             if had.link.is_none() {
                 had.link_at = there.as_ref().ok().and_then(|there| link_at(&had.path, there));
                 had.link = Some(answer::link(&had.path, &there));
             }
-            file.set(there.ok().filter(|there| there.st_mode & S_IFMT == S_IFREG));
             // The look at the content of a file tells it too.
-            by_way_of_proc(file.get().is_none() && is_by_way_of_proc(&had.path, &there, false))
+            let is_file = there.as_ref().is_ok_and(|there| there.st_mode & S_IFMT == S_IFREG);
+            let is_by_way = !is_file && is_by_way_of_proc(&had.path, &there, false);
+            found.set(there.ok());
+            by_way_of_proc(is_by_way)
         });
-        // The look told the file's time and size as well, and its content stands for those.
-        if is_new && let Some(there) = file.get() {
-            self.look_with(tid, path, Some(there));
-        }
+        found.get().filter(|_| is_new)
     }
 
     /// The work opens what is at a path.
@@ -629,9 +817,10 @@ impl World {
             }
             return is_another;
         }
+        let is_written = had.leads[1].as_ref().is_some_and(|to| state.owned.is_changed(&to.name));
         let there = if had.has_end() { answer::stat(&had.path, true) } else { Err(ENOENT) };
         let is_same = match (&had.file, had.stamp) {
-            (Some(got), _) => is_same_file(had, got, &there),
+            (Some(got), _) => is_same_file(had, got, &there, is_written),
             (None, Some((was, mode))) => {
                 there.as_ref().is_ok_and(|there| answer::stamp(there) == was && there.st_mode == mode)
             }
@@ -647,15 +836,12 @@ impl World {
         is_another
     }
 
-    /// A name is about to come to the directory of a path or to go from it: who lists that from now on gets other names.
-    fn close_listing(&self, state: &mut State, path: &[u8]) {
-        let dir = split(path).0.to_vec();
-        for dir in [state.owned.real_dir(&dir), dir] {
-            if let Some(place) = state.places.get(&dir).copied()
-                && state.answers[place].names.is_some()
-                && !self.is_another_now(state, place)
-            {
-                self.close_one(state, place);
+    /// A name is about to come to the directory of a place or to go from it: who lists that from now on gets other names.
+    fn close_listing(&self, state: &mut State, name: &[u8]) {
+        let dir = split(name).0;
+        for place in state.open_at(dir) {
+            if state.answers[place].names.is_some() {
+                self.end(state, place);
             }
         }
     }
@@ -663,7 +849,8 @@ impl World {
     fn is_own(&self, tid: i32, path: &[u8]) -> bool {
         let mut state = self.state();
         let target = state.spans.target(tid);
-        matches!(state.owner(path, FILE, target), Owner::Own)
+        let to = state.owned.place(path, true);
+        matches!(state.owner(&to, FILE, target), Owner::Own)
     }
 
     /// Whether the span made what is at a path where nothing was before, so that nobody else can have a hold on it. What it
@@ -671,7 +858,8 @@ impl World {
     fn is_new(&self, tid: i32, path: &[u8]) -> bool {
         let mut state = self.state();
         let target = state.spans.target(tid);
-        state.owned.is_new(path, &|by| state.spans.is_own(by, target))
+        let name = state.owned.place(path, true).name;
+        state.owned.is_new(&name, &|by| state.spans.is_own(by, target))
     }
 
     /// Reads the content that a question left open, where the file is still the one that the work got.
@@ -737,24 +925,28 @@ impl World {
         places
     }
 
-    /// Something else is at this very path from now on: every answer about it is closed.
-    fn close(&self, state: &mut State, path: &[u8]) {
-        self.settle_file(state, path);
-        let (dir, name) = split(path);
-        let real = join(&state.owned.real_dir(dir), name);
-        for name in [path, &real] {
-            if let Some(place) = state.places.get(name).copied() {
-                self.close_one(state, place);
-            }
-            self.close_rights(state, name);
+    /// Something else is at this very place from now on: every answer about it is closed, and every one that a path gave which
+    /// went through it.
+    fn close(&self, state: &mut State, name: &[u8]) {
+        self.settle_file(state, name);
+        for place in state.open_at(name) {
+            self.end(state, place);
         }
     }
 
-    fn close_rights(&self, state: &mut State, path: &[u8]) {
-        for kind in [READ, WRITE, RUN] {
-            if let Some(place) = state.places.get(&*key(path, kind)).copied() {
-                self.close_one(state, place);
+    fn close_rights(&self, state: &mut State, name: &[u8]) {
+        for place in state.open_at(name) {
+            if state.answers[place].right != 0 {
+                self.end(state, place);
             }
+        }
+    }
+
+    /// Closes a version. If what is there is another thing already, whoever got the answer can have seen that too: the recorder
+    /// asks before the kernel makes the call, and a change that it knew of was still on its way then.
+    fn end(&self, state: &mut State, place: usize) {
+        if !state.answers[place].closed && !self.is_another_now(state, place) {
+            self.close_one(state, place);
         }
     }
 
@@ -772,17 +964,19 @@ impl World {
         }
     }
 
-    /// Something else is at a path from now on, with all that is below it.
-    fn close_below(&self, state: &mut State, path: &[u8]) {
-        let is_below = |place: &&usize| below(&state.answers[**place].path, path);
-        let places: Vec<usize> = state.places.values().filter(is_below).copied().collect();
+    /// Something else is at a place from now on, with all that is below it.
+    fn close_below(&self, state: &mut State, name: &[u8]) {
+        let is_below = |to: &Place, name: &[u8]| below(&to.name, name) || to.by.iter().any(|at| below(at, name));
+        let is_it = |place: &&usize| state.answers[**place].leads.iter().flatten().any(|to| is_below(to, name));
+        let places: Vec<usize> = state.places.values().filter(is_it).copied().collect();
         for place in places {
-            self.close_one(state, place);
+            self.end(state, place);
         }
     }
 
     /// The call makes something at `path` where nothing is there.
     fn make(&self, tid: i32, path: &[u8], is_link: bool) {
+        self.means(tid, path, false);
         self.look_at(tid, path);
         // Any other error ends the call too, and then it makes nothing.
         if answer::stat(path, false).is_err_and(|error| error == ENOENT) {
@@ -793,40 +987,42 @@ impl World {
 
     /// The same, where that is known and what is there was asked.
     fn make_new(&self, tid: i32, path: &[u8], is_link: bool) {
-        let mut state = self.state();
+        let (mut state, Place { name, .. }) = self.way_with(tid, path, false);
         let Some(who) = state.doer(tid) else { return };
-        self.close(&mut state, path);
-        self.close_listing(&mut state, path);
+        self.close(&mut state, &name);
+        self.close_listing(&mut state, &name);
         if is_link {
-            self.close_below(&mut state, path);
+            self.close_below(&mut state, &name);
         }
-        state.owned.make(path, who, true, is_link);
+        state.owned.make(&name, who, true, is_link);
     }
 
     /// The call changes the file that a path leads to: its content, its mode or its times.
     fn write(&self, tid: i32, path: &[u8]) {
+        self.means(tid, path, true);
         self.look(tid, path);
         // A directory keeps its names, whatever its mode and its times are.
         if !answer::stat(path, true).is_ok_and(|there| there.st_mode & S_IFMT == S_IFREG) {
             return;
         }
-        // The file can be read by its real name afterwards, so what it held until now is asked for by that name too.
-        let end = mem::realpath(path).unwrap_or_else(|| path.to_vec());
-        if end != path {
-            self.look(tid, &end);
-        }
-        let mut state = self.state();
+        // The file can be read by its real name afterwards, so by what the path leads there is asked for too.
+        let (mut state, Place { name, .. }) = self.way_with(tid, path, true);
         let Some(who) = state.doer(tid) else { return };
-        let mut names = vec![path.to_vec(), end.clone()];
-        for place in self.settle_file(&mut state, &end) {
-            if state.spans.targets[who.span].has(&Item::Path(place, FILE)) {
-                names.push(state.answers[place].path.clone());
+        let mut names = vec![name.clone()];
+        for place in self.settle_file(&mut state, &name) {
+            // Under a name that is closed another one may have taken it away since.
+            let is_asked = !state.answers[place].closed && state.spans.targets[who.span].has(&Item::Path(place, FILE));
+            let other = state.name_of(place, FILE);
+            if is_asked && other != name {
+                names.push(other.to_vec());
             }
-            self.close_one(&mut state, place);
+            self.end(&mut state, place);
         }
         for name in names {
-            if let Some(place) = state.places.get(&name).copied() {
-                self.close_one(&mut state, place);
+            for place in state.open_at(&name) {
+                if state.answers[place].right == 0 {
+                    self.end(&mut state, place);
+                }
             }
             state.owned.write(&name, who);
         }
@@ -848,27 +1044,39 @@ impl World {
         if answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFREG) {
             self.write(tid, path);
         } else {
+            self.means(tid, path, false);
             self.settle_file(&mut self.state(), path);
         }
     }
 
+    /// The call is to change what is at a path, whatever the recorder finds there ([`races::Races::means`]).
+    fn means(&self, tid: i32, path: &[u8], follow: bool) {
+        let (mut state, to) = self.way_with(tid, path, follow);
+        let Some(who) = state.doer(tid) else { return };
+        state.owned.races.means(&to, who.span);
+    }
+
     /// The call takes away what is at `path`.
-    fn take_away(&self, tid: i32, path: &[u8]) {
+    fn take_away(&self, tid: i32, path: &[u8], is_rmdir: bool) {
+        self.means(tid, path, false);
         self.look_at(tid, path);
         let Ok(there) = answer::stat(path, false) else { return };
-        let leads = [S_IFDIR, S_IFLNK].contains(&(there.st_mode & S_IFMT));
         self.right_beside(tid, path);
-        if there.st_mode & S_IFMT == S_IFDIR {
+        let is_dir = there.st_mode & S_IFMT == S_IFDIR;
+        if is_dir && is_rmdir {
             self.names(tid, path); // only an empty directory goes
         }
-        let mut state = self.state();
-        let Some(who) = state.doer(tid) else { return };
-        if leads && !matches!(state.owner(path, LINK, who.span), Owner::Own) {
-            self.close_below(&mut state, path); // paths such as `path/../file`, which lead nowhere afterwards
+        // What the kernel refuses takes nothing away: `rmdir` anything but an empty directory, and `unlink` a directory.
+        let is_full = || std::fs::read_dir(OsStr::from_bytes(path)).is_ok_and(|mut names| names.next().is_some());
+        if is_dir != is_rmdir || is_dir && is_full() {
+            return;
         }
-        self.close(&mut state, path);
-        self.close_listing(&mut state, path);
-        state.owned.take(path, who, leads);
+        let (mut state, Place { name, .. }) = self.way_with(tid, path, false);
+        let Some(who) = state.doer(tid) else { return };
+        self.close(&mut state, &name);
+        self.close_listing(&mut state, &name);
+        state.moved.remove(&name);
+        state.owned.take(&name, who);
     }
 
     fn open(&self, tid: i32, path: &[u8], flags: i32) {
@@ -891,10 +1099,20 @@ impl World {
             self.look_at(tid, path);
         }
         if flags & O_CREAT != 0 {
-            if answer::stat(path, true).is_err_and(|error| error == ENOENT) {
+            let is_absent = answer::stat(path, true).is_err_and(|error| error == ENOENT);
+            if is_absent || flags & O_EXCL != 0 || !writes {
+                self.means(tid, path, flags & O_EXCL == 0);
+            }
+            if is_absent {
                 self.look(tid, path);
-                // Through a link that leads nowhere, the file is made where the link leads.
-                let at = if answer::stat(path, false).is_ok() { mem::link_end(path) } else { path.to_vec() };
+                // A link that leads nowhere is as absent as nothing at all, and the call does something else there.
+                self.itself(tid, path);
+                let is_link = answer::stat(path, false).is_ok();
+                if is_link && flags & O_EXCL != 0 {
+                    return;
+                }
+                // Through the link, the file is made where it leads.
+                let at = if is_link { mem::link_end(path) } else { path.to_vec() };
                 self.right_beside(tid, &at);
                 self.make_new(tid, &at, false);
                 return;
@@ -918,12 +1136,21 @@ impl World {
     }
 
     fn rename(&self, tid: i32, from: &[u8], to: &[u8]) {
+        self.means(tid, from, false);
+        self.means(tid, to, false);
         self.look_at(tid, from);
         self.look_at(tid, to);
         let Ok(there) = answer::stat(from, false) else {
             return;
         }; // it moves nothing
         let (is_dir, is_link) = (there.st_mode & S_IFMT == S_IFDIR, there.st_mode & S_IFMT == S_IFLNK);
+        if answer::stat(to, false).is_ok_and(|other| (other.st_dev, other.st_ino) == (there.st_dev, there.st_ino)) {
+            // The kernel does nothing then. Whether two names are of one file is no question.
+            if self.way(tid, from, false).name != self.way(tid, to, false).name {
+                self.gap_at(tid, "call", from, "a file was moved to another name of its own");
+            }
+            return;
+        }
         self.right_beside(tid, from);
         self.right_beside(tid, to);
         // The name `..` in it changes with the directory that it is in.
@@ -934,10 +1161,11 @@ impl World {
         if is_dir && answer::stat(to, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFDIR) {
             self.names(tid, to); // it goes only over an empty one
         }
+        let (from_to, to_to) = (self.way(tid, from, false), self.way(tid, to, false));
         let mut state = self.state();
         let Some(who) = state.doer(tid) else { return };
         let target = who.span;
-        let is_own = matches!(state.owner(from, LINK, target), Owner::Own);
+        let is_own = matches!(state.owner(&from_to, LINK, target), Owner::Own);
         if is_dir && !is_own {
             // Everything below it is at a new name now, under which it would count as the span's own.
             let what = "the work moved a directory that it did not make".to_owned();
@@ -949,31 +1177,30 @@ impl World {
             self.content(tid, from);
             state = self.state();
         }
-        for path in [from, to] {
-            if is_dir || is_link || answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK) {
-                self.close_below(&mut state, path);
+        let (from, to) = (&from_to.name[..], &to_to.name[..]);
+        for name in [from, to] {
+            if is_dir || is_link || answer::stat(name, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK) {
+                self.close_below(&mut state, name);
             }
-            self.close(&mut state, path);
-            self.close_listing(&mut state, path);
+            self.close(&mut state, name);
+            self.close_listing(&mut state, name);
         }
-        let real = |state: &mut State, path: &[u8]| {
-            let (dir, name) = split(path);
-            Peer::Unix(join(&state.owned.real_dir(dir), name))
-        };
-        if let Some(by) = {
-            let from = real(&mut state, from);
-            state.bound.remove(&from)
-        } {
-            let to = real(&mut state, to);
-            state.bound.insert(to, by);
+        if let Some(by) = state.bound.remove(&Peer::Unix(from.to_vec())) {
+            state.bound.insert(Peer::Unix(to.to_vec()), by);
+        }
+        state.moved.remove(from);
+        if is_dir {
+            let since = state.answers.len();
+            state.moved.insert(to.to_vec(), (target, since));
         }
         state.owned.rename(from, to, who, is_new, is_link, is_dir);
     }
 
     /// A program starts: its file, and the files that the kernel opens for it with no call of the process to see, which are
     /// the interpreter of a script and the loader of a dynamic program.
-    fn exec(&self, tid: i32, path: &[u8]) {
+    fn exec(&self, tid: i32, path: &[u8], variables: u64) {
         self.program(tid, path, 0);
+        self.hands(tid, variables);
         if !answer::stat(path, true).is_ok_and(|there| answer::runs(there.st_mode)) {
             return;
         }
@@ -982,6 +1209,7 @@ impl World {
         if new.is_some() {
             self.state().spans.starts(tid, new);
             self.program(tid, path, 0);
+            self.hands(tid, variables);
             self.state().spans.starts(tid, None);
         }
     }
@@ -1058,8 +1286,12 @@ impl World {
         let found: Result<Vec<usize>, String> = match &peer {
             Peer::Unix(path) => {
                 let is_there = answer::stat(path, true).is_ok();
-                let end = mem::realpath(path).unwrap_or_else(|| path.clone());
-                let by = self.state().bound.get(&Peer::Unix(end)).copied();
+                let mut state = self.state();
+                // Most work has no such socket at all, and then nobody asks where the path leads.
+                let has_any = state.bound.keys().any(|one| matches!(one, Peer::Unix(_)));
+                let end = has_any.then(|| state.owned.place(path, true).name);
+                let by = end.and_then(|end| state.bound.get(&Peer::Unix(end)).copied());
+                drop(state);
                 match by {
                     // The name of a socket that the work made can be another one at the next run, and says nothing.
                     Some(by) if is_there => Ok(vec![by]),
@@ -1155,6 +1387,26 @@ impl World {
         }
     }
 
+    /// What is in one of these files of a process of the work can say where a place is: a variable that it was started with can
+    /// hold it, and each file that it has mapped stands there by its whole path. A program can read them of who started it.
+    fn text_of(&self, tid: i32, who: i32, name: &[u8]) {
+        if ![&b"environ"[..], b"maps", b"smaps", b"numa_maps"].contains(&name) {
+            return;
+        }
+        // All three maps name the same files.
+        let text = if name == b"environ" {
+            std::fs::read(format!("/proc/{who}/environ")).ok()
+        } else {
+            mem::mapped(who).map(|files| files.join(&0))
+        };
+        let told = text.map_or_else(|| BTreeSet::from([String::new()]), |text| self.told_by(&text));
+        let mut state = self.state();
+        let target = state.spans.target(tid);
+        for place in told {
+            state.spans.note(target, Item::Place(place), UNKNOWN);
+        }
+    }
+
     /// The path as the recorder must name it. `/proc/self` means another process here, and what it links to is a path like
     /// any other. `None` where the path tells the work only about itself.
     fn own_view(&self, tid: i32, path: &[u8]) -> Option<Vec<u8>> {
@@ -1201,6 +1453,7 @@ impl World {
             b"root" | b"cwd" | b"exe" => 1,
             b"fd" | b"map_files" => 2,
             name if OF_ITSELF.contains(&name) => {
+                self.text_of(tid, who, name);
                 if name == b"status" {
                     self.host(tid, "cpus");
                 }
@@ -1226,6 +1479,9 @@ impl World {
             // Memory of its own, or a file that it made with no name (O_TMPFILE).
             let has_no_name = gone.starts_with(b"/memfd:")
                 || split(gone).1.strip_prefix(b"#").is_some_and(|name| name.iter().all(u8::is_ascii_digit));
+            if let Some(rest) = names.next().filter(|rest| !rest.is_empty()) {
+                return self.opened(tid, &to, rest);
+            }
             if gone.starts_with(b"/") && !has_no_name && !self.is_own(tid, gone) {
                 self.gap_at(tid, "moved", gone, "opened again after it was taken away");
             }
@@ -1234,17 +1490,62 @@ impl World {
         if !to.starts_with(b"/") {
             return None; // a pipe, a socket: how it came to be was seen
         }
-        Some(match names.next() {
-            Some(rest) => join(&to, rest),
-            None => to,
-        })
+        self.opened(tid, &to, names.next().unwrap_or_default())
+    }
+
+    /// A path from a directory that a process is in or has open, by the name that the kernel has for that now. It is the one
+    /// by which the unit came there, unless somebody moved the directory or took it away.
+    fn opened(&self, tid: i32, base: &[u8], rest: &[u8]) -> Option<Vec<u8>> {
+        let at = |base: &[u8], rest: &[u8]| if rest.is_empty() { base.to_vec() } else { join(base, rest) };
+        if let Some(gone) = base.strip_suffix(b" (deleted)")
+            && answer::stat(base, false).is_err()
+        {
+            if !self.is_own(tid, gone) {
+                self.gap_at(tid, "moved", gone, "a directory that it works in or has open was taken away");
+            }
+            // The kernel still gets from there to the one above, which has its name as before unless it is gone too.
+            let (mut dir, mut rest) = (gone, rest);
+            while let Some(more) = rest.strip_prefix(b"..").filter(|more| more.is_empty() || more[0] == b'/')
+                && (dir == gone || answer::stat(dir, false).is_err())
+            {
+                (dir, rest) = (split(dir).0, more.strip_prefix(b"/").unwrap_or(more));
+            }
+            return Some(at(dir, rest));
+        }
+        if self.is_moved(tid, base) {
+            self.gap_at(tid, "moved", base, "another unit gave a directory this name in which this one was already");
+        }
+        Some(at(base, rest))
+    }
+
+    /// Whether another unit moved this directory, and the unit of this thread has not asked for it under its new name.
+    fn is_moved(&self, tid: i32, dir: &[u8]) -> bool {
+        let mut state = self.state();
+        if state.moved.is_empty() {
+            return false;
+        }
+        let target = state.spans.target(tid);
+        let is_other = |(by, _): &&(usize, usize)| !state.spans.is_own(*by, target);
+        let Some(since) = ups(dir).filter_map(|at| state.moved.get(at)).filter(is_other).map(|(_, since)| *since).max()
+        else {
+            return false;
+        };
+        let is_it = |item: &Item| {
+            let Item::Path(place, _) = item else { return false };
+            *place >= since && state.answers[*place].leads.iter().flatten().any(|to| to.name == dir)
+        };
+        let knows = [target, SHARED].iter().any(|one| state.spans.targets[*one].asked().any(is_it));
+        let place = Place { name: dir.to_vec(), by: Vec::new() };
+        !knows && !matches!(state.owner(&place, FILE, target), Owner::Own)
     }
 
     /// Takes one stopped call. A fault of the recorder itself goes into the record, and is never a call that nobody
     /// read.
     pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
+        crate::span::stops(Some(call.tid));
         self.surely(call, || self.read(call));
+        crate::span::stops(None);
     }
 
     fn surely(&self, call: &Call, what: impl FnOnce()) {
@@ -1283,7 +1584,7 @@ impl World {
         let ends_in_slash = Cell::new(false);
         let at = |dir: u64, path: u64| match mem::path(tid, dir as i32, path) {
             Ok((path, ..)) if path.is_empty() => Some(path),
-            Ok((path, ends, is_whole)) => {
+            Ok((path, ends, base)) => {
                 ends_in_slash.set(ends);
                 if self.mark.as_ref().is_some_and(|mark| mark.has(&path)) {
                     let look = self.state().spans.look(tid, &path);
@@ -1298,16 +1599,14 @@ impl World {
                     self.state().canary = true;
                     return None;
                 }
-                if std::str::from_utf8(&path).is_err() {
-                    // A question is a text, so the engine could not ask for this path again.
-                    self.gap(tid, "name", format!("{}: a path that is not UTF-8", answer::text(&path)));
-                    return None;
-                }
-                let path = self.own_view(tid, &path)?;
-                if is_whole {
+                if base == 0 {
+                    let path = self.own_view(tid, &path)?;
                     self.whole(tid, &path);
+                    return Some(path);
                 }
-                Some(path)
+                let (base, rest) = path.split_at(base.min(path.len()));
+                let rest = rest.strip_prefix(b"/").unwrap_or(rest);
+                self.own_view(tid, &self.opened(tid, base, rest)?)
             }
             Err(error) => {
                 self.unread(call, error);
@@ -1367,7 +1666,7 @@ impl World {
             }),
             SYS_fchdir => match mem::fd_path(tid, args[0] as i32) {
                 Ok(path) => {
-                    if let Some(path) = self.own_view(tid, &path) {
+                    if let Some(path) = self.opened(tid, &path, b"").and_then(|path| self.own_view(tid, &path)) {
                         self.right_at(tid, &path, RUN);
                     }
                 }
@@ -1392,7 +1691,7 @@ impl World {
             }),
             SYS_getdents | SYS_getdents64 => match mem::fd_path(tid, args[0] as i32) {
                 Ok(path) => {
-                    if let Some(path) = self.own_view(tid, &path) {
+                    if let Some(path) = self.opened(tid, &path, b"").and_then(|path| self.own_view(tid, &path)) {
                         self.names(tid, &path);
                     }
                 }
@@ -1444,18 +1743,18 @@ impl World {
                 Ok([flags]) => self.fork(tid, flags),
                 Err(error) => self.unread(call, error),
             },
-            SYS_execve => with(cwd, args[0], &|path| self.exec(tid, path)),
+            SYS_execve => with(cwd, args[0], &|path| self.exec(tid, path, args[2])),
             SYS_execveat => {
                 if args[4] & EMPTY != 0 && mem::is_empty(tid, args[1]) {
                     match mem::fd_path(tid, args[0] as i32) {
                         Ok(path) if path.starts_with(b"/memfd:") => {
                             self.gap(tid, "program", "a program that was run from memory".to_owned());
                         }
-                        Ok(path) => self.exec(tid, &path),
+                        Ok(path) => self.exec(tid, &path, args[3]),
                         Err(error) => self.unread(call, error),
                     }
                 } else {
-                    with(args[0], args[1], &|path| self.exec(tid, path));
+                    with(args[0], args[1], &|path| self.exec(tid, path, args[3]));
                 }
             }
             SYS_mkdir | SYS_mknod => with(cwd, args[0], &|path| self.make(tid, path, false)),
@@ -1473,9 +1772,15 @@ impl World {
                 let is_link = Cell::new(false);
                 with(from_dir, from, &|path| {
                     let there = answer::stat(path, false);
-                    is_link.set(!follows && there.is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK));
+                    is_link.set(!follows && there.as_ref().is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK));
                     if is_link.get() {
                         return self.write_at(tid, path);
+                    }
+                    if !follows {
+                        self.look_at(tid, path);
+                        if there.is_err() {
+                            return;
+                        }
                     }
                     // Read under its new name, the file would count as the span's own. The new name moves its stamp.
                     self.content(tid, path);
@@ -1500,8 +1805,12 @@ impl World {
                     self.rename(tid, &from, &to);
                 }
             }
-            SYS_unlink | SYS_rmdir => with(cwd, args[0], &|path| self.take_away(tid, path)),
-            SYS_unlinkat => with(args[0], args[1], &|path| self.take_away(tid, path)),
+            SYS_unlink | SYS_rmdir => {
+                with(cwd, args[0], &|path| self.take_away(tid, path, call.nr as c_long == SYS_rmdir));
+            }
+            SYS_unlinkat => {
+                with(args[0], args[1], &|path| self.take_away(tid, path, args[2] as i32 & AT_REMOVEDIR != 0));
+            }
             SYS_lchown => with(cwd, args[0], &|path| {
                 self.write_at(tid, path);
                 self.sets_rights(tid, path);
@@ -1521,7 +1830,18 @@ impl World {
             SYS_utime | SYS_utimes => with(cwd, args[0], &|path| self.sets_times(tid, path)),
             // A null path changes the descriptor's own file, whose opening was seen.
             SYS_utimensat | SYS_futimesat if args[1] == 0 => {}
+            SYS_utimensat if !follows(args[3]) => with(args[0], args[1], &|path| {
+                self.write_at(tid, path);
+            }),
             SYS_utimensat | SYS_futimesat => with(args[0], args[1], &|path| self.sets_times(tid, path)),
+            SYS_fchmodat2 | SYS_fchownat if !follows(args[if call.nr as c_long == SYS_fchownat { 4 } else { 3 }]) => {
+                with(args[0], args[1], &|path| {
+                    self.write_at(tid, path);
+                    if answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT != S_IFLNK) {
+                        self.sets_rights(tid, path);
+                    }
+                });
+            }
             SYS_fchmodat | SYS_fchmodat2 | SYS_fchownat => with(args[0], args[1], &|path| {
                 self.write(tid, path);
                 self.settle_file(&mut self.state(), path); // it can be of a link itself
@@ -1603,8 +1923,10 @@ impl World {
             // It gives the work the whole path of the directory that it is in.
             SYS_getcwd => match mem::cwd(tid) {
                 Ok(path) => {
-                    self.whole(tid, &path);
-                    self.look(tid, &path);
+                    if let Some(path) = self.opened(tid, &path, b"") {
+                        self.whole(tid, &path);
+                        self.look(tid, &path);
+                    }
                 }
                 Err(error) => self.unread(call, error),
             },
@@ -1822,9 +2144,8 @@ impl World {
                 state.has_port((protocol, address.port()), OwnPort { ip: address.ip(), only_six, by: target });
             }
             Some(Peer::Unix(path)) => {
-                let (dir, name) = split(&path);
-                let real = join(&state.owned.real_dir(dir), name);
-                state.bound.insert(Peer::Unix(real), target);
+                let name = state.owned.place(&path, false).name;
+                state.bound.insert(Peer::Unix(name), target);
             }
             Some(peer) => drop(state.bound.insert(peer, target)),
             None => {}
@@ -1852,11 +2173,11 @@ impl World {
         self.state().spans.fork(tid);
     }
 
-    /// A priority is asked for, or set, which works or not by the one before. A process starts with the client's, so its own
-    /// is a fact of the machine (`nice`); its threads are the same process. Another process's is never kept, also where that
-    /// is one of the work's: somebody can change it at any moment.
+    /// A priority is asked for, or set, which works or not by the one before. A process starts with the one of its maker, so
+    /// that of each process of the unit is the client's, a fact of the machine (`nice`). That of another process is never
+    /// kept, also where it is one of the work's: another unit can have set it.
     fn priority(&self, tid: i32, who: i32) {
-        if who == 0 || mem::group(who) == mem::group(tid) {
+        if who == 0 || mem::group(who) == mem::group(tid) || self.state().spans.is_of_one_unit(tid, who) {
             self.host(tid, "nice");
         } else {
             self.gap(tid, "process", "it asks for the priority of another process".to_owned());
@@ -2025,7 +2346,14 @@ impl World {
                 _ => None,
             })
             .collect();
-        let own_names = state.own_names(&listed.iter().map(Vec::as_slice).collect(), target);
+        let dirs: Vec<Vec<u8>> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Path(place, NAMES) => Some(state.name_of(*place, NAMES).to_vec()),
+                _ => None,
+            })
+            .collect();
+        let own_names = state.own_names(&dirs.iter().map(Vec::as_slice).collect(), target);
         for item in items {
             let (place, kind) = match item {
                 Item::Host(what) => {
@@ -2043,8 +2371,14 @@ impl World {
                     facts.push((Ask::Variable(name.clone()), self.given.get(name).cloned().unwrap_or(Got::Unknown)));
                     continue;
                 }
-                Item::Whole => {
-                    facts.push((Ask::Place(String::new()), Got::Unknown));
+                Item::Place(name) => {
+                    facts.push((Ask::Place(name.clone()), Got::Unknown));
+                    continue;
+                }
+                Item::Handed(text) => {
+                    let name = answer::text(text.split(|byte| *byte == b'=').next().unwrap_or(text));
+                    let told = self.told_by(text).into_iter().map(|place| Ask::Told(name.clone(), place));
+                    facts.extend(told.map(|ask| (ask, Got::Unknown)));
                     continue;
                 }
                 Item::Path(place, kind) => (*place, *kind),
@@ -2053,8 +2387,9 @@ impl World {
             // made to put a result in. Only the client can say what a result is: a file that the unit looked for, did not
             // find and then made, such as a cache, stays a question, because the next run would read what is there.
             let path = state.answers[place].path.clone();
-            let is_own = state.owned.doer(&path).is_some_and(|by| state.spans.is_own(by, target));
-            let is_new = state.owned.made_at(&path).is_some_and(|made| made.new);
+            let name = state.name_of(place, kind).to_vec();
+            let is_own = state.owned.doer(&name).is_some_and(|by| state.spans.is_own(by, target));
+            let is_new = state.owned.made_at(&name).is_some_and(|made| made.new);
             if is_own && results.iter().any(|at| below(&path, at) || is_new && below(at, &path)) {
                 continue;
             }
@@ -2069,6 +2404,7 @@ impl World {
             let had = &state.answers[place];
             // What the client accepts by its name is named and is no question. What the kernel makes up is another one at each
             // read, so that never is one then, also where it was the same by chance.
+            let at = name;
             let name = self.named(&path);
             let mut is_question = |kind: &'static str, has_moved: bool, what: &str| {
                 // The client does not want this very one compared.
@@ -2090,7 +2426,8 @@ impl World {
                     };
                     let has_moved = got == Got::Unknown
                         || had.moved
-                        || (!is_fresh && now.is_some_and(|(end, _)| !is_same_file(had, &got, end)));
+                        || (!is_fresh
+                            && now.is_some_and(|(end, _)| !is_same_file(had, &got, end, state.owned.is_changed(&at))));
                     if is_question("file", has_moved, "its content changed while the work ran, or can not be read") {
                         facts.push((Ask::File(self.named(&path)), got));
                     }
@@ -2125,11 +2462,19 @@ impl World {
                     let strayed = now.map_or_else(|| had.strayed.clone(), |(end, _)| State::strayed(had, end));
                     // A name of the span's own is not in the question, or stays there as it was at the listing.
                     let is_own = |name: &Vec<u8>| {
-                        state.owned.doer(&join(&path, name)).is_some_and(|by| state.spans.is_own(by, target))
+                        state.owned.doer(&join(&at, name)).is_some_and(|by| state.spans.is_own(by, target))
                     };
                     let has_moved = !strayed.iter().all(is_own);
-                    let without = own_names.get(&path).map_or(&[][..], Vec::as_slice);
-                    let kept: Vec<_> = names.into_iter().filter(|(name, _)| !without.contains(name)).collect();
+                    // Before it made or took one away, the span asked what was there. Where the list says something else of
+                    // that name, another unit changed it in between, and the name stays in the question.
+                    let is_known = |name: &&Vec<u8>| {
+                        let was_there =
+                            state.owned.was_there(&join(&at, name), had.listed, &|by| state.spans.is_own(by, target));
+                        was_there.is_none_or(|was| was == names.iter().any(|(one, _)| one == *name))
+                    };
+                    let without: Vec<Vec<u8>> =
+                        own_names.get(&at).into_iter().flatten().filter(is_known).cloned().collect();
+                    let kept: Vec<_> = names.iter().filter(|(name, _)| !without.contains(name)).cloned().collect();
                     let left_out = without.iter().map(|name| answer::text(name)).collect();
                     if is_question("dir", has_moved, "its list of names changed while the work ran") {
                         facts.push((Ask::Dir(self.named(&path), left_out), Got::Found(answer::list(&kept))));
@@ -2158,17 +2503,18 @@ impl World {
     /// That such a directory was not there before is no question ([`World::facts`]). So without this, nothing would say that
     /// nobody else had put a name there before the unit listed it.
     fn others(&self, target: usize, results: &[PathBuf]) -> Vec<Fact> {
-        let state = self.state();
+        let state = &mut *self.state();
         let results = self.results(results);
         let has_result = |dir: &&Vec<u8>| results.iter().any(|at| at != dir && below(at, dir));
-        let listed = state.spans.targets[target].own_listed.iter().filter(has_result).map(Vec::as_slice);
-        let listed: HashSet<&[u8]> = listed.collect();
-        let own = state.own_names(&listed, target);
-        let question = |dir: &&[u8]| {
-            let names = own.get(*dir).map_or(&[][..], Vec::as_slice).iter().map(|name| answer::text(name));
+        let listed: Vec<&Vec<u8>> = state.spans.targets[target].own_listed.iter().filter(has_result).collect();
+        let dirs: Vec<Vec<u8>> = listed.iter().map(|dir| state.owned.place(dir, true).name).collect();
+        let dir_names = dirs.iter().map(Vec::as_slice).collect();
+        let own = state.owned.names(&dir_names, &|by| state.spans.is_own(by, target));
+        let question = |(dir, name): (&&Vec<u8>, &Vec<u8>)| {
+            let names = own.get(name).map_or(&[][..], Vec::as_slice).iter().map(|name| answer::text(name));
             (Ask::Others(self.named(dir), names.collect()), Got::Found(answer::list(&[])))
         };
-        listed.iter().map(question).collect()
+        listed.iter().zip(&dirs).map(question).collect()
     }
 
     /// Where the results of a unit are, with those that the client named for all.
@@ -2185,7 +2531,11 @@ impl World {
     pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
         let state = self.state();
         let Some((uses, held)) = state.spans.of_start(unit) else { return Vec::new() };
+        let Some(target) = state.spans.span_of(unit) else { return Vec::new() };
         let files: Vec<&[u8]> = files.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
+        // The client answers for a file as it was made. Where a unit beside this one wrote there, nobody can say which one the
+        // start got.
+        let beside = self.changed_beside(&state, target);
         let (mut early, mut late) = (BTreeSet::new(), BTreeSet::new());
         for (place, is_early) in uses {
             let had = &state.answers[place];
@@ -2196,7 +2546,7 @@ impl World {
             let file = had.stamp.map(|(stamp, _)| (stamp.dev, stamp.ino)).or_else(now);
             // What can not be asked any more can be one of those that were held.
             let is_held = file.map_or(!held.is_empty(), |file| held.contains(&file));
-            if is_early && !is_held {
+            if is_early && !is_held && !beside.contains(&had.path) {
                 early.insert(&had.path)
             } else {
                 late.insert(&had.path)
@@ -2207,26 +2557,73 @@ impl World {
         early.iter().filter(is_whole).map(|path| self.named(path)).collect()
     }
 
+    /// See [`crate::Watched::unchanged`].
+    pub fn unchanged(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+        let state = self.state();
+        let Some(target) = state.spans.span_of(unit).filter(|one| state.spans.crossed(*one).is_some()) else {
+            return Vec::new();
+        };
+        let Some((uses, _)) = state.spans.of_start(unit) else { return Vec::new() };
+        // No order counts there, so nobody can say that a unit beside this one did it after the last use.
+        let beside = self.changed_beside(&state, target);
+        let is_one = |path: &[u8]| files.iter().any(|at| at.as_os_str().as_encoded_bytes() == path);
+        let uses: Vec<(&Answers, bool)> =
+            uses.into_iter().map(|(place, is_early)| (&state.answers[place], is_early)).collect();
+        // The stamp that each of them had as the program started.
+        let first = uses.iter().filter(|(had, is_early)| *is_early && is_one(&had.path));
+        let first: BTreeMap<&[u8], Stamp> = first.filter_map(|(had, _)| Some((&had.path[..], had.stamp?.0))).collect();
+        // Any answer that somebody closed, or that is of another file, says that not every use was of that one.
+        let is_same = |path: &[u8], stamp: Stamp| {
+            let mut of_it = uses.iter().map(|(had, _)| had).filter(|had| had.path == path);
+            of_it.all(|had| !had.closed && !had.moved && had.stamp.is_none_or(|(one, _)| one == stamp))
+                && answer::stat(path, true).is_ok_and(|there| answer::stamp(&there) == stamp)
+        };
+        let is_ours = |path: &[u8], stamp: Stamp| !beside.contains(path) && is_same(path, stamp);
+        first.iter().filter(|(path, stamp)| is_ours(path, **stamp)).map(|(path, _)| self.named(path)).collect()
+    }
+
     /// See [`crate::Watched::looked_at`].
     pub fn looked_at(&self, unit: &str, files: &[PathBuf]) -> bool {
         let state = self.state();
         let Some(target) = state.spans.span_of(unit) else { return true };
         let mut spans = state.spans.shared_with(target).0;
         spans.push(target);
-        // Its directory can have another name too, by a link.
-        let files: Vec<_> = files
-            .iter()
-            .map(|file| split(file.as_os_str().as_encoded_bytes()))
-            .map(|(dir, name)| (dir, name, mem::realpath(dir)))
-            .collect();
-        let is_one = |path: &[u8]| {
-            let (at, last) = split(path);
-            files
-                .iter()
-                .any(|(dir, name, real)| last == *name && (at == *dir || real.is_some() && mem::realpath(at) == *real))
-        };
+        let is_one = is_one_of(files);
         let path_of = |place: usize| &state.answers[place].path[..];
-        spans.iter().any(|one| state.spans.looks(*one, path_of).is_none_or(|mut all| all.any(is_one)))
+        spans.iter().any(|one| state.spans.looks(*one, path_of).is_none_or(|mut all| all.any(&is_one)))
+    }
+
+    /// See [`crate::Watched::missed`].
+    pub fn missed(&self, unit: &str, files: &[PathBuf], but: &[PathBuf]) -> Vec<String> {
+        let state = self.state();
+        let Some(target) = state.spans.span_of(unit).filter(|one| state.spans.crossed(*one).is_some()) else {
+            return Vec::new();
+        };
+        let mut spans = state.spans.shared_with(target).0;
+        spans.push(target);
+        let files: Vec<&[u8]> = files.iter().map(|at| at.as_os_str().as_encoded_bytes()).collect();
+        let is_shown = is_one_of(but);
+        // What a unit beside this one put there or took away can have been there at a look that found nothing.
+        let beside = self.changed_beside(&state, target);
+        let (mut missed, mut found) = (BTreeSet::new(), beside.iter().collect::<BTreeSet<_>>());
+        for (place, ..) in spans.iter().flat_map(|one| state.spans.users_of(*one)) {
+            let had = &state.answers[place];
+            if !files.iter().any(|at| below(&had.path, at)) {
+                continue;
+            }
+            let answers = [&had.file, &had.link, &had.may];
+            let was_none = answers.iter().any(|got| **got == Some(Got::Absent)) && !had.moved;
+            // What somebody else has put there since then can be what the unit saw at a later look.
+            let is_none = || had.closed || answer::stat(&had.path, false).is_err_and(|error| error == ENOENT);
+            if was_none && !is_shown(&had.path) && is_none() {
+                missed.insert(&had.path);
+            } else {
+                found.insert(&had.path);
+            }
+        }
+        // Whoever names a path means all below it too.
+        let is_whole = |path: &&&Vec<u8>| !found.iter().any(|at| below(at, path));
+        missed.iter().filter(is_whole).map(|path| self.named(path)).collect()
     }
 
     /// See [`crate::Watched::used_by`].
@@ -2285,6 +2682,62 @@ impl World {
         self.facts(&items, SHARED, &[]).0
     }
 
+    /// Each look of a unit at a place that somebody beside it changed: the path, the kind and the unit that did it. An empty name
+    /// is what belongs to no unit.
+    fn looks_beside(&self, state: &State, target: usize) -> Vec<(Vec<u8>, u8, String)> {
+        let (spans, all) = (&state.spans, &state.owned.races);
+        let beside = |at: Option<usize>| move |change: &races::Change| spans.who_changed(change, target, at);
+        let is_over = |change: &races::Change, at: usize| spans.was_over(change, at);
+        let hits =
+            |look: &Looked, at: usize| all.hits(look, &races::Who { beside: &beside(Some(at)), is_over: &is_over });
+        let mut found = Vec::new();
+        for with in spans.looks_of(target) {
+            for ((place, kind), used_at) in &with.own_places {
+                let look = Looked { place, kind: *kind, number: None };
+                found.extend(hits(&look, *used_at).into_iter().map(|(_, unit)| (place.name.clone(), *kind, unit)));
+            }
+            for (item, used_at) in with.items.iter().zip(&with.used_at) {
+                let Item::Path(at, kind) = item else { continue };
+                let had = &state.answers[*at];
+                let Some(place) = &had.leads[usize::from(*kind != LINK)] else { continue };
+                let number = had.stamp.filter(|_| *kind == FILE).map(|(stamp, _)| number_of(stamp.dev, stamp.ino));
+                let look = Looked { place, kind: *kind, number };
+                found.extend(hits(&look, *used_at).into_iter().map(|(_, unit)| (had.path.clone(), *kind, unit)));
+            }
+        }
+        found.extend(all.numbers(&beside(None)).into_iter().map(|(name, unit)| (name, FILE, unit)));
+        found
+    }
+
+    /// The paths of [`World::looks_beside`]: what a unit saw there is not what it would have seen alone.
+    fn changed_beside(&self, state: &State, target: usize) -> BTreeSet<Vec<u8>> {
+        self.looks_beside(state, target).into_iter().map(|(path, ..)| path).collect()
+    }
+
+    /// Notes with whom a unit raced: each unit that ran beside it and changed what it looked at, with the first such place. What
+    /// changed there and belongs to no unit is a gap, since nothing can keep the two apart the next time.
+    fn raced(&self, state: &State, target: usize, parts: &[&[u8]], seen: &mut Seen) {
+        let mut found: BTreeMap<String, String> = BTreeMap::new();
+        for (path, kind, unit) in self.looks_beside(state, target) {
+            let named = self.named(&path);
+            if !self.accepts_by_name(question(kind), &named) && !parts.iter().any(|part| below(&path, part)) {
+                found.entry(unit).or_insert(named);
+            }
+        }
+        for (unit, path) in found {
+            if !unit.is_empty() {
+                seen.raced.push(Raced { path, unit });
+                continue;
+            }
+            let what = format!("{path}: what belongs to no unit changed it while this one ran");
+            if self.accepts("moved", &what) {
+                seen.accepted.insert(format!("moved: {what}"));
+            } else {
+                seen.gaps.push(format!("moved: {what}"));
+            }
+        }
+    }
+
     /// What a unit used, or what belongs to no unit where none is named. `results` says what that unit was to make, and
     /// `parts` for which paths, with all below them, the client answers.
     pub fn seen_of(&self, unit: Option<&str>, results: &[PathBuf], parts: &[PathBuf]) -> Seen {
@@ -2333,9 +2786,13 @@ impl World {
                 *gaps.entry(gap.clone()).or_default() += times;
             }
         }
+        if target != SHARED {
+            self.raced(&state, target, &parts, &mut seen);
+        }
         for (Gap { kind, at, what }, times) in gaps {
+            let name = state.owned.place(&at, true).name;
             let is_result = results.iter().any(|result| below(&at, result))
-                && state.owned.doer(&at).is_some_and(|by| state.spans.is_own(by, target));
+                && state.owned.doer(&name).is_some_and(|by| state.spans.is_own(by, target));
             if is_result || parts.iter().any(|part| below(&at, part)) {
                 continue;
             }
@@ -2381,7 +2838,6 @@ fn is_by_way_of_proc(path: &[u8], there: &There, follows: bool) -> bool {
     answer::is_on_made_up(path, found) && real().and_then(about_me).unwrap_or(false)
 }
 
-/// The gap of such a path. The recorder looks from its own process, so there it sees its own files and not those of the work.
 fn by_way_of_proc(is_so: bool) -> Option<(&'static str, String)> {
     is_so.then(|| ("process", "it leads through /proc/self by another way".to_owned()))
 }
@@ -2395,8 +2851,33 @@ fn key(path: &[u8], kind: u8) -> Cow<'_, [u8]> {
     }
 }
 
+/// How a question of this kind is called.
+fn question(kind: u8) -> &'static str {
+    match kind {
+        FILE => "file",
+        LINK => "link",
+        NAMES => "dir",
+        _ => "may",
+    }
+}
+
 /// What a look found, or its error.
 type There = Result<stat64, i32>;
+
+/// Whether a path is one of these files. The directory of one can have another name too, by a link.
+fn is_one_of(files: &[PathBuf]) -> impl Fn(&[u8]) -> bool {
+    let files: Vec<_> = files
+        .iter()
+        .map(|file| split(file.as_os_str().as_encoded_bytes()))
+        .map(|(dir, name)| (dir, name, mem::realpath(dir)))
+        .collect();
+    move |path| {
+        let (at, last) = split(path);
+        files
+            .iter()
+            .any(|(dir, name, real)| last == *name && (at == *dir || real.is_some() && mem::realpath(at) == *real))
+    }
+}
 
 /// Looks again at each path of these that the work did not change itself: at the path itself, and at what is at its end. Where nobody
 /// asked for the end of a link, the link stands for it. A look waits for the disk or the kernel and not for this process, so many go
@@ -2441,13 +2922,16 @@ fn steady(path: &[u8], mut found: stat64) -> Option<stat64> {
     None
 }
 
-/// Whether the file at a path is still the one that the work got. A stamp that did not move says so without a read, where it
-/// stands for the content.
-fn is_same_file(had: &Answers, got: &Got, there: &There) -> bool {
+/// Whether the file at a path is still the one that the work got. A stamp that did not move says so without a read, where it stands
+/// for the content. One that did move says no for a file that the work wrote to: somebody wrote to it after the question, and the
+/// same content once more does not say what the file held in between.
+fn is_same_file(had: &Answers, got: &Got, there: &There, is_written: bool) -> bool {
     let is_still = |(was, mode): (Stamp, u32)| {
         there.as_ref().is_ok_and(|there| answer::stamp(there) == was && there.st_mode == mode)
     };
-    had.held.is_none() && had.stamp.is_some_and(is_still) || answer::file(&had.path, there) == *got
+    let is_rewritten = |(was, _): (Stamp, u32)| !there.as_ref().is_ok_and(|now| was.is_content_of(&answer::stamp(now)));
+    had.held.is_none() && had.stamp.is_some_and(is_still)
+        || !(is_written && had.stamp.is_some_and(is_rewritten)) && answer::file(&had.path, there) == *got
 }
 
 /// What stands for the link that was just found at a path, or nothing where no link is there, or one that the kernel makes up.

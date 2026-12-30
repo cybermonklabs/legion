@@ -372,23 +372,23 @@ struct Open {
 }
 
 /// Units that run at the same time.
-#[derive(Clone, Default)]
-struct Beside<'a> {
-    units: HashSet<&'a str>,
-    /// With whom these raced.
-    raced: HashSet<&'a str>,
+#[derive(Clone, Copy, Default)]
+struct Beside {
+    is_any: bool,
+    /// Whether one of these raced.
+    has_raced: bool,
 }
 
-impl<'a> Beside<'a> {
-    fn add(&mut self, engine: &'a Engine, unit: &'a str) {
-        self.units.insert(unit);
-        self.raced.extend(engine.raced_with(unit));
+impl Beside {
+    fn add(&mut self, engine: &Engine, unit: &str) {
+        self.is_any = true;
+        self.has_raced |= engine.has_raced(unit);
     }
 
-    /// Whether this unit raced with none of them. The record of one of the two is enough: the other one can have looked at
-    /// nothing, or miss something for another reason.
-    fn can_have(&self, engine: &Engine, unit: &str) -> bool {
-        !self.raced.contains(unit) && !engine.raced_with(unit).any(|other| self.units.contains(other))
+    /// Whether this unit can run beside them. One that raced runs alone, and not only apart from those with which it raced: it
+    /// can race with any other one too, and with many units that would take a run for each two of them.
+    fn can_have(self, engine: &Engine, unit: &str) -> bool {
+        !self.is_any || !self.has_raced && !engine.has_raced(unit)
     }
 }
 
@@ -919,9 +919,9 @@ impl<'a, 'b> Drive<'a, 'b> {
     }
 
     /// The places in the queue of the units that go in one request, for the first such group that fits. Units of one asker
-    /// go together, but not those with a limit to their time and those without. A unit waits while one runs with which it raced
-    /// in an earlier run ([`crate::reason::Gap::Raced`]), and for nothing else: what does not run holds nobody back, so where
-    /// nothing runs there is always a group. Of two in one group that raced, the second one waits for a later request.
+    /// go together, but not those with a limit to their time and those without. A unit that raced when it ran last
+    /// ([`crate::reason::Gap::Raced`]) waits until nothing runs, and all others wait until it ended. What does not run holds
+    /// nobody back, so where nothing runs there is always a group. In a group such a unit is alone too.
     fn group(&self, fits: impl Fn(usize) -> bool) -> Option<BTreeSet<usize>> {
         let mut running = Beside::default();
         self.open.values().flat_map(|open| &open.units).for_each(|(unit, _)| running.add(self.engine, &unit.unit));
@@ -938,7 +938,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                 let of_one = (&other.asker, other.time_ms.is_some()) == (&unit.asker, unit.time_ms.is_some());
                 other.unit == unit.unit || !is_alone(unit) && !is_alone(other) && of_one
             };
-            let mut with = running.clone();
+            let mut with = running;
             let group = self.queue.iter().enumerate().skip(place).filter(|(_, (other, _))| {
                 let is_one = is_with(other) && with.can_have(self.engine, &other.unit);
                 if is_one {

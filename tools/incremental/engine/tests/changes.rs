@@ -1031,8 +1031,14 @@ fn a_file_that_the_unit_itself_says_it_used_as_a_whole_and_in_part() {
     let run = |name: &str| {
         let asked = vec![got(own("first line", "module"), "a=1")];
         let mut ran = done(name, vec![Asked::Alone(file("module"))]);
-        ran.parts =
-            vec![Part { files: vec!["module".to_owned()], asked, start: false, by: Vec::new(), unless: Vec::new() }];
+        ran.parts = vec![Part {
+            files: vec!["module".to_owned()],
+            asked,
+            start: false,
+            after: Vec::new(),
+            by: Vec::new(),
+            unless: Vec::new(),
+        }];
         ran
     };
     let mut plugin = Closures::new(vec![unit("u")], answer, run);
