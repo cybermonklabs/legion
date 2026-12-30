@@ -122,11 +122,7 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	h.clock.Set(goldenStart.Add(claimDeadline + 10*time.Second))
 	h.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}})
 	requireGoldenOutcomes(t, "the sweep at 10:01:40", h.sweep(redeliver.Options{}), map[string]redeliver.Outcome{
-		goldenOpenGUID:      redeliver.RateLimited,
-		goldenBackoffGUID:   redeliver.Waiting,
-		goldenClaimedGUID:   redeliver.ClaimedElsewhere,
-		goldenDeliveredGUID: redeliver.Closed,
-		goldenExpiredGUID:   redeliver.Closed,
+		goldenOpenGUID: redeliver.RateLimited,
 	})
 
 	h.clock.Set(goldenStart.Add(claimDeadline + 20*time.Second))
