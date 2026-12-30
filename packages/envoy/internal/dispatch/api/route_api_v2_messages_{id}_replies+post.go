@@ -48,7 +48,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			(&server{Server: apiMoveServer}).rereadMessageReply(arg0, arg1, arg2, arg3, arg4)
 		},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.MessageMissingRefusal, laterPostRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.MessageMissingRefusal, laterPostRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
 			core.MessageInputRefusal, core.MessageInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
 			core.TargetMissingRefusal, core.QuoteAmbiguousRefusal,
 		},
