@@ -350,14 +350,16 @@ func relatedUnreadRowsOf(viewer, seen string) string {
      and ` + refs.StatusCommentAuthorSQL("s.author") + ` and ` + refs.ViewerHidesProjectsSQL(viewer) + `
      and ` + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, seen) + `
      and ` + notHeld
+	picked := `s.search @@ (select string_agg(quote_literal(l.lexeme), ' | ')::tsquery from unnest($1::text[]) l (lexeme))`
 	return `unread as materialized (
   ` + status + `
      and s.search @@ (select h.query from hidden_keys h)
+     and ` + picked + `
   union all
   ` + status + `
      and (select h.keyless from hidden_keys h)
      and not coalesce(s.search @@ (select h.query from hidden_keys h), false)
-     and s.search @@ (select string_agg(quote_literal(l.lexeme), ' | ')::tsquery from unnest($1::text[]) l (lexeme))
+     and ` + picked + `
 )`
 }
 
