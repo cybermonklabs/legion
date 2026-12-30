@@ -76,7 +76,10 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestProofTablesAreLoggedAndNoTableIsUnlogged"]),
+        anchored([
+            "TestAMigrationThatWorksForLongKeepsItsConnection",
+            "TestProofTablesAreLoggedAndNoTableIsUnlogged",
+        ]),
     ],  # keep
     data = [":files_migrations_any"],  # keep
     embed = [":store"],
@@ -98,6 +101,16 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "store_long_migration_test",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(["TestAMigrationThatWorksForLongKeepsItsConnection"]),
     ],
 )
 

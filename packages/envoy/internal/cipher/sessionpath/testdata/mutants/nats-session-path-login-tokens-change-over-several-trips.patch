@@ -1,6 +1,6 @@
 # nats-session-path-login-tokens-change-over-several-trips: a migration of the auth service's own list that asks for one query goes over several trips, and a silent connection keeps the tokens locked between them.
 # package: ./cmd/cipherd/
-# must fail: TestAChangeOfTheTablesKeepsNoSessionOutOnTheAuthServicesDatabase/3-the-tokens-silent-after
+# must fail: TestAChangeOfTheTokensKeepsNoSessionOutOnTheAuthServicesDatabase/3-the-tokens-silent-after
 --- a/packages/envoy/internal/cipher/store/store.go
 +++ b/packages/envoy/internal/cipher/store/store.go
 @@ -246,7 +246,7 @@
