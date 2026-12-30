@@ -5,6 +5,7 @@ A build or test failure stops that job's remaining tests.
 On a split pull request, the other groups continue.
 Only tests that finish have results.
 The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
+Changing either BUILD filename, or another file Gazelle reads, also selects the root Gazelle test.
 A changed changelog entry (`.changes/unreleased/<entry>.yaml`) is the exception if the comparison base's `.github/changelog-packages` names its package and the entry is a regular file before and after the change, where it exists.
 For that path the check runs `//:changelog_fragments_test`, and neither the package's tests nor its module's vets; each other changed path still selects its own package.
 The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
@@ -17,12 +18,16 @@ Keep a small test at that label and add larger coverage under a new label, or fi
 The check reports removed or renamed tests without blocking the change.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
-The separate `Full CI` workflow has one job, not required for merging.
+The first `package-part` job of the required check, or `ci` when the plan has no parts, checks the test inventory against the comparison base.
+A failed inventory check stops that job before its tests.
+The separate `Full CI` workflow is not required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
+It runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft; a later push alone starts no run, so to test a later head, add the `full-ci` label.
+Its first job, `Find an earlier Full CI run`, removes that label (if it cannot, its log warns; remove the label and add it again) and skips `Larger package tests` when an earlier run of the same merge commit of the head and base is still running or has a result, and names that run; if it cannot read the earlier runs, the tests run.
 After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
-On a pull request, download `bazel-bep` from `CI` and `bazel-bep-larger` from `Full CI`.
+On a pull request, download `bazel-bep` from `CI`, and `bazel-bep-larger` from the `Full CI` run whose `Larger package tests` tested that head.
 On a staging push or a push to `main`, after a build that let no test start, `bep.json` holds the build's records.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
@@ -64,7 +69,9 @@ A job killed before it can upload anything has no record.
 An absent artifact or an artifact without `ci-failed-targets.json` means the result is unknown, not an empty failure list.
 
 Version 1 records `producer`, `run_id`, `head_sha` and `base_sha` (null if the job did not find a base).
-For the producer `github-actions`, `run_id` is `<repository>/<run ID>/<attempt>/<job>`; the parts of a push to `main` share it, and the artifact's name tells them apart.
+For the producer `github-actions`, `run_id` is `<repository>/<run ID>/<attempt>/<job><suffix>`.
+The suffix is everything after `bazel-bep` in the artifact name, or empty for `bazel-bep` itself.
+For example, on a push to `main`, the record in `bazel-bep-layout` has a `run_id` that ends in `/main-cache-layout`.
 Readers must match the producer, run and revision and reject versions they do not know.
 The reader rejects a stream whose Bazel `COMMIT_SHA` metadata disagrees with `head_sha`.
 `command` identifies `build` or `test`, or is null if that command did not start.

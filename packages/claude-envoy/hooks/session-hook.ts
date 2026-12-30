@@ -30,6 +30,8 @@ import {
   sessionAnswersSettled,
 } from "@legion/envoy-client/session-answers"
 import {
+  handedConfigFile,
+  type SessionConfigFile,
   sessionConfigFile,
   sessionDispatchSettings,
   sessionDispatchUrl,
@@ -150,7 +152,15 @@ function nameRefresher(pid: number): void {
   writeAnswersTiming({})
 }
 
-const DISPATCH_HOST_LINE = "export DISPATCH_HOST=claude"
+function agentShellVariables(chosen: SessionConfigFile): {
+  readonly DISPATCH_HOST: "claude"
+  readonly ENVOY_CONFIG_FILE?: string
+} {
+  return chosen.path === null
+    ? { DISPATCH_HOST: "claude" }
+    : { DISPATCH_HOST: "claude", ENVOY_CONFIG_FILE: chosen.path }
+}
+
 const JJ_CONFIG_EXPORT = "export JJ_CONFIG="
 
 function singleQuoted(value: string): string {
@@ -204,6 +214,7 @@ async function keepSources(
           claudeSession: input.session_id,
           configDir: dirname(dirname(dirname(transcript))),
           kept,
+          inPane: process.env["LEGION_CLAUDE_BRIDGE_SESSION"] === input.session_id,
           launch: () => commandLine(process.ppid),
           previous,
           readUntil: performance.now() + SOURCES_READ_MS,
@@ -236,9 +247,10 @@ async function openAsks(raw: unknown): Promise<void> {
   const envFile = process.env["CLAUDE_ENV_FILE"]
   const chosen = sessionConfigFile(HOST, process.env)
   if (envFile) {
-    appendOnce(envFile, DISPATCH_HOST_LINE)
-    if (chosen.path !== null) {
-      appendOnce(envFile, `export ENVOY_CONFIG_FILE=${singleQuoted(chosen.path)}`)
+    const shell = agentShellVariables(chosen)
+    appendOnce(envFile, `export DISPATCH_HOST=${shell.DISPATCH_HOST}`)
+    if (shell.ENVOY_CONFIG_FILE !== undefined) {
+      appendOnce(envFile, `export ENVOY_CONFIG_FILE=${singleQuoted(shell.ENVOY_CONFIG_FILE)}`)
     }
     const stateDir = process.env["LEGION_STATE_DIR"]
     if (stateDir) {
@@ -321,6 +333,35 @@ async function dispatchFirst(raw: unknown): Promise<void> {
         additionalContext: readDispatchFirstContext(
           dispatchFirstSkillFile(join(pluginRoot, "skills")),
         ),
+      },
+    }),
+  )
+}
+
+const NoNativeAskInput = z.object({
+  tool_name: z.string(),
+  session_id: z.string().optional(),
+  cwd: z.string().optional(),
+})
+
+async function noNativeAsk(raw: unknown): Promise<void> {
+  const input = NoNativeAskInput.parse(raw)
+  if (input.tool_name !== "AskUserQuestion") return
+  const shell = { ...process.env, ...agentShellVariables(sessionConfigFile(HOST, process.env)) }
+  const file = handedConfigFile(shell) ?? sessionConfigFile(HOST, shell)
+  const { dispatch } = await sessionDispatchSettings(file, shell, {
+    cwd: input.cwd ?? process.cwd(),
+    session: input.session_id,
+    tokenFiles: true,
+  })
+  if (!dispatch.enabled) return
+  process.stdout.write(
+    JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason:
+          "AskUserQuestion is off because Dispatch is on in this directory: ask the person with `dispatch ask` instead. If `dispatch ask` says Dispatch is off, ask the person in your reply.",
       },
     }),
   )
@@ -647,17 +688,20 @@ if (mode === "answers-refresh") {
   if (
     mode !== "open-asks" &&
     mode !== "dispatch-first" &&
+    mode !== "no-native-ask" &&
     mode !== "answers" &&
     mode !== "stop-open-asks"
   ) {
     throw new Error(
-      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, and stop-open-asks at a turn's end`,
+      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, no-native-ask before an AskUserQuestion call, and stop-open-asks at a turn's end`,
     )
   }
   const text = await Bun.stdin.text()
   if (mode === "answers") await answers(text)
   if (mode === "dispatch-first") {
     await dispatchFirst(JSON.parse(text))
+  } else if (mode === "no-native-ask") {
+    await noNativeAsk(JSON.parse(text))
   } else {
     if (mode === "stop-open-asks") await stopOpenAsks(text)
     else await openAsks(JSON.parse(text))

@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
@@ -55,6 +56,17 @@ func requireDepartures(t *testing.T, r *stagingRig, verdict mergebot.StagingVerd
 	}
 }
 
+func requireDeparturesName(t *testing.T, r *stagingRig, want map[int][]int) {
+	t.Helper()
+	got := map[int][]int{}
+	for _, l := range recoveryLeft(t, r) {
+		got[l.Number] = l.Named
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the departures name %#v, want %#v", got, want)
+	}
+}
+
 func requireLeft(t *testing.T, r *stagingRig, verdict mergebot.StagingVerdict, reason, test string, numbers ...int) {
 	t.Helper()
 	var want []stagingDeparture
@@ -104,6 +116,7 @@ func namedMiddleLayerLeavesFirst(t *testing.T) {
 	r.step(t)
 	requireDepartures(t, r, mergebot.StagingLeaves,
 		stagingDeparture{2, mergebot.LeftOwnFailure, "//pkg:x_test", true}, stagingDeparture{3, mergebot.LeftLayerBelow, "#2", false})
+	requireDeparturesName(t, r, map[int][]int{2: nil, 3: {2}})
 	r.g.jobs[200] = greenStagingJobs()
 	r.step(t)
 	all := r.all(t)
@@ -121,6 +134,7 @@ func TestMergeBotStackALayerAboveAConflictLeavesWithIt(t *testing.T) {
 	r.step(t)
 	requireDepartures(t, r, mergebot.StagingConflict,
 		stagingDeparture{2, mergebot.LeftConflict, "pkg/x.go", true}, stagingDeparture{3, mergebot.LeftLayerBelow, "#2", false})
+	requireDeparturesName(t, r, map[int][]int{2: nil, 3: {2}})
 }
 
 func stagedNumbers(s mergebot.Staging) []int {

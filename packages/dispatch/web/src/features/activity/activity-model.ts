@@ -23,6 +23,27 @@ function localDate(key: string): Date {
   return new Date(year ?? 1970, (month ?? 1) - 1, day ?? 1);
 }
 
+function calendarDate(key: string): Date {
+  const [year, month, day] = key.split("-").map(Number);
+  const date = new Date(0);
+  date.setUTCFullYear(year ?? 1970, (month ?? 1) - 1, day ?? 1);
+  return date;
+}
+
+const day = new Intl.DateTimeFormat(undefined, {
+  day: "numeric",
+  month: "long",
+  weekday: "long",
+  timeZone: "UTC",
+});
+const dayOfAnotherYear = new Intl.DateTimeFormat(undefined, {
+  day: "numeric",
+  month: "long",
+  weekday: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
 export function dayLabel(date: string, today: string): string {
   if (date === today) return "Today";
 
@@ -31,12 +52,7 @@ export function dayLabel(date: string, today: string): string {
   if (date === dateKey(yesterday.toISOString())) return "Yesterday";
 
   const sameYear = date.slice(0, 4) === today.slice(0, 4);
-  return new Intl.DateTimeFormat(undefined, {
-    day: "numeric",
-    month: "long",
-    weekday: "long",
-    ...(sameYear ? {} : { year: "numeric" }),
-  }).format(localDate(date));
+  return (sameYear ? day : dayOfAnotherYear).format(calendarDate(date));
 }
 
 function sameActor(left: Actor, right: Actor): boolean {
@@ -202,10 +218,10 @@ function describe(
           : `queued a comment mention for ${event.payload.target}, which ${queuedWait}`;
       }
       if (event.payload.duplicate === true) {
-        return `already delivered a comment mention to ${event.payload.target}`;
+        return `already sent a comment mention to ${event.payload.target}`;
       }
       if (event.payload.state !== "failed") {
-        return `delivered a comment mention to ${event.payload.target}`;
+        return `sent a comment mention to ${event.payload.target}`;
       }
       return event.payload.error === DELETED_POST_DELIVERY_ERROR
         ? `the post's delete ended a comment mention to ${event.payload.target}`
@@ -282,7 +298,7 @@ function describe(
           : `queued a message for ${target}, which ${queuedWait}`;
       }
       if (event.payload.state !== "failed") {
-        return "delivered a message";
+        return `sent a message to ${target}`;
       }
       return event.payload.error === DELETED_POST_DELIVERY_ERROR
         ? `the post's delete ended a message to ${target}`

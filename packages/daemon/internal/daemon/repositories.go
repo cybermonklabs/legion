@@ -626,7 +626,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	}()
 	defer func() { <-issuesDone }()
 	retry := w.reads().retry
-	var reread, recovery, live, follow, listedWrites retrying
+	var reread, recovery, live, follow, listedWrites, reclaim retrying
 	liveFailed := false
 	for {
 		now := clockNow()
@@ -638,13 +638,14 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		owed := w.followReasons()
 		follow.stand(len(owed) != 0, now, retry)
 		listedWrites.stand(w.owesListedWrites(), now, retry)
+		reclaim.stand(w.owesRecoveryReclaim(), now, retry)
 		recoverAt, cut := recovery.due, false
 		if left, due := w.recoveryHoldLeft(); due && !recoverAt.IsZero() && now.Add(left).Before(recoverAt) {
 			recoverAt, cut = now.Add(left), true
 		}
 		heldAt := w.heldDue()
 		var next time.Time
-		for _, at := range []time.Time{reread.due, recoverAt, live.due, heldAt, follow.due, listedWrites.due} {
+		for _, at := range []time.Time{reread.due, recoverAt, live.due, heldAt, follow.due, listedWrites.due, reclaim.due} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}
@@ -704,6 +705,12 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 			if isDue(listedWrites.due, now) {
 				w.retryListedWritesOnce(ctx)
 				listedWrites.ran(retry)
+			}
+			if isDue(reclaim.due, now) {
+				w.log.Info("workflow: copying again what a Dispatch recovery generation still holds into its base tables",
+					"waited", reclaim.wait.String())
+				w.retryRecoveryReclaimOnce(ctx)
+				reclaim.ran(retry)
 			}
 		}
 		if armed != nil {
@@ -835,14 +842,14 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	}
 	names := slices.Sorted(maps.Keys(repos))
 	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-	defer cancel()
 	issues, err := w.dispatch.ListIssues(attempt, w.dispatchProject, nil)
+	cancel()
 	var deferred []dispatch.IssueSummary
 	scopedOn := map[string]string{}
 	var refused []string
 	if err == nil {
 		scope := recoveredOn(repos, silenced, issues)
-		refused, _, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
+		refused, _, err = w.reconcileListingWithOptions(ctx, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 			repo, in := scope(records, summary)
 			if !in {
 				return false
@@ -853,7 +860,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 				return false
 			}
 			return true
-		}, false, nil)
+		}, listingOptions{repositoryRecovery: true})
 	}
 	if err != nil {
 		w.putBackSilenced(taken)
@@ -874,9 +881,12 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 		w.log.Info("workflow: the recovery's listing was older than an issue fact the daemon applied for these issues, so they stay in the scope of its next pass",
 			"issues", refused)
 	}
+	attempt, cancel = context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancel()
 	w.deferUnreadIssues(ctx, attempt, deferred)
 	answered, told, dropped := w.settleRecovery(names, waits, marks)
 	held := w.admission != nil && w.admission.Held()
+	defer w.reclaimRecoveryOrOweIt(ctx)
 	heldBack := false
 	if waiting := waitingLetGo(dropped); len(waiting) != 0 {
 		if held && !w.heldPastBound() {

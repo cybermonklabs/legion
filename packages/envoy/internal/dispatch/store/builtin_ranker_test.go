@@ -83,8 +83,13 @@ func TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch(t *testing.T) {
 					ranking.Ranker(), ranking.Reason(), err, serverOffersNoTextsearch)
 			}
 			built, err := store.BuildSearchIndexes(ctx)
-			if want := []string{"search_items_kind_written_at", "search_items_search"}; err != nil || !slices.Equal(built, want) {
-				t.Errorf("BuildSearchIndexes built %q, %v; want %q", built, err, want)
+			want := []SearchIndexBuildResult{
+				{Name: "search_items_kind_written_at", Outcome: SearchIndexBuilt},
+				{Name: SearchAuthorIndex, Outcome: SearchIndexBuilt},
+				{Name: "search_items_search", Outcome: SearchIndexBuilt},
+			}
+			if err != nil || !slices.Equal(built, want) {
+				t.Errorf("BuildSearchIndexes built %+v, %v; want the indexes that are no bm25 index, %+v", built, err, want)
 			}
 			requireSearchIndexesReady(t, store, true, "with the indexes of the built-in ranking built")
 			applications := appliedMigrations(t, store)
@@ -118,12 +123,13 @@ func TestEachBaselineChosenAloneRunsWithoutPgTextsearch(t *testing.T) {
 			t.Parallel()
 			store := openEmptyTestStore(t)
 			requireServerWithoutTextsearch(t, store)
+			runs := countBaselineRuns(store)
 			applied, err := store.MigrateVersions(context.Background(), nil, chosen)
 			if err != nil {
 				t.Fatalf("run the baseline and the versions it covers on a server without pg_textsearch: %v", err)
 			}
-			if !slices.Contains(applied, migration.Version) {
-				t.Errorf("the run applied %d versions, and not the baseline", len(applied))
+			if *runs != 1 || !slices.Contains(applied, migration.Version) {
+				t.Errorf("the run applied %d versions and ran a baseline %d times; want %s among them, and one run", len(applied), *runs, migration.Name)
 			}
 		})
 	}

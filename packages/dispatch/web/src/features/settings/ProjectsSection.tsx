@@ -120,8 +120,8 @@ export function ProjectsSection(): ReactNode {
               ) : (
                 projects.data.map((candidate) => (
                   <TableRow key={candidate.key}>
-                    <TableCell mono tone="primary">
-                      {candidate.key}
+                    <TableCell tone="primary">
+                      <code className="font-mono">{candidate.key}</code>
                     </TableCell>
                     <TableCell tone="secondary">{candidate.name}</TableCell>
                     <TableCell>

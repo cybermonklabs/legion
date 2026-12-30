@@ -403,8 +403,8 @@ type loopSeedExportFlags struct {
 }
 
 func (f *loopSeedExportFlags) register(fs *flag.FlagSet) {
-	fs.StringVar(&f.plan, "plan", "", "the plan the seed was written from (loopseed.plan.json)")
-	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the database public.loadtest_loop_ids was written to, with no password in it")
+	fs.StringVar(&f.plan, "plan", "", "the plan the seed was written from (loopseed.plan.json; required)")
+	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the database public.loadtest_loop_ids was written to, with no password in it (required, or -pg-file)")
 	fs.StringVar(&f.pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.StringVar(&f.out, "out", "", "the loop seed's path (default $LOADTEST_ROOT/"+loopSeedFileName+")")
 	fs.IntVar(&f.threads, "threads-per-proposal", loopThreadSample, "open and resolved thread ids recorded per proposal")
@@ -430,7 +430,7 @@ func (f *loopSeedExportFlags) resolve() error {
 }
 
 func runLoopSeedExport(args []string) error {
-	fs := flag.NewFlagSet("loop-seed-export", flag.ExitOnError)
+	fs := newCommandFlagSet("loop-seed-export", flag.ExitOnError)
 	var f loopSeedExportFlags
 	f.register(fs)
 	if err := parseArgs(fs, args); err != nil {
