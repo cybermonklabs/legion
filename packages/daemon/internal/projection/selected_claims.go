@@ -21,6 +21,14 @@ func SelectedClaimStates(issue string, rows []record.PhaseRow, runs []record.Pro
 	return states
 }
 
+// ShowsUnrecorded tells whether the state shows an issue as unrecorded: the project records no such issue,
+// and a claim other than the project controller's is on it.
+func ShowsUnrecorded(recorded bool, claims []*supervise.Claim) bool {
+	return !recorded && slices.ContainsFunc(claims, func(c *supervise.Claim) bool {
+		return !claim.IsController(c.Role, c.Issue, c.Tree)
+	})
+}
+
 func selectIssueClaims(issue string, rows []record.PhaseRow, runs []record.ProjectedRun, claims []*supervise.Claim, project string) listedIssue {
 	byToken := make(map[claim.Token]*supervise.Claim, len(claims))
 	for _, c := range claims {
