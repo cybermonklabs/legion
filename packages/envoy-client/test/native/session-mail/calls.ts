@@ -16,7 +16,7 @@ import {
 import { listBase } from "./base";
 import type { Ledger } from "./ledger";
 import { Lists } from "./lists";
-import { Mailbox } from "./mailbox";
+import { Mailbox, PAGE_WAIT_MS } from "./mailbox";
 import type { Call, Connection, Verb } from "./types";
 import type { ServiceView } from "./view";
 import { readable, scopeOf } from "./wire";
@@ -95,18 +95,24 @@ export class Calls {
     const { current, floor } = this.ledger.view(session);
     const highest = floor > state.log.last ? floor : state.log.last;
     const basis = listBase(state, session, request.base, current, highest, clock.now());
+    if (basis.look?.isEmpty === false) state.emptyLooks.delete(basis.look.at);
+    else if (basis.look !== undefined && !state.emptyLooks.has(basis.look.at))
+      state.emptyLooks.set(basis.look.at, clock.now());
     if (basis.unavailable) return unavailable();
     const { base, tooHigh: isTooHigh } = basis;
     const change = { ...request, base };
     const { start, whole, presence } = change;
     if (start && presence?.session_id !== session) return fail({ code: "bad_request" });
-    if (start && !this.ledger.state.settings.canWritePresence) return unavailable();
     const owesGap = ({ record }: Pick<ServiceView, "record">) =>
       start && !whole && isTooHigh && !record.gaps.some(({ kind }) => kind === "lost");
     const isAdmitted = this.ledger.discover(
       session,
       { named: basis.named, baseLoss: basis.lost },
-      (view) => view.canNote || !(owesGap(view) || this.lists.needsGap(session, change, view))
+      (view) => {
+        const { isStored, needsGap } = this.lists.plan(session, change, view);
+        const isPresent = !(start && isStored) || state.settings.canWritePresence;
+        return isPresent && (view.canNote || !(owesGap(view) || needsGap));
+      }
     );
     if (!isAdmitted) return unavailable();
     if (owesGap(this.ledger.view(session))) this.ledger.note(session, { open_start: true });
@@ -119,7 +125,7 @@ export class Calls {
     );
     if ("code" in answer) return fail(answer);
     this.ledger.refresh(session);
-    if (start && presence !== undefined)
+    if (start && presence !== undefined && answer.status === "stored")
       this.ledger
         .presences(session)
         .set(presence.client_instance_id, { presence, at: this.ledger.clock.now() });
@@ -165,7 +171,7 @@ export class Calls {
       gaps: this.ledger.record(session).gaps,
       given_again: [],
       copies: [],
-      retry_after_ms: 1_000,
+      retry_after_ms: PAGE_WAIT_MS,
       gaps_full: true,
     };
   }

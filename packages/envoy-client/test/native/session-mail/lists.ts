@@ -1,134 +1,35 @@
-import { topicForms } from "@legion/contracts";
 import type {
   CanonicalScope,
   SessionCallRefusal,
   SessionListChange,
   SessionListResult,
   SessionMailPageGap,
-  SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
-import { taskSubagentOwner } from "../../../src/task-subagent-address";
 import { cameBack, lacksOf } from "./lacks";
 import type { Ledger } from "./ledger";
-import { listBasis, type ServiceView } from "./view";
+import { isFirstAfterMove, type OldPath, oldPathOf } from "./moves";
+import { judgeTopics, type Topics } from "./topics";
+import { listBasis, noList, type ServiceView } from "./view";
 
 const bytes = new TextEncoder();
 const TRY_AGAIN: SessionCallRefusal = { code: "unavailable", retry_after_ms: 1_000 };
-
-interface Topics {
-  readonly topics: string[];
-  readonly taken: Map<string, readonly string[]>;
-  readonly waiting: Map<string, number>;
-  readonly refused: SessionTopicRefusal[];
-  readonly later: string[];
-  readonly gaps: number[];
-  wait: number;
-}
 
 type Decision =
   | {
       readonly answer: SessionListResult | SessionCallRefusal;
       readonly topics?: undefined;
+      readonly old?: undefined;
       readonly isGapDue?: undefined;
     }
-  | { readonly topics: Topics; readonly isGapDue: boolean; readonly answer?: undefined };
-
-const AGENT = "notifications.agent.";
-
-function isOwnName(session: string, topic: string): boolean {
-  return topicForms(topic)
-    .filter((form) => form.startsWith(AGENT))
-    .map((form) => form.slice(AGENT.length))
-    .some((address) => address === session || taskSubagentOwner(address) === session);
-}
+  | {
+      readonly topics: Topics;
+      readonly isGapDue: boolean;
+      readonly old?: OldPath;
+      readonly answer?: undefined;
+    };
 
 export class Lists {
   constructor(readonly ledger: Ledger) {}
-
-  #reason(session: string, topic: string): SessionTopicRefusal | "own" | undefined {
-    const tokens = topic.split(".");
-    if (isOwnName(session, topic)) return "own";
-    if (
-      /\s|\p{Cc}/u.test(topic) ||
-      tokens.some(
-        (token, i) =>
-          token === "" ||
-          (token.includes(">") && (token !== ">" || i !== tokens.length - 1)) ||
-          (token.includes("*") && token !== "*")
-      )
-    )
-      return { topic, reason: "not_a_topic" };
-    const [project = "", name = "*"] = tokens.slice(2);
-    if (topic.startsWith(AGENT) && !["*", ">"].includes(project === "*" ? name : project))
-      return { topic, reason: "name_of_another_session" };
-    if (topic.startsWith("notifications.role.") || topic.startsWith("notifications.envoy."))
-      return { topic, reason: "private_lane" };
-    const rule = this.ledger.state.topicRules.get(topic);
-    return rule !== undefined && "refused" in rule
-      ? {
-          topic,
-          reason: rule.refused,
-          ...(rule.instead === undefined ? {} : { instead: rule.instead }),
-        }
-      : undefined;
-  }
-
-  #topics(
-    session: string,
-    change: SessionListChange,
-    { current, takenOff }: ServiceView,
-    { isNone, isNew }: { readonly isNone: boolean; readonly isNew: boolean }
-  ): Topics | SessionCallRefusal {
-    const topics = (isNone ? [] : [...(current?.list.topics ?? [])]).filter(
-      (topic) => !change.remove.includes(topic)
-    );
-    const taken = new Map(takenOff);
-    const touched = [...change.saved, ...change.add, ...change.remove];
-    for (const [reason, names] of taken) {
-      const left = names.filter((topic) => !touched.includes(topic));
-      if (left.length === 0) taken.delete(reason);
-      else taken.set(reason, left);
-    }
-    const waiting = new Map(
-      [...(current?.waiting ?? [])].filter(([topic]) => !change.whole || change.add.includes(topic))
-    );
-    for (const topic of change.remove) waiting.delete(topic);
-    const result: Topics = { topics, taken, waiting, refused: [], later: [], gaps: [], wait: 0 };
-    for (const topic of change.add) {
-      const reason = this.#reason(session, topic);
-      if (reason === "own") continue;
-      if (reason !== undefined) {
-        result.refused.push(reason);
-        const existing = topics.indexOf(topic);
-        if (existing !== -1) topics.splice(existing, 1);
-        continue;
-      }
-      const rule = this.ledger.state.topicRules.get(topic);
-      if (rule !== undefined && "later" in rule) {
-        result.later.push(topic);
-        result.wait = Math.max(result.wait, rule.later);
-        if (change.whole && !isNew && !waiting.has(topic))
-          waiting.set(topic, this.ledger.clock.now());
-        continue;
-      }
-      if (!topics.includes(topic)) {
-        const names = [...topics, topic, ...[...taken.values()].flat()];
-        const size = bytes.encode(JSON.stringify(names)).length;
-        if (size > 64_000) {
-          if (!change.whole) return { code: "list_too_large" };
-          result.refused.push({ topic, reason: "list_full" });
-          continue;
-        }
-        topics.push(topic);
-      }
-      const since = waiting.get(topic);
-      if (since !== undefined) {
-        result.gaps.push(since);
-        waiting.delete(topic);
-      }
-    }
-    return result;
-  }
 
   #decide(session: string, change: SessionListChange, view: ServiceView): Decision {
     if (
@@ -140,8 +41,16 @@ export class Lists {
       return { answer: { code: "list_too_large" } };
     const { current } = view;
     if (view.isLacking) return { answer: TRY_AGAIN };
-    const basis = listBasis(view, change);
-    if (basis.isNone && !change.whole) return { answer: { status: "no_list" } };
+    const { state, clock } = this.ledger;
+    const isFirst = isFirstAfterMove(state, session, view.record, change);
+    if (isFirst && !state.settings.canReadMoves) return { answer: TRY_AGAIN };
+    const basis = { ...listBasis(view, change, isFirst), isFirst };
+    const none = noList(state, session, clock.now());
+    const isAnswer =
+      change.whole &&
+      change.last_write === none.last_write &&
+      change.came_by === (none.came_by ?? null);
+    if (basis.isNone && !isAnswer) return { answer: none };
     if (
       !basis.isNone &&
       current !== undefined &&
@@ -150,13 +59,18 @@ export class Lists {
         change.base.write !== current.list.write)
     )
       return { answer: { status: "changed", list: current.list, context_id: current.context } };
-    const topics = this.#topics(session, change, view, basis);
-    return "code" in topics ? { answer: topics } : { topics, isGapDue: basis.isGapDue };
+    const old = oldPathOf(state, session, change);
+    const topics = judgeTopics(this.ledger, session, change, view, basis, old?.topics ?? []);
+    return "code" in topics ? { answer: topics } : { topics, isGapDue: basis.isGapDue, old };
   }
 
-  needsGap(session: string, change: SessionListChange, view: ServiceView): boolean {
+  /** @internal Whether the call would store its list, and whether that needs a gap. */
+  plan(session: string, change: SessionListChange, view: ServiceView) {
     const { topics, isGapDue } = this.#decide(session, change, view);
-    return isGapDue === true || (topics?.gaps.length ?? 0) > 0;
+    return {
+      isStored: topics !== undefined,
+      needsGap: isGapDue === true || (topics?.gaps.length ?? 0) > 0,
+    };
   }
 
   change(
@@ -168,16 +82,13 @@ export class Lists {
   ): SessionListResult | SessionCallRefusal {
     const view = this.ledger.view(session);
     const { current } = view;
-    const { answer, topics: result, isGapDue } = this.#decide(session, change, view);
+    const { answer, topics: result, isGapDue, old } = this.#decide(session, change, view);
     if (result === undefined) {
       if (!("status" in answer) || (answer.status !== "changed" && answer.status !== "no_list"))
         return answer;
-      const lacks = current === undefined ? {} : lacksOf(current, scope, change.base);
-      const came_by = this.ledger.state.cameBy.get(session);
       return {
         ...answer,
-        ...lacks,
-        ...(answer.status === "no_list" && came_by !== undefined ? { came_by } : {}),
+        ...(current === undefined ? {} : lacksOf(current, scope, change.base)),
       };
     }
     if ((isGapDue || result.gaps.length > 0) && !view.canNote) return TRY_AGAIN;
@@ -208,11 +119,13 @@ export class Lists {
     if (change.start) record.stated_records_id = this.ledger.state.records.id;
     delete record.whole_wanted;
     delete record.first_list_open;
+    record.place_set_for = written.list.came_by;
     return {
       status: "stored",
       list: written.list,
-      added: [],
+      added: result.added,
       refused: result.refused,
+      ...(old === undefined ? {} : { path_change_saved: old.word }),
       ...(gap === undefined && baseGap === undefined ? {} : { gap: gap ?? baseGap }),
       ...(result.later.length === 0
         ? {}
@@ -227,10 +140,10 @@ export class Lists {
     };
   }
 
-  /** @internal False where the service has to try again. While the log takes no list a closed topic stays, and nothing waits. */
+  /** @internal False where the service has to try again: a topic is closed, and no list without it can go in now. */
   takeOff(session: string): boolean {
-    const { current: entry, isLogClosed } = this.ledger.view(session);
-    if (entry === undefined || entry.ended || isLogClosed) return true;
+    const { current: entry } = this.ledger.view(session);
+    if (entry === undefined || entry.ended) return true;
     const taken_off = new Map(entry.list.taken_off);
     const topics = entry.list.topics.filter((topic) => {
       const rule = this.ledger.state.topicRules.get(topic);

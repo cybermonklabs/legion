@@ -30,6 +30,8 @@ interface PendingLook {
   readonly reader: Reader;
   readonly now: number;
   readonly answer: ServiceAnswer;
+  /** @internal The call waits, and nothing but a list that goes back into the log explains it. */
+  readonly isWaitingForList: boolean;
   readonly lostBase?: SessionListBase;
 }
 
@@ -42,8 +44,8 @@ const highest = (...numbers: readonly bigint[]) =>
   numbers.reduce((high, number) => (number > high ? number : high), 0n);
 
 /** @internal No list goes into the log below a number that somebody knows. While one has to go in again and the log is below that,
- * every call waits. The stores show it, and a heartbeat or a read that waits says it. A `list` waits for more than that, and finds
- * nothing before fan-out has its place. */
+ * every call waits. The stores show it, and a heartbeat or a read that waits says it, but for a heartbeat that waits to take a closed
+ * topic off. A `list` waits for more than that, and finds nothing before fan-out has its place. */
 export class PendingWrites {
   numbers: PendingNumbers = {};
   /** @internal A heartbeat or a read has waited since a store or the time last changed, so a list goes back into the log. `floor` says
@@ -55,23 +57,27 @@ export class PendingWrites {
   }
 
   /** @internal True where a call says that no list is there while one goes back into the log. */
-  denies(event: ServiceOrderEvent, answer: ServiceAnswer, hasGoneIn: boolean): boolean {
+  denies(
+    event: ServiceOrderEvent,
+    answer: ServiceAnswer,
+    isWaitingForList: boolean,
+    hasGoneIn: boolean
+  ): boolean {
     const isDenied = this.#isWritingBack && answer.absent && event.kind !== "heartbeat";
     const isKept = "program" in event || KEEPS_WRITE_BACK.includes(event.kind);
     if (hasGoneIn || answer.gives || !isKept) this.#isWritingBack = false;
-    else if (answer.waits && !answer.isFull && !isListCall(event)) this.#isWritingBack = true;
+    else if (isWaitingForList && !isListCall(event)) this.#isWritingBack = true;
     return isDenied;
   }
 
   observe(look: PendingLook): string | undefined {
-    const { event, before, after, reader, now, answer, lostBase } = look;
+    const { event, before, after, reader, now, answer, isWaitingForList, lostBase } = look;
     const { log, records } = before;
     const record = recordOf(before, now);
     if (record === undefined && records.sessions.has(SESSION)) this.numbers = {};
     const isPlaced = reader.read.log_id === log.id;
-    const { logged, copy, isGone, isPassed } = inForce(before, reader, now);
+    const { logged, copy, isLacking } = inForce(before, reader, now);
     const lists = [logged, copy, reader.row];
-    const isLacking = isGone || isPassed;
     const numberOf = (list: StoredList | undefined) =>
       list?.list.log_id === log.id ? list.log_seq : 0n;
     const aboveOf = (one: Partial<Above> | undefined) =>
@@ -89,7 +95,7 @@ export class PendingWrites {
     const isFound = isListCall(event)
       ? isPlaced && isLacking
       : "program" in event &&
-        (isLacking || (answer.waits && !answer.isFull && lists.some((list) => list !== undefined)));
+        (isLacking || (isWaitingForList && lists.some((list) => list !== undefined)));
     const above = highest(place, aboveOf(this.numbers.lost), ...lists.map(numberOf));
     if (isFound && log.last < above)
       this.numbers = { ...this.numbers, floor: higher(log.id, above, this.numbers.floor) };

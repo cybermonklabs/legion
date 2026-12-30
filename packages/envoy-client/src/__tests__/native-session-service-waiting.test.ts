@@ -5,6 +5,7 @@ import {
   bench,
   C,
   HOUR,
+  noList,
   openLost,
   SESSION,
   TRY_AGAIN,
@@ -102,5 +103,5 @@ test("a list that ends by its age while it waits is absent only once the log has
   expect(await program.list()).toEqual(TRY_AGAIN);
   service.growLog(2n);
   expect(await program.known()).toMatchObject({ list_seq: null, list_read: false });
-  expect(await program.list()).toEqual({ status: "no_list" });
+  expect(await program.list()).toEqual(noList(null));
 });
