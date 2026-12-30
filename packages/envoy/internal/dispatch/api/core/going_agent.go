@@ -481,7 +481,7 @@ func (a *AgentListener) keptToolNames(ctx context.Context, req agentwire.StepReq
 	if refusal != nil {
 		return req.Body, nil
 	}
-	seen, mentioned, err := a.S.namesSeen(ctx, caller.Actor, named)
+	seen, _, err := a.S.namesSeen(ctx, caller.Actor, named)
 	if err != nil {
 		return nil, goingWorkerError(agentwire.CallStep, req.Run, err)
 	}
@@ -490,11 +490,6 @@ func (a *AgentListener) keptToolNames(ctx context.Context, req agentwire.StepReq
 	}
 	if body[goingReadNames], err = json.Marshal(goingNamesList(seen)); err != nil {
 		return nil, goingAgentFailed(agentwire.CallStep, err)
-	}
-	if len(mentioned) != 0 {
-		if body[goingMentionedNames], err = json.Marshal(goingNamesList(mentioned)); err != nil {
-			return nil, goingAgentFailed(agentwire.CallStep, err)
-		}
 	}
 	kept, err := json.Marshal(body)
 	if err != nil {

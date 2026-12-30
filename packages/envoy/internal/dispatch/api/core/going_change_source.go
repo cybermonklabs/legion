@@ -53,7 +53,7 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	case answer.Status != http.StatusOK || answer.Cut:
 		return false, goingAgentRefusal(agentwire.CodeCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
 	}
-	if err := w.noteRead(ctx, caller.Actor, path, query.Encode()+"\n"+string(answer.Body)); err != nil {
+	if err := w.noteRead(ctx, caller.Actor, path, query, answer.Body); err != nil {
 		return false, err
 	}
 	if err := json.Unmarshal(answer.Body, into); err != nil {
@@ -62,11 +62,16 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	return true, nil
 }
 
-func (w *changeWork) noteRead(ctx context.Context, reader model.Actor, path, read string) error {
-	seen, mentioned, err := w.a.S.namesSeen(ctx, reader, goingNamesIn(read))
+func (w *changeWork) noteRead(ctx context.Context, reader model.Actor, path string, query url.Values, answer []byte) error {
+	answered := goingNamesIn(string(answer))
+	seen, mentioned, err := w.a.S.namesSeen(ctx, reader, append(goingNamesIn(query.Encode()), answered...))
 	if err != nil {
 		return err
 	}
+	mentioned = slices.DeleteFunc(mentioned, func(name string) bool {
+		_, found := slices.BinarySearch(answered, name)
+		return !found
+	})
 	w.reading.Lock()
 	defer w.reading.Unlock()
 	w.unkept = append(append(w.unkept, goingNamesIn(path)...), seen...)
