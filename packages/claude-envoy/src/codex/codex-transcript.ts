@@ -5,6 +5,7 @@ import { basename } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   type AgentStreamDeliveredMessage,
+  type AgentStreamEventKind,
   type AgentStreamSubagentState,
   agentStreamCardOrigin,
   PICTURE_PLACEHOLDER,
@@ -63,6 +64,7 @@ export type CodexTranscriptEvent =
       readonly id: string
       readonly origin: string
       readonly content?: string
+      readonly eventKind?: AgentStreamEventKind
       readonly notice?: string
       readonly card?: true
       readonly paths?: readonly string[]
@@ -259,6 +261,18 @@ function contextOrigin(kind: string): string {
       return "Codex compaction"
     default:
       return "Codex context"
+  }
+}
+
+function contextKind(origin: string): AgentStreamEventKind | undefined {
+  switch (origin) {
+    case "Codex compaction":
+      return "compaction"
+    case "Codex shell command":
+    case "Codex agent message":
+      return undefined
+    default:
+      return "notice"
   }
 }
 
@@ -666,7 +680,15 @@ function contextEvents(
     }
     if (words === undefined) return []
     if (holdsPrompt(role, words, kind)) {
-      return [{ at, id: itemId, kind: "event", origin: "Codex instructions changed" }]
+      return [
+        {
+          at,
+          eventKind: "notice",
+          id: itemId,
+          kind: "event",
+          origin: "Codex instructions changed",
+        },
+      ]
     }
     if (role === "developer" && kind !== "generic.turn_aborted") {
       if (
@@ -681,7 +703,7 @@ function contextEvents(
           ? deliveries.context(words)
           : undefined
       return delivered === undefined
-        ? [{ at, content: words, id: itemId, kind: "event", origin }]
+        ? [{ at, content: words, eventKind: "notice", id: itemId, kind: "event", origin }]
         : hookEvents(delivered, itemId, at)
     }
     const origin =
@@ -689,6 +711,7 @@ function contextEvents(
     if (origin === undefined) return []
     named.push(...contextPaths(origin, words))
     const notice = noticeBody(role, kind, words)
+    const eventKind = contextKind(origin)
     return [
       {
         at,
@@ -696,6 +719,7 @@ function contextEvents(
         id: itemId,
         kind: "event",
         origin,
+        ...(eventKind !== undefined && { eventKind }),
         ...(notice !== undefined && { notice }),
       },
     ]
@@ -937,8 +961,19 @@ function lineEvents(
       typeof line["ordinal"] === "number"
         ? `codex-line-${line["ordinal"]}`
         : `codex-${text(line["timestamp"]) ?? "undated"}-${createHash("sha256").update(raw).digest("hex").slice(0, 16)}`)
-  const event = (origin: string, content?: string): CodexTranscriptEvent[] => [
-    { at, id: id(), kind: "event", origin, ...(content === undefined ? {} : { content }) },
+  const event = (
+    origin: string,
+    content?: string,
+    eventKind?: AgentStreamEventKind,
+  ): CodexTranscriptEvent[] => [
+    {
+      at,
+      id: id(),
+      kind: "event",
+      origin,
+      ...(content === undefined ? {} : { content }),
+      ...(eventKind === undefined ? {} : { eventKind }),
+    },
   ]
   const kind = text(payload["type"])
   switch (line["type"]) {
@@ -1010,7 +1045,7 @@ function lineEvents(
     case "inter_agent_communication":
       return event(agentOrigin(payload["author"]), text(payload["content"]))
     case "compacted":
-      return event("Codex compaction", text(payload["message"]))
+      return event("Codex compaction", text(payload["message"]), "compaction")
     case "response_item": {
       if (kind === "message") {
         const kinds = contentKinds(payload)
@@ -1042,13 +1077,14 @@ function lineEvents(
         ]
       }
       if (kind === "compaction" || kind === "compaction_summary" || kind === "context_compaction") {
-        return event("Codex compaction")
+        return event("Codex compaction", undefined, "compaction")
       }
       if (kind === "configuration_update") {
         const effort = text(record(payload["reasoning"])?.["effort"])
         return event(
           "Codex configuration update",
           effort === undefined ? undefined : `Reasoning effort: ${effort}`,
+          "notice",
         )
       }
       if (kind === "reasoning") {

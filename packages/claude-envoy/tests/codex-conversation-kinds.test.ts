@@ -580,6 +580,29 @@ test("reloading the plugin replays the same messages, ids, order and senders, th
   }
 })
 
+test("says which rows are notices and which compactions, live and after a reload, and gives no kind to words a person, another agent or an unrecorded sender wrote", () => {
+  const kindOf = (origin: string) =>
+    origin === "Codex compaction"
+      ? "compaction"
+      : origin === "Codex shell command" ||
+          origin.startsWith("Codex agent message") ||
+          origin.startsWith("Envoy message") ||
+          origin.startsWith("sender not recorded")
+        ? null
+        : "notice"
+  for (const frames of [rowFrames(live), rowFrames(restarted.frames)]) {
+    const events = frames.flatMap((frame) =>
+      frame.kind === "message" && frame.message.id.startsWith("e:") ? [frame.message] : [],
+    )
+    const origins = events.map((message) => {
+      const [heading] = message.parts
+      return heading?.type === "text" ? heading.text.slice(0, -1) : ""
+    })
+    expect(events.map((message) => message.eventKind ?? null)).toEqual(origins.map(kindOf))
+    expect(new Set(origins.map(kindOf))).toEqual(new Set(["notice", "compaction", null]))
+  }
+})
+
 // If this test fails because it is brittle, delete it.
 test("publishes the committed browser frames without writing a fixture during a normal run", () => {
   expect(
