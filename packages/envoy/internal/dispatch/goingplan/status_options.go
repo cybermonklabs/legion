@@ -55,8 +55,8 @@ func expandStatusOptions(ctx context.Context, inputs []proposalInput, backend Ba
 			if len(steps) == 0 {
 				return nil, changeError(index, input.tool, errors.New("status planner returned no steps for the named issue"))
 			}
-			if first+len(steps)+len(inputs)-index-1 > maxRows {
-				return nil, changeError(index, input.tool, refusal("status options would give this plan more than %d rows", maxRows))
+			if first+len(steps)+len(inputs)-index-1 > MaxRows {
+				return nil, changeError(index, input.tool, refusal("status options would give this plan more than %d rows", MaxRows))
 			}
 			out, err = addStatusRows(out, steps, needs)
 			if err != nil {
