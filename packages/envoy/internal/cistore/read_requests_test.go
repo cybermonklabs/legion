@@ -727,6 +727,10 @@ func TestAListingKeepsTheCountOfTheCompletionItRepeats(t *testing.T) {
 				_, err := (&Writer{store: r.store}).RecordHeadRuns(t.Context(), at, listing)
 				return err
 			},
+			"a head's suites alone": func(r *missedRig, at contracts.CIHead, listing HeadListing) error {
+				_, err := (&Writer{store: r.store}).RecordHeadEvidence(t.Context(), at, listing.Suites, nil)
+				return err
+			},
 			"a commit's listing": func(r *missedRig, _ contracts.CIHead, listing HeadListing) error {
 				_, err := r.store.RecordListedSuiteHeld(t.Context(), listing.Suites[0])
 				return err
@@ -981,7 +985,7 @@ func TestAWorkflowWithNoJobYetHoldsBackNoKnownFailure(t *testing.T) {
 		if got := r.settle(h); got != 0 {
 			t.Fatalf("while nothing failed the head published %d settlements beside a workflow with no job, want none", got)
 		}
-		if _, err := (&Writer{store: r.store}).RecordStatus(t.Context(), h.status("ci/external", "failure", "2026-11-19T15:37:00Z")); err != nil {
+		if _, err := (&Writer{store: r.store}).RecordHeadEvidence(t.Context(), evidenceHead(h), nil, []contracts.StatusObservation{h.status("ci/external", "failure", "2026-11-19T15:37:00Z")}); err != nil {
 			t.Fatal(err)
 		}
 		r.wantSettled(h, 1, RunCounts{Passed: 1}, "once a commit status failed")

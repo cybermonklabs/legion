@@ -42,11 +42,6 @@ func (w *slowHeadWriter) RecordHeadEvidence(ctx context.Context, head contracts.
 	return w.Writer.RecordHeadEvidence(ctx, head, suites, statuses)
 }
 
-func (w *slowHeadWriter) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
-	w.statuses++
-	return w.Writer.RecordStatus(ctx, observation)
-}
-
 func (h *harness) slowHeads(wait func(ctx context.Context, write int) error) *slowHeadWriter {
 	h.t.Helper()
 	slow := &slowHeadWriter{wait: wait}
