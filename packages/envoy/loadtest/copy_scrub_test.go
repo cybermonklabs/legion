@@ -328,15 +328,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		}
 	}
 	wantPlantedRowsPrivate(t, ctx, database, owned, privateKeys, marker)
-	for _, p := range plantedCols {
-		if p.held == "" {
-			continue
-		}
-		var holding int
-		if err := database.Pool.QueryRow(ctx, fmt.Sprintf("select count(*) from %s t where %s and (%s)", quoteIdent(p.table), owned.privateWhere(p.table, "t", 0), p.held), privateKeys).Scan(&holding); err != nil || holding == 0 {
-			t.Errorf("%s.%s: no private row holds what the test planted there, so the copy would pass without testing it (%s): %v", p.table, p.column, p.held, err)
-		}
-	}
+	wantPlantedHeld(t, ctx, database, owned, privateKeys, plantedCols)
 	if t.Failed() {
 		t.FailNow()
 	}

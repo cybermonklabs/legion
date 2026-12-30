@@ -824,12 +824,8 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 	out = append(out, plantPrivateNodes(t, ctx, database, s, private, keys, issueKey, marker, len(tables))...)
 	out = append(out, plantPrivateCustomRows(t, ctx, database, s, private, keys, issueKey, marker, len(tables))...)
 	byName := map[string]plantedColumn{}
-	byTable := map[string][]plantedColumn{}
 	for _, p := range out {
 		byName[p.table+"."+p.column] = p
-		if p.held != "" {
-			byTable[p.table] = append(byTable[p.table], p)
-		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(fkReasons)) {
 		ref, ok := byName[fkReasons[name]]
@@ -843,6 +839,21 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 	for _, p := range out {
 		if p.held == "" && p.reason == "" {
 			t.Errorf("%s.%s can hold a private project's text, and the test plants nothing there and gives no reason", p.table, p.column)
+		}
+	}
+	wantPlantedHeld(t, ctx, database, s, private, out)
+	return out
+}
+
+// wantPlantedHeld fails for each planted column that no private row holds the marker in, since the
+// copy would pass without testing it. It reads each table once: to find the private rows costs far
+// more than to read one more column of them.
+func wantPlantedHeld(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private []string, planted []plantedColumn) {
+	t.Helper()
+	byTable := map[string][]plantedColumn{}
+	for _, p := range planted {
+		if p.held != "" {
+			byTable[p.table] = append(byTable[p.table], p)
 		}
 	}
 	for _, table := range slices.Sorted(maps.Keys(byTable)) {
@@ -868,7 +879,6 @@ func plantEveryOwnedTable(t *testing.T, ctx context.Context, database *store.Sto
 			}
 		}
 	}
-	return out
 }
 
 func plantPrivateCustomRows(t *testing.T, ctx context.Context, database *store.Store, s *ownedSchema, private, keys []string, issueKey, marker string, n int) []plantedColumn {
@@ -1051,13 +1061,12 @@ func wantPlantedRowsPrivate(t *testing.T, ctx context.Context, database *store.S
 func plantColumn(ctx context.Context, database *store.Store, s *ownedSchema, table string, c ownedColumn, where string, private []string, marker string, forms []markerForm) (markerForm, error) {
 	col := quoteIdent(c.Name)
 	type attempt struct {
-		set  string
-		args []any
-		form markerForm
+		set, value string
+		form       markerForm
 	}
 	var attempts []attempt
 	if forms[0].value == markerCandidates(marker, c.Name)[0] {
-		attempts = append(attempts, attempt{set: addedValue(c, "t."+col), args: []any{private, marker}, form: markerForm{token: marker}})
+		attempts = append(attempts, attempt{set: addedValue(c, "t."+col), value: marker, form: markerForm{token: marker}})
 	}
 	for _, f := range forms {
 		suffix := "left(md5(t.ctid::text), 8)"
@@ -1065,20 +1074,33 @@ func plantColumn(ctx context.Context, database *store.Store, s *ownedSchema, tab
 			suffix = "upper(" + suffix + ")"
 		}
 		if s.allows(ctx, database, table, c, typedValue(c, "$1"), f.value+markerSuffix(f.value)) {
-			attempts = append(attempts, attempt{set: typedValue(c, "($2::text || "+suffix+")"), args: []any{private, f.value}, form: f})
+			attempts = append(attempts, attempt{set: typedValue(c, "($2::text || "+suffix+")"), value: f.value, form: f})
 		}
 		if s.allows(ctx, database, table, c, typedValue(c, "$1"), f.value) {
-			attempts = append(attempts, attempt{set: typedValue(c, "$2"), args: []any{private, f.value}, form: f})
+			attempts = append(attempts, attempt{set: typedValue(c, "$2"), value: f.value, form: f})
 		}
 	}
+	// A refused attempt moves no row, so the places of the private rows, which cost far more to find
+	// than to update, stay right until an attempt succeeds. The rows of two partitions can share a ctid.
+	const place = "concat(t.tableoid, ' ', t.ctid)"
 	var last error
 	for filterIndex, filter := range []string{" and t." + col + " is not null", ""} {
-		checked := false
+		var places []string
+		query := fmt.Sprintf("select coalesce(array_agg(%s), '{}') from %s t where %s%s", place, quoteIdent(table), where, filter)
+		done := s.observePlanting(table, c.Name, "marker-rows-filter"+strconv.Itoa(filterIndex), query)
+		err := database.Pool.QueryRow(ctx, query, private).Scan(&places)
+		done()
+		if err != nil {
+			return markerForm{}, fmt.Errorf("find the private rows to mark: %w", err)
+		}
+		if len(places) == 0 {
+			continue
+		}
 		for attemptIndex, a := range attempts {
-			sql := fmt.Sprintf("update %s t set %s = %s%s where %s%s", quoteIdent(table), col, a.set, tiedSets(table, c.Name, a.set), where, filter)
+			sql := fmt.Sprintf("update %s t set %s = %s%s where %s = any($1::text[])", quoteIdent(table), col, a.set, tiedSets(table, c.Name, a.set), place)
 			operation := fmt.Sprintf("marker-update-filter%d-attempt%d", filterIndex, attemptIndex)
 			done := s.observePlanting(table, c.Name, operation, sql)
-			tag, err := database.Pool.Exec(ctx, sql, a.args...)
+			tag, err := database.Pool.Exec(ctx, sql, places, a.value)
 			done()
 			if err != nil {
 				last = fmt.Errorf("%w\n%s", err, sql)
@@ -1086,23 +1108,6 @@ func plantColumn(ctx context.Context, database *store.Store, s *ownedSchema, tab
 			}
 			if tag.RowsAffected() > 0 {
 				return a.form, nil
-			}
-			if !checked {
-				checked = true
-				var exists bool
-				query := fmt.Sprintf("select exists (select 1 from %s t where %s%s)", quoteIdent(table), where, filter)
-				done := s.observePlanting(table, c.Name, "zero-update-selection-"+strconv.Itoa(filterIndex), query)
-				err := database.Pool.QueryRow(ctx, query, private).Scan(&exists)
-				done()
-				if err != nil {
-					return markerForm{}, fmt.Errorf("confirm the current marker selection: %w", err)
-				}
-				if !exists {
-					if filter == "" {
-						return markerForm{}, errors.New("the table holds no private row")
-					}
-					break
-				}
 			}
 		}
 	}
