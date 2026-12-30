@@ -308,6 +308,7 @@ test("an arrow key, Home or End moves the focus to the new tab before the page d
   const focusedWhenDrawn: (string | undefined)[] = [];
   function Drawn() {
     const [activeTab, setActiveTab] = useState<IssueTab>("spec");
+    // biome-ignore lint/correctness/useExhaustiveDependencies: `activeTab` is the trigger: each commit that draws another tab is the moment the test reads where the focus is, and the effect reads the focus, not the tab
     useLayoutEffect(() => {
       focusedWhenDrawn.push(document.activeElement?.id);
     }, [activeTab]);

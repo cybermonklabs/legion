@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -142,11 +141,6 @@ func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	}
 	s.Log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
 	return false
-}
-
-func canonicalUUID(value string) bool {
-	id, err := uuid.Parse(value)
-	return err == nil && id.String() == value
 }
 
 func (s *server) callerReads(ctx context.Context, caller model.Actor, project string) (bool, error) {

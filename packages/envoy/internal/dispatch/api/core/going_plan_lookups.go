@@ -43,7 +43,7 @@ func (s *Server) GoingPlanBackend(ctx context.Context, q Queryer, person model.A
 
 func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Actor) (*PlanBackend, error) {
 	credential := person.Credential
-	viewer, err := access.Resolve(ctx, q, goingVisibilityActor(person))
+	viewer, err := access.Resolve(ctx, q, person)
 	if err != nil {
 		return nil, err
 	}
@@ -52,13 +52,6 @@ func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Ac
 	b.Lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID}, SessionID: credential.Session,
 		Read: b.read, Document: b.documentIDs}
 	return b, nil
-}
-
-func goingVisibilityActor(actor model.Actor) model.Actor {
-	if actor.Credential == personCredential && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
-		actor.Act = nil
-	}
-	return actor
 }
 
 func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {

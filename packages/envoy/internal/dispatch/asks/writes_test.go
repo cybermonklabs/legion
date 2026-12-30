@@ -193,6 +193,88 @@ func TestASecondWriteTakesBackTheLinksAndPartsOfTheFirst(t *testing.T) {
 	}
 }
 
+func TestAQueuedAskCanBeResolvedBeforeItsInsertRuns(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	document := seedDocument(t, database, "spec")
+	stored, closed := seedAsk(t, database, question("Who follows?")), seedAsk(t, database, question("Who leads?"))
+
+	x := begin(t, database)
+	x.wrote(Settle(ctx, x.unsent, x.lock, closed, answered("The crew.")))
+	queued := x.wrote(Open(ctx, x.unsent, x.lock, blockQuestion(document))).ID
+	open, err := OpenOfIssue(ctx, x.unsent, x.lock, "FLOCK-1")
+	if err != nil {
+		t.Fatalf("read the issue's open asks: %v", err)
+	}
+	var found []string
+	for _, ask := range open {
+		found = append(found, ask.Ask.ID)
+	}
+	if want := slices.Sorted(slices.Values([]string{stored, queued})); !slices.Equal(found, want) {
+		t.Fatalf("the open asks of the issue are %v, want %v: the stored one and the queued one, and not %s, which the transaction answered", found, want, closed)
+	}
+	if last := open[slices.Index(found, queued)]; last.Scope != document || last.Ask.OpenedEventID != nil {
+		t.Errorf("the queued ask reads %+v, want document %s as its scope and no opening event yet", last, document)
+	}
+	var published model.Event
+	withdrawals := make(map[string]Ask, len(found))
+	for _, id := range found {
+		ask, event, err := Settle(ctx, x.unsent, x.lock, id, withdrawn())
+		if err != nil {
+			t.Fatalf("withdraw ask %s: %v", id, err)
+		}
+		withdrawals[id] = ask
+		if err := x.writes.Queue(func(b *store.WriteBatch) error {
+			return event.Append(b, events.NewBroker(), func(written model.Event) {
+				if id == queued {
+					published = written
+				}
+			})
+		}); err != nil {
+			t.Fatalf("queue the withdrawal of ask %s: %v", id, err)
+		}
+	}
+	x.commit()
+
+	for _, id := range found {
+		requireStored(t, database, withdrawals[id])
+		if types := eventTypes(t, database, id); !slices.Equal(types, []string{"ask.opened", "ask.resolved"}) {
+			t.Fatalf("ask %s has the events %v, want its opening before its withdrawal", id, types)
+		}
+		var opening, named int64
+		if err := database.Pool.QueryRow(ctx, `
+			select o.id, coalesce((r.payload->>'opened_event_id')::bigint, 0) from events o
+			join events r on r.payload->>'id' = o.payload->>'id' and r.type = 'ask.resolved'
+			where o.type = 'ask.opened' and o.payload->>'id' = $1
+		`, id).Scan(&opening, &named); err != nil {
+			t.Fatalf("read the events of ask %s: %v", id, err)
+		}
+		if named != opening {
+			t.Errorf("the withdrawal of ask %s names the opening event %d, want %d", id, named, opening)
+		}
+		if id == queued {
+			payload, ok := published.Payload.(model.AskEventPayload)
+			if !ok || payload.OpenedEventID == nil || *payload.OpenedEventID != opening || published.ID == 0 {
+				t.Errorf("the published withdrawal is %+v, want the stored event with the opening event %d", published, opening)
+			}
+			if !withdrawals[id].Author.SameAs(worker) {
+				t.Errorf("the queued ask's author is %+v, want %+v", withdrawals[id].Author, worker)
+			}
+		}
+		var causes []string
+		if err := database.Pool.QueryRow(ctx, `
+			select array_agg(distinct e.type order by e.type) from graph_tuples t join events e on e.id = t.source_event
+			where t.from_kind = 'ask' and t.from_id = $1
+		`, id).Scan(&causes); err != nil {
+			t.Fatalf("read the causes of the facts of ask %s: %v", id, err)
+		}
+		if !slices.Equal(causes, []string{"ask.opened", "ask.resolved"}) {
+			t.Errorf("the facts of ask %s name the causes %v, want its opening and its withdrawal", id, causes)
+		}
+	}
+}
+
 func TestAnEventThatNobodyQueuedFailsTheCommit(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

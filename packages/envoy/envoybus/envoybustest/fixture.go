@@ -11,15 +11,29 @@ import (
 )
 
 type (
-	UnreadableReads = bustest.UnreadableReads
-	StoredRead      = bustest.StoredRead
+	UnreadableReads   = bustest.UnreadableReads
+	StoredRead        = bustest.StoredRead
+	StreamInfoReplies = bustest.StreamInfoReplies
+	ExactAbsenceCase  = bustest.ExactAbsenceCase
 )
 
-const NextRead = bustest.NextRead
+const (
+	NextRead     = bustest.NextRead
+	SequenceRead = bustest.SequenceRead
+)
 
 func StartUnreadableReads(t testing.TB, target string) *UnreadableReads {
 	t.Helper()
 	return bustest.StartUnreadableReads(t, target)
+}
+
+func StartStreamInfoReplies(t testing.TB, target string) *StreamInfoReplies {
+	t.Helper()
+	return bustest.StartStreamInfoReplies(t, target)
+}
+
+func ExactAbsenceCases() []ExactAbsenceCase {
+	return bustest.ExactAbsenceCases()
 }
 
 // TestClient is internal/bus/bustest.Client: a client named for the test, connected and closed
