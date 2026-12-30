@@ -303,8 +303,8 @@ struct Unit {
     is_split: bool,
     /// The process that marked its begin.
     by: i32,
-    /// A process that it started and that was still running at its end mark.
-    lives_on: Option<i32>,
+    /// The processes that it can have started and that were still running at its end mark, with when each began.
+    lives_on: Vec<(i32, u64)>,
     /// What its program did to start, once that is known, by its place in [`Spans::starts`].
     start: Option<usize>,
 }
@@ -408,6 +408,7 @@ pub struct Spans {
     forks: HashMap<i32, Vec<u64>>,
     /// Every process of the work that was ever seen.
     known: HashSet<i32>,
+    heard: mem::Heard,
     /// The spans in which a process was made.
     forked: HashSet<usize>,
     /// How many lists there were, with those that went into a longer one.
@@ -443,6 +444,7 @@ impl Spans {
             reapers: HashSet::new(),
             forks: HashMap::new(),
             known: HashSet::new(),
+            heard: mem::Heard::default(),
             forked: HashSet::new(),
             named: 0,
             name,
@@ -627,19 +629,23 @@ impl Spans {
         let over: Vec<i32> = self.open.iter().filter(is_over).map(|(who, _)| *who).collect();
         for who in over {
             for target in self.open.remove(&who).unwrap_or_default() {
-                let is_left = self.left_running(target, who).is_some();
+                let is_left = !self.left_running(target, who).is_empty();
                 self.leave(target, is_left);
             }
         }
     }
 
-    /// A process that a unit started, or one below that, which still runs. `by` is the process that began the unit.
-    fn left_running(&self, target: usize, by: i32) -> Option<i32> {
+    /// The processes that a unit can have started, and those below them, which still run, with when each began. `by` is the
+    /// process that began the unit.
+    fn left_running(&self, target: usize, by: i32) -> Vec<(i32, u64)> {
+        if !self.forked.contains(&target) {
+            return Vec::new();
+        }
         let Target { root, at, .. } = self.targets[target];
         let is_adopted = |parent: i32, began: u64| self.is_adopted(parent, began);
         let is_others = |orphan: i32| self.is_others(root, orphan);
         let orphans = mem::Orphans { first: self.first, is_adopted: &is_adopted, is_others: &is_others };
-        self.forked.contains(&target).then(|| mem::started_below(by, at, &orphans)).flatten()
+        mem::started_below(by, at, &orphans)
     }
 
     /// Whether a parent only took in a child that began at this time.
@@ -648,10 +654,11 @@ impl Spans {
         self.reapers.contains(&parent) && !made.iter().any(|at| (*at..at + 20).contains(&began))
     }
 
-    /// Whether an orphan is of another family than this one and of none below it.
+    /// Whether an orphan is of another family than this one and of none below it, or of the work of another recorder.
     fn is_others(&self, of: Option<Root>, orphan: i32) -> bool {
         let line = self.new_line(mem::parents(orphan));
         of.zip(line.root).is_some_and(|(of, root)| root != of && !line.above.contains(&of))
+            || self.heard.is_anothers(orphan, line.began)
     }
 
     /// A unit is over, so what it used and what it used together with others can be handed on.
@@ -678,7 +685,8 @@ impl Spans {
             }
             self.open.entry(by).or_default().push(target);
             // What it used the first time is no start of this time.
-            let one = Unit { target, ended: false, is_split: false, by, lives_on: None, start: old.map(|_| 0) };
+            let start = old.map(|_| 0);
+            let one = Unit { target, ended: false, is_split: false, by, lives_on: Vec::new(), start };
             self.units.insert(unit, one);
             return;
         }
@@ -874,6 +882,9 @@ impl Spans {
             let mut line = self.new_line(all);
             line.lasts &= holds;
             self.known.extend(&line.chain);
+            if let Some(who) = line.chain.first().filter(|_| line.began != 0) {
+                self.heard.hears(*who, line.began);
+            }
             if let Some(who) = line.chain.first().filter(|_| line.stack != 0) {
                 self.stacks.insert(*who, (line.began, line.stack));
                 if let Some(root) = line.root.filter(|root| *root == (*who, line.began)) {
@@ -1085,10 +1096,13 @@ impl Spans {
 
     /// The span of a unit, or why its use can not be told apart from that of others.
     pub fn of(&self, unit: &str) -> Result<usize, String> {
+        // Another recorder may have heard one of them only after the end mark: it had just been made then.
+        let is_its = |(who, began): &&(i32, u64)| !self.heard.is_anothers(*who, *began);
+        let left = self.units.get(unit).filter(|one| one.ended).and_then(|one| one.lives_on.iter().find(is_its));
+        if let Some((who, _)) = left {
+            return Err(format!("mark: it left the process {who} running, which can still be at work for it"));
+        }
         match self.units.get(unit) {
-            Some(Unit { ended: true, lives_on: Some(who), .. }) => {
-                Err(format!("mark: it left the process {who} running, which can still be at work for it"))
-            }
             // Where all that is outside the units counts for each, nothing is lost by that.
             Some(Unit { ended: true, is_split: true, .. }) if self.by_family => Err(
                 "mark: its begin and its end came from two processes, so nobody knows whose the uses in between are"
@@ -1172,6 +1186,22 @@ mod tests {
         let other = others.filter_map(|entry| entry.file_name().to_str()?.parse().ok()).next();
         assert!(other.is_none_or(|pid: i32| !mem::is_gone(pid)), "{other:?}");
         println!("a process of another user: {other:?}");
+    }
+
+    #[test]
+    fn a_process_that_another_recorder_hears_later_was_not_left_and_hides_no_other() {
+        let mut spans = Spans::new(None, false, "process".to_owned());
+        let unit = |lives_on| Unit { target: SHARED, ended: true, is_split: false, by: 1, lives_on, start: None };
+        let (another, own) = ((-7, 5), (-8, 5));
+        spans.units.insert("both".to_owned(), unit(vec![another, own]));
+        spans.units.insert("one".to_owned(), unit(vec![another]));
+        let left =
+            |who: i32| Err(format!("mark: it left the process {who} running, which can still be at work for it"));
+        assert_eq!(["one", "both"].map(|unit| spans.of(unit)), [left(-7), left(-7)], "nobody heard it yet");
+        let other = mem::Heard::default();
+        other.hears(another.0, another.1);
+        spans.heard.hears(own.0, own.1);
+        assert_eq!(["one", "both"].map(|unit| spans.of(unit)), [Ok(SHARED), left(-8)]);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use crate::answer::errno;
 use crate::span::Files;
 use libc::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
@@ -475,15 +475,16 @@ impl Orphans<'_> {
     }
 }
 
-/// A process that began at this time or later and still runs, below `by`, or as one of these orphans.
-pub fn started_below(by: i32, at: u64, orphans: &Orphans) -> Option<i32> {
+/// The processes that began at this time or later and still run, below `by`, or as one of these orphans, with when each began.
+pub fn started_below(by: i32, at: u64, orphans: &Orphans) -> Vec<(i32, u64)> {
     let all = tree();
     let is_below = |pid: i32| {
         up(&all, pid, |at, parent, began| if parent == by { Some(true) } else { orphans.has(at, parent, began) })
     };
     // A process that has ended and that its parent did not bury yet can answer nobody.
     let runs = |pid: i32| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|text| !text.contains(") Z "));
-    all.iter().find(|(pid, (_, began))| began + 1 >= at && is_below(**pid) && runs(**pid)).map(|(pid, _)| *pid)
+    let is_left = |pid: i32, began: u64| began + 1 >= at && is_below(pid) && runs(pid);
+    all.iter().filter(|(pid, (_, began))| is_left(**pid, *began)).map(|(pid, (_, began))| (*pid, *began)).collect()
 }
 
 /// The orphans of some work, which this process was given (`PR_SET_CHILD_SUBREAPER`), with all below them. They have a
@@ -649,6 +650,42 @@ pub fn ended(pid: i32) -> Option<i32> {
 /// Says that nobody waits for it any more.
 pub fn disown(pid: i32) {
     OWNED.lock().unwrap_or_else(|held| held.into_inner()).retain(|other| *other != pid);
+}
+
+/// The processes that made a call, by their number and when they began, with the recorder that heard it. The kernel gives the
+/// orphans of all works to this one program, and only this says whose one is.
+static HEARD: std::sync::Mutex<BTreeMap<(i32, u64), usize>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// What one recorder of this program heard. It is forgotten with the recorder.
+pub struct Heard(usize);
+
+impl Default for Heard {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl Heard {
+    fn all() -> std::sync::MutexGuard<'static, BTreeMap<(i32, u64), usize>> {
+        HEARD.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// This process made a call here.
+    pub fn hears(&self, pid: i32, began: u64) {
+        Self::all().insert((pid, began), self.0);
+    }
+
+    /// Whether another recorder of this program heard this process, so that it is of another work.
+    pub fn is_anothers(&self, pid: i32, began: u64) -> bool {
+        Self::all().get(&(pid, began)).is_some_and(|who| *who != self.0)
+    }
+}
+
+impl Drop for Heard {
+    fn drop(&mut self) {
+        Self::all().retain(|_, who| *who != self.0);
+    }
 }
 
 pub fn is_owned(pid: i32) -> bool {

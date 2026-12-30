@@ -1241,3 +1241,27 @@ fn each_call_that_was_made_is_in_the_record_once() {
         worker.end();
     }
 }
+
+/// The kernel gives the orphans of two works to the one program that records both. A unit left only those of its own.
+#[test]
+fn an_orphan_of_another_recorder_in_this_program_was_not_left_by_a_unit_here() {
+    for is_accepted in [false, true] {
+        let (there, settings) = ready(&format!("orphan-there-{is_accepted}"));
+        let line = "read go; (/bin/sh -c 'echo ok; exec sleep 3' &); read stop";
+        let mut other = Worker::start(&["/bin/sh", "-c", line], &there.at, &settings);
+        let (here, mut settings) = ready(&format!("orphan-here-{is_accepted}"));
+        settings.accepted.extend(is_accepted.then(|| observer::PLUG_IN.to_owned()));
+        here.write("leave.sh", "(sleep 3 >/dev/null &)\n");
+        let mut worker = start(&settings, &here.at);
+        assert_eq!(worker.ask("begin one"), "ok");
+        assert_eq!(other.ask("go"), "ok");
+        for order in ["run /bin/true", "end one", "begin two", "runs /bin/sh leave.sh", "end two"] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        let [one, two] = ["one", "two"].map(|unit| worker.watched.seen(unit, &[], &[]).gaps);
+        assert_eq!(one, Vec::<String>::new(), "{is_accepted}");
+        assert!(two.iter().any(|gap| gap.starts_with("mark: it left the process ")), "{is_accepted}: {two:?}");
+        worker.end();
+        other.end();
+    }
+}
