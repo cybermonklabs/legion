@@ -41,7 +41,7 @@ func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
 func TestTheFunctionListIsTheMigratedDatabases(t *testing.T) {
 	t.Parallel()
 	db := openMigratedTestStore(t, latestVersion)
-	for _, difference := range functionListDifferences(t, db.Pool, migrationFunctions(t, "")) {
+	for _, difference := range functionListDifferences(t, databaseFunctions(t, db.Pool), migrationFunctions(t, ""), nil) {
 		t.Error(difference)
 	}
 }
@@ -49,6 +49,7 @@ func TestTheFunctionListIsTheMigratedDatabases(t *testing.T) {
 func TestAFunctionMadeByAnExecuteDiffersFromTheList(t *testing.T) {
 	t.Parallel()
 	db := openMigratedTestStore(t, latestVersion)
+	migrated := databaseFunctions(t, db.Pool)
 	for _, row := range []struct{ name, create, want string }{
 		{
 			name: "a reading function replaced by a writing one",
@@ -77,14 +78,16 @@ func TestAFunctionMadeByAnExecuteDiffersFromTheList(t *testing.T) {
 			if _, err := tx.Exec(t.Context(), fixture); err != nil {
 				t.Fatal(err)
 			}
-			if got := functionListDifferences(t, tx, migrationFunctions(t, fixture)); !slices.Equal(got, []string{row.want}) {
+			if got := functionListDifferences(t, databaseFunctions(t, tx), migrationFunctions(t, fixture), migrated); !slices.Equal(got, []string{row.want}) {
 				t.Errorf("differences %q, want %q", got, row.want)
 			}
 		})
 	}
 }
 
-func functionListDifferences(t *testing.T, db Queryer, list map[string]Class) []string {
+type databaseFunction struct{ Name, Definition string }
+
+func databaseFunctions(t *testing.T, db Queryer) []databaseFunction {
 	t.Helper()
 	rows, err := db.Query(t.Context(), `
 		select proname::text as name, pg_get_functiondef(oid) as definition from pg_proc
@@ -93,15 +96,23 @@ func functionListDifferences(t *testing.T, db Queryer, list map[string]Class) []
 	if err != nil {
 		t.Fatal(err)
 	}
-	functions, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Name, Definition string }])
+	functions, err := pgx.CollectRows(rows, pgx.RowToStructByPos[databaseFunction])
 	if err != nil {
 		t.Fatal(err)
 	}
+	return functions
+}
+
+func functionListDifferences(t *testing.T, functions []databaseFunction, list map[string]Class, asListed []databaseFunction) []string {
+	t.Helper()
 	database := make(map[string]Class)
 	for _, function := range functions {
-		class, err := definitionClass(function.Definition, list)
-		if err != nil {
-			t.Fatalf("read %s: %v", function.Name, err)
+		class, listed := list[function.Name]
+		if !listed || !slices.Contains(asListed, function) {
+			var err error
+			if class, err = definitionClass(function.Definition, list); err != nil {
+				t.Fatalf("read %s: %v", function.Name, err)
+			}
 		}
 		database[function.Name] = max(database[function.Name], class)
 	}
