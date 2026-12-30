@@ -81,14 +81,30 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 	return claimant != "" && recipients.TellsClaimant(event.Type, event.Actor.Kind, event.IssueKey != nil)
 }
 
+func (d Deps) recipientsOf(event *batchEvent) []eventRecipient {
+	rows := d.lookupPathRecipients(event)
+	for _, tried := range d.roleTries(event) {
+		index := slices.IndexFunc(rows, func(row eventRecipient) bool {
+			return row.Kind == tried.Kind && row.Addressee == tried.Addressee
+		})
+		if index < 0 {
+			rows = append(rows, tried)
+			continue
+		}
+		rows[index].try = tried.try
+	}
+	return rows
+}
+
 // lookupPathRecipients is the rows of event_recipients that the record of an event with no mark
-// adds, one for each destination of its list with a reason that the event reached: one an earlier
+// adds for its list's destinations with a reason: one for each role, whether the event reached it or
+// not, and one for each session that the event reached: one an earlier
 // batch reached (pendingEvent.destinations, its published_destinations) or this batch did
-// (outcome.reached, which settleEvent set). A row
-// records a copy that reached its addressee, so a session's full read lists the event from the
+// (outcome.reached, which settleEvent set). A session's row
+// records a copy that reached it, so its full read lists the event from the
 // row's write. Evidence from a fast batch alone needs the batch's live take; a persisted or
 // single-acknowledged subject of the same addressee does not.
-// A send that failed, was held back or waits on a mention writes no row of its addressee until
+// A send that failed, was held back or waits on a mention writes no row of its session until
 // a later batch reaches it, and a destination NATS refused for good never does.
 //
 // A session past native.NativeSessionIDMaxBytes, Envoy's bound on a session id, gets no row, so
@@ -111,11 +127,11 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 			continue
 		}
 		recorded := reachedAddressee(event.destinations, dest)
-		if !recorded && !reachedAddressee(event.outcome.reached, dest) {
+		if dest.role == "" && !recorded && !reachedAddressee(event.outcome.reached, dest) {
 			continue
 		}
 		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread,
-			Place: index + 1, Batched: !recorded && !reachedAddressee(alone, dest)}
+			Place: index + 1, Batched: dest.role == "" && !recorded && !reachedAddressee(alone, dest)}
 		if dest.role == "" {
 			session, ok := subjectnames.AgentSession(dest.subject)
 			if !ok {

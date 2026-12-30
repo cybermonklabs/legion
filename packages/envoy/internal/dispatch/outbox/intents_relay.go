@@ -20,6 +20,12 @@ var errIntentLeftToLaterRelease = errors.New("delivery intent relay: a later rel
 
 var errIntentSettledUnsent = errors.New("delivery intent relay: settled without a send")
 
+const eventAwaitsSendWindow = "dispatch outbox: event waits for its post's send window"
+
+type sendWindowWait struct{ text string }
+
+func (e sendWindowWait) Error() string { return e.text }
+
 // relayIntentDestination relays one intent destination inside an event batch (sendChains): it
 // checks the hold's deadline first, then relays the intent with turn - its turn on its chain
 // (model.SendTurn), nil where no turn applies - in a goroutine (relayWithTurn) answering on a
@@ -71,6 +77,8 @@ func relayIntentDestination(
 		switch {
 		case outcome.LeftToLaterRelease:
 			failure = errIntentLeftToLaterRelease
+		case outcome.SendWindowPassed:
+			failure = sendWindowWait{text: outcome.Error}
 		case outcome.AwaitsRoleService:
 			failure = roleServiceWait{text: outcome.Error}
 		case !outcome.Retry:

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -103,16 +104,20 @@ func (intent DeliveryIntent) DayEnd() time.Time {
 }
 
 // RetryDeadline is intent's bound, with attemptCreatedAt its attempt row's creation and now the
-// database's clock as a try reads it: the end of its first day (DayEnd) for an intent a relay
-// first tried inside that day, where that comes before its window bound, and its window bound
-// (WindowBound) for any other - a try of an intent whose FirstTriedAt is nil being its first, made
-// now. The relay of a message meant only for a session running now ends it at the
-// end of that day, tried or not (relayAttemptState.deadline in internal/dispatch/api): the longer
-// window would send it to a session it no longer concerns. Pending at its bound, an intent settles
-// failed without another send, tried or not. The intent pass's read of a past-bound intent spells
-// this rule in SQL (intentPastBoundOf in internal/dispatch/outbox), without the earlier end of a
-// message for a running session, which the relay alone knows.
+// database's clock as a try reads it. A role intent with a recorded first try ends
+// RolePostMaxTryAge after that try. Other intents end at their first day (DayEnd) when first
+// tried inside it and that precedes their window bound; otherwise they end at WindowBound.
+// A nil FirstTriedAt means the first try is now. The relay of a message meant only for a session
+// running now ends it at the end of that day, tried or not (relayAttemptState.deadline in
+// internal/dispatch/api): the longer window would send it to a session it no longer concerns.
+// Pending at its bound, an intent settles failed without another send, tried or not. The intent
+// pass's read of a past-bound intent spells this rule in SQL (intentPastBoundOf in
+// internal/dispatch/outbox), without the earlier end of a message for a running session, which the
+// relay alone knows.
 func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time.Time {
+	if intent.FirstTriedAt != nil && strings.HasPrefix(intent.Target, "role:") {
+		return intent.FirstTriedAt.Add(RolePostMaxTryAge)
+	}
 	window := intent.WindowBound(attemptCreatedAt)
 	firstTried := now
 	if intent.FirstTriedAt != nil {
@@ -136,6 +141,13 @@ const IntentMaxRetryAge = 24 * time.Hour
 // can wait untried for longer than that, while a process of this build relays or after a rollback
 // to it, and that release bounds its own sends by this rule.
 const IntentSendWindow = contracts.DeliveryDuplicateWindow
+
+// RolePostMaxTryAge and RoleEventMaxTryAge bound retries from a role copy's first try.
+// Envoy drops duplicate keys for this long; a later retry could deliver a second copy.
+const (
+	RolePostMaxTryAge  = contracts.DeliveryDuplicateWindow
+	RoleEventMaxTryAge = contracts.DeliveryDuplicateWindow
+)
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).
 const (
@@ -186,8 +198,8 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // LeftToLaterRelease means that a later release took the attempt, or it changed hands before the
 // send, whoever took it.
 //
-// AwaitsRoleService says of a retry that no message left: the role service did not take it, or the
-// send window passed before publication. The carrying event backs off and counts another attempt.
+// AwaitsRoleService says that the role service did not take the message; SendWindowPassed says that
+// the send limit passed before publication. The carrying event backs off and counts another attempt.
 type IntentOutcome struct {
 	LeftToLaterRelease bool
 
@@ -198,6 +210,7 @@ type IntentOutcome struct {
 	Retry             bool
 	Error             string
 	AwaitsRoleService bool
+	SendWindowPassed  bool
 }
 
 // RelayFunc relays one delivery intent: it sends the intent's post to its addressee through the

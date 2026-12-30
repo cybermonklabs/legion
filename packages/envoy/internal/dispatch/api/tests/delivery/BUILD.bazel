@@ -95,6 +95,7 @@ go_test(
         "retire_threads_test.go",
         "retire_walkers_hooks_test.go",
         "retire_walkers_test.go",
+        "role_limit_test.go",
         "role_send_bounds_test.go",
         "role_send_end_test.go",
         "role_send_test.go",

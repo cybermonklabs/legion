@@ -385,6 +385,16 @@ The other is that of `20261228150500`, which grants the role the columns of both
 A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table, as `20261220171500_issue_list_times.down.sql` does: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
 Never delete the cutover's row: it revokes every grant of the role before it grants its own columns, so the later ones would be gone.
 
+**A role's event recipient keeps its first try through the first kept copy's expiry.**
+The commit's recipient writer sets `first_try_unknown` to false.
+The outbox decides it when it inserts a row: false where its batch read the event with no counted attempt and no reached or refused destination, else true.
+Nothing changes it later, and a row from an older build keeps the default true.
+Only a failed send or an unanswered holder read records `first_tried_at`; waits for a silent holder, a mention or a controller, and a send that the batch never made, record no try.
+The outbox writes that time once and keeps `maybe_stored` in `last_try_reason` once any try may have arrived.
+`DeleteUnlistedRecipients` keeps every role's row until a day after its event was published, rather than a day after it was created, so an outage cannot erase that record before the first expiry notice copies it to `outbox_role_copy_expiries`.
+Each later end reads the first keep's time and any row's doubt, even after the recipients row is gone.
+Both tables' added columns have constant defaults, so an image rollback needs no schema rollback: the earlier build ignores them, retries events without this limit and uses its own post retry deadline.
+
 Use a UTF8 database whose `lower()` and `upper()` fold ASCII letters as collation `"C"` does, so pull-request attribution agrees across its comparisons.
 
 Before dropping or retyping a table or column that `session_clause_visible` or `session_content_visible` reads, remove that dependency from the function and restore the function after a type change in the same migration.

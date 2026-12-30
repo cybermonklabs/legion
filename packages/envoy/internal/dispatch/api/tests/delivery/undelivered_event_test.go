@@ -179,8 +179,8 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 			if row.hidden {
 				secrets = []string{row.role}
 			}
-			rig.requireTold(t, rolesend.End{Role: row.role, Known: row.known, EventID: id},
-				strings.NewReplacer("WHAT", what, "BEGAN", "It was written at TIME").Replace(row.want), secrets...)
+			rig.requireTold(t, rolesend.End{Role: row.role, Known: row.known, EventID: id, FirstTried: time.Now()},
+				strings.NewReplacer("WHAT", what, "BEGAN", "It was first tried at TIME").Replace(row.want), secrets...)
 		})
 	}
 
@@ -231,8 +231,8 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 			if !strings.Contains(what, row.eventType) {
 				t.Fatalf("the event is named %q, want its type in it", what)
 			}
-			rig.requireTold(t, rolesend.End{Role: own, Known: rolesend.TellExpiry("", false), EventID: id},
-				"Dispatch did not deliver "+what+" to the role `"+own+"`. It was written at TIME, and Dispatch stopped at TIME: "+
+			rig.requireTold(t, rolesend.End{Role: own, Known: rolesend.TellExpiry("", false), EventID: id, FirstTried: time.Now()},
+				"Dispatch did not deliver "+what+" to the role `"+own+"`. It was first tried at TIME, and Dispatch stopped at TIME: "+
 					"no session took it in time (`expired`). To deliver it, find the session that should hold this role, and send it the work again.")
 		})
 	}

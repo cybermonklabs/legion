@@ -936,30 +936,35 @@ when its send reports. A target whose lookup carries neither field, and a send t
 refuses or only stores for the stopped session, keeps the answer the listener gave. Each Legion
 daemon's answering record says it does not answer, so no lookup carries either field.
 
-An event Dispatch routes to a role that no live session holds is kept on the role for one hour,
-as a role message is. When that hour ends with no session taking it, Dispatch keeps the event
-for the role again, up to three times in all; a session that holds the role by then is sent it
-instead. If the third keep also ends with no session taking it, Dispatch stops and writes one
-comment that says so, at once. The comment names the event and the role, says when Dispatch first
-kept the event, when it stopped and why, and what to do. Where Envoy did not confirm whether the
-last copy arrived, the comment says that Dispatch does not know whether the event reached the role.
-With `DISPATCH_ROLE_DELIVERY=service` it says so too where an earlier try of the event failed.
-It is on the event's issue, or on the issue of the document the event is about, or on the project
-document. An event whose project document is deleted gets no comment, only a line in the server's
-log. Dispatch writes the comment itself, so the comment notifies no route and is not sent to the
-role either.
-A role of another project than the comment's is "a role of another project" there, and an event that
-tells of another project's issue, such as `child.status` or a check's result, is "an event" without its times and reason:
+Envoy keeps an event that Dispatch routes to a role while no live session takes it.
+When a listener serves the role, it keeps the event for one hour.
+When that hour ends with no session taking it, Dispatch keeps the event for the role again, up to three times in all.
+A session that holds the role by then is sent it instead.
+If the third keep also ends with no session taking it, Dispatch stops and writes one comment.
+When the role service itself serves the role, its mailbox keeps the event for up to 72 hours while no holder confirms it.
+Dispatch also stops retrying a role's copy 72 hours after its first try, before it sends again, whichever side serves the role.
+That end writes the same comment.
+An event of the controller feed has no retry limit.
+The comment names the event and the role and says when Dispatch first tried to send it, or that the time is not known.
+It says when Dispatch stopped, why, and what to do.
+Where Envoy did not confirm whether a copy arrived, the comment says that Dispatch does not know whether the event reached the role.
+It is on the event's issue, or on the issue of the document the event is about, or on the project document.
+An event whose project document is deleted gets no comment, only a line in the server's log.
+Dispatch writes the comment itself, so the comment notifies no route and is not sent to the role either.
+A role of another project than the comment's is "a role of another project" there, and an event that tells of another project's issue, such as `child.status` or a check's result, is "an event" without its times and reason:
 the server's log has the rest.
 
-A comment or a message to a role gets such a comment too when it ends undelivered: when Envoy keeps it
-for the role and no session takes it in time, and when Dispatch gives it up with no final answer from
-Envoy. The comment is on the issue or the project document that the post is on. It names the post and
-the role, says when Dispatch first tried to send the post, when it stopped and why, and what to do.
-Where one of the tries may have arrived, the comment says that Dispatch does not know whether the post
-reached the role. Dispatch writes none for a post that was deleted, for a mention that an edit took
-out, and for a post whose later attempt is on its way or arrived. A role of another project is not
-named in this comment either.
+A comment or a message to a role gets such a comment too when it ends undelivered.
+It can end when a kept copy expires, the role service gives a final refusal, or Dispatch gets no final answer before its retry deadline.
+Dispatch stops retrying a post to a role at most 72 hours after its first try.
+A comment or a message to another target keeps its existing bound: at most 24 hours after its write when first tried in that day, and otherwise at most 72 hours from the earlier of its write and its attempt's creation.
+A post to a role that Dispatch never tried follows that same rule until its first try.
+A message meant only for a running session still ends after its first day.
+The comment is on the issue or the project document that the post is on.
+It names the post and the role, says when Dispatch first tried to send the post, when it stopped and why, and what to do.
+Where one of the tries may have arrived, the comment says that Dispatch does not know whether the post reached the role.
+Dispatch writes none for a post that was deleted, for a mention that an edit took out, and for a post whose later attempt is on its way or arrived.
+A role of another project is not named in this comment either.
 
 ### What a restored session gets
 
