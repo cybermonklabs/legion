@@ -1,0 +1,358 @@
+[
+ {
+  "case": "E5",
+  "build": "counts the claims that are out when the answer comes",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const by = lease.lastClaim > call ? [] : read.couldWin.filter(isOut);\n",
+    "to": "  const by = lease.lastClaim > call ? [] : couldWin(before);\n"
+   }
+  ],
+  "test": "E5: two reads of the end overtake each other, and one names the first of two claims, with 60 seconds",
+  "expects": "expect(isFree(bench)).toBe(true)"
+ },
+ {
+  "case": "E5",
+  "build": "first settles by age, then gives the epoch to the claim that is left",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const by = lease.lastClaim > call ? [] : read.couldWin.filter(isOut);\n",
+    "to": "  const by = lease.lastClaim > call ? [] : couldWin(lease);\n"
+   }
+  ],
+  "test": "E5: the read of the end names the first of two claims, with 60 seconds",
+  "expects": "expect(isFree(bench)).toBe(true)"
+ },
+ {
+  "case": "E5",
+  "build": "takes a claim out of the count after 5 seconds",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "canStillWin([claim], lookedAt, END_MARGIN_MS));\n  return out.some",
+    "to": "canStillWin([claim], lookedAt, TAKEN_MARGIN_MS));\n  return out.some"
+   }
+  ],
+  "test": "E5: a look goes five seconds after the first of two claims, and a later one names its epoch, with 60 seconds",
+  "expects": "expect(isFree(bench)).toBe(true)"
+ },
+ {
+  "case": "rule 15",
+  "build": "an own answer does not look back at a read answered before it",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "by: by.filter((one) => one !== call) }));",
+    "to": "by }));"
+   }
+  ],
+  "test": "rule 15: the first of two claims is answered after the read that names an epoch, and names no epoch",
+  "expects": "expect(rig.role.hasLetGo === rig.role.letsGo).toBe(isSettled)"
+ },
+ {
+  "case": "rule 15",
+  "build": "an own answer that names the same epoch is taken for another",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "    .filter(({ epoch, by }) => epoch !== named || !by.includes(call))\n",
+    "to": ""
+   }
+  ],
+  "test": "rule 15: the first of two claims is answered after the read that names an epoch, and names the same epoch",
+  "expects": "expect(rig.role.hasLetGo === rig.role.letsGo).toBe(isSettled)"
+ },
+ {
+  "case": "rule 15",
+  "build": "a claim that went out between the read and its answer does not count",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const by = lease.lastClaim > call ? [] : read.couldWin.filter(isOut);\n",
+    "to": "  const by = read.couldWin.filter(isOut);\n"
+   }
+  ],
+  "test": "rule 15: a claim that goes out before the read is answered can have won the epoch that it names",
+  "expects": "expect(rig.role.hasLetGo).not.toBe(rig.role.letsGo)"
+ },
+ {
+  "case": "K13",
+  "build": "takes the refusal of an earlier try for word of the holder",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  if (isRefusal && call < before.lastClaim) return overtaken(left, call, now, random);\n",
+    "to": ""
+   }
+  ],
+  "test": "K13: the first try is refused after its repeat went out, which wins, and the refusal is late",
+  "expects": "expect(bench.hears()).toEqual([\"reviewer held\"])"
+ },
+ {
+  "case": "K13",
+  "build": "passes over the refusal although the session held an epoch",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  if (isRefusal && call < before.lastClaim) return overtaken(left, call, now, random);\n",
+    "to": "  if (isRefusal && call < before.lastClaim) return concluded(left, now, random);\n"
+   }
+  ],
+  "test": "K13: the first try of a claim for a held role is refused before the repeat's held, and the refusal is late",
+  "expects": "expect(bench.hears()).toEqual(isKnown ? [`${LOST}${OTHER_SESSION}`] : [])"
+ },
+ {
+  "case": "K13",
+  "build": "passes over the refusal once the later try is answered",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const wasOurs = epochOf(lease) !== undefined && call > lease.heard.after;\n",
+    "to": "  const wasOurs = epochOf(lease) !== undefined && call > lease.heard.after && call > lease.heard.by;\n"
+   }
+  ],
+  "test": "K13: the first try of a claim for a held role is refused after the repeat's held, and the refusal is late",
+  "expects": "expect(bench.hears()).toEqual(isKnown ? [`${LOST}${OTHER_SESSION}`] : [])"
+ },
+ {
+  "case": "K13",
+  "build": "takes the refusal for the end of an epoch that another session holds",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const wasOurs = epochOf(lease) !== undefined && call > lease.heard.after;\n",
+    "to": "  const wasOurs = call > lease.heard.after;\n"
+   },
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  if (known.kind === \"other\" || isAsked) return concluded(lease, now, random);\n",
+    "to": "  if (isAsked) return concluded(lease, now, random);\n"
+   }
+  ],
+  "test": "K13: the first try is refused after its repeat went out, which wins, and the refusal is late",
+  "expects": "expect(bench.asked(\"claim\", \"read\", \"release\")).toEqual([\n        \"claim reviewer soft\",\n        \"claim reviewer soft\",\n      ])"
+ },
+ {
+  "case": "rule 2",
+  "build": "asks who has the role after the refusal of an earlier try, though the session held nothing",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const wasOurs = epochOf(lease) !== undefined && call > lease.heard.after;\n",
+    "to": "  const wasOurs = call > lease.heard.after;\n"
+   }
+  ],
+  "test": "rule 2: held_by_other for an earlier try leaves the next claim due",
+  "expects": "expect(rig.since()).toEqual([\"claim soft\", \"claim soft\"])"
+ },
+ {
+  "case": "K13",
+  "build": "lets the last answer decide",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const isOlder = epoch === lease.heard.epoch && call < lease.heard.by;\n",
+    "to": "  const isOlder = false;\n"
+   }
+  ],
+  "test": "K13: a look from before a refused claim names the holder before, its answer is late",
+  "expects": "expect(bench.hears()).toEqual([\n        \"reviewer held\",\n        `${LOST}${OTHER_SESSION}`,\n        `${LOST}${THIRD_SESSION}`,\n      ])"
+ },
+ {
+  "case": "K13",
+  "build": "drops the higher epoch of a late read",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const isOlder = epoch === lease.heard.epoch && call < lease.heard.by;\n",
+    "to": "  const isOlder = call < lease.heard.by;\n"
+   }
+  ],
+  "test": "K13: a look from before a held claim names a higher epoch of another session",
+  "expects": "expect(bench.hears()).toEqual([`${LOST}${OTHER_SESSION}`])"
+ },
+ {
+  "case": "K13",
+  "build": "passes over a higher epoch since the refusal's question is later",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const isOlder = epoch === lease.heard.epoch && call < lease.heard.by;\n",
+    "to": "  const isOlder = call < lease.heard.by;\n"
+   }
+  ],
+  "test": "K13: a look from before a refused claim names a higher epoch than any known",
+  "expects": "expect(bench.hears()).toEqual([\n      \"reviewer held\",\n      `${LOST}${OTHER_SESSION}`,\n      `${LOST}${THIRD_SESSION}`,\n      `${LOST}${FOURTH_SESSION}`,\n    ])"
+ },
+ {
+  "case": "K13",
+  "build": "takes a refusal for a loss although a higher epoch is known",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  return call > heard.after && call > heard.by;",
+    "to": "  return call > heard.by;"
+   }
+  ],
+  "test": "K13: the last try is refused, and the first one wins before that answer comes",
+  "expects": "expect(bench.hears()).toEqual([\"reviewer held\"])"
+ },
+ {
+  "case": "K13",
+  "build": "ends the claim with an earlier try's held",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  if (!counts(lease, call)) return overtaken(uncounted, call, now, random);\n",
+    "to": "  if (before.word.isAnswered) return concluded(uncounted, now, random);\n  if (!counts(lease, call)) return overtaken(uncounted, call, now, random);\n"
+   }
+  ],
+  "test": "K13: the refusal of the last try says that the role is lost, though a slow held came before it",
+  "expects": "expect(bench.hears()).toEqual([`${LOST}${OTHER_SESSION}`])"
+ },
+ {
+  "case": "rule 8",
+  "build": "the last try's refusal is passed over where a later look found the old hold",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  if (!counts(lease, call)) return overtaken(uncounted, call, now, random);\n",
+    "to": "  if (!counts(lease, call)) return concluded(uncounted, now, random);\n"
+   }
+  ],
+  "test": "K13: a look that went out after the refused claim finds the old hold before the refusal comes",
+  "expects": "expect(bench.asked(\"claim\", \"read\", \"release\")).toEqual([\n      \"claim reviewer soft\",\n      \"read reviewer\",\n      \"read reviewer\",\n    ])"
+ },
+ {
+  "case": "K13",
+  "build": "sends the claim and the read side by side",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  return Math.max(rest, pausedUntil, passes ? 0 : placeUntil(lease));",
+    "to": "  return Math.max(rest, pausedUntil);"
+   }
+  ],
+  "test": "K13: a hard claim waits for the open holder read",
+  "expects": "expect(bench.asked(\"claim\")).toEqual([])"
+ },
+ {
+  "case": "rule 2",
+  "build": "not_allowed for an earlier try is passed over like a refusal",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const isRefusal = answer.result === \"refused\" && answer.reason === \"held_by_other\";",
+    "to": "  const isRefusal = answer.result === \"refused\";"
+   }
+  ],
+  "test": "rule 2: not_allowed for an earlier try of a claim ends the wish",
+  "expects": "expect(rig.since()).toEqual([\"claim soft\", \"claim soft\", \"told not-allowed\"])"
+ },
+ {
+  "case": "rule 2",
+  "build": "the refusal of an earlier try takes the due claim away",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  if (isRefusal && call < before.lastClaim) return overtaken(left, call, now, random);\n",
+    "to": "  if (isRefusal && call < before.lastClaim) return overtaken({ ...left, claim: undefined }, call, now, random);\n"
+   }
+  ],
+  "test": "rule 2: held_by_other for an earlier try brings no claim after the later one is held",
+  "expects": "expect(claims).toEqual([\"claim soft\", \"claim soft\"])"
+ },
+ {
+  "case": "E5",
+  "build": "E5 original: asks only where a receipt is owed",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const isOpen = beside.isOwing || !isWanted(lease);",
+    "to": "  const isOpen = beside.isOwing;"
+   }
+  ],
+  "test": "E5: the read of the end names the first of two claims, with 60 seconds",
+  "expects": "expect(isFree(bench)).toBe(true)"
+ },
+ {
+  "case": "E5",
+  "build": "E5 original: asks only where a claim is open",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "    known.kind === \"unknown\" || canStillWin(lease.claims, lease.lookedAt, END_MARGIN_MS);",
+    "to": "    lease.claims.some(({ isOpen }) => isOpen);"
+   }
+  ],
+  "test": "rule 16: where a late release is answered superseded, the end asks who has the role",
+  "expects": "expect(rig.since()).toContain(\"read reviewer\")"
+ },
+ {
+  "case": "E5",
+  "build": "E5 original: takes no_lease for the end of the search",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  if (answer.result === \"no_lease\") {",
+    "to": "  if (answer.result === \"no_lease\") {\n    return concluded({ ...lease, claims: [], known: { kind: \"nobody\" } }, now, random);"
+   }
+  ],
+  "test": "E5: no_lease does not end the search while a claim can still win",
+  "expects": "expect(rig.wait(SECOND).since()).toContain(\"read\")"
+ },
+ {
+  "case": "E5",
+  "build": "E5 original: takes another session for the end of the search",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  if (!isOurs) {",
+    "to": "  if (!isOurs) {\n    return heldByOther({ ...known, claims: [] }, holder ?? undefined, now, random);"
+   }
+  ],
+  "test": "E5: another session does not end the search while a claim can still win",
+  "expects": "expect(rig.wait(SECOND).since()).toContain(\"read\")"
+ },
+ {
+  "case": "E5",
+  "build": "E5 original: releases an old epoch and forgets the claim that can win later",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "epochOf(lease) === undefined && !canStillWin(lease.claims, lease.lookedAt, marginOf(lease))",
+    "to": "epochOf(lease) === undefined"
+   }
+  ],
+  "test": "E5: the read of the end names the first of two claims, with 60 seconds",
+  "expects": "expect(isFree(bench)).toBe(true)"
+ },
+ {
+  "case": "E5",
+  "build": "E5 original: uses the whole bound although nothing is left to do",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/role.ts",
+    "from": "  if (isOver && (isMailClear(role) || (now >= end.host && mail.endings.length === 0))) return true;",
+    "to": "  if (now < end.last) return false;\n  if (isOver && (isMailClear(role) || (now >= end.host && mail.endings.length === 0))) return true;"
+   }
+  ],
+  "test": "E5, fifth play: a claim that never went out does not hold up the end",
+  "expects": "expect([withinMs, over.length]).toEqual([withinMs, 1])"
+ },
+ {
+  "case": "E5",
+  "build": "E5 original: sends release beside an owed receipt",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/lease.ts",
+    "from": "  const isTime = isAgain || now >= beside.lateAt || beside.isClear;",
+    "to": "  const isTime = isAgain || now >= beside.lateAt || beside.isClear || lease.endedAfter !== undefined;"
+   }
+  ],
+  "test": "E1: with a claim that can have won, a release and the end of 10 s asks who has the role and sends what is owed",
+  "expects": "expect(rig.since()).toEqual([\"receipt reviewer\"])"
+ }
+]
