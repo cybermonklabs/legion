@@ -41,7 +41,7 @@ type MarkV2 struct {
 	SnoozedUntil  *string   `json:"snoozed_until,omitempty"`
 }
 
-func IssueMark(key string, state UserIssueState) MarkV2 {
+func IssueMark(key string, state model.UserIssueState) MarkV2 {
 	items := state.Dismissed
 	if items == nil {
 		items = []string{}
@@ -81,7 +81,7 @@ func StoredAskMark(id string, snoozedUntil time.Time) MarkV2 {
 func defaultMark(kind, id string) MarkV2 {
 	switch kind {
 	case "issue":
-		return IssueMark(id, UserIssueState{})
+		return IssueMark(id, model.UserIssueState{})
 	case "agent":
 		return AgentMark(id, UserAgentState{})
 	case "thread", "message":
@@ -170,7 +170,7 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 	var id string
 	switch kind {
 	case "issue":
-		var state UserIssueState
+		var state model.UserIssueState
 		var pinnedItems []byte
 		if err := row.Scan(&id, &state.Pinned, &state.LastReadSeq, &pinnedItems, &state.Seq); err != nil {
 			return MarkV2{}, err

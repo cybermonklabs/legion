@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// UserIssueState is model.UserIssueState, which user_state.updated carries, under the name the
-// routes that answer it use.
-type UserIssueState = model.UserIssueState
-
 type UserAgentState struct {
 	ClearedBefore *string `json:"cleared_before,omitempty"`
 	ReadThrough   *string `json:"read_through,omitempty"`
