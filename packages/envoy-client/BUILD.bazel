@@ -679,3 +679,45 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_advice_again",
+    size = "small",
+    srcs = ["src/host/records-outage.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/records-outage.test.ts", "-t", "'is told again once it changes'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "advice-again"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_start_asks",
+    size = "small",
+    srcs = ["src/host/command-delivery.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/command-delivery.test.ts", "-t", "'before another one started the command'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "start-asks"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_unknown_told",
+    size = "small",
+    srcs = ["src/__tests__/lost-answer.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/__tests__/lost-answer.test.ts", "-t", "'that its person wrote by an edit'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "unknown-told"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)

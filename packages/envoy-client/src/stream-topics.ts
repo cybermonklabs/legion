@@ -139,6 +139,15 @@ export function registrationTopics(
   ];
 }
 
+export function refusingEmptyTopics(topics: readonly string[]): {
+  readonly named: readonly string[];
+  readonly refusals: readonly string[];
+} {
+  const named = topics.filter((topic) => process.env["LEGION_CONTROL"] === "empty-both" || topic !== "");
+  const refusals = named.length === topics.length ? [] : ['Envoy refused the empty topic ""'];
+  return { named, refusals };
+}
+
 export function warningsForNamedTopics(
   answer: Pick<Interest, "session_id" | "warnings">,
   named: readonly string[]

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   attemptKey,
@@ -21,8 +20,9 @@ import {
   type FoundRow,
   type HostRead,
   type HostRecord,
-  type HostRecordKind,
-  type HostRecordPayloads,
+  hostRecord,
+  type HostWrite,
+  projectRecords,
   type RecordProjection,
   type RecordView,
   type RowReference,
@@ -53,6 +53,10 @@ import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
 export type HandledOutcome = ConfirmedOutcome;
 
 export type RecordHost = Pick<PiApi, "appendEntry">;
+
+export type CardIdentity = HandledIdentity & {
+  readonly endedSubagentMessages?: readonly HandledIdentity[];
+};
 
 type SessionManager = SessionContext["sessionManager"];
 
@@ -173,23 +177,6 @@ function storedCardKeys(card: object): readonly string[] {
   ];
 }
 
-export function hostRecord<Kind extends HostRecordKind>(
-  binding: Binding,
-  kind: Kind,
-  payload: HostRecordPayloads[Kind],
-  recordedAt: number
-): HostRecord<Kind> {
-  return {
-    format: 1,
-    required: kind !== "hand-over",
-    ...binding,
-    id: randomUUID(),
-    recordedAt,
-    kind,
-    payload,
-  } as HostRecord<Kind>;
-}
-
 function isForeign(binding: Binding, record: unknown): boolean {
   const sessionId = stringField(record, "sessionId");
   const journalId = stringField(record, "journalId");
@@ -280,6 +267,9 @@ interface WrittenBatch {
 export function createEntryRecords(host: RecordHost, manager: SessionManager): EntryRecords {
   const sessionId = manager.getSessionId();
   const binding: Binding = { sessionId, journalId: sessionId };
+  const header = manager.getHeader?.();
+  const forkedAt =
+    header?.parentSession === undefined ? Number.NaN : Date.parse(header.timestamp ?? "");
   const saving = new Set<string>();
   const written = new Map<string, WrittenBatch>();
   const taken = new Set<string>();
@@ -362,7 +352,10 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       ) {
         into.olderEntries += 1;
         const writer = stringField(field(entry, "data"), "session_id");
-        if (writer !== undefined && writer !== binding.sessionId) into.olderCopiedThrough = ordinal;
+        const isCopied =
+          (writer !== undefined && writer !== binding.sessionId) ||
+          Date.parse(stringField(entry, "timestamp") ?? "") < forkedAt;
+        if (isCopied) into.olderCopiedThrough = ordinal;
       }
       return;
     }
@@ -644,6 +637,31 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       : { kind: "found", value: found };
   };
 
+  const batchKey = (records: readonly HostRecord[]): string =>
+    JSON.stringify(records.map(({ id }) => id));
+  const saveWritten = async (
+    address: Binding,
+    key: string,
+    batch: WrittenBatch
+  ): Promise<HostWrite> => {
+    const saved = await savedAs(address, (into) => {
+      if (batch.row === undefined) applyThrough(into, batch);
+      return batch.row;
+    });
+    if (saved.kind !== "found") return saved;
+    written.delete(key);
+    return { kind: "committed", receipt: entryReceipt(saved.value) };
+  };
+  const readWithUnsaved = async (address: Binding): Promise<HostRead<RecordView>> => {
+    const view = await reader.read(address);
+    const unsaved = [...written.values()].flatMap(({ records, row }) =>
+      !(process.env["LEGION_CONTROL"] === "start-omp") && row === undefined ? records : []
+    );
+    return view.kind === "found" && unsaved.length > 0
+      ? projectRecords(binding, [...view.value.records.map(({ raw }) => raw), ...unsaved])
+      : view;
+  };
+
   const store: ConfirmedHostRecords = {
     ...reader,
     capability: "confirmed",
@@ -652,17 +670,19 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       return listed.kind === "found" ? await savedAs(address, () => listedEffect(row)) : listed;
     },
     async append(address, records) {
-      const key = JSON.stringify(records.map(({ id }) => id));
+      const key = batchKey(records);
       const entered = await inTurn(() => write(address, key, records));
-      if (entered.kind !== "found") return entered;
-      const batch = entered.value;
-      const saved = await savedAs(address, (into) => {
-        if (batch.row === undefined) applyThrough(into, batch);
-        return batch.row;
+      return entered.kind === "found" ? await saveWritten(address, key, entered.value) : entered;
+    },
+    async appendIf(address, records, may) {
+      const key = batchKey(records);
+      const entered = await inTurn(async () => {
+        const view = await readWithUnsaved(address);
+        if (view.kind !== "found") return unavailable(reasonOf(view));
+        if (!may(view.value)) return { kind: "refused" } as const;
+        return await write(address, key, records);
       });
-      if (saved.kind !== "found") return saved;
-      written.delete(key);
-      return { kind: "committed", receipt: entryReceipt(saved.value) };
+      return entered.kind === "found" ? await saveWritten(address, key, entered.value) : entered;
     },
   };
 

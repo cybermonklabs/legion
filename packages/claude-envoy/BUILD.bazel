@@ -18,6 +18,7 @@ _BUILD_SOURCES = _PACKAGE + [
     "//packages/envoy-client:srcs",
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
+    "//scripts:codex-skill-transform.ts",
     "//scripts:plugin-skills.ts",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
@@ -170,6 +171,7 @@ _CODEX_PARTITIONS = {
     "bun_test_codex_native_relay_fallback_recovery": "tests/codex-native-relay-fallback-recovery.test.ts",
     "bun_test_codex_native_relay_wait_recovery": "tests/codex-native-relay-wait-recovery.test.ts",
     "bun_test_codex_native_relay_refusal_recovery": "tests/codex-native-relay-refusal-recovery.test.ts",
+    "bun_test_codex_native_relay_accept": "tests/codex-native-relay-accept.test.ts",
     "bun_test_codex_native_relay_admission": "tests/codex-native-relay-admission.test.ts",
     "bun_test_codex_native_relay_admission_restart": "tests/codex-native-relay-admission-restart.test.ts",
 }
@@ -191,7 +193,83 @@ _CODEX_ROLE_TESTS = {
     ],
 }
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + [
+_RECORD_TESTS = [
+    "src/claude-host-records.test.ts",
+    "src/claude-keeper.test.ts",
+    "src/claude-record-rows.test.ts",
+    "src/host-file-records.test.ts",
+    "tests/claude-cleared-cards.test.ts",
+    "tests/claude-left-command.test.ts",
+    "tests/claude-record-delivery.test.ts",
+    "tests/claude-record-positions.test.ts",
+    "tests/claude-record-scope.test.ts",
+    "tests/claude-record-session.test.ts",
+    "tests/claude-record-stop.test.ts",
+    "tests/claude-record-sync.test.ts",
+    "tests/claude-record-takeover.test.ts",
+    "tests/claude-review-identity.test.ts",
+    "tests/claude-two-sessions.test.ts",
+    "tests/mod-record-attribution.test.ts",
+]
+
+_STOP_TESTS = [
+    "tests/claude-stop-told.test.ts",
+]
+
+_STOP_ROWS = {
+    "pod": "on the bridge of a pod, .* stays away after ",
+    "terminal": "on a terminal, .* stays away after ",
+}
+
+_RECORD_TURN_TESTS = [
+    "tests/claude-busy-note.test.ts",
+    "tests/claude-record-turns.test.ts",
+] + _STOP_TESTS
+
+_CODEX_RECORD_DELIVERY_TESTS = [
+    "tests/codex-record-delivery.test.ts",
+]
+
+_CODEX_RECORD_DELIVERY_ROWS = {
+    "cards": "a (card|command|run|server|shown) ",
+    "messages": "a (message|person.s|session.s) ",
+    "moves": "(after a kill, |cards |outside a pod|the |words )",
+    "posts": "a direct post ",
+    "turns": "after a kill during a turn",
+}
+
+_CODEX_POD_SESSION_TESTS = [
+    "tests/codex-pod-session.test.ts",
+]
+
+_CODEX_HOOK_TAKE_TESTS = ["tests/codex-hook-take.test.ts"]
+
+_CODEX_HOOK_TAKE_SERVER_ROWS = "(a card that comes again|a managed worker.s message|a person.s message to|the notice of) "
+
+_CODEX_NEW_THREAD_TESTS = ["tests/codex-new-thread.test.ts"]
+
+_CODEX_NEW_THREAD_HELD_ROWS = "(a message that a killed process|with a role, after) "
+
+_CODEX_TAKEOVER_TESTS = ["tests/codex-record-takeover.test.ts"]
+
+_CODEX_TAKEOVER_MARK_ROWS = "(a marked|where an earlier release.s hook) "
+
+_CODEX_TAKE_TESTS = [
+    "tests/codex-attempt-identity.test.ts",
+    "tests/codex-managed-accept.test.ts",
+    "tests/codex-queue-records.test.ts",
+    "tests/codex-take-rule.test.ts",
+    "tests/codex-whereabouts.test.ts",
+]
+
+_CODEX_RECORD_TESTS = [
+    "tests/codex-host-records.test.ts",
+    "tests/codex-record-gaps.test.ts",
+    "tests/codex-record-lineage.test.ts",
+    "tests/codex-record-sync.test.ts",
+]
+
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_POD_SESSION_TESTS + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values()
     for test_file in test_files
@@ -215,6 +293,8 @@ _CHANNEL_TESTS = glob(
     [
         "tests/envoy-channel-*.test.ts",
         "tests/envoy-client.test.ts",
+        "tests/legacy-stop-read.test.ts",
+        "tests/router-reply-session.test.ts",
     ],
     exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS,
 )
@@ -283,6 +363,40 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = srcs,
+        bun_args = bun_args,
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for name, srcs, bun_args in [
+        ("bun_test_records", _RECORD_TESTS, []),
+        (
+            "bun_test_record_turns",
+            _RECORD_TURN_TESTS,
+            [
+                "-t",
+                "'^(?!.*(%s))'" % "|".join(_STOP_ROWS.values()),
+            ],
+        ),
+    ] + [
+        (
+            "bun_test_record_stops_" + part,
+            _STOP_TESTS,
+            [
+                "-t",
+                "'%s'" % rows,
+            ],
+        )
+        for part, rows in _STOP_ROWS.items()
+    ]
+]
+
 bun_test(
     name = "bun_test_transcript_sources",
     size = "small",
@@ -292,6 +406,106 @@ bun_test(
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
 )
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = srcs,
+        bun_args = bun_args,
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+        tools = ["codex"],
+    )
+    for name, srcs, bun_args in [
+        ("bun_test_codex_records", _CODEX_RECORD_TESTS, []),
+        ("bun_test_codex_takes", _CODEX_TAKE_TESTS, []),
+        (
+            "bun_test_codex_hook_take_rest",
+            _CODEX_HOOK_TAKE_TESTS,
+            [
+                "-t",
+                "'^(?!%s)'" % _CODEX_HOOK_TAKE_SERVER_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_hook_take_server",
+            _CODEX_HOOK_TAKE_TESTS,
+            [
+                "-t",
+                "'^%s'" % _CODEX_HOOK_TAKE_SERVER_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_new_thread_held",
+            _CODEX_NEW_THREAD_TESTS,
+            [
+                "-t",
+                "'^%s'" % _CODEX_NEW_THREAD_HELD_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_new_thread_rest",
+            _CODEX_NEW_THREAD_TESTS,
+            [
+                "-t",
+                "'^(?!%s)'" % _CODEX_NEW_THREAD_HELD_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_takeover_marks",
+            _CODEX_TAKEOVER_TESTS,
+            [
+                "-t",
+                "'^%s'" % _CODEX_TAKEOVER_MARK_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_takeover_rest",
+            _CODEX_TAKEOVER_TESTS,
+            [
+                "-t",
+                "'^(?!%s)'" % _CODEX_TAKEOVER_MARK_ROWS,
+            ],
+        ),
+        (
+            "bun_test_codex_pod_session_messages",
+            _CODEX_POD_SESSION_TESTS,
+            [
+                "-t",
+                "'^a message '",
+            ],
+        ),
+        (
+            "bun_test_codex_pod_session_rest",
+            _CODEX_POD_SESSION_TESTS,
+            [
+                "-t",
+                "'^(?!a message )'",
+            ],
+        ),
+        (
+            "bun_test_codex_record_delivery_rest",
+            _CODEX_RECORD_DELIVERY_TESTS,
+            [
+                "-t",
+                "'^(?!%s)'" % "|".join(_CODEX_RECORD_DELIVERY_ROWS.values()),
+            ],
+        ),
+    ] + [
+        (
+            "bun_test_codex_record_delivery_" + part,
+            _CODEX_RECORD_DELIVERY_TESTS,
+            [
+                "-t",
+                "'^%s'" % rows,
+            ],
+        )
+        for part, rows in _CODEX_RECORD_DELIVERY_ROWS.items()
+    ]
+]
 
 bun_test(
     name = "bun_test_codex",
@@ -368,6 +582,40 @@ bun_test(
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
 )
+
+[
+    bun_test(
+        name = "bun_test_codex_shared_" + case,
+        size = "small",
+        srcs = ["tests/codex-shared-real.test.ts"],
+        bun_args = [
+            "-t",
+            "' %s(?!-)'" % case,
+        ],
+        data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
+            "LEGION_E2E_DISPATCH_STACK": "1",
+            "LEGION_E2E_ENVOY_STACK": "1",
+            "LEGION_TEST_CODEX_SHARED_CASE": case,
+        },
+        script = "test:main",
+        services = ["postgres_bun"],
+        tags = ["cpu:2"],
+        tmpdir_left_empty = True,
+        tools = [
+            "codex",
+            "envoy_stack",
+            "tmux",
+        ],
+    )
+    for case in [
+        "delivered",
+        "isolated",
+        "listed",
+        "stopped",
+    ]
+]
 
 bun_test(
     name = "bun_test_codex_no_proc",
@@ -472,6 +720,7 @@ filegroup(
         "//:bun_install_inputs",
         "//packages/contracts:daemon_api_fixtures",
         "//packages/dispatch-client:dispatch_cli",
+        "//scripts:codex-skill-transform.ts",
         "//scripts:plugin-skills.ts",
         "//scripts:third-party-notices.ts",
     ],
@@ -500,3 +749,211 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_b8",
+    size = "small",
+    srcs = ["tests/saved-answer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'still being answered when its session opens again'"],
+    env = {"LEGION_CONTROL": "b8", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_moved_key",
+    size = "small",
+    srcs = ["tests/claude-record-turns.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'is sent again under the same key'"],
+    env = {"LEGION_CONTROL": "moved-key", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_r6_claude",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["--timeout=15000", "-t", "'an unsubscribe that comes as a message'"],
+    env = {"LEGION_CONTROL": "r6-claude", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_later_load",
+    size = "small",
+    srcs = ["tests/codex-hook-take.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'does not come again while the record of its load is damaged'"],
+    env = {"LEGION_CONTROL": "later-load"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_advice_place",
+    size = "small",
+    srcs = ["tests/codex-delivery.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a line of an outage takes the place of'"],
+    env = {"LEGION_CONTROL": "advice-place"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_advice_over",
+    size = "small",
+    srcs = ["tests/codex-record-delivery.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'waits for no prompt once the file is whole again'"],
+    env = {"LEGION_CONTROL": "advice-over"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_advice_loses",
+    size = "small",
+    srcs = ["tests/codex-pod-session.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'the removal of a damaged record file loses'"],
+    env = {"LEGION_CONTROL": "advice-loses"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_killed_return",
+    size = "small",
+    srcs = ["tests/codex-prompt-hook.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'hook had taken shows once'"],
+    env = {"LEGION_CONTROL": "killed-return"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_killed_forget",
+    size = "small",
+    srcs = ["tests/codex-prompt-hook.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'is not shown again by the'"],
+    env = {"LEGION_CONTROL": "killed-forget"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_killed_start",
+    size = "small",
+    srcs = ["tests/codex-hook-take.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a new server drops a status line'"],
+    env = {"LEGION_CONTROL": "killed-start"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_first_row",
+    size = "small",
+    srcs = ["tests/codex-host-records.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a first row that is put right in place'"],
+    env = {"LEGION_CONTROL": "first-row"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_older_loss",
+    size = "small",
+    srcs = ["tests/codex-host-records.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'though the history of its running thread is broken'"],
+    env = {"LEGION_CONTROL": "older-loss"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_start_file",
+    size = "small",
+    srcs = ["src/host-file-records.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'one saves it'"],
+    env = {"LEGION_CONTROL": "start-file", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_unknown_key",
+    size = "small",
+    srcs = ["tests/saved-answer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'goes out under one key also'"],
+    env = {"LEGION_CONTROL": "unknown-key", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_empty_both_0",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["--timeout=15000", "-t", "'an empty topic in a subscribe'"],
+    env = {"LEGION_CONTROL": "empty-both", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_empty_both_1",
+    size = "small",
+    srcs = ["tests/codex-new-thread.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["--timeout=15000", "-t", "'an empty topic in a subscribe'"],
+    env = {"LEGION_CONTROL": "empty-both"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)

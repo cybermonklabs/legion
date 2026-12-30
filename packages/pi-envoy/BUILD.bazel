@@ -502,3 +502,29 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_start_omp",
+    size = "small",
+    srcs = ["src/damaged-records.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'also before the first is on disk'"],
+    env = {"LEGION_CONTROL": "start-omp"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_empty_both_2",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["--timeout=15000", "-t", "'an empty topic in a subscribe'"],
+    env = {"LEGION_CONTROL": "empty-both"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)

@@ -45,9 +45,11 @@ function lostWords(
       : undefined;
   }
   if (delivery.mode === "btw") return ANSWER;
-  return result.command_outcome !== undefined || commandStart.test(delivery.body)
-    ? OUTCOME
-    : undefined;
+  const isOfCommand =
+    result.command_outcome !== undefined ||
+    (!(process.env["LEGION_CONTROL"] === "unknown-told") && result.followUp === true) ||
+    commandStart.test(delivery.body);
+  return isOfCommand ? OUTCOME : undefined;
 }
 
 interface PostCommands {
@@ -161,7 +163,7 @@ export function waitingAnswerNotice(
   return [
     ...reason,
     quotedAnswer(words.held, result),
-    "This session sends the same text again until Dispatch stores it. Do not send it yourself.",
+    "While this session runs, it sends the same text again until Dispatch stores it. Do not send it yourself.",
   ].join("\n");
 }
 
