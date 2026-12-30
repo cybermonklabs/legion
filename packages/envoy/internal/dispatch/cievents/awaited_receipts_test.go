@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -67,9 +66,10 @@ func (r awaitedRig) storeStatus(guid, sha string, seq int64, age time.Duration) 
 
 func (r awaitedRig) debt(guid string) (d receiptDebt, passedOver bool) {
 	r.t.Helper()
-	if err := r.pool.QueryRow(r.t.Context(), `select repo, head_sha, kind, object_id, context, attempt, stream_epoch, raw_seq, delivery_guid, recovery_checked
+	if err := r.pool.QueryRow(r.t.Context(), `select repo, head_sha, kind, object_id, context, attempt, stream_epoch, raw_seq,
+			coalesce(ci_receipt_exact_copy_seq(copy_seq, raw_seq), 0), delivery_guid, recovery_checked
 		from ci_receipt_debts where delivery_guid = $1`, guid).Scan(&d.object.Repo, &d.object.HeadSHA, &d.object.Kind, &d.object.ID, &d.object.Name, &d.object.Attempt,
-		&d.epoch, &d.rawSeq, &d.delivery, &passedOver); err != nil {
+		&d.epoch, &d.rawSeq, &d.copySeq, &d.delivery, &passedOver); err != nil {
 		r.t.Fatal(err)
 	}
 	return d, passedOver
@@ -99,7 +99,8 @@ func (r awaitedRig) park(guid string, reason string) {
 // aside, and one set aside hides no newer one that waits. Each one that the repair lists
 // (receiptPage) and claims (claimExpiredReceipt) is in the age, and it takes none of those in the
 // count. The claim by itself refuses each of those too, except one that the repair passed over, which
-// only the list leaves out.
+// only the list leaves out. A receipt stored before its copy stands at the copy that the stream
+// accepted, and in no loss range while the stream accepted none.
 func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 	t.Parallel()
 	rig := newAwaitedRig(t)
@@ -107,6 +108,9 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 	const guid = "receipt"
 	copyAt := func(epoch, seq int64, age time.Duration) {
 		rig.store(guid, 91, epoch, seq, cievidence.CopiesStream, age)
+	}
+	receiptFirst := func(copySeq int64) {
+		rig.exec(`update ci_receipt_debts set copy_seq = $1 where delivery_guid = $2`, copySeq, guid)
 	}
 	for _, row := range []struct {
 		name             string
@@ -159,6 +163,20 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			rig.storeStatus(guid, readerSHA, 50, 2*time.Hour)
 			rig.lose("ready", "")
 		}, awaitedStream, 50, true, true},
+		{"lost at its accepted copy, its receipt stored before the range", func() {
+			copyAt(awaitedStream, 30, 13*time.Hour)
+			receiptFirst(50)
+			rig.lose("ready", "")
+		}, awaitedStream, 50, true, true},
+		{"queued at its accepted copy, its receipt stored before the intake's position", func() {
+			copyAt(awaitedStream, 50, 13*time.Hour)
+			receiptFirst(150)
+		}, awaitedStream, 150, true, false},
+		{"queued at its accepted copy, another delivery's message parked at its receipt's sequence", func() {
+			copyAt(awaitedStream, 50, 2*time.Hour)
+			receiptFirst(150)
+			rig.park("another", ParkedPoison)
+		}, awaitedStream, 150, true, false},
 
 		{"lost, a commit status whose object was claimed at its head", func() {
 			rig.storeStatus("earlier", readerSHA, 45, 2*time.Hour)
@@ -201,6 +219,11 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 		{"lost in a range that nothing proves", func() {
 			copyAt(awaitedStream, 50, 2*time.Hour)
 			rig.lose("unknown", CIReceiptWindowIncomplete)
+		}, awaitedStream, 50, false, false},
+		{"lost, its receipt stored before its copy and no copy accepted", func() {
+			copyAt(awaitedStream, 50, 13*time.Hour)
+			receiptFirst(0)
+			rig.lose("ready", "")
 		}, awaitedStream, 50, false, false},
 		{"read past, its message gone from the stream", func() { copyAt(awaitedStream, 50, 13*time.Hour) }, awaitedStream, 50, false, false},
 		{"parked, its message not lost", func() {

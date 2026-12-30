@@ -716,6 +716,7 @@ func TestTheReadRoleReadsTheLaneEvidenceColumnsAndCallsItsFunctions(t *testing.T
 			t.Errorf("dispatch_reader cannot execute %s", function)
 		}
 	}
+	activateLaneEvidenceCover(t, ctx, st)
 	insertEvidenceGap(t, ctx, st, laneEvidenceRow{first: 6, last: 8, from: laneEvidenceAt(10), to: laneEvidenceAt(20), reason: "metadata_prefix"})
 	coverLaneEvidenceWork(t, ctx, st, 1, 6, 8)
 	execFixture(t, ctx, st, "insert the copy lane's writer record", `insert into ci_lane_writers (lane, generation, writer, taken_at)

@@ -568,8 +568,12 @@ func (sink *readinessWebhookSink) PublishStoredOnceWithin(ctx context.Context, e
 	return sink.PublishStoredEachWithin(ctx, e, stream, "", nil)
 }
 
-// CIStreamInfo answers epoch 1, the copy stream identity WithCICopies gives the handler below.
-func (readinessWebhookSink) CIStreamInfo(context.Context, string) (envoybustest.NotificationStreamState, error) {
+func (sink *readinessWebhookSink) PublishCICopyWithin(ctx context.Context, e contracts.Envelope, key string, _ int64, published func(string, bool, bool, int)) (uint64, error) {
+	return sink.PublishStoredEachWithin(ctx, e, cievidence.CopiesStream, key, published)
+}
+
+// CIStreamInfoWithin answers epoch 1, the copy stream identity WithCICopies gives the handler below.
+func (readinessWebhookSink) CIStreamInfoWithin(context.Context, string) (envoybustest.NotificationStreamState, error) {
 	return envoybustest.NotificationStreamState{Epoch: 1}, nil
 }
 
@@ -671,8 +675,8 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("signed check-run delivery failed: %d %s", response.Code, response.Body.String())
 			}
-			if sink.sequence != 2 {
-				t.Fatalf("stored %d envelopes, want the raw check run and its receipt", sink.sequence)
+			if sink.sequence != 3 {
+				t.Fatalf("stored %d envelopes, want the raw check run between its two receipts", sink.sequence)
 			}
 			if got := readGitHubReadinessTest(t, r)[tc.field]; (got == nil) != tc.mask {
 				t.Fatalf("before any settlement and with the census held, %s = %v, want masked=%t", tc.field, got, tc.mask)

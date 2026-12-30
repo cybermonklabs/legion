@@ -206,6 +206,7 @@ func decodeSequenceSnapshot(data []byte, binding SequenceBinding) (sequenceSnaps
 		Created time.Time `json:"created"`
 		Config  *struct {
 			Name     string            `json:"name"`
+			Replicas int               `json:"num_replicas"`
 			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
 		State *struct {
@@ -228,7 +229,7 @@ func decodeSequenceSnapshot(data []byte, binding SequenceBinding) (sequenceSnaps
 	if response.Type != "io.nats.jetstream.api.v1.stream_info_response" || response.Config == nil || response.Config.Name != binding.streamName() {
 		return sequenceSnapshot{}, errors.New("detailed stream info has an unexpected type or stream name")
 	}
-	if err := answeredByLeader(response.Cluster); err != nil {
+	if err := answeredByLeader(response.Cluster, response.Config.Replicas); err != nil {
 		return sequenceSnapshot{}, err
 	}
 	if binding.StreamID != "" {

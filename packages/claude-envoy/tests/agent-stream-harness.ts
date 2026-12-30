@@ -141,6 +141,7 @@ export function running(
   options?: Partial<
     Pick<
       AgentStreamOptions,
+      | "appendedRow"
       | "followChild"
       | "followsSessionId"
       | "isPane"

@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -513,11 +513,8 @@ func (c *CIIntake) writeAnswer(msg bus.CIMessage, outcome eventline.AckOutcome) 
 }
 
 func (c *CIIntake) pause(ctx context.Context) {
-	c.backoff = min(max(c.backoff*2, c.tuning.failureBackoff), ciFailureBackoffCap)
-	select {
-	case <-ctx.Done():
-	case <-time.After(c.backoff):
-	}
+	c.backoff = retry.Backoff{Base: c.tuning.failureBackoff, Cap: ciFailureBackoffCap}.Next(c.backoff)
+	_ = clock.Real().Sleep(ctx, c.backoff)
 }
 
 func (c *CIIntake) checkParked(ctx context.Context, starts bool) {
