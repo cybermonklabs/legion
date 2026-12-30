@@ -398,6 +398,8 @@ type settlementTx struct {
 	cutoff sweepCutoff
 }
 
+func (t *settlementTx) Unwrapped() pgx.Tx { return t.Tx }
+
 func (t *settlementTx) before(ctx context.Context) error {
 	left := t.cutoff.at.Sub(t.cutoff.clock.Now())
 	if left <= 0 || ctx.Err() != nil {
