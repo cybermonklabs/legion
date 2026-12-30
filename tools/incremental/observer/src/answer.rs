@@ -68,7 +68,8 @@ pub fn listened(what: &str) -> Option<std::net::SocketAddr> {
 
 /// The kernel's numbers of the sockets that listen where a fact that [`listens`] names says, in the network of this process.
 pub fn listeners_of(what: &str) -> Option<Result<Vec<u64>, i32>> {
-    Some(crate::net::listeners(Path::new("/proc/self/net"), IPPROTO_TCP, listened(what)?))
+    let is_ours = crate::mem::has_our_network(std::process::id().cast_signed());
+    Some(crate::net::listeners(Path::new("/proc/self/net"), is_ours, IPPROTO_TCP, listened(what)?))
 }
 
 /// What the fact of [`listens`] at this address says, by these listeners. Where the kernel lists none, a call says

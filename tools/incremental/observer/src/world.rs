@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -2063,19 +2063,16 @@ impl World {
     }
 
     /// The kernel's numbers of the sockets that `of` finds for this address, under the protocol of the call's own socket.
-    fn sockets(
-        &self,
-        call: &Call,
-        address: SocketAddr,
-        of: fn(&Path, i32, SocketAddr) -> Result<Vec<u64>, i32>,
-    ) -> Result<Vec<u64>, i32> {
+    fn sockets(&self, call: &Call, address: SocketAddr, of: net::Which) -> Result<Vec<u64>, i32> {
         let tables = self.tables(call);
+        // A thread can go to another network at any time, but not while it waits in this call.
+        let is_ours = self.settings.sockets.is_none() && mem::has_our_network(call.tid);
         let mut all = match mem::socket_protocol(call.tid, call.args[0] as i32) {
-            Ok(protocol) => of(&tables, protocol, address)?,
+            Ok(protocol) => of(&tables, is_ours, protocol, address)?,
             // gVisor does not say it. Then whoever has the port under either protocol can be the one.
             Err(EOPNOTSUPP) => {
-                let mut all = of(&tables, IPPROTO_TCP, address)?;
-                all.extend(of(&tables, IPPROTO_UDP, address)?);
+                let mut all = of(&tables, is_ours, IPPROTO_TCP, address)?;
+                all.extend(of(&tables, is_ours, IPPROTO_UDP, address)?);
                 all
             }
             Err(error) => return Err(error),
