@@ -378,53 +378,72 @@ func TestAColdGroupCloseWhoseResultsSpellOneRepositoryTwoWaysCloses(t *testing.T
 	}
 }
 
-// A read a close request takes again refreshes from GitHub no merged pull request the request
-// already refreshed: it reads the pull request from storage as it stands.
-func TestARereadOfACloseRefreshesNoMergedPullRequestTheRequestRefreshed(t *testing.T) {
+// A read a close request takes again refreshes from GitHub no merged pull request that storage
+// still holds, and refreshes again each one whose merge time storage lost.
+func TestARereadOfACloseRefreshesNoMergedPullRequestThatStorageStillHolds(t *testing.T) {
 	t.Parallel()
-	for _, path := range closeRequestPaths {
-		t.Run(path.name, func(t *testing.T) {
-			t.Parallel()
-			pulls := &apitest.MergedOrderPulls{Pulls: map[string]map[string]any{}}
-			options, counter := testserver.ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main", closeRequestDiverged,
-				apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}", Handler: pulls.Serve},
-				apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", Handler: func(w http.ResponseWriter, _ *http.Request) {
-					fmt.Fprint(w, `[]`)
-				}})
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
-			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Two merges whose times only GitHub holds").Key
-			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
-			pulls.Set(70, apitest.MergedPull(issue, 70, apitest.MergedOrderF70, apitest.MergedOrderM70, apitest.MergedOrderT2))
-			pulls.Set(71, apitest.MergedPull(issue, 71, apitest.MergedOrderF71, apitest.MergedOrderM71, apitest.MergedOrderT1))
-			apitest.WriteMergeWithNoTime(t, database, 70, apitest.MergedOrderF70, issue)
-			apitest.WriteMergeWithNoTime(t, database, 71, apitest.MergedOrderF71, issue)
-			testserver.CloseCheckResult(t, handler, issue, "k1", "pass", apitest.MergedOrderF70)
-			paths := []string{"/repos/" + apitest.CloseCheckRepo + "/pulls/70", "/repos/" + apitest.CloseCheckRepo + "/pulls/71"}
-			before := map[string]int{}
-			for _, pull := range paths {
-				before[pull] = closeRequestGets(counter, pull)
-			}
-			var confirmations atomic.Int64
-			(*api.ServerCloseConfirmingForTest(served)) = func(context.Context, string) func() {
-				if confirmations.Add(1) == 1 {
-					apitest.SeedExec(t, database, "another writer stores both merges without their times again", `
-						update pull_request_heads set merged_at = null, attribution_rule = $2 where repo = $1 and number in (70, 71)
-					`, apitest.CloseCheckRepo, delivery.AttributionRuleVersion-1)
+	for _, row := range []struct {
+		name string
+		move func(t *testing.T, database *store.Store, issue string)
+		asks int
+	}{
+		{name: "storage_keeps_both_merges", asks: 1, move: func(t *testing.T, database *store.Store, issue string) {
+			apitest.SeedExec(t, database, "another request retracts the older pass", `
+				insert into check_result_retractions (result_id, reason, actor)
+				select id, 'Another request retracts it.', '{"kind":"user","id":"alice"}'
+				from check_results where issue_key = $1 order by created_at, id limit 1
+			`, issue)
+		}},
+		{name: "storage_loses_both_merge_times", asks: 2, move: func(t *testing.T, database *store.Store, _ string) {
+			apitest.SeedExec(t, database, "another writer stores both merges without their times again", `
+				update pull_request_heads set merged_at = null, attribution_rule = $2 where repo = $1 and number in (70, 71)
+			`, apitest.CloseCheckRepo, delivery.AttributionRuleVersion-1)
+		}},
+	} {
+		for _, path := range closeRequestPaths {
+			t.Run(row.name+"/"+path.name, func(t *testing.T) {
+				t.Parallel()
+				pulls := &apitest.MergedOrderPulls{Pulls: map[string]map[string]any{}}
+				options, counter := testserver.ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main", closeRequestDiverged,
+					apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}", Handler: pulls.Serve},
+					apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", Handler: func(w http.ResponseWriter, _ *http.Request) {
+						fmt.Fprint(w, `[]`)
+					}})
+				handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
+				issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Two merges whose times only GitHub holds").Key
+				apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
+				pulls.Set(70, apitest.MergedPull(issue, 70, apitest.MergedOrderF70, apitest.MergedOrderM70, apitest.MergedOrderT2))
+				pulls.Set(71, apitest.MergedPull(issue, 71, apitest.MergedOrderF71, apitest.MergedOrderM71, apitest.MergedOrderT1))
+				apitest.WriteMergeWithNoTime(t, database, 70, apitest.MergedOrderF70, issue)
+				apitest.WriteMergeWithNoTime(t, database, 71, apitest.MergedOrderF71, issue)
+				testserver.CloseCheckResult(t, handler, issue, "k1", "pass", apitest.MergedOrderF70)
+				testserver.CloseCheckResult(t, handler, issue, "k1", "pass", apitest.MergedOrderF70)
+				paths := []string{"/repos/" + apitest.CloseCheckRepo + "/pulls/70", "/repos/" + apitest.CloseCheckRepo + "/pulls/71"}
+				before := map[string]int{}
+				for _, pull := range paths {
+					before[pull] = closeRequestGets(counter, pull)
 				}
-				return nil
-			}
-			reads := closeRequestLiveReads(served)
+				var confirmations atomic.Int64
+				(*api.ServerCloseConfirmingForTest(served)) = func(context.Context, string) func() {
+					if confirmations.Add(1) == 1 {
+						row.move(t, database, issue)
+					}
+					return nil
+				}
+				reads := closeRequestLiveReads(served)
 
-			answer := closeRequestClose(t, handler, issue, path)
-			if got := reads.Load(); got < 2 {
-				t.Fatalf("the close read %d times (answer %d %s), want a read again after the stale confirmation", got, answer.Code, answer.Body.String())
-			}
-			for _, pull := range paths {
-				if got := closeRequestGets(counter, pull) - before[pull]; got != 1 {
-					t.Errorf("the close asked GitHub for %s %d times in one request, want once", pull, got)
+				answer := closeRequestClose(t, handler, issue, path)
+				if got := reads.Load(); got < 2 {
+					t.Fatalf("the close read %d times (answer %d %s), want a read again after the stale confirmation", got, answer.Code, answer.Body.String())
 				}
-			}
-		})
+				for _, pull := range paths {
+					if got := closeRequestGets(counter, pull) - before[pull]; got != row.asks {
+						t.Errorf("the close asked GitHub for %s %d times in one request, want %d", pull, got, row.asks)
+					}
+				}
+				apitest.RequireTaken(t, "the close whose first confirmation was stale", answer, http.StatusOK)
+			})
+		}
 	}
 }
 
@@ -659,10 +678,19 @@ func TestACloseAsksAgainForALookupThatFailedInAStaleAttempt(t *testing.T) {
 				issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A lookup fails while another write makes the attempt stale").Key
 				apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)+"\n"+apitest.CiCheckBlock("k9", `when="after_merge"`))
 				apitest.WriteKnownMergeOnBase(t, database, apitest.CloseCheckRepo, 12, head, issue, "main", merge)
+				if lookup == "pull requests of a commit" {
+					testserver.CloseCheckResult(t, handler, issue, "k1", "pass", passed)
+				}
 				testserver.CloseCheckResult(t, handler, issue, "k1", "pass", head)
 				testserver.CloseCheckResult(t, handler, issue, "k9", "pass", passed)
 				apitest.SeedExec(t, database, "no branch answer of the pass's commit is stored", `delete from branch_commits where sha = $1`, passed)
 				testserver.ForgetCommitPullReads(t, served)
+				if lookup == "pull requests of a commit" {
+					closeUnstoredPredicate(t, database, apitest.CloseCheckRepo, passed, issue)
+					if !api.ServerCommitPullsForTest(served).Claim(apitest.CloseCheckRepo, passed, api.ServerResultsNowForTest(served)) {
+						t.Fatalf("another read could not claim the lookup of %s", passed)
+					}
+				}
 				asked.Store(0)
 				moves := func() {
 					apitest.RequireTaken(t, "another caller records a result", testserver.RecordResult(t, handler, issue, apitest.ResultBody("k1", "pass", head, nil)), http.StatusCreated)

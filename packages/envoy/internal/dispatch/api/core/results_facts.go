@@ -213,6 +213,9 @@ type liveFacts struct {
 	unstored          map[[2]string]bool
 	fetched           map[[2]string]commitPullRead
 	neededHeads       map[mergeRow]bool
+	creditsAtClose    bool
+	credits           delivery.CloseCredits
+	creditedPairs     map[[2]string]bool
 	request           *closeRequest
 	gateHeads         *GateOpenHeads
 }
@@ -461,6 +464,9 @@ func (f *liveFacts) refreshMerge(ctx context.Context, repo string, number int, f
 	if !asked {
 		refresh = f.fetchMerge(ctx, repo, number)
 	}
+	if refresh.outcome == mergeUnstored && fill && f.creditsMergeAtClose(ctx, row, refresh.pulls) {
+		refresh.outcome = mergeStored
+	}
 	if refresh.outcome == mergeUnstored && (f.readOnly && fill || !f.readOnly && asked) {
 		switch stored, err := f.storeFetched(ctx, refresh.pulls); {
 		case err != nil:
@@ -473,6 +479,21 @@ func (f *liveFacts) refreshMerge(ctx context.Context, repo string, number int, f
 		keepAnswer(&request.merges, row, refresh)
 	}
 	return refresh
+}
+
+func (f *liveFacts) creditsMergeAtClose(ctx context.Context, row mergeRow, pulls delivery.CommitPulls) bool {
+	if !f.creditsAtClose || len(pulls.Heads) != 1 || !openOrMerged(pulls.Heads[0]) {
+		return false
+	}
+	if _, refused := f.requestOf(ctx).applied[row]; refused {
+		return false
+	}
+	states, err := f.storedHeadStates(ctx, pulls.Heads)
+	if err != nil || !f.addsFencedEvent(ctx, states[row], pulls.Heads[0]) {
+		return false
+	}
+	f.credits.Add(pulls.Heads[0])
+	return true
 }
 
 func (f *liveFacts) fetchMerge(ctx context.Context, repo string, number int) mergeRefresh {
@@ -517,8 +538,13 @@ func (f *liveFacts) storeFetched(ctx context.Context, pulls delivery.CommitPulls
 	return err == nil && written == len(pulls.Heads), err
 }
 
-func (f *liveFacts) storedHeadStates(ctx context.Context, heads []delivery.PullRequestHead) (map[mergeRow]string, error) {
-	states := make(map[mergeRow]string, len(heads))
+type storedHeadState struct {
+	state string
+	issue *string
+}
+
+func (f *liveFacts) storedHeadStates(ctx context.Context, heads []delivery.PullRequestHead) (map[mergeRow]storedHeadState, error) {
+	states := make(map[mergeRow]storedHeadState, len(heads))
 	if len(heads) == 0 {
 		return states, nil
 	}
@@ -527,7 +553,7 @@ func (f *liveFacts) storedHeadStates(ctx context.Context, heads []delivery.PullR
 		repos[index], numbers[index] = strings.ToLower(head.Repo), head.Number
 	}
 	rows, err := f.server.Deps.Store.Pool.Query(ctx, `
-		select pull.repo, pull.number, h.state
+		select pull.repo, pull.number, h.state, h.issue_key
 		from unnest($1::text[], $2::int[]) pull (repo, number)
 		join pull_request_heads h on lower(h.repo) = pull.repo and h.number = pull.number
 		where `+delivery.HeadWinsItsSpellings, repos, numbers)
@@ -537,8 +563,8 @@ func (f *liveFacts) storedHeadStates(ctx context.Context, heads []delivery.PullR
 	defer rows.Close()
 	for rows.Next() {
 		var row mergeRow
-		var state string
-		if err := rows.Scan(&row.repo, &row.number, &state); err != nil {
+		var state storedHeadState
+		if err := rows.Scan(&row.repo, &row.number, &state.state, &state.issue); err != nil {
 			return nil, err
 		}
 		states[row] = state
@@ -583,12 +609,7 @@ func (f *liveFacts) applyClosedPull(ctx context.Context, issue string, pulls del
 		f.storedShared = true
 	}
 	if err == nil && written == 1 {
-		err = s.Deps.Store.Pool.QueryRow(ctx, `
-			select exists (select from pull_request_heads h
-				where lower(h.repo) = lower($1) and h.number = $2 and `+delivery.HeadWinsItsSpellings+`
-					and h.state = $3 and h.head_sha = $4 and h.attribution_complete
-					and h.checked_at is not null and h.issue_key is not distinct from $5::text)
-		`, head.Repo, head.Number, head.State, head.HeadSHA, head.IssueKey).Scan(&accepted)
+		accepted, err = delivery.HeadStoredAs(ctx, s.Deps.Store.Pool, head)
 	}
 	keepAnswer(&request.applied, row, accepted)
 	if !accepted {
@@ -597,6 +618,17 @@ func (f *liveFacts) applyClosedPull(ctx context.Context, issue string, pulls del
 		return false, written > 0
 	}
 	return true, true
+}
+
+func (f *liveFacts) addsFencedEvent(ctx context.Context, stored storedHeadState, head delivery.PullRequestHead) bool {
+	if stored.state == "closed" {
+		return true
+	}
+	if !head.AttributionComplete || StringPointersEqual(stored.issue, head.IssueKey) {
+		return false
+	}
+	fenced := f.requestOf(ctx).fenced
+	return stored.issue != nil && fenced[*stored.issue] || head.IssueKey != nil && fenced[*head.IssueKey]
 }
 
 func (f *liveFacts) fillPredicate(ctx context.Context, issue, repo, sha string) (stored, retry bool) {
@@ -615,15 +647,17 @@ func (f *liveFacts) fillPredicate(ctx context.Context, issue, repo, sha string) 
 	}
 	neutral := held.pulls
 	neutral.Heads = nil
-	var eventful []delivery.PullRequestHead
+	var eventful, credited []delivery.PullRequestHead
 	for _, head := range held.pulls.Heads {
-		switch state := states[mergeRowOf(head.Repo, head.Number)]; {
-		case openOrMerged(head) && state == "closed":
-			if f.neededHeads[mergeRowOf(head.Repo, head.Number)] {
-				eventful = append(eventful, head)
-			}
-		case openOrMerged(head):
+		row := mergeRowOf(head.Repo, head.Number)
+		switch before := states[row]; {
+		case !openOrMerged(head):
+		case f.neededHeads[row] && f.creditsAtClose && f.addsFencedEvent(ctx, before, head):
+			credited = append(credited, head)
+		case before.state != "closed":
 			neutral.Heads = append(neutral.Heads, head)
+		case f.neededHeads[row]:
+			eventful = append(eventful, head)
 		}
 	}
 	if len(neutral.Heads)+len(eventful) > 0 {
@@ -643,10 +677,40 @@ func (f *liveFacts) fillPredicate(ctx context.Context, issue, repo, sha string) 
 		accepted, applied := f.applyClosedPull(ctx, issue, held.pulls, head)
 		stored, retry = stored && accepted, retry || applied
 	}
+	added := false
+	for _, head := range credited {
+		if _, refused := f.requestOf(ctx).applied[mergeRowOf(head.Repo, head.Number)]; refused {
+			stored = false
+			continue
+		}
+		added = f.credits.Add(head) || added
+		keepAnswer(&f.creditedPairs, pair, true)
+	}
 	if stored {
 		delete(f.unstored, pair)
 	}
-	return stored, retry
+	return stored || added, retry
+}
+
+func (f *liveFacts) refuseCredits(ctx context.Context, issue string, refused []delivery.PullRequestHead) {
+	request := f.requestOf(ctx)
+	for _, head := range refused {
+		row := mergeRowOf(head.Repo, head.Number)
+		keepAnswer(&request.applied, row, false)
+		if refresh, held := request.merges[row]; held && len(refresh.pulls.Heads) > 0 {
+			refresh.outcome = mergeUnstored
+			request.merges[row] = refresh
+		}
+		for pair := range f.creditedPairs {
+			if slices.ContainsFunc(request.pulls[pair].pulls.Heads, func(named delivery.PullRequestHead) bool {
+				return mergeRowOf(named.Repo, named.Number) == row
+			}) {
+				f.unstored[pair] = true
+			}
+		}
+		f.server.Log().Warn("dispatch: a close needs a pull request whose stored row refuses the fetched answer",
+			"issue", issue, "repo", head.Repo, "number", head.Number)
+	}
 }
 
 func (f *liveFacts) MergedRow(ctx context.Context, repo string, number int) (delivery.MergedPullRequest, bool, error) {

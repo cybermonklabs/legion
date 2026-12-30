@@ -13,6 +13,7 @@ go_test(
         "chosen_label_trees_test.go",
         "close_capture_test.go",
         "close_checks_test.go",
+        "close_credits_test.go",
         "close_dependency_scope_test.go",
         "close_differential_gen_test.go",
         "close_differential_test.go",

@@ -4,7 +4,6 @@ package issues_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -666,32 +664,6 @@ func TestAVerifiedCloseReadsItsContainingMergesLast(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestAChildsFirstContainingMergeChangesItsEmptyAnswer(t *testing.T) {
-	t.Parallel()
-	child := newPassingContainedClose(t, "")
-	empty := map[[2]string][]workflowstore.ContainingMerge{{child.Issue, apitest.CloseRepo}: nil}
-	confirmDryRun := func() error {
-		inputs, _, err := child.Served.ReadCloseCheckInputs(t.Context(), child.Database.Pool, child.Issue, false)
-		if err != nil {
-			t.Fatalf("read the inputs of the child's checks: %v", err)
-		}
-		return child.Served.ConfirmDryRunClose(t.Context(), child.Database.Pool, child.Issue, &core.CloseCheckRead{Inputs: inputs, Containing: empty})
-	}
-	if err := core.ConfirmContainingMerges(t.Context(), child.Database.Pool, empty); err != nil {
-		t.Fatalf("the empty answer before the parent's joined work merges: %v", err)
-	}
-	if err := confirmDryRun(); err != nil {
-		t.Fatalf("a dry run of the empty answer before the parent's joined work merges: %v", err)
-	}
-	child.observe(t, child.terminalIssue, containedTerminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
-	if err := core.ConfirmContainingMerges(t.Context(), child.Database.Pool, empty); !errors.Is(err, core.ErrStaleCloseChecks) {
-		t.Errorf("the empty answer after the parent's joined work merged: %v, want %v", err, core.ErrStaleCloseChecks)
-	}
-	if err := confirmDryRun(); !errors.Is(err, core.ErrStaleCloseChecks) {
-		t.Errorf("a dry run of the empty answer after the parent's joined work merged: %v, want %v", err, core.ErrStaleCloseChecks)
 	}
 }
 

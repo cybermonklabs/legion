@@ -592,8 +592,10 @@ func closeNewLinkLookupFailsRig(t *testing.T, _ closePath) closeRig {
 	rig := closeLinkedNewerMerge(t, oldMerge, newMerge,
 		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}", Handler: github.Pull}, closeCommitList)
 	closeHolds(t, rig.database, closeTools, newMerge, oldMerge, true)
-	testserver.CloseCheckResult(t, rig.handler, rig.issue, "k9", "pass", newMerge)
-	rig.expect(t, map[string]string{"k9": model.PassStandsYes})
+	rig.record(t, "k9", "pass", newMerge, closeTools)
+	if stands := apitest.CheckOf(t, apitest.ReadResults(t, rig.handler, rig.issue), "k9").PassStands; stands.Answer != model.PassStandsYes || stands.Commit != newMerge {
+		t.Fatalf("before the close k9 stands %+v, want yes at %s", stands, newMerge)
+	}
 	pull := apitest.AfterMergePull("", 71, newMerge, "legion/next", "main", newMerge, "2026-11-20T13:00:00Z")
 	pull["html_url"] = newURL
 	pull["head"] = map[string]any{"ref": "legion/next", "sha": newMerge, "repo": map[string]any{"full_name": closeTools}}
@@ -984,8 +986,8 @@ func closeRequestLocalHeadCases() []closeCase {
 					if leader != rig.issue {
 						before := fake.Asks(repo)
 						rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
-							if got := fake.Asks(repo) - before; got != 0 {
-								t.Errorf("the %s asked GitHub %d times which pull requests hold commits of %s, want none: no check of %s reads %s", path, got, repo, rig.issue, closeOlder)
+							if got := fake.Asks(repo) - before; got != 1 {
+								t.Errorf("the %s asked GitHub %d times which pull requests hold commits of %s, want once: its read asks for %s, and no check of %s rests on it", path, got, repo, closeOlder, rig.issue)
 							}
 							if !mode.storeFails {
 								if held := (*api.ServerCommitPullsForTest(rig.served)).Held(repo, closeOlder, api.ServerResultsNowForTest(rig.served)); held != delivery.CommitPullInFlight {
@@ -1161,8 +1163,8 @@ func closeScopedRoutingRig(t *testing.T, _ closePath) closeRig {
 	before := p.asked.Load()
 	rig := p.closeRig
 	rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
-		if got := p.asked.Load() - before; got != 0 {
-			t.Errorf("the %s asked GitHub %d times which pull requests hold %s, want none: no check of %s reads it", path, got, p.discovered, rig.issue)
+		if got := p.asked.Load() - before; got != 1 {
+			t.Errorf("the %s asked GitHub %d times which pull requests hold %s, want once: its read asks for it, and no check of %s rests on it", path, got, p.discovered, rig.issue)
 		}
 		if held := (*api.ServerCommitPullsForTest(rig.served)).Held(apitest.CloseCheckRepo, p.discovered, api.ServerResultsNowForTest(rig.served)); held != delivery.CommitPullInFlight {
 			t.Errorf("the discovery claim of %s = %s, want in flight", leader, held)

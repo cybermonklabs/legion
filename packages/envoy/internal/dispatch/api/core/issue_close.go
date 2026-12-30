@@ -160,6 +160,18 @@ type issueCloseRequest struct {
 	sees       func(project string) bool
 	byToken    bool
 	Record     *IssueCloseRecord `json:"-" dispatch:"private"`
+	credited   []model.Event
+}
+
+func (c *issueCloseRequest) creditedEvents() []*model.Event {
+	if c == nil {
+		return nil
+	}
+	events := make([]*model.Event, len(c.credited))
+	for index := range c.credited {
+		events[index] = &c.credited[index]
+	}
+	return events
 }
 
 func (c *issueCloseRequest) needsManagingParent() bool {
@@ -243,7 +255,7 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 		record.refuse(apicode.CloseRevisionStale, fmt.Sprintf("%s %s: its revision is %d, not the %d this close expected. "+
 			"Read the issue again and close it at its current revision under a new request_id.", before.Key, result, record.Revision, c.Expected))
 	default:
-		blockers, err := s.verifiedCloseBlockers(ctx, tx, before, read, c.sees, c.Inclusions)
+		blockers, err := s.creditedCloseBlockers(ctx, tx, before, c, read)
 		if err != nil {
 			return false, err
 		}
@@ -710,6 +722,13 @@ type VerifiedCloseCheckRead struct {
 	mainRefused  bool
 }
 
+func (read *VerifiedCloseCheckRead) credits() *delivery.CloseCredits {
+	if read == nil {
+		return &delivery.CloseCredits{}
+	}
+	return read.Close.credits()
+}
+
 func (s *Server) VerifiedCloseChecksOf(ctx context.Context, pool *store.Pool, issueKey string) (closeCheckInputs, []displaymodel.CheckBlock, error) {
 	inputs, artifact, err := s.ReadCloseCheckInputs(ctx, pool, issueKey, true)
 	if err != nil || artifact.ID == "" || (inputs.approvalRequired && inputs.approvedVersion == 0) {
@@ -970,6 +989,41 @@ func (reads closeDeployReads) Confirm(ctx context.Context, q Queryer) error {
 		}
 	}
 	return nil
+}
+
+func (s *Server) creditedCloseBlockers(ctx context.Context, tx pgx.Tx, before model.Issue, c *issueCloseRequest, read *VerifiedCloseCheckRead) ([]CloseBlock, error) {
+	c.credited = nil
+	if read.credits().Empty() {
+		return s.verifiedCloseBlockers(ctx, tx, before, read, c.sees, c.Inclusions)
+	}
+	if read.Close.credited == nil {
+		return nil, ErrStaleCloseChecks
+	}
+	credit, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin the credits of %s: %w", before.Key, err)
+	}
+	credited, err := read.credits().Write(ctx, credit, s.Deps.Events)
+	switch {
+	case errors.Is(err, delivery.ErrCloseCreditsMoved):
+		return nil, ErrStaleCloseChecks
+	case err != nil && ctx.Err() == nil:
+		return nil, fmt.Errorf("%w: %w", errCloseChecksUnconfirmed, err)
+	case err != nil:
+		return nil, err
+	}
+	blockers, err := s.verifiedCloseBlockers(ctx, credit, before, read, c.sees, c.Inclusions)
+	if err != nil {
+		return nil, err
+	}
+	if len(blockers) > 0 {
+		if err := credit.Rollback(ctx); err != nil {
+			return nil, err
+		}
+		return blockers, read.credits().LeaveUnread(ctx, tx)
+	}
+	c.credited = credited
+	return nil, credit.Commit(ctx)
 }
 
 func (s *Server) verifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue model.Issue, read *VerifiedCloseCheckRead,

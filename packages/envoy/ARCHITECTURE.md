@@ -694,10 +694,14 @@ The three share one module, which pins their dependency versions, and one image;
   It takes from the live read only what cannot change, whether one commit holds another, and what a close never reads from the database: whether an exact branch carries a commit, the default branch and the check runs GitHub lists.
   The verified POST asks for each exact branch again right before its transaction.
 
-- A closing transaction calls GitHub for nothing and writes no delivery evidence: the close fetches and stores what it lacks before the transaction.
-  It locks the advisory deploy keys of the programs its checks read, then the dependency write lock, then, with `check_admission`, the delivery evidence, and last the owners of the issue and its parent.
+- A closing transaction calls GitHub for nothing: the close fetches and stores what it lacks before the transaction.
+  The verified POST keeps one write for the transaction, a pull request that a check needs and whose answer can add events to the issue, since an event stored earlier would make the caller's `expected_revision` stale.
+  It first writes that answer in a transaction that it rolls back, which gives the second decision its view and names the issues that get an event.
+  A refused close keeps neither the answer nor its events, and leaves an open or merged pull request unread for the reconcile.
+  Each other change of the issue stays with the ordinary writer.
+
+- A closing transaction locks the advisory deploy keys of the programs its checks read, then the dependency write lock, then the delivery evidence, with `check_admission` or where it writes a pull request, then those pull requests, and last the owners of the issue, its parent and each issue that gets an event.
   Without `check_admission` a head write of another issue's pull request can land between its reads, so it reads each containing merge once more at its end.
-  The verified POST stores a change of the issue it closes only where a check needs it, since the event makes the caller's `expected_revision` stale and the close answers 409; it leaves each other change to the ordinary writer.
   A status change of a group confirms every member before its first commit.
 
 - A close answers 503 `ISSUE_CHECKS_CHANGED` when each of its attempts found a changed input, or a fact that Dispatch could not look up or store.

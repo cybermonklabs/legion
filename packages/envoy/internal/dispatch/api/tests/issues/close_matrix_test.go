@@ -44,7 +44,8 @@ var (
 		names: []string{"the inputs to its Verification checks changed while Dispatch read them"}}
 	closeUnconfirmed = closeWant{status: http.StatusServiceUnavailable, code: "ISSUE_CHECKS_CHANGED",
 		names: []string{"Dispatch could not confirm its Verification check answers against stored state"}}
-	closeMoved       = closeWant{status: http.StatusConflict, code: "ISSUE_CLOSE_BASIS_CHANGED", names: []string{"save the links"}}
+	closeMoved = closeWant{status: http.StatusConflict, code: "ISSUE_CLOSE_BASIS_CHANGED",
+		names: []string{"https://github.com/acme/tools/pull/71", "k9 (no, no_result)"}}
 	closeEditRefused = closeWant{status: http.StatusBadRequest, code: "STATUS_CHANGE_INPUT", names: []string{"require dry_run"}}
 	closeParentLoop  = closeWant{status: http.StatusConflict, code: "PARENT_INPUT", names: []string{"would create a cycle"}}
 )
@@ -285,10 +286,10 @@ func closeMatrixRows() []closeRow {
 		{"R3-4", []closeCase{{want: byPath(closeTaken, closeEditRefused, closeTaken), build: closeHeldLinkProposedRig}}},
 		{"R3-5b", []closeCase{{want: byPath(closeChanged, closeChanged, closeTaken), build: closeLinkedHeldRig}}},
 		{"RT-3", []closeCase{
-			{name: "after_merge", want: byPath(closeUnreadable("k9 (unknown, read_failed)"), closeUnreadable("k9 (unknown, read_failed)"), closeTaken), build: closeConsumedRefreshRig(core.CheckWhenAfterMergeForTest, false)},
-			{name: "default_branch", want: byPath(closeUnreadable("k9 (unknown, read_failed)"), closeUnreadable("k9 (unknown, read_failed)"), closeTaken), build: closeConsumedRefreshRig(core.CheckWhenDefaultBranchForTest, false)},
-			{name: "proposed_repository/after_merge", want: byPath(closeUnreadable("k9 (unknown, read_failed)"), closeEditRefused, closeTaken), build: closeConsumedRefreshRig(core.CheckWhenAfterMergeForTest, true)},
-			{name: "proposed_repository/default_branch", want: byPath(closeUnreadable("k9 (unknown, read_failed)"), closeEditRefused, closeTaken), build: closeConsumedRefreshRig(core.CheckWhenDefaultBranchForTest, true)},
+			{name: "after_merge", want: byPath(closeNotPassing("k9 (no"), closeNotPassing("k9 (no"), closeTaken), build: closeConsumedRefreshRig(core.CheckWhenAfterMergeForTest, false)},
+			{name: "default_branch", want: byPath(closeNotPassing("k9 (no"), closeNotPassing("k9 (no"), closeTaken), build: closeConsumedRefreshRig(core.CheckWhenDefaultBranchForTest, false)},
+			{name: "proposed_repository/after_merge", want: byPath(closeNotPassing("k9 (no"), closeEditRefused, closeTaken), build: closeConsumedRefreshRig(core.CheckWhenAfterMergeForTest, true)},
+			{name: "proposed_repository/default_branch", want: byPath(closeNotPassing("k9 (no"), closeEditRefused, closeTaken), build: closeConsumedRefreshRig(core.CheckWhenDefaultBranchForTest, true)},
 		}},
 		{"V17-a", closeLandingCases(closeLandings{side: true, landings: 3}, onEveryPath(closeTaken.atOnce()))},
 		{"V17-b", closeLandingCases(closeLandings{landings: 1, cached: 1}, onEveryPath(closeTaken))},

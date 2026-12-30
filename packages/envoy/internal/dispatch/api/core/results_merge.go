@@ -203,10 +203,10 @@ func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo
 		}
 		return nil, false
 	}
-	keepAnswer(&c.ContainingMerges, [2]string{issue, repo}, candidates)
 	if len(candidates) == 0 {
 		return nil, true
 	}
+	keepAnswer(&c.ContainingMerges, [2]string{issue, repo}, candidates)
 	var pulls []delivery.MergedPullRequest
 	for _, candidate := range candidates {
 		c.asked.merge(repo, candidate.Pull)

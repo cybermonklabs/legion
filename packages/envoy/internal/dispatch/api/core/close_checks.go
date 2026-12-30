@@ -128,6 +128,65 @@ func closeBasisChanged(key string) error {
 		"%s cannot be closed in the same write that changes the pull requests its checks are compared with; save the links, repository or parent first, then retry the close", key)
 }
 
+func closeProposalNotPassing(key string, read *CloseCheckRead, view *closeView, proposed storedDecision) error {
+	var unpassed []string
+	for _, block := range read.run.blocks {
+		if answer := proposed.answers[block.BlockID]; answer != model.PassStandsYes {
+			unpassed = append(unpassed, nameCheckAnswer(block.BlockID, answer, proposed.reasons[block.BlockID]))
+		}
+	}
+	if len(unpassed) == 0 {
+		return closeBasisChanged(key)
+	}
+	return Errorf(apicode.IssueCloseBasisChanged,
+		"%s cannot be closed in the same write that saves %s: with it, these checks do not pass: %s. Save the change first, and close the issue once they pass.",
+		key, closeEditNames(read.edit, view.snapshot), listCheckAnswers(unpassed))
+}
+
+func closeEditNames(edit *delivery.CloseBasisEdit, snapshot delivery.CloseSnapshot) string {
+	var names []string
+	if edit.Links != nil {
+		stored, proposed := linkedClosePulls(snapshot.Stored), linkedClosePulls(*snapshot.Proposed)
+		for _, url := range *edit.Links {
+			repo, number, _ := openingPullURLParts(url)
+			if pull := repo + "#" + number; proposed[pull] && !stored[pull] {
+				names = append(names, url)
+			}
+		}
+		if len(names) == 0 {
+			names = append(names, "its external links")
+		}
+	}
+	switch {
+	case edit.NamesRepo && edit.Repo != nil:
+		names = append(names, "repository "+*edit.Repo)
+	case edit.NamesRepo:
+		names = append(names, "the removal of its repository")
+	}
+	switch {
+	case edit.NamesParent && edit.Parent != nil:
+		names = append(names, "parent "+*edit.Parent)
+	case edit.NamesParent:
+		names = append(names, "the removal of its parent")
+	}
+	return JoinAnd(names)
+}
+
+func linkedClosePulls(facts delivery.CloseFacts) map[string]bool {
+	pulls := make(map[string]bool)
+	for _, linked := range facts.Linked {
+		for _, pull := range linked.Pulls {
+			pulls[fmt.Sprintf("%s#%d", strings.ToLower(linked.Repo), pull.Number)] = true
+		}
+	}
+	for _, head := range facts.Heads {
+		if head.LinkedRepo != "" {
+			pulls[fmt.Sprintf("%s#%d", strings.ToLower(head.LinkedRepo), head.Number)] = true
+		}
+	}
+	return pulls
+}
+
 func (s *Server) closeBasisMoves(key string, before closeCheckInputs, edit *delivery.CloseBasisEdit, statement closeStatement) (moves, recheck bool, err error) {
 	if edit == nil || before.artifact == "" && (before.basis.merged || !statement.documented()) {
 		return false, false, nil
@@ -236,7 +295,24 @@ type CloseCheckRead struct {
 	Containing   map[[2]string][]workflowstore.ContainingMerge       `json:"-" dispatch:"private"`
 	copies       closeCopies
 	run          *closeRun
+	credited     *closeCheckInputs
 	authorize    CloseAuthority
+}
+
+func (read *CloseCheckRead) credits() *delivery.CloseCredits {
+	if read == nil || read.run == nil {
+		return &delivery.CloseCredits{}
+	}
+	return &read.run.live.credits
+}
+
+// inputsAtClose are the inputs that the closing transaction must find: those that the live read took,
+// or those that the rehearsal of the close's credits left.
+func (read *CloseCheckRead) inputsAtClose() closeCheckInputs {
+	if read.credited != nil {
+		return *read.credited
+	}
+	return read.Inputs
 }
 
 func (read *CloseCheckRead) authorizeWholeReads(ctx context.Context, request *closeRequest) error {
@@ -395,7 +471,7 @@ func (s *Server) runCloseChecks(ctx context.Context, pool *store.Pool, key strin
 	if read.run.requested, err = closeRequestedOf(ctx, key, reader); err != nil {
 		return nil, err
 	}
-	read.run.live.neededHeads = map[mergeRow]bool{}
+	read.run.live.neededHeads, read.run.live.creditsAtClose = map[mergeRow]bool{}, read.Verified
 	for _, check := range checks {
 		bases := slices.Clone(check.ComparedWith)
 		for _, subject := range check.PassStands.Subjects {
@@ -553,7 +629,7 @@ func (s *Server) closePreRunLimit() int {
 func (s *Server) prepareCloseRun(ctx context.Context, q Queryer, key string, read *CloseCheckRead) error {
 	run := read.run
 	for range s.closePreRunLimit() {
-		view, err := s.captureCloseView(ctx, q, key, read, run.queries(read.edit, read.copies))
+		view, err := s.captureCreditedView(ctx, q, key, read)
 		if err != nil {
 			return err
 		}
@@ -561,7 +637,7 @@ func (s *Server) prepareCloseRun(ctx context.Context, q Queryer, key string, rea
 			return nil
 		}
 		for at, merges := range view.containing {
-			if _, held := read.copies.containing[at]; !held {
+			if _, held := read.copies.containing[at]; !held && len(merges) > 0 {
 				keepAnswer(&read.copies.containing, at, merges)
 			}
 		}
@@ -604,6 +680,62 @@ func (s *Server) prepareCloseRun(ctx context.Context, q Queryer, key string, rea
 		}
 	}
 	return nil
+}
+
+func (s *Server) captureCreditedView(ctx context.Context, q Queryer, key string, read *CloseCheckRead) (*closeView, error) {
+	for !read.credits().Empty() {
+		view, refused, err := s.rehearseCloseCredits(ctx, key, read)
+		if err != nil || len(refused) == 0 {
+			return view, err
+		}
+		read.run.live.refuseCredits(ctx, key, refused)
+	}
+	read.credited = nil
+	return s.captureCloseView(ctx, q, key, read, read.run.queries(read.edit, read.copies))
+}
+
+func (s *Server) rehearseCloseCredits(ctx context.Context, key string, read *CloseCheckRead) (*closeView, []delivery.PullRequestHead, error) {
+	tx, err := s.Deps.Store.Pool.Begin(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("begin the rehearsal of the credits of %s: %w", key, err)
+	}
+	defer tx.Rollback(ctx)
+	before, _, err := s.ReadCloseCheckInputs(ctx, tx, key, read.Verified)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !read.Inputs.Equal(before) {
+		return nil, nil, ErrStaleCloseChecks
+	}
+	if read.credited == nil {
+		if err := ConfirmContainingMerges(ctx, tx, read.copies.containing); err != nil {
+			return nil, nil, err
+		}
+	}
+	refused, err := read.credits().Rehearse(ctx, tx, s.Deps.Events)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, nil, err
+		}
+		s.Log().Warn("dispatch: rehearse the pull requests that a close credits", "issue", key, "error", err)
+		return nil, read.credits().Drop(), nil
+	}
+	if len(refused) > 0 {
+		return nil, refused, nil
+	}
+	view, err := s.captureCloseView(ctx, tx, key, read, read.run.queries(read.edit, read.copies))
+	if err != nil || !view.snapshot.Found {
+		return view, nil, err
+	}
+	inputs, err := view.inputsOf(key, read.Verified)
+	if err != nil {
+		return nil, nil, err
+	}
+	read.credited = &inputs
+	for at := range read.copies.containing {
+		read.copies.containing[at] = view.containing[at]
+	}
+	return view, nil, nil
 }
 
 func (s *Server) fillCloseMisses(ctx context.Context, key string, read *CloseCheckRead, misses closeMisses) (filled, restate, retry bool, err error) {
@@ -782,7 +914,7 @@ func (s *Server) decideCloseAgain(ctx context.Context, key string, read *CloseCh
 	case proposed.misses.any(), proposed.unread(stored.answers):
 		return proposed.stale(stored.answers)
 	}
-	return closeBasisChanged(key)
+	return closeProposalNotPassing(key, read, view, proposed)
 }
 
 func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key string, read *CloseCheckRead) (recheck bool, err error) {
@@ -813,17 +945,12 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key strin
 	if moves {
 		return false, closeBasisChanged(key)
 	}
-	if read.basisRefused || !read.Inputs.Equal(inputs) {
+	if read.basisRefused || !read.inputsAtClose().Equal(inputs) {
 		return false, ErrStaleCloseChecks
 	}
 	if read.run != nil && read.Inputs.artifact != "" {
 		if err := s.decideCloseAgain(ctx, key, read, view); err != nil {
 			return false, err
-		}
-	}
-	for at := range view.containing {
-		if _, held := read.copies.containing[at]; !held {
-			return false, ErrStaleCloseChecks
 		}
 	}
 	if err := ConfirmContainingMerges(ctx, q, read.copies.containing); err != nil {
@@ -862,11 +989,25 @@ func ConfirmContainingMerges(ctx context.Context, q Queryer, read map[[2]string]
 	return nil
 }
 
-func closeChecksRefusal(key string, results IssueCheckResults) error {
+func nameCheckAnswer(block, answer, reason string) string {
+	if reason == "" {
+		return block + " (" + answer + ")"
+	}
+	return block + " (" + answer + ", " + reason + ")"
+}
 
-	const maxNamed = 10
-	var names [maxNamed]string
-	unpassed, unread := 0, 0
+func listCheckAnswers(named []string) string {
+	const most = 10
+	listed := strings.Join(named[:min(len(named), most)], ", ")
+	if len(named) > most {
+		listed += fmt.Sprintf(", and %d more", len(named)-most)
+	}
+	return listed
+}
+
+func closeChecksRefusal(key string, results IssueCheckResults) error {
+	var unpassed []string
+	unread := 0
 	for _, check := range results.Checks {
 		stands := check.PassStands
 		if stands.Answer == model.PassStandsYes {
@@ -876,31 +1017,20 @@ func closeChecksRefusal(key string, results IssueCheckResults) error {
 		if reason == model.PassStandsReasonReadFailed {
 			unread++
 		}
-		if unpassed < maxNamed {
-			if reason == "" {
-				names[unpassed] = check.BlockID + " (" + stands.Answer + ")"
-			} else {
-				names[unpassed] = check.BlockID + " (" + stands.Answer + ", " + reason + ")"
-			}
-		}
-		unpassed++
+		unpassed = append(unpassed, nameCheckAnswer(check.BlockID, stands.Answer, reason))
 	}
-	if unpassed == 0 {
+	if len(unpassed) == 0 {
 		return nil
-	}
-	listed := strings.Join(names[:min(unpassed, maxNamed)], ", ")
-	if unpassed > maxNamed {
-		listed += fmt.Sprintf(", and %d more", unpassed-maxNamed)
 	}
 	code := apicode.IssueChecksNotPassing
 	pending, diagnosis, retry := "", "do not pass as Dispatch computes them", ""
-	if unpassed == unread {
+	if len(unpassed) == unread {
 		code = apicode.IssueChecksUnreadable
 		pending, diagnosis, retry = " yet", "could not be read by Dispatch", "Retry the close; "
 	}
 	return Errorf(code,
 		"%s cannot be done%s: it has a merged pull request, and %d of the %d checks of its Verification document %s: %s. %sdispatch results --issue %s shows each one; close the issue once every check passes, or remove from its Verification document each check that no longer applies.",
-		key, pending, unpassed, len(results.Checks), diagnosis, listed, retry, key)
+		key, pending, len(unpassed), len(results.Checks), diagnosis, listCheckAnswers(unpassed), retry, key)
 }
 
 func closeCheckReason(check displaymodel.CheckBlock) string {

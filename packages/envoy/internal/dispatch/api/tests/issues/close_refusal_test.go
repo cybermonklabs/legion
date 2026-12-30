@@ -129,3 +129,35 @@ func TestARefusalWhoseReasonChangesBeforeItsConfirmationIsReadAgain(t *testing.T
 		})
 	}
 }
+
+func TestAStatusChangeThatIsRefusedAnswersItsRefusalWhileItsInputsKeepChanging(t *testing.T) {
+	t.Parallel()
+	handler, database, served := testserver.ResultsGitHubServed(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main", closeRequestDiverged)
+	issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A refused close whose older results are retracted one by one").Key
+	apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
+	head := apitest.CloseCheckStoredMerge(t, database, issue)
+	for range core.CloseCheckAttempts + 3 {
+		testserver.CloseCheckResult(t, handler, issue, "k1", "fail", head)
+	}
+	var confirmations atomic.Int64
+	(*api.ServerCloseConfirmingForTest(served)) = func(context.Context, string) func() {
+		confirmations.Add(1)
+		apitest.SeedExec(t, database, "another request retracts one of the older results", `
+			insert into check_result_retractions (result_id, reason, actor)
+			select id, 'Another request retracts it.', '{"kind":"user","id":"alice"}'
+			from check_results
+			where issue_key = $1 and id not in (select result_id from check_result_retractions)
+				and id <> (select id from check_results where issue_key = $1 order by created_at desc, id desc limit 1)
+			order by created_at, id
+			limit 1
+		`, issue)
+		return nil
+	}
+
+	answer := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.LegionStatusChangePath(issue), map[string]any{"status": "done"}, "alice")
+	apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)")
+	if got := confirmations.Load(); got < core.CloseCheckAttempts+1 {
+		t.Errorf("the status change confirmed its refusal %d times, want at least %d", got, core.CloseCheckAttempts+1)
+	}
+	apitest.CloseCheckStatus(t, database, issue, "triage", false)
+}

@@ -71,6 +71,7 @@ type PullRequestHead struct {
 	readInputs               *string
 	keep                     *keptRead
 	evidenceFence            *[]string
+	joined                   *joinedHeadWrite
 	unreadMarks              int64
 	keptForID                bool
 	creditableByID           bool
@@ -888,6 +889,14 @@ func writeHeadAttributionAndLinkRead(
 			return nil, err
 		}
 		changes = append(changes, finalized...)
+	}
+	if head.joined != nil {
+		if head.joined.rehearsed {
+			return changes, nil
+		}
+		if head.joined.refuses(changes) {
+			return nil, ErrCloseCreditsMoved
+		}
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		if keys := head.commitKeys; keys != nil {
@@ -3421,9 +3430,9 @@ func StoreAcceptedCommitPulls(ctx context.Context, pool *store.Pool, broker *eve
 // outside fencedIssues commit with their ordinary attribution events. A change touching a fenced
 // issue preserves the existing evidence, clears checked_at and takes a fresh unread mark even on
 // an unread row, and counts as no accepted evidence. A read begun before that mark cannot consume it.
-// Finalized events and document settlement remain owed to the ordinary eventful writer. A merge
-// whose finalized event is owed counts as accepted evidence, and its row keeps the merge but is left
-// unread, so the reconcile's next pass records the event.
+// Finalized events remain owed to the ordinary eventful writer. A merge whose finalized event is
+// owed counts as accepted evidence, and its row keeps the merge but is left unread, so the
+// reconcile's next pass records the event.
 // A stored closed row is left unchanged and counts as no accepted evidence. Guard-rejected
 // and refused answers write nothing. The caller supplies every issue whose revision or closing
 // state it protects and calls this outside a checked-close transaction.
