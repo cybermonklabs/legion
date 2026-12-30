@@ -284,6 +284,12 @@ const server = Bun.serve({
         ? Response.json({ ended: true })
         : new Response(`Escape did not end the turn:\n${screen()}`, { status: 409 });
     }
+    if (request.method === "POST" && url.pathname === "/keys") {
+      const { keys } = await request.json();
+      return press(...keys)
+        ? Response.json({ pressed: true })
+        : new Response("The terminal took no key", { status: 409 });
+    }
     if (request.method === "POST" && url.pathname === "/close") {
       let presses = 0;
       for (const end = Date.now() + 20_000; Date.now() < end; await Bun.sleep(500)) {
