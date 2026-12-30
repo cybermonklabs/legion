@@ -3,13 +3,20 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -143,5 +150,144 @@ func TestALatePauseStopQueuesOnlyItsOwnRecordedStart(t *testing.T) {
 	stop(stopped)
 	if remaining := assertStarts("after the stop of the claim with a stop mark", claimA.Token); !slices.Equal(remaining, resumed) {
 		t.Fatalf("start row IDs after recording the stopped claim's obligation = %v, want %v", remaining, resumed)
+	}
+}
+
+func TestARecordedPauseWakeRetriesAdmissionAfterTheWriteHold(t *testing.T) {
+	t.Parallel()
+	r := newPauseRig(t, claim.RoleTester)
+	worker := r.claim(claim.RoleTester, supervise.StateQueued)
+	held := r.pauseLegion()
+	if err := r.pauses.launchOwed(r.ctx, worker, held.ID, func(ctx context.Context) error {
+		_, err := r.st.PutClaim(ctx, worker)
+		return err
+	}); err != nil {
+		t.Fatalf("park the worker with a start owed: %v", err)
+	}
+	r.resume()
+	row := record.OutboxRow{Issue: worker.Issue, Kind: record.OutboxKindSupervise}
+	if err := r.pool.QueryRow(r.ctx, `select id from outbox where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'start'`, worker.Issue).Scan(&row.ID); err != nil {
+		t.Fatalf("read the recorded pause's start row: %v", err)
+	}
+
+	sup, rt := r.supervisor()
+	onTheClaimsStore(sup, r.st, false)
+	clock := newWaveClock()
+	sup.deps.Clock, rt.Now, rt.InPod = clock, clock.Now, true
+	sup.deps.Log, sup.deps.Timeouts.Boot = r.pauses.log, time.Minute
+	fault := &pauseWakeFailure{
+		Store: r.st, admit: true, failed: make(chan claim.Token, 1),
+		refusal: &pgconn.PgError{Code: "23514", Message: "the preceding claim write was refused"},
+	}
+	sup.deps.Store = fault
+	var machine *supervise.Machine
+	provision := &pauseWakeProvision{Runtime: rt}
+	provision.before = func() {
+		if machine.Published().LastStartRow != row.ID {
+			return
+		}
+		provision.before = nil
+		fault.refuse.Store(true)
+		if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: worker.Token}); !errors.Is(err, fault.refusal) {
+			t.Fatalf("the launch between StartedBy and provision returned %v, want the write refusal", err)
+		}
+		if got := machine.Published().State; got != supervise.StateQueued {
+			t.Fatalf("the write refusal left state %s, want queued", got)
+		}
+		fault.armed.Store(true)
+	}
+	sup.deps.Runtime = provision
+	var err error
+	machine, _, err = createPinnedForTest(t, sup, r.ctx, worker)
+	if err != nil {
+		t.Fatalf("load the stopped worker: %v", err)
+	}
+	runner := &outbox{pool: r.pool, records: record.NewStore(), trees: r.st, supervisor: sup,
+		project: worker.Project, dispatchProject: held.Project, now: clock.Now, clock: clock, log: r.pauses.log}
+	run := func() {
+		t.Helper()
+		if err := runner.runRow(r.ctx, row); err != nil {
+			t.Fatalf("run pause start row %d: %v", row.ID, err)
+		}
+		testwait.Returns(t, "the row's worker to finish handling its start", machine.Wait)
+	}
+	run()
+	if provision.before != nil || !fault.armed.Load() {
+		t.Fatal("the real outbox start did not pass StartedBy and reach the write hold before admission")
+	}
+	for range 4 {
+		clock.advance(2 * sup.deps.Timeouts.Probe)
+		run()
+	}
+	if token := testwait.ReceiveWithin(t, pauseWakeWait, "one transient admission failure after the hold", pauseWakeWaitWhy, fault.failed); token != worker.Token {
+		t.Fatalf("refused admission for %s, want %s", token, worker.Token)
+	}
+	assertPauseWakeStartsOnceThroughRestart(t, r, worker, sup, rt)
+	if remaining := r.count(`select count(*) from outbox where id = $1`, row.ID); remaining != 0 {
+		t.Fatalf("the delivered pause start row remains in the outbox: %d rows, want 0", remaining)
+	}
+}
+
+type pauseWakeProvision struct {
+	*fake.Runtime
+	before func()
+}
+
+func (r *pauseWakeProvision) ProvisionsWorkspaces() bool {
+	if r.before != nil {
+		r.before()
+	}
+	return r.Runtime.ProvisionsWorkspaces()
+}
+
+func assertPauseWakeStartsOnceThroughRestart(t *testing.T, r *pauseRig, worker supervise.Claim, sup *supervisor, rt *fake.Runtime) {
+	t.Helper()
+	w := parkedPauseWake{rig: r, worker: worker}
+	spawns, resumes := rt.CallsOf("Spawn"), rt.CallsOf("Resume")
+	if got := len(spawns) + len(resumes); got != 1 {
+		t.Fatalf("after deferred admission failed, the live supervisor made %d replacement launches (%d resume, %d spawn), want 1\n%s",
+			got, len(resumes), len(spawns), r.logs.String())
+	}
+	generation := worker.Generation + 1
+	if len(resumes) != 1 || resumes[0].Spec.Claim != worker.Token || resumes[0].Spec.ResumeSession != worker.Session ||
+		resumes[0].Spec.Generation != generation {
+		t.Fatalf("recorded resume requests %+v, want one for %s keeping %q at generation %d", resumes, worker.Token, worker.Session, generation)
+	}
+	replacement := w.claimIn(r.st)
+	if replacement.Generation != generation || replacement.Locator == nil || replacement.Locator.Claim != worker.Token {
+		t.Fatalf("the start recorded claim generation %d and process %+v, want generation %d and a process for %s",
+			replacement.Generation, replacement.Locator, generation, worker.Token)
+	}
+	sup.stop()
+	reopened, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("reopen the store after the start: %v", err)
+	}
+	t.Cleanup(reopened.Close)
+	restored, after := newOutboxSupervisor(t, worker.Project, t.TempDir())
+	onTheClaimsStore(restored, reopened, false)
+	restored.deps.PluginContract = api.DaemonAPIVersion()
+	live, err := restored.LiveClaims(r.ctx)
+	if err != nil {
+		t.Fatalf("read live claims at restart: %v", err)
+	}
+	if len(live) != 1 || live[0].Token != worker.Token {
+		t.Fatalf("the restart read live claims %+v, want %s alone", live, worker.Token)
+	}
+	unfinished, err := restored.restore(r.ctx, live)
+	if err != nil {
+		t.Fatalf("restore live claims: %v", err)
+	}
+	boot := &supervision{log: restored.log, supervisor: restored, runtime: after, refreshGate: restored.deps.RefreshGate}
+	if refused := boot.launchUnfinished(r.ctx, waitingLaunches(unfinished)); len(refused) != 0 {
+		t.Fatalf("the restart refused unfinished launches %v", refused)
+	}
+	if got := len(after.CallsOf("Spawn")) + len(after.CallsOf("Resume")); got != 0 {
+		t.Fatalf("the restart made %d duplicate launches, want 0", got)
+	}
+	if c := w.claimIn(reopened); c.Generation != generation || c.Locator == nil || c.Locator.Incarnation != replacement.Locator.Incarnation {
+		t.Fatalf("the restart recorded generation %d and process %+v, want generation %d and process %+v",
+			c.Generation, c.Locator, generation, replacement.Locator)
 	}
 }

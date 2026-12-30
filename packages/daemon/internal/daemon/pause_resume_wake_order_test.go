@@ -528,6 +528,67 @@ func checkPauseWakeRetry(t *testing.T, fault *pauseWakeFailure, duplicate bool) 
 	}
 }
 
+func TestAPauseWakeSurvivesAnOrdinarySpawnWhoseDeferredAdmissionFails(t *testing.T) {
+	t.Parallel()
+	fault := &pauseWakeFailure{
+		admit: true, failed: make(chan claim.Token, 1),
+		refusal: &pgconn.PgError{Code: "23514", Message: "the preceding claim write was refused"},
+	}
+	w := newParkedPauseWakeWithStore(t, func(_ *pauseRig, sup *supervisor) {
+		fault.Store, sup.deps.Store = sup.deps.Store, fault
+	})
+	r := w.rig
+	w.releaseStopWrite()
+	if err := testwait.ReceiveWithin(t, pauseWakeWait, "the stop transaction result", pauseWakeWaitWhy, w.writeResult); err != nil {
+		t.Fatalf("commit the pause's stop: %v", err)
+	}
+	testwait.ReceiveWithin(t, pauseWakeWait, "the pause timer to finish", pauseWakeWaitWhy, w.timerDone)
+	fault.refuse.Store(true)
+	if err := w.machine.Handle(r.ctx, supervise.RequestSpawn{Claim: w.worker.Token}); !errors.Is(err, fault.refusal) {
+		t.Fatalf("the launch preceding the pause wake returned %v, want the write refusal", err)
+	}
+
+	ordinary := make(chan error, 1)
+	var competing atomic.Bool
+	w.sup.beforeDecision = func(token claim.Token, ev supervise.Event) {
+		spawn, ok := ev.(supervise.RequestSpawn)
+		if token != w.worker.Token || !ok || !spawn.Unfinished || spawn.UnfinishedGeneration == nil ||
+			*spawn.UnfinishedGeneration != w.worker.Generation || !competing.CompareAndSwap(false, true) {
+			return
+		}
+		fault.armed.Store(true)
+		ordinary <- w.machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token})
+	}
+	r.resume()
+	if err := testwait.ReceiveWithin(t, pauseWakeWait, "the competing ordinary spawn to enter the write hold", pauseWakeWaitWhy, ordinary); err != nil {
+		t.Fatalf("the competing spawn answered %v, want it to wait out the hold", err)
+	}
+	drain := func() {
+		drained := make(chan struct{})
+		w.sup.drained(w.worker.Token, drained)
+		testwait.ReceiveWithin(t, pauseWakeWait, "the supervisor to drain the pause wake", pauseWakeWaitWhy, drained)
+	}
+	drain()
+	if !fault.armed.Load() {
+		t.Fatal("the competing ordinary spawn attempted admission before the write hold ended")
+	}
+	if claim := w.claimIn(r.st); !claim.BootRelaunchOwed || claim.Locator != nil {
+		t.Fatalf("the stored pause wake = %t and process %+v, want the wake still owed without a process", claim.BootRelaunchOwed, claim.Locator)
+	}
+	clock := w.sup.deps.Clock.(*waveClock)
+	clock.advance(w.sup.deps.Timeouts.Probe)
+	drain()
+	if token := testwait.ReceiveWithin(t, pauseWakeWait, "the ordinary spawn's deferred admission to fail", pauseWakeWaitWhy, fault.failed); token != w.worker.Token {
+		t.Fatalf("failed admission for %s, want %s", token, w.worker.Token)
+	}
+	for range 3 {
+		clock.advance(w.sup.deps.Timeouts.Probe)
+		drain()
+	}
+	testwait.Returns(t, "the worker to finish handling its retried start", w.machine.Wait)
+	assertPauseWakeStartsOnceThroughRestart(t, r, w.worker, w.sup, w.rt)
+}
+
 type pauseWakeFailure struct {
 	supervise.Store
 	admit   bool
