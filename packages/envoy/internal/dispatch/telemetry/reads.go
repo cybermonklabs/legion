@@ -167,6 +167,9 @@ func (r *Reader) IssueSegments(ctx context.Context, scope Scope, issues []string
 	for i, row := range rows {
 		segments[i] = row.IssueSegment
 		segments[i].ComputedAt = row.ComputedAt.at
+		if segments[i].Minutes == nil {
+			segments[i].Minutes = new(float64)
+		}
 	}
 	return segments, nil
 }
