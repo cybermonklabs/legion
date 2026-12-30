@@ -196,3 +196,46 @@ func TestTheRestartCountInEachOrderOfTheLooks(t *testing.T) {
 		}
 	}
 }
+
+// A consumer that is gone at the first update of the relay's restart leaves its delivered position to
+// the relay, so a message sent again counts as redelivered. Control: a restart that keeps only the
+// start of the lost consumer fails the row whose second update loses its connection.
+func TestAConsumerGoneAtTheFirstUpdateLeavesItsDeliveredPosition(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		cut  bool
+	}{
+		{"the second update is answered", false},
+		{"the second update loses its connection", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRestartRig(t, consumernames.ModeFixed)
+			var delivered uint64
+			if row.cut {
+				gone, _ := r.goneThenCut(t)
+				delivered = gone.Delivered.Stream
+			} else {
+				r.leavesMessage(t)
+				delivered = r.info(t).Delivered.Stream
+				consumers := r.deps.consumers.consumers
+				consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
+				defer consumers.SetRequeueFault(nil)
+			}
+			if before, _ := r.relayOf(landedCreateSession); before.priorDelivered >= delivered {
+				t.Fatalf("the plant did not take: the relay already takes messages up to %d for ones sent before, want less than %d", before.priorDelivered, delivered)
+			}
+			next := r.restart(t)
+			if next.pull == nil {
+				next = r.restart(t)
+			}
+			if next.pull == nil || !next.start.Created {
+				t.Fatalf("the plant did not take: the next restart = %+v, want the consumer made again", next)
+			}
+			if view, _ := r.relayOf(landedCreateSession); view.priorDelivered < delivered {
+				t.Errorf("the relay takes messages up to %d for ones sent before, want up to %d, what the lost consumer had delivered", view.priorDelivered, delivered)
+			}
+		})
+	}
+}

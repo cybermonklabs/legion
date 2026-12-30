@@ -599,7 +599,7 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, read
 	restored, restoreErr := s.upsert(restore, name, config, "update")
 	if s.fresh == nil && gone && !errors.Is(restoreErr, jetstream.ErrConsumerDoesNotExist) {
 		if restoreErr != nil || !restored.Created.Equal(read.Created) {
-			s.stepMissing(ctx, name)
+			s.stepRecreates(ctx, read, recreateConsumerGone)
 			s.setPendingStart(name, ackFloor(read)+1)
 		}
 		return nil, cmp.Or(restoreErr, errConsumerMadeAgain)
