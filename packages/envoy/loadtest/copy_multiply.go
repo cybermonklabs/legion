@@ -1443,6 +1443,8 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	case table == "workflow_tuples" && c.Name == "to_id":
 		return `case when t.kind = 'session' and t.to_kind = 'value'
 			then loadtest_copy.ses(t.to_id, $1) else loadtest_copy.ids(t.to_id, $1) end`, true
+	case table == "workflow_run_launches" && c.Name == "run_id":
+		return "loadtest_copy.uid(t.run_id, 3 - $1::integer)", true
 	case copyReportAnswers[table] && c.Name == "request_key":
 		return "t.request_key || '-r' || $1::integer", true
 	case copyReportAnswers[table] && c.Name == "key_owner":
