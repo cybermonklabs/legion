@@ -424,6 +424,21 @@ func TestAMessageWhoseAttemptGotNoDecisionEndsWithNoWordOfItsDelivery(t *testing
 			r.runner.watchSendFaults(t.Context())
 			r.run(t, pastTheHour)
 		}},
+		{name: "after it a fault of the setup with the role service, then a refusal with the listener again", to: keptMessages, then: func(t *testing.T, r *servedRow, listener *roleService) {
+			r.runner = restarted(r.runner)
+			r.runner.notices = r.service.Client()
+			r.service.Answers(serviceCaller)
+			r.run(t, 5*time.Minute)
+			r.runner = restarted(r.runner)
+			r.runner.notices, r.runner.sendAlerts = r.listener.publisher, r.alerting(t).alerts
+			r.runner.watchSendFaults(t.Context())
+			var fault string
+			if err := r.runner.pool.QueryRow(t.Context(), `select coalesce(send_fault->>'fault', '') from outbox where id = $1`, r.id).Scan(&fault); err != nil || fault != "" {
+				t.Fatalf("UNKNOWN: the row still waits for %q (%v), want the fault of the other side dropped", fault, err)
+			}
+			listener.answer(refusedCapability)
+			r.run(t, pastTheHour)
+		}},
 	} {
 		for _, name := range tc.to {
 			t.Run(name+", "+tc.name, func(t *testing.T) {
