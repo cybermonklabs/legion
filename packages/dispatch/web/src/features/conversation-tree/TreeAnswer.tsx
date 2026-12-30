@@ -43,7 +43,7 @@ export function TreeAnswer({
     field?.scrollIntoView({ block: "nearest" });
   }, [answering]);
   if (ask === undefined) {
-    return asks.isLoadingError ? (
+    return asks.isError ? (
       <div className="pt-1 pb-2 md:pb-1">
         <QueryError
           message={TREE_WORDS.answerFailed}

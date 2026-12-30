@@ -661,12 +661,10 @@ test("a later read of the tree that fails keeps every row and says so in one lin
     expect(screen.queryByText(TREE_WORDS.failed)).toBeNull();
     expect(drawnRows()).toEqual(rows);
     expect(row(R1)).toBe(first);
-    const tree = document.querySelector("[role=tree]");
-    expect(
-      tree !== null &&
-        (line.compareDocumentPosition(tree) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-      "the line does not stand above the rows"
-    ).toBe(true);
+    const nextTo = line.closest("[data-tree-refresh]")?.nextElementSibling;
+    expect(nextTo?.getAttribute("role"), "the line does not stand right above the rows").toBe(
+      "tree"
+    );
     const reads = given.reads;
     given.refuseRead = undefined;
     await user.click(within(line).getByRole("button", { name: "Retry" }));
@@ -694,6 +692,36 @@ test("an open question whose answer box could not be read says so where the box 
       return found;
     });
     expect(question.querySelector("[data-tree-answering]")).toBeNull();
+    given.refuseAsks = false;
+    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(question.querySelector("[data-tree-answering]")).not.toBeNull());
+    expect(within(question).queryByText(TREE_WORDS.answerFailed)).toBeNull();
+  });
+});
+
+test("an open question that came after the questions were read says so where its answer box stands when the next read of them fails, with Retry, and Retry draws the box", async () => {
+  const given = server();
+  const every = given.page;
+  const without = (id: string) => every.nodes.filter((node) => node.id !== id);
+  given.page = { ...every, nodes: without(IDS.q2) };
+  await withTree(given, async ({ client, row, user }) => {
+    const asked = issueAsksQuery(KEY).queryKey;
+    await waitFor(() => expect(client.getQueryState(asked)?.status).toBe("success"));
+    given.refuseAsks = true;
+    given.page = every;
+    await act(async () => {
+      await client.refetchQueries({ queryKey: conversationTreeKey(KEY) });
+      await client.refetchQueries({ queryKey: asked });
+    });
+    expect(client.getQueryState(asked)?.status, "the read did not fail").toBe("error");
+    const question = row(`ask/${IDS.q2}`);
+    const line = await waitFor(() => {
+      const found = within(question)
+        .queryByText(TREE_WORDS.answerFailed)
+        ?.closest<HTMLElement>("[role=alert]");
+      if (found == null) throw new Error("no line says that the answer box could not be read");
+      return found;
+    });
     given.refuseAsks = false;
     await user.click(within(line).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(question.querySelector("[data-tree-answering]")).not.toBeNull());

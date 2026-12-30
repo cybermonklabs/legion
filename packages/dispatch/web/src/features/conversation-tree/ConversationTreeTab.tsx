@@ -1255,11 +1255,6 @@ export default function ConversationTreeTab({
               </aside>
               <div className={`@container/tree min-w-0 flex-1 ${READING_PAPER}`}>
                 <div className="py-3 @min-[300px]/tab:px-2 @min-[600px]/tab:px-4">
-                  <TreeRefreshLine
-                    failed={read.refreshFailed}
-                    onRetry={read.retry}
-                    retrying={read.retrying}
-                  />
                   {entries.length === 0 ? null : (
                     <div className="mb-2 @min-[600px]/tab:hidden">
                       <Collapsible label={TREE_WORDS.contents}>{map}</Collapsible>
@@ -1278,6 +1273,11 @@ export default function ConversationTreeTab({
                       trail={crumbs}
                     />
                   )}
+                  <TreeRefreshLine
+                    failed={read.refreshFailed}
+                    onRetry={read.retry}
+                    retrying={read.retrying}
+                  />
                   {/* biome-ignore lint/a11y/useKeyWithClickEvents: the tree's keys are the keymap's tree scope (useTreeKeys) */}
                   <div
                     aria-label={TREE_WORDS.treeLabel}
