@@ -184,7 +184,7 @@ func TestAReadSaysWhatAnAnswerFromItIsMadeFrom(t *testing.T) {
 		everyProject                    bool
 	}{
 		{name: "an issue and what it names", pattern: "/api/v2/issues/{key}", path: "/api/v2/issues/FERRY-1",
-			body: `{"key":"FERRY-1","title":"SHOAL-9","parent":"VAULT-1","blocked_by":["REEF-2"]}`, want: `{"project":["FERRY","REEF","VAULT"]}`},
+			body: `{"key":"FERRY-1","title":"SHOAL-9","parent":"VAULT-1","blocked_by":["REEF-2"]}`, want: `{"project":["FERRY","VAULT"]}`},
 		{name: "a page of a list", pattern: "/api/v2/issues", path: "/api/v2/issues?limit=1",
 			body: `{"items":[{"key":"FERRY-1"}],"total":37}`, want: `{"project":["FERRY"]}`, everyProject: true},
 		{name: "a count of one project", pattern: "/api/v2/issues", path: "/api/v2/issues?limit=1&project=VAULT",

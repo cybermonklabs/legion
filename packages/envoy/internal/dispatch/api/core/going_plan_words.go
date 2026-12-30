@@ -227,8 +227,13 @@ func (s *Server) readNames(ctx context.Context, reader model.Actor, before model
 }
 
 func (b *PlanBackend) InputsHidden(ctx context.Context, run string) (bool, error) {
-	if listed, err := runsMadeFrom(ctx, b.Q, []string{run}); err != nil || len(listed) > 0 {
+	listed, err := runsMadeFrom(ctx, b.Q, []string{run})
+	if err != nil {
 		return false, err
+	}
+	if sight, found := listed[run]; found {
+		hidden, err := hiddenRows(ctx, b.Q, b.Writer.Actor, b.viewer, sight.madeFrom)
+		return len(hidden) != 0, err
 	}
 	var named string
 	if err := b.Q.QueryRow(ctx, goingRunInputNames, run, agentwire.StepTool).Scan(&named); err != nil {

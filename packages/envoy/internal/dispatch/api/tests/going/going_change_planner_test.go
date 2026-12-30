@@ -622,7 +622,8 @@ func TestThePlannerKeepsWhatItReadOfFiveThousandIssues(t *testing.T) {
 	if names < 5000 || !strings.Contains(said, words) {
 		t.Errorf("the planner kept %d names in %d bytes, and the run tells %s; want every key it read and its reply", names, size, said)
 	}
-	apitest.SeedExec(t, w.Db, "move "+moved+" to MOAT", `update issues set key = 'MOAT-100', project_key = 'MOAT', number = 100 where key = $1`, moved)
+	apitest.SeedExec(t, w.Db, "move "+moved+" to MOAT", `with resolved as (delete from issue_resolved where issue_key = $1), state as (delete from user_issue_state where issue_key = $1)
+		update issues set key = 'MOAT-100', project_key = 'MOAT', number = 100 where key = $1`, moved)
 	if _, said := runTells(t, w, path, true); strings.Contains(said, words) {
 		t.Errorf("after %s moved to MOAT, which alice cannot see, the run that read it among 5000 tells her %s; want %q withheld", moved, said, words)
 	}
