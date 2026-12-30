@@ -15,8 +15,10 @@ create temp table made on commit drop as
     (select string_agg(p.words, ' ' order by p.first) from corpus.papers p where (g - p.first + {extra}) % {extra} < p.many) as words from generate_series(0, {extra} - 1) g;
 analyze source;
 analyze made;
-insert into public.artifacts (id, slug, name, kind, created_by, created_at, project_key)
-  select id, 'padding-' || nth, 'padding-' || nth || '.md', 'doc', jsonb_build_object('kind', 'session', 'id', 'fixture-agent'), at, 'PADDOC' from made;
+insert into public.artifacts (id, slug, name, kind, created_by, created_at, project_key, ref_key)
+  select id, 'padding-' || nth, 'padding-' || nth || '.md', 'doc', jsonb_build_object('kind', 'session', 'id', 'fixture-agent'), at, 'PADDOC', 'PADDOC/padding-' || nth from made;
+-- No trigger runs here, so ref_key is written above as the trigger artifacts_ref_key writes it: the server reads a document through it, and answers 500 where it is empty.
+do $$ begin if exists (select from public.artifacts where project_key = 'PADDOC' and ref_key is distinct from coalesce(issue_key, project_key, 'agent/' || session_id) || '/' || slug) then raise exception 'PROVES NOTHING: an added document has no ref_key as the server writes it'; end if; end $$;
 insert into public.artifact_versions (id, artifact_id, number, markdown, authors, created_at, search)
   select md5('version ' || m.id)::uuid, m.id, 1, coalesce(m.words || E'\n\n', '') || s.said, '[]', m.at, case when m.words is null then s.search else public.search_vector('', public.search_document_text(m.words || E'\n\n' || s.said)) end from made m join source s on s.nth = m.nth % (select count(*) from source);
 insert into public.document_search (artifact_id, number, created_at, search)
