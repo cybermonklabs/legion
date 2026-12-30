@@ -1,10 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	randv2 "math/rand/v2"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -107,8 +115,11 @@ type followerWave struct {
 	changed  int64
 	apply    time.Duration
 	path     int64
+	surplus  int64
+	cut      map[string]int64
 	far      int64
 	way      []time.Duration
+	tries    []followerAttempt
 }
 
 func followerPercentile(values []time.Duration, percentile int) int64 {
@@ -116,6 +127,26 @@ func followerPercentile(values []time.Duration, percentile int) int64 {
 		return 0
 	}
 	return values[(len(values)-1)*percentile/100].Nanoseconds()
+}
+
+// keepMetrics stores what each process counts now, for a wave whose refusals the counted decisions do not explain.
+func (s *followerSide) keepMetrics(t *testing.T) {
+	t.Helper()
+	for i, broker := range s.brokers {
+		answer, err := http.Get("http://" + broker.MetricsAddr(t) + "/metrics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(answer.Body)
+		_ = answer.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := fmt.Sprintf("%s-uncounted-%d-process-%d.metrics", s.name, time.Now().Unix(), i)
+		if err := os.WriteFile(filepath.Join(os.Getenv("LEGION_FOLLOWER_EVIDENCE"), name), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func (s *followerSide) finishWave(t *testing.T, before followerCounts, wave *followerWave) {
@@ -138,7 +169,16 @@ func (s *followerSide) finishWave(t *testing.T, before followerCounts, wave *fol
 		notAsked := wave.sent - admitted - decided
 		connectedFailures := wave.sent - int64(len(wave.admitted))
 		otherFailures := connectedFailures - wave.clients["authorization"]
-		if valid && late >= 0 && notAsked >= 0 && notAsked <= otherFailures && decided+late+notAsked == connectedFailures {
+		uncounted := int64(0)
+		if valid && late >= 0 && notAsked > otherFailures && time.Now().After(deadline) {
+			uncounted, notAsked = notAsked-otherFailures, otherFailures
+			s.keepMetrics(t)
+		}
+		if valid && late >= 0 && notAsked < 0 && time.Now().After(deadline) {
+			wave.surplus, notAsked = -notAsked, 0
+			s.keepMetrics(t)
+		}
+		if valid && late >= 0 && notAsked >= 0 && notAsked <= otherFailures && decided+late+notAsked+uncounted-wave.surplus == connectedFailures {
 			wave.causes = now.causes
 			for cause, n := range wave.causes {
 				if n == 0 {
@@ -151,12 +191,15 @@ func (s *followerSide) finishWave(t *testing.T, before followerCounts, wave *fol
 			if notAsked != 0 {
 				wave.causes["connection_ended_before_authorization"] = notAsked
 			}
+			if uncounted != 0 {
+				wave.causes["refused_without_a_counted_decision"] = uncounted
+			}
 			for cause, n := range wave.clients {
 				if strings.HasPrefix(cause, "before_connect_") && n != 0 {
 					wave.causes[cause] = n
 				}
 			}
-			if sumFollower(wave.causes) != wave.refused {
+			if sumFollower(wave.causes)-wave.surplus != wave.refused {
 				t.Fatalf("%d program-side refusals have process-side causes %v", wave.refused, wave.causes)
 			}
 			wave.changed, wave.path, wave.far = now.changed, now.pathNoAnswer, now.admitted[len(now.admitted)-1]
@@ -214,11 +257,13 @@ func (s *followerSide) wave(t *testing.T, applyDuring bool) followerWave {
 		signing.Go(func() {
 			<-start
 			for ctx.Err() == nil {
-				connection, sent, err := followerSignIn(ctx, s.direct, session)
+				connection, at, err := followerSignInAt(ctx, s.direct, session)
+				ended, sent := time.Now(), !at.IsZero()
 				if err == nil {
 					connections[i] = connection
 					mu.Lock()
 					wave.sent++
+					wave.tries = append(wave.tries, followerAttempt{i, at, ended, ""})
 					wave.admitted = append(wave.admitted, time.Since(began))
 					mu.Unlock()
 					if admitted.Add(1) == int64((len(s.sessions)+3)/4) {
@@ -233,6 +278,9 @@ func (s *followerSide) wave(t *testing.T, applyDuring bool) followerWave {
 				cause := followerCause(err)
 				if !sent {
 					cause = "before_connect_" + cause
+				}
+				if sent {
+					wave.tries = append(wave.tries, followerAttempt{i, at, ended, cause})
 				}
 				wave.clients[cause]++
 				if _, seen := wave.examples[cause]; !seen {
@@ -249,7 +297,14 @@ func (s *followerSide) wave(t *testing.T, applyDuring bool) followerWave {
 			}
 		})
 	}
+	if s.hold != nil {
+		s.hold()
+	}
 	began = time.Now()
+	s.began = began
+	if s.during != nil {
+		go s.during()
+	}
 	close(start)
 	signing.Wait()
 	applied := testwait.Receive(t, "the concurrent signed Apply", applyResult)
@@ -258,16 +313,67 @@ func (s *followerSide) wave(t *testing.T, applyDuring bool) followerWave {
 	}
 	wave.apply = applied.took
 	s.finishWave(t, before, &wave)
+	wave.cut = followerCut(connections)
 	for _, connection := range connections {
 		if connection != nil {
 			_ = connection.Close()
 		}
 	}
 	slices.Sort(wave.admitted)
+	s.last, s.tries = wave.admitted, wave.tries
 	if len(wave.admitted) != len(s.sessions) {
 		t.Fatalf("only %d of %d sessions were admitted", len(wave.admitted), len(s.sessions))
 	}
 	return wave
+}
+
+// followerCut asks each connection that got in whether it still stands, and counts by cause those that do not.
+func followerCut(connections []net.Conn) map[string]int64 {
+	cut := map[string]int64{}
+	var mu sync.Mutex
+	var asking sync.WaitGroup
+	turns := make(chan struct{}, 512)
+	for _, connection := range connections {
+		if connection == nil {
+			continue
+		}
+		asking.Go(func() {
+			turns <- struct{}{}
+			defer func() { <-turns }()
+			if err := followerStands(connection); err != nil {
+				mu.Lock()
+				cut[followerCause(err)]++
+				mu.Unlock()
+			}
+		})
+	}
+	asking.Wait()
+	return cut
+}
+
+func followerStands(connection net.Conn) error {
+	if err := connection.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return err
+	}
+	if _, err := connection.Write([]byte("PING\r\n")); err != nil {
+		return err
+	}
+	in := bufio.NewReader(connection)
+	for {
+		line, err := in.ReadString('\n')
+		switch {
+		case err != nil:
+			return err
+		case strings.HasPrefix(line, "PONG"):
+			return nil
+		case strings.HasPrefix(line, "-ERR"):
+			return errors.New(strings.TrimSpace(line))
+		case strings.HasPrefix(line, "PING"):
+			if _, err := connection.Write([]byte("PONG\r\n")); err != nil {
+				return err
+			}
+		}
+	}
 }
 
 func (s *followerSide) forget(t *testing.T) {
@@ -290,6 +396,24 @@ func (s *followerSide) forget(t *testing.T) {
 	}
 }
 
+// outlive ends the list of every session, as an outage of the hub does that is longer than a list lasts.
+func (s *followerSide) outlive(t *testing.T) {
+	t.Helper()
+	if s.loginURL == s.mainURL {
+		return
+	}
+	conn, err := pgx.Connect(t.Context(), s.loginURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	for _, statement := range []string{`update session_lists set ends_at = clock_timestamp() - interval '1 second'`, `vacuum session_lists`} {
+		if _, err := conn.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func (s *followerSide) round(t *testing.T, phase string, index int, first bool, mode string) {
 	t.Helper()
 	if time.Since(s.minted) > 35*time.Minute {
@@ -297,6 +421,9 @@ func (s *followerSide) round(t *testing.T, phase string, index int, first bool, 
 	}
 	if first {
 		s.forget(t)
+	}
+	if phase == "over" {
+		s.outlive(t)
 	}
 	if mode == "distance" {
 		s.restart(t)
@@ -306,7 +433,7 @@ func (s *followerSide) round(t *testing.T, phase string, index int, first bool, 
 		endWay = followerWay(t, s)
 	}
 	tcpBefore := followerTCPCounters(t)
-	wave := s.wave(t, s.source != nil)
+	wave := s.wave(t, s.source != nil && !s.still)
 	tcpAfter := followerTCPCounters(t)
 	if endWay != nil {
 		wave.way = endWay()
@@ -316,7 +443,7 @@ func (s *followerSide) round(t *testing.T, phase string, index int, first bool, 
 		"admitted": len(wave.admitted), "attempts": wave.sent, "last_ns": followerPercentile(wave.admitted, 100),
 		"median_ns": followerPercentile(wave.admitted, 50), "p99_ns": followerPercentile(wave.admitted, 99),
 		"refused": wave.refused, "client_causes": wave.clients, "causes": wave.causes, "list_changed": wave.changed, "client_errors": wave.examples,
-		"apply_ns": wave.apply.Nanoseconds(), "path_no_answer": wave.path, "far_admitted": wave.far,
+		"apply_ns": wave.apply.Nanoseconds(), "path_no_answer": wave.path, "far_admitted": wave.far, "decided_more_than_asked": wave.surplus,
 		"way_median_ns": followerPercentile(wave.way, 50), "way_p99_ns": followerPercentile(wave.way, 99),
 	}
 	for name, before := range tcpBefore {
@@ -326,9 +453,25 @@ func (s *followerSide) round(t *testing.T, phase string, index int, first bool, 
 		}
 		row[name] = after - before
 	}
-	if s.source != nil {
+	conn, err := pgx.Connect(t.Context(), s.loginURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	names := make([]string, len(s.sessions))
+	for i, session := range s.sessions {
+		names[i] = session.name
+	}
+	var missing int
+	var paths map[string]int64
+	if err := conn.QueryRow(t.Context(), `select (select count(*) from unnest($1::text[]) as n(name) where not exists (select from session_paths p where p.session = n.name)),
+		(select coalesce(jsonb_object_agg(path, rows), '{}') from (select path, count(*) as rows from session_paths group by path) as p)`, names).Scan(&missing, &paths); err != nil {
+		t.Fatal(err)
+	}
+	row["cut"], row["without_a_path_row"], row["path_rows"] = wave.cut, missing, paths
+	if s.loginURL != s.mainURL {
 		var lists, native int
-		if err := s.source.store.Pool.QueryRow(t.Context(), `select (select count(*) from session_lists), (select count(*) from session_paths where path = 'native')`).Scan(&lists, &native); err != nil {
+		if err := conn.QueryRow(t.Context(), `select (select count(*) from session_lists), (select count(*) from session_paths where path = 'native')`).Scan(&lists, &native); err != nil {
 			t.Fatal(err)
 		}
 		row["lists"], row["native"] = lists, native
@@ -336,9 +479,11 @@ func (s *followerSide) round(t *testing.T, phase string, index int, first bool, 
 	followerEmit(t, row)
 	for i, broker := range s.brokers {
 		path := filepath.Join(os.Getenv("LEGION_FOLLOWER_EVIDENCE"), fmt.Sprintf("%s-%s-%d-process-%d.log", s.name, phase, index, i))
-		if err := os.WriteFile(path, []byte(broker.Log()), 0o600); err != nil {
+		log := broker.Log()
+		if err := os.WriteFile(path, []byte(log[s.logged[i]:]), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		s.logged[i] = len(log)
 	}
 	testwait.Pause(3 * time.Second)
 }
@@ -664,5 +809,144 @@ func TestFollowerTCPStat(t *testing.T) {
 				t.Fatalf("%s.%s = %d, %v; want %d, error %t", row.family, row.counter, got, err, row.want, row.bad)
 			}
 		})
+	}
+}
+
+// followerAsks stands between one broker and the stand-in for Dispatch. It records when that broker
+// asks about a person, and lets the answer come no sooner than delay.
+type followerAsks struct {
+	url   string
+	mu    sync.Mutex
+	delay time.Duration
+	call  func()
+	asked []followerAsk
+}
+
+type followerAsk struct{ at, answered time.Time }
+
+func newFollowerAsks(t *testing.T, dispatch string) *followerAsks {
+	t.Helper()
+	target, err := url.Parse(dispatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, proxy := &followerAsks{}, httputil.NewSingleHostReverseProxy(target)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/access/person" {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		a.mu.Lock()
+		delay, call, i := a.delay, a.call, len(a.asked)
+		a.asked = append(a.asked, followerAsk{at: time.Now()})
+		a.mu.Unlock()
+		if call != nil {
+			call()
+		}
+		testwait.Pause(delay)
+		proxy.ServeHTTP(w, r)
+		a.mu.Lock()
+		a.asked[i].answered = time.Now()
+		a.mu.Unlock()
+	}))
+	t.Cleanup(server.Close)
+	a.url = server.URL
+	return a
+}
+
+func (a *followerAsks) since(from time.Time) (asks []followerAsk) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, ask := range a.asked {
+		if ask.at.After(from) {
+			asks = append(asks, ask)
+		}
+	}
+	return asks
+}
+
+// ages are the times of the oldest and of the newest last question of the two brokers.
+func (s *followerSide) ages() (oldest, newest time.Time) {
+	for _, a := range s.asks {
+		var last time.Time
+		if asks := a.since(time.Time{}); len(asks) != 0 {
+			last = asks[len(asks)-1].at
+		}
+		if oldest.IsZero() || last.Before(oldest) {
+			oldest = last
+		}
+		if last.After(newest) {
+			newest = last
+		}
+	}
+	return oldest, newest
+}
+
+func (s *followerSide) metricsText(t *testing.T, name string) {
+	t.Helper()
+	for i, broker := range s.brokers {
+		answer, err := http.Get("http://" + broker.MetricsAddr(t) + "/metrics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(answer.Body)
+		_ = answer.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(os.Getenv("LEGION_FOLLOWER_EVIDENCE"), fmt.Sprintf("%s-process-%d.metrics", name, i)), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// expiry is one wave that begins when each broker's answer about the person is CacheTTL less middle old.
+func (s *followerSide) expiry(t *testing.T, phase string, index int, delay, middle time.Duration, mode string) {
+	t.Helper()
+	for _, a := range s.asks {
+		a.mu.Lock()
+		a.delay = delay
+		a.mu.Unlock()
+	}
+	oldest, newest := s.ages()
+	if primed := time.Until(oldest.Add(projectaccess.CacheTTL-middle)) > 5*time.Second && newest.Sub(oldest) < 100*time.Millisecond; !primed {
+		testwait.Pause(time.Until(newest.Add(projectaccess.CacheTTL + 200*time.Millisecond)))
+		subset := *s
+		subset.sessions = slices.Clone(s.sessions[:min(300, len(s.sessions))])
+		subset.wave(t, false)
+		oldest, newest = s.ages()
+	}
+	name := fmt.Sprintf("expiry-%s-%d", phase, index)
+	s.metricsText(t, name+"-before")
+	starts := oldest.Add(projectaccess.CacheTTL - middle)
+	s.hold = func() { testwait.Pause(time.Until(starts)) }
+	s.round(t, phase, index, phase == "first", mode)
+	s.hold = nil
+	s.metricsText(t, name+"-after")
+	asks := []map[string]any{}
+	for i, a := range s.asks {
+		for _, ask := range a.since(newest) {
+			asks = append(asks, map[string]any{"process": i, "after_start_ms": ask.at.Sub(s.began).Milliseconds(), "took_us": ask.answered.Sub(ask.at).Microseconds()})
+		}
+	}
+	buckets := make([]int, s.last[len(s.last)-1]/(50*time.Millisecond)+1)
+	for _, at := range s.last {
+		buckets[at/(50*time.Millisecond)]++
+	}
+	followerEmit(t, map[string]any{"kind": "expiry", "side": s.name, "phase": phase, "index": index, "delay_ms": delay.Milliseconds(), "age_at_start_ms": s.began.Sub(oldest).Milliseconds(), "asked_apart_ms": newest.Sub(oldest).Milliseconds(), "asks": asks, "admitted_per_50ms": buckets})
+}
+
+func followerExpiries(t *testing.T, baseline, candidate *followerSide, mode string) {
+	t.Helper()
+	middle := time.Duration(followerInt(t, "LEGION_FOLLOWER_MIDDLE_MS", 1500)) * time.Millisecond
+	for index, text := range strings.Split(os.Getenv("LEGION_FOLLOWER_EXPIRY"), ",") {
+		delay, err := strconv.Atoi(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, phase := range []string{"first", "stored"} {
+			candidate.expiry(t, phase, index, time.Duration(delay)*time.Millisecond, middle, mode)
+			baseline.round(t, phase, index, phase == "first", mode)
+		}
 	}
 }
