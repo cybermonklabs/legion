@@ -485,6 +485,8 @@ _REQUEST_ROLE_SOURCES = [
     "rls_write_compatibility_test.go",
 ]
 
+_COMPARES_BOTH_POOLS = ("request_public_writes_", "request_session_writes_", "request_listed_writes_")
+
 def _reads_its_source(name):
     return name.startswith(("request_public_writes_", "request_session_writes_", "request_write_parts_"))
 
@@ -495,6 +497,7 @@ _PARTS.update({
         check = _SKIPS_CHECK,
         data = _REQUEST_ROLE_SOURCES if _reads_its_source(name) else [],
         services = ["postgres"],
+        tags = _MEMORY + (["manual"] if name.startswith(_COMPARES_BOTH_POOLS) else []),
     )
     for name in REQUEST_ROLE_PARTS
 })
