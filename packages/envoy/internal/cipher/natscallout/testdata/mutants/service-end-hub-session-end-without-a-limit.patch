@@ -1,0 +1,14 @@
+# service-end-hub-session-end-without-a-limit: the read of an end at the hub has no limit of its own.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionWhosePodOrAccountHasEndedIsRefused/a_pod_that_stands
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -641,7 +641,7 @@
+ 	if deps.Ended == nil {
+ 		return false, nil
+ 	}
+-	ctx, cancel := deps.clock().WithTimeout(ctx, endLimit)
++	ctx, cancel := context.WithCancel(ctx)
+ 	defer cancel()
+ 	reading := deps.Metrics.Reading(ctx, ReadEnd)
+ 	ended, err := deps.Ended(ctx, caller.Pod, caller.Account.Address, caller.IssuedAt)

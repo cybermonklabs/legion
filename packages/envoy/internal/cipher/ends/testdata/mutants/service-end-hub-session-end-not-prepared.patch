@@ -1,0 +1,15 @@
+# service-end-hub-session-end-not-prepared: a connection for the sign-ins does not prepare the question for an end, so the first sign-in on it takes a trip more.
+# package: ./cmd/cipherd/
+# must fail: TestEachConnectionOfTheSignInsHasTheQuestionForAnEnd
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -69,9 +69,6 @@
+ 
+ func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
+ 	return func(ctx context.Context, conn *pgx.Conn) error {
+-		if err := (ends.Store{Schema: schema}).PrepareIsEnded(ctx, conn); err != nil {
+-			return err
+-		}
+ 		if err := (sessionpath.Store{Schema: schema}).PrepareAdmit(ctx, conn); err != nil {
+ 			return err
+ 		}
