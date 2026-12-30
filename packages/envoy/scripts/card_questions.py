@@ -1,8 +1,7 @@
 """The measuring half of card-questions.sh: read, load-plan, plan-sql, verify, ask, grade-file and score.
 
 card-questions.sh starts and stops the servers; this module reads production, writes the plan that
-loads the corpus, asks the questions and grades the answers (packages/envoy/scripts/README.md,
-"Measuring the card on a fixed set of questions")."""
+loads the corpus, asks the questions and grades the answers."""
 
 import argparse
 import datetime
