@@ -11,6 +11,7 @@ import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAgreements,
   answerAskAnswers,
+  answerInboxDismisses,
   answerIssueComments,
   answerThreadReads,
 } from "../../__tests__/send-answers";
@@ -347,6 +348,101 @@ test("a presses Agree and r presses Change answer on the focused answered row", 
     expect(await within(card).findByRole("button", { name: "Save answer" })).toBeTruthy();
   } finally {
     unmount();
+  }
+});
+
+test("in Done, a after a press of the column's Agree takes the mark off, and r from there opens the change form", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  let agreed = false;
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  restores.push(
+    spyOn(api, "listMyAgreements").mockImplementation(async () =>
+      agreed
+        ? {
+            limit: 200,
+            offset: 0,
+            rows: [
+              {
+                agreed_at: "2026-10-08T07:00:00Z",
+                answer_at: SHIP_ANSWER.at,
+                answer_event_id: 101,
+                ask_id: "ask-1",
+                current: true,
+              },
+            ],
+            total: 1,
+          }
+        : NO_MARKS
+    ),
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+  );
+  const agreements = answerAgreements().mockImplementation(async (id, body) => {
+    agreed = body.agreed === true;
+    return {
+      agreed,
+      agreed_at: "2026-10-08T07:00:00Z",
+      answer_event_id: body.answer_event_id ?? 0,
+      ask_id: id,
+    };
+  });
+  restores.push(agreements);
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const line = await waitFor(() => {
+      const found = pane.querySelector<HTMLElement>("[data-ask-card] [data-done-act-line]");
+      if (found === null) throw new Error("no act line in the card");
+      return found;
+    });
+    await within(pane).findByRole("button", { name: "Change answer" });
+    await user.click(within(line).getByRole("button", { name: "Agree" }));
+    const mark = await within(line).findByRole("button", { name: /Agreed/ });
+    await waitFor(() => expect(mark).not.toHaveAttribute("aria-disabled", "true"));
+    expect(mark).toHaveFocus();
+    await user.keyboard("a");
+    await waitFor(() =>
+      expect(agreements.mock.calls.map(([, body]) => body.agreed)).toEqual([true, false])
+    );
+    expect(mark).toHaveFocus();
+    await user.keyboard("r");
+    expect(await within(pane).findByRole("button", { name: "Save answer" })).toBeTruthy();
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
+test("in Done, e on the issue link of an answered ask's thread moves the thread back to the Inbox", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  doneReads({
+    answers: () => answersPage([answerEntry({ event_id: 101 })]),
+    dismissed: [
+      dismissedAskThread("ask-1", "2026-10-08T02:00:00Z", { subject: "Which release path?" }),
+    ],
+  });
+  restores.push(
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
+  );
+  const moved = answerInboxDismisses().mockReturnValue(Promise.withResolvers<never>().promise);
+  restores.push(moved);
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    const link = await waitFor(() => {
+      const found = pane().querySelector<HTMLElement>(
+        "[data-ask-card] [data-ask-card-head] a[data-issue-unit]"
+      );
+      if (found === null) throw new Error("no issue link in the card's head");
+      return found;
+    });
+    act(() => link.focus());
+    await user.keyboard("e");
+    await waitFor(() => expect(moved).toHaveBeenCalledTimes(1));
+    expect(moved.mock.calls[0]?.[0]).toMatchObject({ restore: true, threads: ["reply:ask-1"] });
+  } finally {
+    unmount();
+    widthWas();
   }
 });
 

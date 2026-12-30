@@ -2350,6 +2350,46 @@ test("a broken statement's refusal of the foot's kept approval, sent again with 
   }
 });
 
+test("Cancel after a refused Retry of a kept request for changes takes its error away and keeps the reason", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const open = { ...approvalAsk(), id: "ask-refused-kept-changes" };
+  const reason = "Step 4 needs the staging number.";
+  const answer = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const { key, kept } = await keptBeforeReload({
+    label: "Answer to “Approve spec.md?”",
+    request: answerAskRequest(open.id, {
+      expected_edited_at: open.edited_at,
+      selected: ["Request changes"],
+      text: reason,
+    }),
+    subject: `answer:${open.id}`,
+  });
+  const { client, writes } = reloadWith(key, kept);
+  setAnswerPick(open.id, { held: false, other: false, selected: ["Request changes"] });
+  const drawn = renderCard(
+    approvalNoteCard(open, () => {}),
+    client
+  );
+  const scope = within(drawn.view.container);
+  try {
+    await user.type(await scope.findByRole("textbox", { name: "Reason (required)" }), reason);
+    answer.mockRejectedValue(new ApiError(403, { code: "FORBIDDEN", error: "Not a reviewer." }));
+    await user.click(await scope.findByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(await scope.findByRole("alert")).toHaveTextContent("Could not save your answer.");
+    await user.click(scope.getByRole("button", { name: "Cancel" }));
+    await tick(0);
+    expect(await scope.findByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(scope.queryByRole("alert")).toBeNull();
+    expect(answerDraft(open.id)).toBe(reason);
+  } finally {
+    drawn.view.unmount();
+    writes.clear();
+    realClock();
+  }
+});
+
 test("Ctrl+Enter in an approval's note box replies, and sends no approval, while a pick the foot never drew is stored", async () => {
   const user = userEvent.setup();
   const open = { ...approvalAsk(), id: "ask-stored-pick-key" };

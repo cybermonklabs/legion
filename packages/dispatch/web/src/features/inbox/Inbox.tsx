@@ -590,6 +590,7 @@ const InboxCardRow = memo(function InboxCardRow({
               unassigned: isUnassigned(row),
               viewer,
             },
+            issue: { to: askPagePath(ask) },
             mark: { marked, onMark },
             ordinal:
               ordinalIndex === undefined || ordinalTotal === undefined
