@@ -14,7 +14,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -328,7 +327,7 @@ func ReadUnderBound(ctx context.Context, bound string, read func(pgx.Tx) error) 
 			return &adviceQueryError{query: "statement_timeout", err: err}
 		}
 		err := read(tx)
-		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) {
+		if store.ReadSQLState(err).PgError() != nil {
 			return err
 		}
 		if _, resetErr := tx.Exec(ctx, "set local statement_timeout = default"); resetErr != nil && err == nil {

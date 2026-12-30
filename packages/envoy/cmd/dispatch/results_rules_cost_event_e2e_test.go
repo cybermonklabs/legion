@@ -499,6 +499,8 @@ func (b *costBuildEvent) requireRan(t *testing.T) {
 	}
 }
 
+const costCallersGrantsInTheEvidenceSnapshot = 1
+
 // costStatementsEvent is the most database operations each marked read may make in event serving: as
 // many for three checks as for one.
 var costStatementsEvent = map[string]int{
@@ -507,9 +509,9 @@ var costStatementsEvent = map[string]int{
 	costStepNoneEvent:         11,
 	costStepNoneAtEvent:       9,
 	costStepSettingEvent:      30,
-	costStepFallbackEvent:     24,
-	costStepUnmarkedOneEvent:  25,
-	costStepUnmarkedManyEvent: 25,
+	costStepFallbackEvent:     24 + costCallersGrantsInTheEvidenceSnapshot,
+	costStepUnmarkedOneEvent:  25 + costCallersGrantsInTheEvidenceSnapshot,
+	costStepUnmarkedManyEvent: 25 + costCallersGrantsInTheEvidenceSnapshot,
 }
 
 // In event serving the results read and the check states settler read CI evidence from Dispatch's CI

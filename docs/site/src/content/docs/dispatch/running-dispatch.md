@@ -64,6 +64,7 @@ A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet side
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
 handed each server's host name unresolved.
+Set `DISPATCH_NATS_DISABLED=1` only where one Dispatch process uses the database ([Running more than one copy](#running-more-than-one-copy)).
 
 Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper.
 Before starting Dispatch on a new bus, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
@@ -265,8 +266,8 @@ To move from one address to another, such as from a tailnet address to a load ba
    The component builds no front door, so this apply deletes the front door's objects.
    With `deletionProtection` true, its default, the Tailscale Service `svc:<hostname>` is protected, and Pulumi refuses to delete a protected resource: unprotect that one resource first, with `pulumi state unprotect` and its URN.
 
-A server closes its listener when its stop signal arrives, and then has 30 seconds to answer the requests it holds and stop.
-So a connection that a load balancer opens after the signal is refused.
+A server has 30 seconds from its stop signal to answer the requests it holds and stop.
+During that drain, `/metrics` remains available on the original address; new application requests receive `503 NOT_READY` and their connections close.
 On `gcp:Dispatch`, two inputs set how the server's pod stops:
 
 - `preStopSeconds`, 5 by default, is how long the pod waits before the signal.
@@ -645,6 +646,7 @@ the outbox's reply path is ready, as `/readyz` reads it:
 - `nats` is whether NATS is connected, or `null` when NATS is turned off. A server serves while NATS
   is down, so it never decides `ok` or the status, and a NATS that stops answering without closing
   the connection reads `false` after about two to three seconds.
+  It does not cover the server's separate connection for open documents.
 - `missing_streams` is `[]` if the last stream read found `ENVOY_NOTIFICATIONS` and `["ENVOY_NOTIFICATIONS"]` if it confirmed the stream was missing.
   It is `null` when presence is unknown or NATS is turned off.
   It reports a cached result and does not decide `ok` or the status.
@@ -1255,8 +1257,8 @@ new version does the release work at boot, and its `/readyz` also waits for the 
 that a process whose roles include `worker` builds in the background from its start. An optional index's migration that `/readyz` still names after
 a `worker` process logged `dispatch: apply deferred index migrations` as an error means its build failed;
 `envoy-dispatch migrate` or a restart builds it. Wait for `/readyz` to return `200` on the new
-processes before sending them traffic or stopping the old version. Three things have to be true
-first; Dispatch checks the first for you.
+processes before sending them traffic or stopping the old version.
+Four things have to be true first; Dispatch checks the first for you.
 
 - **Give every server the same `DISPATCH_SIGNING_KEY`.** A sign-in made on one server is checked by
   whichever server answers next, so each server must accept the key the others sign with. Left
@@ -1274,6 +1276,11 @@ first; Dispatch checks the first for you.
   from the database) is not counted meanwhile, so it checks its keys again before it counts once
   more: beside a running server whose keys it does not share, it logs why, finishes the requests
   it is answering, and exits 1.
+
+- **Connect every server to the same NATS, and set `DISPATCH_NATS_DISABLED=1` on none of them.**
+  The servers tell each other about open documents over NATS.
+  A server with that setting takes every other server for gone, so it must be the only one on its database: stop it before you start its replacement.
+
 - **Give every server the same embedder settings.** Each stored vector records the embedder that
   made it, and the servers work for one embedder at a time. It stays the active one for as long as
   any live server carries it, one without the `worker` role included. A `worker` with other settings
@@ -1296,16 +1303,17 @@ A second server also costs connections: each server opens its own, under Postgre
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
 for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds and the keyword fill's hold,
 for saving what people type in documents, for loading documents, for compacting documents,
-for the background fill of documents' display trees, for the health check, for publishing notifications,
+for the background fill of display trees, for the health check, for publishing notifications,
 for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
 which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
 The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for delivery, the live socket's event-feed relay, publishing notifications,
 and one that the server shares for everything else, its document sessions and the waking of its background work when the rows that work reads change included.
-The other servers on the same database find each server by the name of that shared connection.
-A separate connection sends the cursors of the server's document sessions and its questions and answers to the other servers about a document.
+The other servers on the same database find each server by the name of that shared connection when they count the conditional edits that wait for one document.
+A separate connection sends the cursors of the server's document sessions, and its answers when a server of the version before asks about a document.
 It opens the first time the server has one to send.
 A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
+Each server, whatever its roles, also holds a NATS connection for open documents, beside its main one.
 A server opens only the pools and listeners of its roles, at the sizes its pool-size settings give; [Roles](#roles), below, gives each role set's connections at the default sizes.
 The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
@@ -1324,10 +1332,17 @@ What a reader sees while two servers are serving:
   stored history holds all of them.
 - Notifications are published by one worker at a time, so a second worker does not reorder an issue's notifications.
   When the publisher stops, is killed or loses its connection to NATS, another worker takes over within ten seconds; the health check's `outbox_publisher` says which worker publishes.
-- Two people on one document see each other's typing, cursors and presence, whichever server each
-  one is on. Each server tells the others through Postgres, so this works while the message bus
-  is down. A read never returns text older than what is stored. An agent's edit sees what a
-  person on another server just typed, when that server answers within half a second.
+
+- Two people on one document see each other's typing, cursors and presence, whichever server each one is on.
+  The servers tell each other over NATS and through Postgres, so this works while the message bus is down.
+  A read never returns text older than what is stored.
+
+- When another server owns the document, an agent's edit is also checked against what people on that server have typed and it has not stored yet.
+  The check asks over NATS and waits at most half a second; without an answer it covers the stored text alone.
+
+- While NATS is down, saving goes on.
+  A rebuild of a document that another server owns is refused, and a document whose server was killed is not compacted until NATS is back.
+
 - A document session stays open while the other servers write. The server closes it, and its
   browsers reconnect, in cases such as these:
   - The document's stored history is replaced, for example by a rebuild.

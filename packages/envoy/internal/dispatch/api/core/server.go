@@ -10,12 +10,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"reflect"
 
 	"regexp"
-	"runtime"
 
-	"strconv"
 	"strings"
 
 	"time"
@@ -32,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -414,7 +412,7 @@ type Server struct {
 
 // queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
 // serves both the plain-read and in-transaction paths. A loader that reads
-// several statements at once queues them in one batch on it (loadArtifactDetails)
+// several statements at once queues them in one batch on it (LoadArtifactDetails)
 // rather than spending a round trip on each.
 type Queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -902,11 +900,7 @@ func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, 
 }
 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
-	var q Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	actor, err := SessionActorOf(r.Context(), q, authenticated, supplied)
+	actor, err := SessionActorOf(r.Context(), s.Database(), authenticated, supplied)
 	if err != nil {
 		return model.Actor{}, "", err
 	}
@@ -959,7 +953,7 @@ func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string
 	if authority, ok := q.(interface{ sessionAuthorityQueryer() Queryer }); ok {
 		q = authority.sessionAuthorityQueryer()
 	}
-	if person == nil || q == nil {
+	if person == nil {
 		return nil
 	}
 	login, named := model.CanonicalLogin(*person), strings.TrimSpace(session)
@@ -985,11 +979,7 @@ func PathSessionPersonRefusal(ctx context.Context, q Queryer, acting model.Actor
 }
 
 func (s *Server) mayNameSession(ctx context.Context, person model.Actor, session string) error {
-	var q Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	return PathSessionPersonRefusal(ctx, q, person, session)
+	return PathSessionPersonRefusal(ctx, s.Database(), person, session)
 }
 
 // actorWithOriginLineFeeds is supplied, a body's actor, with each member of its origin written
@@ -1295,11 +1285,7 @@ func (s *Server) actingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 	if actor.Credential.TokenID != "" || actor.Credential.Session != "" {
 		apiform.WarnLoneCR(r.Context(), "session", sent)
 	}
-	var q Queryer
-	if s.Deps.Store != nil {
-		q = s.Deps.Store.Pool
-	}
-	person, err := ActingPersonOf(r.Context(), q, actor, sent)
+	person, err := ActingPersonOf(r.Context(), s.Database(), actor, sent)
 	if err != nil {
 		return model.Actor{}, err
 	}
@@ -1576,7 +1562,7 @@ func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]by
 }
 
 func InvalidJSONBody(err error) error {
-	return Errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
+	return Errorf(apicode.InvalidJSON, "invalid JSON body: %s", JSONFaultText(err))
 }
 
 // WriteJSON writes body as the JSON response with the given status.
@@ -1655,32 +1641,14 @@ func RenderCode(version ApiVersion, code apicode.Code, callStatus int) (string, 
 	}
 	if !answers || code.StatusFromCall() != (callStatus != 0) {
 		slog.Error("dispatch: a refusal was written with a code its API version does not answer",
-			"code", code.String(), "version", int(version), "call_status", callStatus, "site", refusalSite())
+			"code", code.String(), "version", int(version), "call_status", callStatus, "site", apirefusal.CallerSite())
 		name, status, _ = CodePair(version, apicode.InternalError)
 	}
 	return name, status
 }
 
-var refusalWriters = map[string]bool{}
-
 func init() {
-	for _, writer := range []any{RenderCode, WriteVersionedError, WriteError, writeErrorAt, RefusalPair, (*Server).WriteHandlerError} {
-		refusalWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
-	}
-}
-
-func refusalSite() string {
-	pcs := make([]uintptr, 16)
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
-	for {
-		frame, more := frames.Next()
-		if !refusalWriters[frame.Function] {
-			return frame.File + ":" + strconv.Itoa(frame.Line)
-		}
-		if !more {
-			return "unknown"
-		}
-	}
+	apirefusal.Forwards(RenderCode, WriteVersionedError, WriteError, writeErrorAt, RefusalPair, (*Server).WriteHandlerError)
 }
 
 func EncodeJSON(value any) ([]byte, error) {
@@ -1780,6 +1748,39 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
 	return tx, nil
+}
+
+// Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose
+// every read answers 503 DATABASE_UNAVAILABLE. A rule that needs a read refuses then, and is never
+// left out.
+func (s *Server) Database() Queryer {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return refusedQueryer{err}
+	}
+	return pool
+}
+
+// SystemDatabase is Database for a read that the server makes under its own role, whoever asks.
+func (s *Server) SystemDatabase() Queryer {
+	if s.Deps.System == nil || s.Deps.System.Pool == nil {
+		return refusedQueryer{Errorf(apicode.DatabaseUnavailable, "database unavailable")}
+	}
+	return s.Deps.System.Pool
+}
+
+type refusedQueryer struct{ err error }
+
+func (q refusedQueryer) QueryRow(context.Context, string, ...any) pgx.Row {
+	return RefusedRow{Err: q.err}
+}
+
+func (q refusedQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, q.err
+}
+
+func (q refusedQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	return RefusedBatch{Err: q.err}
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the

@@ -5,17 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 // KeptCounts is one process's worker of the ask's kept count. Each unit of its work is one
@@ -180,8 +180,7 @@ func (w *KeptCounts) Pass(ctx context.Context) (worked bool, err error) {
 	for _, unit := range []func(context.Context) (bool, error){w.expand, w.recount, w.fillNext} {
 		worked, err := unit(ctx)
 		if err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && slices.Contains([]string{"40001", "40P01", "23505"}, pgErr.Code) {
+			if store.ReadSQLState(err).Is(pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected, pgerrcode.UniqueViolation) {
 				return true, nil
 			}
 			if errors.Is(err, errUnstored) {
@@ -375,9 +374,9 @@ func (w *KeptCounts) finishCount(ctx context.Context, tx pgx.Tx, asks []string) 
 // transaction_timeout (25P04) or its statement_timeout (57014, which a cancel by request also
 // raises, so its message tells the two apart).
 func keptCountTimedOut(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && (pgErr.Code == "25P04" ||
-		pgErr.Code == "57014" && strings.Contains(pgErr.Message, "statement timeout"))
+	state := store.ReadSQLState(err)
+	return state.Is(sqlstate.TransactionTimeout) ||
+		state.Is(pgerrcode.QueryCanceled) && strings.Contains(state.PgError().Message, "statement timeout")
 }
 
 // readFill reads, in one transaction of the worker's, up to keptCountFillList asks that have no

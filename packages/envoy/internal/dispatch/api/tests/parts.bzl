@@ -36,6 +36,7 @@ API_DATA = [
     "//packages/envoy/internal/dispatch/api:testdata",
     "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",
     "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",
+    "//packages/envoy/internal/dispatch/model:event_payload_recordings",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -129,6 +130,18 @@ def _part(
         tags = tags,
         tools = tools,
     )
+
+_NO_DATABASE = {
+    "check": "//packages/envoy/scripts:api_no_database_skips_check",
+    "data": _CONTRACTS_DATA,
+    "env": {
+        "BROKER_TEST_DATABASE_URL": _NO_DATABASE_URL,
+        "DISPATCH_TEST_DATABASE_URL": _NO_DATABASE_URL,
+        "GO_TEST_WRAP_TESTV": "1",
+    },
+    "services": [],
+    "tags": ["resources:memory:4000"],
+}
 
 # Each part by its target's name. `limit` is for a package that names the part in long_parts; in every
 # other package the part ends at 60 s.
@@ -248,17 +261,13 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
-    "no_database_test": _part(
-        ["no_database"],
-        check = "//packages/envoy/scripts:api_no_database_skips_check",
-        data = _CONTRACTS_DATA,
-        env = {
-            "BROKER_TEST_DATABASE_URL": _NO_DATABASE_URL,
-            "DISPATCH_TEST_DATABASE_URL": _NO_DATABASE_URL,
-            "GO_TEST_WRAP_TESTV": "1",
-        },
-        services = [],
-        tags = ["resources:memory:4000"],
+    "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    # Package routes' tests that render the OpenAPI documents themselves: most of the time of its
+    # tests that use no database, which cannot all run inside 60 s beside the other tests of a CI run.
+    "openapi_documents_test": _part(["openapi_documents"], **_NO_DATABASE),
+    "personal_tokens_test": _part(
+        ["personal_tokens"],
+        check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
         ["reads_rest_on"],
@@ -513,6 +522,8 @@ _REQUEST_ROLE_SOURCES = [
     "rls_write_compatibility_test.go",
 ]
 
+_COMPARES_BOTH_POOLS = ("request_public_writes_", "request_session_writes_", "request_listed_writes_")
+
 def _reads_its_source(name):
     return name.startswith(("request_public_writes_", "request_session_writes_", "request_write_parts_"))
 
@@ -523,6 +534,7 @@ _PARTS.update({
         check = _SKIPS_CHECK,
         data = _REQUEST_ROLE_SOURCES if _reads_its_source(name) else [],
         services = ["postgres"],
+        tags = _MEMORY + (["manual"] if name.startswith(_COMPARES_BOTH_POOLS) else []),
     )
     for name in REQUEST_ROLE_PARTS
 })

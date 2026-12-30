@@ -25,8 +25,16 @@ func TestAJudgedConnRefusesWhatThePoolRefuses(t *testing.T) {
 		return err
 	}
 	read := func(sql string, args ...any) error { return conn.QueryRow(ctx, sql, args...).Scan(new(any)) }
+	list := func(sql string, args ...any) error {
+		rows, err := conn.Query(ctx, sql, args...)
+		if err != nil {
+			return err
+		}
+		_, err = pgx.CollectRows(rows, pgx.RowTo[any])
+		return err
+	}
 	var control *store.TransactionControlError
-	for sender, send := range map[string]func(string, ...any) error{"Exec": exec, "QueryRow": read} {
+	for sender, send := range map[string]func(string, ...any) error{"Exec": exec, "QueryRow": read, "Query": list} {
 		if err := send(`select 1; commit`); !errors.As(err, &control) {
 			t.Errorf("%s of a commit: %v, want a *store.TransactionControlError", sender, err)
 		}
@@ -45,6 +53,14 @@ func TestAJudgedConnRefusesWhatThePoolRefuses(t *testing.T) {
 	})); err != nil {
 		t.Error(err)
 	}
+	rows, err := conn.Query(ctx, `select 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !refusedByPanic(func() { rows.Conn() }) {
+		t.Error("the rows gave their connection")
+	}
+	rows.Close()
 	conn.Release()
 	if after := backendOf(t, pool); after != before {
 		t.Errorf("backend %d follows the judged loan of %d, want the same connection", after, before)
@@ -59,7 +75,7 @@ func TestAJudgedConnRefusesWhatThePoolRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	var setting *store.TextSettingError
-	for sender, err := range map[string]error{"Exec": exec(`select 1`), "QueryRow": read(`select 1`)} {
+	for sender, err := range map[string]error{"Exec": exec(`select 1`), "QueryRow": read(`select 1`), "Query": list(`select 1`)} {
 		if !errors.As(err, &setting) {
 			t.Errorf("%s under standard_conforming_strings off: %v, want a *store.TextSettingError", sender, err)
 		}
@@ -79,6 +95,14 @@ func TestAnArgumentCannotUseTheJudgedConnThatSendsIt(t *testing.T) {
 		"QueryRow": func(conn *store.JudgedConn, argument any) error {
 			return conn.QueryRow(ctx, `select $1::text`, argument).Scan(new(string))
 		},
+		"Query": func(conn *store.JudgedConn, argument any) error {
+			rows, err := conn.Query(ctx, `select $1::text`, argument)
+			if err != nil {
+				return err
+			}
+			rows.Close()
+			return rows.Err()
+		},
 	}
 	uses := map[string]func(conn *store.JudgedConn) (refused bool){
 		"Exec": func(conn *store.JudgedConn) bool {
@@ -87,6 +111,10 @@ func TestAnArgumentCannotUseTheJudgedConnThatSendsIt(t *testing.T) {
 		},
 		"QueryRow": func(conn *store.JudgedConn) bool {
 			return refusedMethod(conn.QueryRow(ctx, `select 1`).Scan(new(int)))
+		},
+		"Query": func(conn *store.JudgedConn) bool {
+			_, err := conn.Query(ctx, `select 1`)
+			return refusedMethod(err)
 		},
 		"Release": func(conn *store.JudgedConn) bool { return refusedByPanic(conn.Release) },
 	}

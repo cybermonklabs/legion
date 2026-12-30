@@ -89,6 +89,20 @@ func (c *JudgedConn) send(sql string, args []any) (sent func(), err error) {
 	return func() { c.sending = false }, nil
 }
 
+// Query sends sql as QueryRow does. c sends nothing more until its rows are closed.
+func (c *JudgedConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	sent, err := c.send(sql, args)
+	if err != nil {
+		return failedRows(err), err
+	}
+	defer sent()
+	rows, err := c.conn.Query(ctx, sql, args...)
+	if err != nil {
+		return failedRows(err), err
+	}
+	return refusingRows(rows), nil
+}
+
 func (c *JudgedConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	sent, err := c.send(sql, args)
 	if err != nil {

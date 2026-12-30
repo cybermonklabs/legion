@@ -154,7 +154,7 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 		dropSearchIndex(t, w.database, index.Name)
 	}
 	w.requirePastSearches(t, "with every search index missing")
-	built := map[string]bool{}
+	built := map[string]bool{store.SearchAuthorIndex: true}
 	for step := 0; ; step++ {
 		w.requireAnswersFrom(t, built, fmt.Sprintf("with the first %d of the search indexes built", step))
 		if step == len(indexes) {
@@ -175,7 +175,7 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	w := newSearchIndexWorld(t, "RIDXO")
 	for _, missing := range store.SearchIndexes() {
 		dropSearchIndex(t, w.database, missing.Name)
-		built := map[string]bool{}
+		built := map[string]bool{store.SearchAuthorIndex: true}
 		for _, index := range store.SearchIndexes() {
 			if index != missing {
 				built[index.Name] = true
