@@ -426,6 +426,7 @@ type edgeTopicHold struct {
 	answered      []string
 	read          bool
 	checkCounters productionCheckCounters
+	presence      *presenceWriter
 	scanCause     error
 }
 
@@ -567,7 +568,7 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 	return plan, refused, nil
 }
 
-func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, sessions *session.SessionRegistry, machineID string, renewRoles func(renewedAt int64), err error) {
+func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, sessions *session.SessionRegistry, present session.SessionEntry, renewRoles func(renewedAt int64), err error) {
 	if h.private != nil {
 		h.logger.Warn("listener could not read which projects are private, which the registration needs; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
@@ -575,7 +576,7 @@ func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.Respo
 		h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
 	}
-	h.renewThroughOutage(ctx, sessions, machineID, renewRoles)
+	h.renewThroughOutage(ctx, sessions, present, renewRoles)
 	if h.private != nil {
 		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
 		return
@@ -592,10 +593,10 @@ func holdOutage(err error) bool {
 	return errors.Is(err, errRepositoriesUnknown) || errors.Is(err, errPrivateProjectsUnknown)
 }
 
-func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *session.SessionRegistry, machineID string, renewRoles func(renewedAt int64)) {
+func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *session.SessionRegistry, present session.SessionEntry, renewRoles func(renewedAt int64)) {
 	projects := slices.Sorted(slices.Values(h.projects))
 	owns := func(entry session.SessionEntry) bool {
-		return entry.MachineID == machineID && slices.Equal(slices.Sorted(slices.Values(entry.Projects)), projects)
+		return entry.MachineID == present.MachineID && slices.Equal(slices.Sorted(slices.Values(entry.Projects)), projects)
 	}
 	renewedAt, err := sessions.RenewWithin(ctx, h.sessionID, owns, sentSeries(h.checkCounters.EdgeSessionWrites, "kind", "renewal"))
 	if err != nil {
@@ -608,6 +609,7 @@ func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *sessio
 	if renewRoles != nil {
 		renewRoles(renewedAt)
 	}
+	h.presence.registered(ctx, present, h.budgetEnds)
 }
 
 func (h *edgeTopicHold) followed() string {

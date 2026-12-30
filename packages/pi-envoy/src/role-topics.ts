@@ -1,9 +1,9 @@
+import { listenerRoleKey, listenerRoleName } from "@legion/envoy-client/host/listener-role-name";
 import {
   reachesPrivateStreamSubject,
   STORED_TOPIC_KINDS,
 } from "@legion/envoy-client/stream-topics";
 import { expandSubscriptionTopics } from "@legion/envoy-client/transport";
-import { listenerRoleKey, listenerRoleName } from "./listener-role-name";
 
 export const ROLE_TOPICS_VAR = "ENVOY_ROLE_TOPICS";
 
