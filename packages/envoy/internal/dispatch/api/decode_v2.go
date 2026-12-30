@@ -57,7 +57,7 @@ type v2Decoder struct {
 	v2DecoderKey
 	arms     map[string]reflect.Type
 	query    core.QuerySchema
-	tooLarge *core.ApiError
+	tooLarge *apicode.Refused
 }
 
 var (
@@ -378,6 +378,7 @@ type bodyInputRefusal struct {
 }
 
 func (e *bodyInputRefusal) Error() string { return e.refusal.Error() }
+
 func (e *bodyInputRefusal) Unwrap() error { return e.refusal }
 
 func (d *v2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, error) {
