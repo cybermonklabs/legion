@@ -118,7 +118,7 @@ func (c *ComparisonReader) inMergeOrder(ctx context.Context, pulls []delivery.Me
 	for index, pull := range pulls {
 		times[index] = pull.MergeTime()
 	}
-	if !c.server.fillMergeTimes(ctx, c.fills, times) {
+	if !c.server.fillMergeTimes(ctx, &c.fills, times) {
 		return false
 	}
 	for index := range pulls {
@@ -325,7 +325,7 @@ func (c *ComparisonReader) afterMergePullBase(ctx context.Context, pull delivery
 	if pull.BaseRef != noMergedBranch {
 		return pull, true
 	}
-	learned := c.server.refreshMerge(ctx, c.fills, pull.Repo, pull.Number)
+	learned := c.server.refreshMerge(ctx, &c.fills, pull.Repo, pull.Number)
 	return learned.pull, learned.found && learned.pull.BaseRef != noMergedBranch
 }
 
@@ -465,7 +465,7 @@ func (c *ComparisonReader) landingsFrom(ctx context.Context, repo, branch string
 
 func (c *ComparisonReader) mergeCommitOf(ctx context.Context, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, bool) {
 	if pull.MergeCommitSHA == "" {
-		learned := c.server.refreshMerge(ctx, c.fills, pull.Repo, pull.Number)
+		learned := c.server.refreshMerge(ctx, &c.fills, pull.Repo, pull.Number)
 		if !learned.found || learned.pull.MergeCommitSHA == "" {
 			return delivery.MergedPullRequest{}, false
 		}

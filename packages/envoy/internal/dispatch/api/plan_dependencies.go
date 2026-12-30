@@ -132,7 +132,7 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 		}
 		if need.Issue != sourceIssue {
 			// A need the prior plan held returned above, so this need is new. A plan write that
-			// adds one holds the deployment dependency lock (putIssuePlanFrom's graphWrite), the
+			// adds one holds the deployment dependency lock (putIssuePlanUnderSchema's graphWrite), the
 			// lock the reader floor takes before it admits a process below block schema 25.
 			shares, err := qualifiedNeedFleetSharesGraph(ctx, tx)
 			if err != nil {

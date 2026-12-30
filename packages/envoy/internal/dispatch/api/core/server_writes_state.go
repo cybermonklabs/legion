@@ -17,6 +17,7 @@ type ServerWriteState struct {
 	Receiving                                              ReceivingBodies                       `json:"-" dispatch:"private"`
 	RepeatFoundInFlight                                    func()                                `json:"-" dispatch:"private"`
 	StatusChangeAfterStep                                  func(ctx context.Context, step int)   `json:"-" dispatch:"private"`
+	DecodedWriteStepped                                    func()                                `json:"-" dispatch:"private"`
 	DeleteLeavesSettlement                                 bool                                  `json:"-" dispatch:"private"`
 	LoneCRCallers                                          auth.CallerLog                        `json:"-" dispatch:"private"`
 }
