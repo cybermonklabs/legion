@@ -568,8 +568,12 @@ func (sink *readinessWebhookSink) PublishStoredOnceWithin(ctx context.Context, e
 	return sink.PublishStoredEachWithin(ctx, e, stream, "", nil)
 }
 
-// CIStreamInfo answers epoch 1, the copy stream identity WithCICopies gives the handler below.
-func (readinessWebhookSink) CIStreamInfo(context.Context, string) (envoybustest.NotificationStreamState, error) {
+func (sink *readinessWebhookSink) PublishCICopyWithin(ctx context.Context, e contracts.Envelope, key string, _ int64, published func(string, bool, bool, int)) (uint64, error) {
+	return sink.PublishStoredEachWithin(ctx, e, cievidence.CopiesStream, key, published)
+}
+
+// CIStreamInfoWithin answers epoch 1, the copy stream identity WithCICopies gives the handler below.
+func (readinessWebhookSink) CIStreamInfoWithin(context.Context, string) (envoybustest.NotificationStreamState, error) {
 	return envoybustest.NotificationStreamState{Epoch: 1}, nil
 }
 

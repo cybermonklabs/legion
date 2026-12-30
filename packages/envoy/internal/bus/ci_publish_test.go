@@ -68,7 +68,8 @@ func TestCICopyFencesReserveDistinctMarkersAndReuseThem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("make CI copy stream: %v", err)
 	}
-	ctx, stop := context.WithCancel(WithCICopyEpoch(rowWait(t), StreamEpoch(info.Created)))
+	epoch := StreamEpoch(info.Created)
+	ctx, stop := context.WithCancel(rowWait(t))
 	defer stop()
 
 	publisher := &ciCopyReservationPublisher{
@@ -82,7 +83,7 @@ func TestCICopyFencesReserveDistinctMarkersAndReuseThem(t *testing.T) {
 	publish := func(name string) error {
 		item := ciTestEnvelope
 		item.Topic = ciCopyReservationTestPrefix + name
-		sequence, err := client.PublishStoredEachWithin(ctx, item, ciCopyStream, name, nil)
+		sequence, err := client.PublishCICopyWithin(ctx, item, name, epoch, nil)
 		if err == nil && sequence == 0 {
 			return fmt.Errorf("the copy was acknowledged without a sequence")
 		}

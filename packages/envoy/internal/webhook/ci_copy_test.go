@@ -130,21 +130,18 @@ type receiptOrderPublisher struct {
 	copyErr error
 }
 
-func (p *receiptOrderPublisher) CIStreamInfo(ctx context.Context, stream string) (bus.NotificationStreamState, error) {
-	state, err := p.mockPublisher.CIStreamInfo(ctx, stream)
+func (p *receiptOrderPublisher) CIStreamInfoWithin(ctx context.Context, stream string) (bus.NotificationStreamState, error) {
+	state, err := p.mockPublisher.CIStreamInfoWithin(ctx, stream)
 	state.LastSeq = fixtureCopyLastSequence
 	return state, err
 }
 
-func (p *receiptOrderPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, key string, published func(string, bool, bool, int)) (uint64, error) {
-	if stream != "ENVOY_CI_COPIES" {
-		return p.mockPublisher.PublishStoredEachWithin(ctx, item, stream, key, published)
-	}
+func (p *receiptOrderPublisher) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, key string, epoch int64, published func(string, bool, bool, int)) (uint64, error) {
 	if p.copyErr != nil {
 		_ = p.mockPublisher.PublishEachWithin(ctx, item, nil)
 		return 0, p.copyErr
 	}
-	_, err := p.mockPublisher.PublishStoredEachWithin(ctx, item, stream, key, published)
+	_, err := p.mockPublisher.PublishCICopyWithin(ctx, item, key, epoch, published)
 	return fixtureCopyAckSequence, err
 }
 
@@ -208,16 +205,16 @@ type replacingCopyPublisher struct {
 	replace func()
 }
 
-func (p *replacingCopyPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, key string, observed func(string, bool, bool, int)) (uint64, error) {
+func (p *replacingCopyPublisher) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, key string, epoch int64, observed func(string, bool, bool, int)) (uint64, error) {
 	replace := p.replace
-	if stream != "ENVOY_CI_COPIES" || replace == nil {
-		return p.Client.PublishStoredEachWithin(ctx, item, stream, key, observed)
+	if replace == nil {
+		return p.Client.PublishCICopyWithin(ctx, item, key, epoch, observed)
 	}
 	p.replace = nil
 	if p.before {
 		replace()
 	}
-	seq, err := p.Client.PublishStoredEachWithin(ctx, item, stream, key, observed)
+	seq, err := p.Client.PublishCICopyWithin(ctx, item, key, epoch, observed)
 	if err == nil && !p.before {
 		replace()
 	}
@@ -1094,6 +1091,13 @@ func (p *copyFailingPublisher) PublishStoredEachWithin(ctx context.Context, item
 		return 0, p.copyErr
 	}
 	return p.mockPublisher.PublishStoredEachWithin(ctx, item, stream, key, published)
+}
+
+func (p *copyFailingPublisher) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, key string, epoch int64, published func(string, bool, bool, int)) (uint64, error) {
+	if p.copyErr != nil {
+		return 0, p.copyErr
+	}
+	return p.mockPublisher.PublishCICopyWithin(ctx, item, key, epoch, published)
 }
 
 func (p *copyFailingPublisher) PublishStoredOnceWithin(_ context.Context, _ contracts.Envelope, stream string) (uint64, error) {

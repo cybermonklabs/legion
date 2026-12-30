@@ -45,26 +45,27 @@ func (p *steppedStoredPublisher) step(stream string) error {
 	return nil
 }
 
-func (p *steppedStoredPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, key string, observed func(string, bool, bool, int)) (uint64, error) {
+func (p *steppedStoredPublisher) publishStepped(stream string, publish func() (uint64, error)) (uint64, error) {
 	if err := p.step(stream); err != nil {
 		return 0, err
 	}
-	seq, err := p.Client.PublishStoredEachWithin(ctx, item, stream, key, observed)
+	seq, err := publish()
 	if err == nil {
 		p.stored = append(p.stored, stream)
 	}
 	return seq, err
 }
 
+func (p *steppedStoredPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, key string, observed func(string, bool, bool, int)) (uint64, error) {
+	return p.publishStepped(stream, func() (uint64, error) { return p.Client.PublishStoredEachWithin(ctx, item, stream, key, observed) })
+}
+
+func (p *steppedStoredPublisher) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, key string, epoch int64, observed func(string, bool, bool, int)) (uint64, error) {
+	return p.publishStepped(receiptFirstCopies, func() (uint64, error) { return p.Client.PublishCICopyWithin(ctx, item, key, epoch, observed) })
+}
+
 func (p *steppedStoredPublisher) PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, stream string) (uint64, error) {
-	if err := p.step(stream); err != nil {
-		return 0, err
-	}
-	seq, err := p.Client.PublishStoredOnceWithin(ctx, item, stream)
-	if err == nil {
-		p.stored = append(p.stored, stream)
-	}
-	return seq, err
+	return p.publishStepped(stream, func() (uint64, error) { return p.Client.PublishStoredOnceWithin(ctx, item, stream) })
 }
 
 func receiptFirstHandler(publisher Publisher, epoch func() int64) http.Handler {

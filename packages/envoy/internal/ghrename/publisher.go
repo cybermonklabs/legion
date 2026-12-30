@@ -17,7 +17,8 @@ type Bus interface {
 	MaxPayload(ctx context.Context) (int64, bool)
 	PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error)
 	PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, stream string) (uint64, error)
-	CIStreamInfo(ctx context.Context, stream string) (bus.NotificationStreamState, error)
+	PublishCICopyWithin(ctx context.Context, item contracts.Envelope, privateKey string, epoch int64, published func(string, bool, bool, int)) (uint64, error)
+	CIStreamInfoWithin(ctx context.Context, stream string) (bus.NotificationStreamState, error)
 }
 
 type Publisher struct {
@@ -102,8 +103,12 @@ func (p *Publisher) MaxPayload(ctx context.Context) (int64, bool) {
 	return p.bus.MaxPayload(ctx)
 }
 
-func (p *Publisher) CIStreamInfo(ctx context.Context, stream string) (bus.NotificationStreamState, error) {
-	return p.bus.CIStreamInfo(ctx, stream)
+func (p *Publisher) CIStreamInfoWithin(ctx context.Context, stream string) (bus.NotificationStreamState, error) {
+	return p.bus.CIStreamInfoWithin(ctx, stream)
+}
+
+func (p *Publisher) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, privateKey string, epoch int64, published func(string, bool, bool, int)) (uint64, error) {
+	return p.bus.PublishCICopyWithin(ctx, item, privateKey, epoch, published)
 }
 
 func (p *Publisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {

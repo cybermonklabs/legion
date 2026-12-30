@@ -168,6 +168,7 @@ go_test(
         "caller_key_test.go",
         "callers_loss_recovery_test.go",
         "cas_conflict_replicated_test.go",
+        "ci_copy_resend_test.go",
         "ci_publish_test.go",
         "ci_pull_test.go",
         "ci_stream_store_step_test.go",

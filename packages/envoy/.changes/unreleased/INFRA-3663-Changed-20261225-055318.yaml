@@ -6,7 +6,10 @@ body: |-
   stored without a receipt; Dispatch's webhook redelivery sweep asks again for a delivery answered
   5xx. Before the first receipt the listener reads the copy stream's last sequence and identity:
   the receipt names the next sequence, and a stream that answers another identity than the listener
-  holds, before the receipt or after the copy, stores nothing more and answers 5xx. Each attempt at
+  holds, before the receipt or after the copy, stores nothing more and answers 5xx. That read and
+  the read that confirms the copy's fence each wait at most the 5 s bound of one stored publish and
+  ask once more within it, and a copy whose acknowledgement was lost with the connection is sent
+  once more within its bound, where the hub answers a copy it holds as a duplicate. Each attempt at
   a delivery stores its own receipts, with no `Nats-Msg-Id`, so the receipt stream remembers no id
   for them: the first names a lower bound of the copy's sequence, and one that finds the copy stored
   already names a sequence after it; the second, marked `copy_accepted`, names the copy's own

@@ -54,7 +54,8 @@ func copyIsThePublish(event string) bool {
 type storedCIPublisher interface {
 	PublishStoredEachWithin(context.Context, contracts.Envelope, string, string, func(string, bool, bool, int)) (uint64, error)
 	PublishStoredOnceWithin(context.Context, contracts.Envelope, string) (uint64, error)
-	CIStreamInfo(context.Context, string) (bus.NotificationStreamState, error)
+	PublishCICopyWithin(context.Context, contracts.Envelope, string, int64, func(string, bool, bool, int)) (uint64, error)
+	CIStreamInfoWithin(context.Context, string) (bus.NotificationStreamState, error)
 }
 
 type ciCopy struct {
@@ -105,7 +106,7 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 		}
 		return failed(err, item.Topic)
 	}
-	stream, err := store.CIStreamInfo(bus.WithStoreStep(ctx), cievidence.CopiesStream)
+	stream, err := store.CIStreamInfoWithin(ctx, cievidence.CopiesStream)
 	if err == nil && stream.Epoch != epoch {
 		o.refreshAfterFailedCopy(ctx)
 		err = fmt.Errorf("CI copy stream epoch changed from %d to %d before storing the receipt", epoch, stream.Epoch)
@@ -116,11 +117,10 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 	if refused := publishCIReceipt(ctx, failures, store, input, item, stream.LastSeq+1, epoch, false); refused != nil {
 		return nil, refused
 	}
-	copyCtx := bus.WithCICopyEpoch(ctx, epoch)
-	sequence, err := store.PublishStoredEachWithin(copyCtx, item, cievidence.CopiesStream, copyID, observe(sizes[0]))
+	sequence, err := store.PublishCICopyWithin(ctx, item, copyID, epoch, observe(sizes[0]))
 	if errors.Is(err, bus.ErrTooLarge) && !errors.Is(err, bus.ErrUnacknowledged) {
 		marker := contracts.GithubCICopyMarker(item, input, len(raw), err.Error())
-		sequence, err = store.PublishStoredEachWithin(copyCtx, marker, cievidence.CopiesStream, copyID, observe(sizes[1]))
+		sequence, err = store.PublishCICopyWithin(ctx, marker, copyID, epoch, observe(sizes[1]))
 	}
 	if err != nil {
 		// A failed publish can follow a replacement, so read the epoch again.

@@ -155,6 +155,11 @@ func (p *stalledStores) PublishStoredEachWithin(ctx context.Context, _ contracts
 	return 0, ctx.Err()
 }
 
+func (p *stalledStores) PublishCICopyWithin(ctx context.Context, _ contracts.Envelope, _ string, _ int64, _ func(string, bool, bool, int)) (uint64, error) {
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
 func (p *stalledStores) PublishCI(ctx context.Context, _ contracts.Envelope) (bus.StoredAck, error) {
 	<-ctx.Done()
 	return bus.StoredAck{}, ctx.Err()
