@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/openanswer"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -47,19 +48,9 @@ var (
 // is answered an error wrapping oidc.ErrIssuerUnavailable, which decided nothing.
 //
 // It answers the token's origin beside them, or serviceends.ErrEnded for a machine that the
-// operator has ended. The times of a Google token are held to googleTokenTimes instead.
-func (p *Provider) VerifyMachineToken(ctx context.Context, tokenType, raw string) (exchange.Claims, serviceends.Origin, error) {
-	claims, origin, err := p.verifyMachineToken(ctx, tokenType, raw)
-	if err == nil {
-		err = p.store.RefuseEnded(ctx, origin)
-	}
-	if err != nil {
-		return exchange.Claims{}, serviceends.Origin{}, err
-	}
-	return claims, origin, nil
-}
-
-func (p *Provider) verifyMachineToken(ctx context.Context, tokenType, raw string) (claims exchange.Claims, from serviceends.Origin, err error) {
+// operator has ended, which it asks before the decision, since that can ask a cluster. It states the origin for
+// the request's answer (openanswer.State). The times of a Google token are held to googleTokenTimes instead.
+func (p *Provider) VerifyMachineToken(ctx context.Context, tokenType, raw string) (claims exchange.Claims, from serviceends.Origin, err error) {
 	tt, provider, ok := p.exchange.Registry.TokenType(tokenType)
 	if !ok || tt.ActorOnly || !tt.Configured() {
 		return exchange.Claims{}, from, fmt.Errorf("%w: the token type %q is not one this broker exchanges", ErrMachineTokenInvalid, tokenType)
@@ -111,6 +102,10 @@ func (p *Provider) verifyMachineToken(ctx context.Context, tokenType, raw string
 	if err != nil {
 		return exchange.Claims{}, from, fmt.Errorf("%w: %w", ErrMachineTokenInvalid, err)
 	}
+	if err := p.store.RefuseEnded(ctx, origin.Platform()); err != nil {
+		return exchange.Claims{}, from, err
+	}
+	openanswer.State(ctx, origin.Platform())
 	claims, err = provider.Decide(identity.Trade{TokenType: tokenType, Subject: token, Context: ctx, Token: raw})
 	if err != nil {
 		return exchange.Claims{}, from, fmt.Errorf("%w: %w", ErrMachineRefused, err)
