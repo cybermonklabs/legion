@@ -12,6 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
+const DeletedSearchWord = "quollsurvey"
+
+func DeletedDocumentText(title, block string) string {
+	return "# " + title + "\n\nThe second version of the design, which the review reads: the marbled " + DeletedSearchWord +
+		" counts.\n\n:::ask{#" + block + " urgency=\"med\" multiple=\"false\"}\nWhich store keeps the records of " + title +
+		"?\n\n- Postgres: The store Dispatch runs on.\n- Files: A directory beside it.\n:::\n"
+}
+
 func RequireDeletedAnswer(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	var body core.ArtifactDeletedBody

@@ -148,7 +148,9 @@ func readWorkflowPeopleFor(ctx context.Context, q core.Queryer, issue string, ca
 	var issueRoleRoute string
 	var architect bool
 	if session != "" {
+		stop := core.AuthTimeOf(ctx).Span()
 		role, err := core.ReadIssueActorRole(ctx, q, issue, caller)
+		stop()
 		if err != nil {
 			return workflowstore.WorkflowPeople{}, err
 		}

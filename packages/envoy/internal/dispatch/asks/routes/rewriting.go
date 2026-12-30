@@ -204,7 +204,7 @@ func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request) {
 	}
 	person, _ := apiform.PersonLogin(caller.Actor)
 	options := draftstream.Options{Poll: draftstream.Poll, Bound: h.Asks.Reads.RewriteBound, Clock: h.Clock}
-	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
+	r, source := h.Kit.Stream(r, func(ctx context.Context) (json.RawMessage, bool, error) {
 		draft, running, err := h.Asks.Reads.DraftFor(ctx, id, person)
 		if err != nil || draft == nil {
 			return nil, err == nil && !running, err
@@ -214,4 +214,5 @@ func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request) {
 		}{*draft})
 		return encoded, false, err
 	})
+	draftstream.Serve(w, r, options, source)
 }

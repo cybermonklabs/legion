@@ -194,7 +194,7 @@ func TestAReaderThatConnectsBeforeTheFirstPieceGetsTheTreeOfTheWholeAnswer(t *te
 	rig := testserver.GoingRoutesRig{Handler: handler, Server: testserver.DirectServer(deps), Database: database}
 	id := rig.RecordAnswer(t)
 
-	sink := &goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 8)}
+	sink := &apitest.GoingStreamSink{HeaderField: http.Header{}, Flushed: make(chan struct{}, 8)}
 	request := httptest.NewRequest(http.MethodGet, "/api/v2/going-requests/"+id+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	request.Header.Set("Dispatch-Trees", "1")
@@ -217,7 +217,7 @@ func TestAReaderThatConnectsBeforeTheFirstPieceGetsTheTreeOfTheWholeAnswer(t *te
 	polls.Advance(api.GoingStreamPollForTest)
 	testwait.Receive(t, "the stream's end after the answer's ending", served)
 
-	frames := apitest.StreamedFrames(t, sink.text())
+	frames := apitest.StreamedFrames(t, sink.Text())
 	requireAnswerTree(t, "the stream of a reader that came first", rig.StoredFrames(t, id), frames,
 		answerTreeOf([]string{"Three open children"}))
 }
