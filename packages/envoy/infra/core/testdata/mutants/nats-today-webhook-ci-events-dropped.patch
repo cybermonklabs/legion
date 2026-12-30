@@ -1,7 +1,6 @@
 # nats-today-webhook-ci-events-dropped: CLIENTS imports no stored publish of the CI lane, which the webhook listener publishes today.
 # package: ./infra/core/
-# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-webhook
-# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-webhook-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces/session/in-its-own-account/service-webhook-listener
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -274,7 +274,6 @@

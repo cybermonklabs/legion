@@ -1,15 +1,15 @@
-# nats-verify-catchup-session-publish-any-deny: catchup-session-publish takes a deny of one session's subjects for a deny of every session's.
+# nats-verify-catchup-session-publish-any-deny: catchup-session-publish takes a deny of one session's calls for a deny of every session's.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/catchup-session-static-user-denied-one-session
+# must fail: TestTheVerifierRefuses/roles-session-static-user-denied-one-session
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -989,7 +989,8 @@
+@@ -993,7 +993,7 @@
  
  func catchupSessionPublish(j *judge) {
- 	for _, o := range j.placed(natslayout.ClientsAccount) {
--		if o.Kind == natslayout.KindStatic && publishes(o.grant, bus.CatchupSessionSubjects) {
-+		if o.Kind == natslayout.KindStatic && publishes(o.grant, bus.CatchupSessionSubjects) &&
-+			!slices.ContainsFunc(o.grant.PublishDeny, func(deny string) bool { return natsgrant.SubjectsOverlap(deny, bus.CatchupSessionSubjects) }) {
- 			j.refuse(RuleCatchupSessionPublish, o.account, occupantName(o.Occupant), "a static user of %s publishes %s", o.account, bus.CatchupSessionSubjects)
+ 	for _, o := range slices.Concat(j.placed(natslayout.ClientsAccount), j.placed(natslayout.GlobalAccount)) {
+-		if o.hasGrant && o.Kind != natslayout.KindSession && slices.ContainsFunc(natslayout.SessionCallSubjects(), func(call string) bool { return publishes(o.grant, call) }) {
++		if o.hasGrant && o.Kind != natslayout.KindSession && slices.ContainsFunc(natslayout.SessionCallSubjects(), func(call string) bool { return publishes(o.grant, call) && !slices.ContainsFunc(o.grant.PublishDeny, func(deny string) bool { return natsgrant.SubjectsOverlap(deny, call) }) }) {
+ 			j.refuse(RuleCatchupSessionPublish, o.account, occupantName(o.Occupant), "it publishes a session's call beside the login that answers those")
  		}
  	}

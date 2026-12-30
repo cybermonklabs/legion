@@ -2,7 +2,7 @@
 # package: ./infra/core/
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/pair-unlisted
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/server-import-reset
-# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/containment-listing-dropped
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/session-listing-dropped
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/listing-from-another-account
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/grant-allows-both
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/same-name

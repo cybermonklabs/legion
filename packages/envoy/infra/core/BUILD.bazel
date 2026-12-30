@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 
 # gazelle:build_tags natslive
 
+# gazelle:exclude layout_aimed_answer_live_test.go
 # gazelle:exclude layout_barrier_grants_live_test.go
 # gazelle:exclude layout_broker_wake_live_test.go
 # gazelle:exclude layout_ci_copy_advisories_live_test.go
@@ -11,7 +12,9 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_family_nonwriter_live_test.go
 # gazelle:exclude layout_fanout_live_test.go
 # gazelle:exclude layout_listener_own_keys_live_test.go
+# gazelle:exclude layout_live_names_live_test.go
 # gazelle:exclude layout_live_test.go
+# gazelle:exclude layout_mixed_places_live_test.go
 # gazelle:exclude layout_reader_census_live_test.go
 # gazelle:exclude layout_reader_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
@@ -213,21 +216,21 @@ go_tagged_test(
 
 # keep
 _LAYOUTLIVE_PARTS = {
+    "layoutlive_aimed_answer_test": ["TestAnAnswerAimedAtAnImportChangesNoStore"],
     "layoutlive_census_reload_test": ["TestNoReaderAccountImportsTheSystemAPIRouteAfterAReload"],
     "layoutlive_census_test": [
         "TestNoReaderAccountImportsTheSystemAPIRoute",
         "TestTheCensusReadsTheDefaultRender",
     ],
-    "layoutlive_hold_census_test": [
-        "TestTheHoldCensusSeesEveryAccount",
-        "TestTheHoldCensusSeesEveryContainmentAccount",
-    ],
+    "layoutlive_hold_census_test": ["TestTheHoldCensusSeesEveryDeclaredAccount"],
     "layoutlive_imports_test": ["TestEachImportCarriesOnlyItsDeclaredOperation"],
-    "layoutlive_operations_test": ["TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS"],
+    "layoutlive_live_names_test": ["TestAHostsReadAimedAtASessionReachesNoSession"],
+    "layoutlive_mixed_places_test": ["TestAMessageThatNoStoreKeepsArrivesOnceInEachMixOfPlaces"],
+    "layoutlive_operations_test": ["TestEveryOperationTodaysGrantsAllowSucceedsFromBothPlaces"],
     "layoutlive_push_test": [
-        "TestARefusedPlacementLetsAPushConsumerLand",
         "TestNoAimedEphemeralReachesAnotherAccount",
         "TestNoPushConsumerReachesAnotherAccount",
+        "TestTheServerRefusesAPushConsumerAimedAtAMisplacedStore",
     ],
     "layoutlive_reader_test": ["TestEachReaderAccountReadsItsStoreAccountOnly"],
 }
@@ -239,6 +242,7 @@ go_test(
     srcs = [
         "export_test.go",
         "held_helpers_test.go",
+        "layout_aimed_answer_live_test.go",
         "layout_barrier_grants_live_test.go",
         "layout_broker_wake_live_test.go",
         "layout_ci_copy_advisories_live_test.go",
@@ -249,7 +253,9 @@ go_test(
         "layout_fanout_live_test.go",
         "layout_helpers_test.go",
         "layout_listener_own_keys_live_test.go",
+        "layout_live_names_live_test.go",
         "layout_live_test.go",
+        "layout_mixed_places_live_test.go",
         "layout_reader_census_live_test.go",
         "layout_reader_live_test.go",
         "layout_todays_operations_live_test.go",
