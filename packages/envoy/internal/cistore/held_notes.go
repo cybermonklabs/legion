@@ -24,13 +24,13 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // NoteJobAttempt writes what a workflow_job delivery says of a re-run job's place, the attempt of
 // its suite's workflow run the job ran in, under the job's id (State.JobAttempts), onto every
 // record the store holds of the job's commit, as RecordHeld writes a delivery that names no pull
-// request: it keeps each record's webhook mark, and answers kvwatch.ErrRefilling while the copy
-// cannot be served. A job's attempt is no fact a settlement names, so the write moves neither the
-// snapshot nor the quiet period; it lets a re-run suite count the job in its newest attempt
-// (suitesWhole). A job of attempt 1 is no write: the rule reads attempt 1 as a run placed nowhere.
+// request: it finds the records as RecordHeld does, and keeps each record's webhook mark. A job's
+// attempt is no fact a settlement names, so the write moves neither the snapshot nor the quiet
+// period; it lets a re-run suite count the job in its newest attempt (suitesWhole). A job of
+// attempt 1 is no write: the rule reads attempt 1 as a run placed nowhere.
 // Nor is a job a record's trim dropped, at or below the trimmed_through of the suite its workflow
 // run (job.RunID) or its check suite (job.SuiteID) names, so a late note cannot put it back.
-// Where the store holds no record of the commit, the attempt is kept in the commit's pending entry,
+// Where it finds no record of the commit to write, the attempt is kept in the commit's pending entry,
 // which a record of the commit takes in once it is made (notePending, takePendingJobs), and is then
 // written onto every record the stream's leader holds of the commit by now (recordsOnLeader): one of
 // the two places it on any record made while it ran. At a record's bounds the note gives way as a
@@ -69,36 +69,22 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (D
 		st.JobAttempts[id] = job.Attempt
 		return true
 	}
-	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
-	_ = s.watcher.WaitReady(wait)
-	cancel()
-	if err := s.watcher.Servable(); err != nil {
-		return "", err
+	heads, unread := s.headsOfCommit(ctx, job.Owner, job.Repo, job.SHA)
+	if unread != nil && !errors.Is(unread, bus.ErrUnreadableSubject) {
+		return "", unread
 	}
-	heads := s.heldHeads(job.Owner, job.Repo, job.SHA)
-	var unread error
 	if len(heads) == 0 {
-		unread = s.notePending(ctx, job)
-		if unread != nil && !errors.Is(unread, bus.ErrUnreadableSubject) {
-			return "", unread
+		pendingErr := s.notePending(ctx, job)
+		if pendingErr != nil && !errors.Is(pendingErr, bus.ErrUnreadableSubject) {
+			return "", pendingErr
 		}
 		listed, err := s.recordsOnLeader(ctx, job.Owner, job.Repo, job.SHA)
 		if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
 			return "", err
 		}
-		heads, unread = listed, cmp.Or(unread, err)
+		heads, unread = listed, cmp.Or(pendingErr, err)
 	}
-	decision, err := s.noteOnto(ctx, heads, note, contracts.RepositoryIDs{}, mutate)
-	if unread != nil && (err == nil || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, contracts.ErrCIRecordBound)) {
-		var refused error
-		if beside, ok := errors.AsType[*UnreadBesideRefusal](err); ok {
-			refused = beside.Refused
-		} else if errors.Is(err, contracts.ErrCIRecordBound) {
-			refused = err
-		}
-		err = heldAnswer(unread, refused)
-	}
-	return decision, err
+	return s.noteOnto(ctx, heads, unread, note, contracts.RepositoryIDs{}, mutate)
 }
 
 // NoteDroppedRun writes the id of a check run the webhook route did not record by the verdict rule
@@ -142,18 +128,16 @@ func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObse
 }
 
 func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
-	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
-	_ = s.watcher.WaitReady(wait)
-	cancel()
-	if err := s.watcher.Servable(); err != nil {
-		return "", err
+	heads, unread := s.headsOfCommit(ctx, owner, repo, sha)
+	if unread != nil && !errors.Is(unread, bus.ErrUnreadableSubject) {
+		return "", unread
 	}
-	return s.noteOnto(ctx, s.heldHeads(owner, repo, sha), note, repository, mutate)
+	return s.noteOnto(ctx, heads, unread, note, repository, mutate)
 }
 
-func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
+func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, unread error, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
 	var decision Decision
-	var unread, refused error
+	var refused error
 	for _, head := range heads {
 		pending := s.noteMutation(note, true, repository, mutate)
 		_, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, head.SHA, pending)

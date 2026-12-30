@@ -247,6 +247,34 @@ func TestAJobAttemptGoesPastAnUnreadRecordBeforeTheCopySeesItsRecords(t *testing
 	}
 }
 
+func TestAJobAttemptIsKeptWhereTheOnlyRecordIsUnread(t *testing.T) {
+	t.Parallel()
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	kept := openStore(t, direct)
+	h := head{"example-org", "example-repo", "121", heldCommit}
+	putRecord(t, kept, h, func(*State) {})
+	readOnlyThroughTheLeader(t, direct)
+	relay := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+	store, ctx := openStore(t, testnats.Connect(t, relay.URL())), testwait.Context(t)
+	beforeItsFirstRead(t, store)
+	relay.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, h.key()), -1)
+	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 931, Attempt: 2}
+	if decision, err := store.NoteJobAttempt(ctx, job); !errors.Is(err, bus.ErrUnreadableSubject) || decision != "" {
+		t.Errorf("the note of a commit whose one record is unread = %q (%v), want the unread error alone", decision, err)
+	}
+	if pending, err := kept.readPending(ctx, h.owner, h.repo, h.sha); err != nil || pending.Jobs[931] != 2 {
+		t.Errorf("the commit's pending entry holds %v (%v), want attempt 2 of the job", pending.Jobs, err)
+	}
+	relay.Heal()
+	if decision, err := store.NoteJobAttempt(ctx, job); err != nil || decision != DecisionTransition {
+		t.Errorf("the redelivery once the leader reads the record = %q (%v), want its transition", decision, err)
+	}
+	if got := leaderStoredRecord(t, kept, h.key()); got.state.JobAttempts[931] != 2 {
+		t.Errorf("the healed record holds the attempts %v, want attempt 2 of the job", got.state.JobAttempts)
+	}
+}
+
 func TestAJobAttemptGoesPastAnUnreadPendingEntry(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)

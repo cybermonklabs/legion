@@ -832,18 +832,33 @@ func leaderStoredRecord(t *testing.T, store *Store, key string) storedRecord {
 	return storedRecord{state: state, revision: entry.Revision()}
 }
 
+func beforeItsFirstRead(t *testing.T, store *Store) {
+	t.Helper()
+	unread(t, store)
+	if store.watcher.Following() {
+		t.Fatal("the listener's copy follows its bucket before its first read")
+	}
+}
+
 func TestAHeldWebhookWritesTheHealthyRecordPastAnUnreadableOne(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		kind        string
-		anotherCopy bool
+		kind                string
+		anotherCopy, behind bool
 	}{
-		{"check run", false}, {"check suite", false}, {"suite facts", false}, {"status", false}, {"job attempt", false}, {"dropped run", false},
-		{"check run", true}, {"check suite", true}, {"suite facts", true}, {"status", true}, {"job attempt", true}, {"dropped run", true},
+		{"check run", false, false}, {"check suite", false, false}, {"suite facts", false, false},
+		{"status", false, false}, {"job attempt", false, false}, {"dropped run", false, false},
+		{"check run", true, false}, {"check suite", true, false}, {"suite facts", true, false},
+		{"status", true, false}, {"job attempt", true, false}, {"dropped run", true, false},
+		{"check run", false, true}, {"check suite", false, true}, {"suite facts", false, true},
+		{"status", false, true}, {"job attempt", false, true}, {"dropped run", false, true},
 	} {
 		kind, name := row.kind, row.kind
 		if row.anotherCopy {
 			name += " where another copy answers the first read"
+		}
+		if row.behind {
+			name += " before the first read of the listener's copy"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -867,6 +882,9 @@ func TestAHeldWebhookWritesTheHealthyRecordPastAnUnreadableOne(t *testing.T) {
 			testwait.Eventually(t, "both records in the commit index", func() bool {
 				return len(store.heldHeads(first.owner, first.repo, first.sha)) == 2
 			})
+			if row.behind {
+				beforeItsFirstRead(t, store)
+			}
 			write := func() error {
 				var records []HeldRecord
 				var err error
@@ -955,6 +973,14 @@ func TestAHeldWebhookWritesTheHealthyRecordPastAnUnreadableOne(t *testing.T) {
 					t.Fatal("the healthy record has no delivered dropped run")
 				}
 			}
+			if !row.anotherCopy {
+				if err := write(); !errors.Is(err, bus.ErrUnreadableSubject) {
+					t.Fatalf("the redelivery beside the record that is still unread = %v, want ErrUnreadableSubject", err)
+				}
+				if again := leaderStoredRecord(t, kept, second.key()); again.revision != got.revision {
+					t.Fatalf("the redelivery wrote the healthy record again, at revision %d after %d", again.revision, got.revision)
+				}
+			}
 			unread.Heal()
 			if err := write(); err != nil {
 				t.Fatalf("the redelivery once the leader reads both records: %v", err)
@@ -1015,8 +1041,12 @@ func TestANamedRecordNeverCreatesOverAnUnreadKey(t *testing.T) {
 func TestAnUnreadableHeldRecordTakesPrecedenceOverASizeRefusal(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"check run", "job attempt", "dropped run"} {
-		for _, unreadNumber := range []string{"101", "102"} {
-			t.Run(kind+"/"+unreadNumber, func(t *testing.T) {
+		for _, row := range []struct {
+			unreadNumber string
+			behind       bool
+		}{{"101", false}, {"102", false}, {"101", true}, {"102", true}} {
+			unreadNumber := row.unreadNumber
+			t.Run(fmt.Sprintf("%s/%s/behind=%t", kind, unreadNumber, row.behind), func(t *testing.T) {
 				t.Parallel()
 				direct, cleanup := connectNATS(t)
 				t.Cleanup(cleanup)
@@ -1043,6 +1073,9 @@ func TestAnUnreadableHeldRecordTakesPrecedenceOverASizeRefusal(t *testing.T) {
 				testwait.Eventually(t, "three held records", func() bool {
 					return len(store.heldHeads("example-org", "example-repo", heldCommit)) == 3
 				})
+				if row.behind {
+					beforeItsFirstRead(t, store)
+				}
 				h := head{"example-org", "example-repo", "103", heldCommit}
 				before := leaderStoredRecord(t, kept, h.key())
 				write := func() error {
