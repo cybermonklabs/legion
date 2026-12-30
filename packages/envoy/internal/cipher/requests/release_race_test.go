@@ -6,7 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1153,6 +1156,7 @@ type legacyTokenScene struct {
 	replaced                 atomic.Bool
 	reads                    atomic.Int32
 	givenBack, wrongGiveBack atomic.Int32
+	afterRead                atomic.Pointer[func()]
 	capture                  *logtest.Recorder
 	enrollment, grant        string
 }
@@ -1162,7 +1166,7 @@ type legacyTokenAnswer struct {
 	err     error
 }
 
-func newLegacyTokenScene(t *testing.T, beforeAnswer func(int32)) *legacyTokenScene {
+func newLegacyTokenScene(t *testing.T, beforeAnswer func(int32), params ...string) *legacyTokenScene {
 	t.Helper()
 	const (
 		issuer       = "https://central.issuer.example"
@@ -1193,6 +1197,9 @@ func newLegacyTokenScene(t *testing.T, beforeAnswer func(int32)) *legacyTokenSce
 			}})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/engineering/pods/"+podName:
 			s.reads.Add(1)
+			if hook := s.afterRead.Load(); hook != nil {
+				(*hook)()
+			}
 			uid := podUID
 			if s.replaced.Load() {
 				uid = "replacement-pod-uid"
@@ -1204,7 +1211,11 @@ func newLegacyTokenScene(t *testing.T, beforeAnswer func(int32)) *legacyTokenSce
 		}
 	}))
 	t.Cleanup(worker.Close)
-	m := newSingleTokenFixture(t, true, false, beforeAnswer).broker(t)
+	f := newSingleTokenFixture(t, true, false, beforeAnswer)
+	if len(params) > 0 {
+		f.url = storetest.URL(t, params...)
+	}
+	m := f.broker(t)
 	s.m = m
 	s.capture = captureRecords(m)
 	m.GiveBacks = map[string]GiveBack{policy.TypeGoogleServiceAccount: func(_ context.Context, name, value, _ string) {
@@ -1384,9 +1395,12 @@ func TestATokenConfirmWaitChecksTheLegacyPodAgain(t *testing.T) {
 // outside its audit transaction, and then reads the grant, the Pod and the deadline again: the
 // original Pod's release hands the token over once the lock is free, and every other one answers
 // ErrGrantNotLive, writes no grant.used row, logs no released line, gives the token back and
-// clears the reservation. In the last row no lock is held: the token's confirmation runs on until
+// clears the reservation. In the fifth row no lock is held: the token's confirmation runs on until
 // the grant has ended, and the release refuses the same way, since grant.used is written only while
-// the grant is live.
+// the grant is live. In the last row the broker's pool has no free connection once the release has
+// read the Pod for the last time, so its audit transaction waits for one while the legacy owner's
+// hard deadline passes, and the release refuses the same way, since its audit transaction reads that
+// deadline again once it holds a connection.
 func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1394,23 +1408,30 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 		auditTable = `lock table audit in share mode`
 	)
 	for _, c := range []struct {
-		name, hold                   string
-		end, replace, deadline, slow bool
+		name, hold                         string
+		end, replace, deadline, slow, pool bool
 	}{
 		{name: "token update, grant end", hold: tokenTable, end: true},
 		{name: "audit insert, original pod", hold: auditTable},
 		{name: "audit insert, same name replacement", hold: auditTable, replace: true},
 		{name: "audit insert, legacy hard deadline", hold: auditTable, deadline: true},
 		{name: "slow token update, grant end", end: true, slow: true},
+		{name: "pool checkout, legacy hard deadline", deadline: true, pool: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			var s *legacyTokenScene
+			var minted atomic.Bool
 			held := make(chan pgx.Tx, 1)
+			var params []string
+			if c.pool {
+				params = []string{"pool_max_conns=3"}
+			}
 			s = newLegacyTokenScene(t, func(n int32) {
 				if n != 1 {
 					return
 				}
+				minted.Store(true)
 				ctx := context.Background()
 				if c.end {
 					if _, err := s.m.Store.Pool.Exec(ctx, `update grants set expires_at=clock_timestamp()+interval '3 seconds' where id=$1`, s.grant); err != nil {
@@ -1432,7 +1453,40 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 					return
 				}
 				held <- tx
-			})
+			}, params...)
+			var mu sync.Mutex
+			var releases []func()
+			letGo := func() {
+				mu.Lock()
+				defer mu.Unlock()
+				for _, release := range releases {
+					release()
+				}
+				releases = nil
+			}
+			t.Cleanup(letGo)
+			took := make(chan error, 1)
+			if c.pool {
+				var afterMint atomic.Int32
+				takeThePool := func() {
+					if !minted.Load() || afterMint.Add(1) != 2 {
+						return
+					}
+					pool := s.m.Store.Pool
+					for pool.Stat().AcquiredConns() < pool.Stat().MaxConns() {
+						conn, err := pool.Acquire(t.Context())
+						if err != nil {
+							took <- err
+							return
+						}
+						mu.Lock()
+						releases = append(releases, conn.Release)
+						mu.Unlock()
+					}
+					took <- nil
+				}
+				s.afterRead.Store(&takeThePool)
+			}
 			if c.slow {
 				for _, statement := range []string{
 					`create sequence slow_confirm_done`,
@@ -1453,6 +1507,39 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 				}
 			}
 			done := s.release(t)
+			if c.pool {
+				var early *legacyTokenAnswer
+				var err error
+				if read := testwait.Until(t, "the release to read the Pod for its last check, or answer", func() (bool, bool) {
+					select {
+					case err = <-took:
+						return true, true
+					case a := <-done:
+						early = &a
+						return false, true
+					default:
+						return false, false
+					}
+				}); !read {
+					t.Fatalf("the release answered %v before its last read of the Pod", early.err)
+				}
+				if err != nil {
+					t.Fatalf("take every connection of the broker's pool: %v", err)
+				}
+				if waiting := testwait.Until(t, "the release audit to wait for a connection of the pool, or the release to answer", func() (bool, bool) {
+					select {
+					case a := <-done:
+						early = &a
+						return false, true
+					default:
+					}
+					return true, aGoroutineWaitsIn("requests.(*Machine).auditGrantUsed(", "pgxpool.(*Pool).Acquire(")
+				}); !waiting {
+					t.Fatalf("the release answered %v while the pool had no connection for its audit; want the audit to wait for one", early.err)
+				}
+				s.fixed.Set(s.hardEnd)
+				letGo()
+			}
 			var lookups int32
 			if c.hold != "" {
 				tx := s.waitsBehind(t, held, done, "the held table lock")
@@ -1507,4 +1594,22 @@ func TestTheReleaseAuditWaitsForNoLockAfterItsLastCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+func aGoroutineWaitsIn(inner, outer string) bool {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	for _, stack := range strings.Split(string(buf), "\n\n") {
+		if strings.Contains(stack, inner) && strings.Contains(stack, outer) {
+			return true
+		}
+	}
+	return false
 }

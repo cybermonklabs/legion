@@ -715,7 +715,7 @@ func (m *Machine) auditRelease(ctx context.Context, grantID string, checked gran
 		if err := checkRecipient(); err != nil {
 			return err
 		}
-		switch err := m.auditGrantUsed(ctx, grantID, checked, use, read); {
+		switch err := m.auditGrantUsed(ctx, grantID, checked, use, read, legacyUntil); {
 		case errors.Is(err, errGrantRowBusy):
 		case errors.Is(err, errPolicyHeadBusy):
 			if err := m.awaitPolicyHead(ctx); err != nil {

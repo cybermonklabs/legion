@@ -921,11 +921,15 @@ func (m *Machine) awaitAuditLocks(ctx context.Context, read []releasedName) erro
 // milliseconds, so no statement of it waits longer than that for another transaction after that
 // check: a lock it cannot take in that time answers SQLSTATE 55P03, and the caller waits for the
 // locks of the transaction's tables outside any transaction (awaitAuditLocks) and checks the
-// recipient and the deadline again. The grant.used row is inserted only where the grant and its
+// recipient and the deadline again. The transaction can first wait for a connection of the pool,
+// which no lock_timeout bounds, so once it holds one and has passed its fence it reads the legacy
+// owner's deadline, legacyUntil, again by the clock legacyOwnerEnded reads, before it writes
+// anything, and answers ErrGrantNotLive once that deadline has passed; legacyUntil is zero for a
+// release of no legacy Pod. The grant.used row is inserted only where the grant and its
 // enrollment are live by grantReleaseLive's rule at the insert's own moment (auditLiveUse), once
 // every lock the transaction takes is held, so a grant or a lease that ended during the
 // transaction writes no row and answers ErrGrantNotLive.
-func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName) error {
+func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName, legacyUntil time.Time) error {
 	fields := use.recorded(checked.reason)
 	if revision := revisionText(checked.set.Head.Revision); revision != "" {
 		fields = append(fields, recordedField{"policy_revision", revision})
@@ -942,6 +946,9 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if m.legacyOwnerEnded(legacyUntil) {
+		return ErrGrantNotLive
+	}
 	if slices.ContainsFunc(read, func(released releasedName) bool { return released.reservation.id != "" }) {
 		if err := boundGoogleTokenHold(ctx, tx); err != nil {
 			return err
