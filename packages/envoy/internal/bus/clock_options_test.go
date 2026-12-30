@@ -241,7 +241,7 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, answeredStateStreams{conn: conn})
 			t.Cleanup(server.FreezeReplies(t))
 			return func() error {
-				_, _, err := kv.HeldEntries(context.Background(), ">")
+				_, err := kv.HeldEntries(context.Background(), ">")
 				return err
 			}
 		}},
@@ -595,7 +595,7 @@ type cachedStateStream struct {
 }
 
 func (s cachedStateStream) CachedInfo() *jetstream.StreamInfo {
-	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name}}
+	return &jetstream.StreamInfo{Config: jetstream.StreamConfig{Name: s.name}, Cluster: &jetstream.ClusterInfo{Leader: "here"}}
 }
 
 type namedBucket struct {

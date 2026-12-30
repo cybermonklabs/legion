@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -32,6 +33,14 @@ const (
 	issueStateSettleBudget     = 3 * time.Second
 	issueStateSettleRetryPause = 20 * time.Millisecond
 )
+
+func issueStateArms() map[string]reflect.Type {
+	arms := make(map[string]reflect.Type, len(model.IssueStatuses))
+	for _, status := range model.IssueStatuses {
+		arms[status] = reflect.TypeFor[issues.StateInput]()
+	}
+	return arms
+}
 
 func (s *server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
 	input, ok := core.V2BodyArm(r).(issues.StateInput)

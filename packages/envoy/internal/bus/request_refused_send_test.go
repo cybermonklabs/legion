@@ -4,6 +4,9 @@ package bus
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -202,6 +206,91 @@ func TestARequestRefusedBeforeItsSendWaitsForTheConnectionAndSendsOnce(t *testin
 						t.Fatalf("the server had %d sends of the %s once the connection was back; want one", sends, form.name)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.CONSUMER.LIST.envoy"
+	const other = "$JS.API.STREAM.INFO.envoy"
+	for _, row := range []struct {
+		name    string
+		atFlush bool
+		atReply bool
+		ack     string
+	}{
+		{name: "own refusal before another subject at flush", atFlush: true},
+		{name: "unrelated refusal alone with an answered request", ack: "answer"},
+		{name: "own refusal during the reply wait after another subject", atReply: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			denied := []string{other}
+			if row.atFlush {
+				denied = []string{subject, other}
+			}
+			conn := answeringServer(t, denied[0], row.ack, denied[1:]...)
+			client := &Client{Conn: conn}
+			recorded := make(chan struct{})
+			var recordOnce sync.Once
+			var own error
+			conn.SetErrorHandler(func(conn *nats.Conn, _ *nats.Subscription, err error) {
+				refused, ok := RefusedPublishSubject(err)
+				if !ok {
+					return
+				}
+				if refused == subject {
+					own = err
+					return
+				}
+				if refused == other {
+					recordOnce.Do(func() {
+						if own != nil {
+							client.onAsyncError(conn, own)
+						}
+						client.onAsyncError(conn, err)
+						close(recorded)
+					})
+				}
+			})
+			if row.atReply {
+				beforeReply := func() {
+					testwait.Receive(t, "the unrelated refusal to reach the pending request", recorded)
+					client.onAsyncError(conn, fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
+				}
+				client.replyWaitBegins.Store(&beforeReply)
+			}
+			ctx, cancel := clock.WithShownDeadline(t.Context())
+			defer cancel()
+			type answer struct {
+				reply *nats.Msg
+				err   error
+			}
+			answers := make(chan answer, 1)
+			go func() {
+				reply, err := client.requestConfirmed(ctx, subject, nil)
+				answers <- answer{reply, err}
+			}()
+			got := testwait.Receive(t, "the request's answer without its caller ending", answers)
+			testwait.Receive(t, "both subject refusals to reach the client", recorded)
+			if refused, ok := RefusedPublishSubject(conn.LastError()); !ok || refused != other {
+				t.Fatalf("the connection's last refusal = %v, want %s", conn.LastError(), other)
+			}
+			if row.atFlush || row.atReply {
+				if !errors.Is(got.err, ErrPublishDenied) || !errors.Is(got.err, nats.ErrPermissionViolation) ||
+					!strings.Contains(got.err.Error(), subject) || strings.Contains(got.err.Error(), other) {
+					t.Fatalf("the request answered %v, want only the refusal of %s", got.err, subject)
+				}
+			} else if got.err != nil || got.reply == nil || string(got.reply.Data) != "answer" {
+				t.Fatalf("the request beside another subject's refusal answered %v, %v, want its server reply", got.reply, got.err)
+			}
+			if err := ctx.Err(); err != nil {
+				t.Fatalf("the caller ended before the request answered: %v", err)
+			}
+			if err := client.deniedPublish(other, time.Time{}); !errors.Is(err, ErrPublishDenied) {
+				t.Fatalf("the other subject's recorded refusal = %v, want it left for its own request", err)
 			}
 		})
 	}
