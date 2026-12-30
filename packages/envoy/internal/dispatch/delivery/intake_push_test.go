@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -56,6 +57,12 @@ func (f *failingPushes) Pushed(ctx context.Context, repo, branch string) error {
 
 func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
 	t.Helper()
+	envelope, _ := pushEnvelopeOf(t, owner, name, ref, nil)
+	return envelope
+}
+
+func pushEnvelopeOf(t *testing.T, owner, name, ref string, edit func(body map[string]any)) (contracts.Envelope, contracts.GithubEnvelopeInput) {
+	t.Helper()
 	raw, err := os.ReadFile(pushFixture)
 	if err != nil {
 		t.Fatalf("read the push fixture: %v", err)
@@ -68,17 +75,32 @@ func pushEnvelope(t *testing.T, owner, name, ref string) contracts.Envelope {
 	body["repository"] = map[string]any{
 		"name": name, "full_name": owner + "/" + name, "owner": map[string]any{"login": owner},
 	}
+	if edit != nil {
+		edit(body)
+	}
 	delivery := testID(t)
-	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
-		Event: "push", Delivery: delivery, Body: body, EventID: "event-" + delivery, TraceID: "trace-" + delivery,
-	}, "@legion")
+	input := contracts.GithubEnvelopeInput{Event: "push", Delivery: delivery, Body: body, EventID: "event-" + delivery, TraceID: "trace-" + delivery}
+	items := contracts.GithubEnvelopes(input, "@legion")
 	if len(items) != 1 {
 		t.Fatalf("a push of %s to %s/%s makes %d envelopes, want 1", ref, owner, name, len(items))
 	}
 	if err := items[0].Validate(); err != nil {
 		t.Fatalf("the envelope of a push of %s to %s/%s: %v", ref, owner, name, err)
 	}
-	return items[0]
+	return items[0], input
+}
+
+func windowTestPush(before, after, forced string, pushedAt time.Time) func(map[string]any) {
+	return func(body map[string]any) {
+		body["before"], body["after"] = before, after
+		delete(body, contracts.GithubPushForcedField)
+		if forced != "" {
+			body[contracts.GithubPushForcedField] = forced == "true"
+		}
+		if !pushedAt.IsZero() {
+			body["repository"].(map[string]any)["pushed_at"] = float64(pushedAt.Unix())
+		}
+	}
 }
 
 func TestTheIntakeHandsABranchPushToItsImporter(t *testing.T) {
@@ -261,8 +283,8 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 				}
 				return
 			}
-			if sha, marked, owed, gaps, kept, current := state(); sha != "base" || marked != 0 || owed != 1 || gaps != 1 || !kept || !current {
-				t.Fatalf("after the cap parked the force push: base = %q, force-push records = %d, owed base moves = %d, gaps = %d, #9's list kept = %t, current = %t; want the base unmoved, no record, %s owed, one gap and #9's list still current", sha, marked, owed, gaps, kept, current, row.branch)
+			if sha, marked, owed, gaps, kept, current := state(); sha != "base" || marked != 0 || owed != 1 || gaps != 1 || !kept || current {
+				t.Fatalf("after the cap parked the force push: base = %q, force-push records = %d, owed base moves = %d, gaps = %d, #9's list kept = %t, current = %t; want the base unmoved, no record, %s owed, one gap and #9's list kept but not current while its branch owes the move", sha, marked, owed, gaps, kept, current, row.branch)
 			}
 			if _, err := pool.Exec(ctx, `alter table merge_window_base_force_pushes drop constraint blocked`); err != nil {
 				t.Fatal(err)
@@ -291,21 +313,7 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 
 func windowTestPushEnvelope(t *testing.T, branch, before, after, forced string) contracts.Envelope {
 	t.Helper()
-	envelope := pushEnvelope(t, "acme", "widgets", "refs/heads/"+branch)
-	var payload map[string]string
-	if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
-		t.Fatal(err)
-	}
-	delete(payload, contracts.GithubPushForcedField)
-	if forced != "" {
-		payload[contracts.GithubPushForcedField] = forced
-	}
-	payload["before"], payload["after"] = before, after
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	envelope.Payload = string(raw)
+	envelope, _ := pushEnvelopeOf(t, "acme", "widgets", "refs/heads/"+branch, windowTestPush(before, after, forced, time.Time{}))
 	return envelope
 }
 

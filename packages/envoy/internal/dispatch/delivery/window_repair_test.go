@@ -3,7 +3,6 @@ package delivery
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -530,34 +529,43 @@ func TestARepairDropsFileListsOnlyWhereTheBaseWasRewritten(t *testing.T) {
 }
 
 // A push whose body was too large for one message reaches the window as a marker, and the
-// marker's envelope still holds the listener's fields of that push, its force flag among them. The
-// window moves the base by that flag, as it does for a push with its body: an ordinary push keeps
-// every file list of the base, and a force push drops them as a confirmed rewrite. Only a marker
-// whose envelope names no force flag counts as a move the window cannot judge.
+// marker's envelope still holds the listener's fields of that push. The window reads the push from
+// those fields, as it reads a push with its body: an ordinary push keeps every file list of the
+// base, a force push or a branch deletion drops a branch's lists as a confirmed rewrite, and a tag
+// push moves no branch. Only a marker whose envelope names no force flag counts as a move the
+// window cannot judge.
 //
-// Fails where the marker's force flag is dropped: an ordinary push drops both lists as an uncertain
-// move, which the catch-up allowance of 360 requests an hour then reads again.
+// Fails where the window reads the push from the marker alone: an ordinary push drops both lists
+// as an uncertain move, which the catch-up allowance of 360 requests an hour then reads again, and
+// a tag push records a move of a branch named after the tag.
 func TestAPushMarkerMovesTheBaseByItsForceFlag(t *testing.T) {
 	t.Parallel()
+	zero := strings.Repeat("0", 40)
 	for _, row := range []struct {
-		name, forced string
-		reads        []int
-		records      int
-		uncertain    bool
+		name, ref, before, after, forced string
+		reads                            []int
+		records                          int
+		uncertain                        bool
 	}{
-		{name: "an ordinary push", forced: "false", reads: []int{1, 1}},
-		{name: "a force push", forced: "true", reads: []int{2, 2}, records: 1},
-		{name: "a marker that names no force flag", reads: []int{2, 2}, records: 1, uncertain: true},
+		{name: "an ordinary push", ref: "refs/heads/main", before: "base", after: "base-2", forced: "false", reads: []int{1, 1}},
+		{name: "a force push", ref: "refs/heads/main", before: "base", after: "base-2", forced: "true", reads: []int{2, 2}, records: 1},
+		{name: "a marker that names no force flag", ref: "refs/heads/main", before: "base", after: "base-2", reads: []int{2, 2}, records: 1, uncertain: true},
+		{name: "a branch deletion", ref: "refs/heads/release", before: "release-1", after: zero, forced: "false", reads: []int{1, 1}, records: 1},
+		{name: "a tag push", ref: "refs/tags/v1", before: "tag-1", after: "tag-2", forced: "true", reads: []int{1, 1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r, g := codeOwnersRepairRig(t)
 			ctx := t.Context()
+			wantBase := "base"
+			if row.ref == "refs/heads/main" {
+				wantBase = row.after
+			}
 			g.mu.Lock()
-			g.base = "base-2"
+			g.base = wantBase
 			g.mu.Unlock()
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-			marker := windowTestPushMarker(t, "main", "base", "base-2", row.forced)
+			marker := windowTestPushMarker(t, row.ref, windowTestPush(row.before, row.after, row.forced, windowTestPushTime))
 			if _, err := in.route(ctx, nil, &marker); err != nil {
 				t.Fatalf("route the marker: %v", err)
 			}
@@ -573,14 +581,65 @@ func TestAPushMarkerMovesTheBaseByItsForceFlag(t *testing.T) {
 				from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base, &records, &uncertain); err != nil {
 				t.Fatal(err)
 			}
-			if got := fileReadsOf(g, 7, 8); !slices.Equal(got, row.reads) || records != row.records || uncertain != row.uncertain || base != "base-2" {
-				t.Errorf("the files of #7 and #8 were read %v times, %d force pushes are recorded (uncertain %t) and the stored base is %q; want %v, %d (uncertain %t) and base-2",
-					got, records, uncertain, base, row.reads, row.records, row.uncertain)
+			if got := fileReadsOf(g, 7, 8); !slices.Equal(got, row.reads) || records != row.records || uncertain != row.uncertain || base != wantBase {
+				t.Errorf("the files of #7 and #8 were read %v times, %d force pushes are recorded (uncertain %t) and the stored base is %q; want %v, %d (uncertain %t) and %s",
+					got, records, uncertain, base, row.reads, row.records, row.uncertain, wantBase)
 			}
 			g.mu.Lock()
 			defer g.mu.Unlock()
 			if len(g.comparisons) != 0 {
-				t.Errorf("GitHub was asked to compare %q, want no comparison: the marker moved the stored base", g.comparisons)
+				t.Errorf("GitHub was asked to compare %q, want no comparison: the stored base is GitHub's", g.comparisons)
+			}
+		})
+	}
+}
+
+// A push time more than envelopeClockLead past the time the listener received the push counts as
+// no time, for a push with its body and for a marker, as a push time at the epoch does. A time that
+// far ahead orders every later push of the branch before it, so the window would take none of them
+// as the branch's newest move.
+//
+// Fails where the window keeps a push time an hour ahead: the branch's record holds that time.
+func TestAPushTimeFarAheadOfTheClockCountsAsNoTime(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, row := range []struct {
+		name     string
+		marker   bool
+		pushedAt time.Time
+		kept     bool
+	}{
+		{name: "a push with its body an hour ahead", pushedAt: now.Add(time.Hour)},
+		{name: "a marker an hour ahead", marker: true, pushedAt: now.Add(time.Hour)},
+		{name: "a marker at the epoch", marker: true, pushedAt: time.Unix(0, 0)},
+		{name: "a push with its body a minute ago", pushedAt: now.Add(-time.Minute), kept: true},
+		{name: "a marker a minute ago", marker: true, pushedAt: now.Add(-time.Minute), kept: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			envelope, input := pushEnvelopeOf(t, "acme", "widgets", "refs/heads/release", windowTestPush("release-1", "release-2", "true", row.pushedAt))
+			if row.marker {
+				envelope = contracts.GithubBodyMarker(envelope, input, 2<<20, "past max_payload")
+			} else {
+				projection, err := json.Marshal(input.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				input.BodyProjection = string(projection)
+				envelope = contracts.GithubEnvelopes(input, "@legion")[0]
+			}
+			in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			if _, err := in.route(ctx, nil, &envelope); err != nil {
+				t.Fatalf("route the push: %v", err)
+			}
+			var pushedAt *time.Time
+			if err := pool.QueryRow(ctx, `select nullif(pushed_at, '-infinity') from merge_window_base_force_pushes
+				where repo = 'acme/widgets' and base_ref = 'release'`).Scan(&pushedAt); err != nil {
+				t.Fatalf("read the record of the push to release: %v", err)
+			}
+			if row.kept != (pushedAt != nil) || pushedAt != nil && !pushedAt.Equal(row.pushedAt) {
+				t.Errorf("the push to release at %v is recorded at push time %v; want the push time kept %t", row.pushedAt, pushedAt, row.kept)
 			}
 		})
 	}
@@ -627,7 +686,7 @@ func TestAPushMarkerTakesOnlyItsOwnPushsFields(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			marker := windowTestPushMarker(t, "release", row.before, row.after, row.forced)
+			marker := windowTestPushMarker(t, "refs/heads/release", windowTestPush(row.before, row.after, row.forced, windowTestPushTime))
 			var payload map[string]string
 			if err := json.Unmarshal([]byte(marker.Payload), &payload); err != nil {
 				t.Fatal(err)
@@ -651,33 +710,14 @@ func TestAPushMarkerTakesOnlyItsOwnPushsFields(t *testing.T) {
 
 const windowTestPushedAt = "2026-12-30T12:00:00Z"
 
-func windowTestPushMarker(t *testing.T, branch, before, after, forced string) contracts.Envelope {
+var windowTestPushTime = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+func windowTestPushMarker(t *testing.T, ref string, edit func(map[string]any)) contracts.Envelope {
 	t.Helper()
-	raw, err := os.ReadFile(pushFixture)
-	if err != nil {
-		t.Fatalf("read the push fixture: %v", err)
-	}
-	var body map[string]any
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatalf("decode the push fixture: %v", err)
-	}
-	body["ref"], body["before"], body["after"] = "refs/heads/"+branch, before, after
-	delete(body, contracts.GithubPushForcedField)
-	if forced != "" {
-		body[contracts.GithubPushForcedField] = forced == "true"
-	}
-	body["repository"] = map[string]any{
-		"name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}, "pushed_at": float64(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC).Unix()),
-	}
-	delivery := testID(t)
-	input := contracts.GithubEnvelopeInput{Event: "push", Delivery: delivery, Body: body, EventID: "event-" + delivery, TraceID: "trace-" + delivery}
-	items := contracts.GithubEnvelopes(input, "@legion")
-	if len(items) != 1 {
-		t.Fatalf("a push to %s makes %d envelopes, want 1", branch, len(items))
-	}
-	marker := contracts.GithubBodyMarker(items[0], input, 2<<20, "past max_payload")
+	envelope, input := pushEnvelopeOf(t, "acme", "widgets", ref, edit)
+	marker := contracts.GithubBodyMarker(envelope, input, 2<<20, "past max_payload")
 	if err := marker.Validate(); err != nil {
-		t.Fatalf("the marker of a push to %s: %v", branch, err)
+		t.Fatalf("the marker of a push to %s: %v", ref, err)
 	}
 	return marker
 }

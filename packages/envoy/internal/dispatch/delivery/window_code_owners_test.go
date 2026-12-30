@@ -1433,6 +1433,42 @@ func TestNewHeadsAreChosenBeforeTheBootstrapBacklog(t *testing.T) {
 	}
 }
 
+// A head whose last read of its files failed keeps a place in each pass of the file step, however
+// many heads with no failure wait: a branch rewritten before every pass leaves as many lists to read
+// again as the step reads, and a failed head sorts after each of them. #20's read failed, and 101
+// approved heads with no list wait for the step's 100 places.
+//
+// Fails where every place goes first to the heads with no failure: #20 is left out of every pass.
+func TestAFailedFileReadKeepsAPlaceInAFullPass(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	ctx := t.Context()
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}}
+	r := newCodeOwnersReconcile(t, g)
+	codeOwnersPass(t, r)
+	for number := 20; number <= 20+windowFileReads; number++ {
+		seedWindowHead(t, ctx, r.pool, repo, number, "main")
+	}
+	if _, err := r.pool.Exec(ctx, `
+		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
+		select repo, number, 'alice', number, 'APPROVED', head_sha, clock_timestamp(), true
+		from pull_request_heads where repo = $1 and number >= 20`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `
+		insert into merge_window_file_failures (repo, number, head_sha, base_ref, failed_at)
+		values ($1, 20, 'head-20', 'main', clock_timestamp())`, repo); err != nil {
+		t.Fatal(err)
+	}
+	_, heads, _, err := r.passFileHeads(ctx, repo)
+	if err != nil || len(heads) != windowFileReads {
+		t.Fatalf("chosen heads = %d, err = %v; want %d", len(heads), err, windowFileReads)
+	}
+	if !slices.ContainsFunc(heads, func(h PullRequestHead) bool { return h.Number == 20 }) {
+		t.Errorf("the file step chose %d heads without #20, whose read failed; want #20 among them", len(heads))
+	}
+}
+
 func TestOrdinaryFilesAreReadBeforeAnotherRepositorysCatchUp(t *testing.T) {
 	t.Parallel()
 	for _, refresh := range []bool{false, true} {
