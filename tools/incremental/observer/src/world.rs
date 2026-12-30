@@ -954,6 +954,12 @@ impl World {
         }
     }
 
+    /// The path that a program names for the kernel, in its first line or its header. The kernel goes there from the directory of
+    /// the thread, and as that thread.
+    fn named_by(&self, tid: i32, word: &[u8]) -> Option<Vec<u8>> {
+        self.own_view(tid, &mem::absolute(tid, AT_FDCWD, word))
+    }
+
     fn program(&self, tid: i32, path: &[u8], depth: u32) {
         self.content(tid, path);
         self.right_at(tid, path, RUN);
@@ -968,16 +974,21 @@ impl World {
             let line = line.split(|byte| *byte == b'\n').next().unwrap_or(b"");
             let mut words = line.split(|byte| *byte == b' ' || *byte == b'\t').filter(|word| !word.is_empty());
             match words.next() {
-                Some(word) if word.starts_with(b"/") && depth < 5 => self.program(tid, word, depth + 1),
-                _ => {
-                    self.gap_at(tid, "program", path, "its #! line names no whole path");
+                Some(word) if depth < 5 => {
+                    if let Some(interpreter) = self.named_by(tid, word) {
+                        self.program(tid, &interpreter, depth + 1);
+                    }
                 }
+                Some(_) => self.gap_at(tid, "program", path, "its #! line leads on for more than five steps"),
+                None => {} // the kernel refuses it, and its content says so
             }
         } else if head.starts_with(b"\x7fELF") {
             match mem::elf_loader(path, &head) {
                 Ok(Some(loader)) => {
-                    self.content(tid, &loader);
-                    self.right_at(tid, &loader, RUN);
+                    if let Some(loader) = self.named_by(tid, &loader) {
+                        self.content(tid, &loader);
+                        self.right_at(tid, &loader, RUN);
+                    }
                 }
                 Ok(None) => {}
                 Err(()) => {

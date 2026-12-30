@@ -189,6 +189,12 @@ fn what_changes_after_a_unit_used_it_and_before_its_end_counts_in_every_form() {
 }
 
 #[test]
+fn what_a_refused_start_rests_on_counts_in_every_form() {
+    forms::rights_bind();
+    holds(&forms::starts::forms(), false, &[]);
+}
+
+#[test]
 fn a_path_by_way_of_what_a_process_has_open_counts_in_every_form() {
     holds(&forms::open::forms(), false, &[]);
 }

@@ -588,7 +588,7 @@ fn cases() -> Vec<Case> {
         &["raw", "pidfd_open", &me],
         gap("process: it asks for a process"),
     ));
-    let tables = [forms::rights::forms(), forms::meanwhile::forms(), forms::open::forms()];
+    let tables = [forms::rights::forms(), forms::meanwhile::forms(), forms::open::forms(), forms::starts::forms()];
     all.extend(tables.into_iter().flatten().map(Case::from));
     all.extend(small::cases());
     all.extend(outside::cases());
