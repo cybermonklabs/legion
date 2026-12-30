@@ -1,0 +1,13 @@
+# service-end-broker-watches-no-connection: the broker's API server does not report its connections.
+# package: ./cmd/cipherd/
+# must fail: TestTheBrokerClosesTheOpenAnswerOfAnEndedAccount
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -546,7 +546,6 @@
+ 	api.Register(mux, deps)
+ 	answers := answer.NewAnswers(registry)
+ 	srv := newAPIServer(mux, answers)
+-	deps.OpenAnswers.Watch(srv)
+ 	var proxyServer *proxy.Server
+ 	if started.AirlockListener != nil {
+ 		podKey, err := proof.NewKey()

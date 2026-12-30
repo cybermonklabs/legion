@@ -1,0 +1,14 @@
+# service-end-hold-read-unasked: the operator's read of the hold does not ask whether the operator has ended.
+# package: ./internal/cipher/api/
+# must fail: TestAnEndedServiceIsRefusedOnEveryRoute
+--- a/packages/envoy/internal/cipher/api/nats_hold_reader.go
++++ b/packages/envoy/internal/cipher/api/nats_hold_reader.go
+@@ -15,7 +15,7 @@
+ func (s *server) holdReadCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
+ 	operator, operatorErr := s.verifyHoldOperator(r)
+ 	if operatorErr == nil {
+-		if s.refuseEndedCaller(w, r, operator) || s.refuseServiceEndedAtHold(w, r, operator) {
++		if s.refuseEndedCaller(w, r, operator) {
+ 			return caller{}, false
+ 		}
+ 		return caller{operator: operator.Account.Address}, true
