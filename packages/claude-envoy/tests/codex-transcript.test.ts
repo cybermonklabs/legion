@@ -207,34 +207,10 @@ describe("transcriptReader", () => {
     })
   const at = Date.parse("2026-11-14T00:00:00.000Z")
 
-  test("words Codex holds with no record of who sent them name who could have sent them and claim no kind: a queued input, a hook's context and an older developer item", () => {
-    const userMessage = (clientId: string) =>
-      JSON.stringify({
-        payload: {
-          item: {
-            client_id: clientId,
-            content: [{ text: "Words with no record.", text_elements: [], type: "text" }],
-            id: "queued",
-            type: "UserMessage",
-          },
-          type: "item_completed",
-        },
-        timestamp: "2026-11-14T00:00:00.000Z",
-        type: "event_msg",
-      })
+  test("words Codex holds with no record of who sent them name who could have sent them and claim no kind: a hook's context and a developer item that Codex does not classify", () => {
     const unrecorded = (id: string, content: string, origin: string): CodexTranscriptEvent[] => [
       { at, content, id, kind: "event", origin },
     ]
-    expect(transcriptEvents(userMessage("01a1d759-0000-7000-8000-000000000001"))).toEqual(
-      unrecorded(
-        "queued",
-        "Words with no record.",
-        "sender not recorded: a person, another session, Dispatch or a notice",
-      ),
-    )
-    expect(transcriptEvents(userMessage("8b73ada1-99dd-4315-9f41-a8da79cae2a5"))).toMatchObject([
-      { at, id: "queued", kind: "user", text: "Words with no record." },
-    ])
     expect(
       transcriptEvents(contextLine("developer", "Hook words.", ["hooks.additional_context"])),
     ).toEqual(
@@ -244,13 +220,15 @@ describe("transcriptReader", () => {
         "senders not recorded: a hook, a person, another session, Dispatch or a notice",
       ),
     )
-    expect(transcriptEvents(contextLine("developer", "Older words."))).toEqual(
-      unrecorded(
-        "long",
-        "Older words.",
-        "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice",
-      ),
-    )
+    for (const kinds of [undefined, ["unknown"]]) {
+      expect(transcriptEvents(contextLine("developer", "Unclassified words.", kinds))).toEqual(
+        unrecorded(
+          "long",
+          "Unclassified words.",
+          "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice",
+        ),
+      )
+    }
     expect(
       transcriptEvents(contextLine("developer", "Ask first.", ["permissions.instructions"])),
     ).toEqual([
@@ -1056,12 +1034,7 @@ describe("the sender of a row this plugin delivered", () => {
   test.each([
     ["of no recorded sender in an interactive session", "cli", undefined, unrecorded],
     ["a person's, typed at the terminal", "cli", "8b73ada1-99dd-4315-9f41-a8da79cae2a5", undefined],
-    [
-      "of a sender not recorded, handed to codex queue with no record",
-      "vscode",
-      queueClientId(QUEUED_AT),
-      "sender not recorded: a person, another session, Dispatch or a notice",
-    ],
+    ["a person's, handed to codex queue", "vscode", queueClientId(QUEUED_AT), undefined],
     ["of no recorded sender in a session codex exec started", "exec", undefined, unrecorded],
     ["of no recorded sender where no session_meta was read", undefined, undefined, unrecorded],
   ] as const)(

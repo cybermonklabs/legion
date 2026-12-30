@@ -21,7 +21,6 @@ import {
   type CodexInboxItem,
   type CodexQueuedDelivery,
   NO_DELIVERIES,
-  uuidV7Time,
 } from "./codex-inbox"
 import { threadIdShape } from "./codex-thread-id"
 
@@ -383,9 +382,6 @@ function isRealtimeDelegation(words: string): boolean {
 
 const NO_RECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
 
-const QUEUED_SENDER_NOT_RECORDED =
-  "sender not recorded: a person, another session, Dispatch or a notice"
-
 const HOOK_SENDERS_NOT_RECORDED =
   "senders not recorded: a hook, a person, another session, Dispatch or a notice"
 
@@ -690,24 +686,24 @@ function contextEvents(
         },
       ]
     }
+    const unclassified = kind === undefined || kind === "unknown"
     if (role === "developer" && kind !== "generic.turn_aborted") {
       if (
         kind === "permissions.instructions" ||
-        (kind === undefined && words.trimStart().startsWith("<permissions instructions>"))
+        (unclassified && words.trimStart().startsWith("<permissions instructions>"))
       ) {
         named.push(...permissionsPaths(words))
       }
-      if (kind !== "hooks.additional_context" && kind !== undefined) {
+      if (kind !== "hooks.additional_context" && !unclassified) {
         const origin = "Codex instructions"
         return [{ at, content: words, eventKind: "notice", id: itemId, kind: "event", origin }]
       }
       const delivered = deliveries.context(words)
       if (delivered !== undefined) return hookEvents(delivered, itemId, at)
-      const origin = kind === undefined ? DEVELOPER_SENDERS_NOT_RECORDED : HOOK_SENDERS_NOT_RECORDED
+      const origin = unclassified ? DEVELOPER_SENDERS_NOT_RECORDED : HOOK_SENDERS_NOT_RECORDED
       return [{ at, content: words, id: itemId, kind: "event", origin }]
     }
-    const origin =
-      kind === undefined || kind === "unknown" ? legacyContextOrigin(words) : contextOrigin(kind)
+    const origin = unclassified ? legacyContextOrigin(words) : contextOrigin(kind)
     if (origin === undefined) return []
     named.push(...contextPaths(origin, words))
     const notice = noticeBody(role, kind, words)
@@ -1021,10 +1017,6 @@ function lineEvents(
         const clientId = text(item["client_id"])
         const queued = deliveries.queued(words, clientId)
         if (queued !== undefined) return [queuedEvent(queued, words, item["content"], itemId, at)]
-        if (clientId !== undefined && uuidV7Time(clientId) !== undefined) {
-          const origin = QUEUED_SENDER_NOT_RECORDED
-          return [{ at, content: words, id: itemId, kind: "event", origin }]
-        }
         if (clientId === undefined && isRealtimeDelegation(words)) {
           return [{ at, content: words, id: itemId, kind: "event", origin: NO_RECORDED_SENDER }]
         }

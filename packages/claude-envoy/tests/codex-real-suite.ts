@@ -17,7 +17,7 @@ import {
   codexSessionRecordFile,
   readCodexSessionRecord,
 } from "../src/codex/codex-session-record"
-import { type CodexTranscriptEvent, transcriptReader } from "../src/codex/codex-transcript"
+import { transcriptReader } from "../src/codex/codex-transcript"
 import { readTakenMessages, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 import { buildPlugin } from "./plugin-build"
@@ -44,9 +44,6 @@ import {
 import { recordedTakes } from "./recorded-takes"
 
 const readLine = transcriptReader()
-const takeOf = (event: CodexTranscriptEvent, body: string): boolean =>
-  (event.kind === "user" && event.text.includes(body)) ||
-  (event.kind === "event" && event.content?.includes(body) === true)
 const codex = process.env["LEGION_TEST_CODEX"]
 const onActions = process.env["GITHUB_ACTIONS"] === "true"
 const skipped = codex === undefined && !onActions
@@ -981,7 +978,7 @@ function codexTests(group: "exec" | "terminal"): void {
           (await readFile(transcript, "utf8"))
             .split("\n")
             .flatMap((line) => readLine(line))
-            .find((event) => takeOf(event, idle.body)),
+            .find((event) => event.kind === "user" && event.text.includes(idle.body)),
         )
         await relay.hold(swept).release()
         const sweptName = await waitingItem(setup.session, swept.id)
@@ -995,7 +992,7 @@ function codexTests(group: "exec" | "terminal"): void {
           (await readFile(transcript, "utf8"))
             .split("\n")
             .flatMap((line) => readLine(line))
-            .find((event) => takeOf(event, swept.body)),
+            .find((event) => event.kind === "user" && event.text.includes(swept.body)),
         )
         expect(await takenBy(codexInboxDirectory(pluginData, setup.session), sweptName)).toBe(
           "server",
@@ -1055,7 +1052,7 @@ function codexTests(group: "exec" | "terminal"): void {
           let sawFirst = false
           for (const line of (await readFile(transcript, "utf8")).split("\n")) {
             for (const event of readLine(line)) {
-              if (takeOf(event, firstBody)) sawFirst = true
+              if (event.kind === "user" && event.text.includes(firstBody)) sawFirst = true
               if (sawFirst && event.kind === "turn-ended") return true
             }
           }
@@ -1172,7 +1169,9 @@ function codexTests(group: "exec" | "terminal"): void {
         const events = (await readFile(record.transcript_path as string, "utf8"))
           .split("\n")
           .flatMap((line) => readLine(line))
-        expect(events.filter((event) => takeOf(event, send.body))).toEqual([])
+        expect(
+          events.filter((event) => event.kind === "user" && event.text.includes(send.body)),
+        ).toEqual([])
         await running.stop()
         held.resolve(answer({ input: [] }))
         respond = undefined

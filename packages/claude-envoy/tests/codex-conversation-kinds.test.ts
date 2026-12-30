@@ -58,8 +58,6 @@ const HOOK_SENDERS_NOT_RECORDED =
   "senders not recorded: a hook, a person, another session, Dispatch or a notice"
 const DEVELOPER_SENDERS_NOT_RECORDED =
   "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
-const QUEUED_SENDER_NOT_RECORDED =
-  "sender not recorded: a person, another session, Dispatch or a notice"
 
 const expected: Record<string, readonly ExpectedRow[]> = {
   "msg_01a1d759-e45d-7e00-b915-a27f84684ee4": [
@@ -1480,24 +1478,14 @@ test.each(cardEndings)(
 )
 
 const typedCards = [
-  ["typed at the terminal", TYPED_CLIENT_ID, "this", undefined],
-  ["with no client id", undefined, "this", undefined],
-  [
-    "with a client id this plugin made after the run ended",
-    queueClientId(QUEUED_AT + 30_001),
-    "this",
-    QUEUED_SENDER_NOT_RECORDED,
-  ],
-  [
-    "with a client id this plugin made, queued for another session",
-    queueClientId(QUEUED_AT + 40),
-    "other",
-    QUEUED_SENDER_NOT_RECORDED,
-  ],
+  ["typed at the terminal", TYPED_CLIENT_ID, "this"],
+  ["with no client id", undefined, "this"],
+  ["with a client id made after the run ended", queueClientId(QUEUED_AT + 30_001), "this"],
+  ["queued for another session", queueClientId(QUEUED_AT + 40), "other"],
 ] as const
 test.each(typedCards)(
-  "shows a whole Envoy card block sent %s as the person's own row, or under the senders it could be from when no record names its sender, with all of its words",
-  async (_label, clientId, inboxOf, unrecorded) => {
+  "shows a whole Envoy card block a person sent %s as their own row, with all of its words",
+  async (_label, clientId, inboxOf) => {
     const words = editCard(DIFF, false)
     const session = inboxes()
     const other = inboxes()
@@ -1507,15 +1495,7 @@ test.each(typedCards)(
       inboxDeliveries(session),
     )
     expect(shownRows(frames)).toEqual([
-      unrecorded === undefined
-        ? { id: "typed-card", parts: [{ type: "text", text: words }] }
-        : {
-            id: "e:typed-card",
-            parts: [
-              { type: "text", text: `${unrecorded}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
-              { type: "text", text: words },
-            ],
-          },
+      { id: "typed-card", parts: [{ type: "text", text: words }] },
     ])
   },
   150_000,
