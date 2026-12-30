@@ -87,6 +87,8 @@ const counters = "TEST_TELEMETRY_DIR"
 // runner runs tests of one recorded binary, in the directory of their package.
 type runner struct {
 	binary, dir string
+	// built is what the file system said of binary before the first process. A test can put another file there.
+	built stamp
 	// named is dir as the plug-in's answers name it.
 	named string
 	// programs comes first in the PATH of a test.
@@ -141,6 +143,9 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 	cmd.WaitDelay = leftover
 	out, said := io.Pipe()
 	cmd.Stdout, cmd.Stderr = said, r.to
+	if info, err := os.Stat(r.binary); err != nil || stampOf(info) != r.built {
+		p.blind = "something changed the test's binary after the build"
+	}
 	if err := cmd.Start(); err != nil {
 		return p, err
 	}
@@ -162,7 +167,7 @@ func (r *runner) start(ctx context.Context, names []string) (process, error) {
 	if err != nil {
 		return p, fmt.Errorf("%s started no test: %w", command[0], err)
 	}
-	p.blind = p.read(p.home.marks(), string(number)+".jsonl")
+	p.blind = cmp.Or(p.blind, p.read(p.home.marks(), string(number)+".jsonl"))
 	return p, nil
 }
 
