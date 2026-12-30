@@ -123,6 +123,20 @@ If the shared database statement fails, the whole call returns `503 DATABASE_UNA
 The broker never echoes the tokens or tries refresh-token storage.
 This endpoint adds no NATS credential source and changes no consumer renewal path.
 
+The Envoy listener asks for effective project access with `envoy_projects=current` in the scalar form or the batch URL query.
+Cipher supplies that form only to the configured `listener` account that asks for it.
+Its `issued_projects` preserve the token's verified identity, while `projects` grants access and is an explicit `[]` after the last project is removed.
+An answer Dispatch gives now decides access.
+Where Dispatch gives no answer, a stored or remembered refusal removes a project only when it is surely later than the token (`packages/envoy/ARCHITECTURE.md`, "Delegated credentials"); an earlier refusal leaves the project uncertain, with no usable check time.
+A project Dispatch cannot answer otherwise keeps its last verdict and original time.
+`projects_checked_at` is the oldest original Dispatch check among all issued projects, including effective refusals, in Unix milliseconds.
+Only a token with no issued project or no person uses the current time without a project check.
+Cached answers and session or role renewal never restart that age.
+Shared listeners give private mail back without acknowledgement when its check is missing or no longer counts (`packages/envoy/ARCHITECTURE.md`, "Invariants"), so a member's waiting messages arrive after a fresh registration.
+An agent whose projects Dispatch has all refused gets no private mail and continues to receive public mail, and it stays hidden with the projects its token names.
+Deploy Cipher and every listener with this contract before enabling private-project switching; a new listener waits on private mail from an older Cipher that supplies no check time.
+Older listeners and other resource servers keep their issued-project answer because they do not opt in.
+
 The shared verifier retains 44,000 answers, removing expired entries through an expiry index.
 Its distinct-live-token peak counts tokens even when the retained cache is full.
 Dispatch and the listener export that peak and capacity without token labels.
