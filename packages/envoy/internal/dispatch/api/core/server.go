@@ -426,14 +426,9 @@ func DetachedFrom(ctx context.Context) context.Context {
 	return accesslog.Detached(context.WithoutCancel(ctx))
 }
 
-// goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
-// and starts the same goroutine without a counter.
+// GoReadWorker runs work in a goroutine of its own, which ReadWorkers counts.
 func (s *Server) GoReadWorker(work func()) {
-	if workers := s.ReadWorkers; workers != nil {
-		workers.Go(work)
-		return
-	}
-	go work()
+	s.ReadWorkers.Go(work)
 }
 
 const MeaningSearchLimit = 4

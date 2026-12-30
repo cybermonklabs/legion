@@ -167,7 +167,7 @@ func (s *server) routes() []core.ApiRoute {
 	rows := s.registeredRows()
 	size := 2 * len(rows)
 	for index := range declared {
-		if declared[index].Decl.TestHook {
+		if declared[index].Decl.TestHook.Marked() {
 			size += 2
 		} else {
 			size++
@@ -175,7 +175,7 @@ func (s *server) routes() []core.ApiRoute {
 	}
 	routes := make([]core.ApiRoute, 0, size)
 	for _, declaration := range declared {
-		if !declaration.Decl.TestHook {
+		if !declaration.Decl.TestHook.Marked() {
 			route := v1Route(s, declaration.Decl)
 			route.Ref = declaration.Ref
 			routes = append(routes, route)
@@ -244,15 +244,6 @@ func (s *server) registeredRows() []core.RegisteredRow {
 		rows = append(rows, core.RegisteredRow{Row: build(s.Server), Ref: core.RouteRef{Module: registry.Module, Row: true, Index: index}})
 	}
 	slices.SortFunc(rows, func(left, right core.RegisteredRow) int { return core.ByRowPatternThenMethod(left.Row, right.Row) })
-	return rows
-}
-
-func (s *server) routeRows() []core.RouteRow {
-	refs := s.registeredRows()
-	rows := make([]core.RouteRow, len(refs))
-	for index, row := range refs {
-		rows[index] = row.Row
-	}
 	return rows
 }
 

@@ -239,7 +239,7 @@ const ReasonTargetNotReadableForTest = reasonTargetNotReadable
 
 var ReceiptErrorForTest = receiptError
 
-type RequestPartForTest = requestPart
+type RequestPartForTest = core.RequestPart
 
 var RouteFromPolicyForTest = routeFromPolicy
 

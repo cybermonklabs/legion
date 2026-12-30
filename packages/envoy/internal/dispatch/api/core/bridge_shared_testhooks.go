@@ -141,7 +141,7 @@ func CallerKindFactsRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.
 
 func CallerKindFactsRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.RefusesUnlisted }
 
-type CallerKindForTest = callerKind
+type CallerKindForTest = CallerKind
 
 const CallerFenceRaiserForTest = CallerFenceRaiserForAPI
 

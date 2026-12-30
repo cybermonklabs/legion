@@ -59,7 +59,7 @@ func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
 			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.DatabaseUnavailable,
 		}, slowWriteLayerCodes())...),
 		CheckLayer: true,
-		Report:     routePolicyReport,
+		Report:     violationReport(),
 	}
 }
 
@@ -77,5 +77,3 @@ func withinHandlerScope(handler http.HandlerFunc) http.HandlerFunc {
 		handler(w, r.WithContext(apirefusal.WithHandlerScope(r.Context())))
 	}
 }
-
-var routePolicyReport func(apirefusal.Violation)

@@ -879,7 +879,7 @@ var ServerReadIssueWorkflowForTest = (*server).readIssueWorkflow
 
 var ServerReadPrioritiesForTest = (*server).readPriorities
 
-func ServerReadWorkersForTest(v *server) **duty.Work { return &v.ReadWorkers }
+func ServerReadWorkersForTest(v *server) *duty.Work { return &v.ReadWorkers }
 
 func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receiving }
 

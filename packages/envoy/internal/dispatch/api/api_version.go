@@ -11,23 +11,8 @@ import (
 
 func withMountedRoute(route core.ApiRoute, loneCRs core.LoneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
 	policy := routeRefusalPolicy(route)
-	mounted := withMount(&core.Mount{Version: route.Version, Route: &route, Name: route.Method + " " + route.Pattern, LoneCRs: loneCRs,
-		Policy: policy, PlanWrite: planWritePolicy(route, policy)}, handler)
-	hold := heldV2Answers
-	if hold == nil || route.RefusalFormForAPI() != apirefusal.V2Problem {
-		return mounted
-	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		held, end := hold(w, r, route)
-		defer end()
-		mounted(held, r)
-	}
-}
-
-var heldV2Answers func(w http.ResponseWriter, r *http.Request, route core.ApiRoute) (http.ResponseWriter, func())
-
-func withAPIVersion(version core.ApiVersion, handler http.HandlerFunc) http.HandlerFunc {
-	return withMount(&core.Mount{Version: version}, handler)
+	return holdV2Answers(route, withMount(&core.Mount{Version: route.Version, Route: &route, Name: route.Method + " " + route.Pattern, LoneCRs: loneCRs,
+		Policy: policy, PlanWrite: planWritePolicy(route, policy)}, handler))
 }
 
 func withMount(served *core.Mount, handler http.HandlerFunc) http.HandlerFunc {
