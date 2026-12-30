@@ -1,10 +1,14 @@
 package cireconcile
 
 import (
+	"context"
 	"strconv"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func TestTheStartReadFindsTheRecordOfALowerCasedRowUnderGitHubsSpelling(t *testing.T) {
@@ -66,6 +70,45 @@ func TestAStartReadBesideAMarkTheLeaderCannotReadJudgesEachHead(t *testing.T) {
 
 	wantStartMissing(t, h, unrecorded.number)
 	wantStartCounts(t, startSummary(t, h), 2, 1, 0, true)
+}
+
+// TestAStartReadBesideAnAnswerOfAMemberThatIsStillStartingCountsNoHeadAsMissing: a member of the bucket's
+// copies that has no Raft node yet holds nothing and names itself as the leader. The start read takes no
+// names from its answer, so a head whose record the bucket holds under GitHub's spelling stays unjudged.
+func TestAStartReadBesideAnAnswerOfAMemberThatIsStillStartingCountsNoHeadAsMissing(t *testing.T) {
+	t.Parallel()
+	member := testnats.StartStartingMember(t, testnats.URL(t), "KV_"+cievidence.BucketName)
+	h := newHarnessOn(t, verdictAppID, member.URL())
+	h.startListener()
+	open := h.reconciler.Open
+	h.reconciler.Open = func() (Writer, error) {
+		writer, err := open()
+		return marksOfAStartingMember{writer, member}, err
+	}
+	h.github.setRepository(rowRepository, gitHubRepository, repositoryID)
+	recorded := head(95)
+	run := atHead(gitHubRepository, recorded.sha, checkRun(95, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
+	h.post("check_run", webhookFor("check_run", run, recorded.number), "d95")
+	h.seedHead(rowRepository, recorded.number, recorded.sha, "open", longAgo)
+
+	h.pass()
+
+	wantStartMissing(t, h)
+	wantStartCounts(t, startSummary(t, h), 0, 0, 0, false)
+	if line := h.passLine(); line["marks_read"] != false {
+		t.Errorf("the pass line says %v, want marks_read false", line)
+	}
+}
+
+type marksOfAStartingMember struct {
+	Writer
+	member *testnats.StartingMember
+}
+
+func (w marksOfAStartingMember) ReadMarks(ctx context.Context, now, since time.Time, cursor cirecord.MarksCursor) (cirecord.Marks, error) {
+	w.member.Answers(func(ofSubjects bool) bool { return !ofSubjects })
+	defer w.member.Answers(nil)
+	return w.Writer.ReadMarks(ctx, now, since, cursor)
 }
 
 func TestAStartReadWhoseMarksReadFailedJudgesOnlyAHeadItsRowsSpellingFindsCarried(t *testing.T) {

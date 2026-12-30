@@ -2920,6 +2920,48 @@ func TestAReplacedRunWithNoEndIsNoPassInTheNameLevelFields(t *testing.T) {
 	}
 }
 
+func TestAPublishedSettlementGivesNoCheckRunAStatus(t *testing.T) {
+	t.Parallel()
+	for i, tc := range []struct {
+		name       string
+		unfinished uint64
+		otherApps  uint64
+		suiteRuns  int
+	}{
+		{"a job whose rerun ended without its result", 202, 90, 2},
+		{"a replaced run below another App's run of its name", 101, 300, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, h := newMissedRig(t), missedHead(980+i)
+			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+			r.record(actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", ""), appRunAt(h, "test", tc.otherApps, "57789", "success", "15:31"))
+			r.attempt(h, "501", 2, "2026-11-19T16:00:00Z")
+			r.job(h, 201, 2)
+			r.record(actionsRun(h, "lint", 201, "501", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z"))
+			if tc.unfinished == 202 {
+				r.job(h, 202, 2)
+				r.record(actionsRun(h, "test", 202, "501", "2026-11-19T16:01:00Z", ""))
+			}
+			r.record(completedSuite(h, "501", tc.suiteRuns, "2026-11-19T16:06:00Z"))
+			r.attemptEnds(h, "501", 2, "2026-11-19T16:06:00Z")
+			if got := r.settle(h); got != 1 {
+				t.Fatalf("the commit published %d settlements, want 1", got)
+			}
+			if held := SummaryOf(getState(t, r.store, h.owner, h.repo, h.number, h.sha)); !slices.ContainsFunc(held.CheckRunsByApp, func(run CheckRunRef) bool {
+				return run.ID == tc.unfinished && run.Status == "in_progress"
+			}) {
+				t.Fatalf("the record's check_runs_by_app is %+v, want run %d in progress, or this case tests nothing", held.CheckRunsByApp, tc.unfinished)
+			}
+			sum := r.settled()
+			for _, run := range slices.Concat(sum.CheckRuns, sum.CheckRunsByApp) {
+				if run.Status != "" {
+					t.Errorf("run %d of %s has the status %q in the settlement of a commit where nothing runs", run.ID, run.Name, run.Status)
+				}
+			}
+		})
+	}
+}
+
 func TestAnUnresolvedPassBelowAnUnfinishedRunIsNoPassInTheNameLevelFields(t *testing.T) {
 	t.Parallel()
 	r, h := newMissedRig(t), missedHead(974)
