@@ -136,7 +136,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			}
 			issue.StoppedBy = ""
 			resumed = true
-		} else if fact.Status != "" && !record.OutOfWorkflow(fact.Status) {
+		} else if false {
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
 	}
