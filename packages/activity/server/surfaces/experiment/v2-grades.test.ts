@@ -4,17 +4,8 @@ import type { Experiment } from "./contract";
 import { itemGrades } from "./v2-grades";
 
 type Graded = Experiment["graded"];
-type Source = Experiment["sources"]["grades"];
 
 const grades = experimentItemSchema.shape.grades;
-const summary = { repositories: [], functionsAdded: null, pointsAdded: null, coversWindow: false };
-const source = (refreshReason: string | null): Source => ({
-  observedAt: "2026-12-27T03:00:00.000Z",
-  publishedAt: "2026-12-27T00:00:00.000Z",
-  version: "2026-12-27T00:00:00.000Z",
-  reason: null,
-  refreshReason,
-});
 const run = (fields: object) => ({
   commit: "first",
   pushedAt: "2026-12-26T01:00:00.000Z",
@@ -41,7 +32,7 @@ const run = (fields: object) => ({
 describe("the v2 item's grades", () => {
   test("an unread grade source gives no measure and the read's own reason", () => {
     const refused = "the store refused the scoped grade read (HTTP 403)";
-    const answer = itemGrades({ ...summary, reason: refused }, source(null));
+    const answer = itemGrades({ reason: refused });
     expect(answer).toEqual({ measures: [], reason: refused });
     expect(grades.safeParse(answer).success).toBe(true);
   });
@@ -74,8 +65,8 @@ describe("the v2 item's grades", () => {
       reason:
         "build_functions at the last endpoint is unknown. the grade lacks complete build evidence",
     };
-    const graded: Graded = { ...summary, reason: null, scoped: true, measures: [measure] };
-    const answer = itemGrades(graded, source("the grade refresh failed"));
+    const graded: Graded = { measures: [measure], reason: "the grade refresh failed" };
+    const answer = itemGrades(graded);
     expect(grades.safeParse(answer).success).toBe(true);
     expect(answer).toEqual({
       measures: [
@@ -156,7 +147,7 @@ describe("the v2 item's grades", () => {
       added: null,
       reason: unverified,
     };
-    const answer = itemGrades({ ...summary, reason: null, measures: [measure] }, source(null));
+    const answer = itemGrades({ measures: [measure], reason: null });
     expect(grades.safeParse(answer).success).toBe(true);
     expect(answer).toEqual({
       measures: [

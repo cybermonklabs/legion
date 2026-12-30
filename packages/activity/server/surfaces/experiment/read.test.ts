@@ -622,18 +622,20 @@ describe("an experiment read of the read model", () => {
       [day.from - hour, day.from + 4 * hour]
     );
     const alone = read(model);
-    expect({
-      proofs: alone.delivered.proofs,
-      functionsAdded: alone.graded.functionsAdded,
-      repositories: alone.graded.repositories,
-      reason: typeof alone.graded.reason,
-    }).toEqual({ proofs: 1, functionsAdded: null, repositories: [], reason: "string" });
+    expect({ proofs: alone.delivered.proofs, graded: alone.graded }).toEqual({
+      proofs: 1,
+      graded: { reason: "the selected experiment's scoped grades have not been read" },
+    });
     const mixed = read(model, day, ["forest-exp-a", "pine-two"]);
     expect({
       merges: mixed.delivered.merges,
       proofs: mixed.delivered.proofs,
-      functionsAdded: mixed.graded.functionsAdded,
-    }).toEqual({ merges: null, proofs: null, functionsAdded: null });
+      graded: mixed.graded,
+    }).toEqual({
+      merges: null,
+      proofs: null,
+      graded: { reason: "grades are shown for one selected experiment at a time" },
+    });
     expect(mixed.perProof).toMatchObject({ workMs: null, usd: null, proofs: null });
     expect(mixed.delivered.reason).toContain("pine-two");
   });
@@ -762,10 +764,8 @@ describe("the item read of a project's experiment label", () => {
     total: experiment.total.sessions,
     pulls: experiment.delivered.pulls.map((pull) => pull.number).sort(),
     proofs: experiment.delivered.proofs,
-    grades: experiment.graded.repositories.flatMap((repository) =>
-      repository.grades.map((run) => run.commit)
-    ),
-    functionsAdded: experiment.graded.functionsAdded,
+    grades: experiment.graded.measures?.flatMap(({ runs }) => runs?.map(({ commit }) => commit)),
+    added: experiment.graded.measures?.map(({ added }) => added?.functions),
   });
 
   test("each of two labels sharing one repository folder reads only its own sessions, merges and grades", async () => {
@@ -780,7 +780,7 @@ describe("the item read of a project's experiment label", () => {
         pulls: [1, 2],
         proofs: 2,
         grades: ["a-last"],
-        functionsAdded: 9,
+        added: [9],
       },
       {
         sessions: ["b-root"],
@@ -788,7 +788,7 @@ describe("the item read of a project's experiment label", () => {
         pulls: [3],
         proofs: 1,
         grades: ["b-last"],
-        functionsAdded: 5,
+        added: [5],
       },
     ]);
     expect(asked.toSorted()).toEqual(

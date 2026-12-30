@@ -88,37 +88,9 @@ export const pageSkips: readonly PageSkip[] = [
     reason: "the page's own copy of the session's `parts.work`, which the driver compares",
   },
   {
-    shape: "/graded/scoped",
-    reason: "the page's mark for a scoped grade read; the answer has one row for each measure",
-  },
-  {
-    shape: "/graded/repositories/**",
-    reason: "the page's older grade summary by repository; the answer has one row for each measure",
-  },
-  {
-    shape: "/graded/functionsAdded",
-    reason: "the page's sum across repositories; the answer keeps each measure's own `added`",
-  },
-  {
-    shape: "/graded/pointsAdded",
-    reason: "the page's sum across repositories; the answer keeps each measure's own `added`",
-  },
-  {
-    shape: "/graded/coversWindow",
-    reason: "the page's sum across repositories; the answer keeps each measure's own `added`",
-  },
-  {
     shape: "/graded/measures/*/before/totals/**",
     reason:
       "the driver compares the totals of each listed run; `before` is compared member by member",
-  },
-  {
-    shape: "/sources/*/failure/**",
-    reason: "the page's description of a failed grade read; the answer's source carries the reason",
-  },
-  {
-    shape: "/sources/grades/refreshReason",
-    reason: "the page's own refresh failure; the answer's source carries the reason",
   },
 ];
 

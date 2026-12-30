@@ -38,10 +38,9 @@ function itemRun(run: GradeRun) {
  * failed refresh that left an earlier read in place, a listing with no publication time, or an
  * unchecked replica.
  */
-export function itemGrades(graded: Graded, source: Experiment["sources"]["grades"]): Grades {
-  if (graded.measures === undefined) return { measures: [], reason: graded.reason };
+export function itemGrades(graded: Graded): Grades {
   return {
-    measures: graded.measures.map(({ measure, coverage, before, runs, added, reason }) => ({
+    measures: (graded.measures ?? []).map(({ measure, coverage, before, runs, added, reason }) => ({
       measure,
       coverage: coverage.map((row) => ({
         covered_from: row.coveredFrom,
@@ -61,6 +60,6 @@ export function itemGrades(graded: Graded, source: Experiment["sources"]["grades
       },
       reason,
     })),
-    reason: source.refreshReason ?? null,
+    reason: graded.reason,
   };
 }

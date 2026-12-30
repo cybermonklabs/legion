@@ -952,7 +952,7 @@ export function readItemFromExperimentReader(
                 tools_work_unknown: null,
               },
         delivered: deliveredOf(item.delivered),
-        grades: itemGrades(item.graded, sources.grades),
+        grades: itemGrades(item.graded),
         record: null,
         sources: {
           sessions: timedSource(

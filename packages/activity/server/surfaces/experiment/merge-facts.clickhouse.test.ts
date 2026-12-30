@@ -478,13 +478,14 @@ describe.skipIf(!clickhouse)("the merge facts step against a stand-in of the sco
           );
           return {
             pulls: numbers(page.delivered),
-            grades: { functions: page.graded.functionsAdded, points: page.graded.pointsAdded },
+            grades: page.graded,
           };
         }
       );
+    const unread = { reason: "the selected experiment's scoped grades have not been read" };
     expect([alone("study-a"), alone("study-b")]).toEqual([
-      { pulls: [1], grades: { functions: null, points: null } },
-      { pulls: [2], grades: { functions: null, points: null } },
+      { pulls: [1], grades: unread },
+      { pulls: [2], grades: unread },
     ]);
   });
 

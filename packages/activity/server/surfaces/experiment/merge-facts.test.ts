@@ -1029,11 +1029,12 @@ describe("the merge facts step, through a recording store", () => {
       await refreshed(db, studies(), { scope: [] });
       const alone = (id: string) => ({
         pulls: numbers(readMerges(db, [id], from, to, "g1", project).delivered),
-        grades: readGraded().functionsAdded,
+        grades: readGraded(),
       });
+      const unconfigured = { reason: "no project is configured for the scoped grade read" };
       expect([alone("study-a"), alone("study-b")]).toEqual([
-        { pulls: [1], grades: null },
-        { pulls: [2], grades: null },
+        { pulls: [1], grades: unconfigured },
+        { pulls: [2], grades: unconfigured },
       ]);
     });
   });
@@ -1046,15 +1047,10 @@ describe("the merge facts step, through a recording store", () => {
         [experiment]: [coverage(), mergeRow("m1", 1, "2026-12-25 10:00:00.000")],
       }).store
     );
-    const graded = readGraded();
-    expect({
-      merges: [unread.merges, known.merges],
-      grades: {
-        functions: graded.functionsAdded,
-        points: graded.pointsAdded,
-        reasoned: typeof graded.reason === "string" && graded.reason.length > 0,
-      },
-    }).toEqual({ merges: [null, 1], grades: { functions: null, points: null, reasoned: true } });
+    expect({ merges: [unread.merges, known.merges], grades: readGraded() }).toEqual({
+      merges: [null, 1],
+      grades: { reason: "no project is configured for the scoped grade read" },
+    });
   });
 
   test("a window across two pieces gives the merges of both, each counted once", async () => {

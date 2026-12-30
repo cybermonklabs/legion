@@ -8,7 +8,6 @@ import {
   StoreResponseError,
   StoreUnavailableError,
 } from "../../sources/store";
-import { type GradeFailure, gradeFailureSchema } from "./contract";
 import { experimentIdsOf } from "./merges";
 import { scopedHourPieces } from "./scoped-hours";
 import { hourMs } from "./storage";
@@ -167,6 +166,13 @@ function decode(raw: unknown, project: string, piece: Piece): GradeFact {
 }
 
 const receiptPrefix = "grade-failure/v1:";
+/** The cause of a failed scoped grade read, with the provider's numeric facts when available. */
+const gradeFailureSchema = z.strictObject({
+  kind: z.enum(["missing_function", "refused", "timeout", "corrupt_answer"]),
+  httpStatus: z.int().min(100).max(599).optional(),
+  clickHouseCode: z.int().nonnegative().optional(),
+});
+type GradeFailure = z.infer<typeof gradeFailureSchema>;
 const receiptSchema = z.strictObject({ reason: z.string().min(1), failure: gradeFailureSchema });
 
 function gradeFailure(reason: string, failure: GradeFailure): SurfacePreparationError {
@@ -176,19 +182,17 @@ function gradeFailure(reason: string, failure: GradeFailure): SurfacePreparation
   );
 }
 
-/** Reads the scoped grade failure receipt, including the plain reasons kept by older writers. */
-export function gradeRefreshFailure(saved: string | null | undefined): {
-  reason: string | null;
-  failure?: GradeFailure;
-} {
-  if (!saved?.startsWith(receiptPrefix)) return { reason: saved ?? null };
+/**
+ * The reason in a scoped grade failure receipt, or the plain reason an older writer kept. A
+ * receipt that does not parse gives no text of its own, which may be a provider's payload.
+ */
+export function gradeRefreshReason(saved: string | null | undefined): string | null {
+  if (!saved?.startsWith(receiptPrefix)) return saved ?? null;
   try {
     const parsed = receiptSchema.safeParse(JSON.parse(saved.slice(receiptPrefix.length)));
-    if (parsed.success) return parsed.data;
-  } catch {
-    return { reason: "the saved scoped grade failure could not be read" };
-  }
-  return { reason: "the saved scoped grade failure could not be read" };
+    if (parsed.success) return parsed.data.reason;
+  } catch {}
+  return "the saved scoped grade failure could not be read";
 }
 
 function safeGradeError(error: unknown): SurfacePreparationError {

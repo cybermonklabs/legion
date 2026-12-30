@@ -43,21 +43,6 @@ const versionedSourceSchema = sourceSchema.safeExtend({
   publishedAt: timestampSchema.nullable().optional(),
 });
 
-/** The cause of a failed scoped grade read, with the provider's numeric facts when available. */
-export const gradeFailureSchema = z.strictObject({
-  kind: z.enum(["missing_function", "refused", "timeout", "corrupt_answer"]),
-  httpStatus: z.int().min(100).max(599).optional(),
-  clickHouseCode: z.int().nonnegative().optional(),
-});
-
-const gradeSourceSchema = versionedSourceSchema.safeExtend({
-  failure: gradeFailureSchema.optional(),
-  /** Global grade refresh or publication failure, separately from the individual measure reasons. */
-  refreshReason: z.string().min(1).nullable().optional(),
-});
-
-export type GradeFailure = z.infer<typeof gradeFailureSchema>;
-
 const reasonSchema = z.string().min(1).nullable().optional();
 const workMeasuredThroughSchema = timestampSchema.nullable().optional();
 const changedPathSchema = z.strictObject({
@@ -134,11 +119,29 @@ const sessionSchema = z.strictObject({
   tools: z.array(classTime),
 });
 
-const gradeSchema = z.strictObject({
-  commit: z.string().min(1),
-  /** The commit's push time and, when the run was graded, its grade completion time. */
-  pushedAt: timestampSchema,
+const gradeChangeSchema = z.strictObject({
+  functions: z.int().nullable(),
+  points: z.int().nullable(),
+  from: timestampSchema,
+  through: timestampSchema,
+  coversWindow: z.boolean(),
+});
+
+const gradeRunSchema = z.strictObject({
+  repositoryId: z.string().nullable(),
+  repo: z.string().nullable(),
+  branch: z.string().nullable(),
+  commit: z.string().nullable(),
+  releaseSlug: z.string().nullable(),
+  releaseCommit: z.string().nullable(),
+  runId: z.string().nullable(),
+  runAttempt: z.int().nullable(),
+  /** The exact push's time and, when the run was graded, its grade completion time. */
+  pushedAt: timestampSchema.nullable(),
   gradedAt: timestampSchema.nullable(),
+  loadedAt: timestampSchema.nullable(),
+  state: z.string().nullable(),
+  decisionUrl: z.string().nullable(),
   /**
    * Checked build counts require build evidence and checked points require collector evidence.
    * A run without a standing successful grade supplies no counts, and neither does a result that
@@ -150,50 +153,6 @@ const gradeSchema = z.strictObject({
   points: count.nullable(),
   /** Why the run or any count is unknown. */
   reason: z.string().min(1).nullable(),
-});
-
-const gradeChangeSchema = z.strictObject({
-  functions: z.int().nullable(),
-  points: z.int().nullable(),
-  from: timestampSchema,
-  through: timestampSchema,
-  coversWindow: z.boolean(),
-});
-
-const gradeSummarySchema = z.strictObject({
-  repositories: z.array(
-    z.strictObject({
-      repo: z.string().min(1),
-      /** The newest push in the preceding seven days whose current grading attempt is graded. */
-      before: gradeSchema.nullable(),
-      /** Pushes at the start of the window are included. Pushes at the end are excluded. */
-      grades: z.array(gradeSchema),
-      added: gradeChangeSchema.nullable(),
-    })
-  ),
-  /** The sum across repositories for this measure, or null when a change is unknown. */
-  functionsAdded: z.int().nullable(),
-  pointsAdded: z.int().nullable(),
-  /** True when every repository's change starts before the window. */
-  coversWindow: z.boolean(),
-  /** Why a read or a change is unknown or incomplete. */
-  reason: z.string().min(1).nullable(),
-});
-
-const gradeRunSchema = z.strictObject({
-  ...gradeSchema.shape,
-  repositoryId: z.string().nullable(),
-  repo: z.string().nullable(),
-  branch: z.string().nullable(),
-  commit: z.string().nullable(),
-  releaseSlug: z.string().nullable(),
-  releaseCommit: z.string().nullable(),
-  runId: z.string().nullable(),
-  runAttempt: z.int().nullable(),
-  pushedAt: timestampSchema.nullable(),
-  loadedAt: timestampSchema.nullable(),
-  state: z.string().nullable(),
-  decisionUrl: z.string().nullable(),
   totals: z.strictObject({
     functions: count.nullable(),
     proofs: count.nullable(),
@@ -232,15 +191,15 @@ const gradeMeasureSchema = z.strictObject({
  */
 export const experimentSchema = z.strictObject({
   receipt: receiptSchema.safeExtend({ window: experimentWindowSchema }),
-  /** CI grades of one saved experiment attempt from `events.experiment_grade_facts_scoped`. */
-  graded: gradeSummarySchema.safeExtend({
-    /** Present when the scoped source provides a covered listing for at least one measure. */
-    scoped: z.literal(true).optional(),
-    /**
-     * Independent listings and changes, in measure order. The outer repository list and
-     * change fields describe a single measure only. Older servers sent only those fields.
-     */
+  /**
+   * The experiment's CI grades from `events.experiment_grade_facts_scoped`: for each measure, each
+   * push's current grading attempt alone.
+   */
+  graded: z.strictObject({
+    /** In measure order. Absent when no measure was read, and `reason` says why. */
     measures: z.array(gradeMeasureSchema).optional(),
+    /** Why no measure was read, or the reason that holds for every measure. */
+    reason: z.string().min(1).nullable(),
   }),
   /**
    * The merged pull requests linked to the selected experiments' launches in the window, from the
@@ -472,14 +431,14 @@ export const experimentSchema = z.strictObject({
    * times of combined publications.
    * `grades.observedAt` is the observation time of the kept scoped read for the selection.
    * Its `version` and `publishedAt` are the newest applicable coverage listing's `listed_at`.
-   * `grades.reason` is `graded.reason`. `grades.failure` describes the latest failed refresh,
-   * which can leave a kept publication and its counts available.
+   * `grades.reason` joins `graded.reason` and each measure's listing problem, so it also names a
+   * failed refresh that left a kept publication and its counts available.
    */
   sources: z.strictObject({
     sessions: sourceSchema,
     calls: sourceSchema,
     merges: versionedSourceSchema,
-    grades: gradeSourceSchema,
+    grades: versionedSourceSchema,
   }),
   notes: z.array(z.string().min(1)),
 });

@@ -1,16 +1,13 @@
 import type { Database } from "bun:sqlite";
 import { surfacePreparation } from "../../model/surface-steps";
 import { iso } from "../../selection";
-import type { Experiment, GradeFailure } from "./contract";
-import { type GradeFact, gradeBaselineMs, gradeRefreshFailure, gradesSurfaceOf } from "./grades";
+import type { Experiment } from "./contract";
+import { type GradeFact, gradeBaselineMs, gradeRefreshReason, gradesSurfaceOf } from "./grades";
 import { experimentIdOf } from "./merges";
 
 type Graded = Experiment["graded"];
 type MeasureGrades = NonNullable<Graded["measures"]>[number];
 type GradeRun = NonNullable<MeasureGrades["before"]>;
-type GradeSummary = Omit<Graded, "measures" | "scoped">;
-type Repository = GradeSummary["repositories"][number];
-type Grade = Repository["grades"][number];
 type Run = Extract<GradeFact, { kind: "grade" }>;
 interface Bounds {
   from: number;
@@ -26,10 +23,6 @@ interface Piece {
 const notConfigured = "no project is configured for the scoped grade read";
 const notRead = "the selected experiment's scoped grades have not been read";
 const uncheckedReplica = "replica status is unavailable for events.graded_runs";
-
-function unknown(reason: string): GradeSummary {
-  return { repositories: [], functionsAdded: null, pointsAdded: null, coversWindow: false, reason };
-}
 
 interface Listing {
   coverage: MeasureGrades["coverage"];
@@ -275,16 +268,6 @@ function gradeCounts(run: Reading) {
   };
 }
 
-function gradeOf(run: Reading): Grade | null {
-  if (!run.commit || run.pushed_at === null) return null;
-  return {
-    commit: run.commit,
-    pushedAt: iso(run.pushed_at),
-    gradedAt: instant(run.graded_at),
-    ...gradeCounts(run),
-  };
-}
-
 function auditRun(run: Reading): GradeRun {
   return {
     repositoryId: run.repository_id === null ? null : String(run.repository_id),
@@ -326,79 +309,8 @@ function change(from: Endpoint | null, through: Endpoint | null, coversWindow: b
   };
 }
 
-function readRepositories(read: Attempts, prior: readonly Reading[]) {
-  const byRepository = new Map<
-    string,
-    { repo: string; rows: Reading[]; pushes: Reading[]; before?: Reading }
-  >();
-  const idsByName = new Map<string, string>();
-  const unlistedReasons = new Set<string>();
-  for (const [part, rows] of [
-    ["rows", read.rows],
-    ["pushes", read.pushes],
-    ["before", prior],
-  ] as const) {
-    for (const run of rows) {
-      if (part === "before" && run.state !== "graded") continue;
-      if (!run.repo || run.repository_id === null || !run.commit) {
-        if (part === "rows") {
-          unlistedReasons.add(
-            "the scoped grade read does not identify every graded run and its times"
-          );
-          const reason = run.reason?.trim();
-          if (reason) unlistedReasons.add(reason);
-        }
-        continue;
-      }
-      const id = String(run.repository_id);
-      const repository = byRepository.get(id) ?? { repo: run.repo, rows: [], pushes: [] };
-      const namedId = idsByName.get(run.repo);
-      if (repository.repo !== run.repo || (namedId !== undefined && namedId !== id))
-        return {
-          repositories: [],
-          reason: "the scoped grade read names a repository inconsistently",
-        };
-      if (part === "before") repository.before = run;
-      else repository[part].push(run);
-      byRepository.set(id, repository);
-      idsByName.set(run.repo, id);
-    }
-  }
-  const repositories: Repository[] = [];
-  for (const { repo, rows, pushes, before: earlier } of byRepository.values()) {
-    const before = earlier ? gradeOf(earlier) : null;
-    const newest = pushes.at(-1);
-    const last = newest?.state === "graded" ? newest : undefined;
-    const first = pushes.find(({ state }) => state === "graded");
-    const baseline = earlier ? before : first && first !== last ? gradeOf(first) : null;
-    repositories.push({
-      repo,
-      before,
-      grades: rows.flatMap((run) => gradeOf(run) ?? []),
-      added: change(baseline, last ? gradeOf(last) : null, before !== null),
-    });
-  }
-  return {
-    repositories: repositories.sort((a, b) => a.repo.localeCompare(b.repo)),
-    reason: [...unlistedReasons].join(". ") || null,
-  };
-}
-
-function total(repositories: readonly Repository[], field: "functions" | "points") {
-  if (repositories.length === 0) return null;
-  let sum = 0;
-  for (const repository of repositories) {
-    const value = repository.added?.[field];
-    if (value == null) return null;
-    sum += value;
-  }
-  return Number.isSafeInteger(sum) ? sum : null;
-}
-
 interface MeasureRead {
   item: MeasureGrades;
-  read: Attempts;
-  prior: Reading[];
   problem: string | null;
 }
 
@@ -483,32 +395,7 @@ function readMeasure(
     added,
     reason: reasons(missingWindow, missingBaseline, ...endpointReasons),
   };
-  return { item, read, prior, problem: current.reason };
-}
-
-function legacyGradeSummary(result: MeasureRead): GradeSummary {
-  const { item, prior, read, problem } = result;
-  if (problem !== null) return unknown(item.reason ?? problem);
-  const { repositories, reason: gap } = readRepositories(read, prior);
-  const functionsAdded = gap === null ? total(repositories, "functions") : null;
-  const pointsAdded = gap === null ? total(repositories, "points") : null;
-  const hasGradedRun = read.pushes.some((run) => run.state === "graded");
-  const missingChange =
-    gap === null && hasGradedRun && (functionsAdded === null || pointsAdded === null)
-      ? repositories.some(({ grades }) => grades.length === 0)
-        ? "a repository has a baseline but no graded run in this window"
-        : "the scoped grades do not establish a change in every checked count"
-      : null;
-  return {
-    repositories,
-    functionsAdded,
-    pointsAdded,
-    coversWindow:
-      gap === null &&
-      repositories.length > 0 &&
-      repositories.every((row) => row.added?.coversWindow),
-    reason: reasons(gap, missingChange, item.reason),
-  };
+  return { item, problem: current.reason };
 }
 
 interface GradeRead {
@@ -519,24 +406,13 @@ interface GradeRead {
 function gradeSource(
   reason: string | null,
   observedAt: string | null,
-  publishedAt: string | null,
-  failure?: GradeFailure
+  publishedAt: string | null
 ): GradeRead["source"] {
-  return {
-    observedAt,
-    publishedAt,
-    version: publishedAt,
-    reason,
-    ...(failure === undefined ? {} : { failure }),
-  };
+  return { observedAt, publishedAt, version: publishedAt, reason };
 }
 
-function unread(
-  reason: string,
-  observedAt: string | null = null,
-  failure?: GradeFailure
-): GradeRead {
-  return { graded: unknown(reason), source: gradeSource(reason, observedAt, null, failure) };
+function unread(reason: string): GradeRead {
+  return { graded: { reason }, source: gradeSource(reason, null, null) };
 }
 
 /** The selected experiment's scoped grade listing and last kept observation. */
@@ -557,23 +433,18 @@ export function readGraded(
   replicaUnavailable = false
 ): GradeRead | Graded {
   if (db === undefined || experiments === undefined || bounds === undefined)
-    return unknown(notConfigured);
+    return { reason: notConfigured };
   if (project === undefined) return unread(notConfigured);
   const preparation = surfacePreparation(db, gradesSurfaceOf(project));
-  const { reason: refreshReason, failure } = gradeRefreshFailure(preparation?.reason);
+  const refreshReason = gradeRefreshReason(preparation?.reason);
   if (experiments.length !== 1)
-    return unread(
-      refreshReason ?? "grades are shown for one selected experiment at a time",
-      null,
-      failure
-    );
+    return unread(refreshReason ?? "grades are shown for one selected experiment at a time");
   const id = experimentIdOf(db, experiments[0] ?? "");
   if (id.experimentId === null) return unread(id.reason);
   const replicaReason = replicaUnavailable
     ? `the grade read for ${id.experimentId} may be incomplete: ${uncheckedReplica}`
     : null;
-  if (!preparation?.generation)
-    return unread(refreshReason ?? replicaReason ?? notRead, null, failure);
+  if (!preparation?.generation) return unread(refreshReason ?? replicaReason ?? notRead);
   const { from, to, firstPoint = from } = bounds;
   const coverageFrom = firstPoint === to ? firstPoint - 1 : firstPoint;
   const earlier = { from: firstPoint - gradeBaselineMs, to: firstPoint };
@@ -612,8 +483,8 @@ export function readGraded(
       missingTimestamp
     );
     return {
-      graded: unknown(reason ?? notRead),
-      source: gradeSource(reason, observedAt, publishedAt, failure),
+      graded: { reason: reason ?? notRead },
+      source: gradeSource(reason, observedAt, publishedAt),
     };
   }
   const measures = new Set<string>();
@@ -627,22 +498,13 @@ export function readGraded(
     .map((measure) =>
       readMeasure(pieces, currentBounds, earlier, measure, runKey, priorRunKeys, replicaReason)
     );
-  const globalReason = reasons(refreshReason, missingTimestamp, replicaReason);
-  const sourceReason = reasons(globalReason, ...results.map(({ problem }) => problem));
-  const summary =
-    results.length === 1 && results[0]
-      ? legacyGradeSummary(results[0])
-      : unknown("grade changes are reported separately for each measure");
+  const reason = reasons(refreshReason, missingTimestamp, replicaReason);
   return {
-    graded: {
-      ...summary,
-      scoped: results.some(({ item }) => item.runs !== null) ? true : undefined,
-      measures: results.map(({ item }) => item),
-      reason: reasons(refreshReason, summary.reason, missingTimestamp),
-    },
-    source: {
-      ...gradeSource(sourceReason, observedAt, publishedAt, failure),
-      refreshReason: globalReason,
-    },
+    graded: { measures: results.map(({ item }) => item), reason },
+    source: gradeSource(
+      reasons(reason, ...results.map(({ problem }) => problem)),
+      observedAt,
+      publishedAt
+    ),
   };
 }

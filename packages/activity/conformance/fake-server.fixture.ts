@@ -76,10 +76,6 @@ export function pageAnswer(): Experiment {
       dataThrough: window.to,
     },
     graded: {
-      repositories: [],
-      functionsAdded: null,
-      pointsAdded: null,
-      coversWindow: false,
       reason: "no grade run of the experiment is registered",
       measures: [
         {
