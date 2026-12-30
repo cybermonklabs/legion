@@ -1687,12 +1687,6 @@ impl<'a> Engine<'a> {
     /// the plug-in rests on counts too: where that answer is no layer ([`Today::unlayered`]), it counts as another one if it
     /// rests on such a path at all.
     pub fn sees_another(&self, unit: &str, others: &BTreeSet<&str>) -> Option<Why> {
-        if self.held.get(unit).is_some_and(|held| held.moved) {
-            let why = "nobody knows what it saw: something that it asked for changed while it ran";
-            return Some(Why::Excluded(Excluded::new(NotUsed::Incomplete(Gap::View), why)));
-        }
-        let record = self.used(unit).or_else(|| self.store.records(unit).first().cloned());
-        let Some(record) = record else { return Some(Why::NoRecord) };
         let is_theirs = |at: At| {
             let mut places = at.places();
             let around =
@@ -1701,8 +1695,27 @@ impl<'a> Engine<'a> {
                 around(&self.made, place) || around(&self.touched, place) || around(&self.gone, place)
             })
         };
-        let (facts, asker) = (&self.store.facts, self.held.get(unit).and_then(|held| held.asker));
         let mut ways = Ways::new(&self.world);
+        if self.held.get(unit).is_some_and(|held| held.moved) {
+            // Where what changed while it ran is what one of these wrote, that is what it sees otherwise now.
+            let newest = self.store.records(unit).first().cloned();
+            let changed = newest.as_ref().and_then(|record| match &record.complete {
+                Complete::No(missing) => match &*missing.gap {
+                    Gap::Changed { question } => Some(question.clone()),
+                    _ => None,
+                },
+                Complete::Yes | Complete::Unsaid => None,
+            });
+            if let Some(question) = changed.filter(|question| ways.of(question).is_some_and(is_theirs)) {
+                let why = format!("{} changed while it ran, where another unit wrote", name(&question));
+                return Some(Why::Excluded(Excluded::new(NotUsed::Moved { question }, why)));
+            }
+            let why = "nobody knows what it saw: something that it asked for changed while it ran";
+            return Some(Why::Excluded(Excluded::new(NotUsed::Incomplete(Gap::View), why)));
+        }
+        let record = self.used(unit).or_else(|| self.store.records(unit).first().cloned());
+        let Some(record) = record else { return Some(Why::NoRecord) };
+        let (facts, asker) = (&self.store.facts, self.held.get(unit).and_then(|held| held.asker));
         let mut next: Vec<NoteNo> = record.notes.iter().flat_map(|list| list.iter().copied()).collect();
         let mut seen: Set<NoteNo> = Set::default();
         while let Some(number) = next.pop() {
