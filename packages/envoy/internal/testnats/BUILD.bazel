@@ -45,6 +45,7 @@ go_library(
         "process.go",
         "procnet.go",
         "proxy.go",
+        "refused_write.go",
         "relay.go",
         "release.go",
         "replicating_write.go",

@@ -37,9 +37,7 @@ find "$tmp/sdk/src" -type f -exec touch -m -d @0 {} +
 exec 9<"$tmp/sdk"
 export GOROOT=/proc/self/fd/9
 "$GOROOT/bin/go" build "$trimpath" "$@"
-# go test builds a main package and vets every dependency, which no list of packages can name. A
-# standard package has the same path in every build; a module made here would not.
-"$GOROOT/bin/go" test "$trimpath" -c -o /dev/null errors
+"$GOROOT/bin/go" test "$trimpath" -c -o /dev/null testing/synctest
 if [ -n "$source" ]; then
     "$GOROOT/bin/go" build -trimpath crypto/sha256 encoding/json go/parser
     # The source replay case runs Go with -trimpath from a materialized registry.
