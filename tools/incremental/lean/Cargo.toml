@@ -38,6 +38,7 @@ blind = []
 
 [dependencies]
 incremental = { package = "incremental-engine", path = "../engine" }
+memchr = "2"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 sha2 = "0.10"

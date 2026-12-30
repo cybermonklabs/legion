@@ -5,7 +5,7 @@
 //! ([`crate::plug::Guess`]), so a file that is damaged or old costs time and can not keep anything wrongly.
 
 use crate::door;
-use crate::graph::Graph;
+use crate::graph::{Graph, Sources};
 use crate::hold;
 use crate::project::Project;
 use incremental::Result;
@@ -22,13 +22,13 @@ fn place(cache: &Path) -> PathBuf {
 
 /// The project at `root` and its modules as the last run left them, with the sources as they are now. `None` where there was
 /// none, or where it can not serve.
-pub fn guess(root: &Path, cache: &Path) -> Option<(Project, Graph)> {
+pub fn guess(root: &Path, cache: &Path, sources: &Sources) -> Option<(Project, Graph)> {
     let text = std::fs::read_to_string(place(cache)).ok()?;
     let rest = text.strip_prefix(FORMAT)?;
-    let (said, sources) = rest.split_at(rest.find('\n')? + 1);
+    let (said, rows) = rest.split_at(rest.find('\n')? + 1);
     let project = Project::kept(said.to_owned(), root, &cache.canonicalize().ok()?)?;
-    let before: HashMap<&str, &str> = sources.lines().filter_map(|line| line.split_once('\t')).collect();
-    let graph = Graph::guess(&project, cache, &before)?;
+    let before: HashMap<&str, &str> = rows.lines().filter_map(|line| line.split_once('\t')).collect();
+    let graph = Graph::guess(&project, cache, sources, &before)?;
     Some((project, graph))
 }
 

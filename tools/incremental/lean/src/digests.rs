@@ -11,19 +11,38 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 /// What is known of one file. Who holds it reads the file, and the others wait for that.
-type One = Arc<Mutex<Option<(Stamp, String)>>>;
+type One<T> = Arc<Mutex<Option<(Stamp, T)>>>;
 
-/// The SHA-256 of files, each read once for as long as it has the same stamp.
-#[derive(Default)]
-pub(crate) struct Digests {
-    of: Mutex<HashMap<PathBuf, One>>,
+/// What was found in files, each read once for as long as it has the same stamp.
+pub(crate) struct Found<T> {
+    of: Mutex<HashMap<PathBuf, One<T>>>,
     #[cfg(test)]
     reads: std::sync::atomic::AtomicUsize,
 }
 
+impl<T> Default for Found<T> {
+    fn default() -> Self {
+        Self {
+            of: Mutex::default(),
+            #[cfg(test)]
+            reads: std::sync::atomic::AtomicUsize::default(),
+        }
+    }
+}
+
+/// The SHA-256 of files.
+pub(crate) type Digests = Found<String>;
+
 impl Digests {
     /// The SHA-256 of the bytes of this file as it is now.
     pub(crate) fn of(&self, path: &Path) -> io::Result<String> {
+        self.found(path, |path| copy(path, None))
+    }
+}
+
+impl<T: Clone> Found<T> {
+    /// What `read` finds in this file as it is now.
+    pub(crate) fn found(&self, path: &Path, read: impl Fn(&Path) -> io::Result<T>) -> io::Result<T> {
         let one = {
             let mut of = self.of.lock().unwrap_or_else(PoisonError::into_inner);
             match of.get(path) {
@@ -34,20 +53,20 @@ impl Digests {
         let mut one = one.lock().unwrap_or_else(PoisonError::into_inner);
         let looked = SystemTime::now();
         let stamp = stamp_of(path);
-        if let Some((then, digest)) = &*one
+        if let Some((then, found)) = &*one
             && Some(*then) == stamp
         {
-            return Ok(digest.clone());
+            return Ok(found.clone());
         }
         *one = None;
         #[cfg(test)]
         self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let digest = copy(path, None)?;
+        let found = read(path)?;
         // As in `World::file`: a file that changed within a tick of the look can change again and keep its stamp.
         if let Some(stamp) = stamp.filter(|stamp| stamp_of(path) == Some(*stamp) && !is_since(stamp, looked - TICK)) {
-            *one = Some((stamp, digest.clone()));
+            *one = Some((stamp, found.clone()));
         }
-        Ok(digest)
+        Ok(found)
     }
 }
 

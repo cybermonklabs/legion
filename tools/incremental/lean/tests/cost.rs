@@ -908,6 +908,29 @@ mod a_run_that_was_broken_off {
     }
 }
 
+/// The guess and what Lake loads rest on the same sources, and a run reads each of them once for both. What else a run reads,
+/// such as the programs that stand in for a C compiler, is the same with a small source and with a large one.
+#[test]
+fn a_run_that_begins_with_a_guess_reads_each_source_once() {
+    let size: usize = 8 << 20;
+    let [small, large] = [1, size].map(|size| {
+        let project = Project::new(&format!("reads-{size}"), "-- one\n", 4);
+        project.write("Use.M3", &format!("import Fast\n--{}\n", "x".repeat(size)));
+        settle();
+        assert_eq!(project.run().0.len(), 5);
+        // The first run after a compile reads its outputs, which here are copies of the source, and the next one knows them.
+        [0, 1].map(|_| {
+            settle();
+            let (ran, cost) = project.run();
+            assert_eq!(ran, BTreeMap::new());
+            cost.read
+        })
+    });
+    let ([after, more], size) = ([0, 1].map(|at| large[at] - small[at]), size as u64);
+    println!("for a source of {size} bytes: {after} more are read right after the compile, and then {more}");
+    assert!((size * 9 / 10..size * 3 / 2).contains(&more), "{more} bytes more are read for a source of {size}");
+}
+
 /// What else Lake makes is said once, whether the run begins with a guess, starts over, or fails.
 #[test]
 fn what_else_lake_makes_is_said_once() {

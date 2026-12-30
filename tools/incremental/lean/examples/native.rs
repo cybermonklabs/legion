@@ -14,7 +14,7 @@
 //! found every one the same.
 
 use leanplug::compile::{compile, compile_identity};
-use leanplug::graph::Graph;
+use leanplug::graph::{Graph, Sources};
 use leanplug::native::{self, Step};
 use leanplug::project::Project;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -79,7 +79,7 @@ fn ours(
 ) -> Result<(u128, Vec<Identity>), String> {
     let start = Instant::now();
     let project = Project::load(lakeside, tree, &scratch.join("side")).map_err(|error| error.to_string())?;
-    let graph = Graph::find(&project, &scratch.join("side")).map_err(|error| error.to_string())?;
+    let graph = Graph::find(&project, &scratch.join("side"), &Sources::default()).map_err(|error| error.to_string())?;
     let mut steps: Vec<Step> = native::steps(&project, &graph).map_err(|error| error.to_string())?;
     let modules: Vec<usize> = graph.order.iter().copied().filter(|node| graph.nodes[*node].module.is_some()).collect();
     if show {

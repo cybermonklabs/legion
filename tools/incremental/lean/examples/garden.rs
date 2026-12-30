@@ -13,7 +13,7 @@
 use incremental::message::Output;
 use leanplug::compile::{Compiled, compile};
 use leanplug::dec::Dec;
-use leanplug::graph::{Edge, Graph};
+use leanplug::graph::{Edge, Graph, Sources};
 use leanplug::project::{Project, hex};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -266,7 +266,7 @@ fn garden() -> Result<bool, String> {
     project.headers(&[one.as_path()]).map_err(|error| error.to_string())?;
     let header = start.elapsed().as_micros();
     let start = Instant::now();
-    let mut graph = Graph::find(&project, &side).map_err(|error| error.to_string())?;
+    let mut graph = Graph::find(&project, &side, &Sources::default()).map_err(|error| error.to_string())?;
     let find = start.elapsed().as_millis();
     let order: Vec<usize> = graph.order.iter().copied().filter(|at| graph.nodes[*at].module.is_some()).collect();
     println!(

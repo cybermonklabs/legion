@@ -12,7 +12,7 @@ use incremental::world::World;
 use incremental::{Error, On, Result};
 use leanplug::check::{Before, Modules};
 use leanplug::door;
-use leanplug::graph::Graph;
+use leanplug::graph::{Graph, Sources};
 use leanplug::hold;
 use leanplug::kept;
 use leanplug::plug::{Compiler, Lake, Lean, VERSION};
@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -101,9 +102,9 @@ fn beside(name: &str, variable: &str) -> Result<PathBuf> {
 /// The project as Lake loads it, and the modules that its targets need.
 type Loaded = (Project, Graph);
 
-fn load(lakeside: &Path, root: &Path, cache: &Path) -> Result<Loaded> {
+fn load(lakeside: &Path, root: &Path, cache: &Path, sources: &Sources) -> Result<Loaded> {
     let project = Project::load(lakeside, root, cache)?;
-    let graph = Graph::find(&project, cache)?;
+    let graph = Graph::find(&project, cache, sources)?;
     project.end_lakeside();
     profile::event_at("the project is loaded");
     Ok((project, graph))
@@ -264,11 +265,13 @@ fn run(options: Options) -> Result<u8> {
     let _lock = world.lock()?;
     // Lake loads the project while this thread reads the store. Neither needs anything of the other.
     let (lakeside, cache, at) = (beside("lakeside", "LAKESIDE")?, options.cache.clone(), root.clone());
-    let loading = std::thread::spawn(move || load(&lakeside, &at, &cache));
+    let sources = Arc::new(Sources::default());
+    let of_loading = sources.clone();
+    let loading = std::thread::spawn(move || load(&lakeside, &at, &cache, &of_loading));
     let loading = RefCell::new(Loading::Runs(loading));
     // A check compares what each compile saw with what is so now, and saves nothing by a guess.
     let (cache, at) = (options.cache.clone(), root.clone());
-    let guess = (!options.is_check).then(|| std::thread::spawn(move || kept::guess(&at, &cache)));
+    let guess = (!options.is_check).then(|| std::thread::spawn(move || kept::guess(&at, &cache, &sources)));
     let opened = Opened::new(world, &options.store)?;
     for refused in &opened.store.refused {
         door::tell(format_args!("not used: {refused}"))?;
