@@ -1366,10 +1366,10 @@ impl World {
         }
     }
 
-    /// What a process reads about itself in one of these files can say where a place is: a variable that it was started with
-    /// can hold it, and each file that it has mapped stands there by its whole path.
-    fn own_text(&self, tid: i32, who: i32, name: &[u8]) {
-        if ![&b"environ"[..], b"maps", b"smaps", b"numa_maps"].contains(&name) || mem::group(tid) != mem::group(who) {
+    /// What is in one of these files of a process of the work can say where a place is: a variable that it was started with can
+    /// hold it, and each file that it has mapped stands there by its whole path. A program can read them of who started it.
+    fn text_of(&self, tid: i32, who: i32, name: &[u8]) {
+        if ![&b"environ"[..], b"maps", b"smaps", b"numa_maps"].contains(&name) {
             return;
         }
         // All three maps name the same files.
@@ -1434,7 +1434,7 @@ impl World {
             b"root" | b"cwd" | b"exe" => 1,
             b"fd" | b"map_files" => 2,
             name if OF_ITSELF.contains(&name) => {
-                self.own_text(tid, who, name);
+                self.text_of(tid, who, name);
                 if name == b"status" {
                     self.host(tid, "cpus");
                 }
