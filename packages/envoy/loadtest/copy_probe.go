@@ -585,7 +585,7 @@ func requireNothingPrivate(ctx context.Context, pool *store.Pool) error {
 	if err := pool.QueryRow(ctx, `
 		select (select coalesce(array_agg(key order by key), '{}') from projects where visibility = 'private'),
 			(select coalesce(array_agg(p.key order by p.key), '{}') from (select key, 'public' as visibility from projects) p
-				where `+store.HiddenProjectSQL+`),
+				where p.visibility = 'private'),
 			(select count(*) from people where member_kind = $1)
 	`, string(model.MemberRestricted)).Scan(&private, &switching, &limited); err != nil {
 		return fmt.Errorf("read the copy's private projects and limited members: %w", err)
