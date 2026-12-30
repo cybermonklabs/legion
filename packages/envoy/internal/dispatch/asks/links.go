@@ -30,7 +30,7 @@ func (u *Unsent) queueText(ctx context.Context, ask Ask, previous *string, inBlo
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	named, err := refs.CountedChanges(ctx, tx, slices.Concat(question.Changed(), edited))
+	named, err := refs.CountedChanges(ctx, tx, store.OwnerWritesTextReferences, slices.Concat(question.Changed(), edited))
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -39,11 +39,15 @@ func (u *Unsent) queueText(ctx context.Context, ask Ask, previous *string, inBlo
 		return model.ReferenceChanges{}, err
 	}
 	parts = parts.SettlingForms()
-	moved, err := refs.CountedChanges(ctx, tx, parts.Moved())
+	moved, err := refs.CountedChanges(ctx, tx, store.OwnerWritesTextReferences, parts.Moved())
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	return refs.MergeChanges(named, moved), u.queue(ctx, func(b *store.WriteBatch) error {
+	changes, err := refs.MergeChanges(ctx, tx, named, moved)
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
+	return changes, u.queue(ctx, func(b *store.WriteBatch) error {
 		question.Queue(b)
 		parts.Queue(b)
 		return nil
@@ -64,7 +68,7 @@ func (u *Unsent) queueAnswer(ctx context.Context, ask Ask, inBlock bool, at time
 		return model.ReferenceChanges{}, err
 	}
 	question = question.SettlingForms()
-	moved, err := refs.CountedChanges(ctx, u.writes.Tx(), slices.Concat(parts.Moved(), question.Changed()))
+	moved, err := refs.CountedChanges(ctx, u.writes.Tx(), store.OwnerWritesTextReferences, slices.Concat(parts.Moved(), question.Changed()))
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -72,7 +76,11 @@ func (u *Unsent) queueAnswer(ctx context.Context, ask Ask, inBlock bool, at time
 	if unchanged {
 		parts = parts.SettlingForms().SettlingGrammar()
 	}
-	return refs.MergeChanges(model.ReferenceChanges{}, moved), u.queue(ctx, func(b *store.WriteBatch) error {
+	changes, err := refs.MergeChanges(ctx, u.writes.Tx(), model.ReferenceChanges{}, moved)
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
+	return changes, u.queue(ctx, func(b *store.WriteBatch) error {
 		parts.Queue(b)
 		if !unchanged {
 			question.Queue(b)

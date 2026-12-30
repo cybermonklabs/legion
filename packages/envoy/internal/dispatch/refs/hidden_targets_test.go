@@ -1,0 +1,177 @@
+package refs
+
+import (
+	"context"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+const (
+	hiddenTargetsOutsiders = "acce5500-0000-4000-8000-000000000701"
+	hiddenTargetsInsiders  = "acce5500-0000-4000-8000-000000000702"
+)
+
+func seedHiddenTargets(t *testing.T, visibility string) (requests *store.Pool, outsider, insider context.Context) {
+	t.Helper()
+	database := storetest.Open(t)
+	const alice = `'{"kind":"user","id":"alice"}'`
+	seedInOneTransaction(t, t.Context(), database.Pool, "hidden targets", []struct{ what, statement string }{
+		{"create the projects", `insert into projects (key, name, default_assignee, owner, visibility) values
+			('PUB', 'PUB', 'alice', null, 'public'), ('PRIV', 'PRIV', 'alice', 'alice', '` + visibility + `')`},
+		{"create the issues", `insert into issues (key, project_key, number, title, created_by, rank)
+			select p || '-' || n, p, n, 'Issue ' || n, ` + alice + `, 'U' || n
+			from unnest(array['PUB', 'PRIV']) p cross join generate_series(1, 100) n`},
+		{"create the comments", `insert into comments (id, issue_key, author, body) values
+			('` + hiddenTargetsOutsiders + `', 'PUB-1', ` + alice + `, 'PRIV-1 PRIV-2'), ('` + hiddenTargetsInsiders + `', 'PUB-1', ` + alice + `, 'PRIV-1 PRIV-2')`},
+		{"cite two issues of PRIV from each", `insert into refs (from_kind, from_id, to_kind, to_id)
+			select 'comment', c.id::text, 'issue', cited from comments c cross join unnest(array['PRIV-1', 'PRIV-2']) cited`},
+	})
+	sees := func(projects ...string) context.Context {
+		return store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: projects, Open: true})
+	}
+	return storetest.Request(t, database).Pool, sees("PUB"), sees("PRIV", "PUB")
+}
+
+func inHiddenTargetsWrite(t *testing.T, ctx context.Context, requests *store.Pool, write func(pgx.Tx)) {
+	t.Helper()
+	tx, err := requests.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	write(tx)
+}
+
+func issueTargets(project string, from, to int) []Target {
+	var targets []Target
+	for number := from; number <= to; number++ {
+		targets = append(targets, Target{Kind: "issue", ID: project + "-" + strconv.Itoa(number)})
+	}
+	return targets
+}
+
+// TestAWriteCountsTheTargetsThatItsWriterMayNotSee: a text of PUB keeps one link to an issue of PRIV, loses one and
+// gains one. What the write takes back, what it stores and what its event names are the same for a writer who misses
+// PRIV as for one who sees it.
+//
+// Control: read the held targets or the changed ones on the request's own role, as the first check does.
+func TestAWriteCountsTheTargetsThatItsWriterMayNotSee(t *testing.T) {
+	t.Parallel()
+	requests, outsider, insider := seedHiddenTargets(t, "private")
+	type written struct {
+		Changed []Target
+		Named   model.ReferenceChanges
+		Stored  []Target
+		Queued  []Target
+	}
+	write := func(ctx context.Context, comment string) (did written, own []Target) {
+		inHiddenTargetsWrite(t, ctx, requests, func(tx pgx.Tx) {
+			var err error
+			if own, err = scanTargets(tx.Query(ctx, heldTargetsStatement, "comment", comment, nodeKinds)); err != nil {
+				t.Fatal(err)
+			}
+			b := &pgx.Batch{}
+			if err := QueueHeldTargets(ctx, tx, b, "comment", comment, &did.Queued); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.SendBatch(ctx, b).Close(); err != nil {
+				t.Fatal(err)
+			}
+			if did.Changed, err = replaceRefs(ctx, tx, "comment", comment, []text.Ref{{Kind: "issue", IssueKey: "PRIV-1"}, {Kind: "issue", IssueKey: "PRIV-3"}}, nil, true); err != nil {
+				t.Fatal(err)
+			}
+			if did.Named, err = CountedChanges(ctx, tx, store.OwnerWritesTextReferences, did.Changed); err != nil {
+				t.Fatal(err)
+			}
+			if did.Stored, err = HeldTargets(ctx, tx, "comment", comment); err != nil {
+				t.Fatal(err)
+			}
+			byID := func(a, b Target) int { return strings.Compare(a.ID, b.ID) }
+			slices.SortFunc(did.Stored, byID)
+			slices.SortFunc(did.Queued, byID)
+		})
+		return did, own
+	}
+	project := "PRIV"
+	want := written{
+		Changed: []Target{{Kind: "issue", ID: "PRIV-2"}, {Kind: "issue", ID: "PRIV-3"}},
+		Named: model.ReferenceChanges{Targets: []model.ChangedReference{
+			{Kind: "issue", ID: "PRIV-2", Project: &project}, {Kind: "issue", ID: "PRIV-3", Project: &project},
+		}},
+		Stored: []Target{{Kind: "issue", ID: "PRIV-1"}, {Kind: "issue", ID: "PRIV-3"}},
+		Queued: []Target{{Kind: "issue", ID: "PRIV-1"}, {Kind: "issue", ID: "PRIV-2"}},
+	}
+	for _, writer := range []struct {
+		name    string
+		ctx     context.Context
+		comment string
+		sees    int
+	}{{"a writer who misses PRIV", outsider, hiddenTargetsOutsiders, 0}, {"a writer who sees PRIV", insider, hiddenTargetsInsiders, 2}} {
+		did, own := write(writer.ctx, writer.comment)
+		if len(own) != writer.sees {
+			t.Errorf("%s reads %d of the 2 links on their own role, want %d", writer.name, len(own), writer.sees)
+		}
+		if !reflect.DeepEqual(did, want) {
+			t.Errorf("%s: %+v\nwant %+v", writer.name, did, want)
+		}
+	}
+}
+
+// TestTheLimitCountsWhatTheRequestsWriterSees: a write names as many issues of PUB as an event lists, and one of PRIV.
+// The kind is cut only for a writer who sees all of them, or the cut would tell the other that a key they guessed is
+// real. It is the same where two parts of the write pass the limit together alone.
+//
+// Control: count every target in withinLimit, or in MergeChanges.
+func TestTheLimitCountsWhatTheRequestsWriterSees(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		visibility string
+		cut        []bool
+	}{{"private", []bool{false, true}}, {"public", []bool{true, true}}} {
+		requests, outsider, insider := seedHiddenTargets(t, test.visibility)
+		if test.visibility == "public" {
+			outsider = insider
+		}
+		for index, ctx := range []context.Context{outsider, insider} {
+			inHiddenTargetsWrite(t, ctx, requests, func(tx pgx.Tx) {
+				count := func(targets []Target) model.ReferenceChanges {
+					t.Helper()
+					changes, err := CountedChanges(ctx, tx, store.OwnerWritesTextReferences, targets)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return changes
+				}
+				hidden := issueTargets("PRIV", 1, 1)
+				merged, err := MergeChanges(ctx, tx, count(issueTargets("PUB", 1, 60)), count(slices.Concat(issueTargets("PUB", 61, CountedChangeLimit), hidden)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for how, changes := range map[string]model.ReferenceChanges{
+					"counted in one list": count(slices.Concat(issueTargets("PUB", 1, CountedChangeLimit), hidden)), "merged from two": merged,
+				} {
+					if changes.Truncated() != test.cut[index] {
+						t.Errorf("PRIV %s, writer %d, %s: the kinds %v are cut, want a cut %t", test.visibility, index, how, changes.TruncatedKinds, test.cut[index])
+					}
+					if test.cut[index] {
+						continue
+					}
+					if len(changes.Targets) != CountedChangeLimit || len(changes.Beside) != 1 || changes.Beside[0].ID != "PRIV-1" {
+						t.Errorf("PRIV %s, writer %d, %s: %d targets and %+v beside, want %d and PRIV-1 alone",
+							test.visibility, index, how, len(changes.Targets), changes.Beside, CountedChangeLimit)
+					}
+				}
+			})
+		}
+	}
+}

@@ -63,6 +63,8 @@ func newKeptWorld(t *testing.T) *keptWorld {
 	w.workers = [2]*KeptCounts{{Pool: w.pools[0]}, {Pool: w.pools[1]}}
 	id := w.ids
 	w.replica(`
+		insert into projects (key, name, default_assignee) values ('KEPT', 'Kept', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank) values ('KEPT-1', 'KEPT', 1, 'Kept', '{"kind":"user","id":"alice"}', 'U');
 		insert into asks (id, issue_key, author, question) values
 			($1::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which way?'), ($2::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which other way?'),
 			($3::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which bare way?'), ($4::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which source?');

@@ -416,8 +416,8 @@ func QueueItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead,
 // whatever it says, and Index answers what they found only where it says a block-aware build
 // indexed the item, as ReadItemIndex reads them only then: an item never indexed holds no block
 // and no mention, so for it they are two statements of the batch that find nothing. Once the
-// caller has sent b, Index reads nothing more.
-func QueueWholeItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
+// caller has sent b on tx, Index reads nothing more.
+func QueueWholeItemIndex(ctx context.Context, tx pgx.Tx, b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndexRead, error) {
 	read, err := QueueItemIndex(b, kind, itemID)
 	if err != nil {
 		return nil, err
@@ -430,15 +430,20 @@ func QueueWholeItemIndex(b *pgx.Batch, kind ItemKind, itemID string) (*ItemIndex
 		}
 		return nil
 	})
-	query, args, refsRead := heldItemBlockLinksQuery(kind, read.tables, itemID)
-	b.Queue(query, args...).Query(func(rows pgx.Rows) error {
-		var err error
-		if read.index.held, read.index.refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
-			return err
-		}
-		read.index.refsRead = refsRead
-		return nil
+	query, args, refsRead := heldItemBlockLinksQuery(kind, itemID)
+	err = store.QueueReadAsOwner(ctx, tx, b, store.OwnerWritesTextReferences, func(b *pgx.Batch) {
+		b.Queue(query, args...).Query(func(rows pgx.Rows) error {
+			var err error
+			if read.index.held, read.index.refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
+				return err
+			}
+			read.index.refsRead = refsRead
+			return nil
+		})
 	})
+	if err != nil {
+		return nil, err
+	}
 	return read, nil
 }
 
@@ -466,7 +471,7 @@ func readIndexOf(ctx context.Context, q store.Queryer, kind ItemKind, tables ite
 	if index.stored, index.excerpts, err = storedItemBlocks(ctx, q, kind, tables, itemID); err != nil {
 		return ItemIndex{}, err
 	}
-	if index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, kind, tables, itemID); err != nil {
+	if index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, kind, itemID); err != nil {
 		return ItemIndex{}, err
 	}
 	return index, nil
@@ -886,7 +891,9 @@ func queueReplyListsRaise(b *store.WriteBatch, kind ItemKind, itemID string) {
 	if kind != ItemComment && kind != ItemAsk {
 		return
 	}
-	b.QueueLast(replyListsRaise, raisedItem{kind: kind, id: itemID}, replyListsRaiseStatement)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.QueueLast(replyListsRaise, raisedItem{kind: kind, id: itemID}, replyListsRaiseStatement)
+	})
 }
 
 // replyListsRaiseStatement is the one statement of the batch's mark over the items its indexes
@@ -987,15 +994,21 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 		}
 		statement = `with ` + strings.Join(settles, ", ") + ` ` + statement
 	}
-	b.Queue(what, statement, args...)
-	// kept for one release: decisions-ref-repair
-	// kept for one release: store-forms-ref-repair
-	// kept for one release: result-forms-ref-repair
-	// kept for one release: one-source-ref-repair
-	if i.settleForms {
-		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", i.kind, i.itemID),
-			settleRelayedFormsStatement, string(i.kind), i.itemID)
+	if i.settleForms || i.settleGrammar {
+		store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+			b.Queue(what, statement, args...)
+			// kept for one release: decisions-ref-repair
+			// kept for one release: store-forms-ref-repair
+			// kept for one release: result-forms-ref-repair
+			// kept for one release: one-source-ref-repair
+			if i.settleForms {
+				b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", i.kind, i.itemID),
+					settleRelayedFormsStatement, string(i.kind), i.itemID)
+			}
+		})
+		return
 	}
+	b.Queue(what, statement, args...)
 }
 
 // ItemWindows builds an item's windows. Pass one stored id per block, or nil to use
@@ -1102,37 +1115,60 @@ func scanItemState(row pgx.Row, kind ItemKind, tables itemTables, itemID string)
 	return state, nil
 }
 
+const (
+	heldAskBlockLinksSQL = `
+		select block_id, kind, to_kind, to_id from ask_block_refs where ask_id = $1::uuid
+		union all
+		select null, null, to_kind, to_id from refs where from_kind = 'ask' and from_id = $2 and to_kind = any($3)
+	`
+	heldCommentBlockLinksSQL = `select block_id, kind, to_kind, to_id from comment_block_refs where comment_id = $1::uuid`
+	heldMessageBlockLinksSQL = `select block_id, kind, to_kind, to_id from message_block_refs where message_id = $1::uuid`
+)
+
 // heldItemBlockLinks is the block mentions the item's blocks hold, read with the predicate the
 // reconciling delete visits them by, so the index knows what it moves before it writes. For an ask
 // the same statement reads the targets of the ask's own refs rows too, with the predicate
 // HeldTargets reads them by (refs, read true): a write of an ask's parts alone reconciles its
 // question's references after them (PlanAskParts), and plans that against these rows rather than
 // a read of its own (ItemIndex.HeldRefs).
-func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
-	query, args, read := heldItemBlockLinksQuery(kind, tables, itemID)
-	rows, err := q.Query(ctx, query, args...)
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)
-	}
-	if held, refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
-		return nil, nil, false, err
-	}
-	return held, refs, read, nil
+func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
+	read = kind == ItemAsk
+	err = store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
+		var rows pgx.Rows
+		var err error
+		switch kind {
+		case ItemAsk:
+			rows, err = q.Query(ctx, heldAskBlockLinksSQL, itemID, itemID, nodeKinds)
+		case ItemComment:
+			rows, err = q.Query(ctx, heldCommentBlockLinksSQL, itemID)
+		case ItemMessage:
+			rows, err = q.Query(ctx, heldMessageBlockLinksSQL, itemID)
+		default:
+			return fmt.Errorf("read the block mentions of %q %s: not an item kind", string(kind), itemID)
+		}
+		if err != nil {
+			return fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)
+		}
+		if held, refs, err = scanHeldItemBlockLinks(rows, kind, itemID); err != nil {
+			return err
+		}
+		return nil
+	})
+	return held, refs, read, err
 }
 
 // heldItemBlockLinksQuery is heldItemBlockLinks' statement and its arguments, and whether it
 // reads the targets of the item's own references too, which it does for an ask alone.
-func heldItemBlockLinksQuery(kind ItemKind, tables itemTables, itemID string) (query string, args []any, refsRead bool) {
-	if kind == ItemAsk {
-		return `
-			select block_id, kind, to_kind, to_id from ask_block_refs where ask_id = $1::uuid
-			union all
-			select null, null, to_kind, to_id from refs where from_kind = 'ask' and from_id = $2 and to_kind = any($3)
-		`, []any{itemID, itemID, nodeKinds}, true
+func heldItemBlockLinksQuery(kind ItemKind, itemID string) (query string, args []any, refsRead bool) {
+	switch kind {
+	case ItemAsk:
+		return heldAskBlockLinksSQL, []any{itemID, itemID, nodeKinds}, true
+	case ItemComment:
+		return heldCommentBlockLinksSQL, []any{itemID}, false
+	case ItemMessage:
+		return heldMessageBlockLinksSQL, []any{itemID}, false
 	}
-	return `
-		select block_id, kind, to_kind, to_id from ` + tables.refs + ` where ` + tables.item + ` = $1::uuid
-	`, []any{itemID}, false
+	return "", nil, false
 }
 
 // scanHeldItemBlockLinks reads the rows heldItemBlockLinksQuery's statement returns: the block
@@ -1351,7 +1387,8 @@ func itemBlockPairs(next []itemblocks.Block, ids []string, located []text.Locate
 
 // queueBlockRefs queues the reconciliation of the item's block mentions with the links its blocks
 // hold, matching on the columns of their key: the delete of the links the body dropped and the
-// insert of the ones it holds. A link that survives keeps its created_at and source_seq; a new
+// insert of the ones that do not stand yet (unheldReference says why the others are left out, and
+// why both compare with `not in`). A link that survives keeps its created_at and source_seq; a new
 // one takes `at`, or at the item's first indexing the item's own refs row for that target's
 // created_at and source_seq, when one exists. At the first indexing the item holds no block
 // mention, so nothing is deleted. The targets the two statements move are already known
@@ -1365,26 +1402,34 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	for index, pair := range pairs {
 		blockIDs[index], kinds[index], toKinds[index], toIDs[index] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
 	}
-	if !i.firstIndexing {
-		b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
-			delete from `+tables.refs+` r
-			where r.`+tables.item+` = $1::uuid and not exists (
-				select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-				where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
-		`, itemID, blockIDs, kinds, toKinds, toIDs)
-	}
-	if len(pairs) == 0 {
+	if i.firstIndexing && len(pairs) == 0 {
 		return
 	}
-	b.Queue(fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		if !i.firstIndexing {
+			b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
+			delete from `+tables.refs+` r
+			where r.`+tables.item+` = $1::uuid and (r.block_id, r.kind, r.to_kind, r.to_id) not in (
+				select p.block_id, p.kind, p.to_kind, p.to_id
+				from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id))
+		`, itemID, blockIDs, kinds, toKinds, toIDs)
+		}
+		if len(pairs) == 0 {
+			return
+		}
+		b.Queue(fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
 		insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
 		select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind,
 		       coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end
 		from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
 		left join refs r on r.from_kind = $6 and r.from_id = $1::uuid::text
 		                and r.to_kind = p.to_kind and r.to_id = p.to_id
+		where (p.block_id, p.kind, p.to_kind, p.to_id) not in (
+			select standing.block_id, standing.kind, standing.to_kind, standing.to_id
+			from `+tables.refs+` standing where standing.`+tables.item+` = $1::uuid)
 		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing)
+	})
 }
 
 // OwedItemBlock is one comment, message or ask owed a block index: its state row's owed_at is

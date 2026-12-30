@@ -61,7 +61,7 @@ type TypedFacts struct {
 	ties          []Pointer
 	foreign       map[tieKey]struct{}
 	serverDecided bool
-	decidedBy     map[string]Target
+	decidedBy     map[string]decider
 	authored      map[string]model.Actor
 	held          map[string]map[string]heldTie
 	heldNodes     map[string]heldNode
@@ -93,7 +93,15 @@ type tieKey struct {
 
 type heldTie struct {
 	toKind, toID string
+	who          *model.Actor
 	asserted     bool
+}
+
+// decider is whom a decision's tie points at, and the actor they decided as where that is known: a reader sees the tie by the
+// project of that actor's credential, and the version that states the tie can have another first author.
+type decider struct {
+	target Target
+	actor  *model.Actor
 }
 
 func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, record IndexedVersion, blocks []pmdoc.BlockOffset, tree *pmdoc.Node, pointers []Pointer, sources TypedSources) (TypedFacts, error) {
