@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -182,6 +183,9 @@ func (r *recordedProjects) Update(ctx context.Context, read func(context.Context
 	if err != nil {
 		return 0, err
 	}
+	if len(r.updates) > 0 && reflect.DeepEqual(r.updates[len(r.updates)-1], current) {
+		return 0, nil
+	}
 	r.updates = append(r.updates, current)
 	return len(current), nil
 }
@@ -197,7 +201,7 @@ func TestAProjectsRefreshGivesUpAtItsDeadlineWhileALockHoldsProjects(t *testing.
 		t.Fatalf("seed a project: %v", err)
 	}
 	stored := &recordedProjects{}
-	refresh := &projectsRefresh{read: currentProjectVisibilities(database.Pool), store: stored, timeout: time.Second}
+	refresh := &projectsRefresh{read: currentProjectVisibilities(database.Pool), store: stored, timeout: time.Second, current: time.Now()}
 
 	lock, err := database.Pool.Begin(ctx)
 	if err != nil {

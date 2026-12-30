@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -81,26 +82,44 @@ const (
 	eventStoreProjectsGap         = 5 * time.Second
 	eventStoreProjectsInterval    = time.Minute
 	eventStoreProjectsPassTimeout = 15 * time.Second
+	eventStoreProjectsLateAfter   = 5 * time.Minute
+	eventStoreProjectsLooks       = 3
 )
 
 const (
 	eventStoreProjectsLine       = "dispatch: the ClickHouse event store holds each project's changed visibility and repositories"
 	eventStoreProjectsFailedLine = "dispatch: the ClickHouse event store's copy of each project's visibility and repositories is behind; Dispatch tries again"
+	eventStoreProjectsLateLine   = "dispatch: the ClickHouse event store's copy of each project's visibility and repositories has stayed behind for minutes; public readers can see the rows of a repository a private project has just named"
 	eventStoreProjectsCaughtUp   = "dispatch: the ClickHouse event store's copy of each project's visibility and repositories is current again"
 )
 
 func runEventStore(ctx context.Context, cfg telemetry.Config, database *store.Store, wake <-chan struct{}) {
-	stored := telemetry.Run(ctx, cfg, database.WithClickHouseMigrationKey, projectVisibilities(database.Pool), clock.Real(), telemetry.RetryInterval)
-	if stored == nil {
-		return
+	refresh := &projectsRefresh{
+		read: currentProjectVisibilities(database.Pool), store: telemetry.NewSnapshot(cfg),
+		timeout: eventStoreProjectsPassTimeout, current: time.Now(),
 	}
-	refresh := &projectsRefresh{read: currentProjectVisibilities(database.Pool), store: stored, timeout: eventStoreProjectsPassTimeout}
+	keepProjects(ctx, refresh, wake, func(ctx context.Context) {
+		telemetry.Run(ctx, cfg, database.WithClickHouseMigrationKey, projectVisibilities(database.Pool), clock.Real(), telemetry.RetryInterval)
+	})
+}
+
+func keepProjects(ctx context.Context, refresh *projectsRefresh, wake <-chan struct{}, migrate func(context.Context)) {
+	migrated := make(chan struct{}, 1)
+	var migrations sync.WaitGroup
+	defer migrations.Wait()
+	startMigrations := sync.OnceFunc(func() {
+		migrations.Go(func() {
+			migrate(ctx)
+			migrated <- struct{}{}
+		})
+	})
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Wake:   wake,
+		Wake:   duty.MergeWakes(ctx, wake, migrated),
 		MinGap: eventStoreProjectsGap,
 		Pass: func(ctx context.Context) time.Time {
 			next := time.Now().Add(eventStoreProjectsInterval)
 			_ = refresh.pass(ctx)
+			startMigrations()
 			return next
 		},
 	})
@@ -114,28 +133,46 @@ type projectsRefresh struct {
 	read    func(context.Context) ([]telemetry.Visibility, error)
 	store   projectsStore
 	timeout time.Duration
+	current time.Time
 	behind  bool
+	late    bool
 }
 
 func (r *projectsRefresh) pass(ctx context.Context) error {
 	passCtx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
-	changed, err := r.store.Update(passCtx, r.read)
+	changed, err := r.update(passCtx)
 	switch {
 	case ctx.Err() != nil:
 	case err != nil:
-		if !r.behind {
+		if !r.behind && !telemetry.IsUnmigrated(err) {
 			slog.Error(eventStoreProjectsFailedLine, "timeout", r.timeout.String(), "error", err)
+			r.behind = true
 		}
-		r.behind = true
+		if behind := time.Since(r.current); !r.late && behind >= eventStoreProjectsLateAfter {
+			slog.Error(eventStoreProjectsLateLine, "behind", behind.Round(time.Second).String(), "error", err)
+			r.late = true
+		}
 	default:
-		if r.behind {
-			slog.Info(eventStoreProjectsCaughtUp)
+		if r.behind || r.late {
+			slog.Info(eventStoreProjectsCaughtUp, "behind", time.Since(r.current).Round(time.Second).String())
 		}
-		r.behind = false
+		r.behind, r.late, r.current = false, false, time.Now()
 		if changed > 0 {
 			slog.Info(eventStoreProjectsLine, "projects", changed)
 		}
 	}
 	return err
+}
+
+func (r *projectsRefresh) update(ctx context.Context) (int, error) {
+	stored := 0
+	for range eventStoreProjectsLooks {
+		changed, err := r.store.Update(ctx, r.read)
+		stored = max(stored, changed)
+		if err != nil || changed == 0 {
+			return stored, err
+		}
+	}
+	return stored, nil
 }

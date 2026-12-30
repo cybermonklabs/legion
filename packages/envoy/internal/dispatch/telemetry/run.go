@@ -103,6 +103,14 @@ func Run(ctx context.Context, cfg Config, lock Lock, snapshot func(context.Conte
 // Snapshot keeps the snapshot rows of events.project_visibility at what Dispatch's database holds.
 type Snapshot struct{ client *Client }
 
+// NewSnapshot answers the snapshot rows of cfg's ClickHouse. Its Update works beside Run's
+// migrations, so a run that waits for a silent replica leaves the rows current.
+func NewSnapshot(cfg Config) *Snapshot { return &Snapshot{client: NewClient(cfg.URL, cfg.Schema)} }
+
+// IsUnmigrated reports whether err is ClickHouse's answer about a store whose first migrations have
+// not run: it has no such database, or no such table.
+func IsUnmigrated(err error) bool { return IsCode(err, 81) || IsCode(err, 60) }
+
 // Update stores a snapshot row for each project that read answers otherwise than the store holds
 // it, or that has no snapshot row yet, and returns how many it stored. It compares with the store,
 // not with what this process stored before, since several processes write these rows and ClickHouse
