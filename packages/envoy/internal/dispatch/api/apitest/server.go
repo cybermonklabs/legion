@@ -353,10 +353,11 @@ func MultipartRequest(t testing.TB, handler http.Handler, target string, fields 
 }
 
 // slotTable is the one table that DatabaseFingerprint hashes by its columns' values, not by its rows'
-// text, and slotColumns are those columns.
+// text. slotColumns is PostgreSQL's text of the array of its columns, each with its type and
+// nullability: the only columns that hash covers.
 const (
 	slotTable   = "search_upkeep_window_slots"
-	slotColumns = "slot,touched"
+	slotColumns = `{"slot integer not null","touched bigint not null"}`
 )
 
 func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string {
@@ -377,40 +378,46 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	if len(tables) == 0 {
 		t.Fatal("the schema has no tables; a fingerprint of it proves nothing")
 	}
-	digests := make([]string, len(tables))
+	digests := make([]string, len(tables), len(tables)+1)
+	slots := false
 	for index, table := range tables {
-		rows := pgx.Identifier{table}.Sanitize() + " t"
+		rows := pgx.Identifier{"public", table}.Sanitize() + " t"
 		switch table {
 		case "events":
 			rows = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
-				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e) t`
+				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from public.events e) t`
 		case "comment_deliveries", "message_deliveries":
 			rows = `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
-				from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
+				from ` + pgx.Identifier{"public", table}.Sanitize() + ` d) t`
 		case "delivery_intents":
 			rows = `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
-				'next_attempt_at'] else to_jsonb(i) end as written from delivery_intents i) t`
+				'next_attempt_at'] else to_jsonb(i) end as written from public.delivery_intents i) t`
 		case slotTable:
 			// Its 65,536 seeded rows make it the dearest table to hash as text. A hash of each row's
-			// slot keyed by its touch count tells two rows apart as a hash of their text does, in
-			// about a sixth of the time. The digest starts with the table's column names, and a
-			// column that the hash leaves out fails the fingerprint below.
-			digests[index] = `(select (select string_agg(attname, ',' order by attnum) from pg_attribute
-				where attrelid = 'search_upkeep_window_slots'::regclass and attnum > 0 and not attisdropped)
-				|| ':' || count(*) || ':' || coalesce(sum(hashint8extended(t.slot, t.touched)), 0) from search_upkeep_window_slots t)`
+			// slot keyed by its touch count is a 64-bit hash of the whole row, as the hash of its text
+			// is, in about a sixth of the time. The last digest holds the table's columns, and a column
+			// that this hash leaves out fails the fingerprint below.
+			digests[index] = `(select count(*) || ':' || coalesce(sum(hashint8extended(t.slot, t.touched)), 0)
+				from public.search_upkeep_window_slots t)`
+			slots = true
 			continue
 		}
 		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
+	}
+	if slots {
+		digests = append(digests, `(select array_agg(format('%s %s %s', attname, format_type(atttypid, atttypmod),
+			case when attnotnull then 'not null' else 'null' end) order by attnum)::text
+			from pg_attribute where attrelid = 'public.search_upkeep_window_slots'::regclass and attnum > 0 and not attisdropped)`)
 	}
 	var values []string
 	if err := database.Pool.QueryRow(ctx, "select array["+strings.Join(digests, ", ")+"]").Scan(&values); err != nil {
 		t.Fatalf("fingerprint the tables: %v", err)
 	}
+	if slots && values[len(tables)] != slotColumns {
+		t.Fatalf("%s holds the columns %s; its fingerprint hashes %s alone, so hash every column", slotTable, values[len(tables)], slotColumns)
+	}
 	fingerprint := make(map[string]string, len(tables))
 	for index, table := range tables {
-		if table == slotTable && !strings.HasPrefix(values[index], slotColumns+":") {
-			t.Fatalf("%s holds the columns of %q; its fingerprint hashes %s alone, so hash every column", slotTable, values[index], slotColumns)
-		}
 		fingerprint[table] = values[index]
 	}
 	return fingerprint
@@ -418,7 +425,10 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 
 func AssertUnchanged(t *testing.T, request string, before, after map[string]string) {
 	t.Helper()
-	for _, table := range slices.Sorted(maps.Keys(after)) {
+	tables := map[string]string{}
+	maps.Copy(tables, before)
+	maps.Copy(tables, after)
+	for _, table := range slices.Sorted(maps.Keys(tables)) {
 		if before[table] != after[table] {
 			t.Errorf("%s changed table %s", request, table)
 		}
