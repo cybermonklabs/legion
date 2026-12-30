@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "clikit",
+    srcs = [
+        "completion.go",
+        "declaration.go",
+        "help.go",
+        "output.go",
+        "problem.go",
+        "program.go",
+        "settings.go",
+        "settings_prod.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/clikit",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@com_github_spf13_cobra//:cobra",
+        "@com_github_spf13_pflag//:pflag",
+    ],
+)
+
+go_test(
+    name = "clikit_test",
+    srcs = [
+        "completion_test.go",
+        "output_test.go",
+        "program_test.go",
+        "settings_prod_test.go",
+    ],
+    deps = [
+        ":clikit",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)

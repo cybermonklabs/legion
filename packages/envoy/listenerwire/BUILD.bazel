@@ -11,6 +11,7 @@ go_library(
         "listenerwire.go",
         "moveback_sender.go",
         "role_lane_exception.go",
+        "role_set.go",
         "session_access.go",
         "sessions_query.go",
         "stored_header_block.go",
