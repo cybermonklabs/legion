@@ -393,9 +393,9 @@ Dispatch carries it when that version's text is the approved text, or when every
 it is a reading inside a decision or an answered ask, an ask block attribute the server owns, or
 the write of Dispatch's decisions step. Dispatch then records the approval in the person's name at
 the new version, so request nothing for it. When an answer means text outside the block must
-change, rewrite that text and request approval again with a one-sentence `--summary` naming what
-changed since the earlier approval; the card shows that approval and a **Show diff** control that
-carries the detail.
+change, rewrite that text and request approval again with a `--summary` that says in short
+sentences what changed since the earlier approval, why, what it improves and what it costs; the
+card shows that approval and a **Show diff** control that carries the detail.
 
 ## Whose turn it is
 

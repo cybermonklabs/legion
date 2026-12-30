@@ -539,7 +539,7 @@ const APPROVAL_REQUEST_OPEN_BLOCKS = {
   remedy:
     "Do not request approval over an open block, even when a human asked for it. " +
     OPEN_BLOCK_ASK_THE_HUMAN +
-    " Their answer is held on the ask, not in the text: Dispatch records its state, and who answered and when, on the block's opening line, which settles into a version on its own about two seconds later and changes no word of the text, so once every block is answered, request approval of the latest version, after any version a line above says to wait for. When the answer changes design text outside the block, rewrite that text (never to restate the answer), then request approval once the human has agreed to every point in the new version, with a one-sentence --summary naming what changed since any earlier approval. " +
+    " Their answer is held on the ask, not in the text: Dispatch records its state, and who answered and when, on the block's opening line, which settles into a version on its own about two seconds later and changes no word of the text, so once every block is answered, request approval of the latest version, after any version a line above says to wait for. When the answer changes design text outside the block, rewrite that text (never to restate the answer), then request approval once the human has agreed to every point in the new version, with a --summary that says what changed since any earlier approval, why, what it improves and what it costs. " +
     OPEN_BLOCK_WAIVED +
     ", write their decision into the text with dispatch doc-edit, then request approval again once the human has agreed to every point in the new version. The call opens the request, or hands an open one back to the human.",
 } as const;

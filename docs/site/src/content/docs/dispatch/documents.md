@@ -263,7 +263,7 @@ same review. When you approved an earlier version of the document, the card puts
 `Approved at version N on <date> by <who>.` under the question, with a **Show diff** control that
 shows what changed between that version and the one you are asked to approve, with every ask
 block left out of both, so you read what changed outside the questions you already answered; the
-agent's summary names it in a sentence.
+agent's summary says what changed, why, what it improves and what it costs.
 
 An approval stands at the version it names. Except for a parent architect's approval, Dispatch
 carries it forward to a later version when that version restores the approved text or when every

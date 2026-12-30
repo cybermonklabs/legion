@@ -6,9 +6,12 @@ body: |-
   examples. It sets no word limit and needs no separate reader. It names the length limit of
   `dispatch ask` and sends a longer question to the spec. It now holds the sending facts, so
   `references/sending.md` is gone. The advice on a typed block stored as text links to the guide.
-  `dispatch-first`, `dispatch-writing-specs` and `dispatch-decision-support` send ask writing to
-  the guide. `dispatch-writing-specs` keeps the rules for a check's `ci_check`, `negative_control`
-  and `branches` fields in `references/check-fields.md`.
+  The writer searches earlier decisions before asking and does not list them in the ask.
+  `dispatch-writing-specs` sends ask writing to the guide, and keeps the rules for a check's
+  `ci_check`, `negative_control` and `branches` fields in `references/check-fields.md`.
+  The summary of a new approval request after an earlier approval says what changed, why, what it
+  improves and what it costs, in short sentences and no longer in one: the guide, the help of
+  `dispatch request-approval` and its refusal over an open ask block say so.
 time: 2026-12-29T04:48:25Z
 custom:
     Issue: INFRA-9603
