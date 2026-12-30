@@ -124,14 +124,13 @@
 --    claim. That removes the controller Sandbox of either earlier layout, the per-claim one and
 --    the one owning a `tree` template, both of which the census refuses.
 --
--- Before step 4, stop the earlier release's daemon, and keep it stopped through step 5. This is a
--- condition the procedure requires, added here, not recovered from the page. The new release's
--- census refuses before any store write, so that refusal holds nothing still: by this point the
--- operator has re-pinned the earlier release's image and its daemon runs and writes freely. On the
--- numbered branch, scale its Deployment to 0 after step 3 and wait for its pod to go, as (b) does;
--- on the copy branch it is already at 0 from (b) and stays there. Taken while that daemon runs, a
--- check can pass a second before it writes the Sandbox or claim row that the next boot refuses,
--- and the dump can hold a tree the cleanup was in the middle of.
+-- Before step 4, stop the earlier release's daemon, and keep it stopped through step 5. The new
+-- release's census refuses before any store write, so that refusal holds nothing still: by this
+-- point the operator has re-pinned the earlier release's image and its daemon runs and writes
+-- freely. On the numbered branch, scale its Deployment to 0 after step 3 and wait for its pod to
+-- go, as (b) does; on the copy branch it is already at 0 from (b) and stays there. Taken while
+-- that daemon runs, a check can pass a second before it writes the Sandbox or claim row that the
+-- next boot refuses, and the dump can hold a tree the cleanup was in the middle of.
 --
 -- 4. Check that nothing is left. `<project>` is legion.yaml's `project` lowercased with every
 --    non-alphanumeric character removed (claim.ProjectToken), the value of every Sandbox's
@@ -181,8 +180,7 @@
 --
 -- If you took the drain's file-backed copy branch, this rollback block does not apply: the claims
 -- the dump holds are suspended, not retired, which the block assumes throughout. Do not roll back
--- by it. Ask the Legion owner first. This warning is ours, added here, not recovered from either
--- page.
+-- by it. Ask the Legion owner first.
 --
 -- Rolling back below this migration restores the dump taken before the upgrade and re-pins the
 -- earlier release; work done under this release since the upgrade is not in the dump. Re-pinning

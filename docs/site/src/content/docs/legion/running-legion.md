@@ -2490,6 +2490,9 @@ These two commands read the records of an issue pod whose workspace no reader ca
 record a person's confirmation that its workspace may go.
 [A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read)
 says how to find such a pod.
+Before recording a confirmation, read `legion issue pod-release-records <KEY>` (below).
+Take the pod's uid from those records.
+Where you cannot show that the workspace may go, stop and ask the Legion owner.
 
 ```sh
 legion issue pod-release-records WIDGETS-12 --config legion.yaml --operator-token-file operator-token
@@ -2506,10 +2509,12 @@ answered ask.
 
 A second `POST` to the same daemon process, a dry run's included, answers the release that process ran and starts no other, so the command run again reads the release.
 
+Where a line of a left pod's claim does not end `queued (the next boot does not start it)`, stop and ask the Legion owner before you run the release again.
+
 Move nothing while such a pod stands, and recover it in this order:
 
 1. Restart the daemon on the configuration of the cluster that holds the pod.
-   The boot ends the release and starts each claim it stopped again in that cluster, except the claims the boot leaves stopped, as this section says above, and the left pod's claims stay queued, which no boot starts.
+   The boot ends the release and starts each claim it stopped again in that cluster, except the claims the boot leaves stopped, and the left pod's claims stay queued, which no boot starts.
    If the daemon already runs on another cluster's configuration, release the project there first, so that the restart leaves no pod behind in that cluster.
 
 2. For each claim of that pod (its line ends `queued (the next boot does not start it)`), run `legion claims retry --operator-token-file <file> --claim <token>`, which starts its role again in that pod, on its disk and on the session it kept, so it can push.
