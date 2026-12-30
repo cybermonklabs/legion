@@ -56,10 +56,10 @@ import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
 import messageRootBody from "../issue-page/threads/fixtures/message-root.json";
 import messagesInBody from "../issue-page/threads/fixtures/messages-in.json";
 import agentMessagesBody from "../issue-page/threads/fixtures/messages-none.json";
-import { threadEventsQuery } from "../issue-page/threads/thread-reads";
 import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
 import { issueThreadRow } from "./issue-thread-rows";
 import ThreadsTab from "./ThreadsTab";
+import { threadEventsQuery } from "./thread-events";
 import {
   entryRecord,
   issueAskThreadsQuery,

@@ -12,9 +12,9 @@ import type {
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isDecisionAsk } from "../inbox/ask-decision";
-import { writtenEntry } from "../issue-page/threads/thread-marks";
 import { isViewer } from "../refs/actor";
 import { buildIssuePath } from "../refs/page-routes";
+import { writtenEntry } from "./thread-events";
 
 export type IssueOfThreads = NonNullable<MyReplyRow["issue"]>;
 
