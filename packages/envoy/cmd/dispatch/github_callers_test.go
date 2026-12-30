@@ -68,6 +68,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		t.Fatalf("seed the running deploy run the job intake tracks: %v", err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
+		update delivery_settings set population_authors = array['octocat'];
 		insert into projects (key, name, default_assignee) values ('CALL', 'CALL', 'alice'), ('ARCH', 'ARCH', 'alice');
 		insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', '`+ciResultsRepo+`');
 		insert into project_repository_ids (project, repo, repository_id) values ('CALL', 'acme/deploy', 4242);

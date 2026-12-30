@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -1507,6 +1508,7 @@ type dispatchOptions struct {
 	OwnProcessGroup bool
 	Without         []string
 	HeldStderr      *os.File
+	Stderr          *os.File
 	// ListedSettingsOnly drops each DISPATCH_TEST_* setting of the start that the binary's
 	// `settings` does not list, for a launcher whose binary is or may be a production build (this
 	// tree's untagged build, or a release's), which refuses each such setting by name. A binary
@@ -1521,6 +1523,17 @@ func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
 
 func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settleDelay time.Duration) *dispatchProcess {
 	return startDispatchProcessWith(t, databaseURL, dispatchOptions{SettleDelay: settleDelay})
+}
+
+func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
+	t.Helper()
+	listed := storetest.OutsideTurn()
+	for _, line := range p.serverLines() {
+		opener, _ := line.Field("opener")
+		if line.Message == outsideTurnLine && !slices.Contains(listed, opener) {
+			t.Errorf("a server process of the test opened a transaction in %s and waited in it for an owner's lock: open it with store.Pool.BeginInTurn", opener)
+		}
+	}
 }
 
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
@@ -1541,6 +1554,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		webDist = home
 	}
 	cmd := exec.Command(binary)
+	if options.Stderr != nil {
+		cmd = exec.Command("/bin/sh", "-c", `exec 2>&3 3>&-; exec "$0"`, binary)
+		cmd.ExtraFiles = append(cmd.ExtraFiles, options.Stderr)
+	}
 	port := options.BindPort
 	var held *cmdtest.HeldPort
 	if port == 0 {
@@ -1620,10 +1637,17 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
+	process := &dispatchProcess{port: port, database: config.Database, databaseURL: databaseURL, budget: budget, earlierBuild: options.EarlierBuild}
+	t.Cleanup(func() {
+		if process.Process != nil {
+			process.requireListedOutsideTurn(t)
+		}
+	})
+	process.Process = cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
-	}), port: port, database: config.Database, databaseURL: databaseURL, budget: budget, earlierBuild: options.EarlierBuild}
+	})
+	return process
 }
 
 func (p *dispatchProcess) url(path string) string {
@@ -2037,7 +2061,8 @@ func (p *dispatchProcess) openEditorAs(t *testing.T, login, artifactID, want str
 }
 
 func (p *dispatchProcess) documentURL(artifactID string) string {
-	return "ws://127.0.0.1:" + strconv.Itoa(p.port) + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	query := schemapage.Query()
+	return "ws://127.0.0.1:" + strconv.Itoa(p.port) + "/ws/doc/" + artifactID + "?" + query
 }
 
 func markdown(editor *docstest.Peer) string {

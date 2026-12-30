@@ -103,12 +103,10 @@ func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-const DeployWrittenEventType = "deploy.written"
-
 func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, projects []string, deploys ...displaymodel.Deploy) ([]model.Event, error) {
 	written := make([]model.Event, 0, len(projects)*len(deploys))
 	for _, deploy := range deploys {
-		appended, err := broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: DeployWrittenEventType, Actor: deploy.RecordedBy, Payload: deploy})
+		appended, err := broker.AppendOnProjects(ctx, tx, projects, model.DeployWritten.New(model.Event{}, deploy.RecordedBy, deploy))
 		if err != nil {
 			return nil, fmt.Errorf("deploy %d: %w", deploy.ID, err)
 		}

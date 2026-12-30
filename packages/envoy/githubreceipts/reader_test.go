@@ -2,7 +2,9 @@ package githubreceipts
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -290,6 +292,62 @@ func TestNativeReceiptGraphQLClassificationRequiresPOST(t *testing.T) {
 			if result.Verdict != "PASS" || !result.Complete || len(result.Totals) != 1 ||
 				total.Lower != amount || total.Upper == nil || *total.Upper != amount || total.Attempts != 1 || total.Answered != 1 {
 				t.Fatalf("emitted method/path native total = %+v, result %+v", total, result)
+			}
+		})
+	}
+}
+
+func TestNativeReceiptCloseIsLastWhenAttemptsEndAfterIt(t *testing.T) {
+	for _, row := range []struct {
+		name, path string
+		answered   bool
+		err        error
+	}{
+		{name: "rest_answer", path: "/repos/acme/widgets"},
+		{name: "unanswered", path: "/repos/acme/widgets", err: context.Canceled},
+		{name: "graphql_answer_and_price", path: "/graphql"},
+		{name: "graphql_price", path: "/graphql", answered: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			m, membership, fixture := nativeFixture(t)
+			now := fixture[0].At
+			var out logtest.Buffer
+			stream := githubrate.NewReceiptStream(fixture[0].ProcessIdentity, slog.New(slog.NewJSONHandler(&out, nil)), func() time.Time { return now })
+			counter := githubrate.NewCounterWithClock(func() time.Time { return now })
+			counter.SetReceiptStream(stream)
+			counter.Register("invented-token", "101")
+			now = m.End.Add(time.Minute)
+			stream.Checkpoint()
+			ctx, price := counter.GraphQLReceipt(githubrate.WithCaller(t.Context(), m.Caller))
+			request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.invalid"+row.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Authorization", "Bearer invented-token")
+			_, err = counter.Transport("", nativeTransport(func(*http.Request) (*http.Response, error) {
+				now = now.Add(time.Second)
+				if !row.answered {
+					stream.Close()
+				}
+				if row.err != nil {
+					return nil, row.err
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+			})).RoundTrip(request)
+			if !errors.Is(err, row.err) {
+				t.Fatalf("round trip = %v, want %v", err, row.err)
+			}
+			stream.Close()
+			now = now.Add(time.Second)
+			price([]byte(`{"data":{"rateLimit":{"cost":7}}}`))
+
+			receipts := decodeNativeReceipts(t, []byte(out.String()))
+			if last := receipts[len(receipts)-1]; last.Kind != "close" || last.Open == nil || *last.Open != 1 {
+				t.Errorf("last receipt = %+v, want the close that counts its one open attempt", last)
+			}
+			result := ReadNativeCost(writeNativeCase(t, m, membership, append(receipts, fixture[13:]...)))
+			if result.Verdict != "PASS" || !result.Complete {
+				t.Errorf("an attempt that ended after the close spoiled the hour the checkpoint covered: %+v", result)
 			}
 		})
 	}

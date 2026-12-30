@@ -64,6 +64,10 @@ type Delivery struct {
 	Session string `json:"session"`
 }
 
+func (d Delivery) names(head, session string) bool {
+	return d.Event.Head == head && d.Session == session
+}
+
 type Record struct {
 	PullRequest
 	Base          string              `json:"base,omitempty"`
@@ -313,13 +317,15 @@ func (r *Record) queue(e Event, session string) bool {
 	if r.MovedTo != nil || slices.Contains(r.Delivered[e.Head], session) {
 		return false
 	}
-	for _, delivery := range r.Queued {
-		if delivery.Event.Head == e.Head && delivery.Session == session {
-			return false
-		}
+	if r.queues(e.Head, session) {
+		return false
 	}
 	r.Queued = append(r.Queued, Delivery{Event: e, Session: session})
 	return true
+}
+
+func (r *Record) queues(head, session string) bool {
+	return slices.ContainsFunc(r.Queued, func(d Delivery) bool { return d.names(head, session) })
 }
 
 func (r *Record) recordDelivery(head, session string) {
@@ -332,7 +338,7 @@ func (r *Record) recordDelivery(head, session string) {
 	if r.Standing != nil && r.Standing.Head == head && !slices.Contains(r.Reached, session) {
 		r.Reached = append(r.Reached, session)
 	}
-	r.Queued = slices.DeleteFunc(r.Queued, func(d Delivery) bool { return d.Event.Head == head && d.Session == session })
+	r.Queued = slices.DeleteFunc(r.Queued, func(d Delivery) bool { return d.names(head, session) })
 }
 
 func (r Record) CopyOwed(sessions []string) []string {

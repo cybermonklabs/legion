@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -589,8 +591,6 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 			answer, _ := rig.snippet(t, "alice", snippetRepository, snippetTagHead, "warm.go", 1, 0)
 			requireLines(t, answer, snippetTagHead, 1, 1)
 
-			joined := make(chan string, 20)
-			(*core.GitHubSnippetFilesJoinedForTest(api.ServerGithubSnippetsForTest(rig.served))) = func(key string) { joined <- key }
 			hold := make(chan struct{})
 			rig.github.mu.Lock()
 			rig.github.hold = hold
@@ -600,19 +600,26 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 				path     string
 				response *httptest.ResponseRecorder
 			}
-			answers := make(chan answered, 20)
+			readers, answers := make(chan uint64, 20), make(chan answered, 20)
 			for request := range 20 {
 				path := []string{"main.go", "other.go"}[request%2]
 				first := 1 + request/2
 				r := apitest.NewDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, ref, path, first, first+5), nil, "alice")
 				go func() {
+					readers <- goroutinetest.ID()
 					response := httptest.NewRecorder()
 					rig.handler.ServeHTTP(response, r)
 					answers <- answered{path: path, response: response}
 				}()
 			}
-			for range 18 {
-				testwait.Receive(t, "a request to wait on a read another request started", joined)
+			for range 20 {
+				reader := testwait.Receive(t, "a request to start", readers)
+				apitest.AwaitParked(t, "a request", reader, "select", "(*GitHubSnippetFiles).Shared", func() string {
+					if len(answers) > 0 {
+						return "a request was answered while GitHub held each file's read"
+					}
+					return ""
+				})
 			}
 			close(hold)
 			for range 20 {
@@ -624,5 +631,60 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 			}
 			requireQueries(t, rig.github, sent, 2, "the twenty requests")
 		})
+	}
+}
+
+func TestASnippetReadGoesOnWhenItsReaderLeaves(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetRig(t)
+	rig.privateProjectNaming(t, "VAULT", snippetRepository)
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	testcleanup.Add(t, release)
+	rig.github.mu.Lock()
+	rig.github.hold = hold
+	rig.github.mu.Unlock()
+	sent := rig.github.Sent()
+	ctx, leave := context.WithCancel(t.Context())
+	defer leave()
+	r := apitest.NewDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 20), nil, "alice").WithContext(ctx)
+	left := make(chan struct{})
+	go func() {
+		defer close(left)
+		rig.handler.ServeHTTP(httptest.NewRecorder(), r)
+	}()
+	testwait.Until(t, "the reader's request to reach GitHub (the GraphQL requests)", func() (int, bool) {
+		queries := rig.github.queries(sent)
+		return queries, queries == 1
+	})
+	leave()
+	testwait.Receive(t, "the reader that left to return while GitHub holds its read", left)
+	release()
+	answer, _ := rig.snippet(t, "alice", snippetRepository, snippetCommit, "main.go", 10, 20)
+	requireLines(t, answer, snippetCommit, 10, 20)
+	if queries := rig.github.queries(sent); queries != 1 {
+		t.Errorf("the reader that left and the next one asked GitHub %q, want one GraphQL request", rig.github.Since(sent))
+	}
+}
+
+func TestASnippetReadThatBeginsAfterAnotherKeptItsFileFetchesNothing(t *testing.T) {
+	t.Parallel()
+	want := core.GitHubSnippetFile{Commit: snippetCommit, Path: "main.go", Content: snippetLines(1)}
+	looks := 0
+	kept := func() (core.GitHubSnippetFile, bool, error) {
+		looks++
+		return want, looks > 1, nil
+	}
+	var fetches atomic.Int32
+	fetch := func(context.Context) (core.GitHubSnippetFile, error) {
+		fetches.Add(1)
+		return want, nil
+	}
+	file, err := new(core.GitHubSnippetFiles).Shared(t.Context(), "main.go", kept, func(core.GitHubSnippetFile, error) {}, fetch)
+	if err != nil || file != want {
+		t.Errorf("the late reader read %+v, %v; want the kept %+v", file, err, want)
+	}
+	if got := fetches.Load(); got != 0 {
+		t.Errorf("the late reader fetched the file %d times, want 0: it was kept when the reader's read began", got)
 	}
 }
