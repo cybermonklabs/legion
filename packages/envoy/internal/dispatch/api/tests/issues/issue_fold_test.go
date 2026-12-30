@@ -452,6 +452,7 @@ func TestAFoldRefusesATargetCreatedAfterItsFirstRead(t *testing.T) {
 }
 
 func TestAFoldRunAgainAfterADeadlockTakesATargetCreatedSinceItsFirstRun(t *testing.T) {
+	apitest.ExpectConflict(t)
 	rig := testserver.ChildStatusRig(t)
 	ctx := context.Background()
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
