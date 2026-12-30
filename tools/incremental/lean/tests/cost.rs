@@ -710,6 +710,10 @@ mod a_project_that_changes_while_lake_loads_it {
     }
 
     /// A directory of headers is one that the C compiler has by another path, so it skips it, and becomes another one.
+    ///
+    /// Red where the recorder decides, and known: the driver tells that two directories of `-I` are one by the device and
+    /// number of what each path leads to, and the record of that look says only that a directory is there. So the record
+    /// stays the same when `now` leads to another directory. It waits for the recorder to keep that identity.
     #[test]
     fn by_headers_that_were_there_twice() {
         let before = |project: &Project| symlink("one", project.0.join("now")).unwrap();
