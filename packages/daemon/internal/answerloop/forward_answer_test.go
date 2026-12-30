@@ -2,6 +2,7 @@ package answerloop
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -10,23 +11,57 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-type throughService struct {
-	Envoy
-	service *rolestandin.Service
+type forwarded struct {
+	topic, key string
+	payload    forwardPayload
 }
 
-func (e throughService) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
-	return e.service.Client().Publish(ctx, topic, message, payload, key)
+type roleService struct {
+	Envoy
+	mu     sync.Mutex
+	answer func(topic string) (notify.Published, error)
+	sent   []forwarded
+}
+
+func (s *roleService) Publish(_ context.Context, topic, _ string, payload any, key string) (notify.Published, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sent = append(s.sent, forwarded{topic: topic, key: key, payload: payload.(forwardPayload)})
+	return s.answer(topic)
+}
+
+func (s *roleService) answers(answer func(topic string) (notify.Published, error)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answer = answer
+}
+
+func (s *roleService) keys() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var keys []string
+	for _, f := range s.sent {
+		keys = append(keys, f.key)
+	}
+	return keys
+}
+
+func inWords(answer notify.RoleAnswer) func(string) (notify.Published, error) {
+	return answer.Published
+}
+
+func withCode(code int) func(string) (notify.Published, error) {
+	return func(topic string) (notify.Published, error) {
+		return notify.Published{}, notify.RoleServiceError(topic, code, "refused")
+	}
 }
 
 type onReceived struct {
@@ -44,14 +79,14 @@ func (s *onReceived) UpdateQuestion(ctx context.Context, q store.AnswerQuestion,
 
 type forwardRig struct {
 	*rig
-	service *rolestandin.Service
+	service *roleService
 	lane    struct {
 		sync.Mutex
 		events []workerevent.Event
 	}
 }
 
-func newForwardRig(t *testing.T, reply rolestandin.Reply) *forwardRig {
+func newForwardRig(t *testing.T, answer func(string) (notify.Published, error)) *forwardRig {
 	t.Helper()
 	r := &forwardRig{rig: newRig(t)}
 	r.st.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event workerevent.Event) error {
@@ -60,8 +95,8 @@ func newForwardRig(t *testing.T, reply rolestandin.Reply) *forwardRig {
 		r.lane.events = append(r.lane.events, event)
 		return nil
 	})
-	r.service = rolestandin.New(t, project, reply)
-	r.cfg.Envoy = throughService{r.cfg.Envoy, r.service}
+	r.service = &roleService{Envoy: r.cfg.Envoy, answer: answer}
+	r.cfg.Envoy = r.service
 	r.restart()
 	r.conversation("ses_tester", testerToken, 0)
 	r.gate.set(r.gate.running, "ses_tester", true)
@@ -88,43 +123,48 @@ func (r *forwardRig) passes() []passed {
 
 func (r *forwardRig) wantOneSend(when string) {
 	r.t.Helper()
-	if keys := r.service.Keys(); len(keys) != 1 {
+	if keys := r.service.keys(); len(keys) != 1 {
 		r.t.Fatalf("%s the question went out under %v, want one send", when, keys)
 	}
 }
 
 func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
-	delivered := rolestandin.Delivers("ses_tester", 0)
-	unavailable := rolestandin.Example("unavailable")
+	delivered := inWords(notify.RoleAnswer{Outcome: "delivered", Holder: "ses_tester", HolderState: "live"})
+	refused := func(reason, state string) func(string) (notify.Published, error) {
+		return inWords(notify.RoleAnswer{Outcome: "refused", Reason: reason, HolderState: state})
+	}
 	for _, tc := range []struct {
-		reply  rolestandin.Reply
+		name   string
+		answer func(string) (notify.Published, error)
 		newKey bool
 	}{
-		{rolestandin.Example("refused as unclaimed"), true},
-		{rolestandin.Lapsed("ses_deleted", native.HolderGone), true},
-		{rolestandin.Lapsed("ses_silent", native.HolderUnresponsive), true},
-		{rolestandin.Example("refused as forbidden_mode"), true},
-		{rolestandin.Example("refused as too_large"), true},
-		{rolestandin.Example("refused as forbidden_caller"), true},
-		{rolestandin.Example("refused as topic_not_in_project"), true},
-		{rolestandin.Example("refused as key_taken"), true},
-		{rolestandin.Example("refused for a reason that this build does not know"), true},
-		{rolestandin.Reply{Name: "the error 400", Code: 400}, true},
-		{rolestandin.Reply{Name: "the error 403", Code: 403}, true},
-		{rolestandin.Reply{Name: "the error 409", Code: 409}, true},
-		{rolestandin.Reply{Name: "the error 500", Code: 500}, false},
-		{unavailable, false},
-		{rolestandin.Example("unavailable while the message may be stored"), false},
-		{rolestandin.Reply{Name: "no answer", Silent: true}, false},
+		{"unclaimed", refused("unclaimed", ""), true},
+		{"a holder that is gone", refused("holder_lapsed", "gone"), true},
+		{"a holder that is unresponsive", refused("holder_lapsed", "unresponsive"), true},
+		{"forbidden_mode", refused("forbidden_mode", ""), true},
+		{"too_large", refused("too_large", ""), true},
+		{"forbidden_caller", refused(notify.FaultCaller, ""), true},
+		{"topic_not_in_project", refused(notify.FaultProject, ""), true},
+		{"key_taken", refused("key_taken", ""), true},
+		{"a reason that the daemon does not know", refused("moved_on", ""), true},
+		{"the error 400", withCode(400), true},
+		{"the error 403", withCode(403), true},
+		{"the error 409", withCode(409), true},
+		{"the error 500", withCode(500), false},
+		{"unavailable", inWords(notify.RoleAnswer{Outcome: "unavailable"}), false},
+		{"unavailable, maybe_stored", inWords(notify.RoleAnswer{Outcome: "unavailable", Reason: "maybe_stored"}), false},
+		{"no answer", func(string) (notify.Published, error) {
+			return notify.Published{}, errors.New("the role service did not answer")
+		}, false},
 	} {
-		t.Run(tc.reply.Name, func(t *testing.T) {
-			r := newForwardRig(t, tc.reply)
+		t.Run(tc.name, func(t *testing.T) {
+			r := newForwardRig(t, tc.answer)
 			if q := r.only(); q.State != store.QuestionForwarded || q.ForwardDelivered || len(r.told()) != 0 || r.answerCount() != 0 {
 				t.Fatalf("after the answer the question is %s, delivered %t, told %v, answered %d times; want it to wait", q.State, q.ForwardDelivered, r.told(), r.answerCount())
 			}
-			held := len(r.service.Keys())
+			held := len(r.service.keys())
 			r.restart()
-			r.service.Answers(delivered)
+			r.service.answers(delivered)
 			r.drain()
 			var want []string
 			for sends := range held + 1 {
@@ -133,7 +173,7 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 				}
 				want = append(want, record.AfterRefusals(record.AnswerKeyPrefix+r.only().ID, sends))
 			}
-			if keys := r.service.Keys(); held == 0 || !slices.Equal(keys, want) {
+			if keys := r.service.keys(); held == 0 || !slices.Equal(keys, want) {
 				t.Fatalf("the question went out under %v, want %v", keys, want)
 			}
 			if q := r.only(); !q.ForwardDelivered || !slices.Equal(r.told(), []string{"ses_tester"}) {
@@ -160,7 +200,7 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 		{"control: delivered to the holder that the daemon has seen", 6, []string{"ses_tester"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newForwardRig(t, unavailable)
+			r := newForwardRig(t, inWords(notify.RoleAnswer{Outcome: "unavailable"}))
 			logs := &testlog.Buffer{}
 			r.cfg.Log = slog.New(slog.NewTextHandler(logs, nil))
 			r.restart()
@@ -172,12 +212,12 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 				return epoch
 			}
 			epoch(`insert into role_epochs (role, epoch) values ($1, $2) returning epoch`, string(testerToken), int64(tc.seen))
-			r.service.Answers(rolestandin.Delivers("ses_tester", 6))
+			r.service.answers(inWords(notify.RoleAnswer{Outcome: "delivered", Holder: "ses_tester", HolderState: "live", Epoch: 6}))
 			r.drain()
-			sends := len(r.service.Keys())
+			sends := len(r.service.keys())
 			r.restart()
 			r.drain()
-			if again := len(r.service.Keys()); !r.only().ForwardDelivered || again != sends || sends != 2 {
+			if again := len(r.service.keys()); !r.only().ForwardDelivered || again != sends || sends != 2 {
 				t.Fatalf("the question is delivered: %t after %d sends and %d more, want it finished with the second", r.only().ForwardDelivered, sends, again-sends)
 			}
 			if told := r.told(); !slices.Equal(told, tc.told) {
@@ -193,7 +233,7 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 	}
 
 	t.Run("stored", func(t *testing.T) {
-		r := newForwardRig(t, rolestandin.Example("stored"))
+		r := newForwardRig(t, inWords(notify.RoleAnswer{Outcome: "stored"}))
 		r.gate.set(r.gate.running, "ses_tester", false)
 		r.restart()
 		r.drain()
@@ -206,7 +246,7 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 		}
 	})
 
-	ended := rolestandin.Example("ended as expired")
+	ended := inWords(notify.RoleAnswer{Outcome: "ended", Reason: "expired"})
 	wantPassedOn := func(r *forwardRig) {
 		r.t.Helper()
 		r.wantOneSend("after ended")
@@ -221,25 +261,28 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 	})
 
 	t.Run("ended while the agent runs, and the daemon stops before the question is passed on", func(t *testing.T) {
-		r := newForwardRig(t, unavailable)
+		r := newForwardRig(t, inWords(notify.RoleAnswer{Outcome: "unavailable"}))
 		r.cfg.Store = &failMark{Store: r.st, state: store.QuestionPassedOn}
 		r.restart()
-		r.service.Answers(ended)
+		r.service.answers(ended)
 		r.scheduleOnce()
-		sends := len(r.service.Keys())
+		sends := len(r.service.keys())
 		r.restart()
 		r.drain()
-		if again := len(r.service.Keys()); again != sends || r.only().State != store.QuestionPassedOn {
+		if again := len(r.service.keys()); again != sends || r.only().State != store.QuestionPassedOn {
 			t.Fatalf("after the restart the question went out %d times more and is %s, want it passed on with no send", again-sends, r.only().State)
 		}
 	})
 
 	t.Run("ended once the agent has stopped", func(t *testing.T) {
-		r := newForwardRig(t, unavailable)
-		r.service.Answers(ended)
-		r.service.OnAnswer(func(rolestandin.Reply) { r.gate.set(r.gate.running, "ses_tester", false) })
+		var r *forwardRig
+		r = newForwardRig(t, inWords(notify.RoleAnswer{Outcome: "unavailable"}))
+		r.service.answers(func(topic string) (notify.Published, error) {
+			r.gate.set(r.gate.running, "ses_tester", false)
+			return ended(topic)
+		})
 		r.drain()
-		if keys := r.service.Keys(); len(keys) != 2 || keys[0] != keys[1] {
+		if keys := r.service.keys(); len(keys) != 2 || keys[0] != keys[1] {
 			t.Fatalf("the question went out under %v, want once before the end and once with it", keys)
 		}
 		if q := r.only(); q.State != store.QuestionPosted || r.answerCount() != 1 || len(r.told()) != 0 {
@@ -248,17 +291,20 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 	})
 
 	t.Run("ended once the agent has stopped, and it runs again before the loop answers", func(t *testing.T) {
-		r := newForwardRig(t, unavailable)
+		var r *forwardRig
+		r = newForwardRig(t, inWords(notify.RoleAnswer{Outcome: "unavailable"}))
 		r.answer = func(answer.Request) (answer.Reply, error) {
 			t.Error("the loop answers for an agent that runs")
 			return answer.Reply{}, nil
 		}
-		r.service.Answers(ended)
-		r.service.OnAnswer(func(rolestandin.Reply) { r.gate.set(r.gate.running, "ses_tester", false) })
+		r.service.answers(func(topic string) (notify.Published, error) {
+			r.gate.set(r.gate.running, "ses_tester", false)
+			return ended(topic)
+		})
 		r.cfg.Store = &onReceived{Store: r.st, then: func() { r.gate.set(r.gate.running, "ses_tester", true) }}
 		r.restart()
 		r.drain()
-		if keys := r.service.Keys(); len(keys) != 2 {
+		if keys := r.service.keys(); len(keys) != 2 {
 			t.Fatalf("the question went out under %v, want no send after the one that ended", keys)
 		}
 		if q := r.only(); q.State != store.QuestionPassedOn || len(r.passes()) != 1 {
@@ -268,8 +314,8 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 
 	t.Run("no answer, and then a restart with the other setting", func(t *testing.T) {
 		for _, toService := range []bool{true, false} {
-			r := newForwardRig(t, unavailable)
-			fromService := r.service.Keys()
+			r := newForwardRig(t, inWords(notify.RoleAnswer{Outcome: "unavailable"}))
+			fromService := r.service.keys()
 			if toService {
 				r = &forwardRig{rig: newRig(t)}
 				r.busDown = true
@@ -277,10 +323,10 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 				r.gate.set(r.gate.running, "ses_tester", true)
 				r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
 				r.scheduleOnce()
-				r.service = rolestandin.New(t, project, delivered)
-				r.cfg.Envoy = throughService{r.cfg.Envoy, r.service}
+				r.service = &roleService{Envoy: r.cfg.Envoy, answer: delivered}
+				r.cfg.Envoy = r.service
 			} else {
-				r.cfg.Envoy = r.cfg.Envoy.(throughService).Envoy
+				r.cfg.Envoy = r.service.Envoy
 				r.holder = "ses_tester"
 			}
 			r.restart()
@@ -292,7 +338,7 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 				}
 			}
 			if toService {
-				fromService = r.service.Keys()
+				fromService = r.service.keys()
 			}
 			want := []string{record.AnswerKeyPrefix + r.only().ID}
 			if !slices.Equal(onListener, want) || !slices.Equal(fromService, want) || !r.only().ForwardDelivered {

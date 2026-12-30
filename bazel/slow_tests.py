@@ -4,9 +4,9 @@
 `slow_tests.py cases [--bep FILE] [--exceptions FILE] DIR...` reads every test.xml under each DIR
 (a bazel-testlogs tree, or ci's collected test-reports and failed-tests) and refuses each Go or Bun
 case that took more than 60 s and that the exceptions file does not name, and each listed case that
-took more than the seconds its row gives. With --bep, Bazel's build event file says which attempts
-ran, which came from the cache and which tests never started. Each case counts once per target, at
-its slowest report. Exit status:
+took more than the seconds its row gives. With --bep, Bazel's build event file identifies cached
+results and targets with a summary but no test result. Each case counts once per target, at its
+slowest report. Exit status:
   0  every case it timed took 60 s or less, or no more than its row gives;
   1  it refused a case (the case is named);
   2  it refused nothing, but could not read everything it had to: a test.xml that does not parse,
@@ -25,7 +25,8 @@ of a --test_timeout value as written in .bazelrc or a workflow; a new or changed
 --bazelrc; a new test target above 60 s; a row added to the exceptions file; a row that names a
 _shard_<n> part; and a raise of a row's seconds. The one row a change may add is a move: it names,
 in its note, the row or target it replaces, which the same change removes, and each removed row has
-one destination, with no more seconds than the row it replaces.
+one destination, with no more seconds than the row it replaces. The row of a new target covers its
+_shard_<n> parts too, one for each further target above 60 s that the same change removes or cuts.
 The static check also accepts the exact native Envoy refill declaration under its shared
 budget exception. That exception requires no row in this file.
 """
@@ -248,7 +249,7 @@ def found_reports(dirs, bep=None):
 
 
 def read_bep(path):
-    """({target path: {label, keys, cached, results, final}}, [never started], whether the file holds
+    """({target path: {label, keys, cached, results, final}}, [labels without results], whether the file holds
     Bazel's last event). keys counts the results of each (run, shard, attempt), one per configuration,
     and cached those from the cache; results holds each result's attempt, configuration, whether it
     wrote a test.xml, status and time; final maps each configuration to the target's summary status."""
@@ -293,8 +294,8 @@ def read_bep(path):
         raise ValueError(f"{path} holds no build event")
     for entry in attempts.values():
         entry["final"] = summaries.get(entry["label"], {})
-    started = {entry["label"] for entry in attempts.values()}
-    return attempts, sorted(set(summaries) - started), last
+    with_results = {entry["label"] for entry in attempts.values()}
+    return attempts, sorted(set(summaries) - with_results), last
 
 
 def within(path, target):
@@ -334,7 +335,7 @@ def judge(dirs, rows, bep=None):
     for (label, _), limit in limits.items():
         lowest[label] = min(lowest[label], limit)
     reports, bare = found_reports(dirs, bep)
-    attempts, never, complete = read_bep(bep) if bep else ({}, [], True)
+    attempts, without_results, complete = read_bep(bep) if bep else ({}, [], True)
     refused, unreadable, kinds = [], [], defaultdict(int)
     timed = over = unknown = target_timed = cached_targets = failed_named = 0
     if not complete:
@@ -506,8 +507,9 @@ def judge(dirs, rows, bep=None):
         print(f"{annotate}slow test case: {line}")
     for line in unreadable:
         print(f"{annotate}slow tests UNREADABLE: {line}")
-    if never:
-        print(f"slow tests: {len(never)} test(s) never started, so none is judged: {', '.join(never[:10])}")
+    if without_results:
+        print(f"slow tests: {len(without_results)} target(s) without a test result, not judged: "
+              f"{', '.join(without_results[:10])}")
     print(f"slow tests: timed {timed} cases in {sum(kinds.values())} test.xml of {len(reports)} targets "
           f"(Go {kinds['go']}, Bun {kinds['bun']}, other runners' {kinds['other']}; not timed: Bazel's own {kinds['bazel']}); "
           f"{over} over {LIMIT} s, {len(refused)} refused, {len(unreadable)} unreadable, "
@@ -748,8 +750,16 @@ def check(graph, base_graph, head=None, base=None):
         elif base_rows[source][0] is None or seconds > base_rows[source][0]:
             problems.append(f"{EXCEPTIONS}: {label} {case} moves with {seconds} s, above the limit of "
                             f"{' '.join(source)}")
+    added = {label for label, case in rows.keys() - base_rows.keys() if case == TARGET}
+    freed = sum(above(budget) and not (label in now and above(now[label]))
+                for label, budget in before.items() if label != NATIVE_REFILL) - len(added)
     for label in sorted(now.keys() - before.keys()):
-        if above(now[label]) and ((label, TARGET) not in rows or (label, TARGET) in base_rows):
+        if not above(now[label]) or label in added:
+            continue
+        whole = unshard(label)
+        if whole in added and now.get(whole) == now[label] and freed > 0:
+            freed -= 1
+        else:
             size, timeout, limit = now[label]
             problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s): make it "
                             f'size = "small" with timeout "short", or move a test\'s limit in {EXCEPTIONS}')

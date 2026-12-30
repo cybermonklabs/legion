@@ -1,0 +1,10 @@
+{"id":{"progress":{}},"children":[{"fetch":{"downloader":"HTTP","url":"https://example.invalid/archive.tar.gz"}}],"progress":{}}
+{"id":{"fetch":{"downloader":"HTTP","url":"https://example.invalid/archive.tar.gz"}},"fetch":{"success":true}}
+{"id":{"started":{}},"children":[{"progress":{}},{"buildFinished":{}}],"started":{"command":"test"}}
+{"id":{"configuration":{"id":"fixture-config"}},"configuration":{}}
+{"id":{"targetConfigured":{"label":"//:check_ci_workflow_steps"}},"children":[{"targetCompleted":{"label":"//:check_ci_workflow_steps","configuration":{"id":"fixture-config"}}}],"configured":{"testSize":"SMALL"}}
+{"id":{"targetCompleted":{"label":"//:check_ci_workflow_steps","configuration":{"id":"fixture-config"}}},"children":[{"testResult":{"label":"//:check_ci_workflow_steps","run":1,"shard":1,"attempt":1,"configuration":{"id":"fixture-config"}}},{"testSummary":{"label":"//:check_ci_workflow_steps","configuration":{"id":"fixture-config"}}}],"completed":{"success":true}}
+{"id":{"testResult":{"label":"//:check_ci_workflow_steps","run":1,"shard":1,"attempt":1,"configuration":{"id":"fixture-config"}}},"testResult":{"status":"PASSED"}}
+{"id":{"testSummary":{"label":"//:check_ci_workflow_steps","configuration":{"id":"fixture-config"}}},"testSummary":{"overallStatus":"PASSED","runCount":1,"attemptCount":1,"totalRunCount":1}}
+{"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"overallSuccess":true,"exitCode":{"name":"SUCCESS"}}}
+{"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}

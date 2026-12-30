@@ -28,7 +28,7 @@ func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL string, credentia
 }
 
 func (p plan) roleHolder(envoyURL string, pool *store.Pool, log *slog.Logger) func(ctx context.Context, role string) (notify.Holder, error) {
-	if envoyURL == "" && p.roleService == nil {
+	if envoyURL == "" && p.roleSide == nil {
 		return nil
 	}
 	return p.roles(envoyURL, pool, log).RoleHolder

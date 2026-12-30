@@ -71,6 +71,7 @@ type Config struct {
 	OmpInvocation           string
 	OmpLaunchPrefix         []string
 	ProviderKeys            []ProviderKey
+	ModelKeyCommand         string
 	InstructionsPath        string
 	instructionsUnshaped    bool
 	PlanGuidancePath        string
@@ -133,10 +134,8 @@ type Config struct {
 	LeakCheck                   leakguard.Setting
 	ConsumerNames               consumernames.Mode
 	ScopedNATSIntake            bool
-	// RoleService says that the Envoy role service, and not the listener, serves the daemon's role messages.
-	RoleService bool
-	Hooks       []Hook
-	Warnings    []string
+	Hooks                       []Hook
+	Warnings                    []string
 }
 
 // APITLSRequested treats a partial pair as TLS so the daemon cannot fall back to plaintext.
@@ -216,6 +215,7 @@ type fileConfig struct {
 	OmpInvocation    *string
 	OmpLaunchPrefix  []string
 	ProviderKeys     []ProviderKey
+	ModelKeyCommand  *string
 	Instructions     *string
 	PlanGuidance     *string
 	WorkerStreamPort *int
@@ -249,7 +249,6 @@ type fileConfig struct {
 	Controller                  *string
 	ConsumerNames               *string
 	ScopedNATSIntake            *bool
-	RoleService                 *bool
 	ControllerP0                *bool
 	Capabilities                *Capabilities
 	Durations                   map[string]int
@@ -707,6 +706,23 @@ func readLaunchPrefix(value *yaml.Node, key string) ([]string, error) {
 	return prefix, nil
 }
 
+func readKeyCommand(value *yaml.Node, key string) (*string, error) {
+	command, err := readNonEmptyString(value, key)
+	if err != nil {
+		return nil, err
+	}
+	if command == nil {
+		return nil, fmt.Errorf("%s must not be empty", key)
+	}
+	if value.Tag != "!!str" {
+		return nil, fmt.Errorf("%s must be a string", key)
+	}
+	if words := strings.Fields(*command); len(words) == 1 && !filepath.IsAbs(words[0]) && !pathShape(words[0]) {
+		return nil, fmt.Errorf("%s must be the command that prints the credential, never the credential itself: write a command such as cat /path/to/key, or a program's absolute path, or name the key in provider_keys", key)
+	}
+	return command, nil
+}
+
 var envVarName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 const envNameRule = "must be an environment variable name (letters, digits, and underscores, not starting with a digit)"
@@ -1087,14 +1103,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if file.ScopedNATSIntake != nil {
 		cfg.ScopedNATSIntake = *file.ScopedNATSIntake
 	}
-	if cfg.RoleService = file.RoleService != nil && *file.RoleService; cfg.RoleService {
-		if cfg.DispatchURL == "" {
-			return Config{}, errors.New("role_service: true needs dispatch_url: the daemon reaches the role service over the NATS connection of its workflow")
-		}
-		if !cfg.ScopedNATSIntake {
-			return Config{}, errors.New("role_service: true needs scoped_nats_intake: true: only a daemon/-/- entry of the auth service gives a daemon its rights to the role service, and such a daemon reads its consumers by that setting")
-		}
-	}
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
 		return Config{}, err
 	}
@@ -1223,6 +1231,9 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	}
 	cfg.OmpLaunchPrefix = file.OmpLaunchPrefix
 	cfg.ProviderKeys = file.ProviderKeys
+	if file.ModelKeyCommand != nil {
+		cfg.ModelKeyCommand = *file.ModelKeyCommand
+	}
 	if file.Instructions != nil {
 		cfg.InstructionsPath = underConfig(*file.Instructions, configDir)
 		cfg.instructionsUnshaped = !pathShape(*file.Instructions)

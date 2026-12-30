@@ -78,13 +78,6 @@ type ClosedChildCheckNotice struct {
 	Proof ClosedChildNoticeProof `json:"closed_child"`
 }
 
-// StoredNotice is what a row of the kind notice stores. Each pointer beside Notice marks a payload
-// type of its own, which another executor sends.
-type StoredNotice struct {
-	Notice
-	Proof *ClosedChildNoticeProof `json:"closed_child,omitempty"`
-}
-
 func (n Notice) validateObligation() error {
 	if err := n.Obligation.validate(); err != nil {
 		return err

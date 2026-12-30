@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, describe, expect, jest, test } from "bun:test";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { recordTimers } from "@legion/test-fixtures/timer-record";
+import { until } from "@legion/test-fixtures/wait";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
 import { connect } from "@nats-io/transport-node";
+import { natsFailureReason } from "../errors";
 import {
   BROKER_REDIAL_CAP_MS,
   BROKER_REDIAL_FIRST_MS,
@@ -22,6 +25,7 @@ import {
   type BrokerNatsCredential,
   brokerNatsCredential,
   followNatsCredential,
+  keepNatsCredential,
   type NatsAdmissions,
 } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
@@ -753,48 +757,180 @@ describe("broker-token sessions a hub refuses three times each and then admits, 
 });
 
 describe("a broker-token session's first dials refused by its hub", () => {
-  test("drop the token at its second refusal and present the next one, once for the session across passes", async () => {
-    const hub = startAuthHub();
-    hub.refuseAndDrop();
+  for (const [token, pathProblem, listDiffers, said] of [
+    ["the token", "", "", "Authorization Violation"],
+    [
+      "the token of another list",
+      "another_list",
+      "projects access",
+      "Authorization Violation: another connection of this session holds another list of projects, which differs in: projects, access",
+    ],
+    [
+      "the token of another list, whose parts are not known",
+      "another_list",
+      "words\nof a newer broker",
+      "Authorization Violation: another connection of this session holds another list of projects",
+    ],
+  ] as const) {
+    test(`drop ${token} at its second refusal and present the next one, once for the session until the hub admits it`, async () => {
+      const hub = startAuthHub();
+      hub.refuseAndDrop();
+      const broker = stubBroker(600);
+      Object.assign(broker.state, { pathProblem, listDiffers });
+      const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_first_dial");
+      await credential.ready();
+      const presenting = { kind: "broker", broker: credential } as const;
+      const failures: unknown[] = [];
+      const pass = (dials: number) => {
+        let began = 0;
+        return connectNats(
+          (options) => {
+            began += 1;
+            return connect(options);
+          },
+          natsConnectionOptions({ servers: [hub.url], name: "first-dial", credential: presenting }),
+          { ...NATS_DIAL_PLAN, budgetMs: Number.POSITIVE_INFINITY },
+          {
+            credential: presenting,
+            random: () => 0,
+            delay: () => credential.ready(),
+            stopped: () => began >= dials,
+            onRetry: (error) => failures.push(error),
+          }
+        );
+      };
+      const refusedPass = async (dials: number) => {
+        const error = await pass(dials).then(
+          () => undefined,
+          (failed: unknown) => failed
+        );
+        failures.push(error);
+        const refused = error as { name?: unknown; message?: unknown } | undefined;
+        return [refused?.name, refused?.message];
+      };
+      let connection: NatsConnection | undefined;
+      try {
+        const first = await refusedPass(5);
+        const second = await refusedPass(3);
+        hub.admit();
+        connection = await pass(1);
+        const trace = JSON.stringify(hub.answered);
+        expect(first, trace).toEqual(["AuthorizationError", said]);
+        expect(second, trace).toEqual(["AuthorizationError", said]);
+        expect(
+          hub.answered.map((one) => one.token),
+          trace
+        ).toEqual([1, 1, 2, 2, 2, 2, 2, 2, 2]);
+        expect(broker.state.minted.length, trace).toBe(2);
+        expect(failures.map(natsFailureReason)).toEqual(Array.from({ length: 8 }, () => said));
+      } finally {
+        await connection?.close();
+        hub.stop();
+      }
+    });
+  }
+
+  async function roundsRefused(servers: readonly string[], rounds: number) {
     const broker = stubBroker(600);
-    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_first_dial");
+    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_two_servers");
     await credential.ready();
     const presenting = { kind: "broker", broker: credential } as const;
-    const pass = async (dials: number) => {
-      let began = 0;
-      const error = await connectNats(
-        (options) => {
-          began += 1;
-          return connect(options);
+    const waits: number[] = [];
+    const dropped: unknown[] = [];
+    let began = 0;
+    await connectNats(
+      (options) => {
+        began += 1;
+        return connect(options);
+      },
+      {
+        ...natsConnectionOptions({ servers, name: "two-servers", credential: presenting }),
+        noRandomize: true,
+      },
+      { ...NATS_DIAL_PLAN, budgetMs: Number.POSITIVE_INFINITY },
+      {
+        credential: presenting,
+        random: () => 0,
+        delay: (ms) => {
+          waits.push(ms);
+          return credential.ready();
         },
-        natsConnectionOptions({ servers: [hub.url], name: "first-dial", credential: presenting }),
-        { ...NATS_DIAL_PLAN, budgetMs: Number.POSITIVE_INFINITY },
-        {
-          credential: presenting,
-          random: () => 0,
-          delay: () => credential.ready(),
-          stopped: () => began >= dials,
-        }
-      ).then(
-        () => undefined,
-        (failed: unknown) => failed
-      );
-      const refused = error as { name?: unknown; message?: unknown } | undefined;
-      return [refused?.name, refused?.message];
-    };
+        stopped: () => began >= rounds,
+        onTokenDropped: (error, round) => dropped.push([round, error]),
+      }
+    ).catch(() => undefined);
+    return { waits, dropped };
+  }
+
+  const tokensAt = (hub: AuthHub) => hub.answered.map((one) => one.token);
+
+  test.each([
+    ["before", (hub: string, down: string) => [hub, down]],
+    ["after", (hub: string, down: string) => [down, hub]],
+  ] as const)("count a hub's refusal, listed %s a server that is down", async (_where, listed) => {
+    const hub = startAuthHub();
+    hub.refuseAndDrop();
+    const down = `nats://${new URL(refusingOrigin()).host}`;
     try {
-      const first = await pass(5);
-      const second = await pass(3);
-      const trace = JSON.stringify(hub.answered);
-      expect(first, trace).toEqual(["AuthorizationError", "Authorization Violation"]);
-      expect(second, trace).toEqual(["AuthorizationError", "Authorization Violation"]);
-      expect(
-        hub.answered.map((one) => one.token),
-        trace
-      ).toEqual([1, 1, 2, 2, 2, 2, 2, 2]);
-      expect(broker.state.minted.length, trace).toBe(2);
+      const run = await roundsRefused(listed(hub.url, down), 3);
+      expect(tokensAt(hub)).toEqual([1, 1, 2]);
+      expect(run.waits).toEqual([2_000, 4_000]);
+      expect(run.dropped).toEqual([
+        [2, expect.objectContaining({ message: "Authorization Violation" })],
+      ]);
     } finally {
       hub.stop();
     }
-  }, 30_000);
+  });
+
+  test("count each of two hubs that refuse in one round, and wait once for the round", async () => {
+    const hubs = [startAuthHub(), startAuthHub()] as const;
+    for (const hub of hubs) hub.refuseAndDrop();
+    try {
+      const run = await roundsRefused(
+        hubs.map((hub) => hub.url),
+        3
+      );
+      expect(hubs.map(tokensAt)).toEqual([
+        [1, 2, 2],
+        [1, 2, 2],
+      ]);
+      expect(run.waits).toEqual([2_000, 4_000]);
+      expect(run.dropped).toEqual([
+        [1, expect.objectContaining({ message: "Authorization Violation" })],
+      ]);
+    } finally {
+      for (const hub of hubs) hub.stop();
+    }
+  });
+
+  test("a refusal after the admission counts once, for the keeper, and the token stays", async () => {
+    const hub = startAuthHub();
+    const broker = stubBroker(600);
+    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_kept");
+    await credential.ready();
+    const presenting = { kind: "broker", broker: credential } as const;
+    const connection = await connectNats(
+      connect,
+      {
+        ...natsConnectionOptions({ servers: [hub.url], name: "kept", credential: presenting }),
+        reconnectDelayHandler: () => 200,
+      },
+      NATS_DIAL_PLAN,
+      { credential: presenting }
+    );
+    const stop = keepNatsCredential(connection, credential, () => {});
+    try {
+      hub.refuseAndDrop();
+      await until("the hub's refusal", () => hub.answered.length === 2);
+      hub.admit();
+      await until("the next admission", () => credential.admissions().count === 2);
+      expect(tokensAt(hub)).toEqual([1, 1, 1]);
+      expect(broker.state.minted).toHaveLength(1);
+    } finally {
+      stop();
+      await connection.close();
+      hub.stop();
+    }
+  });
 });

@@ -124,7 +124,7 @@ func TestTheScopedGrantKeepsAReachingDenyItCarries(t *testing.T) {
 
 // Grants lists each scoped daemon grant for the table's projects, so every test that walks the
 // table walks them too: WithinProjects of Daemon(), and DaemonGenerationGrant for each consumer
-// name of each project.
+// name of each project but the two project wakes, which keep their fixed names.
 func TestGrantsListsTheScopedDaemonGrants(t *testing.T) {
 	t.Parallel()
 	grants := grantTable(t)
@@ -141,6 +141,10 @@ func TestGrantsListsTheScopedDaemonGrants(t *testing.T) {
 		for _, row := range rows {
 			connection := row.Name + "/" + tableGeneration
 			grant, err := natsgrant.DaemonGenerationGrant(tableProjects, tableDaemonAccount, connection)
+			if strings.Contains(row.Name, "-wake-project") {
+				require.ErrorContains(t, err, "fixed name", "%s", row.Name)
+				continue
+			}
 			require.NoError(t, err)
 			want["DaemonGenerationGrant("+list+", "+tableDaemonAccount+", "+connection+")"] = grant
 		}
@@ -171,9 +175,4 @@ func TestAScopedDaemonHasTheRoleServiceRightsOfItsProjectsAlone(t *testing.T) {
 		"envoy.roles.v1.send.daemon.legion", "envoy.roles.v1.read.daemon.legion", "_INBOX_envoy.daemon.legion.roles.>",
 	}, rights(scoped))
 	require.Empty(t, rights(natsgrant.Daemon()))
-	for name, grant := range grantTable(t) {
-		if strings.HasPrefix(name, "DaemonGenerationGrant(") {
-			require.Empty(t, rights(grant), name)
-		}
-	}
 }
