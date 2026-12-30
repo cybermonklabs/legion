@@ -191,6 +191,11 @@ func parityRowEdgeDropped(t *testing.T) {
 		}
 		delete(fullFields, field)
 	}
+	if firstReply.UpdatedAt >= fullReply.UpdatedAt || string(heartbeatFields["updated_at"]) != fmt.Sprint(firstReply.UpdatedAt) {
+		t.Fatalf("the row was written at %d by the first registration, answered at %s by the heartbeat and at %d by the second full registration; want the heartbeat to write nothing, and the full one to clear the mark of a scope that the record now holds",
+			firstReply.UpdatedAt, heartbeatFields["updated_at"], fullReply.UpdatedAt)
+	}
+	fullFields["updated_at"] = heartbeatFields["updated_at"]
 	for i, fields := range []map[string]json.RawMessage{heartbeatFields, fullFields} {
 		body, err := json.Marshal(fields)
 		if err != nil {

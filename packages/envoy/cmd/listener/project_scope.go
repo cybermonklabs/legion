@@ -131,7 +131,14 @@ func (s *edgeScope) hidesNamed(sessions *session.SessionRegistry, known *session
 		return false, nil
 	}
 	scopes, held, err := sessionScopes(sessions, known, sessionID, entry, copiedRecord(known))
-	return err == nil && (!held || slices.ContainsFunc(scopes, func(scope sessionScope) bool { return !s.serves(scope.projects) })), err
+	if err != nil {
+		return false, err
+	}
+	hidden := !held || slices.ContainsFunc(scopes, func(scope sessionScope) bool { return !s.serves(scope.projects) })
+	if hidden && knownUnread(known) {
+		return false, errSessionUnjudged
+	}
+	return hidden, nil
 }
 
 func (s *edgeScope) showsConfirmed(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) (bool, error) {
