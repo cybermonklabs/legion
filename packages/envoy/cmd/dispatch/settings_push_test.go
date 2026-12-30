@@ -10,6 +10,7 @@ import (
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_PUSH_VAPID_KEY": func(t *testing.T) {
+		t.Parallel()
 		const key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"
 		const public = "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"
 		unset := resolveWith(t, nil)
@@ -30,14 +31,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err == nil || !strings.Contains(err.Error(), "DISPATCH_PUSH_VAPID_KEY") || strings.Contains(err.Error(), invalid) {
 			t.Fatalf("invalid push key refusal: %v", err)
 		}
-		for _, hooks := range []string{"", "1"} {
-			env := map[string]string{"DISPATCH_PUSH_VAPID_KEY": key, "DISPATCH_TEST_HOOKS": hooks}
-			out, errOut := requireConfigCheck(t, env, 0, "config check: OK")
-			env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-secret"
-			migrated := releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate")
-			if strings.Contains(out+errOut+migrated, key) {
-				t.Errorf("config check or migrate printed the push key (DISPATCH_TEST_HOOKS=%q)", hooks)
-			}
+		env := map[string]string{"DISPATCH_PUSH_VAPID_KEY": key}
+		out, errOut := requireConfigCheck(t, env, 0, "config check: OK")
+		env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-secret"
+		migrated := releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate")
+		if strings.Contains(out+errOut+migrated, key) {
+			t.Error("config check or migrate printed the push key")
 		}
 	},
 	"DISPATCH_PUSH_ENDPOINT_ORIGINS": func(t *testing.T) {

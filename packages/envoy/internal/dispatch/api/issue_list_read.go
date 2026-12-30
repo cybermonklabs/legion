@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -25,7 +26,7 @@ type issueListRead struct {
 }
 
 func (s *server) takeIssueListRead(ctx context.Context) (context.Context, *issueListRead, error) {
-	conn, err := s.deps.Store.Pool.Acquire(ctx)
+	conn, err := s.Deps.Store.Pool.Acquire(ctx)
 	if err != nil {
 		return ctx, nil, err
 	}
@@ -35,7 +36,7 @@ func (s *server) takeIssueListRead(ctx context.Context) (context.Context, *issue
 
 func (read *issueListRead) begin(ctx context.Context, queue func(batch *pgx.Batch)) error {
 	batch := &pgx.Batch{}
-	batch.BeginTx(readOneSnapshot)
+	batch.BeginTx(core.ReadOneSnapshot)
 	queue(batch)
 	results := read.conn.SendBatch(ctx, batch)
 	err := results.Close()
@@ -72,7 +73,7 @@ func (s *server) readIssuePageByKeys(ctx context.Context, query string, argument
 	defer read.release(ctx)
 	var keys []string
 	if err := read.begin(ctx, func(batch *pgx.Batch) {
-		store.QueueExec(batch, "set the limits of an issue page's transaction", plainReadSettings+", "+preferIndexReads)
+		store.QueueExec(batch, "set the limits of an issue page's transaction", core.PlainReadSettings+", "+preferIndexReads)
 		queueIssueKeys(batch, &keys, query, arguments...)
 	}); err != nil {
 		return nil, err

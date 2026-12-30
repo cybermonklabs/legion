@@ -21,6 +21,7 @@ import {
 import { openBoardPages } from "./board-seed";
 import { row } from "./dismissed-view";
 import { listOf, listTrigger, pickFromList } from "./filters";
+import { handOnPerson } from "./hand-on";
 import {
   afterPress,
   captureControl,
@@ -506,10 +507,10 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       await more.press("Enter");
       await page.getByRole("menuitem", { name: "Hand this question to…" }).press("Enter");
       const people = page.getByRole("dialog", { name: "Hand this question to" });
-      const search = people.getByRole("textbox", { name: "Hand this question to" });
+      const search = people.getByRole("combobox", { name: "Search people" });
       await expect(search).toBeFocused();
       await search.pressSequentially("bob");
-      await expect(people.getByRole("button", { name: /^bob(?: · assignee)?$/ })).toHaveCount(1);
+      await expect(handOnPerson(people, "bob")).toHaveCount(1);
       const held = await holdRequests(page, "PUT", new RegExp(`/api/v1/asks/${ask.id}/asked-of$`));
       try {
         await page.keyboard.press("Enter");

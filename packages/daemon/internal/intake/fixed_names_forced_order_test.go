@@ -135,13 +135,14 @@ func collide(t *testing.T, where topology, order collisionOrder) collision {
 		url     string
 		servers []*testnatsinprocess.Server
 		restart func()
+		cluster *testnatsinprocess.Cluster
 	)
 	if where.servers == 0 {
 		server, serverURL := testnats.StartInProcess(t)
 		url, servers = serverURL, []*testnatsinprocess.Server{server}
 		restart = func() { server.Stop(t); server.Start(t) }
 	} else {
-		cluster := testnatsinprocess.StartCluster(t, where.servers)
+		cluster = testnatsinprocess.StartCluster(t, where.servers)
 		url, servers = cluster.URL(), cluster.Servers
 		restart = func() {
 			for _, server := range cluster.Servers {
@@ -158,7 +159,7 @@ func collide(t *testing.T, where topology, order collisionOrder) collision {
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, Replicas: max(where.replicas, 1)})
 	pool := migratedPool(t)
 	spec := consumerSpec(&lockedBuffer{})
-	wake := WakeConsumerName(spec.Project)
+	wake := wakeConsumerName(spec.Project)
 	ctx := context.Background()
 
 	clustered := where.servers > 0
@@ -240,6 +241,9 @@ func collide(t *testing.T, where topology, order collisionOrder) collision {
 	}
 	if where.replicas > 1 {
 		leadOn(t, restarted.Conn(), after, selected, target.Name())
+		cluster.AwaitPullsReach(t, notificationStream, selected, target.Name(), func() (string, error) { return consumerLeader(after, selected) })
+	} else if clustered {
+		cluster.AwaitPullsReach(t, notificationStream, selected, copyOf(t, servers, after, selected, where.replicas).Name(), nil)
 	}
 	result.delivered = fetchSeqs(t, after, selected)
 	return result
@@ -348,17 +352,27 @@ func leadOn(t *testing.T, conn *nats.Conn, stream jetstream.Stream, name, server
 	subject := "$JS.API.CONSUMER.LEADER.STEPDOWN." + notificationStream + "." + name
 	body := []byte(`{"placement":{"preferred":"` + server + `"}}`)
 	testwait.Eventually(t, name+" led by "+server, func() bool {
-		consumer, err := stream.Consumer(context.Background(), name)
+		leader, err := consumerLeader(stream, name)
 		if err != nil {
 			return false
 		}
-		info := consumer.CachedInfo()
-		if info.Cluster != nil && info.Cluster.Leader == server {
+		if leader == server {
 			return true
 		}
 		_, _ = conn.Request(subject, body, 2*time.Second)
 		return false
 	})
+}
+
+func consumerLeader(stream jetstream.Stream, name string) (string, error) {
+	consumer, err := stream.Consumer(context.Background(), name)
+	if err != nil {
+		return "", err
+	}
+	if info := consumer.CachedInfo(); info.Cluster != nil {
+		return info.Cluster.Leader, nil
+	}
+	return "", nil
 }
 
 // If this test fails because it is brittle, delete it.

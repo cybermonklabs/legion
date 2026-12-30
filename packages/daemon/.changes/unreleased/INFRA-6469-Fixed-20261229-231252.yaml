@@ -1,0 +1,5 @@
+kind: Fixed
+body: The worker and distribution images build again. The image recipe's `plugin-runtime-deps` stage copies the `plugins/host-abi` workspace manifest, so `bun pm pack` finds every workspace that the root `package.json` lists.
+time: 2026-12-29T23:12:52Z
+custom:
+    Issue: INFRA-6469

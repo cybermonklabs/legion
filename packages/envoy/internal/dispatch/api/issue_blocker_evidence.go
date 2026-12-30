@@ -80,7 +80,7 @@ var issueBlockerReopens = `
 	order by seq`
 
 func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastSeq int, createdAt time.Time) (*issueBlockerEvidence, error) {
-	pool := s.deps.Store.Pool
+	pool := s.Deps.Store.Pool
 	rows, err := pool.Query(ctx, issueBlockerReopens, key, lastSeq)
 	if err != nil {
 		return nil, err
@@ -175,7 +175,7 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 		return cmp.Compare(a.Generation, b.Generation)
 	})
 
-	requests, err := s.deps.Attributor.BlockerEvidencePulls(ctx, pool, key)
+	requests, err := s.Deps.Attributor.BlockerEvidencePulls(ctx, pool, key)
 	if err != nil {
 		return nil, err
 	}

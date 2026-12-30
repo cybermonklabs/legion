@@ -17,7 +17,7 @@ func readAPIBody(w http.ResponseWriter, r *http.Request, into any) (status int, 
 	if r.ContentLength > apiBodyLimit {
 		return http.StatusRequestEntityTooLarge, apiBodyTooLarge
 	}
-	body := http.MaxBytesReader(w, r.Body, apiBodyLimit)
+	body := http.MaxBytesReader(nativeWriter(w), r.Body, apiBodyLimit)
 	decodeErr := json.NewDecoder(body).Decode(into)
 	_, drainErr := io.Copy(io.Discard, body)
 	var tooLarge *http.MaxBytesError

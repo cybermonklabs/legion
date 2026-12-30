@@ -7,187 +7,24 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
+
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func claimHolder(actor model.Actor, liveTitle string) string {
-	if actor.Kind != "session" {
-		return actor.Kind + " " + actor.ID
-	}
-	title := strings.TrimSpace(liveTitle)
-	if title == "" && actor.Origin != nil {
-		title = strings.TrimSpace(actor.Origin.SessionTitle)
-	}
-	if title == "" {
-		return "session " + actor.ID
-	}
-	return "session " + actor.ID + " (" + title + ")"
+func takeRule(force bool) core.PersonRule {
+	return core.PersonRule{Override: force, Forcible: true}
 }
 
-type claimConflict struct {
-	claim      model.IssueClaim
-	liveTitle  string
-	state      string
-	lastSeen   time.Time
-	takeableAt time.Time
-	forcible   bool
-}
-
-func (c *claimConflict) Error() string {
-	at := c.claim.At.UTC().Format(time.RFC3339)
-	alternative := "or any human can"
-	if c.forcible {
-		alternative = "or a human can force the claim"
-	}
-	if c.claim.Actor.Kind != "session" {
-		return fmt.Sprintf("%s claimed this issue at %s; ask %s to release it, %s",
-			claimHolder(c.claim.Actor, ""), at, c.claim.Actor.ID, alternative)
-	}
-	switch {
-	case c.state == envoy.StateUnresponsive && c.lastSeen.IsZero():
-		return fmt.Sprintf(
-			"%s claimed this issue at %s and is unresponsive, not gone; ask that session to release it, %s",
-			claimHolder(c.claim.Actor, c.liveTitle), at, alternative,
-		)
-	case c.state == envoy.StateUnresponsive:
-		return fmt.Sprintf(
-			"%s claimed this issue at %s and is unresponsive since %s, not gone: it keeps the claim until %s; "+
-				"ask that session to release it, %s",
-			claimHolder(c.claim.Actor, c.liveTitle), at,
-			c.lastSeen.UTC().Format(time.RFC3339), c.takeableAt.UTC().Format(time.RFC3339), alternative,
-		)
-	}
-	return fmt.Sprintf(
-		"%s claimed this issue at %s and is still running; ask that session to release it, %s",
-		claimHolder(c.claim.Actor, c.liveTitle), at, alternative,
-	)
-}
-
-type issueClaimedError struct {
-	Claim *model.IssueClaim `json:"claim"`
-	Code  string            `json:"code"`
-	Error string            `json:"error"`
-}
-
-func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err error) {
-	var conflict *claimConflict
-	if errors.As(err, &conflict) {
-		code, status := refusalPair(r, apicode.IssueClaimed)
-		WriteJSON(w, status, issueClaimedError{
-			Claim: &conflict.claim,
-			Code:  code,
-			Error: conflict.Error(),
-		})
-		return
-	}
-	s.writeHandlerError(w, r, err)
-}
-
-type holderLiveness struct {
-	fetched bool
-	holder  *envoy.Session
-}
-
-var errHolderUnjudged = errors.New("claim holder was not covered by the liveness snapshot")
-
-func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClaim) (holderLiveness, error) {
-	if s.deps.Envoy == nil {
-		return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
-			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", claimHolder(holder.Actor, ""))
-	}
-	session, err := s.deps.Envoy.Session(ctx, holder.Actor.ID)
-	if errors.Is(err, envoy.ErrNotFound) {
-		return holderLiveness{fetched: true}, nil
-	}
-	if err != nil {
-		if errors.Is(err, envoy.ErrUnavailable) {
-			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "%s", err.Error())
-		}
-		return holderLiveness{}, err
-	}
-	return holderLiveness{fetched: true, holder: &session}, nil
-}
-
-type personRule struct {
-	override bool
-	forcible bool
-}
-
-type judgement struct {
-	holder *model.IssueClaim
-	live   holderLiveness
-}
-
-func claimBlockedBy(
-	current *model.IssueClaim, actor model.Actor, rule personRule, judged judgement, now time.Time,
-) error {
-	if judged.live.fetched && !sameHolder(judged.holder, current) {
-		return errHolderUnjudged
-	}
-	if current == nil || current.Actor.SameAs(actor) {
-		return nil
-	}
-	if rule.override {
-		return nil
-	}
-	if current.Actor.Kind != "session" {
-		return &claimConflict{claim: *current, forcible: rule.forcible}
-	}
-	if !judged.live.fetched {
-		return errHolderUnjudged
-	}
-	if judged.live.holder == nil {
-		return nil
-	}
-	holder := *judged.live.holder
-	taking := judgeClaim(holder.State, holder.LastSeen, now)
-	if taking.takeable {
-		return nil
-	}
-	return &claimConflict{
-		claim: *current, liveTitle: holder.Title, state: holder.State,
-		lastSeen: taking.lastSeen, takeableAt: taking.takeableAt, forcible: rule.forcible,
-	}
-}
-
-type claimTakeability struct {
-	lastSeen   time.Time
-	takeableAt time.Time
-	takeable   bool
-}
-
-func judgeClaim(state string, lastSeenMilli int64, now time.Time) claimTakeability {
-	var judged claimTakeability
-	if lastSeenMilli > 0 {
-		judged.lastSeen = time.UnixMilli(lastSeenMilli).UTC()
-	}
-	switch state {
-	case envoy.StateGone:
-		judged.takeable, judged.takeableAt = true, now.UTC()
-	case envoy.StateUnresponsive:
-		if judged.lastSeen.IsZero() {
-			break
-		}
-		judged.takeableAt = judged.lastSeen.Add(contracts.IssueClaimUnresponsiveGrace)
-		judged.takeable = now.After(judged.takeableAt)
-	}
-	return judged
-}
-
-func sameHolder(left, right *model.IssueClaim) bool {
-	if left == nil || right == nil {
-		return left == right
-	}
-	return left.Actor.SameAs(right.Actor)
+func releaseRule(holdsPerson bool) core.PersonRule {
+	return core.PersonRule{Override: holdsPerson}
 }
 
 func issueClaimSession(claim *model.IssueClaim) string {
@@ -198,68 +35,35 @@ func issueClaimSession(claim *model.IssueClaim) string {
 }
 
 func (s *server) judgeHolder(
-	ctx context.Context, key string, actor model.Actor, rule personRule,
-) (judgement, error) {
+	ctx context.Context, key string, actor model.Actor, rule core.PersonRule,
+) (core.Judgement, error) {
 	holder, err := s.readIssueClaim(ctx, key)
 	if err != nil {
-		return judgement{}, err
+		return core.Judgement{}, err
 	}
-	judged := judgement{holder: holder}
-	if !errors.Is(claimBlockedBy(holder, actor, rule, judged, time.Now()), errHolderUnjudged) {
+	judged := core.Judgement{Holder: holder}
+	if !errors.Is(core.ClaimBlockedBy(holder, actor, rule, judged, time.Now()), core.ErrHolderUnjudged) {
 		return judged, nil
 	}
-	judged.live, err = s.fetchHolderLiveness(ctx, *holder)
+	judged.Live, err = s.FetchHolderLiveness(ctx, *holder)
 	if err != nil {
-		return judgement{}, err
+		return core.Judgement{}, err
 	}
 	return judged, nil
 }
 
 func (s *server) readIssueClaim(ctx context.Context, key string) (*model.IssueClaim, error) {
-	var claim claimScan
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
-		select `+issueClaimColumns+` from issues i where i.key = $1
-	`, key).Scan(claim.targets()...); err != nil {
+	var claim core.ClaimScan
+	if err := s.Deps.Store.Pool.QueryRow(ctx, `
+		select `+core.IssueClaimColumns+` from issues i where i.key = $1
+	`, key).Scan(claim.Targets()...); err != nil {
 		return nil, err
 	}
-	return claim.resolve(key)
-}
-
-const issueClaimedNow = "greatest(updated_at, now())"
-
-func issueClaimStatement(key string, holder *model.Actor, at time.Time) (string, []any, error) {
-	var actor any
-	claimedAt := "null"
-	if holder != nil {
-		encoded, err := encodeJSON(*holder)
-		if err != nil {
-			return "", nil, err
-		}
-		actor, claimedAt = encoded, "now()"
-	}
-	updated := issueClaimedNow
-	args := []any{key, actor}
-	if !at.IsZero() {
-		updated, args = "greatest(updated_at, $3)", append(args, at)
-		if holder != nil {
-			claimedAt = "$3"
-		}
-	}
-	return `update issues set claimed_by = $2, claimed_at = ` + claimedAt + `, updated_at = ` + updated +
-		` where key = $1 returning updated_at`, args, nil
-}
-
-func writeIssueClaim(ctx context.Context, tx pgx.Tx, key string, holder *model.Actor) error {
-	sql, args, err := issueClaimStatement(key, holder, time.Time{})
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, sql, args...)
-	return err
+	return claim.Resolve(key)
 }
 
 func queueIssueClaim(b *store.WriteBatch, key string, holder *model.Actor, at time.Time, stored *time.Time) error {
-	sql, args, err := issueClaimStatement(key, holder, at)
+	sql, args, err := core.IssueClaimStatement(key, holder, at)
 	if err != nil {
 		return err
 	}
@@ -270,22 +74,6 @@ func queueIssueClaim(b *store.WriteBatch, key string, holder *model.Actor, at ti
 		return nil
 	})
 	return nil
-}
-
-func claimEvent(
-	eventType string, key string, actor model.Actor, after model.Issue,
-	previous *model.IssueClaim, reason string, ancestors []string,
-) model.Event {
-	return issueOwner(key).event(eventType, actor, model.IssueClaimEventPayload{
-		Key:          key,
-		Status:       after.Status,
-		Repo:         after.Repo,
-		ResolvedRepo: after.ResolvedRepo,
-		Claim:        after.Claim,
-		Previous:     previous,
-		Reason:       reason,
-		Ancestors:    ancestors,
-	})
 }
 
 type claimChange struct {
@@ -302,24 +90,19 @@ type claimApplied struct {
 	event               model.Event
 }
 
-type claimAnswer struct {
-	model.Issue
-	LegionManagedStatus *bool `json:"legion_managed_status,omitempty"`
-}
-
 const claimWalkTimeout = 500 * time.Millisecond
 
 func (s *server) boundClaimWalk() string {
-	bound := cmp.Or(s.claimWalkBound, claimWalkTimeout)
+	bound := cmp.Or(s.ClaimWalkBound, claimWalkTimeout)
 	return fmt.Sprintf("set local statement_timeout = '%dms'", store.AtLeastMilliseconds(bound))
 }
 
 func (s *server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool {
 	walkCtx := context.WithoutCancel(ctx)
 	var managed bool
-	readErr, lostErr := readOnSavepoint(walkCtx, tx, readUnderBound(walkCtx, s.boundClaimWalk(), func(walk pgx.Tx) error {
+	readErr, lostErr := core.ReadOnSavepoint(walkCtx, tx, core.ReadUnderBound(walkCtx, s.boundClaimWalk(), func(walk pgx.Tx) error {
 		var err error
-		managed, err = legionManagedStatusBy(walkCtx, walk, cmp.Or(s.claimWalkStatement, legionManagedStatusSQL), key)
+		managed, err = core.LegionManagedStatusBy(walkCtx, walk, cmp.Or(s.ClaimWalkStatement, core.LegionManagedStatusSQL), key)
 		return err
 	}))
 	if err := errors.Join(readErr, lostErr); err != nil {
@@ -335,28 +118,28 @@ func (s *server) claimWrite(
 	actor model.Actor,
 	decide func(before model.Issue) (claimChange, error),
 ) (claimApplied, error) {
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return claimApplied{}, err
 	}
 	defer tx.Rollback(ctx)
-	mutation := goingMutation(ctx)
-	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+	mutation := core.GoingMutation(ctx)
+	if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
 		return claimApplied{}, err
 	}
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
 		return claimApplied{}, err
 	}
-	before, err := s.loadIssue(ctx, tx, key)
+	before, err := s.LoadIssue(ctx, tx, key)
 	if err != nil {
 		return claimApplied{}, err
 	}
-	if err := mutation.checkIssue(before); err != nil {
+	if err := mutation.CheckIssue(before); err != nil {
 		return claimApplied{}, err
 	}
 	change, err := decide(before)
-	if errors.Is(err, errHolderUnjudged) {
-		return claimApplied{}, errStaleResolution
+	if errors.Is(err, core.ErrHolderUnjudged) {
+		return claimApplied{}, core.ErrStaleResolution
 	}
 	if err != nil {
 		return claimApplied{}, err
@@ -368,7 +151,7 @@ func (s *server) claimWrite(
 		if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 			return claimApplied{}, err
 		}
-		ancestors, err := issueAncestors(ctx, tx, before)
+		ancestors, err := core.IssueAncestors(ctx, tx, before)
 		if err != nil {
 			return claimApplied{}, err
 		}
@@ -380,18 +163,18 @@ func (s *server) claimWrite(
 		after.Claim = claim
 		after.LastSeq++
 		appended := new(model.Event)
-		event := claimEvent(change.eventType, key, actor, after, change.previous, change.reason, ancestors)
+		event := core.ClaimEvent(change.eventType, key, actor, after, change.previous, change.reason, ancestors)
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			if err := queueIssueClaim(b, key, change.holder, now, &after.UpdatedAt); err != nil {
 				return err
 			}
-			return s.deps.Events.QueueAppend(b, event, func(written model.Event) { *appended = written })
+			return s.Deps.Events.QueueAppend(b, event, func(written model.Event) { *appended = written })
 		}); err != nil {
 			return claimApplied{}, err
 		}
 		applied = claimApplied{issue: after, legionManagedStatus: managed, event: *appended}
 	}
-	if err := mutation.keepIssue(ctx, tx, "claim", before, applied.issue, http.StatusOK); err != nil {
+	if err := mutation.KeepIssue(ctx, tx, "claim", before, applied.issue, http.StatusOK); err != nil {
 		return claimApplied{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -407,14 +190,14 @@ func (s *server) claimCycle(
 	r *http.Request,
 	key string,
 	actor model.Actor,
-	rule personRule,
-	decide func(before model.Issue, judged judgement) (claimChange, error),
+	rule core.PersonRule,
+	decide func(before model.Issue, judged core.Judgement) (claimChange, error),
 ) {
-	applied, err := resolveThenLock(r.Context(),
-		func(ctx context.Context) (judgement, error) {
+	applied, err := core.ResolveThenLock(r.Context(),
+		func(ctx context.Context) (core.Judgement, error) {
 			return s.judgeHolder(ctx, key, actor, rule)
 		},
-		func(ctx context.Context, judged judgement) (claimApplied, error) {
+		func(ctx context.Context, judged core.Judgement) (claimApplied, error) {
 			return s.claimWrite(ctx, key, actor, func(before model.Issue) (claimChange, error) {
 				return decide(before, judged)
 			})
@@ -426,14 +209,14 @@ func (s *server) claimCycle(
 		return
 	}
 	if err != nil {
-		s.writeClaimError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if applied.event.ID != 0 {
-		s.publish(r.Context(), applied.event)
+		s.Publish(r.Context(), applied.event)
 	}
-	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &applied.issue)
-	WriteJSON(w, http.StatusOK, claimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
+	core.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &applied.issue)
+	core.WriteJSON(w, http.StatusOK, core.ClaimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
 }
 
 type claimIssueInput struct {
@@ -443,15 +226,15 @@ type claimIssueInput struct {
 
 func (s *server) claimIssue(w http.ResponseWriter, r *http.Request) {
 	var input claimIssueInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.claimIssueAs(w, r, input)
 }
 
 func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input claimIssueInput) {
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -459,13 +242,10 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 		return
 	}
 	key := r.PathValue("key")
-	rule := personRule{override: input.Force, forcible: true}
-	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
-		if before.ClosedAt != nil {
-			return claimChange{}, errorf(apicode.IssueClosed, "issue is closed")
-		}
-		if blocked := claimBlockedBy(before.Claim, actor, rule, judged, time.Now()); blocked != nil {
-			return claimChange{}, blocked
+	rule := takeRule(input.Force)
+	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged core.Judgement) (claimChange, error) {
+		if err := claimTakeRefusal(before, actor, rule, judged, time.Now()); err != nil {
+			return claimChange{}, err
 		}
 		if before.Claim != nil && before.Claim.Actor.SameAs(actor) {
 			return claimChange{}, nil
@@ -488,19 +268,26 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 	})
 }
 
+func claimTakeRefusal(before model.Issue, actor model.Actor, rule core.PersonRule, judged core.Judgement, now time.Time) error {
+	if before.ClosedAt != nil {
+		return core.Errorf(apicode.IssueClosed, "issue is closed")
+	}
+	return core.ClaimBlockedBy(before.Claim, actor, rule, judged, now)
+}
+
 func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, key string) {
 	current, err := s.readIssueClaim(r.Context(), key)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	message := "the claim on " + key + " changed twice while this request ran, so nothing was applied; read the issue and try again"
 	if current != nil {
-		message = claimHolder(current.Actor, "") + " holds the claim on " + key +
+		message = core.ClaimHolder(current.Actor, "") + " holds the claim on " + key +
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
-	code, status := refusalPair(r, apicode.ClaimContended)
-	WriteJSON(w, status, issueClaimedError{
+	code, status := core.RefusalPair(r, apicode.ClaimContended)
+	core.WriteJSON(w, status, core.IssueClaimedError{
 		Claim: current,
 		Code:  code,
 		Error: message,
@@ -508,19 +295,19 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 }
 
 func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	if !human {
-		var input actorInput
-		if err := decodeJSON(r, &input); err != nil {
-			s.writeHandlerError(w, r, err)
+		var input core.ActorInput
+		if err := core.DecodeJSON(r, &input); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		var err error
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
-			s.writeHandlerError(w, r, err)
+		if actor, err = s.BearerSessionActor(r, actor, input.Actor); err != nil {
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
@@ -529,12 +316,12 @@ func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	key := r.PathValue("key")
-	rule := personRule{override: s.callerHoldsScope(r, model.ScopePerson)}
-	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
+	rule := releaseRule(s.CallerHoldsScope(r, model.ScopePerson))
+	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged core.Judgement) (claimChange, error) {
 		if before.Claim == nil {
 			return claimChange{}, nil
 		}
-		if blocked := claimBlockedBy(before.Claim, actor, rule, judged, time.Now()); blocked != nil {
+		if blocked := core.ClaimBlockedBy(before.Claim, actor, rule, judged, time.Now()); blocked != nil {
 			return claimChange{}, blocked
 		}
 		return claimChange{

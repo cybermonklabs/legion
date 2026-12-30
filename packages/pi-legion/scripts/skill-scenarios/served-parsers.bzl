@@ -11,7 +11,7 @@ builds no parser unless the plan changes, and a served commit, whose sources nev
 built once.
 
 The actions reach no network. Each served commit's source is a declared repository (MODULE.bazel's
-http_archive of this repository's archive of the commit, held to its digest), and its modules come
+archive of this repository at that commit, held to its digest), and its modules come
 from @go_module_proxy_served, the served commits' own GOPROXY=file:// tree, which holds them because
 MODULE.bazel names the commit's go.mod and go.sum (bazel/tools/served-modules/<commit>); the action
 fails where those checked-in files are not the commit's own. This checkout's builds read Go sources

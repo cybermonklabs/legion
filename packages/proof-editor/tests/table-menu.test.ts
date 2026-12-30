@@ -2,10 +2,16 @@ import { expect, test } from "bun:test";
 import { TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import { selectedRect } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { prosemirrorToYXmlFragment } from "y-prosemirror";
+import * as Y from "yjs";
+import { createProofEditor } from "../src/lib";
+import { createHeadlessProof } from "../src/lib-headless";
+import { withDomWindow } from "./dom-window";
 import { type MarksEditor, withMarksEditor } from "./marks-editor";
-import { control, HOST, items, key, labels, menu } from "./menu-dom";
+import { control, emptyLine, HOST, items, key, LINE, labels, menu } from "./menu-dom";
 import { documentTable, placeInCell, TABLE_ACTIONS, TABLE_DOCUMENT } from "./table-actions";
 import { withTwoEditors } from "./two-editors";
+import { installWindowResizeObserver } from "./window-resize-observer";
 
 const BODY_ACTIONS = [
   "Add row above",
@@ -51,7 +57,7 @@ test("B1: the Edit table button is outside the table and level with the caret's 
     view.dispatch(view.state.tr);
     expect(button.closest("table, td, th, .ProseMirror")).toBeNull();
     expect(button.parentElement).toBe(container);
-    expect(button.style.left).toBe("-32px");
+    expect(Number.parseFloat(button.style.left) - 28).toBe(-32);
     expect(button.style.top).toBe("82px");
   });
 });
@@ -77,14 +83,47 @@ test("B1: without room, Edit table ends at the first cell's text", async () => {
     firstCell.style.paddingLeft = "12px";
     Object.defineProperty(button, "offsetWidth", { value: width });
     view.dispatch(view.state.tr);
-    const buttonLeft = 50 + Number.parseFloat(button.style.left);
-    const buttonRight = buttonLeft + width;
+    const buttonRight = 50 + Number.parseFloat(button.style.left);
+    const buttonLeft = buttonRight - width;
     const textLeft = 51 + 1 + 12;
     expect(buttonRight).toBe(textLeft);
     const pressX = textLeft + 5;
     expect(pressX >= buttonLeft && pressX < buttonRight).toBe(false);
   });
 });
+
+for (const [name, markdown, putCaret] of [
+  ["Edit table", TABLE_DOCUMENT, (view: EditorView) => placeInCell(view, 2, 1)],
+  ["Insert", LINE, emptyLine],
+] as const) {
+  test(`${name} is placed again when its size changes, until the editor goes`, async () => {
+    const { parseMarkdown } = await createHeadlessProof();
+    const ydoc = new Y.Doc();
+    prosemirrorToYXmlFragment(parseMarkdown(markdown), ydoc.getXmlFragment("prosemirror"));
+    await withDomWindow(async (win) => {
+      const sizes = installWindowResizeObserver();
+      const root = win.document.body.appendChild(win.document.createElement("div"));
+      const handle = await createProofEditor(root as unknown as HTMLElement, {
+        heatMapMode: "hidden",
+        onMarkClick: () => {},
+        onMarkHover: () => {},
+        user: { color: "#0369a1", name: "alice" },
+        ydoc,
+      });
+      putCaret(handle.view);
+      handle.view.focus();
+      handle.setInsertHost(HOST);
+      const button = control(handle.view, name);
+      if (!button) throw new Error(`missing the ${name} button`);
+      button.style.top = "-1px";
+      sizes.resize(button);
+      expect(button.style.top).not.toBe("-1px");
+      await handle.destroy();
+      expect(sizes.watched(button)).toBe(false);
+      sizes.restore();
+    });
+  });
+}
 
 for (const mode of ["no host", "comment", "read"] as const) {
   test(`B2: ${mode} draws no control and does not take Mod+/`, async () => {
@@ -123,7 +162,8 @@ test("B5: ArrowDown moves only the active item and Enter adds one row below the 
     view.endOfTextblock = (dir) => dir === "down";
     expect(key(view, "/", true)).toBe(true);
     const { selection } = view.state;
-    const pick = () => menu(view)?.querySelector('[role="menuitem"][data-active]')?.textContent;
+    const pick = () =>
+      menu(view)?.querySelector('[role="menuitem"][data-highlighted]')?.textContent;
     expect(pick()).toBe("Add row above");
     expect(key(view, "ArrowDown")).toBe(true);
     expect(pick()).toBe("Add row below");

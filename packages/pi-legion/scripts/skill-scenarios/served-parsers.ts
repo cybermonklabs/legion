@@ -124,7 +124,9 @@ for (const pair of served) {
   const keptModule = path.join(builds.checkout, path.relative(sourceRoot, moduleFile));
   mkdirSync(path.dirname(keptModule), { recursive: true });
   copyFileSync(moduleFile, keptModule);
-  for (const relative of READ_PACKAGES) {
+  const core = path.join("internal", "dispatch", "api", "core");
+  const packages = existsSync(path.join(module, core)) ? [...READ_PACKAGES, core] : READ_PACKAGES;
+  for (const relative of packages) {
     mkdirSync(path.join(kept, relative), { recursive: true });
     for (const name of readdirSync(path.join(module, relative))) {
       if (!name.endsWith(".go") || name.endsWith("_test.go")) continue;

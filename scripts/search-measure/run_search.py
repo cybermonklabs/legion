@@ -134,13 +134,16 @@ def resolve(cases, dsn):
     """Every case's query, read from the fixture and checked against its hash."""
     documents = {}
     wanted_documents = sorted({
-        case["source"]["artifact_id"] for case in cases if case["source"]["kind"] == "document"
+        (case["source"]["artifact_id"], int(case["source"]["version"]))
+        for case in cases if case["source"]["kind"] == "document"
     })
     if wanted_documents:
+        ids, numbers = zip(*wanted_documents)
         for row in pg.rows(dsn, """
-            select v.artifact_id::text as artifact_id, v.number, v.markdown
-              from artifact_versions v
-             where v.artifact_id = any(%s::uuid[])""" % literal(wanted_documents)):
+            select v.artifact_id::text as artifact_id, v.number, %s as markdown
+              from unnest(%s::uuid[], '{%s}'::integer[]) as wanted (artifact_id, number)
+              join artifact_versions v using (artifact_id, number)""" % (
+                version_text(dsn), literal(ids), ",".join(map(str, numbers)))):
             documents[(row["artifact_id"], row["number"])] = row["markdown"]
     asks = {}
     wanted_asks = sorted({case["source"]["ask_id"] for case in cases if case["source"]["kind"] == "ask"})
@@ -157,6 +160,18 @@ def resolve(cases, dsn):
         lambda ask_id: (asks.get(ask_id), None),
         "fixture",
     )
+
+
+def version_text(dsn):
+    """The text of the version row v: its markdown where it holds one, else what
+    artifact_version_text rebuilds of a delta row. A fixture of a schema before that function
+    holds every version whole, and a statement that names a function its schema lacks fails."""
+    (row,) = pg.rows(dsn, """
+        select to_regprocedure('public.artifact_version_text(uuid, integer)') is not null as deltas""")
+    if row["deltas"]:
+        return ("case when v.markdown is not null then v.markdown"
+                " else public.artifact_version_text(v.artifact_id, v.number) end")
+    return "v.markdown"
 
 
 def resolve_deployment(cases, dispatch):

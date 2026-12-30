@@ -64,6 +64,7 @@ type workflowRuntime struct {
 	controllerP0                                            bool
 	recordStore                                             *record.Postgres
 	stateRun                                                string
+	selectedClaims                                          *selectedClaimPublication
 	bootSchemaVersion                                       int64
 	issueLocks                                              *issuelock.Locks
 	gatedSteps                                              []record.DesignStep
@@ -512,17 +513,16 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		}
 		listed = append(listed, fact)
 	}
-	target, err := w.consumers.DispatchTarget(ctx)
+	target, position, err := w.consumers.ReconcileDispatch(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read notification stream target: %w", err)
-	}
-	position, err := w.consumers.ReconcilePosition(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read Dispatch consumer position: %w", err)
+		return nil, nil, err
 	}
 	var refused []string
 	if err := store.TransactScoped(ctx, w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		refused = nil
+		if err := store.LockAdmission(ctx, tx); err != nil {
+			return err
+		}
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
 		if boot {
 			removed, refilled, err := w.records.TakeDispatchRefill(ctx, tx, w.dispatchProject)

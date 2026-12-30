@@ -13,22 +13,22 @@ const (
 )
 
 func (s *server) startHorizonObserver() {
-	s.deps.Metrics.NewGaugeFunc(horizonLagSeconds,
+	s.Deps.Metrics.NewGaugeFunc(horizonLagSeconds,
 		"Seconds the oldest observation of the event log's safe horizon has waited to be proven, in whole seconds: how long the oldest open event write has held every live reader of the event log back; 0 when none waits",
-		func() int64 { return int64(s.horizon().Lag() / time.Second) })
-	s.horizonObserver.Go(s.observeHorizon)
+		func() int64 { return int64(s.Horizon().Lag() / time.Second) })
+	s.HorizonObserver.Go(s.observeHorizon)
 }
 
 func (s *server) observeHorizon() {
-	ticks := clock.NewTicker(cmp.Or[clock.Clock](s.deps.HorizonClock, clock.Real()), horizonObserveEvery, false)
+	ticks := clock.NewTicker(cmp.Or[clock.Clock](s.Deps.HorizonClock, clock.Real()), horizonObserveEvery, false)
 	defer ticks.Stop()
 	for {
 		select {
-		case <-s.lifetime.Done():
+		case <-s.Lifetime.Done():
 			return
 		case <-ticks.C():
 			ticks.Took()
-			_, _ = s.horizon().Safe(s.lifetime)
+			_, _ = s.Horizon().Safe(s.Lifetime)
 			ticks.Next()
 		}
 	}

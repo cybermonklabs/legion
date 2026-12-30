@@ -23,6 +23,7 @@ import {
   TESTER,
 } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
+import { handOnPerson } from "./hand-on";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxRow } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
@@ -511,7 +512,7 @@ test("a question handed on names who handed it on and when, and whose turn it is
     await hand.grab();
     await page.keyboard.press("a");
     const picker = page.getByRole("dialog", { name: "Hand this question to" });
-    await picker.locator('[data-ask-hand-on-person="bob"]').click();
+    await handOnPerson(picker, "bob").click();
     const handedOn = hand.card.locator("[data-ask-handed-on]");
     await expect(handedOn).toContainText("handed on by alice");
     await expect(hand.card.getByTestId(`turn-${seeded.askId}`)).toContainText("Waiting on bob");
