@@ -77,6 +77,7 @@ internal/dispatch/architecture.(*Importer).project
 internal/dispatch/architecture.(*Importer).recordFailure
 internal/dispatch/delivery.(*Attributor).AttributePullRequests
 internal/dispatch/delivery.(*Attributor).loadWindowSnapshot
+internal/dispatch/delivery.(*Attributor).storeCompletedPullRequest
 internal/dispatch/delivery.(*Reconcile).moveParentRow
 internal/dispatch/delivery.(*WindowReconcile).finishWindowEvents
 internal/dispatch/delivery.(*WindowReconcile).readWindowQueue
