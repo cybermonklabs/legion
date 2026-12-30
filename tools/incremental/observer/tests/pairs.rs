@@ -129,7 +129,7 @@ impl End {
 
     /// The facts that could tell it, and what it saw beside what it sees alone.
     fn text(&self) -> String {
-        let is_of_case = |fact: &&Fact| format!("{fact:?}").contains("(\"case");
+        let is_of_case = |fact: &&Fact| format!("{fact:?}").contains("/r/");
         let facts: Vec<&Fact> = self.facts.iter().filter(is_of_case).collect();
         let on: Vec<_> = (0..2).filter(|on| self.is_kept(*on)).map(|on| (on, &self.alone[on])).collect();
         format!("saw {:?}\nalone {on:?}\nfacts {facts:?}", self.saw)
@@ -321,6 +321,7 @@ impl Cases {
         let case = format!("case{}", self.many);
         end.broken[0] = end.facts.iter().filter(|fact| !holds(&case, &root, fact)).cloned().collect();
         let now = self.free.alone(&root, &end.saw);
+        println!("{:?}: {:?} {:?}", end.saw, end.gaps, end.broken[0]);
         (end.is_kept(0), end.saw, now)
     }
 
@@ -426,6 +427,12 @@ fn what_another_unit_did_to_ones_own_place_is_not_ones_own() {
         "b hold r/d1/f; a open r/d1/f; b cut; a get; b put f",
         "b hold r/l/f; a sleep 30; a open r/ll/f; b cut; a get; b put f",
         "a remove r/l/f; b write r/d1/f f; a read r/d1/f",
+        // It wrote to the file by its other name, and that one was gone by then.
+        "a read r/d1/y; b remove r/d1/y; a write r/d1/x n; a stat r/d1/y; b link r/d1/x r/d1/y",
+        // The directory in which it works gets another name, or goes.
+        "a cd r/d1/s; b rename r/d1/s r/d1/z; a list ../../d1/s; b rename r/d1/z r/d1/s",
+        "a cd r/d1/s; a stat ../z; b rename r/d1/s r/d1/z; a list ../../d1/s; b rename r/d1/z r/d1/s",
+        "a cd r/d1/s; b remove r/d1/s/n; b rmdir r/d1/s; a stat ../../d1/s/../s; b mkdir r/d1/s; b write r/d1/s/n n",
         "a mkdir r/d2/m; a new r/d2/m/p; b rename r/d2/m r/d2/n; a stat r/d2/m/p; b rename r/d2/n r/d2/m; a remove r/d2/m/p; \
          a rmdir r/d2/m",
         "a symlink d2 r/o; b remove r/o; b symlink d1 r/o; a stat r/o/x; b remove r/o",
@@ -476,6 +483,29 @@ fn a_unit_is_not_kept_where_two_directories_are_one_now_or_one_is_two() {
         assert!(!is_kept, "kept wrongly: {orders}, {change}: {saw:?}");
     }
     let (is_kept, saw, now) = cases.after("a same r/d1 r/l; a same r/d1 r/d2", "write r/d2/z new");
+    assert_eq!((is_kept, &saw), (true, &now));
+}
+
+/// What one unit alone does, where a path says less than it seems to.
+#[test]
+fn a_unit_is_not_kept_over_a_change_that_its_paths_do_not_show() {
+    let mut cases = Cases::new("pairs-alone");
+    for (orders, change) in [
+        // Nothing is not the same as a link that leads nowhere.
+        ("a new r/d1/z; a remove r/d1/z", "symlink no/where r/d1/z"),
+        ("a write r/d1/z f; a lstat r/d1/z; a remove r/d1/z", "symlink ../d2/z r/d1/z"),
+        // From a directory that is gone, the kernel still gets to the one above.
+        ("a mkdir r/d2/m; a cd r/d2/m; a rmdir ../m; a read ../../d1/f", "write r/d1/f 1"),
+        ("a mkdir r/d2/m; a cd r/d2/m; a rmdir ../m; a read /proc/self/cwd/../../d1/f", "write r/d1/f 1"),
+    ] {
+        let (is_kept, saw, now) = cases.after(orders, change);
+        assert_ne!(saw, now, "it shows nothing: {orders}, {change}");
+        assert!(!is_kept, "kept wrongly: {orders}, {change}: {saw:?}");
+    }
+    // It works in a directory that it made, gives it another name and takes it away, and nothing of that is uncertain.
+    let orders = "a mkdir r/d2/m; a write r/d2/m/p 1; a cd r/d2/m; a read p; a rename ../m ../n; a read p; a remove p; \
+                  a rmdir ../n; a stat p";
+    let (is_kept, saw, now) = cases.after(orders, "write r/d2/z new");
     assert_eq!((is_kept, &saw), (true, &now));
 }
 

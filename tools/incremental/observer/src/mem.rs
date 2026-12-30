@@ -43,9 +43,10 @@ pub fn is_empty(tid: i32, at: u64) -> bool {
 }
 
 /// A path argument, made absolute. Empty where the call gave an empty path.
-/// With that, whether it ends in a slash or in `/.`, so that the kernel follows a link there, and whether the call itself
-/// gave a whole path, which says that the work knows where that path is ([`crate::Ask::Place`]).
-pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, bool), i32> {
+/// With that, whether it ends in a slash or in `/.`, so that the kernel follows a link there, and how much of it is the
+/// directory from which it goes on: nothing where the call itself gave a whole path, which says that the work knows where that
+/// path is ([`crate::Ask::Place`]).
+pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, usize), i32> {
     let mut b = [0u8; PATH_MAX as usize];
     // Most paths are short: read one small piece first.
     let mut got = read(tid, at, &mut b[..256])?;
@@ -60,16 +61,17 @@ pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, bool), i32> {
         }
     };
     if end == 0 {
-        return Ok((Vec::new(), false, false));
+        return Ok((Vec::new(), false, 0));
     }
     let follows = b[..end].ends_with(b"/") || b[..end].ends_with(b"/.");
     if b[0] == b'/' {
-        return Ok((clean(&b[..end]), follows, true));
+        return Ok((clean(&b[..end]), follows, 0));
     }
     let mut base = if dir == AT_FDCWD { link(&format!("/proc/{tid}/cwd"))? } else { fd_path(tid, dir)? };
+    let size = base.len();
     base.push(b'/');
     base.extend_from_slice(&b[..end]);
-    Ok((clean(&base), follows, false))
+    Ok((clean(&base), follows, size))
 }
 
 pub fn absolute(tid: i32, dir: i32, path: &[u8]) -> Vec<u8> {
@@ -460,16 +462,20 @@ pub fn is_dead(tid: i32) -> bool {
     }
 }
 
-/// Whether a thread that was let go can still be in its call. While it waits, `/proc` has the number of the call in which it
-/// does. One that runs, or waits for a processor, can be anywhere.
+/// Whether a thread that was let go with this call can still be on its way through it. The kernel says where a thread waits, and
+/// of one that runs only that it runs, in the call or after it. Nearly each comes to its next call at once, so it is given a
+/// moment for that.
 pub fn may_be_in(tid: i32, nr: i32) -> bool {
-    match std::fs::read_to_string(format!("/proc/{tid}/syscall")) {
-        Ok(text) => match text.split_ascii_whitespace().next() {
-            Some("running") => true,
-            Some(now) => now.parse() == Ok(nr),
-            None => true,
-        },
-        Err(_) => !is_gone(tid),
+    let since = std::time::Instant::now();
+    loop {
+        match std::fs::read_to_string(format!("/proc/{tid}/syscall")) {
+            Ok(text) => match text.split_ascii_whitespace().next() {
+                Some("running") if since.elapsed().as_millis() < 2 => std::thread::yield_now(),
+                Some("running") | None => return true,
+                Some(now) => return now.parse() == Ok(nr),
+            },
+            Err(_) => return !is_gone(tid),
+        }
     }
 }
 

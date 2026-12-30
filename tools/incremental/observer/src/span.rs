@@ -287,6 +287,11 @@ impl Target {
         self.noted.contains_key(item)
     }
 
+    /// All that is noted of it.
+    pub fn asked(&self) -> impl Iterator<Item = &Item> {
+        self.noted.keys()
+    }
+
     fn is_empty(&self) -> bool {
         self.items.is_empty() && self.gaps.is_empty()
     }
