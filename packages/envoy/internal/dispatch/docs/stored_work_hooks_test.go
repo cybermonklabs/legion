@@ -4,7 +4,6 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 	"testing"
