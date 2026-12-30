@@ -1975,6 +1975,9 @@ func TestTheDatabaseCPUComesFromThePodWhenTheStepHoldsIt(t *testing.T) {
 		Samples: 60, UtilizationP95: 0.5, UtilizationMax: 0.6}
 	cloudSQL := cloudsqlCPUFile{Source: cloudsqlCPUSource, Instance: "scratch-copy", Metric: cloudsqlCPUMetric,
 		Samples: 60, UtilizationP95: 0.9, UtilizationMax: 0.95}
+	for i := 1; i <= 60; i++ {
+		cloudSQL.Points = append(cloudSQL.Points, cloudsqlCPUPoint{At: winStart.Add(time.Duration(i) * time.Minute), Utilization: 0.9})
+	}
 	in, run, err := readJudgeInput(writeJudgeStep(t, map[string]cloudsqlCPUFile{podCPUFileName: pod, cloudsqlCPUFileName: cloudSQL}))
 	if err != nil {
 		t.Fatal(err)
@@ -2018,7 +2021,7 @@ func TestTheDatabaseCPULinesAreUnmeasuredWithNoSampleAndFailAboveTheirLimits(t *
 		{"a CPU file with no sample", &cloudsqlCPUFile{Source: podCPUSource, Samples: 0}},
 		{"no CPU file", nil},
 	} {
-		ms := cpuMeasures(c.cpu, podCPUFileName, 0)
+		ms := cpuMeasures(c.cpu, podCPUFileName, 0, reportWindow{})
 		for _, m := range ms {
 			if m.State != measureUnmeasured || !m.Gated || m.Value != nil {
 				t.Errorf("%s: %s is %+v, want gated unmeasured with no value", c.what, m.ID, m)
@@ -2028,7 +2031,7 @@ func TestTheDatabaseCPULinesAreUnmeasuredWithNoSampleAndFailAboveTheirLimits(t *
 			t.Errorf("%s exits %d naming %v, want 2 naming both CPU lines", c.what, code, named)
 		}
 	}
-	ms := cpuMeasures(&cloudsqlCPUFile{Source: podCPUSource, Samples: 60, UtilizationP95: 0.66, UtilizationMax: 0.86}, podCPUFileName, 60)
+	ms := cpuMeasures(&cloudsqlCPUFile{Source: podCPUSource, Samples: 60, UtilizationP95: 0.66, UtilizationMax: 0.86}, podCPUFileName, 60, reportWindow{From: winStart, To: winStart.Add(time.Hour)})
 	if code, named := reportExit(ms); code != exitFailed || !slices.Equal(named, []string{measureDBCPUP95, measureDBCPUMax}) {
 		t.Errorf("a p95 of 66%% and a highest minute of 86%% exit %d naming %v, want 1 naming both CPU lines", code, named)
 	}
@@ -2291,22 +2294,19 @@ func TestJudgeHoldsTheDiskRatesByMinuteToTheirLimits(t *testing.T) {
 	ungatedUnmeasured(t, runJudgeMeasures(in), "db.disk.write_bytes_per_s.max_1m_of_limit", "-write-limit-mibps")
 }
 
-// void.disk.write_limit counts the minutes whose write IOPS or write throughput is above the
-// regional write limit, a minute at the limit passing: ungated, it fails at one such minute. It is
-// unmeasured, naming why, with no write limit, no Cloud SQL reads or no write point.
 func TestJudgeVoidsARunWhoseWritesPassTheRegionalLimit(t *testing.T) {
 	limits := diskLimits{WriteIOPS: 600, WriteMiBps: 600}
 	at := writeLimitVoidMeasure(&cloudsqlIOFile{
 		WriteOps:   cloudsqlRateOf(cloudsqlDiskWriteOpsMetric, minutePoints(600*60, 600*60)),
 		WriteBytes: cloudsqlRateOf(cloudsqlDiskWriteBytesMetric, minutePoints(600*60*mibBytes, 100*60*mibBytes)),
-	}, limits)
+	}, limits, reportWindow{From: cgWinStart, To: cgWinStart.Add(2 * time.Minute)})
 	if at.Gated || at.State != measurePass || at.Value == nil || *at.Value != 0 || at.Limit == nil || *at.Limit != 0 {
 		t.Errorf("writes at the regional limit give %+v, want an ungated pass at 0, at most 0", at)
 	}
 	over := writeLimitVoidMeasure(&cloudsqlIOFile{
 		WriteOps:   cloudsqlRateOf(cloudsqlDiskWriteOpsMetric, minutePoints(600*60, 601*60, 100*60)),
 		WriteBytes: cloudsqlRateOf(cloudsqlDiskWriteBytesMetric, minutePoints(601*60*mibBytes, 100*60*mibBytes, 100*60*mibBytes)),
-	}, limits)
+	}, limits, reportWindow{From: cgWinStart, To: cgWinStart.Add(3 * time.Minute)})
 	if over.Gated || over.State != measureFail || over.Value == nil || *over.Value != 2 || !strings.Contains(over.Reason, "601 writes/s") || !strings.Contains(over.Reason, "601.0 MiB/s") {
 		t.Errorf("a minute above each limit gives %+v, want an ungated fail at 2, naming both", over)
 	}
@@ -2320,7 +2320,7 @@ func TestJudgeVoidsARunWhoseWritesPassTheRegionalLimit(t *testing.T) {
 		{"no Cloud SQL reads", nil, limits, cloudsqlIOFileName},
 		{"no write point", &cloudsqlIOFile{}, limits, "no point"},
 	} {
-		if m := writeLimitVoidMeasure(c.f, c.limits); m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, c.why) {
+		if m := writeLimitVoidMeasure(c.f, c.limits, reportWindow{From: cgWinStart, To: cgWinStart.Add(time.Minute)}); m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, c.why) {
 			t.Errorf("%s gives %+v, want it unmeasured naming %q", c.what, m, c.why)
 		}
 	}
@@ -2635,5 +2635,224 @@ func TestTheJudgePostsTheLogsBytesAndItsCheckpoints(t *testing.T) {
 	ungatedValue(t, ms, "db.checkpoints.timed", 2)
 	for _, id := range []string{"db.wal.bytes.mean", "db.checkpoints.requested", "db.checkpoints.timed"} {
 		ungatedUnmeasured(t, judgeDiagnostics(judgeInput{}), id, "holds no writes of the window")
+	}
+}
+
+func TestDiskWritesNeedBothReadingsInEveryStoredRunMinute(t *testing.T) {
+	var original cloudsqlIOFile
+	b, err := os.ReadFile("testdata/run-minutes/io.json")
+	if err != nil || json.Unmarshal(b, &original) != nil {
+		t.Fatalf("read stored disk minutes: %v", err)
+	}
+	limits := diskLimits{WriteIOPS: 60000, WriteMiBps: 600}
+	for _, part := range []string{"complete", "operations", "bytes", "duplicate", "over with gap"} {
+		t.Run(part, func(t *testing.T) {
+			f := original
+			f.WriteOps.Points = slices.Clone(f.WriteOps.Points)
+			f.WriteBytes.Points = slices.Clone(f.WriteBytes.Points)
+			missing := f.WriteOps.Points[7].At.Format(time.RFC3339)
+			switch part {
+			case "operations":
+				f.WriteOps.Points = slices.Delete(f.WriteOps.Points, 7, 8)
+			case "bytes":
+				f.WriteBytes.Points = slices.Delete(f.WriteBytes.Points, 7, 8)
+			case "duplicate":
+				f.WriteOps.Points[7] = f.WriteOps.Points[6]
+			case "over with gap":
+				f.WriteOps.Points[0].Delta = 60001 * 60
+				f.WriteBytes.Points = slices.Delete(f.WriteBytes.Points, 7, 8)
+			}
+			m := writeLimitVoidMeasure(&f, limits, reportWindow{From: f.WindowStart, To: f.WindowEnd})
+			if part == "complete" {
+				if m.State != measurePass {
+					t.Fatalf("15 of 15 stored minutes: %+v", m)
+				}
+			} else if m.State != measureUnmeasured || !strings.Contains(m.Reason, missing) {
+				t.Fatalf("missing %s at %s: %+v, want unmeasured naming the minute", part, missing, m)
+			}
+		})
+	}
+}
+
+func TestCloudSQLCPUChecksMinuteIdentityNotSampleCount(t *testing.T) {
+	start := time.Date(2026, 12, 29, 10, 19, 46, 284880077, time.UTC)
+	cpu := cloudsqlCPUFile{Source: cloudsqlCPUSource, WindowStart: start, WindowEnd: start.Add(15 * time.Minute),
+		Samples: 15, UtilizationP95: 0.5, UtilizationMax: 0.5}
+	for i := 1; i <= 15; i++ {
+		cpu.Points = append(cpu.Points, cloudsqlCPUPoint{At: start.Add(time.Duration(i) * time.Minute).Truncate(time.Second), Utilization: 0.5})
+	}
+	window := reportWindow{From: start, To: start.Add(15 * time.Minute)}
+	if m := cpuMeasures(&cpu, cloudsqlCPUFileName, 15, window)[0]; m.State != measurePass {
+		t.Fatalf("complete minutes: %+v", m)
+	}
+	cpu.Points[7] = cpu.Points[6]
+	for _, m := range cpuMeasures(&cpu, cloudsqlCPUFileName, 15, window) {
+		if m.State != measureUnmeasured || !strings.Contains(m.Reason, "2026-12-29T10:27:46Z") {
+			t.Errorf("duplicate replaces a missing minute: %+v", m)
+		}
+	}
+}
+
+func TestCloudSQLCPUWithAGapKeepsAMeasuredLimitFailure(t *testing.T) {
+	w := reportWindow{From: winStart, To: winStart.Add(2 * time.Minute)}
+	cpu := &cloudsqlCPUFile{Source: cloudsqlCPUSource, Samples: 1, UtilizationP95: 0.99, UtilizationMax: 0.99,
+		Points: []cloudsqlCPUPoint{{At: winStart.Add(time.Minute), Utilization: 0.99}}}
+	ms := cpuMeasures(cpu, cloudsqlCPUFileName, 2, w)
+	if ms[0].State != measureUnmeasured || ms[1].State != measureFail {
+		t.Fatalf("a measured high minute and a missing minute: %+v", ms)
+	}
+	for _, m := range ms {
+		if !strings.Contains(m.Reason, stampUTC(w.To)) {
+			t.Errorf("the missing minute is not named: %+v", m)
+		}
+	}
+}
+
+func TestSearchRequestLinesNeedNinetyNinePointFivePercentOfDriverSearches(t *testing.T) {
+	for _, lines := range []int64{200, 199, 198} {
+		in := judgeInput{RequestLines: []requestLineCount{{Method: "GET", Route: "/api/v1/search", Requests: 200, Lines: lines}}}
+		m := measureByID(t, runJudgeMeasures(in), "void.search.GET /api/v1/search.request_lines")
+		want := measurePass
+		if lines == 198 {
+			want = measureFail
+		}
+		if m.State != want || m.Value == nil || *m.Value != float64(lines)/200 || m.Basis == nil || m.Basis.Total != 200 {
+			t.Errorf("%d lines: %+v, want %s and its share of the 200 sent searches", lines, m, want)
+		}
+	}
+}
+
+func TestMissingServerMetricsVoidEvenWhenAnotherLimitFails(t *testing.T) {
+	start := winStart
+	for _, seconds := range []int{10, 15} {
+		dir := judgeInputFixture(t)
+		rec := judgeProcessRecord{Pod: "dispatch-a", Address: "10.0.0.1", StartTime: start.Add(-time.Hour)}
+		for s := -5; s <= 30*60+5; s += 5 {
+			if s > 5 && s < 5+seconds {
+				continue
+			}
+			rec.Scrapes = append(rec.Scrapes, processScrape{At: start.Add(time.Duration(s) * time.Second), Series: map[string]float64{"requests_count": float64(s + 10)}})
+		}
+		if err := writeIndentedJSON(filepath.Join(dir, judgeProcessesFile), rec); err != nil {
+			t.Fatal(err)
+		}
+		j := readAssembledInput(t, dir)
+		in := judgeInput{Window: j.Window, Void: j.Void, CPU: &cloudsqlCPUFile{Samples: 60, UtilizationMax: 0.99}, CPUFile: podCPUFileName}
+		m := measureByID(t, runJudgeMeasures(in), "void.server_metrics")
+		want := measurePass
+		if seconds == 15 {
+			want = measureFail
+		}
+		if m.State != want || (want == measureFail && (!strings.Contains(m.Reason, "dispatch-a") || !strings.Contains(m.Reason, "2026-12-01T12:00:05Z"))) {
+			t.Errorf("%d-second gap: %+v, want %s naming server and time", seconds, m, want)
+		}
+	}
+}
+
+func TestCloudSQLCPUUsesTheRunWindowWhenTheFileOmitsItsBounds(t *testing.T) {
+	w := reportWindow{From: winStart, To: winStart.Add(15 * time.Minute)}
+	cpu := &cloudsqlCPUFile{Source: cloudsqlCPUSource, Samples: 15, UtilizationP95: 0.4, UtilizationMax: 0.4}
+	in := judgeInput{Measured: w, CPU: cpu, CPUFile: cloudsqlCPUFileName, CPUMinutesExpected: 15}
+	m := measureByID(t, runJudgeMeasures(in), measureDBCPUP95)
+	if m.State != measureUnmeasured || !strings.Contains(m.Reason, stampUTC(winStart.Add(time.Minute))) {
+		t.Fatalf("CPU file with no minute points: %+v", m)
+	}
+}
+
+func TestServerMetricsDetectRestartAndTrailingGaps(t *testing.T) {
+	ws, we := winStart, winStart.Add(time.Minute)
+	for _, shape := range []string{"complete", "restart", "stopped scraping", "missing at start"} {
+		t.Run(shape, func(t *testing.T) {
+			var scrapes []processScrape
+			for s := -5; s <= 65; s += 5 {
+				if shape == "stopped scraping" && s > 30 || shape == "missing at start" && s < 20 {
+					continue
+				}
+				scrapes = append(scrapes, processScrape{At: ws.Add(time.Duration(s) * time.Second), Series: map[string]float64{"count": float64(s + 10)}})
+			}
+			procs := []dispatchProcess{{Pod: "server-a", Address: "10.0.0.1", Scrapes: scrapes}}
+			if shape == "restart" {
+				procs = []dispatchProcess{
+					{Pod: "server-a", Address: "10.0.0.1", Ended: true, Scrapes: scrapes[:4]},
+					{Pod: "server-a", Address: "10.0.0.1", Scrapes: scrapes[7:]},
+				}
+			}
+			r := serverMetricsOf(procs, ws, we)
+			want := 1
+			if shape == "complete" {
+				want = 0
+			}
+			if len(r.Gaps) != want {
+				t.Fatalf("%s: %+v, want %d gap", shape, r, want)
+			}
+		})
+	}
+}
+
+func TestServerMetricsGapCountsOnlyTimeInsideTheRunWindow(t *testing.T) {
+	ws, we := winStart, winStart.Add(time.Minute)
+	var scrapes []processScrape
+	for s := -20; s <= 80; s += 5 {
+		if s > -20 && s < 5 || s > 50 && s < 80 {
+			continue
+		}
+		scrapes = append(scrapes, processScrape{At: ws.Add(time.Duration(s) * time.Second), Series: map[string]float64{"count": float64(s + 20)}})
+	}
+	r := serverMetricsOf([]dispatchProcess{{Pod: "server-a", Scrapes: scrapes}}, ws, we)
+	if len(r.Gaps) != 0 {
+		t.Fatalf("only 5 seconds at the start and 10 seconds at the end are missing: %+v", r)
+	}
+}
+
+func TestJudgeReportsAStoredInputsHarnessCommitAsAbsentWithoutItsImage(t *testing.T) {
+	commit, image := strings.Repeat("a", 40), "example.invalid/loadtest@sha256:"+strings.Repeat("c", 64)
+	for _, c := range []struct{ image, unread, want string }{{"", "", ""}, {image, "", commit}, {"", "the image is absent", commit}} {
+		step := writeJudgeStep(t, nil)
+		var input judgeInputJSON
+		if err := readJSONFile(filepath.Join(step, judgeInputFile), &input); err != nil {
+			t.Fatal(err)
+		}
+		input.Run.HarnessCommit, input.Run.HarnessImageRef, input.Run.HarnessIdentityUnread = commit, c.image, c.unread
+		if err := writeIndentedJSON(filepath.Join(step, judgeInputFile), input); err != nil {
+			t.Fatal(err)
+		}
+		_, run, err := readJudgeInput(step)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.HarnessCommit != c.want || (run.HarnessIdentityUnread == "") != (c.image != "") {
+			t.Errorf("image %q, unread %q: the judge reads the commit %q (unread %q), want %q", c.image, c.unread, run.HarnessCommit, run.HarnessIdentityUnread, c.want)
+		}
+	}
+}
+
+func TestJudgeReportsOverScheduledMinutesWithoutGatingThem(t *testing.T) {
+	for _, sent := range []int64{104, 106} {
+		step := writeJudgeStep(t, nil)
+		var input judgeInputJSON
+		if err := readJSONFile(filepath.Join(step, judgeInputFile), &input); err != nil {
+			t.Fatal(err)
+		}
+		input.Run.Schedule = &mixScheduleRecord{Minutes: []mixScheduleMinute{{Minute: 7, At: winStart, Offered: 100, Sent: sent}}}
+		if err := writeIndentedJSON(filepath.Join(step, judgeInputFile), input); err != nil {
+			t.Fatal(err)
+		}
+		in, run, err := readJudgeInput(step)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms := judgeDiagnostics(in)
+		id := "schedule.replay.minute.7.over"
+		if sent == 104 {
+			if hasMeasure(ms, id) {
+				t.Fatal("104% minute reported as above 105%")
+			}
+			continue
+		}
+		m := measureByID(t, ms, id)
+		if m.Gated || m.Value == nil || *m.Value != 1.06 || strings.HasPrefix(m.ID, "void.") ||
+			!strings.Contains(renderReportMarkdown(report{Run: run, Measures: ms}), "1.060") {
+			t.Fatalf("106%% minute diagnostic: %+v", m)
+		}
 	}
 }

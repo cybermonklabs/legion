@@ -918,3 +918,39 @@ func TestTheSummaryGivesTheLastRequestTheServerAnswered(t *testing.T) {
 		t.Errorf("real transport requests.last_sent = %v, want %s in [%s, %s]", sum.LastSent, wantReset.Format(time.RFC3339Nano), beforeReset.Format(time.RFC3339Nano), afterReset.Format(time.RFC3339Nano))
 	}
 }
+
+func TestRunMetadataKeepsTheLoadtestImagesOwnBuildStamp(t *testing.T) {
+	image := "example.invalid/loadtest@sha256:" + strings.Repeat("b", 64)
+	commit := strings.Repeat("c", 40)
+	t.Setenv("LOADTEST_IMAGE_REF", image)
+	t.Setenv("LOADTEST_CLUSTER_COMMIT", commit)
+	cfg := runConfig{buildCommit: strings.Repeat("a", 40), boxBusyBefore: 0, ep: endpoints{pg: "postgres://127.0.0.1:1/none?connect_timeout=1"}}
+	meta := collectMeta(t.Context(), cfg, log.New(io.Discard, "", 0))
+	b, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if string(fields["harness_image_ref"]) != fmt.Sprintf("%q", image) || string(fields["harness_commit"]) != fmt.Sprintf("%q", commit) {
+		t.Fatalf("run metadata omitted the image's build stamp: %s", b)
+	}
+	t.Setenv("LOADTEST_CLUSTER_COMMIT", "")
+	meta = collectMeta(t.Context(), cfg, log.New(io.Discard, "", 0))
+	b, _ = json.Marshal(meta)
+	_ = json.Unmarshal(b, &fields)
+	if string(fields["harness_commit"]) == fmt.Sprintf("%q", cfg.buildCommit) {
+		t.Fatalf("missing harness commit guessed from server: %s", b)
+	}
+}
+
+func TestRunRefusesAnImageReferenceWithoutItsDigest(t *testing.T) {
+	for _, image := range []string{"example.invalid/loadtest:latest", "not-an-image"} {
+		err := runLoad([]string{"-harness-image-ref", image})
+		if err == nil || !strings.Contains(err.Error(), "-harness-image-ref") {
+			t.Fatalf("image %q: %v, want refusal naming the missing digest", image, err)
+		}
+	}
+}

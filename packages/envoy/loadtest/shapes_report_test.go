@@ -2896,3 +2896,64 @@ func TestShapesReportSaysWhyARunNamesNoIndexRebuildInItsMeasuredHour(t *testing.
 		said[u.Says] = dir
 	}
 }
+
+func TestShapeReportShowsHarnessImageAndWarmupForEveryShape(t *testing.T) {
+	image := "example.invalid/loadtest@sha256:" + strings.Repeat("a", 64)
+	commit := strings.Repeat("b", 40)
+	r := specRun(t, "alone-32", 4000, passingLines())
+	r.record = map[string]any{"dump_snapshot": testDump1, "copy": testCopy, "wave": 1, "kind": "first", "layout": layoutA,
+		"replay_start": "2026-12-01T16:00:00Z", "server_commit": testCommit, "harness_commit": commit, "harness_image_ref": image,
+		"warmup": map[string]any{"ended_at": "2026-12-01T16:30:00Z", "ended_by": "limit"}}
+	root := t.TempDir()
+	sum, _ := runShapesReportIn(t, root, nil, r)
+	b, err := json.Marshal(sum)
+	if err != nil || !strings.Contains(string(b), image) || !strings.Contains(string(b), commit) {
+		t.Fatalf("shape report loses harness identity: %s (%v)", b, err)
+	}
+	md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+	if err != nil || !strings.Contains(string(md), image) || !strings.Contains(string(md), commit) || !strings.Contains(string(md), "not settled") {
+		t.Fatalf("SHAPES.md loses identity or plain shape's warm-up: %s (%v)", md, err)
+	}
+}
+
+func TestShapeReportKeepsAHarnessCommitWhoseImageAloneIsAbsent(t *testing.T) {
+	commit, unread := strings.Repeat("b", 40), "the load-test image reference with its digest is absent"
+	r := specRun(t, "alone-32", 4000, passingLines())
+	r.files = map[string]any{reportFile: report{Schema: reportSchema, Run: reportRun{HarnessCommit: commit, HarnessIdentityUnread: unread}, Measures: withJudgeTimes(t, r)}}
+	sum, _ := runShapesReportOn(t, r)
+	if rec := shapeNamed(t, sum, "alone-32").Runs[0].Record; rec.HarnessCommit != commit || rec.HarnessIdentityUnread != unread {
+		t.Errorf("shapes.json keeps the commit %q and says %q, want %q and %q", rec.HarnessCommit, rec.HarnessIdentityUnread, commit, unread)
+	}
+}
+
+func TestScheduleOverFivePercentIsReportedWithoutVoidingTheRun(t *testing.T) {
+	for _, source := range []string{"replay", "neighbour"} {
+		for _, sent := range []int64{104, 106} {
+			t.Run(fmt.Sprintf("%s/%d", source, sent), func(t *testing.T) {
+				r := specRun(t, "prod-32", 4000, passingLines())
+				r.files = map[string]any{}
+				if source == "replay" {
+					r.files[summaryFileName] = map[string]any{"mix": map[string]any{"schedule": mixScheduleRecord{
+						Minutes: []mixScheduleMinute{{Minute: 7, At: winStart, Offered: 100, Sent: sent}}}}}
+				} else {
+					r.neighbour = &neighbourFile{ScheduleLowestMinuteShare: 1, ScheduleSentShare: 1,
+						ScheduleMinutes: []neighbourScheduleMinute{{Minute: 7, Scheduled: 100, Sent: sent, SentShare: float64(sent) / 100}}}
+				}
+				root := t.TempDir()
+				sum, _ := runShapesReportIn(t, root, nil, r)
+				run := shapeNamed(t, sum, "prod-32").Runs[0]
+				if run.Void || !run.Counted {
+					t.Fatalf("overscheduled minute changed the run's counting: %+v", run)
+				}
+				md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+				if err != nil {
+					t.Fatal(err)
+				}
+				posted := strings.Contains(string(md), "1.060")
+				if posted != (sent == 106) {
+					t.Fatalf("report over-105%% minute=%t, sent=%d: %s", posted, sent, md)
+				}
+			})
+		}
+	}
+}

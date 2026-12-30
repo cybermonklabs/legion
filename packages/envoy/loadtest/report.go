@@ -58,23 +58,32 @@ type fleetPeer struct {
 }
 
 type reportRun struct {
-	RunID              string                     `json:"run_id"`
-	ServerImageDigest  string                     `json:"server_image_digest"`
-	ServerCommit       string                     `json:"server_commit"`
-	ServerCommitUnread string                     `json:"server_commit_unread,omitempty"`
-	HarnessCommit      string                     `json:"harness_commit"`
-	MixSHA256          string                     `json:"mix_sha256"`
-	MixMode            string                     `json:"mix_mode"`
-	CreateProject      string                     `json:"create_project"`
-	CreatesByProject   map[string]int64           `json:"creates_by_project"`
-	MixChanges         []string                   `json:"mix_changes"`
-	CopyRecordSHA256   string                     `json:"copy_record_sha256"`
-	Multiples          reportMultiples            `json:"multiples"`
-	FamiliesVersion    int                        `json:"families_version"`
-	Window             reportWindow               `json:"window"`
-	NamedChanges       []heldChange               `json:"named_changes,omitempty"`
-	Schedule           *mixScheduleRecord         `json:"schedule,omitempty"`
-	GraphQLPricing     *githubfake.GraphQLPricing `json:"graphql_pricing,omitempty"`
+	RunID                 string                     `json:"run_id"`
+	ServerImageDigest     string                     `json:"server_image_digest"`
+	ServerCommit          string                     `json:"server_commit"`
+	ServerCommitUnread    string                     `json:"server_commit_unread,omitempty"`
+	HarnessCommit         string                     `json:"harness_commit"`
+	HarnessImageRef       string                     `json:"harness_image_ref"`
+	HarnessIdentityUnread string                     `json:"harness_identity_unread,omitempty"`
+	MixSHA256             string                     `json:"mix_sha256"`
+	MixMode               string                     `json:"mix_mode"`
+	CreateProject         string                     `json:"create_project"`
+	CreatesByProject      map[string]int64           `json:"creates_by_project"`
+	MixChanges            []string                   `json:"mix_changes"`
+	CopyRecordSHA256      string                     `json:"copy_record_sha256"`
+	Multiples             reportMultiples            `json:"multiples"`
+	FamiliesVersion       int                        `json:"families_version"`
+	Window                reportWindow               `json:"window"`
+	NamedChanges          []heldChange               `json:"named_changes,omitempty"`
+	Schedule              *mixScheduleRecord         `json:"schedule,omitempty"`
+	GraphQLPricing        *githubfake.GraphQLPricing `json:"graphql_pricing,omitempty"`
+}
+
+func (r reportRun) harnessIdentityNote() string {
+	if r.HarnessIdentityUnread == "" {
+		return ""
+	}
+	return " " + r.HarnessIdentityUnread + "."
 }
 
 type reportMultiples struct {
@@ -238,4 +247,48 @@ func pricedRequestsText(counts map[string]int) string {
 		parts[i] = fmt.Sprintf("`%s` %d", key, counts[key])
 	}
 	return strings.Join(parts, ", ")
+}
+
+type scheduleOverMinute struct {
+	Source    string    `json:"source"`
+	Minute    int       `json:"minute"`
+	At        time.Time `json:"at,omitempty"`
+	Scheduled int64     `json:"scheduled"`
+	Sent      int64     `json:"sent"`
+	Share     float64   `json:"share"`
+}
+
+func scheduleOverMinutes(replay *mixScheduleRecord, neighbour *neighbourFile) []scheduleOverMinute {
+	var out []scheduleOverMinute
+	add := func(source string, minute int, at time.Time, scheduled, sent int64) {
+		if scheduled > 0 && float64(sent)/float64(scheduled) > 1.05 {
+			out = append(out, scheduleOverMinute{Source: source, Minute: minute, At: at, Scheduled: scheduled, Sent: sent, Share: float64(sent) / float64(scheduled)})
+		}
+	}
+	if replay != nil {
+		for _, m := range replay.Minutes {
+			add("replay", m.Minute, m.At, m.Offered, m.Sent)
+		}
+	}
+	if neighbour != nil {
+		for _, m := range neighbour.ScheduleMinutes {
+			add("neighbour", m.Minute, neighbour.WindowStart.Add(time.Duration(m.Minute-neighbour.StartMinute)*time.Minute), m.Scheduled, m.Sent)
+		}
+	}
+	return out
+}
+
+func (m scheduleOverMinute) text() string {
+	return fmt.Sprintf("%s minute %d sent %d of %d scheduled, share %.3f, above 1.05", m.Source, m.Minute, m.Sent, m.Scheduled, m.Share)
+}
+
+func renderScheduleOverMarkdown(b *strings.Builder, minutes []scheduleOverMinute) {
+	if len(minutes) == 0 {
+		return
+	}
+	b.WriteString("\nMinutes above 105% of their schedule affect dry-run completeness alone, not a run's verdict.\n\n")
+	b.WriteString("| Source | Minute | At | Scheduled | Sent | Share |\n| --- | ---: | --- | ---: | ---: | ---: |\n")
+	for _, m := range minutes {
+		fmt.Fprintf(b, "| %s | %d | %s | %d | %d | %.3f |\n", m.Source, m.Minute, stampUTC(m.At), m.Scheduled, m.Sent, m.Share)
+	}
 }

@@ -109,7 +109,8 @@ type campaignConfig struct {
 	NoControls          bool              `json:"no_controls,omitempty"`
 	FirstAlone          string            `json:"first_alone,omitempty"`
 	LeaveInstance       string            `json:"leave_instance,omitempty"`
-	DegradedCauses      string            `json:"degraded_causes,omitempty"`
+	DryRunAlone         string            `json:"dry_run_alone,omitempty"`
+	DryRunShared        string            `json:"dry_run_shared,omitempty"`
 	DryRunSteps         string            `json:"dry_run_steps,omitempty"`
 	TenTimesSteps       string            `json:"ten_times_steps,omitempty"`
 	ClusterSh           string            `json:"cluster_sh"`
@@ -957,7 +958,7 @@ type campaignJob struct {
 	Settings         []campaignSetting         `json:"production_settings,omitempty"`
 	PausedAt         *time.Time                `json:"paused_at,omitempty"`
 	Swap             *campaignSwap             `json:"swap,omitempty"`
-	Warmup           *campaignWarmup           `json:"data_cache_warmup,omitempty"`
+	Warmup           *campaignWarmup           `json:"warmup,omitempty"`
 	NoInstance       bool                      `json:"no_instance,omitempty"`
 	RecallClaimBytes int64                     `json:"recall_claim_bytes,omitempty"`
 }
@@ -1118,7 +1119,6 @@ type campaign struct {
 	storage       string
 	tokens        func(context.Context) (oauth2.TokenSource, error)
 	loadTried     time.Time
-	cacheUnread   map[string]time.Time
 	prepareRecall func(context.Context, string, *campaignRecallVersion) (string, string, error)
 	records       *campaignRecords
 	recordsStore  func(namespace, campaign string) campaignRecordsStore
@@ -1447,11 +1447,14 @@ func (c *campaign) check(ctx context.Context) error {
 		return err
 	}
 	if !cfg.DryRun {
-		degraded, _, err := readStepFile[campaignDegraded](cfg.DegradedCauses, "degraded causes", "the dry run's degraded-causes.json", false)
+		degraded, err := cfg.dryRunHalves()
 		if err != nil {
 			return err
 		}
 		checks.DegradedOutside = degraded.outside()
+		if err := writeIndentedJSON(c.path(campaignDegradedFile), degraded); err != nil {
+			return err
+		}
 	}
 	if err := writeIndentedJSON(c.path("checks.json"), checks); err != nil {
 		return err
@@ -2332,10 +2335,8 @@ func (c *campaign) storePlan(r campaignPlannedRun) (campaignRunStore, error) {
 		split := c.memorySplitTime().Seconds()
 		before, wall = before+split, wall+split
 	}
-	if shape.DataCacheGB > 0 {
-		cache := max(0, (2*time.Hour).Seconds()-warmup)
-		before, wall = before+cache, wall+cache
-	}
+	extraWarmup := max(0, campaignMaxWarmup.Seconds()-warmup)
+	before, wall = before+extraWarmup, wall+extraWarmup
 	s := campaignRunStore{BeforeStep4S: before}
 	if p := c.prewarmPlan(shape, r); len(p.items) > 0 {
 		life := (campaignDeleteAfter - campaignLifeMargin).Seconds() - wall
@@ -3470,9 +3471,7 @@ func (c *campaign) laterSteps(shape tableShape, r campaignPlannedRun) time.Durat
 func (c *campaign) checkLife(shape tableShape, r campaignPlannedRun) time.Duration {
 	cfg := c.st.Config
 	life := campaignDeleteAfter - campaignLifeMargin - time.Duration(cfg.Clone+cfg.Warmup+cfg.Window) - c.laterSteps(shape, r)
-	if shape.DataCacheGB > 0 {
-		life -= max(0, 2*time.Hour-time.Duration(cfg.Warmup))
-	}
+	life -= max(0, campaignMaxWarmup-time.Duration(cfg.Warmup))
 	return life
 }
 
@@ -4535,18 +4534,67 @@ func (c *campaign) cloning(ctx context.Context, source string) (bool, error) {
 
 const campaignRunnerJob = "-runner"
 
+type campaignListedInstance struct {
+	Name        string `json:"name"`
+	DeleteAfter string `json:"delete_after"`
+}
+
+type campaignInstancesAfter struct {
+	ListedAt           time.Time                `json:"listed_at"`
+	LastInstanceStepAt time.Time                `json:"last_instance_step_at"`
+	Completed          bool                     `json:"completed"`
+	Unmeasured         string                   `json:"unmeasured,omitempty"`
+	Prefix             string                   `json:"prefix"`
+	Names              []string                 `json:"names"`
+	Instances          []json.RawMessage        `json:"instances"`
+	Left               []campaignLeft           `json:"left"`
+	CampaignInstances  []campaignListedInstance `json:"campaign_instances"`
+}
+
 func (c *campaign) instancesAfter(ctx context.Context) error {
 	if c.st.InstancesAfter != "" {
-		return nil
+		kept, _, err := readStepFile[campaignInstancesAfter](c.st.InstancesAfter, "final scratch instances", "a campaign listing", false)
+		if err != nil {
+			return err
+		}
+		if kept.Completed && kept.Unmeasured == "" && kept.CampaignInstances != nil && len(kept.CampaignInstances) == 0 {
+			return nil
+		}
+	}
+	record := campaignInstancesAfter{ListedAt: c.now(), Prefix: c.st.Config.InstancePrefix, CampaignInstances: []campaignListedInstance{}}
+	for _, j := range c.st.Jobs {
+		if j.EndedAt != nil {
+			record.LastInstanceStepAt = maxTime(record.LastInstanceStepAt, *j.EndedAt)
+		}
 	}
 	items, names, err := c.scratchInstances(ctx)
 	if err != nil {
-		return fmt.Errorf("listing the scratch instances after the campaign: %w", err)
+		record.Unmeasured = "listing the scratch instances after the campaign: " + err.Error()
+	} else {
+		record.Names, record.Instances = names, items
+		for _, name := range names {
+			for _, j := range c.st.Jobs {
+				if c.madeInstance(j, name) {
+					record.CampaignInstances = append(record.CampaignInstances, campaignListedInstance{Name: name, DeleteAfter: argAfterFlag(j.Args, "--delete-after")})
+					break
+				}
+			}
+		}
+		record.Completed = len(record.CampaignInstances) == 0
 	}
 	left := c.instancesLeft(names)
+	record.Left = append(c.recordsLeft(), left...)
 	out := c.path("instances-after.json")
-	if err := writeIndentedJSON(out, map[string]any{"listed_at": c.now(), "prefix": c.st.Config.InstancePrefix, "names": names, "instances": items, "left": append(c.recordsLeft(), left...)}); err != nil {
+	if err := writeIndentedJSON(out, record); err != nil {
 		return err
+	}
+	for _, reportDir := range c.st.Reports {
+		if err := writeIndentedJSON(filepath.Join(reportDir, "instances-after.json"), record); err != nil {
+			return err
+		}
+	}
+	if record.Unmeasured != "" {
+		return errors.New(record.Unmeasured)
 	}
 	c.st.InstancesAfter = out
 	c.say("after the campaign, %d instances start with %s: %s", len(names), c.st.Config.InstancePrefix, cmp.Or(strings.Join(names, ", "), "none"))
@@ -5055,12 +5103,225 @@ type campaignDegradedCause struct {
 func campaignOutsideCause(cause string) string {
 	reason, partial, _ := strings.Cut(cause, ".")
 	switch {
+	case cause == searchClassBusy:
+		return "the want of a search slot, until the architect accepts evidence that the shape alone is the reason"
 	case cause == searchClassEmbedderUnavailable:
 		return "the stub embedder's timing"
 	case searchColdGraph(reason, partial):
 		return "the harness"
 	}
 	return ""
+}
+
+func readCampaignDryRunHalf(file, half, shape string, expectedCase shapeCase) (campaignDegraded, error) {
+	var out campaignDegraded
+	if file == "" {
+		return out, fmt.Errorf("dry-run %s half, run %s, line shapes-report: -dry-run-%s SHAPES_JSON is missing", half, shape, half)
+	}
+	sum, _, err := readStepFile[shapesSummary](file, "dry-run "+half+" half", "a shapes report", false)
+	if err != nil {
+		return out, fmt.Errorf("dry-run %s half, run %s, line shapes-report: %w", half, shape, err)
+	}
+	var run *shapeRun
+	for _, s := range sum.Shapes {
+		if s.Name != shape || s.Case != expectedCase {
+			continue
+		}
+		for i := range s.Runs {
+			if s.Runs[i].Counted && !s.Runs[i].Void && !s.Runs[i].Late && s.Runs[i].Pending == "" {
+				run = &s.Runs[i]
+			}
+		}
+	}
+	if run == nil {
+		return out, fmt.Errorf("dry-run %s half, run %s, line counted: %s holds no counted run of that shape", half, shape, file)
+	}
+	dir := run.Dir
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(filepath.Dir(file), dir)
+	}
+	rep, _, err := readStepFile[report](filepath.Join(dir, reportFile), "dry-run "+half+" half's run", "a judge report", false)
+	if err != nil {
+		return out, fmt.Errorf("dry-run %s half, run %s (%s), line report.json: %w", half, shape, dir, err)
+	}
+	refuse := func(id, why string) (campaignDegraded, error) {
+		return out, fmt.Errorf("dry-run %s half, run %s (%s), line %s: %s", half, shape, dir, id, why)
+	}
+	if err := checkDryRunInstances(file, sum); err != nil {
+		return refuse("instances-after", err.Error())
+	}
+	for _, minute := range run.ScheduleOver {
+		if minute.Share > 1.05 {
+			return refuse("schedule."+minute.Source, minute.text())
+		}
+	}
+	for _, minute := range scheduleOverMinutes(rep.Run.Schedule, nil) {
+		return refuse("schedule."+minute.Source, minute.text())
+	}
+	required := []string{measureDBCPUP95, measureDBCPUMax, "family.search.read.p95", "family.search.read.p99", "family.search.read.5xx_rate",
+		measureVoidDiskWriteLimit, measureVoidSearchColdGraph, measureVoidGraphNotWalkable, measureVoidVectors,
+		"void.embed.query.p50", "void.embed.query.p95", "void.embed.query.p99", measureVoidServerMetrics}
+	held := map[string]bool{}
+	pods := 0
+	for _, m := range rep.Measures {
+		held[m.ID] = true
+		if strings.HasPrefix(m.ID, "schedule.") && strings.HasSuffix(m.ID, ".over") && m.Value != nil && *m.Value > 1.05 {
+			return refuse(m.ID, m.Reason)
+		}
+		if strings.HasPrefix(m.ID, "route.") && strings.Contains(m.ID, ".degraded.") && (m.State != measurePass || m.Value == nil) {
+			return refuse(m.ID, "the degraded count is missing")
+		}
+		if strings.HasPrefix(m.ID, "void.dispatch.") && strings.HasSuffix(m.ID, ".cpu_p95") {
+			pods++
+		}
+		decides := m.ID == measureDBCPUP95 || m.ID == measureDBCPUMax || m.Gated && isSearchLine(m.ID)
+		if strings.HasPrefix(m.ID, shapeVoidPrefix) {
+			if m.State != measurePass {
+				return refuse(m.ID, string(m.State)+": "+m.Reason)
+			}
+		} else if decides && m.State != measurePass && m.State != measureFail {
+			return refuse(m.ID, string(m.State)+": "+m.Reason)
+		}
+	}
+	for _, id := range required {
+		if !held[id] {
+			return refuse(id, "the reading is missing")
+		}
+	}
+	if pods == 0 {
+		return refuse("void.dispatch.*.cpu_p95", "no Dispatch server's CPU reading is present")
+	}
+	routes, err := degradedRoutes(&campaignJob{Name: half + "/" + shape + "/" + filepath.Base(dir), Dir: dir})
+	if err != nil {
+		return refuse("route.*.degraded.*", err.Error())
+	}
+	searchRoutes := 0
+	for _, m := range rep.Measures {
+		rest, route := strings.CutPrefix(m.ID, "route.")
+		key, p99 := strings.CutSuffix(rest, ".p99")
+		if !route || !p99 || !isSearchLine(m.ID) || !m.Gated {
+			continue
+		}
+		searchRoutes++
+		stats := []string{"route." + key + ".p95", "route." + key + ".5xx_rate", fmt.Sprintf(measureVoidRequestLinesFormat, key)}
+		for _, class := range searchClasses {
+			stats = append(stats, "route."+key+".degraded."+class)
+		}
+		for _, id := range stats {
+			if !held[id] {
+				return refuse(id, "the reading is missing")
+			}
+		}
+		if m.Basis == nil || m.Basis.Total <= 0 {
+			return refuse(m.ID, "no count of the route's answers")
+		}
+	}
+	if searchRoutes == 0 {
+		return refuse("route.*.p99", "no search route's deciding reading is present")
+	}
+	out.Routes = routes
+	if err := out.check(filepath.Join(dir, reportFile)); err != nil {
+		return refuse("route.*.degraded.*", err.Error())
+	}
+	return out, nil
+}
+
+func (cfg campaignConfig) dryRunHalves() (campaignDegraded, error) {
+	var out campaignDegraded
+	for _, half := range []struct {
+		file, name, shape string
+		c                 shapeCase
+	}{
+		{cfg.DryRunAlone, "alone", "ep-32-cache", shapeAlone}, {cfg.DryRunShared, "shared", "seed-shared", shapeShared},
+	} {
+		d, err := readCampaignDryRunHalf(half.file, half.name, half.shape, half.c)
+		if err != nil {
+			return out, err
+		}
+		out.Routes = append(out.Routes, d.Routes...)
+	}
+	return out, nil
+}
+
+func checkDryRunInstances(file string, sum shapesSummary) error {
+	path := filepath.Join(filepath.Dir(file), "instances-after.json")
+	after, _, err := readStepFile[campaignInstancesAfter](path, "final scratch instances", "a completed campaign listing", false)
+	if err != nil {
+		return err
+	}
+	if after.Unmeasured != "" || after.ListedAt.IsZero() || after.LastInstanceStepAt.IsZero() || after.CampaignInstances == nil {
+		return fmt.Errorf("%s is unmeasured or incomplete: %s", path, cmp.Or(after.Unmeasured, "no completed final listing"))
+	}
+	last := after.LastInstanceStepAt
+	for _, shape := range sum.Shapes {
+		for _, run := range shape.Runs {
+			dir := run.Dir
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(filepath.Dir(file), dir)
+			}
+			rep, found, err := readStepFile[report](filepath.Join(dir, reportFile), "run's window end", "a judge report", true)
+			if err != nil {
+				return err
+			}
+			if found {
+				last = maxTime(last, rep.Run.Window.To)
+			}
+		}
+	}
+	if after.ListedAt.Before(last) {
+		return fmt.Errorf("%s was listed at %s, before the last run or instance step ended at %s", path, stampUTC(after.ListedAt), stampUTC(last))
+	}
+	if len(after.CampaignInstances) > 0 {
+		var names []string
+		for _, inst := range after.CampaignInstances {
+			names = append(names, fmt.Sprintf("%s (delete time %s)", inst.Name, cmp.Or(inst.DeleteAfter, "absent")))
+		}
+		return fmt.Errorf("%s still lists this campaign's scratch instances: %s; resume the campaign after that time to list again", path, strings.Join(names, ", "))
+	}
+	if !after.Completed {
+		return fmt.Errorf("%s is incomplete: no completed final listing", path)
+	}
+	return nil
+}
+
+func snapshotCampaignDryRunHalf(source, dir string) (string, error) {
+	sum, _, err := readStepFile[shapesSummary](source, "dry-run half", "a shapes report", false)
+	if err != nil {
+		return "", err
+	}
+	for i := range sum.Shapes {
+		for k := range sum.Shapes[i].Runs {
+			run := &sum.Shapes[i].Runs[k]
+			if !run.Counted || run.Void || run.Late || run.Pending != "" {
+				continue
+			}
+			from := run.Dir
+			if !filepath.IsAbs(from) {
+				from = filepath.Join(filepath.Dir(source), from)
+			}
+			b, err := os.ReadFile(filepath.Join(from, reportFile))
+			if err != nil {
+				return "", err
+			}
+			kept := filepath.Join(dir, fmt.Sprintf("shape-%d-run-%d", i, k))
+			if err := os.MkdirAll(kept, 0o755); err != nil {
+				return "", err
+			}
+			if err := os.WriteFile(filepath.Join(kept, reportFile), b, 0o644); err != nil {
+				return "", err
+			}
+			run.Dir = kept
+		}
+	}
+	file := filepath.Join(dir, shapesReportFile)
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(source), "instances-after.json"))
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "instances-after.json"), b, 0o644); err != nil {
+		return "", err
+	}
+	return file, writeIndentedJSON(file, sum)
 }
 
 func (e campaignDegradedCause) spendsP99() bool {
@@ -5100,7 +5361,7 @@ func (d campaignDegraded) outside() []string {
 	for _, r := range d.Routes {
 		for _, e := range r.Causes {
 			if campaignOutsideCause(e.Cause) != "" && e.spendsP99() {
-				out = append(out, fmt.Sprintf("%s: %s, in the dry run's run %s", r.Route, e, e.Run))
+				out = append(out, fmt.Sprintf("line route.%s.degraded.%s: %s, in dry-run half/run %s", r.Route, e.Cause, e, e.Run))
 			}
 		}
 	}
@@ -5166,7 +5427,7 @@ func (c *campaign) postDegraded(j *campaignJob) error {
 	if err := writeIndentedJSON(out, posted); err != nil {
 		return err
 	}
-	c.say("each search route's largest share of each cause is in %s, the campaign's -degraded-causes", out)
+	c.say("each search route's largest share of each cause is in %s; paid runs read both halves' own reports", out)
 	if spent := posted.outside(); len(spent) > 0 {
 		c.say("FOR THE DATABASE OWNER: a campaign starts no run until the database owner rules (-resume -degraded-ruling REFERENCE) on %s", strings.Join(spent, "; "))
 	}
@@ -5342,12 +5603,7 @@ func (c *campaign) recordRun(j *campaignJob) error {
 	if err != nil {
 		return err
 	}
-	rep, _, err := readStepFile[struct {
-		Run struct {
-			ServerCommit  string `json:"server_commit"`
-			HarnessCommit string `json:"harness_commit"`
-		} `json:"run"`
-	}](filepath.Join(j.Dir, reportFile), "report", "a judge report", true)
+	rep, _, err := readStepFile[report](filepath.Join(j.Dir, reportFile), "report", "a judge report", true)
 	if err != nil {
 		return err
 	}
@@ -5360,6 +5616,7 @@ func (c *campaign) recordRun(j *campaignJob) error {
 		return err
 	}
 	fields := map[string]any{"server_commit": rep.Run.ServerCommit, "harness_commit": rep.Run.HarnessCommit,
+		"harness_image_ref": rep.Run.HarnessImageRef, "harness_identity_unread": rep.Run.HarnessIdentityUnread,
 		"fleet": map[string]any{"name": fleet.Name, "args": fleet.Args}, "layout": shape.Layout}
 	if j.PrewarmSessions != nil {
 		fields["prewarm_sessions"] = j.PrewarmSessions
@@ -5371,13 +5628,13 @@ func (c *campaign) recordRun(j *campaignJob) error {
 		fields["hub_store"] = j.Store
 	}
 	if j.Warmup != nil {
-		fields["data_cache_warmup"] = j.Warmup
+		fields["warmup"] = j.Warmup
 	}
 	if j.Kind == shapeKindControl {
 		fields["base_commit"], fields["base_merge_base"] = c.st.Config.BaseCommit, c.st.Checks.BaseMergeBase
 	}
 	for field, v := range fields {
-		if held, ok := rec[field]; ok && string(held) != `""` && string(held) != "null" {
+		if held, ok := rec[field]; !strings.HasPrefix(field, "harness_") && ok && string(held) != `""` && string(held) != "null" {
 			continue
 		}
 		b, err := json.Marshal(v)
@@ -6810,7 +7067,7 @@ func (c *campaign) writeResults() error {
 			fmt.Fprintf(&b, "\nThe full count of the hour, beside these counts: %s.\n", cfg.ScheduleFullCount)
 		}
 	}
-	degradedFile := cmp.Or(c.st.Config.DegradedCauses, c.path(campaignDegradedFile))
+	degradedFile := c.path(campaignDegradedFile)
 	if degraded, found, _ := readStepFile[campaignDegraded](degradedFile, "degraded causes", "a degraded-causes.json", true); found {
 		fmt.Fprintf(&b, "\n## The dry run's search answers marked degraded, by class and cause (%s)\n\n", degradedFile)
 		for _, r := range degraded.Routes {
@@ -6826,6 +7083,18 @@ func (c *campaign) writeResults() error {
 			b.WriteString("\nNo run starts until the database owner rules on each cause outside the shape that alone spends a route's p99 budget (-resume -degraded-ruling REFERENCE).\n")
 		default:
 			fmt.Fprintf(&b, "\nThe database owner ruled on the causes outside the shape that alone spend a route's p99 budget: %s.\n", c.st.DegradedRuling)
+		}
+	}
+	if cfg := c.st.Config; cfg.DryRunAlone != "" || cfg.DryRunShared != "" {
+		fmt.Fprintf(&b, "\nThe dry run's counted halves and their own judge reports are kept in %s (alone) and %s (shared).\n", cfg.DryRunAlone, cfg.DryRunShared)
+	}
+	halfFile := c.st.Config.DryRunShared
+	if halfFile == "" && c.st.Config.DryRun && len(c.st.Reports) > 0 {
+		halfFile = filepath.Join(c.st.Reports[len(c.st.Reports)-1], shapesReportFile)
+	}
+	if halfFile != "" {
+		if err := renderSharedHalfIdentity(&b, halfFile); err != nil {
+			return err
 		}
 	}
 	if e := c.st.Estimate; e != nil {
@@ -7204,12 +7473,17 @@ carry. In order:
      the base's control serves main's build, which needs none). The room for the runs' hub claims is
      the namespace's ResourceQuotas (requests.storage and persistentvolumeclaims, hard less used),
      within -campaign-storage-cap where given; every first run's least store must fit it whole
-     (state.json's checks keep the read). -degraded-causes, the dry run's degraded-causes.json, is
-     read: where a cause outside the shape, embedder_unavailable (the stub embedder's timing) or
-     meaning_partial for a missing or cold meaning graph (the harness), alone spends a search
-     route's p99 budget in the dry run (at least 1 in 100 of the answers its p99 counted), it is
-     posted for the database owner, and nothing is made (exit 5) until -resume -degraded-ruling
-     brings the database owner's ruling on it. Outside the dry run, from 165 s after the first
+     (state.json's checks keep the read). Both -dry-run-alone and -dry-run-shared name a shapes
+     report and its counted run's own judge report. Missing halves, uncounted runs, and missing
+     deciding or void-list readings refuse the start, naming the half, run and line.
+     Minutes above 105% of replay or neighbour schedules refuse completeness alone, never a run.
+     Each supplied shapes report needs a completed instances-after.json beside it, listed after
+     all its runs and the campaign's last instance step, with no instance of that campaign left.
+     Both half flags can name one report. Their inputs and final listing are kept together.
+     Where an outside cause alone fills a search route's 1% in either half, nothing is made (exit 5) until
+     -resume -degraded-ruling brings the architect's ruling. Busy means no free search slot and
+     counts outside the shape until that ruling accepts evidence that the shape alone caused it.
+     Outside the dry run, from 165 s after the first
      dump's snapshot (Cloud Monitoring's delay before a Cloud SQL point is visible), each advance
      until it holds reads, with this pod's own identity, production's (-project's -prod-instance)
      transaction_count, statements_executed_count and tuples_processed_count by database from Cloud
@@ -7348,7 +7622,7 @@ carry. In order:
      -hub-growth's streams at the ten-times rate, each stream's growth over the run up to its
      max_bytes (a stream that discards new messages, or that the dry run read only once, at its
      max_bytes; one read once with no max_bytes refuses the start), within max_file_store: the
-     replay before step 4 (each headroom step at its factor, a data cache's warm-up) and of step 4
+     replay before step 4 (each headroom step at its factor, every shape's 2-hour warm-up bound) and of step 4
      its least, 60 minutes, or its full, max(60 minutes, twice its planned end), within the
      instance's 35 hours less an hour. A run starts only where its least store's three claims fit
      the room the quota, read at each start with the running runs' claims given back, leaves less
@@ -7360,16 +7634,14 @@ carry. In order:
      --prewarm-past-60-size, the full step 4. For each run that waits for a place with its copy
      ready, one running run's prewarm step is told to end (run-job's runner's
      /work/steps/<step>/yield, once /work/steps/current names it), and cluster.sh skips its later
-     steps. On a shape with a data cache the campaign ends the measured step's warm-up, each -poll
-     from -warmup on, by the cache's size in Cloud Monitoring (data_cache/bytes_used of the run's
-     instance, read with this pod's own identity), which moves in steps of 15 GiB: once the time
-     from the last step to the newest point is 10 minutes times the step over 1% of the size (27
-     minutes at 600 GB) it touches /work/steps/shape/warmup-done in the runner, once, and else the
-     warm-up ends at its limit, 2 hours. The run's data_cache_warmup, in state.json and run.json,
-     keeps when and by which of the two it ended (settled or limit, or by_hand for a file that no
-     campaign touched) with that reading. A size with no reading for 10 minutes (a refused read, no
-     point, a newest point older than that) stops the campaign with exit 5, naming the instance, the
-     metric and the last answer, and -resume reads it again.
+     steps. For every shape the measured warm-up lasts at least 30 minutes and at most 2 hours.
+     The campaign reads the run's Cloud Monitoring minute means of CPU and minute disk-read
+     counts. It ends the warm-up at the first complete minute whose last 10 minutes' mean disk
+     reads are under 5% of the highest minute since load began, and whose mean CPU is within
+     5 percentage points of the preceding 10 minutes. A missing minute is waited for, never zero.
+     The campaign touches /work/steps/shape/warmup-done once; replay and neighbour drive open
+     from that same file. The record's warmup keeps the minute readings and both means.
+     At 2 hours the run starts its window in any case and records not settled.
      While the index swap under load is owed (once, and once more for each -swap-again), a
      first or second run of n4-48-inrow at the head's build takes the swap's bytes, the hub growth's
      2 hours, beside its full store where the room holds both, and is given --swap-index swap and
@@ -7467,7 +7739,7 @@ carry. In order:
      of its instance at the judge's db.disk.tenfold_gib (the shape's storage_gb where it replayed
      nothing), on Hyperdisk with -peak-iops and -peak-mibps, its reads' and writes' highest
      minutes added; run.json (from run-measured.json while the run goes on, and again once its
-     final one came) gains the commits of the judge's report, the fleet and data_cache_warmup where
+     final one came) gains the commits of the judge's report, the fleet and warmup where
      it holds none.
      In the dry run, each run that replayed must have measured the hub store's growth of a stream
      (hub-store.json's streams), or the dry run fails; each stream's largest is posted in
@@ -7475,7 +7747,7 @@ carry. In order:
      read only once as unmeasured; and each search route's answers marked degraded
      (the judge's route.<route>.degraded.<class> and .degraded.meaning_partial.<cause> counts, over
      the answers its p99 counted), each class's and cause's largest share is posted in
-     degraded-causes.json, the campaign's -degraded-causes, each cause outside the shape that
+     degraded-causes.json, each cause outside the shape that
      alone spends a route's p99 budget named for the database owner.
      Then shapes-report over every run judged so far with -table, -prepared, -derived, -plan,
      -recall, -host-lost, -job-ended, -alone-extra, -second-run, -taken, -held-ruling,
@@ -7521,8 +7793,10 @@ carry. In order:
      -state's inputs under their own names, a stand-in's sample with only the fields it reads.
   6. Once a dump runs no more or the campaign ends, every Job made is followed to its end, its files
      read. Once the campaign ends, named or stopped, instances-after.json: the Cloud SQL instances whose
-     name starts with -instance-prefix, from the Admin API as the pod's identity reads them. The
-     result: shapes-result.md (each run's verdict, its Job, fleet and copy, the stops, the
+     name starts with -instance-prefix, from the Admin API as the pod's identity reads them.
+     A listing with any campaign instance left is incomplete. Resume after its delete_after to
+     list again without making a Job; a completed listing with none left stays unchanged.
+     The result: shapes-result.md (each run's verdict, its Job, fleet and copy, the stops, the
      estimate, each copy's steps and shapes-report's SHAPES.md), post-database.md (the named shape
      and the table) and post-storage.md (the storage variants' rows and the runs at the named shape
      with their controls), written after each report; posting them is the operator's. At the end the
@@ -7595,8 +7869,9 @@ check, or beside a server-code fix, with the version flags of the check their co
 	recallRootIssue := fs.String("recall-root-issue", "", "the root issue whose architect records each retained recall attempt's last use across every consumer; recall-dispose refuses an attestation that names another, and a root that Dispatch does not name the top of -issue's tree (required with -recall-launcher)")
 	issue := fs.String("issue", "", "the campaign's own Dispatch issue: recall-dispose reads the top of its tree from Dispatch and refuses a -recall-root-issue that is not that top or is this issue (required with -recall-launcher)")
 	hubGrowth := fs.String("hub-growth", "", "the dry run's hub-growth.json, or a hub-store.json of its measured step: each stream's growth_bytes_per_hour at the ten-times rate, its max_bytes and discard, and the hub's max_file_store, from which each run's hub claims are sized (required but with -dry-run)")
-	degradedCauses := fs.String("degraded-causes", "", "the dry run's degraded-causes.json: each search route's answers marked degraded, by class and meaning_partial cause, over the answers its p99 counted; a cause outside the shape that alone spends a route's p99 budget holds every run until -degraded-ruling (required but with -dry-run)")
 	degradedRuling := fs.String("degraded-ruling", "", "with -resume, the reference of the database owner's ruling on the dry run's degraded causes outside the shape that alone spend a search route's p99 budget, without which no run starts")
+	dryRunAlone := fs.String("dry-run-alone", "", "the alone half's shapes.json, with its counted ep-32-cache run and report.json (required before runs at ten times)")
+	dryRunShared := fs.String("dry-run-shared", "", "the shared half's shapes.json, with its counted seed-shared run and report.json (required before runs at ten times)")
 	catalogStore := fs.String("catalog-store", "", "gs://BUCKET[/PREFIX], the store of agent-infra's catalog snapshots, each an object snapshots/<start>.json under it, which the campaign lists and reads at its start with this pod's own Google identity, from the newest backwards until it holds the pair, and keeps only the pair in -state's inputs/catalog-snapshots (one of it and -catalog-snapshots is required to start)")
 	catalogSnapshots := fs.String("catalog-snapshots", "", "a directory of catalog snapshots, one .json file a CronJob run, in place of -catalog-store, for a test or a pair fetched by hand")
 	loadRuling := fs.String("load-ruling", "", "with -resume, the reference of INFRA-7170's architect's ruling on each database that holds the counted runs: each not idle in the hour that ends at the first dump's snapshot that had no series in the replayed hour, and each the neighbour profile holds, without which no counted run starts; one ruling answers every such database")
@@ -7639,7 +7914,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	copyStorageGB := fs.Int64("copy-storage-gb", 0, "the copies' disk in GB (default: the table's storage_gb; a run's clone is raised to the table's)")
 	copyTime := fs.Duration("copy-time", 0, "the estimate's time from now until the copies are ready (required)")
 	clone := fs.Duration("clone", 0, "the time to clone a copy and set the clone's shape, for campaign-plan (required)")
-	warmup := fs.Duration("warmup", 0, "each run's warm-up before its measured window, replay-mix's --warmup (required)")
+	warmup := fs.Duration("warmup", 0, "the measured warm-up's minimum, from 30m to 2h; it ends by disk reads and CPU, at 2h at most (required)")
 	window := fs.Duration("window", 0, "each run's measured window, replay-mix's --duration (required)")
 	scopeBytes := campaignPerShape{flag: "scope-bytes"}
 	fs.Var(&scopeBytes, "scope-bytes", "the copy's bytes in a run's prewarm scope, as the dry run read them, a NUMBER for every run, or NAME=NUMBER for one shape's or ladder run's (the number alone is required)")
@@ -8108,7 +8383,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
 			config: campaignConfig{Project: *project, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
 				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, SQLProxy: sqlProxy, Namespace: *namespace, ClusterSh: *clusterSh,
-				RoomReserve: roomReserve, HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, NoControls: *noControls, FirstAlone: *firstAlone, LeaveInstance: *leaveInstance, DegradedCauses: *degradedCauses, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
+				RoomReserve: roomReserve, HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, NoControls: *noControls, FirstAlone: *firstAlone, LeaveInstance: *leaveInstance, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
 				Schedule: *schedule, ScheduleFullCount: *scheduleFullCount, Rehearsal: *rehearsal,
 				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline),
 				NeighbourTier: *neighbourTier, NeighbourTierRuling: *neighbourTierRuling, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
@@ -8120,6 +8395,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 				HarnessLoadgen: *harnessLoadgen, DegradedEvidence: *degradedEvidence,
 				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, ServerCommit: *serverCommit, Repo: *repo, Floors: *floors,
 				RecallCommand: *recallCommand, RecallInputs: recallInputs, RecallSource: *recallSource, RecallCommit: *recallCommit,
+				DryRunAlone: *dryRunAlone, DryRunShared: *dryRunShared,
 				RecallLauncher: *recallLauncher, RecallEvidenceGiB: *recallEvidenceGiB, RecallRootIssue: *recallRootIssue, Issue: *issue,
 				RecallGOARCH: *recallGOARCH, RecallBuildLock: *recallBuildLock, RecallDryRun: *recallDryRun,
 				RecallTime: campaignDuration(*recallTime), ReadyMax: campaignDuration(*readyMax), DepthConstants: depthConstants, StandIns: standIns, NeighbourPrefix: *neighbourPrefix,
@@ -8217,10 +8493,10 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		return errors.New("-hub-growth is refused with -dry-run: the dry run measures the hub store's growth itself")
 	case !cfg.DryRun && cfg.HubGrowth == "":
 		return errors.New("-hub-growth is required: the dry run's hub-growth.json, each stream's measured growth by which each run's hub claims are sized")
-	case cfg.DryRun && cfg.DegradedCauses != "":
-		return errors.New("-degraded-causes is refused with -dry-run: the dry run posts each search route's degraded causes itself")
-	case !cfg.DryRun && cfg.DegradedCauses == "":
-		return errors.New("-degraded-causes is required: the dry run's degraded-causes.json, each search route's degraded answers by cause, read before any run starts")
+	case cfg.DryRun && cfg.DryRunAlone != "":
+		return errors.New("-dry-run-alone belongs to a campaign at ten times, not -dry-run")
+	case cfg.DryRun && cfg.DryRunShared != "":
+		return errors.New("-dry-run-shared belongs to a campaign at ten times, not -dry-run")
 	case cfg.DryRun && cfg.DryRunSteps != "":
 		return errors.New("-dry-run-steps is refused with -dry-run: the dry run's own prepared copy times its steps at multiple 1")
 	case !cfg.DryRun && cfg.DryRunSteps == "":
@@ -8251,13 +8527,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		}
 		cfg.Hub = &hub
 	}
-	if cfg.DegradedCauses != "" {
-		degraded, _, err := readStepFile[campaignDegraded](cfg.DegradedCauses, "degraded causes", "the dry run's degraded-causes.json", false)
-		if err == nil {
-			err = degraded.check(cfg.DegradedCauses)
-		}
-		if err != nil {
-			return fmt.Errorf("-degraded-causes: %w", err)
+	if !cfg.DryRun {
+		if _, err := cfg.dryRunHalves(); err != nil {
+			return err
 		}
 	}
 	for _, steps := range []struct{ flag, file string }{{"dry-run-steps", cfg.DryRunSteps}, {"ten-times-steps", cfg.TenTimesSteps}} {
@@ -8302,6 +8574,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	}
 	if cfg.Warmup < campaignMinWarmup {
 		return fmt.Errorf("-warmup %s is under the %s a run warms up at the ten-times rate at least", time.Duration(cfg.Warmup), time.Duration(campaignMinWarmup))
+	}
+	if cfg.Warmup > campaignDuration(campaignMaxWarmup) {
+		return fmt.Errorf("-warmup %s is over the warm-up's 2-hour bound", time.Duration(cfg.Warmup))
 	}
 	if err := cfg.ScopeBytes.check(table, "the copy's bytes in the prewarm scope"); err != nil {
 		return err
@@ -8497,10 +8772,23 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	for _, k := range []struct {
 		into *string
 		name string
-	}{{&cfg.HubGrowth, "hub-growth.json"}, {&cfg.DegradedCauses, campaignDegradedFile}, {&cfg.DryRunSteps, "dry-run-steps.json"}, {&cfg.TenTimesSteps, "ten-times-steps.json"}} {
+	}{{&cfg.HubGrowth, "hub-growth.json"}, {&cfg.DryRunSteps, "dry-run-steps.json"}, {&cfg.TenTimesSteps, "ten-times-steps.json"}} {
 		if *k.into, err = keep(*k.into, k.name); err != nil {
 			return err
 		}
+	}
+	for _, half := range []struct {
+		into *string
+		name string
+	}{{&cfg.DryRunAlone, "alone"}, {&cfg.DryRunShared, "shared"}} {
+		if *half.into == "" {
+			continue
+		}
+		kept, err := snapshotCampaignDryRunHalf(*half.into, filepath.Join(inputs, "dry-run-"+half.name))
+		if err != nil {
+			return err
+		}
+		*half.into = kept
 	}
 	if cfg.MarkSQL, err = keep(cfg.MarkSQL, "mark.sql"); err != nil {
 		return err
@@ -9482,4 +9770,54 @@ func (podCampaignTools) SeedCarry(ctx context.Context, clusterSh, namespace, job
 func lastLines(s string, n int) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	return strings.Join(lines[max(0, len(lines)-n):], " ")
+}
+
+func renderSharedHalfIdentity(b *strings.Builder, file string) error {
+	sum, _, err := readStepFile[shapesSummary](file, "shared half", "a shapes report", false)
+	if err != nil {
+		return err
+	}
+	for _, shape := range sum.Shapes {
+		if shape.Name != "seed-shared" {
+			continue
+		}
+		for _, run := range shape.Runs {
+			if !run.Counted {
+				continue
+			}
+			dir := run.Dir
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(filepath.Dir(file), dir)
+			}
+			rep, _, err := readStepFile[report](filepath.Join(dir, reportFile), "shared half's run", "a judge report", false)
+			if err != nil {
+				return err
+			}
+			servers := string(run.Record.Fleet)
+			if rep.Fleet != nil {
+				v, err := json.Marshal(rep.Fleet)
+				if err != nil {
+					return err
+				}
+				servers = string(v)
+			}
+			proxies, err := json.Marshal(run.Record.SQLProxy)
+			if err != nil {
+				return err
+			}
+			b.WriteString("\n## Shared half and the first paid run\n\n| Reading | Shared dry-run half | First paid run (fill by hand) |\n| --- | --- | --- |\n")
+			for _, row := range [][2]string{
+				{"Image digest", cmp.Or(rep.Run.HarnessImageRef, run.Record.HarnessImageRef, "absent")},
+				{"Harness commit", cmp.Or(rep.Run.HarnessCommit, run.Record.HarnessCommit, "absent")},
+				{"Server commit", cmp.Or(rep.Run.ServerCommit, run.Record.ServerCommit, "absent")},
+				{"Servers", cmp.Or(servers, "absent")},
+				{"Rate multiple", strconv.FormatFloat(rep.Run.Multiples.Rate, 'g', -1, 64)},
+				{"Proxies", string(proxies)},
+			} {
+				fmt.Fprintf(b, "| %s | %s | |\n", row[0], row[1])
+			}
+			return nil
+		}
+	}
+	return nil
 }

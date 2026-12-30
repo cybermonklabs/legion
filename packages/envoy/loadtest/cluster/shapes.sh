@@ -96,11 +96,11 @@ cmd_shape() {
   [ "$SWAP_MODE" != swap ] || [ -n "${OPT[hub-claim-bytes]+set}" ] ||
     die "shape: --swap-index swap needs --hub-claim-bytes, claims that hold the swap's bytes beside the run's store, which the campaign gives"
   SHAPE_WARMUP_S=$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")
-  ((SHAPE_WARMUP_S >= SHAPE_WARMUP_MIN_SECONDS)) ||
-    die "shape: the measured replay's warm-up (--warmup ${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}) is under $((SHAPE_WARMUP_MIN_SECONDS / 60)) minutes at the ten-times rate; give --warmup ${SHAPE_WARMUP_MIN_SECONDS}s or more"
+  ((SHAPE_WARMUP_S >= SHAPE_WARMUP_MIN_SECONDS && SHAPE_WARMUP_S <= SHAPE_CACHE_WARMUP_SECONDS)) ||
+    die "shape: the measured replay's warm-up (--warmup ${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}) must be at least 30 minutes and at most 2 hours"
   shape_cache_planned
-  [ -z "$SHAPE_CACHE_PLANNED" ] || [ -z "${OPT[webhook-rates]:-}" ] ||
-    die "shape: --webhook-rates sends for the warm-up and the window as planned, and with --data-cache the window opens when the cache's warm-up ends, up to 2 hours in, so the sender would outlast the window and hold the step past its end; give a shape with the data cache no --webhook-rates"
+  [ -z "${OPT[webhook-rates]:-}" ] ||
+    die "shape: --webhook-rates sends for the warm-up and the window as planned, while the measured warm-up ends at its file or at 2 hours; the sender cannot follow that window"
   SHAPE_PREWARM_LOG_PATTERN=${OPT[prewarm-log-pattern]-$PREWARM_LOG_PATTERN_DEFAULT}
   [[ -n $SHAPE_PREWARM_LOG_PATTERN && $SHAPE_PREWARM_LOG_PATTERN != *$'\n'* ]] ||
     die "shape: --prewarm-log-pattern is empty or holds a newline: it is the text the Dispatch pods' lines of the meaning-vector prewarm hold, one line"
@@ -163,7 +163,7 @@ shape_hub_claim() {
     note "shape: each hub claim is ${HUB_CLAIM_GI}Gi, --hub-claim-bytes $HUB_CLAIM_BYTES in whole GiB; the store watch's stop line is $HUB_STORE_STOP_PCT% of it"
   else
     hub_claim_inputs
-    [ -z "$SHAPE_CACHE_PLANNED" ] || HUB_W=$((HUB_W + SHAPE_CACHE_WARMUP_SECONDS - HUB_WU))
+    HUB_W=$((HUB_W + SHAPE_CACHE_WARMUP_SECONDS - HUB_WU))
     for f in ${HEADROOM_LIST[@]+"${HEADROOM_LIST[@]}"}; do
       HUB_W=$((HUB_W + $(awk -v f="$f" -v s=$((HUB_WU + SHAPE_HEADROOM_SECONDS)) 'BEGIN { x = f * s; printf "%d", (x == int(x) ? x : int(x) + 1) }')))
     done
@@ -369,9 +369,7 @@ shape_run() {
   CONNECTION_MEMORY_STEP=shape ROUND_TRIP_STEP=shape
   [ -z "$SWAP_BYTES" ] || printf '%s\n' "$SWAP_BYTES" >"$RUN_DIR/$HUB_STORE_RESERVE" || die "shape: writing $RUN_DIR/$HUB_STORE_RESERVE failed"
   REPLAY_STARTED_AT="" warmup=${OPT[warmup]-}
-  if [ -n "$SHAPE_CACHE_ON" ]; then
-    OPT[warmup]=${SHAPE_CACHE_WARMUP_SECONDS}s REPLAY_WARMUP_MIN=${SHAPE_WARMUP_S}s REPLAY_WARMUP_END_FILE=$SHAPE_WARMUP_END_FILE
-  fi
+  OPT[warmup]=${SHAPE_CACHE_WARMUP_SECONDS}s REPLAY_WARMUP_MIN=${SHAPE_WARMUP_S}s REPLAY_WARMUP_END_FILE=$SHAPE_WARMUP_END_FILE
   if shape_start_passed; then
     runner_exec mkdir -p /work/steps/shape || die "shape: mkdir /work/steps/shape in the runner failed"
     shape_own_late
@@ -528,8 +526,7 @@ shape_unschedule() {
 }
 
 shape_record() {
-  local bounds record max=$SHAPE_WARMUP_S
-  [ -z "$SHAPE_CACHE_ON" ] || max=$SHAPE_CACHE_WARMUP_SECONDS
+  local bounds record max=$SHAPE_CACHE_WARMUP_SECONDS
   bounds=$(jq -cn '$ARGS.positional' --args ${GRAPH_BOUNDS[@]+"${GRAPH_BOUNDS[@]}"}) || die "shape: recording --graph-bound failed"
   record=$(jq -c '.warmup // null' "$RUN_DIR/steps/shape/summary.json" 2>/dev/null) || record=null
   # shellcheck disable=SC2016
@@ -544,7 +541,7 @@ shape_record() {
       steps: $steps, void_step: (if $v == "" then null else $v end), base_build: ($base != ""),
       base_build_note: (if $base == "" then null else $note end), prewarm_steps: $p, prewarm_rate_exit: $rates, settings: $set, track_io_flag: $tio,
       hub_claim: $hub, pause: $pause, github_fake: $gf, merges_per_day: (if $mpd == "" then null else ($mpd | tonumber) end), schedule: $sch,
-      warmup: {data_cache: ($cache != ""), end_file: (if $cache == "" then null else $end end), min_s: $min, max_s: $max, replay: $r},
+      warmup: {data_cache: ($cache != ""), end_file: $end, min_s: $min, max_s: $max, replay: $r},
       copy_build_started_at: (if $cb == "" then null else $cb end), copy_ready_at: (if $cr == "" then null else $cr end),
       copy_source_kind: (if $ck == "" then null else $ck end),
       start_by: (if $sb == "" then null else $sb end), run_started_at: ($r.start // null), sql_proxy: $sp}
@@ -1119,11 +1116,12 @@ shape_idle_readings() {
 
 shape_warmup_plan() {
   SHAPE_CACHE_ON=""
-  [ "$(jq -r '.dataCacheEnabled == true' "$RUN_DIR/instance.json")" = true ] || return 0
-  [ -n "$SHAPE_CACHE_PLANNED" ] ||
-    die "shape: the clone $(state .cloudsql.instance) has its data cache on (instance.json's dataCacheEnabled), which no --data-cache of the shape turned on, so the hub's claims hold no warm-up of $SHAPE_CACHE_WARMUP_SECONDS s; give the shape --data-cache"
-  SHAPE_CACHE_ON=1
-  note "shape: the clone's data cache is on, so the measured replay and its neighbour load warm up for at least $SHAPE_WARMUP_S s and at most $SHAPE_CACHE_WARMUP_SECONDS s, until $SHAPE_WARMUP_END_FILE is in the runner pod $RUNNER_POD. The campaign touches it once the cache settled: Cloud Monitoring's data_cache/bytes_used of $(state .cloudsql.instance), which moves in steps of 15 GiB, took no step for 15,000 minutes over its size in GiB (27 minutes at 600 GB). For a run without a campaign, touch it then by hand: kubectl -n $NS exec $RUNNER_POD -c runner -- touch $SHAPE_WARMUP_END_FILE"
+  if [ "$(jq -r '.dataCacheEnabled == true' "$RUN_DIR/instance.json")" = true ]; then
+    [ -n "$SHAPE_CACHE_PLANNED" ] ||
+      die "shape: the clone $(state .cloudsql.instance) has its data cache on (instance.json's dataCacheEnabled), which no --data-cache of the shape turned on"
+    SHAPE_CACHE_ON=1
+  fi
+  note "shape: the measured replay and its neighbour load warm up for at least $SHAPE_WARMUP_S s and at most $SHAPE_CACHE_WARMUP_SECONDS s, until $SHAPE_WARMUP_END_FILE is in runner pod $RUNNER_POD. The campaign touches it when the last 10 minutes' mean disk reads are under 5% of the highest minute since load began and their mean CPU is within 5 points of the preceding 10 minutes. Missing minutes are waited for, never zero. At 2 hours the record says not settled"
 }
 
 # Cloud SQL's agent, a superuser whose sessions no login of ours may end, opens sessions on every

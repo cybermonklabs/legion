@@ -78,6 +78,48 @@ func TestCampaignKeepsAStoppedShapesPostedResolution(t *testing.T) {
 	}
 }
 
+func TestAFinishedCampaignListsItsInstancesAgainUntilNoneIsLeft(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	if err := tc.run(testDryRunStart(tc.start)...); err != nil {
+		t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	reports := tc.stateNow().Reports
+	listing := func() campaignInstancesAfter {
+		t.Helper()
+		after, _, err := readStepFile[campaignInstancesAfter](filepath.Join(reports[len(reports)-1], "instances-after.json"), "instances", "the listing beside the last report", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return after
+	}
+	made := len(tc.cluster.creates)
+	resume := func(after time.Duration) campaignInstancesAfter {
+		t.Helper()
+		if err := tc.clock.sleep(t.Context(), after); err != nil {
+			t.Fatal(err)
+		}
+		if err := tc.run("-state", tc.state, "-resume"); err != nil {
+			t.Fatalf("the finished dry run's resume ended with %v; it printed:\n%s", err, &tc.out)
+		}
+		if n := len(tc.cluster.creates); n != made {
+			t.Fatalf("the finished dry run's resume made the Jobs %v", tc.cluster.creates[made:])
+		}
+		return listing()
+	}
+	first := listing()
+	if first.Completed || len(first.CampaignInstances) != 3 || first.CampaignInstances[0].DeleteAfter == "" {
+		t.Fatalf("the listing at the dry run's end is %+v, want its three copies left, each with its delete time, and not completed", first)
+	}
+	gone := resume(campaignDeleteAfter)
+	if !gone.Completed || len(gone.CampaignInstances) != 0 || !gone.ListedAt.After(first.ListedAt) {
+		t.Fatalf("the listing after the copies' delete time is %+v, want a new one, completed, with none left", gone)
+	}
+	if again := resume(time.Hour); !again.ListedAt.Equal(gone.ListedAt) {
+		t.Errorf("a completed listing was taken again at %s, want the one of %s kept", again.ListedAt, gone.ListedAt)
+	}
+}
+
 func TestCampaignTakenUpWithTheShapeTheArchitectTookRunsItsSecondRun(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, nil)
