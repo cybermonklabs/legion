@@ -602,7 +602,7 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 		return b.endBuildFailure(ctx, s, push, cause, dbNow)
 	case BuildNoResult:
 		t.log().Warn("dispatch: merge bot: build-service run has no result", "repo", s.Repo, "staging", s.ID, "push", push.N, "reason", read.Reason)
-		return b.cancelStaging(ctx, s, push, []string{BuildServiceWork}, PushRunsAgain)
+		return b.cancelStaging(ctx, s, push, []string{BuildServiceWork}, []int{}, PushRunsAgain)
 	}
 	return read.Moved, nil
 }
@@ -637,13 +637,13 @@ func (b *Bot) endBuildFailure(ctx context.Context, s Staging, push StagingPush, 
 	case CauseLands:
 		return b.endStaging(ctx, s, push.N, push.Run, StagingLands, nil, nil)
 	case CauseRunsAgain:
-		return b.cancelStaging(ctx, s, push, []string{BuildServiceWork}, PushRunsAgain)
+		return b.cancelStaging(ctx, s, push, []string{BuildServiceWork}, []int{}, PushRunsAgain)
 	case CauseLeaves:
 		var left []StagingLeft
 		for _, number := range record.Named {
 			if m, ok := memberNumber(s.Members, number); ok {
 				target := namingTarget(cause, number)
-				l := stagingLeft(s, m, LeftOwnFailure, push.Run, target.Label)
+				l := stagingLeft(s, m, LeftOwnFailure, push.Run, target.Label, nil)
 				l.Log = target.Log
 				left = append(left, l)
 			}
@@ -657,13 +657,13 @@ func (b *Bot) endBuildFailure(ctx context.Context, s Staging, push StagingPush, 
 			for i, m := range s.Members {
 				numbers[i] = m.Number
 			}
-			return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, stagingLefts(s, numbers, LeftFailedAlone, push.Run, strings.Join(record.Tests, ", ")), nil)
+			return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, stagingLefts(s, numbers, LeftFailedAlone, push.Run, strings.Join(record.Tests, ", "), nil), nil)
 		}
-		reason := cause.Unknown
+		reason, namesOnlyMembers := cause.Unknown, cause.UnknownNamesOnlyMembers
 		if reason == "" {
-			reason = "the failed targets do not identify a unique responsible member of this unit"
+			reason, namesOnlyMembers = "the failed targets do not identify a unique responsible member of this unit", true
 		}
-		return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.endMode(s)))
+		return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, namesOnlyMembers, b.endMode(s)))
 	}
 	return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
 }

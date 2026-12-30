@@ -65,7 +65,7 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 			if selected && passed {
 				continue
 			}
-			left := stagingLeft(l.s, m, LeftOwnFailure, run, check.ID)
+			left := stagingLeft(l.s, m, LeftOwnFailure, run, check.ID, nil)
 			if left.IssueKey == "" {
 				left.IssueKey = l.b.issueKeyOf(l.s.Repo, m.Number)
 			}
