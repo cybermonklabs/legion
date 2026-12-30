@@ -818,7 +818,7 @@ func serviceEdit(t *testing.T, service *Service, artifactID string, edit func(*p
 func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 	t.Parallel()
 	t.Run("service repair", func(t *testing.T) {
-		service, artifactID, sh := newWarmRenderReuseRoom(t)
+		service, artifactID, sh := newSeededWarmRenderReuseRoomTo(t, nil)
 		edited := false
 		sh.onForkRead = func() {
 			if !edited {
@@ -837,7 +837,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 		sh.versions(t, write)
 	})
 	t.Run("identity repair", func(t *testing.T) {
-		service, artifactID, sh := newWarmRenderReuseRoom(t)
+		service, artifactID, sh := newSeededWarmRenderReuseRoomTo(t, nil)
 		first := liveTree(t, service, artifactID).Children[0].ID()
 		if first == "" {
 			t.Fatal("the document's first block has no id to repeat")
