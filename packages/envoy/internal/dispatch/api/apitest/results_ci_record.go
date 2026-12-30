@@ -41,6 +41,11 @@ func ciRunSuiteOf(run map[string]any) int64 {
 func DeliverListenerCIRuns(t *testing.T, rig *ListenerCIRig, repo string, number int, sha string, runs []map[string]any, workflows ...CiWorkflowRun) {
 	t.Helper()
 	RecordListenerCIRuns(t, rig, repo, number, sha, runs)
+	DeliverListenerCISuites(t, rig, repo, number, sha, runs, workflows...)
+}
+
+func DeliverListenerCISuites(t *testing.T, rig *ListenerCIRig, repo string, number int, sha string, runs []map[string]any, workflows ...CiWorkflowRun) {
+	t.Helper()
 	folded := map[int64]bool{}
 	for _, run := range workflows {
 		FoldListenerCIWorkflowRun(t, rig, repo, number, sha, run)
@@ -59,7 +64,16 @@ func DeliverListenerCIRuns(t *testing.T, rig *ListenerCIRig, repo string, number
 
 func RecordListenerCIRuns(t *testing.T, rig *ListenerCIRig, repo string, number int, sha string, runs []map[string]any) {
 	t.Helper()
+	for _, observation := range ListenerCIObservations(repo, number, sha, runs) {
+		if _, err := rig.Store.Record(testnats.Context(t), observation); err != nil {
+			t.Fatalf("record %s#%d's check run %d: %v", repo, number, observation.CheckRunID, err)
+		}
+	}
+}
+
+func ListenerCIObservations(repo string, number int, sha string, runs []map[string]any) []contracts.CIObservation {
 	owner, name, _ := strings.Cut(repo, "/")
+	observations := make([]contracts.CIObservation, 0, len(runs))
 	for _, run := range runs {
 		runName, _ := run["name"].(string)
 		status, _ := run["status"].(string)
@@ -80,10 +94,9 @@ func RecordListenerCIRuns(t *testing.T, rig *ListenerCIRig, repo string, number 
 		if suite := ciRunSuiteOf(run); suite != 0 {
 			observation.SuiteID = strconv.FormatInt(suite, 10)
 		}
-		if _, err := rig.Store.Record(testnats.Context(t), observation); err != nil {
-			t.Fatalf("record %s#%d's check run %d: %v", repo, number, CiRunIDOf(run), err)
-		}
+		observations = append(observations, observation)
 	}
+	return observations
 }
 
 func FoldListenerCIWorkflowRun(t *testing.T, rig *ListenerCIRig, repo string, number int, sha string, run CiWorkflowRun) {
