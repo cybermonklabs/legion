@@ -146,7 +146,9 @@
     {
       "script": "dispatch-claimant-delivery.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "",
@@ -157,7 +159,10 @@
     {
       "script": "dispatch-broker.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["postgresql-client", "tmux"],
+      "apt": [
+        "postgresql-client",
+        "tmux"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "",
@@ -168,7 +173,10 @@
     {
       "script": "broker-boot-recovery.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["postgresql-client", "jq"],
+      "apt": [
+        "postgresql-client",
+        "jq"
+      ],
       "bun": false,
       "omp": false,
       "evidence_variable": "BROKER_BOOT_RECOVERY_EVIDENCE_DIR",
@@ -180,7 +188,10 @@
     {
       "script": "pod-airlock.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["git", "postgresql-client"],
+      "apt": [
+        "git",
+        "postgresql-client"
+      ],
       "bun": false,
       "omp": false,
       "evidence_variable": "POD_AIRLOCK_EVIDENCE",
@@ -191,7 +202,10 @@
     {
       "script": "issue-create-receiver.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["libpq5", "patch"],
+      "apt": [
+        "libpq5",
+        "patch"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "ISSUE_CREATE_EVIDENCE_DIR",
@@ -202,7 +216,10 @@
     {
       "script": "issue-create-clients.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["libpq5", "patch"],
+      "apt": [
+        "libpq5",
+        "patch"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR",
@@ -214,7 +231,10 @@
       "script": "dispatch-openapi-document.sh",
       "go_version_file": "packages/envoy/go.mod",
       "needs": "Go, git, tar, curl, jq, python3, libpq and a loopback PostgreSQL server with pgvector (LEGION_TEST_PG_DSN)",
-      "apt": ["libpq5", "jq"],
+      "apt": [
+        "libpq5",
+        "jq"
+      ],
       "bun": false,
       "omp": false,
       "evidence_variable": "",
@@ -326,7 +346,9 @@
     {
       "script": "nats-callout-sessions.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "NATS_CALLOUT_SESSIONS_EVIDENCE_DIR",
@@ -512,7 +534,10 @@
     {
       "script": "issue-create-scope.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["libpq5", "patch"],
+      "apt": [
+        "libpq5",
+        "patch"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "ISSUE_CREATE_SCOPE_EVIDENCE_DIR",
@@ -591,7 +616,9 @@
     {
       "script": "plan-guidance.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["tmux"],
+      "apt": [
+        "tmux"
+      ],
       "bun": false,
       "omp": true,
       "evidence_variable": "PLAN_GUIDANCE_EVIDENCE_DIR",
@@ -635,7 +662,9 @@
     {
       "script": "delivery-rank.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["tmux"],
+      "apt": [
+        "tmux"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "DELIVERY_RANK_EVIDENCE_DIR",
@@ -657,7 +686,9 @@
     {
       "script": "epoch-gate-two-daemons.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["tmux"],
+      "apt": [
+        "tmux"
+      ],
       "bun": false,
       "omp": false,
       "evidence_variable": "",
@@ -668,7 +699,9 @@
     {
       "script": "stage1-skeleton.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["tmux"],
+      "apt": [
+        "tmux"
+      ],
       "bun": false,
       "omp": false,
       "evidence_variable": "",
@@ -679,7 +712,10 @@
     {
       "script": "pane-environment-tmux.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["postgresql-client", "tmux"],
+      "apt": [
+        "postgresql-client",
+        "tmux"
+      ],
       "bun": false,
       "omp": false,
       "evidence_variable": "PANE_ENVIRONMENT_TMUX_EVIDENCE_DIR",
@@ -734,7 +770,9 @@
     {
       "script": "verification-results.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "",
@@ -745,7 +783,9 @@
     {
       "script": "check-states-publish.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "",
@@ -756,7 +796,9 @@
     {
       "script": "answers-cursor.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "",
@@ -767,7 +809,9 @@
     {
       "script": "results-many-heads.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "RESULTS_MANY_HEADS_EVIDENCE_DIR",
@@ -779,7 +823,9 @@
     {
       "script": "typed-block-parity.sh",
       "go_version_file": "packages/envoy/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": [
+        "postgresql-client"
+      ],
       "bun": true,
       "omp": false,
       "evidence_variable": "TYPED_BLOCK_PARITY_EVIDENCE_DIR",
@@ -863,7 +909,9 @@
     {
       "script": "shared-review-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["tmux"],
+      "apt": [
+        "tmux"
+      ],
       "bun": false,
       "omp": true,
       "evidence_variable": "SHARED_REVIEW_EVIDENCE_DIR",
@@ -1053,6 +1101,19 @@
       "bun": true,
       "omp": false,
       "evidence_variable": "AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR",
+      "timeout_minutes": 300,
+      "why_hosted": "Run it from an amd64 Linux checkout with docker, go, git, bun, openssl, jq, kubectl, curl, zstd and a tar with --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/automatic-upgrade-kind.sh. As role-profile-kind.sh does, it installs pinned kind and runs Agent Sandbox and gVisor on a kind cluster of its own, which a Legion issue pod may not make. It boots the whole daemon on its Sandbox runtime, upgrades it to a second worker image it builds from the first with docker and loads into the kind node, and reads the idle release's refusal and release, two update rounds and the implementer's resume, then runs each of its four negative controls on the same cluster. The image it starts from is the one ghcr.io/cybermonklabs/legion-worker publishes for the checkout's commit (sha-<first 12 hex>), so it is dispatch_only: `gh workflow run e2e.yaml --ref <branch> -f script=automatic-upgrade-kind` checks out the branch's head, whose image worker-image.yaml publishes. Its git server, its model and its secrets broker (lib/kind-broker.sh's fake, which bun bundles, under a CA the run makes) are its own, so it needs no secret.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
+      "script": "plugin-move-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "PLUGIN_MOVE_KIND_EVIDENCE_DIR",
       "timeout_minutes": 300,
       "why_hosted": "Run it from an amd64 Linux checkout with docker, go, git, bun, openssl, jq, kubectl, curl, zstd and a tar with --zstd, all on a GitHub-hosted ubuntu-24.04 runner, as bash scripts/e2e/automatic-upgrade-kind.sh. As role-profile-kind.sh does, it installs pinned kind and runs Agent Sandbox and gVisor on a kind cluster of its own, which a Legion issue pod may not make. It boots the whole daemon on its Sandbox runtime, upgrades it to a second worker image it builds from the first with docker and loads into the kind node, and reads the idle release's refusal and release, two update rounds and the implementer's resume, then runs each of its four negative controls on the same cluster. The image it starts from is the one ghcr.io/cybermonklabs/legion-worker publishes for the checkout's commit (sha-<first 12 hex>), so it is dispatch_only: `gh workflow run e2e.yaml --ref <branch> -f script=automatic-upgrade-kind` checks out the branch's head, whose image worker-image.yaml publishes. Its git server, its model and its secrets broker (lib/kind-broker.sh's fake, which bun bundles, under a CA the run makes) are its own, so it needs no secret.",
       "jj": false,
