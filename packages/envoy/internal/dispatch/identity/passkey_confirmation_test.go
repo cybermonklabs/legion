@@ -393,6 +393,41 @@ func TestMembershipWithAGoogleRefreshTokenKeepsTheGooglePath(t *testing.T) {
 	}
 }
 
+// restoredGooglePeople answers the first membership read as a passkey member whose confirmation has
+// lapsed, and each later read as if a sign-in to the same Google account had restored a fresh
+// refresh token in between.
+type restoredGooglePeople struct {
+	auth.PeopleStore
+	reads int
+}
+
+func (p *restoredGooglePeople) Membership(context.Context, string) (auth.PersonMembership, bool, error) {
+	p.reads++
+	membership := auth.PersonMembership{PasskeyConfirmed: true, PasskeyConfirmedAge: 2 * MembershipMaxAge}
+	if p.reads > 1 {
+		membership.RefreshToken, membership.Subject, membership.Confirmed = "a restored refresh token", "google-subject", true
+	}
+	return membership, true, nil
+}
+
+// A refresh that a request with no refresh token starts is shared under the passkey's key, so every
+// request that joins it read no Google token. It rechecks the passkey alone, even when its own read
+// finds that a Google sign-in restored a token after the request's read: a Google answer would be
+// handed to requests whose token a retirement may since have cleared.
+func TestAPasskeyRecheckAnswersForThePasskeyWhenItsReadFindsAGoogleToken(t *testing.T) {
+	t.Parallel()
+	people := &restoredGooglePeople{}
+	checks := 0
+	membership := &Membership{People: people, Passkeys: passkeyConfirmerFunc(func(context.Context, string) error {
+		checks++
+		return ErrNoIdentity
+	})}
+	stands, err := membership.Confirm(t.Context(), memberEmail)
+	if !errors.Is(err, ErrNoIdentity) || stands != 0 || checks != 1 || people.reads != 2 {
+		t.Fatalf("Confirm: stands %s, error %v, passkey checks %d, membership reads %d; want zero, ErrNoIdentity, 1 and 2", stands, err, checks, people.reads)
+	}
+}
+
 func TestWorkspacePasskeyAddressesComeOnlyFromTheDomainRule(t *testing.T) {
 	t.Parallel()
 	rule := DomainRule{Domain: "workspace.example"}
