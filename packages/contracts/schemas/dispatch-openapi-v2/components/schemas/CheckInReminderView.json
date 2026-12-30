@@ -1,0 +1,34 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "due_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "recorded_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "session_title": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "session_id",
+    "session_title",
+    "due_at",
+    "recorded_at",
+    "text"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "interval_hours": {
+      "type": "integer"
+    },
+    "prompt": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "prompt",
+    "interval_hours"
+  ],
+  "type": "object"
+}

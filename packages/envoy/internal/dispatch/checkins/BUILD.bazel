@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "checkins",
+    srcs = ["checkins.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/checkins",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/model",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "checkins_test",
+    srcs = ["checkins_test.go"],
+    deps = [":checkins"],
+)

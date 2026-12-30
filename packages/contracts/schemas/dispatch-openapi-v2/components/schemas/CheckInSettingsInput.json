@@ -1,0 +1,13 @@
+{
+  "properties": {
+    "interval_hours": {
+      "description": "Hours between reminders: 1, 2, 4, 12 or 24.",
+      "type": "integer"
+    },
+    "prompt": {
+      "description": "The issue's prompt, 1 to 4000 characters.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

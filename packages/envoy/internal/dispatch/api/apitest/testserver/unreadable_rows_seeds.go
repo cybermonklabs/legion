@@ -138,6 +138,15 @@ func (s *UnreadableRowSeeds) AcceptedSuggestion(word string) apitest.UnreadableR
 	}
 }
 
+func (s *UnreadableRowSeeds) CheckedInComment(body string) apitest.UnreadableRowSeed {
+	return func(t *testing.T, place apitest.UnreadableRowPlace) (string, string) {
+		id, _ := s.Comment(body)(t, place)
+		apitest.RequireTaken(t, "turn on a check-in on "+id, s.Rig.AsPerson(t, http.MethodPut, "/api/v2/comments/"+id+"/check-in",
+			map[string]any{"session_id": apitest.BrokerTestSession}), http.StatusCreated)
+		return id, ""
+	}
+}
+
 func (s *UnreadableRowSeeds) RouteWrites() []UnreadableRowWrite {
 	writes := []UnreadableRowWrite{
 		{Route: "PATCH /api/v1/comments/{id}", Method: http.MethodPatch, Path: "/api/v1/comments/{id}",
@@ -177,6 +186,11 @@ func (s *UnreadableRowSeeds) RouteWrites() []UnreadableRowWrite {
 		{Route: "PUT /api/v2/comments/{id}/state open", Method: http.MethodPut, Path: "/api/v2/comments/{id}/state",
 			Body: map[string]any{"state": "open"}, RefusedBody: map[string]any{"state": "open", "actor": 7}, delegation: true,
 			Missing: apicode.CommentNotFound, Seed: s.ResolvedComment("A remark the v2 reopen names.")},
+		{Route: "PUT /api/v2/comments/{id}/check-in", Method: http.MethodPut, Path: "/api/v2/comments/{id}/check-in",
+			Body: map[string]any{"session_id": apitest.BrokerTestSession}, RefusedBody: map[string]any{"session_id": 7},
+			Missing: apicode.CommentNotFound, Seed: s.Comment("A remark a check-in is turned on for.")},
+		{Route: "DELETE /api/v2/comments/{id}/check-in", Method: http.MethodDelete, Path: "/api/v2/comments/{id}/check-in",
+			RefusedBody: map[string]any{"actor": 7}, Missing: apicode.CommentNotFound, Seed: s.CheckedInComment("A remark whose check-in the delete names.")},
 		{Route: "PATCH /api/v1/messages/{id}", Method: http.MethodPatch, Path: "/api/v1/messages/{id}",
 			Body: map[string]any{"body": apitest.UnreadableRowEdited}, RefusedBody: map[string]any{"body": 7},
 			Missing: apicode.NotFound, Seed: s.Message("A note the v1 edit names.")},

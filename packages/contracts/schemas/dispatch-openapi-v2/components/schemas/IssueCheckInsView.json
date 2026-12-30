@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "check_ins": {
+      "items": {
+        "$ref": "#/components/schemas/CheckInView"
+      },
+      "type": "array"
+    },
+    "settings": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CheckInSettingsView"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "settings",
+    "check_ins"
+  ],
+  "type": "object"
+}

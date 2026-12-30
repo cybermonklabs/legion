@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "check_in": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CheckInView"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reminders": {
+      "items": {
+        "$ref": "#/components/schemas/CheckInReminderView"
+      },
+      "type": "array"
+    },
+    "settings": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/CheckInSettingsView"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "check_in",
+    "settings",
+    "reminders"
+  ],
+  "type": "object"
+}

@@ -10,6 +10,7 @@ go_test(
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
         "ask_roster_read_test.go",
+        "check_in_changes_test.go",
         "chosen_label_trees_test.go",
         "close_checks_test.go",
         "closed_issue_writes_test.go",
@@ -335,6 +336,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/checkins",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/displaymodel",

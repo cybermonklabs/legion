@@ -205,6 +205,12 @@ core.CheckResultInput screenshots[] issue
 core.CheckResultInput skipped none
 core.CheckResultInput surface none
 core.CheckResultInput verdict none
+api.checkInInput interval_hours none
+api.checkInInput prompt none
+api.checkInInput session_id none
+api.checkInInput state none
+api.checkInSettingsInput interval_hours none
+api.checkInSettingsInput prompt none
 api.checkResultRetractionInput actor.act.agent none
 api.checkResultRetractionInput actor.act.run none
 api.checkResultRetractionInput actor.act.scopes[] none

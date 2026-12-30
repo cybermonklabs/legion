@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "interval_hours": {
+      "description": "The issue's interval: 1, 2, 4, 12 or 24. Taken only by a create on an issue that has no settings.",
+      "type": "integer"
+    },
+    "prompt": {
+      "description": "The issue's prompt, 1 to 4000 characters. Taken only by a create on an issue that has no settings.",
+      "type": "string"
+    },
+    "session_id": {
+      "description": "The agent session that gets the issue's prompt. Required to turn a check-in on; the owner's change of it moves the check-in to another session.",
+      "type": "string"
+    },
+    "state": {
+      "description": "active or paused. A resume starts a new interval from now.",
+      "enum": [
+        "active",
+        "paused"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A person turns on a check-in for a comment thread of an issue with `PUT
+  /api/v2/comments/{id}/check-in`, and its owner changes its agent, pauses, resumes or removes it
+  (`DELETE /api/v2/comments/{id}/check-in`). An owner of a check-in on the issue sets the issue's
+  prompt and interval with `PUT /api/v2/issues/{key}/check-in-settings`. Each reader reads a
+  thread's check-in and reminders with `GET /api/v2/comments/{id}/check-in`, and the check-ins of an
+  issue with `GET /api/v2/issues/{key}/check-ins`. Agents change nothing. New refusal codes:
+  `CHECK_IN_THREAD_KIND`, `CHECK_IN_INPUT`, `CHECK_IN_NOT_OWNER`, `CHECK_IN_EXISTS` and
+  `CHECK_IN_NOT_FOUND`.
+time: 2026-12-30T20:12:10Z
+custom:
+  Issue: INFRA-10248

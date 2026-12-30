@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "enum": [
+        "",
+        "silent",
+        "not_reminded",
+        "paused"
+      ],
+      "type": "string"
+    },
+    "since": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "since"
+  ],
+  "type": "object"
+}

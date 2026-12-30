@@ -8,6 +8,25 @@ const (
 	CheckInReminded = "check_in.reminded"
 )
 
+// The states of a check-in. A removed check-in keeps its row, so its reminders stay in its thread.
+const (
+	CheckInStateActive  = "active"
+	CheckInStatePaused  = "paused"
+	CheckInStateRemoved = "removed"
+)
+
+// The changes a check_in.changed event names.
+const (
+	CheckInChangeCreated       = "created"
+	CheckInChangeAgent         = "agent"
+	CheckInChangePaused        = "paused"
+	CheckInChangeResumed       = "resumed"
+	CheckInChangeRemoved       = "removed"
+	CheckInChangeSettings      = "settings"
+	CheckInChangeClaimTakeover = "claim_takeover"
+	CheckInChangeReopened      = "reopened"
+)
+
 // CheckInChangedEvent and CheckInRemindedEvent hold each writer and reader of the two event types to
 // the payload types below.
 var (

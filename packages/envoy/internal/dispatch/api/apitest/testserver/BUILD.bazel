@@ -285,6 +285,7 @@ go_library(
         "routes_v2_tour_access.go",
         "routes_v2_tour_ask_flows.go",
         "routes_v2_tour_asks_hooks.go",
+        "routes_v2_tour_check_ins.go",
         "routes_v2_tour_design_gate_changes.go",
         "routes_v2_tour_documents_hooks.go",
         "routes_v2_tour_fixtures.go",
