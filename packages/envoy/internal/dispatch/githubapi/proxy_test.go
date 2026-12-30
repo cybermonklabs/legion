@@ -30,6 +30,7 @@ type fakeGitHub struct {
 	suspended     bool
 	reads         []string
 	lookups       int
+	mints         int
 	mint          http.HandlerFunc
 	read          http.HandlerFunc
 	expiresIn     time.Duration
@@ -81,6 +82,9 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 		_ = json.NewEncoder(w).Encode(installation)
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.mints++
+		f.mu.Unlock()
 		if f.mint != nil {
 			f.mint(w, r)
 			return
@@ -120,6 +124,12 @@ func (f *fakeGitHub) lookedUp() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.lookups
+}
+
+func (f *fakeGitHub) minted() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mints
 }
 
 func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, *fakeGitHub) {
