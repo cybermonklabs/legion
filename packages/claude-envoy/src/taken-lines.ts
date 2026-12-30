@@ -3,7 +3,7 @@ import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
-import type { HandledIdentity } from "@legion/envoy-client/host/identity"
+import { type HandledIdentity, MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import type { RecordView } from "@legion/envoy-client/host/records"
 
 export interface UnnamedLine {
@@ -26,9 +26,19 @@ export interface OpenTake {
 
 const LINE_BEFORE_MARK_MAX_MS = 5 * 60_000
 
+const LEFT_UNSAID = "This may be a repeat: Claude Code did not say whether you had this message."
+
+export const sayingUnsaid = (text: string): string => `${text}\n${LEFT_UNSAID}`
+
+const ADDED_LINES: ReadonlySet<string> = new Set([
+  PICTURE_PLACEHOLDER,
+  MAY_BE_A_REPEAT,
+  LEFT_UNSAID,
+])
+
 export function spokenWords(text: string): string {
   return comparableLines(text)
-    .filter((line) => line !== PICTURE_PLACEHOLDER)
+    .filter((line) => !ADDED_LINES.has(line))
     .join("\n")
 }
 
