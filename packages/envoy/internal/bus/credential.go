@@ -15,14 +15,6 @@ const (
 	ServiceGoogleAudienceEnvVar = natscred.ServiceGoogleAudienceEnvVar
 )
 
-func credential(lookup func(string) (string, bool)) (nats.Option, error) {
-	option, keeper, err := natscred.FromEnvironment(lookup)
-	if err != nil || keeper == nil {
-		return option, err
-	}
-	return allOf(option, keepAlongside(keeper)), nil
-}
-
 func ConnectsAsStaticUser(lookup func(string) (string, bool)) bool {
 	set := func(name string) bool { _, ok := lookup(name); return ok }
 	return (set(nkeySeedFileVariable) || set(NkeySeedEnvVar)) && !set(ServiceTokenFileEnvVar) && !set(ServiceGoogleAudienceEnvVar)
@@ -46,10 +38,10 @@ func keepAlongside(keeper natscred.Keeper) nats.Option {
 // keeper running beside each connection the client makes until it closes (keepAlongside); a nil
 // keeper runs none, and a nil option presents no credential. With it the client reads none of the
 // credential variables, set or not (NATS_NKEY_SEED_FILE, NATS_NKEY_SEED, NATS_SERVICE_TOKEN_FILE
-// and NATS_SERVICE_GOOGLE_AUDIENCE; credential), so a process connects as the one identity it was
-// handed and never falls back to another. Every other setting the environment names still applies
-// as it does without it: the refusal of a server that is not this machine's (refuseRemoteNATS)
-// and the SOCKS5 proxy (socks5Proxy).
+// and NATS_SERVICE_GOOGLE_AUDIENCE; natscred.FromEnvironment), so a process connects as the one
+// identity it was handed and never falls back to another. Every other setting the environment names
+// still applies as it does without it: the refusal of a server that is not this machine's
+// (refuseRemoteNATS) and the SOCKS5 proxy (socks5Proxy).
 //
 // A first connection with a keeper dials one server at a time and tells the keeper of each that did
 // not take it, since nats.go answers for a whole list with its last server's error alone. The
@@ -67,7 +59,7 @@ func (o connectOpts) connectCredential(environment func(string) (string, bool)) 
 	if o.credential != nil {
 		return o.credential, nil
 	}
-	return credential(environment)
+	return natscred.FromEnvironment(environment)
 }
 
 var HoldsSeed = natscred.HoldsSeed

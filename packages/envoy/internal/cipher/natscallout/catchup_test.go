@@ -236,7 +236,7 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			hub := startCatchupHub(t, row.widened)
-			option, _ := natscred.CatchupAnswer(hourLong(catchupAccount))
+			option := natscred.CatchupAnswer(hourLong(catchupAccount))
 			login := connectWith(t, hub.url, option, "").Conn
 
 			_, err := login.QueueSubscribe(natsgrant.CatchupHeartbeats, natsgrant.CatchupQueue, func(msg *nats.Msg) { _ = msg.Respond([]byte("answer")) })
@@ -288,7 +288,7 @@ func TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress(t *testing.T
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			hub := startCatchupHub(t, row.widened)
-			option, _ := natscred.CatchupStore(hourLong(catchupAccount))
+			option := natscred.CatchupStore(hourLong(catchupAccount))
 			login := connectWith(t, hub.url, option, natsgrant.CatchupStoreInbox).Conn
 
 			for _, key := range []string{presenceKey, readServiceKey} {
@@ -341,10 +341,10 @@ func TestTheHubEndsEachLoginOfTheReadServiceAfterItsLifeAndTakesItsTokenAgain(t 
 	logins := map[string]*operatorConn{}
 	token := fixedToken(unsignedServiceTokenUntil(catchupAccount, time.Now().Add(time.Hour)))
 	began := time.Now()
-	for user, credential := range map[string]func(natscred.TokenReader) (nats.Option, natscred.Keeper){
+	for user, credential := range map[string]func(natscred.TokenReader) nats.Option{
 		"catchup-store": natscred.CatchupStore, "catchup-answer": natscred.CatchupAnswer,
 	} {
-		option, _ := credential(token)
+		option := credential(token)
 		logins[user] = connectWith(t, url, option, "")
 	}
 	for user, login := range logins {

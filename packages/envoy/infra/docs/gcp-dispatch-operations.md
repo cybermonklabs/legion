@@ -295,9 +295,9 @@ these are preconditions of that procedure, not guarantees the component makes.
 
 The projected tokens need no restart either: the kubelet rewrites them in place, and Dispatch
 reads the broker token on every call, and the keyless Azure form's token on every exchange with
-Entra; with `natsAudience` each pod's NATS connection moves to the newer copy of its token
-ten minutes before the one it connected with lapses. The secrets the component does not own carry
-no checksum, so after rotating one, restart
+Entra; with `natsAudience` each pod reads its NATS token at each connect, and it connects again
+when the auth service ends its login, after at most 15 minutes. The secrets the component does not
+own carry no checksum, so after rotating one, restart
 the Deployments that read it, once the synced Kubernetes Secret or the mounted file holds the new
 value:
 

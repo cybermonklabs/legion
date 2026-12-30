@@ -344,7 +344,7 @@ func (p *programs) connect(t *testing.T, credential nats.Option) *nats.Conn {
 
 func (p *programs) serviceCredential(t *testing.T, account string) nats.Option {
 	t.Helper()
-	credential, _, err := natscred.FromEnvironment(p.environment(t, account))
+	credential, err := natscred.FromEnvironment(p.environment(t, account))
 	require.NoError(t, err)
 	return credential
 }
