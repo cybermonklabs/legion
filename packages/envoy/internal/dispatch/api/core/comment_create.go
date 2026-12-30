@@ -544,7 +544,7 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		if actor.Kind == "user" && !OnMessageRoute(r.Context()) {
-			if err := addressReply(r.Context(), s.Deps.Store.Pool, owner, &input); err != nil {
+			if err := addressReply(r.Context(), s.Database(), owner, &input); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}

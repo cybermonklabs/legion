@@ -62,6 +62,7 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/store",

@@ -464,8 +464,6 @@ var FootnoteParseOfForTest = footnoteParseOf
 
 type GoingActionV2ForTest = GoingActionV2
 
-const GoingActionsPathForTest = goingActionsPath
-
 const GoingCataloguePathForTest = GoingCataloguePath
 
 type GoingEventForTest = GoingEvent

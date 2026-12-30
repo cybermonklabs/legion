@@ -248,6 +248,8 @@ type SendOutcomeFieldsForTest struct {
 	Queued     bool
 }
 
+var ServerAdmitsDirectPostReadForTest = (*server).admitsDirectPostRead
+
 var ServerAsOfGateForTest = (*server).asOfGate
 
 var ServerAskRewriteRefusalForTest = (*server).askRewriteRefusal
@@ -309,6 +311,8 @@ var ServerRefuseKeyedForTest = (*server).RefuseKeyed
 var ServerRefuseStatusChangeKeyForTest = (*server).refuseStatusChangeKey
 
 var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
+
+var ServerResolveIDPrefixesForTest = (*server).resolveIDPrefixes
 
 var ServerResolverOfForTest = (*server).resolverOf
 

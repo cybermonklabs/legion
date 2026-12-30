@@ -167,7 +167,7 @@ func SpokeInDirectConversation(ctx context.Context, q Queryer, owner, head, sess
 }
 
 func (s *Server) InDirectConversation(r *http.Request, owner, head, session string) (in, successor bool, err error) {
-	if spoke, err := SpokeInDirectConversation(r.Context(), s.Deps.Store.Pool, owner, head, session); err != nil || spoke {
+	if spoke, err := SpokeInDirectConversation(r.Context(), s.Database(), owner, head, session); err != nil || spoke {
 		return spoke, false, err
 	}
 	actor, _, ok := AdmittedCallerOf(r)
@@ -216,7 +216,7 @@ func (s *Server) replyOutsideOwner(r *http.Request, owner Owner, actor model.Act
 }
 
 func (s *Server) sessionReadsDirectPost(r *http.Request, id, session string) (bool, error) {
-	direct, owner, head, _, err := DirectPostOwner(r.Context(), s.Deps.Store.Pool, id)
+	direct, owner, head, _, err := DirectPostOwner(r.Context(), s.Database(), id)
 	if err != nil || !direct {
 		return false, err
 	}
@@ -227,7 +227,7 @@ func (s *Server) sessionReadsDirectPost(r *http.Request, id, session string) (bo
 	if err != nil || !resolved {
 		return err == nil, err
 	}
-	return SeesDirectPost(r.Context(), s.Deps.Store.Pool, id, viewer)
+	return SeesDirectPost(r.Context(), s.Database(), id, viewer)
 }
 
 // seesNamedDirectPost says whether the request's caller reads the direct post that a reply names. One

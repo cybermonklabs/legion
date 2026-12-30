@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -677,4 +678,7 @@ func TestDismissAppendsOneEventPerProjectAndSession(t *testing.T) {
 	if payload.Login != "alice" || payload.ThreadID != "" {
 		t.Fatalf("event payload = %#v, want the login alone, as a mark-all's event carries", payload)
 	}
+	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"user_thread_state.updated-writer.json", map[string]any{
+		"login": "alice", "thread_id": payloadcases.Absent,
+	})
 }

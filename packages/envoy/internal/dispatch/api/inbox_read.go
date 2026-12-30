@@ -434,8 +434,8 @@ func (s *server) markInboxReadThreads(
 		}
 		marked += projects.marked
 		for _, project := range projects.keys {
-			events = append(events, core.ProjectOwner(project).Event(
-				"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login},
+			events = append(events, model.UserThreadStateUpdated.New(
+				model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login},
 			))
 		}
 	}

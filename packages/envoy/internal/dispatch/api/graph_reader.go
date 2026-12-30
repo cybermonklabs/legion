@@ -41,7 +41,7 @@ func (s *server) postGraphReader(ctx context.Context, caller model.Actor, id str
 	if err != nil {
 		return model.Actor{}, err
 	}
-	_, owner, _, _, err := core.DirectPostOwner(ctx, s.Deps.Store.Pool, id)
+	_, owner, _, _, err := core.DirectPostOwner(ctx, s.Database(), id)
 	if err != nil || owner == "" {
 		return reader, err
 	}

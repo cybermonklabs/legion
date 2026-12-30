@@ -52,7 +52,7 @@ const MessageThreadText = "Each thread is one row: its root message's own fields
 	"attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts."
 
 func (s *Server) RequireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error) bool {
-	held, err := HeldV2(r.Context(), s.Deps.Store.Pool, id, what, exists)
+	held, err := HeldV2(r.Context(), s.Database(), id, what, exists)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
