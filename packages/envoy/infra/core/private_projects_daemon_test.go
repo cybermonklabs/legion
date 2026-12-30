@@ -129,6 +129,7 @@ func TestPrivateProjectsDaemonHoldsADaemonsRightsAlone(t *testing.T) {
 		{"hear all that Dispatch says", subscribe, "notifications.dispatch.>"},
 		{"hear as one of a queue", subscribe, "notifications.dispatch.engine.> daemons"},
 		{"hear what it may only publish", subscribe, "$JS.ACK.ENVOY_NOTIFICATIONS.>"},
+		{"hear the delete of the earlier reader", subscribe, deleteReader + "legion-go-EXAMPLE-dispatch-server"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
