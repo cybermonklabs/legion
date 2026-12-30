@@ -905,13 +905,13 @@ func issueKeyPathRows() []issueKeyRow {
 		row("PUT /api/v2/issues/{key}/workflow/waits/{id}", http.StatusNotFound, "ISSUE_NOT_FOUND", func(t *testing.T, tour *routeTour, unborn string) tourRequest {
 			issue := tour.issue(t)
 			return tourRequest{Path: keyAnd("id", uuid.NewString())(unborn),
-				As: (&unbornIssues{tour: tour}).reachingCaller(t, peopleSession(t, tour, issue, "wait-"+uuid.NewString())),
+				As:   (&unbornIssues{tour: tour}).reachingCaller(t, peopleSession(t, tour, issue, "wait-"+uuid.NewString())),
 				Body: map[string]any{"ask_id": uuid.NewString(), "ask_revision": 1}}
 		}),
 		row("PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", http.StatusNotFound, "ISSUE_NOT_FOUND", func(t *testing.T, tour *routeTour, unborn string) tourRequest {
 			issue := tour.issue(t)
 			return tourRequest{Path: keyAnd("id", uuid.NewString())(unborn),
-				As: (&unbornIssues{tour: tour}).reachingCaller(t, peopleSession(t, tour, issue, "wait-"+uuid.NewString())),
+				As:   (&unbornIssues{tour: tour}).reachingCaller(t, peopleSession(t, tour, issue, "wait-"+uuid.NewString())),
 				Body: map[string]any{"disposition": "received", "answer_event_id": 1}}
 		}),
 	}
