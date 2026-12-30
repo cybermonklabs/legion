@@ -128,7 +128,7 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	if lease.origin, err = goingrun.OriginOf(ctx, pool, run.ID); err != nil {
 		return nil, err
 	}
-	turns, err := a.earlierTurns(ctx, run.ID, run.Login, goingVisibilityActor(caller.Actor), &lease.sources)
+	turns, err := a.earlierTurns(ctx, run.ID, run.Login, caller.Actor, &lease.sources)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +174,7 @@ func (a *AgentListener) watchReader(ctx context.Context, run, token string, sour
 		case refusal != nil:
 			continue
 		default:
-			hidden, err := a.S.HiddenSources(ctx, goingVisibilityActor(caller.Actor), sources.all())
+			hidden, err := a.S.HiddenSources(ctx, caller.Actor, sources.all())
 			if err != nil && ctx.Err() == nil {
 				a.S.Log().Warn("dispatch: read what the person of a command-bar run may see", "run", run, "error", err)
 			}
@@ -206,7 +206,6 @@ func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallR
 	} else if origin, err = goingrun.OriginOf(ctx, a.S.Deps.Store.Pool, request.Run); err != nil {
 		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	caller.Actor = goingVisibilityActor(caller.Actor)
 	answer := a.serveRead(searchorigin.WithAnswerer(ctx, origin), caller, path)
 	if lease == nil {
 		return answer, nil

@@ -719,8 +719,8 @@
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
 //     retarget moves (planRetarget), the lenses whose kind a write states (lockLenses) and a lens
-//     kind's id (AddLensKind). In graphcensus: the backfill's document block index rows and owed
-//     asks (lockBlockIndexRow, lockOwedAsks).
+//     kind's id (AddLensKind). In graphcensus: the backfill's document block index rows
+//     (lockBlockIndexRow).
 //   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: the
 //     registry, which a process's registration and renewal, the dashboard prune and the live run
 //     capability's read take (LockRegistry). In embedqueue: the coverage counts' lock,

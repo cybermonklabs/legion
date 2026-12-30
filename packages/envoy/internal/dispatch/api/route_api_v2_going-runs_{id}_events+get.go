@@ -15,6 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Each event's name is one that Dispatch writes: reply, text, replace, call, block, plan, row or end. " +
 			"When the caller can no longer see something that Dispatch read for the run, one reply frame with a fixed sentence and no id stands for all that Dispatch said in it; its plan, row and end frames still come. " +
 			"When a run does not say what Dispatch read for it, the frames that name an issue or a project the caller cannot see now are left out. " +
+			"Its reply, text, call and block frames are also left out while the caller cannot see an issue or a project that a tool result of the run, or of an earlier run in its conversation, named. " +
 			"A plan, row or end frame whose reason names one keeps its state and loses the reason. " +
 			"An end event's reason is Dispatch's own words for a code, or a sentence that says Dispatch does not know the reason. " +
 			"The stream closes after the run ends, when the caller's credential ends, or after five minutes with no frame.",

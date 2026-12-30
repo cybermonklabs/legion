@@ -3,6 +3,7 @@
 package core
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,11 +40,24 @@ type AgentResponseForTest = AgentResponse
 
 var CheckGoingArgumentsForTest = CheckGoingArguments
 
+var GoingCLIOnlyForTest = GoingCLIOnly
+
+func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
+
+type GoingAnswerItemsFieldsForTest struct {
+	Ctx    context.Context
+	Q      Queryer
+	Reader any
+	Sees   []byte
+}
+
+var GoingBarCallerForTest = GoingBarCaller
+
 const GoingCallTimeForTest = GoingCallTime
 
 type GoingDocumentBaseForTest = goingDocumentBase
 
-var GoingEndReasonForTest = goingEndReason
+var GoingEndReasonForTest = GoingEndReason
 
 type GoingGrantEndedForTest = GoingGrantEnded
 
@@ -53,7 +67,7 @@ const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
 const GoingGrantSourceLostForTest = goingGrantSourceLost
 
-var GoingKeepLinkWordsForTest = goingKeepLinkWords
+var GoingOneOfArgumentsForTest = goingOneOfArguments
 
 const GoingPlanSummaryWordsForTest = GoingPlanSummaryWords
 
@@ -66,6 +80,8 @@ var GoingReadSourcesForTest = goingReadSources
 const GoingRenewWaitForTest = goingRenewWait
 
 const GoingReplyFrameForTest = GoingReplyFrame
+
+var GoingRequestBodyForTest = GoingRequestBody
 
 type GoingRosterForTest = goingRoster
 
@@ -94,8 +110,6 @@ type GoingSourcesForTest = goingSources
 
 var GoingSourcesReadFromForTest = goingSources.readFrom
 
-var GoingVisibilityActorForTest = goingVisibilityActor
-
 func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}
 }
@@ -113,3 +127,9 @@ const QuestionReadToolForTest = questionReadTool
 const SourceProjectForTest = sourceProject
 
 var WithoutWordsForTest = WithoutWords
+
+func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerItems {
+	return &goingAnswerItems{ctx: f.Ctx, q: f.Q, reader: f.Reader, sees: f.Sees}
+}
+
+var PlanBackendAskForTest = (*PlanBackend).ask

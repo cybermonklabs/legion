@@ -196,7 +196,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	}
 	worded := !goingplan.SameValue(row.Arguments, WithoutWords(row.Arguments))
 	if worded {
-		lost, err := a.S.HidesRunWords(ctx, goingVisibilityActor(caller.Actor), request.Run)
+		lost, err := a.S.HidesRunWords(ctx, caller.Actor, request.Run)
 		if err != nil {
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
@@ -488,7 +488,7 @@ func (s *Server) confirmGoingApproval(ctx context.Context, q Queryer, run string
 }
 
 func goingRowCheckRefusal(run, reason string, err error) *agentwire.Error {
-	var typed *ApiError
+	var typed *apicode.Refused
 	switch {
 	case errors.Is(err, identity.ErrSignInUnavailable):
 		return goingAgentRefusal(agentwire.CodeSignInUnavailable, "the server could not confirm the reviewer's sign-in")
@@ -539,7 +539,7 @@ func readGoingApproval(ctx context.Context, q Queryer, run string, plan int, log
 
 func (s *Server) ServeGoingWrite(ctx context.Context, caller ResolvedCaller, call goingplan.Call, mutation *GoingRouteMutation) agentwire.CallAnswer {
 	ctx = context.WithValue(ctx, ResolvedCallerKey{}, caller)
-	ctx = context.WithValue(ctx, goingMutationKey{}, mutation)
+	ctx = withGoingMutation(ctx, mutation)
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.Deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}

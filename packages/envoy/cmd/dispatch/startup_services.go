@@ -126,11 +126,6 @@ func (startup *startupState) configureRuntime() {
 		slog.Error("dispatch: build Rewrite and Define", "error", err)
 		startup.exitBoot()
 	}
-	testModels, err := newTestModels(boot.Writing, pacer)
-	if err != nil {
-		slog.Error("dispatch: build the test models", "error", err)
-		startup.exitBoot()
-	}
 	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
 	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
@@ -165,7 +160,6 @@ func (startup *startupState) configureRuntime() {
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
-		TestModels:     testModels,
 		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
@@ -173,6 +167,10 @@ func (startup *startupState) configureRuntime() {
 		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
 	}
 	built.GitHubConditional = gitHubConditional
+	if err := testHookModels(&built, boot.Writing, pacer); err != nil {
+		slog.Error("dispatch: build the test models", "error", err)
+		startup.exitBoot()
+	}
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
 	if boot.MergeWindowWorkerURL != "" {
@@ -248,8 +246,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
-	built.TestHooks = boot.TestHooksEnabled
-	built.SafeDeleteHooks = boot.SafeDeleteHooks
+	documentTestHooks(boot, &built)
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
 }
@@ -298,9 +295,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
 	built.SearchItemsWorkerRuns = true
-	built.TestHooksEnabled = boot.TestHooksEnabled
-	built.SafeDeleteHooks = boot.SafeDeleteHooks
-	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+	appTestHooks(boot, &built)
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow

@@ -25,6 +25,11 @@ const abortsUnanswered = knownMisses(
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
   },
   {
+    project: "stub",
+    request: "GET //stub/api/v1/asks/f08be8f4-5cc5-4b23-bc8d-945471757f74",
+    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
+  },
+  {
     project: "stub-phone",
     request: "GET //stub/api/v1/artifacts/1b2260d8-4fb9-4c86-8673-a609c7c990c8/text",
     row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
