@@ -4,31 +4,26 @@
 -- token claims and runtime labels use (claim.ProjectToken), not the issue row's Dispatch key. The
 -- project controller's claim (0032, tree '') belongs to no tree and binds no lifecycle.
 --
--- A daemon of this release refuses to boot while a Sandbox of a layout before per-issue volumes is
--- still in place (`rejectLegacyIssueSandboxes` in internal/runtime/sandbox/install.go), and the
--- drain below is what that Sandbox needs, whichever of the census's tests refuses it. The volume
--- tests name this header in their own refusal (`treeVolumeLayout`): a Sandbox owning a claim
--- template named `tree`, not `issue`, one owning no template where the labels name the project
--- controller, and one whose template cannot be read. The tests before them refuse by name alone
--- and name no text: a Sandbox whose containers are not the one container its labels name
--- (`legacyIssueSandbox`), a cache Sandbox of another shape (`cacheSandboxShape` in repocache.go),
--- and a Sandbox whose labels name neither an issue nor the project controller (`podKindOf` in
--- podkind.go). An operator who meets one of those reaches this header through this one: it is the
--- same drain. Such a Sandbox is never adopted: a root's volume holds every clone and workspace of
--- its tree, which only this drain may take apart.
+-- A daemon of this release refuses to boot while its census (`rejectLegacyIssueSandboxes` in
+-- internal/runtime/sandbox/install.go) refuses a Sandbox. The drain below is for a refusal that
+-- names a `legacy issue Sandbox`, and for one that names this header (`treeVolumeLayout`): a
+-- Sandbox owning a claim template named `tree`, not `issue`, one owning no template where the
+-- labels name the project controller, and one whose template cannot be read. For a refusal that
+-- names a `cache Sandbox`, stop and ask the Legion owner. A refused Sandbox is never adopted: a
+-- root's volume holds every clone and workspace of its tree, which only this drain may take apart.
 -- Nothing is written before the refusal, so a refused boot leaves the database as the earlier
 -- release left it, and re-pinning the earlier release's image recovers. Drain the deployment while
 -- it still runs the earlier release, in this order:
 --
--- 0. Which branch you are on, and where it rejoins. Where the earlier release kept its sessions in
---    the table (its own `session_store: postgres`), take steps 1 to 6 as they are numbered, and
---    read on at step 1. Where it kept them as files on its tree volumes (its own `session_store:
---    pvc`, a value this release's loader refuses), take the copy branch (a) to (f) below INSTEAD
---    of steps 1, 2 and 3: those steps close each tree, whose cleanup deletes its volume and with
---    it any session not yet copied, while (a) to (e) keep every tree's volume until its sessions
---    are in the table. That branch rejoins the numbered steps at (e), which hands to step 4, and
---    its (f) runs after step 6. An operator on it runs no part of steps 1, 2 and 3, and so waits
---    at neither for a workflow close or a cleanup that the stopped daemon cannot drive. Step 3 is
+-- 0. Which branch you are on, and where it rejoins. Where the earlier release is `legion-v10.0.0`
+--    and kept its sessions as files on its tree volumes (its own `session_store: pvc`, a value
+--    this release's loader refuses), take the copy branch (a) to (f) below INSTEAD of steps 1, 2
+--    and 3: those steps close each tree, whose cleanup deletes its volume and with it any session
+--    not yet copied, while (a) to (e) keep every tree's volume until its sessions are in the
+--    table. Every other deployment takes steps 1 to 6 as they are numbered, and reads on at
+--    step 1. The copy branch rejoins the numbered steps at (e), which hands to step 4, and its
+--    (f) runs after step 6. An operator on it runs no part of steps 1, 2 and 3, and so waits at
+--    neither for a workflow close or a cleanup that the stopped daemon cannot drive. Step 3 is
 --    the one exception: where `controller: daemon` ran, it runs BEFORE copy (a), since the
 --    earlier release resumes a suspended controller within a minute, so it cannot be held still
 --    for the copy, and (f) accounts for its claim.
