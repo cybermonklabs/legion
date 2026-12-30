@@ -916,7 +916,6 @@ control_run_inventory_test(
         "//packages/envoy/cmd/cipherd:control_entry16_a1_startup_aggregate_judge_phase_run",
         "//packages/envoy/cmd/cipherd:control_entry16_a2_startup_aggregate_access_phase_run",
     ],
-    tags = ["manual"],
 )
 
 # keep
@@ -926,7 +925,6 @@ control_run_inventory_test(
     patches = ["//packages/envoy/cmd/cipherd:entry16_serving_control_patches"],
     roots = ["packages/envoy/cmd/cipherd/controls/entry16-serving/"],
     runs = ["//packages/envoy/cmd/cipherd:control_entry16_serving_judge_client_clock_run"],
-    tags = ["manual"],
 )
 
 all_files()

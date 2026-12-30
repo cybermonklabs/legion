@@ -842,7 +842,6 @@ go_control_run_test(
     patch = "controls/entry16-judge/lose-sender-clock.patch",
     services = [],
     tags = [
-        "manual",
         "nightly-harness-control",
         "no-test-services",
     ],
@@ -864,7 +863,6 @@ go_control_run_test(
     patch = "controls/entry16-judge/lose-startup-aggregate-clock.patch",
     services = [],
     tags = [
-        "manual",
         "nightly-harness-control",
         "no-test-services",
     ],
@@ -894,7 +892,6 @@ go_control_run_test(
     patch = "controls/entry16-judge/lose-startup-aggregate-clock.patch",
     services = [],
     tags = [
-        "manual",
         "nightly-harness-control",
         "no-test-services",
     ],
@@ -921,7 +918,6 @@ go_control_run_test(
     services = ["postgres"],
     tags = [
         "cpu:2",
-        "manual",
         "nightly-harness-control",
     ],
     test = ":cipherd_judge_serving_s1_test",
