@@ -47,7 +47,7 @@ var (
 	//carry:part identity_conditions.go
 	PushSubscriptionMissing = Condition{"push subscription not held by the caller"}
 	// ThreadMissing is the {id} of a thread mark (PATCH and GET /api/v2/me/marks/thread/{id})
-	// that names no thread's root: no ask, no root comment and no root message.
+	// that names no visible thread root: no ask, root comment or root message.
 	ThreadMissing = Condition{"thread missing"}
 	//carry:part legion_conditions.go
 	//carry:part architecture_conditions.go
@@ -126,6 +126,10 @@ var (
 	MarkKindUnknown = Condition{"mark kind unknown"}
 	// MarkStateInvalid is a mark's set or a document mark's read_version the write refuses.
 	MarkStateInvalid = Condition{"mark state invalid"}
+	// InboxMuteInvalid is a mute request without named rows and their displayed replies, or with restore or filters.
+	InboxMuteInvalid = Condition{"inbox mute invalid"}
+	// InboxMuteDisabled refuses to create a mute while Inbox mute creation is held.
+	InboxMuteDisabled = Condition{"inbox mute creation disabled"}
 	//carry:part asks_conditions.go
 	//carry:part legion_conditions.go
 )

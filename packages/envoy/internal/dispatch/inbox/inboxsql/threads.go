@@ -5,40 +5,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-var myRepliesNotOpenAsk = `
-	  and not exists (
+// ReplyIsNotOpenAskFor excludes the thread of an ask already listed for its recipient.
+func ReplyIsNotOpenAskFor(thread, login string) string {
+	return `not exists (
 		select 1 from asks a` + AskedOfPersonJoins + `
-		where a.id = u.thread_id and ` + InboxOpenAsk + `
-		  and ` + AskedOfPersonExpression + ` = $1
+		where a.id = ` + thread + ` and ` + InboxOpenAsk + `
+		  and ` + AskedOfPersonExpression + ` = ` + login + `
 	  )`
+}
 
-// MyRepliesOwner is the filter every Reply read shares: the caller's rows ($1, their canonical
-// login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
-// less an open ask the Inbox already lists in Waiting on you, whose row there shows its reply
-// (api/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
-// which AskedOfPersonExpression decides: the explicit recipient, the assignee of its issue
-// when no recipient is named, and its project's default assignee while the issue holds nobody.
-// The issue is reached by a left join, deliberately, and so are the ask's own document and
-// their project, so an ask on a project document is tested too: it waits on its explicit
-// recipient, else on that project's default, and either way it is that person's Inbox row
-// and not their Reply row. An ask on another person's issue is a Reply row here the same way. A
-// close withdraws its issue's open asks, so an open ask on a closed issue is one a close by an
-// older release left during a roll; it stays too.
-//
-// The ask is excluded by a test keyed on the thread's own id rather than by two left joins over
-// the row's kind and issue, so every column this filter reads of user_threads is one the state's
-// own index holds and the read above it can answer from that index alone (myRepliesPage). An ask's
-// thread id is the ask's own id, which is what makes the id enough to key the test on. The ask is
-// open as the Inbox picks it (AskOpenOf: its row's state and its node's), so the two lists leave
-// out and list the same asks.
-//
-// It and the statements built on it are vars, not consts, because AskOpenOf builds its read of
-// the ask's node from graphstore.CurrentTupleRead.
-var MyRepliesOwner = `
+const myRepliesOwner = `
 	from user_threads u
 	where u.login = $1
 	  and ($2::text = '' or u.issue_key = $2::text)
-	  and ($3::uuid is null or u.artifact_id = $3::uuid)` + myRepliesNotOpenAsk
+	  and ($3::uuid is null or u.artifact_id = $3::uuid)`
+
+// MyRepliesOwner excludes asks the caller already sees under Waiting on You.
+var MyRepliesOwner = myRepliesOwner + ` and ` + ReplyIsNotOpenAskFor("u.thread_id", "$1")
 
 // MyRepliesUnread, MyRepliesInbox and MyRepliesDismissed are the three states of that filter,
 // spelled as three statements over the one base above rather than as one bound parameter. A
@@ -48,12 +31,15 @@ var MyRepliesOwner = `
 // each statement below reads its own index. A prepared statement reaches a generic plan after five
 // executions, so the parameter would cost every Inbox read a scan of every row of the caller's.
 //
-// "Dismissed" is exactly `dismissed_at is not null`: user_threads_record clears the mark when
-// somebody else writes again (migration 20261105093501), so no read compares the two marks.
+// A Reply's dismissal mark stays present until a restore or, for an ordinary dismissal, a later reply.
 var (
 	MyRepliesUnread    = MyRepliesOwner + ` and u.unread`
 	MyRepliesInbox     = MyRepliesOwner + ` and u.replied_at is not null and u.dismissed_at is null`
-	MyRepliesDismissed = MyRepliesOwner + ` and u.dismissed_at is not null`
+	MyRepliesDismissed = myRepliesOwner + ` and u.dismissed_at is not null
+	  and (` + ReplyIsNotOpenAskFor("u.thread_id", "$1") + ` or exists (
+	    select 1 from user_threads kept
+	    where kept.login = $1 and kept.thread_id = u.thread_id and kept.muted
+	  ))`
 )
 
 // MyRepliesPageRestFor is what every state selects over the rows the cut kept. The unread count
@@ -105,7 +91,7 @@ func MyRepliesPageRestFor(param string) string {
 	         when p.kind = 'message' then 'message'
 	         when p.kind = 'ask' and p.last_reply_id = p.thread_id then 'ask'
 	         else 'comment'
-	       end`, `p.last_reply_id`, param) + `
+	       end`, `p.last_reply_id`, param) + `, p.muted
 	from page p
 	-- The thread's own root and the reply the row shows, each read by its id. They are laterals
 	-- with an offset-0 fence rather than joins because a join leaves the planner free to hash the

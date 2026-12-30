@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "seen_replies": {
+      "additionalProperties": {},
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "threads": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "threads",
+    "seen_replies"
+  ],
+  "type": "object"
+}
