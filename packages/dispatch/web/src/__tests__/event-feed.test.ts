@@ -45,6 +45,7 @@ import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/ty
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
+import { knownSessionQuery } from "../features/refs/known-sessions";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import {
   askQuery,
@@ -720,6 +721,18 @@ const rules: Record<string, Rule> = {
     event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["route"] })),
     refreshes: ["detail", "steps"],
     spares: ["otherSteps", "summary"],
+  },
+  "a board drag refreshes the work lists ordered by rank that hold the issue, and no priority read":
+    {
+      event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["rank"] })),
+      refreshes: ["detail", "pinned", "advancesWork", "parkedWork", "noPriorityWork"],
+      spares: ["priorities", "prioritySummary", "summary", "steps"],
+    },
+  "a board drag leaves a Pinned list without the issue alone": {
+    event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["rank"] })),
+    page: { pinned: false },
+    refreshes: ["detail"],
+    spares: ["pinned"],
   },
   "an assignee change naming nobody leaves an Inbox that lists no row of the issue alone": {
     event: event("issue.updated", issue({ ancestors: [], changed: ["assignee"] })),
@@ -2013,6 +2026,29 @@ test("a document version refreshes the issue's coverage and its recorded results
   expect(keys).toContain(JSON.stringify(["issue", "CORE-1", "results"]));
 });
 
+test("a mention's receipt or answer asks again about its session only while the page holds it as unknown", () => {
+  const { queryKey } = knownSessionQuery("s-stopped");
+  const asksAgain = (known: boolean, incoming: DispatchEvent): boolean | undefined => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(queryKey, { known, title: undefined });
+    refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
+    return queryClient.getQueryState(queryKey)?.isInvalidated;
+  };
+  const receipt = (named: string | null) =>
+    event("comment.delivery", { comment_id: "comment-1", session_id: named });
+  const answer = (actor: DispatchEvent["actor"]) =>
+    event("comment.answered", { anchor: null, id: "comment-2" }, { actor });
+  const stopped = { id: "s-stopped", kind: "session" } as const;
+
+  expect(asksAgain(false, receipt("s-stopped"))).toBe(true);
+  expect(asksAgain(true, receipt("s-stopped"))).toBe(false);
+  expect(asksAgain(false, receipt("s-other"))).toBe(false);
+  expect(asksAgain(false, receipt(null))).toBe(false);
+  expect(asksAgain(false, answer(stopped))).toBe(true);
+  expect(asksAgain(true, answer(stopped))).toBe(false);
+  expect(asksAgain(false, answer({ id: "s-stopped", kind: "user" }))).toBe(false);
+});
+
 test("an event that makes a collaborator refreshes the issue's collaborators", () => {
   const refreshesCollaborators = (incoming: DispatchEvent): boolean =>
     eventRefreshTargets(incoming, "alice").some(
@@ -2537,8 +2573,14 @@ const eventsByType: Record<EventType, DispatchEvent> = {
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "issue.eligibility_changed": ["detail", "labelledProjectList", "log", "projectList"],
   "issue.stopped": ["detail", "labelledProjectList", "log", "projectList"],
   "result.superseded": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "workflow.report.accepted": ["detail", "labelledProjectList", "log", "projectList", "steps"],
+  "workflow.task.changed": ["detail", "labelledProjectList", "log", "projectList", "steps"],
+  "workflow.task.github_readiness.changed": ["detail", "labelledProjectList", "log", "projectList"],
+  "workflow.wait.acknowledged": ["detail", "labelledProjectList", "log", "projectList"],
+  "workflow.wait.declared": ["detail", "labelledProjectList", "log", "projectList"],
 };
 
 test.each(Object.entries(eventsByType).filter(([, incoming]) => incoming.issue_key !== null))(
@@ -2555,6 +2597,23 @@ test.each(Object.entries(eventsByType).filter(([, incoming]) => incoming.issue_k
     }
   }
 );
+
+test("a project update that moves only its rank order refreshes the projects read and no issue read", () => {
+  const rankOrder = event(
+    "project.updated",
+    {
+      changed: ["rank_order"],
+      created_at: "2026-10-26T00:00:00Z",
+      key: "CORE",
+      name: "Core",
+      proven_sessions: false,
+      rank_order: { keys: ["CORE-1"], revision: 2 },
+      rank_revision: 2,
+    },
+    { issue_key: null }
+  );
+  expect(refreshedReads(rankOrder)).toEqual(["projects"]);
+});
 
 test.each(["subscription.remove_requested", "subscription.removed"] as const)(
   "%s reads the subscribers of its own issue or document again, which a question's card reads too",

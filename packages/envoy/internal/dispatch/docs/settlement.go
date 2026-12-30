@@ -242,8 +242,8 @@ func (st *settlement) abandon(err error) settleOutcome {
 		return st.endOnRefusedUpdate()
 	}
 	if len(st.slots) > 0 {
-		st.service.discardSuppressedPersistence(st.room, st.slots...)
 		st.service.failRoom(st.room, err)
+		st.service.discardSuppressedPersistence(st.room, st.slots...)
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}
 	return st.stoppedShort(err)
@@ -255,7 +255,7 @@ func endsOnRefusal(err error) bool {
 
 func (st *settlement) endOnRefusedUpdate() settleOutcome {
 	s := st.service
-	s.discardSuppressedPersistence(st.room, st.slots...)
+	defer s.discardSuppressedPersistence(st.room, st.slots...)
 	instance := s.instanceOf(st.doc)
 	if instance != nil && instance.cursor.droppedRefusal() && instance.refusedAppendClose.Load() != appendCloseIssue {
 		s.log().Info("dispatch: document settlement ended on a room update the store will never hold; the room closes and the document settles from the store",
@@ -387,8 +387,6 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	// kept for one release: roll-window-attributes
-	reconciliation.withholdAnswersWithoutRoom(s.logger, st.room, st.reconciled, st.markdown)
 	if err := reconciliation.reconcileCICheckBlocks(ctx, st.tx, s.log(), st.room, st.owner, st.reconciled, st.credit.actor); err != nil {
 		return settleDone, st.abandon(err)
 	}
