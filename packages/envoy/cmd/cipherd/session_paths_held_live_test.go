@@ -41,12 +41,20 @@ type silence struct {
 	asked atomic.Int64
 }
 
+type silencer struct {
+	statement string
+	after     bool
+	begun     chan struct{}
+}
+
 type databaseReads struct {
 	trips atomic.Int64
 
-	mu   sync.Mutex
-	next *heldRead
-	open map[*silence]bool
+	mu     sync.Mutex
+	next   *heldRead
+	open   map[*silence]bool
+	silent bool
+	ends   *silencer
 }
 
 func (d *databaseReads) opened() (silent *silence, ended func()) {
@@ -56,12 +64,50 @@ func (d *databaseReads) opened() (silent *silence, ended func()) {
 		d.open = map[*silence]bool{}
 	}
 	silent = &silence{}
+	silent.begun.Store(d.silent)
 	d.open[silent] = true
 	return silent, func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		delete(d.open, silent)
 	}
+}
+
+// goSilentAt takes every connection, each later one too, out of the conversation at the first message that
+// holds statement, just before the server gets it or just after.
+func (d *databaseReads) goSilentAt(statement string, after bool) (begun <-chan struct{}) {
+	ends := &silencer{statement, after, make(chan struct{})}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ends = ends
+	return ends.begun
+}
+
+func (d *databaseReads) goSilent() {
+	d.mu.Lock()
+	d.silent = true
+	d.mu.Unlock()
+	d.silenceEachOpenConnection()
+}
+
+// speak lets the connections that are opened from now on through. A connection that went silent stays so.
+func (d *databaseReads) speak() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.silent = false
+}
+
+func (d *databaseReads) silencedBy(message []byte, after bool) {
+	d.mu.Lock()
+	ends := d.ends
+	if ends == nil || ends.after != after || !bytes.Contains(message, []byte(ends.statement)) {
+		d.mu.Unlock()
+		return
+	}
+	d.ends = nil
+	d.mu.Unlock()
+	d.goSilent()
+	close(ends.begun)
 }
 
 func (d *databaseReads) silenceEachOpenConnection() []*silence {
@@ -112,6 +158,7 @@ func (d *databaseReads) relay(t *testing.T, databaseURL string, process int) str
 	address.Host = listener.Addr().String()
 	query := address.Query()
 	query.Set("sslmode", "disable")
+	query.Del("connect_timeout")
 	address.RawQuery = query.Encode()
 
 	ctx, end := context.WithCancel(context.Background())
@@ -152,8 +199,14 @@ func (d *databaseReads) pass(ctx context.Context, process int, client net.Conn, 
 		defer close(asked)
 		defer server.Close()
 		d.passQuestions(client, server, &held, silent)
+		if silent.begun.Load() {
+			<-ctx.Done()
+		}
 	}()
 	d.passAnswers(ctx, process, server, client, &held, silent)
+	if silent.begun.Load() {
+		<-ctx.Done()
+	}
 	_ = client.Close()
 	<-asked
 }
@@ -175,6 +228,7 @@ func (d *databaseReads) passQuestions(client io.Reader, server io.Writer, held *
 				held.Store(read)
 			}
 		}
+		d.silencedBy(message, false)
 		if silent.begun.Load() {
 			if message[0] == 'S' || message[0] == 'Q' {
 				silent.asked.Add(1)
@@ -184,6 +238,7 @@ func (d *databaseReads) passQuestions(client io.Reader, server io.Writer, held *
 		if _, err := server.Write(message); err != nil {
 			return
 		}
+		d.silencedBy(message, true)
 	}
 }
 
