@@ -69,7 +69,9 @@ function reporting(session: string, hold = 30_000) {
     holding.resolve();
     await held.promise;
   };
+  let inbox = true;
   const tellAgent = (message: string) => {
+    if (!inbox) throw new Error("the inbox is closed");
     told.push(message);
   };
   const ops: PhaseOpRuntime = {
@@ -104,6 +106,9 @@ function reporting(session: string, hold = 30_000) {
     receipt,
     answers(next: () => Response) {
       answer = next;
+    },
+    closeInbox() {
+      inbox = false;
     },
     holding: () => settled("the sender to wait", holding.promise),
     wake() {
@@ -151,6 +156,10 @@ function reporting(session: string, hold = 30_000) {
 
 test("a report Dispatch cannot confirm answers its call within a minute, and one sender goes on until the receipt", async () => {
   const session = reporting("ses_unconfirmed");
+  session.answers(() => {
+    if (session.sent.length > 1) throw new Error("lost response");
+    return unconfirmed();
+  });
   const answer = await session.report();
   expect(answer).toEqual({ status: "pending", commit, note: expect.stringContaining(UNCONFIRMED) });
   expect(answer.note).toContain("End your turn. Do not repeat this call");
@@ -195,6 +204,24 @@ test("a refusal that comes after the call answered reaches the agent once, also 
   expect(session.told).toHaveLength(1);
   expect(session.sent).toHaveLength(7);
   await expect(session.report()).rejects.toThrow("RUN_REPORT_CONFLICT: the run ended");
+
+  session.answers(unconfirmed);
+  expect(await session.report("Corrected.")).toMatchObject({ status: "pending" });
+  session.answers(refused);
+  await expect(session.report()).rejects.toThrow("RUN_REPORT_CONFLICT: the run ended");
+});
+
+test("a refusal that no message can carry ends the wait, so the reminded agent gets it from its next call", async () => {
+  const session = reporting("ses_untold");
+  await session.report();
+  expect(taskReportWaits("ses_untold", "task-1")).toBe(true);
+  await session.holding();
+  session.closeInbox();
+  session.answers(refused);
+  session.wake();
+  await until("the wait to end", () => !taskReportWaits("ses_untold", "task-1"));
+  expect(session.rows("pending_reports")).toBe(1);
+  await expect(session.report()).rejects.toThrow("RUN_REPORT_CONFLICT: the run ended");
 });
 
 test("a restart sends a saved report through the same sender: the call answers at once and a refusal reaches the agent", async () => {
@@ -206,10 +233,12 @@ test("a restart sends a saved report through the same sender: the call answers a
   session.answers(unconfirmed);
   await session.replay();
   await session.replay();
+  expect(taskReportWaits("ses_restarted", "task-2")).toBe(false);
   expect(await session.report()).toMatchObject({
     status: "pending",
     note: expect.stringContaining(UNCONFIRMED),
   });
+  expect(taskReportWaits("ses_restarted", "task-1")).toBe(true);
   expect(session.sent).toHaveLength(2);
 
   session.answers(refused);

@@ -375,8 +375,9 @@ test("a claim the daemon says owes nothing is reminded of nothing, at the contin
   expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
 });
 
-test("work whose report waits for Dispatch is reminded of nothing until the wait ends", async () => {
-  const { reminder, sent, timers } = rig({ owed: async () => ({ ...OWES, workId: "task-1" }) });
+test("work is reminded of nothing while its agent knows that its report waits for Dispatch", async () => {
+  const owed = async () => ({ ...OWES, workId: "task-1" });
+  const { reminder, sent, timers } = rig({ owed });
   const session = implementer.sessionID;
   const store = new TaskReportStore({ DISPATCH_STATE_DIR: reportState() }, session);
   const work = { launch: 1, binding_id: "00000000-0000-4000-8000-000000000402" };
@@ -389,7 +390,7 @@ test("work whose report waits for Dispatch is reminded of nothing until the wait
   );
   const { promise: retry, resolve: tryAgain } = Promise.withResolvers<void>();
   let tries = 0;
-  const sending = await store.send(report, "replay", {
+  const options = {
     dispatch: async () => {
       tries += 1;
       if (tries === 1) throw new Error("Dispatch does not answer");
@@ -398,10 +399,13 @@ test("work whose report waits for Dispatch is reminded of nothing until the wait
     signal: undefined,
     tellAgent: undefined,
     sleep: () => retry,
-  });
-  expect(sending).toEqual({
-    unconfirmed: { commit: undefined, reason: "Dispatch does not answer" },
-  });
+  };
+  const waiting = { unconfirmed: { commit: undefined, reason: "Dispatch does not answer" } };
+  expect(await store.send(report, "replay", options)).toEqual(waiting);
+  expect(await rig({ owed }).reminder.settle(said("Started."))).toBe(
+    reminderText("Started.", WORK)
+  );
+  expect(await store.send(report, "agent", options)).toEqual(waiting);
 
   expect(await reminder.settle(said("Reported."))).toBeUndefined();
   await fireLast(timers);

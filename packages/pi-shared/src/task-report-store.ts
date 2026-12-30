@@ -75,7 +75,7 @@ interface Sender {
   readonly session: string;
   readonly sent: Promise<Sent>;
   readonly alone: Promise<Sent>;
-  waits: boolean;
+  agentKnows: boolean;
   work?: string | undefined;
 }
 
@@ -83,7 +83,7 @@ const senders = new Map<string, Sender>();
 
 export function taskReportWaits(session: string, work: string | undefined): boolean {
   for (const sender of senders.values()) {
-    if (sender.session !== session || !sender.waits) continue;
+    if (sender.session !== session || !sender.agentKnows) continue;
     sender.work ??= work;
     if (sender.work === work) return true;
   }
@@ -184,24 +184,26 @@ export class TaskReportStore {
     });
   }
 
-  send(report: SavedReport, caller: "agent" | "replay", options: SendOptions): Promise<Sent> {
-    const key = `${this.#file}\n${report.identity}`;
-    const running = senders.get(key);
-    if (running !== undefined) return Promise.race([running.sent, running.alone]);
-    const alone = Promise.withResolvers<Sent>();
-    const sender: Sender = {
-      session: this.#session,
-      alone: alone.promise,
-      waits: false,
-      sent: this.#deliver(report, caller, options, (unconfirmed) => {
-        sender.waits = true;
-        alone.resolve({ unconfirmed });
-      })
-        .then((receipt) => ({ receipt }))
-        .finally(() => senders.delete(key)),
-    };
-    senders.set(key, sender);
-    return Promise.race([sender.sent, sender.alone]);
+  async send(report: SavedReport, caller: "agent" | "replay", options: SendOptions): Promise<Sent> {
+    const key = [this.#file, report.identity, report.submission].join("\n");
+    let sender = senders.get(key);
+    if (sender === undefined) {
+      const alone = Promise.withResolvers<Sent>();
+      sender = {
+        session: this.#session,
+        alone: alone.promise,
+        agentKnows: false,
+        sent: this.#deliver(report, caller, options, (unconfirmed) =>
+          alone.resolve({ unconfirmed })
+        )
+          .then((receipt) => ({ receipt }))
+          .finally(() => senders.delete(key)),
+      };
+      senders.set(key, sender);
+    }
+    const sent = await Promise.race([sender.sent, sender.alone]);
+    if (caller === "agent" && "unconfirmed" in sent) sender.agentKnows = true;
+    return sent;
   }
 
   async #deliver(
@@ -232,6 +234,8 @@ export class TaskReportStore {
     const { now = Date.now, tellAgent } = options;
     const answerBy = now() + ANSWER_WITHIN_MS;
     let agentWaits = caller === "agent";
+    let goesOn = !agentWaits;
+    let reason: string | undefined;
     let { signal } = options;
     let retryDelay = 1_000;
     for (;;) {
@@ -271,14 +275,14 @@ export class TaskReportStore {
           }
           throw error;
         }
-        if (agentWaits) {
-          if (answer?.code !== RUN_REPORT_PULL_IDENTITY_UNAVAILABLE) throw error;
-          if (now() + retryDelay > answerBy) {
-            agentWaits = false;
-            signal = undefined;
-          }
+        goesOn ||= answer?.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE;
+        if (!goesOn) throw error;
+        if (agentWaits && now() + retryDelay > answerBy) {
+          agentWaits = false;
+          signal = undefined;
         }
-        if (!agentWaits) goOnAlone({ commit: submission.commit, reason: messageFor(error) });
+        if (answer !== undefined || reason === undefined) reason = messageFor(error);
+        if (!agentWaits) goOnAlone({ commit: submission.commit, reason });
         await (options.sleep?.(retryDelay, signal) ??
           wait(retryDelay, undefined, { signal, ref: agentWaits }));
         retryDelay = Math.min(retryDelay * 2, 30_000);

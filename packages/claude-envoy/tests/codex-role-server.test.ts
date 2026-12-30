@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
-import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises"
+import { chmod, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { ROLE_KEY_FILE } from "@legion/cipher-client/environment"
 import {
@@ -584,14 +584,14 @@ test.each(["pod", "pane"] as const)(
       await client.close()
       loseReply = false
       submitted = undefined
+      const heldClaim = join(root, "claim.held.json")
+      await rename(env.LEGION_CODEX_CLAIM_FILE, heldClaim)
       await restarted.connect(
         new StdioClientTransport({ command: process.execPath, args: commandArgs, cwd: root, env }),
       )
-      await restarted.callTool({
-        name: "legion",
-        arguments: { op: "read_build" },
-        _meta: { threadId },
-      })
+      await restarted.listTools()
+      expect(submitted).toBeUndefined()
+      await rename(heldClaim, env.LEGION_CODEX_CLAIM_FILE)
       await until("the restarted server to send the saved report", () => submitted !== undefined)
       expect(submitted).toMatchObject({ after_receipt: laterReceipt, commit: head })
     } finally {
