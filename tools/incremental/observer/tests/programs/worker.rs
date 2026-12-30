@@ -116,6 +116,74 @@ fn main() {
                 }
                 unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
             }
+            // Processes with threads that each call this server and read this file once. The process ends in the middle, each
+            // time a little later. Threads of this one look at the file all the time, so that each call waits for the recorder.
+            "dies" => {
+                let file = words.next().expect("a file").to_owned();
+                let is_over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let looks = [(); 4].map(|()| {
+                    let (file, is_over) = (file.clone(), is_over.clone());
+                    std::thread::spawn(move || {
+                        while !is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                            drop(std::fs::symlink_metadata(&file));
+                        }
+                    })
+                });
+                for round in 0..300 {
+                    let child = unsafe { libc::fork() };
+                    if child == 0 {
+                        for _ in 0..4 {
+                            let (what, file) = (what.clone(), file.clone());
+                            std::thread::spawn(move || {
+                                let server = std::os::unix::net::UnixStream::connect(&what);
+                                let file = std::fs::File::open(&file);
+                                std::thread::sleep(std::time::Duration::from_secs(9));
+                                drop((server, file));
+                            });
+                        }
+                        std::thread::sleep(std::time::Duration::from_micros(round * 10));
+                        unsafe { libc::_exit(0) };
+                    }
+                    unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
+                }
+                is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+                looks.into_iter().for_each(|one| one.join().expect("a thread that looks"));
+            }
+            // Opens the files `0`, `1` and so on of a directory, each in a process that ends right after that.
+            "leaves" => {
+                for number in 0..words.next().expect("how many").parse().expect("a number") {
+                    let path = std::ffi::CString::new(format!("{what}/{number}")).expect("a path");
+                    let child = unsafe { libc::fork() };
+                    if child == 0 {
+                        unsafe {
+                            libc::open(path.as_ptr(), libc::O_RDONLY);
+                            libc::_exit(0)
+                        };
+                    }
+                    unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
+                }
+            }
+            // The same in this process, while a signal comes all the time. After its handler the kernel makes a call again.
+            "rings" => {
+                extern "C" fn nothing(_: libc::c_int) {}
+                let every = |micros| {
+                    let time = libc::timeval { tv_sec: 0, tv_usec: micros };
+                    let timer = libc::itimerval { it_interval: time, it_value: time };
+                    assert_eq!(
+                        unsafe { libc::setitimer(libc::ITIMER_REAL, &raw const timer, std::ptr::null_mut()) },
+                        0
+                    );
+                };
+                let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+                action.sa_sigaction = nothing as extern "C" fn(libc::c_int) as usize;
+                action.sa_flags = libc::SA_RESTART;
+                assert_eq!(unsafe { libc::sigaction(libc::SIGALRM, &raw const action, std::ptr::null_mut()) }, 0);
+                every(100);
+                for number in 0..words.next().expect("how many").parse().expect("a number") {
+                    drop(std::fs::File::open(format!("{what}/{number}")).expect("a file"));
+                }
+                every(0);
+            }
             // A process that answers over a pipe, with what it read when it was asked first.
             "helper" => {
                 let line = "while read what; do test -n \"$kept\" || read kept < $what; echo $kept; done";

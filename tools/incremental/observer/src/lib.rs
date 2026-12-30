@@ -17,6 +17,7 @@ mod child;
 mod filter;
 mod guard;
 mod mem;
+mod name;
 mod net;
 mod notify;
 mod own;

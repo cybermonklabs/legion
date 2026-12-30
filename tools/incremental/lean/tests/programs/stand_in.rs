@@ -22,6 +22,13 @@ const NOT_ALL: &str = "-- not all";
 /// The start of a line of a source whose compile looks for a path by itself. The path is the rest of the line.
 const LOOKS_FOR: &str = "-- looks for ";
 
+/// The start of a line of a source whose module declares a name, which is the rest of the line. With ` where <path>` after it the
+/// module declares it only where a file is at that path.
+const DECLARES: &str = "-- declares ";
+
+/// The start of a line of a source whose compile makes a file where none is, and does not say so. The path is the rest.
+const MAKES: &str = "-- makes ";
+
 fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -59,6 +66,13 @@ fn looked_for(path: &str) -> Value {
     json!([path, "open", "e", state, dev, ino, "0", ""])
 }
 
+/// The name that the module declares by this line of its source, where it does.
+fn declared(line: &str) -> Option<&str> {
+    let line = line.strip_prefix(DECLARES)?;
+    let Some((name, path)) = line.split_once(" where ") else { return Some(line) };
+    Path::new(path).exists().then_some(name)
+}
+
 /// Compiles a module that asks nothing of its imports, and adds its name and its identity to the file `LOG`.
 fn lean(args: &[String]) {
     let after = |flag: &str| args.iter().position(|arg| arg == flag).map(|at| &args[at + 1]).unwrap();
@@ -77,7 +91,11 @@ fn lean(args: &[String]) {
     // As a real record has it: the digest of the olean that this compile wrote, which is the source here. Another source
     // gives another record, so a module that imports this one and cannot be kept on its keys compiles again.
     let olean = Sha256::digest(source.as_bytes()).into();
-    let mut record = records::plain(name, |_| ()).imports(&imports).olean(olean);
+    let give = |rows: &mut records::Rows| {
+        let declared = source.lines().filter_map(declared);
+        rows.constants.extend(declared.map(|name| (name.to_owned(), records::Constant::definition(0))));
+    };
+    let mut record = records::plain(name, give).imports(&imports).olean(olean);
     // A source that says so leaves a record that does not say all that its compile read.
     if source.contains(NOT_ALL) {
         record.flags = 0;
@@ -90,6 +108,9 @@ fn lean(args: &[String]) {
         *byte = u8::from_str_radix(&identity[2 * place..2 * place + 2], 16).unwrap();
     }
     fs::write(given("--qkeys="), keys).unwrap();
+    for path in source.lines().filter_map(|line| line.strip_prefix(MAKES)).filter(|path| !Path::new(path).exists()) {
+        fs::write(path, "").unwrap();
+    }
     let mut log = fs::OpenOptions::new().append(true).create(true).open(std::env::var("LOG").unwrap()).unwrap();
     log.write_all(format!("{name} {identity}\n").as_bytes()).unwrap();
 }

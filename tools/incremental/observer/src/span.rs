@@ -27,6 +27,9 @@ use std::path::Path;
 
 /// What belongs to no unit, and counts for each.
 pub const SHARED: usize = 0;
+/// Where a call goes that the kernel never made: its thread ended while it waited for the recorder. It is in no record. That
+/// is right only for what is noted before the answer, since after it the call was made.
+pub const GONE: usize = 1;
 
 /// The path at which a process says where a unit begins and ends.
 #[derive(Clone, Debug)]
@@ -287,6 +290,11 @@ impl Target {
         self.noted.contains_key(item)
     }
 
+    /// All that is noted of it.
+    pub fn asked(&self) -> impl Iterator<Item = &Item> {
+        self.noted.keys()
+    }
+
     fn is_empty(&self) -> bool {
         self.items.is_empty() && self.gaps.is_empty()
     }
@@ -300,8 +308,8 @@ struct Unit {
     /// The process that marked its begin, and when.
     by: i32,
     at: u64,
-    /// A process that it started and that was still running at its end mark.
-    lives_on: Option<i32>,
+    /// The processes that it can have started and that were still running at its end mark, with when each began.
+    lives_on: Vec<(i32, u64)>,
     /// What its program did to start, once that is known.
     start: Option<Start>,
 }
@@ -353,7 +361,7 @@ pub type New = (usize, String, Vec<Item>);
 /// Every span of one watched process.
 pub struct Spans {
     mark: Option<Mark>,
-    /// [`SHARED`], and then the units and the families as they came.
+    /// [`SHARED`], [`GONE`], and then the units and the families as they came.
     pub targets: Vec<Target>,
     /// The spans that are open, by the process that marked them.
     open: HashMap<i32, Vec<usize>>,
@@ -383,6 +391,7 @@ pub struct Spans {
     forks: HashMap<i32, Vec<u64>>,
     /// Every process of the work that was ever seen.
     known: HashSet<i32>,
+    heard: mem::Heard,
     /// The spans in which a process was made.
     forked: HashSet<usize>,
     /// How many lists there were, with those that went into a longer one.
@@ -397,7 +406,7 @@ impl Spans {
     pub fn new(mark: Option<&Path>, by_family: bool, name: String) -> Self {
         Self {
             mark: mark.map(Mark::new),
-            targets: vec![Target::default()],
+            targets: vec![Target::default(), Target::default()],
             open: HashMap::new(),
             lines: HashMap::new(),
             units: HashMap::new(),
@@ -414,6 +423,7 @@ impl Spans {
             reapers: HashSet::new(),
             forks: HashMap::new(),
             known: HashSet::new(),
+            heard: mem::Heard::default(),
             forked: HashSet::new(),
             named: 0,
             name,
@@ -590,7 +600,7 @@ impl Spans {
             self.open.entry(by).or_default().push(target);
             // What it used the first time is no start of this time.
             let start = old.map(|_| Start::default());
-            let one = Unit { target, ended: false, is_split: false, by, at: mem::now(), lives_on: None, start };
+            let one = Unit { target, ended: false, is_split: false, by, at: mem::now(), lives_on: Vec::new(), start };
             self.units.insert(unit, one);
             return;
         }
@@ -600,7 +610,7 @@ impl Spans {
         one.is_split = who != Some(one.by);
         let (target, by, at) = (one.target, one.by, one.at);
         // The unit can still be at work in a process that it started, and then its record stops in the middle.
-        let mut lives_on = None;
+        let mut lives_on = Vec::new();
         if self.forked.contains(&target) {
             let is_adopted = |parent: i32, began: u64| {
                 let made = self.forks.get(&parent).map_or(&[][..], Vec::as_slice);
@@ -610,6 +620,7 @@ impl Spans {
             let is_others = |orphan: i32| {
                 let line = self.new_line(orphan);
                 of.zip(line.root).is_some_and(|(of, root)| root != of && !line.above.contains(&of))
+                    || self.heard.is_anothers(orphan, (line.began, line.stack))
             };
             lives_on = mem::started_below(by, self.first, at, &is_adopted, &is_others);
         }
@@ -706,6 +717,9 @@ impl Spans {
             self.forked.extend(self.open_in(&chain));
             chain.first().copied()
         } else {
+            // Another recorder has to know whose the new process is, also where this one tells no processes apart.
+            let who = mem::group(tid);
+            mem::program(who).into_iter().for_each(|now| self.heard.hears(who, now));
             None
         };
         self.forks.entry(who.unwrap_or_else(|| mem::group(tid))).or_default().push(mem::now());
@@ -775,6 +789,9 @@ impl Spans {
         if self.lines.get(&tid).is_none_or(|line| line.is_open) {
             let line = self.new_line(tid);
             self.known.extend(&line.chain);
+            if let Some(who) = line.chain.first().filter(|_| line.began != 0) {
+                self.heard.hears(*who, (line.began, line.stack));
+            }
             if let Some(who) = line.chain.first().filter(|_| line.stack != 0) {
                 self.stacks.insert(*who, (line.began, line.stack));
                 if let Some(root) = line.root.filter(|root| *root == (*who, line.began)) {
@@ -862,6 +879,13 @@ impl Spans {
         }
         let line = self.line(tid).clone();
         let target = self.find_target(&line, tid);
+        // Nobody can say whose this is, since the thread is not there any more. So its call was never made: the kernel makes
+        // it once the recorder has taken it. The next thread can get the same number.
+        if target == SHARED && mem::is_gone(tid) {
+            self.lines.remove(&tid);
+            self.targets[GONE] = Target::default();
+            return GONE;
+        }
         if let Some(line) = self.lines.get_mut(&tid) {
             line.target = Some(target);
         }
@@ -937,7 +961,7 @@ impl Spans {
     /// reach it. Then whether there is more that was used outside the units, for which the client answers.
     pub fn shared_with(&self, target: usize) -> (Vec<usize>, bool) {
         let families =
-            (1..self.targets.len()).filter(|one| !self.targets[*one].is_unit && !self.targets[*one].is_empty());
+            (GONE + 1..self.targets.len()).filter(|one| !self.targets[*one].is_unit && !self.targets[*one].is_empty());
         let (mut counts, more): (Vec<usize>, Vec<usize>) = families.partition(|one| self.reaches(*one, target));
         counts.insert(0, SHARED);
         (counts, more.into_iter().any(|one| self.is_family(one)))
@@ -950,7 +974,7 @@ impl Spans {
 
     /// Whether this is what a family of processes did outside the units.
     pub fn is_family(&self, target: usize) -> bool {
-        target != SHARED && !self.targets[target].is_unit && self.targets[target].units.is_empty()
+        target > GONE && !self.targets[target].is_unit && self.targets[target].units.is_empty()
     }
 
     /// Whether some process marked the begin of this unit.
@@ -960,7 +984,7 @@ impl Spans {
 
     /// What families of processes used outside the units.
     pub fn beside(&self) -> Vec<Item> {
-        let families = (1..self.targets.len()).filter(|one| self.is_family(*one));
+        let families = (GONE + 1..self.targets.len()).filter(|one| self.is_family(*one));
         let mut seen = HashSet::new();
         families.flat_map(|one| &self.targets[one].items).filter(|item| seen.insert(*item)).cloned().collect()
     }
@@ -972,10 +996,11 @@ impl Spans {
 
     /// The span of a unit, or why its use can not be told apart from that of others.
     pub fn of(&self, unit: &str) -> Result<usize, String> {
+        let left = self.units.get(unit).filter(|one| one.ended).and_then(|one| one.lives_on.first());
+        if let Some((who, _)) = left {
+            return Err(format!("mark: it left the process {who} running, which can still be at work for it"));
+        }
         match self.units.get(unit) {
-            Some(Unit { ended: true, lives_on: Some(who), .. }) => {
-                Err(format!("mark: it left the process {who} running, which can still be at work for it"))
-            }
             // Where all that is outside the units counts for each, nothing is lost by that.
             Some(Unit { ended: true, is_split: true, .. }) if self.by_family => Err(
                 "mark: its begin and its end came from two processes, so nobody knows whose the uses in between are"
@@ -1017,6 +1042,7 @@ impl Spans {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::MetadataExt;
 
     #[test]
     fn a_use_by_nobody_knows_which_program_is_never_one_of_these() {
@@ -1032,6 +1058,31 @@ mod tests {
         assert!(spans.are_among(by(&spans), &these));
         assert!(spans.has_with(SHARED, &one, gone));
         assert!(!spans.are_among(by(&spans), &these));
+    }
+
+    /// The next thread with its number is another one, and what that does counts.
+    #[test]
+    fn a_thread_that_has_ended_is_nobody_and_not_for_good() {
+        let _held = mem::STARTS.lock();
+        for by_family in [false, true] {
+            let mut spans = Spans::new(None, by_family, "process".to_owned());
+            spans.open.insert(i32::MAX, vec![SHARED]);
+            let mut child = std::process::Command::new("/bin/true").spawn().unwrap();
+            let tid = child.id().cast_signed();
+            child.wait().unwrap();
+            assert_eq!(spans.target(tid), GONE);
+            assert!(!spans.lines.contains_key(&tid), "{:?}", spans.lines.keys());
+            spans.note(GONE, Item::Path(0, FILE), UNKNOWN);
+            assert_eq!((spans.shared_with(SHARED).0, spans.beside()), (vec![SHARED], Vec::new()));
+            assert_eq!(spans.target(std::process::id().cast_signed()), SHARED, "this one is there, whoever it is");
+        }
+        // The kernel says something else of a process of another user, and that one is there.
+        let mine = std::fs::metadata("/proc/self").unwrap().uid();
+        let all = std::fs::read_dir("/proc").unwrap().filter_map(|entry| entry.ok());
+        let others = all.filter(|entry| entry.metadata().is_ok_and(|about| about.uid() != mine));
+        let other = others.filter_map(|entry| entry.file_name().to_str()?.parse().ok()).next();
+        assert!(other.is_none_or(|pid: i32| !mem::is_gone(pid)), "{other:?}");
+        println!("a process of another user: {other:?}");
     }
 
     #[test]

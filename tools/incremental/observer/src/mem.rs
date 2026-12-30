@@ -2,7 +2,7 @@
 
 use crate::answer::errno;
 use libc::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
@@ -43,9 +43,10 @@ pub fn is_empty(tid: i32, at: u64) -> bool {
 }
 
 /// A path argument, made absolute. Empty where the call gave an empty path.
-/// With that, whether it ends in a slash or in `/.`, so that the kernel follows a link there, and whether the call itself
-/// gave a whole path, which says that the work knows where that path is ([`crate::Ask::Place`]).
-pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, bool), i32> {
+/// With that, whether it ends in a slash or in `/.`, so that the kernel follows a link there, and how much of it is the
+/// directory from which it goes on: nothing where the call itself gave a whole path, which says that the work knows where that
+/// path is ([`crate::Ask::Place`]).
+pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, usize), i32> {
     let mut b = [0u8; PATH_MAX as usize];
     // Most paths are short: read one small piece first.
     let mut got = read(tid, at, &mut b[..256])?;
@@ -60,16 +61,17 @@ pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, bool), i32> {
         }
     };
     if end == 0 {
-        return Ok((Vec::new(), false, false));
+        return Ok((Vec::new(), false, 0));
     }
     let follows = b[..end].ends_with(b"/") || b[..end].ends_with(b"/.");
     if b[0] == b'/' {
-        return Ok((clean(&b[..end]), follows, true));
+        return Ok((clean(&b[..end]), follows, 0));
     }
     let mut base = if dir == AT_FDCWD { link(&format!("/proc/{tid}/cwd"))? } else { fd_path(tid, dir)? };
+    let size = base.len();
     base.push(b'/');
     base.extend_from_slice(&b[..end]);
-    Ok((clean(&base), follows, false))
+    Ok((clean(&base), follows, size))
 }
 
 pub fn absolute(tid: i32, dir: i32, path: &[u8]) -> Vec<u8> {
@@ -150,6 +152,11 @@ pub fn cwd(tid: i32) -> Result<Vec<u8>, i32> {
 
 pub fn realpath(p: &[u8]) -> Option<Vec<u8>> {
     std::fs::canonicalize(Path::new(std::ffi::OsStr::from_bytes(p))).ok().map(|p| p.into_os_string().into_vec())
+}
+
+/// Where a link points.
+pub fn link_text(p: &[u8]) -> Option<Vec<u8>> {
+    std::fs::read_link(Path::new(std::ffi::OsStr::from_bytes(p))).ok().map(|to| to.into_os_string().into_vec())
 }
 
 /// Where a chain of links that ends at nothing ends.
@@ -300,16 +307,16 @@ fn tree() -> HashMap<i32, (i32, u64)> {
     pids.filter_map(|pid| Some((pid, process(pid)?))).collect()
 }
 
-/// A process that began at this time or later and still runs, below `by`, or as an orphan of the work. `first` is the first
-/// process of the work. `is_adopted` says of a parent and of the time at which its child began, whether it only took it in.
-/// `is_others` says of an orphan that something else than `by` made it.
+/// The processes that began at this time or later and still run, below `by`, or as orphans of the work, with when each began.
+/// `first` is the first process of the work. `is_adopted` says of a parent and of the time at which its child began, whether
+/// it only took it in. `is_others` says of an orphan that something else than `by` made it.
 pub fn started_below(
     by: i32,
     first: i32,
     at: u64,
     is_adopted: &dyn Fn(i32, u64) -> bool,
     is_others: &dyn Fn(i32) -> bool,
-) -> Option<i32> {
+) -> Vec<(i32, u64)> {
     let me = std::process::id().cast_signed();
     let all = tree();
     let is_below = |pid: i32| {
@@ -330,7 +337,8 @@ pub fn started_below(
     };
     // A process that has ended and that its parent did not bury yet can answer nobody.
     let runs = |pid: i32| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|text| !text.contains(") Z "));
-    all.iter().find(|(pid, (_, began))| began + 1 >= at && is_below(**pid) && runs(**pid)).map(|(pid, _)| *pid)
+    let is_left = |pid: i32, began: u64| began + 1 >= at && is_below(pid) && runs(pid);
+    all.iter().filter(|(pid, (_, began))| is_left(**pid, *began)).map(|(pid, (_, began))| (*pid, *began)).collect()
 }
 
 /// The orphans of some work, which this process was given (`PR_SET_CHILD_SUBREAPER`), with all below them. They have a
@@ -454,6 +462,28 @@ pub fn is_dead(tid: i32) -> bool {
     }
 }
 
+/// Whether a thread that was let go with this call can still be on its way through it. The kernel says where a thread waits, and
+/// of one that runs only that it runs, in the call or after it. Nearly each comes to its next call at once, so it is given a
+/// moment for that.
+pub fn may_be_in(tid: i32, nr: i32) -> bool {
+    let since = std::time::Instant::now();
+    loop {
+        match std::fs::read_to_string(format!("/proc/{tid}/syscall")) {
+            Ok(text) => match text.split_ascii_whitespace().next() {
+                Some("running") if since.elapsed().as_millis() < 2 => std::thread::yield_now(),
+                Some("running") | None => return true,
+                Some(now) => return now.parse() == Ok(nr),
+            },
+            Err(_) => return !is_gone(tid),
+        }
+    }
+}
+
+/// Whether the kernel has no such thread any more. It says so itself, since `/proc` can hide a thread that is there.
+pub fn is_gone(tid: i32) -> bool {
+    unsafe { syscall(SYS_tkill, tid, 0) == -1 && errno() == ESRCH }
+}
+
 /// For a test here that starts a process, and one that counts who has a socket: until its program starts, the new process
 /// has all that is open in this one.
 #[cfg(test)]
@@ -490,6 +520,93 @@ pub fn ended(pid: i32) -> Option<i32> {
 /// Says that nobody waits for it any more.
 pub fn disown(pid: i32) {
     OWNED.lock().unwrap_or_else(|held| held.into_inner()).retain(|other| *other != pid);
+}
+
+/// The processes that made a call, by their number and when they began, with the recorder that heard it. The kernel gives the
+/// orphans of all works to this one program, and only this says whose one is.
+///
+/// A process can live without a call. It has the memory of its maker, whose call for it was heard, and the kernel picks the
+/// place of the stack anew for each program. So `stacks` has these places, each with the recorders that heard it.
+struct AllHeard {
+    /// The recorders that there are now.
+    recorders: BTreeSet<usize>,
+    processes: BTreeMap<(i32, u64), usize>,
+    stacks: BTreeMap<u64, BTreeSet<usize>>,
+}
+
+static HEARD: std::sync::Mutex<AllHeard> =
+    std::sync::Mutex::new(AllHeard { recorders: BTreeSet::new(), processes: BTreeMap::new(), stacks: BTreeMap::new() });
+
+impl AllHeard {
+    fn is_anothers(&self, me: usize, pid: i32, (began, stack): (u64, u64)) -> bool {
+        match self.processes.get(&(pid, began)) {
+            Some(who) => *who != me,
+            None => self.stacks.get(&stack).is_some_and(|all| !all.contains(&me)),
+        }
+    }
+}
+
+/// What one recorder of this program heard.
+pub struct Heard(usize);
+
+impl Default for Heard {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let me = Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        Self::all().recorders.insert(me.0);
+        me
+    }
+}
+
+impl Heard {
+    fn all() -> std::sync::MutexGuard<'static, AllHeard> {
+        HEARD.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// This process made a call here. `now` is when it began, and where the stack of its program begins or 0
+    /// ([`program`]).
+    pub fn hears(&self, pid: i32, (began, stack): (u64, u64)) {
+        let mut all = Self::all();
+        all.processes.insert((pid, began), self.0);
+        if stack != 0 {
+            all.stacks.entry(stack).or_default().insert(self.0);
+        }
+    }
+
+    /// Whether this process is of the work of another recorder of this program.
+    pub fn is_anothers(&self, pid: i32, now: (u64, u64)) -> bool {
+        Self::all().is_anothers(self.0, pid, now)
+    }
+}
+
+/// A process can outlive the recorder of its work, and is no other recorder's then either. So those stay that still run.
+impl Drop for Heard {
+    fn drop(&mut self) {
+        {
+            let mut all = Self::all();
+            all.recorders.remove(&self.0);
+            if all.recorders.is_empty() {
+                all.processes.clear();
+                all.stacks.clear();
+                return;
+            }
+        }
+        // Without the lock, since this reads of each process below this program.
+        let here = below(std::process::id().cast_signed()).into_iter();
+        let here: BTreeMap<i32, (u64, u64)> = here.filter_map(|pid| Some((pid, program(pid)?))).collect();
+        let AllHeard { recorders, processes, stacks } = &mut *Self::all();
+        for (pid, (began, stack)) in &here {
+            if stacks.get(stack).is_some_and(|who| who.iter().eq([&self.0])) {
+                processes.entry((*pid, *began)).or_insert(self.0);
+            }
+        }
+        let runs = |(pid, began): &(i32, u64)| here.get(pid).is_some_and(|now| now.0 == *began);
+        processes.retain(|one, who| recorders.contains(who) || runs(one));
+        stacks.retain(|_, who| {
+            who.remove(&self.0);
+            !who.is_empty()
+        });
+    }
 }
 
 pub fn is_owned(pid: i32) -> bool {
@@ -651,7 +768,8 @@ pub fn age_ms(t: (i64, i64)) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use super::*;
+    use std::io::Read;
 
     #[test]
     fn a_path_is_the_same_however_it_is_written() {
@@ -670,5 +788,46 @@ mod tests {
         ] {
             assert_eq!(String::from_utf8(clean(written.as_bytes())).unwrap(), path, "{written}");
         }
+    }
+    #[test]
+    fn a_process_that_never_made_a_call_is_of_the_recorder_that_heard_its_maker() {
+        use std::process::{Command, Stdio};
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        // Both sides of the pipe are the shell once more, with its memory, and they only wait.
+        let start = || {
+            let mut shell = Command::new("sh");
+            shell.args(["-c", "echo ok; read one | read two; :"]).stdin(Stdio::piped()).stdout(Stdio::piped());
+            let mut shell = shell.spawn().unwrap();
+            shell.stdout.as_mut().unwrap().read_exact(&mut [0; 3]).unwrap();
+            let pid = shell.id().cast_signed();
+            let made = loop {
+                match below(pid)[..] {
+                    [one, other] => break [one, other],
+                    _ => std::thread::yield_now(),
+                }
+            };
+            (shell, pid, made)
+        };
+        let ((mut shell, pid, made), (mut stranger, _, strangers)) = (start(), start());
+        let now = |pid: i32| program(pid).unwrap();
+        let (own, other, both) = (Heard::default(), Heard::default(), Heard::default());
+        other.hears(pid, now(pid));
+        both.hears(-1, now(pid));
+        let is = |who: &Heard, pids: [i32; 2]| pids.map(|pid| who.is_anothers(pid, now(pid)));
+        assert_eq!(is(&own, made), [true; 2]);
+        assert_eq!(is(&other, made), [false; 2]);
+        assert_eq!(is(&both, made), [false; 2], "a program that both heard is for each its own");
+        assert_eq!(is(&own, strangers), [false; 2], "nobody heard its maker");
+        drop(both);
+        drop(other);
+        assert_eq!(is(&own, made), [true; 2], "they outlive the recorder of their work");
+        assert_eq!(is(&own, strangers), [false; 2]);
+        let was = (made[0], now(made[0]));
+        for shell in [&mut shell, &mut stranger] {
+            drop(shell.stdin.take());
+            shell.wait().unwrap();
+        }
+        drop(Heard::default());
+        assert!(!own.is_anothers(was.0, was.1), "nothing is kept of one that has ended");
     }
 }
