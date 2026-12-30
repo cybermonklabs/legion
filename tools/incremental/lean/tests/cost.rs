@@ -709,6 +709,18 @@ mod a_project_that_changed_before_the_run {
         let option = both_once("option", |project| project.says(&project.with_option()), DECIDED, nothing);
         assert_eq!((option.started_over, option.ran.len()), (true, 4), "each module of that library compiles again");
     }
+
+    /// Two comparisons see it, and each is enough: Lake says another stamp for the file, and the file has another one than the
+    /// run began with.
+    #[test]
+    fn by_the_toolchain() {
+        let written = |project: &Project| {
+            fs::write(project.0.join("toolchain/Init.olean"), "as it came").unwrap();
+            project.has(4);
+        };
+        let toolchain = both_once("toolchain", written, DECIDED, nothing);
+        assert_eq!((toolchain.started_over, toolchain.ran.len()), (true, 0), "it has the same bytes");
+    }
 }
 
 /// The project becomes another one while Lake loads it, at a moment that the test forces: before the run has decided anything,

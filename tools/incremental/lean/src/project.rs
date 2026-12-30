@@ -318,16 +318,16 @@ impl Project {
     /// The project at `root` as `lakeside` said it in an earlier run, for a run that begins with it while `lakeside` says it
     /// anew ([`crate::kept`]). Nothing can be asked of `lakeside` through it.
     ///
-    /// `None` where that answer can not serve. What the toolchain has is of the disk as it is now: where a file has another
-    /// stamp than the answer says, or the answer lists none, Lean's files have to be compared with the manifest, and that
-    /// writes below the cache.
+    /// `None` where that answer can not serve. Where it lists no files of the toolchain, they have to be compared with the
+    /// manifest, and that writes below the cache. Where it lists them, one can have been written since. Then the answer of now
+    /// has another stamp, and all are looked at once the project is loaded ([`Files::found_another`]). A look here would only
+    /// find it sooner, and each run would pay for it.
     pub fn kept(said: String, root: &Path, cache: &Path) -> Option<Self> {
         let of: Loaded = Side::read(&said).ok()?;
         if of.toolchain_files.is_none() || of.root.canonicalize().ok()? != root {
             return None;
         }
-        let project = Self::of(of, said, None, cache).ok()?;
-        project.toolchain_files.found_another().is_none().then_some(project)
+        Self::of(of, said, None, cache).ok()
     }
 
     /// Whether this is what an earlier run kept ([`Project::kept`]).

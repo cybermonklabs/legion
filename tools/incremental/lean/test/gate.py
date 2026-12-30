@@ -44,6 +44,7 @@ TESTS = {
         ("lean", "cost", WHILE + "a_source_after_it_decided"),
         ("lean", "cost", WHILE + "an_import_after_it_decided"),
     ],
+    "guessed-toolchain-before": [("lean", "cost", BEFORE + "the_toolchain")],
     "guessed-toolchain-unseen": [("lean", "cost", WHILE + "the_toolchain_that_comes_back_later")],
     "guessed-tools": [
         ("lean", "cost", WHILE + "a_header"),
@@ -77,11 +78,18 @@ TESTS = {
     ],
 }
 
-# The tests that pass with the fault too, since another check holds. The gate compares the files of the toolchain, and that saves
-# no result by itself: before a record is written the plug-in looks at the stamps of these files once more (`Lake::vouch`), and
-# keeps none of what compiled where one of them changed. So the comparison is a second line of defence. With both taken away
-# (`guessed-toolchain-unseen`) the result is wrong.
-HELD = {"guessed-toolchain": [("lean", "cost", WHILE + "the_toolchain_that_comes_back_later")]}
+# The tests that pass with the fault too, since another check holds.
+#
+# Where a file of the toolchain was written before the run, Lake says another stamp for it, and the gate finds another one at the
+# file. Each of the two is enough, and `guessed-toolchain-before` takes away both.
+#
+# Where one is written later, the comparison at the gate saves no result by itself: before a record is written the plug-in looks at
+# the stamps of these files once more (`Lake::vouch`), and keeps none of what compiled where one of them changed. So the comparison
+# is a second line of defence. With both taken away (`guessed-toolchain-unseen`) the result is wrong.
+HELD = {
+    "guessed-project": [("lean", "cost", BEFORE + "the_toolchain")],
+    "guessed-toolchain": [("lean", "cost", BEFORE + "the_toolchain"), ("lean", "cost", WHILE + "the_toolchain_that_comes_back_later")],
+}
 
 
 def main():

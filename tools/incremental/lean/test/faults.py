@@ -267,6 +267,13 @@ FAULTS = {
             ("plug.rs", '.filter(|_| !crate::fault("toolchain"))?', '.filter(|_| !crate::fault("toolchain") && !crate::fault("guessed-toolchain-unseen"))?'),
         ],
     ),
+    "guessed-toolchain-before": (
+        "a run goes on where a file of the toolchain was written since the run before, though Lake says so and the file does",
+        [
+            ("plug.rs", '&& !crate::fault("guessed-project") && !crate::fault("guessed-names") {', '&& !crate::fault("guessed-project") && !crate::fault("guessed-names") && !crate::fault("guessed-toolchain-before") {'),
+            ("plug.rs", '&& !crate::fault("guessed-toolchain-unseen")) {', '&& !crate::fault("guessed-toolchain-unseen") && !crate::fault("guessed-toolchain-before")) {'),
+        ],
+    ),
     "late-tools": (
         "before what a step made is recorded nobody finds once more what its C compiler is",
         [("native.rs", "let is_another = project.native", 'let is_another = !crate::fault("late-tools") && project.native')],
