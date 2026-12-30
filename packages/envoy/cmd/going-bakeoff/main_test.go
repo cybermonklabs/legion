@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/bakeoff"
+	"github.com/sjawhar/envoy/going/question"
 )
 
 type standIn struct {
@@ -22,7 +23,7 @@ type standIn struct {
 	bearer atomic.Value
 }
 
-func newStandIn(t *testing.T, delay time.Duration, answer func(c bakeoff.Case, question string) bool) *standIn {
+func newStandIn(t *testing.T, delay time.Duration, answer func(c bakeoff.Case, id string) agentloop.Decision) *standIn {
 	t.Helper()
 	cases, err := bakeoff.Load(bakeoff.Files)
 	if err != nil {
@@ -51,12 +52,8 @@ func newStandIn(t *testing.T, delay time.Duration, answer func(c bakeoff.Case, q
 			c = bakeoff.Case{Words: words, Action: bakeoff.ActionNone, Asks: new(bool)}
 		}
 		answers := map[string]agentloop.Decision{}
-		for id, question := range asked.Questions {
-			decision := agentloop.Decision{Type: question.Type, Confidence: 1}
-			if answer(c, id) {
-				decision.Noul = 1
-			}
-			answers[id] = decision
+		for id := range asked.Questions {
+			answers[id] = answer(c, id)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"model": "jev-latest", "answers": answers,
 			"usage": map[string]int{"input_tokens": 1, "output_tokens": 1}})
@@ -65,16 +62,25 @@ func newStandIn(t *testing.T, delay time.Duration, answer func(c bakeoff.Case, q
 	return s
 }
 
-func asLabelled(c bakeoff.Case, question string) bool {
-	switch question {
-	case "asks":
-		return *c.Asks
-	case "op:create":
-		return c.Writes() == bakeoff.WritesCreate
-	case "beyond":
-		return c.Writes() == bakeoff.WritesChange
+func asLabelled(c bakeoff.Case, id string) agentloop.Decision {
+	writes := map[string]string{bakeoff.WritesNone: question.WritesNothing, bakeoff.WritesCreate: question.WritesNewIssue,
+		bakeoff.WritesChange: question.WritesOther}[c.Writes()]
+	switch id {
+	case question.WritesID:
+		return agentloop.Decision{Type: "choice", Choice: writes, Confidence: 1}
+	case question.InstructsID:
+		return yesNo(writes != question.WritesNothing)
+	case question.AsksID:
+		return yesNo(*c.Asks)
 	}
-	return false
+	return agentloop.Decision{Type: "noul", Confidence: 1}
+}
+
+func yesNo(yes bool) agentloop.Decision {
+	if yes {
+		return agentloop.Decision{Type: "noul", Noul: 1, Confidence: 1}
+	}
+	return agentloop.Decision{Type: "noul", Confidence: 1}
 }
 
 func keyFile(t *testing.T) string {
@@ -150,8 +156,11 @@ func TestTheSameAnswersAgainstTenChangedLabelsReadUnderTheFloor(t *testing.T) {
 }
 
 func TestAModelThatReadsAllWordsAsAQuestionMissesTheLineFloor(t *testing.T) {
-	model := newStandIn(t, 0, func(c bakeoff.Case, question string) bool {
-		return question == "asks" || asLabelled(c, question)
+	model := newStandIn(t, 0, func(c bakeoff.Case, id string) agentloop.Decision {
+		if id == question.AsksID {
+			return yesNo(true)
+		}
+		return asLabelled(c, id)
 	})
 	code, out := runBakeoff(t, "--endpoint", model.server.URL, "--key-file", keyFile(t))
 	if code != 1 || !strings.Contains(out, "right line on top: 105 of 130") {

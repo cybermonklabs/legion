@@ -36,6 +36,7 @@ go_test(
         "counts_test.go",
         "files_test.go",
         "kept_test.go",
+        "line_test.go",
         "links_test.go",
         "listing_waiting_test.go",
         "me_test.go",

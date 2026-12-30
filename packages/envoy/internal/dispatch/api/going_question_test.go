@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -208,26 +209,68 @@ func TestTheFirstLineIsWhatTheTypedDecisionsReadInTheWords(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
 	script := startChangePlanner(t, w.server, &scriptedDecisions{}, "")
+	change, file := map[string]string{question.WritesID: question.WritesOther}, map[string]string{question.WritesID: question.WritesNewIssue}
 	for _, row := range []struct {
 		words string
 		yes   []string
+		picks map[string]string
 		line  string
 	}{
-		{"csv export", nil, question.LineSearch},
-		{"how many open bugs are there", []string{"asks"}, question.LineAsk},
-		{"close FERRY-1", []string{"op:status"}, question.LineDo},
-		{"post a comment that the ramp is fixed", []string{"beyond"}, question.LineDo},
-		{"the ramp sticks in frost, make it a bug", []string{"op:create"}, question.LineFile},
-		{"why is FERRY-1 late, and close it", []string{"asks", "op:status"}, question.LineDo},
-		{"FERRY-1", []string{"asks"}, question.LineSearch},
+		{"csv export", nil, nil, question.LineSearch},
+		{"how many open bugs are there", []string{question.AsksID}, nil, question.LineAsk},
+		{"close FERRY-1", []string{question.InstructsID}, change, question.LineDo},
+		{"close button sticks", nil, change, question.LineSearch},
+		{"the ramp sticks in frost, make it a bug", []string{question.InstructsID}, file, question.LineFile},
+		{"how many ramp bugs are open? file one for the frost", []string{question.InstructsID, question.AsksID}, file, question.LineDo},
+		{"why is FERRY-1 late, and close it", []string{question.InstructsID, question.AsksID}, change, question.LineDo},
+		{"FERRY-1", []string{question.InstructsID, question.AsksID}, change, question.LineSearch},
 	} {
-		script.Store(&scriptedDecisions{yes: row.yes})
+		script.Store(&scriptedDecisions{yes: row.yes, picks: row.picks})
 		res := dispatchRequest(t, w.alice, http.MethodPost, commandBarLines, goingLineInput{Words: row.words,
 			Context: &goingContextInput{Project: commandWitnessProject}}, "")
 		requireCommandStatus(t, "read the first line", res, http.StatusOK)
 		if got := decodeBody[goingLine](t, res); got.Line != row.line || !got.Decided {
 			t.Errorf("%q gives the line %+v, want %s, decided", row.words, got, row.line)
 		}
+	}
+}
+
+func TestTheFirstLineAsksTheDecisionModelWithThePageTheBarSends(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	states := make(chan map[string]string, 1)
+	provider := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		var asked struct {
+			State map[string]string `json:"state"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+			t.Errorf("decode the decision request: %v", err)
+		}
+		states <- asked.State
+		_ = json.NewEncoder(rw).Encode(map[string]any{"model": "jev-test", "usage": map[string]int{"input_tokens": 1, "output_tokens": 1},
+			"answers": map[string]agentloop.Decision{question.WritesID: {Type: "choice", Choice: question.WritesNothing, Confidence: 1},
+				question.InstructsID: {Type: "noul"}, question.AsksID: {Type: "noul"}}})
+	}))
+	testcleanup.Add(t, provider.Close)
+	w.server.deps.Decider = &Decider{timeout: time.Second, model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
+		Kind: agentloop.SystemOne, BaseURL: provider.URL,
+		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
+	}}}
+	page := &goingContextInput{Path: "/issues/FERRY-1/artifacts/spec-md", Project: commandWitnessProject, Issue: "FERRY-1", Block: "b-r3"}
+	res := dispatchRequest(t, w.alice, http.MethodPost, commandBarLines, goingLineInput{Words: "resolve this thread", Context: page}, "")
+	requireCommandStatus(t, "read the first line", res, http.StatusOK)
+	want := question.LineState("resolve this thread", question.Page{Path: page.Path, Project: page.Project, Issue: page.Issue, Block: page.Block})
+	var wanted map[string]string
+	if err := json.Unmarshal(want, &wanted); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-states:
+		if !maps.Equal(got, wanted) || !strings.Contains(got["page"], "b-r3") {
+			t.Fatalf("the decision model was asked with the state %v, want %v: the words and the page with its block", got, wanted)
+		}
+	default:
+		t.Fatal("the line was named without asking the decision model")
 	}
 }
 
@@ -338,22 +381,20 @@ func TestTheFirstLineTakesWordsUpToTheirLimit(t *testing.T) {
 	}
 }
 
-func TestTheFirstLineIsAskWhenAReadingOfTheWordsPanics(t *testing.T) {
+func TestTheFirstLineIsAskWhenTheReadingOfTheWordsPanicsOrFails(t *testing.T) {
 	t.Parallel()
-	for name, breaks := range map[string]func(questions map[string]agentloop.Question) bool{
-		"what the words change":  func(questions map[string]agentloop.Question) bool { _, asks := questions["asks"]; return !asks },
-		"whether the words ask":  func(questions map[string]agentloop.Question) bool { _, asks := questions["asks"]; return asks },
-		"both readings together": func(map[string]agentloop.Question) bool { return true },
+	for name, decide := range map[string]lineDecide{
+		"panics": func(context.Context, json.RawMessage, map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+			panic("the reading of the words broke")
+		},
+		"fails": func(context.Context, json.RawMessage, map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+			return map[string]agentloop.Decision{question.WritesID: {Type: "choice", Choice: question.WritesOther, Confidence: 1},
+				question.InstructsID: {Type: "noul", Noul: 1}, question.AsksID: {Type: "noul"}}, errors.New("the decision model is down")
+		},
 	} {
-		decide := func(_ context.Context, _ json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
-			if breaks(questions) {
-				panic("the reading of " + name + " broke")
-			}
-			return map[string]agentloop.Decision{}, nil
-		}
-		line, decided := question.FirstLine((&server{}).readLine(t.Context(), decide, changeplan.Request{Words: "is the gate shut"}))
+		line, decided := question.FirstLine((&server{}).readLine(t.Context(), decide, "is the gate shut", question.Page{}))
 		if got, want := (goingLine{Line: line, Decided: decided}), (goingLine{Line: question.LineAsk}); got != want {
-			t.Errorf("when the reading of %s panics the first line is %+v, want %+v", name, got, want)
+			t.Errorf("when the reading of the words %s the first line is %+v, want %+v", name, got, want)
 		}
 	}
 }

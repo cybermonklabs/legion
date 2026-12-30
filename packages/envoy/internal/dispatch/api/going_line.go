@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -81,9 +80,9 @@ func (s *server) readFirstLine(ctx context.Context, decider *Decider, words stri
 		}
 		return result.Answers, nil
 	}
-	request := changeplan.Request{Words: words}
+	var shown question.Page
 	if page != nil {
-		request.Issue, request.Project = page.Issue, page.Project
+		shown = question.Page{Path: page.Path, Project: page.Project, Issue: page.Issue, Block: page.Block}
 	}
-	return s.readLine(ctx, decide, request)
+	return s.readLine(ctx, decide, words, shown)
 }

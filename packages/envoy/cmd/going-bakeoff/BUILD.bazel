@@ -28,5 +28,6 @@ go_test(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/going/bakeoff",
+        "//packages/envoy/going/question",
     ],
 )

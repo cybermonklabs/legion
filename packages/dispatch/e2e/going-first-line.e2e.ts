@@ -105,7 +105,7 @@ test("the line on top follows the server's answer for the words: Ask, Do, File a
   const warmUp = "warm the decision model before the clock matters";
   await lineFor(page, warmUp);
 
-  await setDecisions({ picks: {}, yes: ["op:priority"] });
+  await setDecisions({ picks: { writes: "other" }, yes: ["instructs"] });
   const change = "bump the hull survey to P1";
   const changeLine = await lineFor(page, change);
   expect(changeLine, `the line the server named for “${change}”`).toBe("do");
@@ -124,7 +124,7 @@ test("the line on top follows the server's answer for the words: Ask, Do, File a
     ).toHaveCount(0);
   }
 
-  await setDecisions({ picks: {}, yes: ["op:create"] });
+  await setDecisions({ picks: { writes: "new_issues" }, yes: ["instructs"] });
   const filed = "pdf export times out on boards";
   const filedLine = await lineFor(page, filed);
   expect(filedLine, `the line the server named for “${filed}”`).toBe("file");
