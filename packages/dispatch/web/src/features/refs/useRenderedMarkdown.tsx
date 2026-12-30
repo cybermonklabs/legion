@@ -321,7 +321,11 @@ function focusKeys(node: Element): readonly string[] {
           : node.getAttribute("data-picture-caption"),
       ];
   return [
-    JSON.stringify([...named, node.getAttribute("title"), ...shows]),
+    JSON.stringify([
+      ...named,
+      node.getAttribute(picture === null ? "title" : "data-picture-title"),
+      ...shows,
+    ]),
     JSON.stringify([...named, ...shows]),
     JSON.stringify(plain ? named : kind),
   ];
@@ -351,9 +355,10 @@ function focusTwin(
   for (const [rank, key] of keys.entries()) {
     const found = focusMatches(element, node.tagName, rank, key);
     const was = matches[rank] ?? [];
-    if (found.length !== was.length || (rank > 0 && was.length !== 1)) continue;
+    if (found.length !== was.length) continue;
     const twin = found[was.indexOf(node)];
-    if (twin !== undefined) return twin;
+    if (twin === undefined) continue;
+    if (rank === 0 || was.length === 1 || focusKeys(twin)[0] === keys[0]) return twin;
   }
   return undefined;
 }
