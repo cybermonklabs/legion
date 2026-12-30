@@ -326,10 +326,10 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 
 	confirmOutboxNeverMerged(t, pool, done.Key)
 	applyFact(t, pool, "dispatch", "child-todo", asTheIssueWorkerReads(t, pool, intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: done.Title, Parent: root.Key, Rank: "V"}), engine, admission)
-	startFirstPhaseOf(t, pool, engine, done.Key)
+	admitTheReenteredChild(t, ctx, pool, engine, admission, root.Key, done.Key, 3)
 	stopController := api.runSuspensionOnly(t)
 	run("the re-entered child's branch and status")
-	run("the re-entered child's planner start")
+	run("the re-entered child's architect start")
 	stopController()
 	if !slices.Contains(api.created, doneSandbox) {
 		t.Fatalf("the re-entered child's start created %v, want a new Sandbox %s", api.created, doneSandbox)
@@ -661,6 +661,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		}
 
 		applyFact(t, rig.pool, "dispatch", "child-todo", asTheIssueWorkerReads(t, rig.pool, intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: rig.root.Key, Rank: "V"}), rig.engine, rig.admission)
+		admitTheReenteredChild(t, rig.ctx, rig.pool, rig.engine, rig.admission, rig.root.Key, child.Key, 3)
 		startFirstPhaseOf(t, rig.pool, rig.engine, child.Key)
 		back := readIssue(t, rig.pool, child.Key)
 		if back == nil {
@@ -670,24 +671,22 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			t.Fatalf("the re-entered child = %s at generation %d in tree %s, want its first phase at generation %d under the tree it was parked in",
 				back.Phase, back.Generation, back.Tree, child.Generation+1)
 		}
-		queued := startRequestsOf(t, rig.pool, child.Key)
-		if len(queued) != 2 {
-			t.Fatalf("the re-entry queued %d starts, want the child's architect's and the one of the planner's first phase: %+v", len(queued), queued)
+		var planners []record.SuperviseRequest
+		for _, row := range startRequestsOf(t, rig.pool, child.Key) {
+			if row.Role == claim.RolePlanner {
+				planners = append(planners, row)
+			}
 		}
-		readmission := record.Readmission{Issue: child.Key, Seq: 3}
-		if row := queued[0]; !reflect.DeepEqual(row, record.SuperviseRequest{Op: "start", Tree: rig.root.Key, Role: claim.RoleArchitect, Generation: back.Generation,
-			Readmission: &readmission}) {
-			t.Fatalf("the re-entry's first start = %+v (re-admission %v), want the plain start of the child's own architect at generation %d naming the re-admission %+v",
-				row, row.Readmission, back.Generation, readmission)
+		if len(planners) != 1 {
+			t.Fatalf("the read of the re-entered child's tasks queued %d starts of its planner, want the one of its first phase: %+v", len(planners), planners)
 		}
-		if row := queued[1]; row.Role != claim.RolePlanner || row.Generation != back.Generation || row.Phase != phase.Planning || row.ResumeTask {
+		if row := planners[0]; row.Generation != back.Generation || row.Phase != phase.Planning || row.ResumeTask {
 			t.Fatalf("the re-entry queued %+v, want a start of the planner at %s generation %d carrying no resume of the old run", row, phase.Planning, back.Generation)
 		}
-		if row := queued[1]; row.Task == "" || row.Entry == 0 {
+		if row := planners[0]; row.Task == "" || row.Entry == 0 {
 			t.Fatalf("the re-entry's start = %+v, want it carrying the phase's own task at the entry the transition raised", row)
 		}
 
-		applyFact(t, rig.pool, "controller", "tick-after-the-re-entry", intake.ControllerTick{}, rig.engine, rig.admission)
 		stopController := rig.api.runSuspensionOnly(t)
 		rig.run("the re-entered child's branch and status")
 		rig.run("the re-entered child's planner start")
@@ -894,6 +893,55 @@ func startRequestsOf(t *testing.T, pool *store.Pool, issue string) []record.Supe
 		t.Fatalf("read the start rows of %s: %v", issue, err)
 	}
 	return starts
+}
+
+func admitTheReenteredChild(t *testing.T, ctx context.Context, pool *store.Pool, engine *workflow.Engine, admission *admit.Admission, tree, key string, seq int64) {
+	t.Helper()
+	var mu sync.Mutex
+	reads := 0
+	admission.UseTaskReader(func(read string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if read == key {
+			reads++
+		}
+	})
+	admission.UseTaskAdmission(func(_ context.Context, read string) (dispatch.WorkflowSnapshot, error) {
+		issue := readIssue(t, pool, read)
+		if issue == nil {
+			return dispatch.WorkflowSnapshot{}, fmt.Errorf("the rig records no issue %s", read)
+		}
+		snapshot := dispatch.WorkflowSnapshot{Issue: read, Project: "LEGION", Revision: issue.LastDispatchSeq, Status: issue.Status,
+			Open: true, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true}}
+		if parent := intake.ParentKey(issue.Parent); parent != "" {
+			snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/" + read}
+		}
+		return snapshot, nil
+	}, func(string) {})
+	result, err := intake.ApplyFact(admission.ReadTaskAdmission(ctx, []string{key}), pool, "controller", "tick-after-the-re-entry", intake.ControllerTick{}, engine, admission)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("the admission pass after the re-entry of %s = %+v, %v; want it accepted", key, result.Refusal, err)
+	}
+	back := readIssue(t, pool, key)
+	if back == nil {
+		t.Fatalf("the re-entered child %s is gone from the records", key)
+	}
+	var slots int
+	if err := pool.QueryRow(ctx, `select count(*) from slots where issue = $1`, key).Scan(&slots); err != nil || slots != 1 {
+		t.Fatalf("the re-entered child %s holds %d admission slots after the pass, %v; want the one its admission grants", key, slots, err)
+	}
+	readmission := record.Readmission{Issue: key, Seq: seq}
+	if queued := startRequestsOf(t, pool, key); len(queued) != 1 || !reflect.DeepEqual(queued[0], record.SuperviseRequest{Op: "start", Tree: tree,
+		Role: claim.RoleArchitect, Generation: back.Generation, Readmission: &readmission}) {
+		t.Fatalf("the admission of the re-entered child %s queued %+v, want the plain start of its own architect alone, at generation %d naming the re-admission %+v",
+			key, queued, back.Generation, readmission)
+	}
+	mu.Lock()
+	asked := reads
+	mu.Unlock()
+	if asked == 0 {
+		t.Fatalf("the admission of the re-entered child %s asked for no read of its tasks, want the read that starts its worker", key)
+	}
 }
 
 func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
