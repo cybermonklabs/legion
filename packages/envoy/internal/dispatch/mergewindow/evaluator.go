@@ -447,6 +447,7 @@ type publication struct {
 	creates, patches []change
 	left             int
 	stopped, all     bool
+	capped           bool
 	due              time.Time
 	lending          []deliveryrank.StackLending
 	groupPositions   map[string]int
@@ -1120,6 +1121,10 @@ func (c change) holds() bool {
 	return c.verdict.Conclusion == "failure"
 }
 
+func (c change) clears() bool {
+	return c.verdict.Conclusion == "success" && c.row.conclusion == "failure"
+}
+
 func (v HeadVerdict) givesWay() bool {
 	return len(v.PullRequests) > 0 && !slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool { return r.Kind != GivesWay })
 }
@@ -1240,7 +1245,7 @@ func comparePosts(a, b change) int {
 	if aGroup && bGroup {
 		return cmp.Or(falseFirst(a.queuePosition == 0, b.queuePosition == 0), cmp.Compare(a.queuePosition, b.queuePosition))
 	}
-	return postOrder(a.verdict.Rank, b.verdict.Rank)
+	return cmp.Or(falseFirst(!a.clears(), !b.clears()), postOrder(a.verdict.Rank, b.verdict.Rank))
 }
 
 type publicationPost struct {
@@ -1291,8 +1296,19 @@ func installationOrder(pubs []*publication) []publicationPost {
 
 func (e *Evaluator) publish(pubs []*publication) {
 	for _, x := range installationOrder(pubs) {
-		if !x.publication.stopped {
-			e.post(x.publication, x.create)
+		p := x.publication
+		if p.stopped {
+			continue
+		}
+		e.post(p, x.create)
+		if !p.capped {
+			continue
+		}
+		for _, other := range pubs {
+			if !other.stopped && other.left > 0 {
+				other.cost.deferred += other.left
+				other.stop(p.due)
+			}
 		}
 	}
 }
@@ -1377,6 +1393,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		log.Info(j.logPrefix+" check-write budget refused", "retry_at", due,
 			"minute_attempts", spent.minute, "hour_attempts", spent.hour)
 		p.cost.deferred += p.left
+		p.capped = true
 		p.stop(due)
 		return
 	}

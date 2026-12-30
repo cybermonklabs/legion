@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
@@ -561,7 +562,7 @@ func (r *rig) noticesFor(session, id string) []string {
 	r.t.Helper()
 	var texts []string
 	for _, m := range r.stored("notifications.envoy.notice.*." + session) {
-		if why := bus.LaneMessageRefusal(bus.StoredMessage{Subject: m.Subject, HeaderBlock: r.headerBlock(m)}); why != "" {
+		if why := copyrules.LaneMessageRefusal(m.Subject, r.headerBlock(m)); why != "" {
 			r.t.Errorf("a listener refuses the notice on %s: %s", m.Subject, why)
 		}
 		if text := textOf(r.t, string(m.Data)); strings.Contains(text, id) {

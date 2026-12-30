@@ -75,7 +75,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A retryable receipt failure asks the consumer to redeliver after a delay.
   The relay releases the session lock and waits from the end of that request before it rewinds.
   A takeover and the session's reply compete for the probe's reply token after the role-claim read, so only one settles the delivery.
-  Each rewind out of a probe logs one INFO line, `session relay ends its pause probe and restarts at the ack floor`, whose `cause` names why: `reply`, `definite_mismatch`, `filter_changed`, `wake_filter_changed`, `edge_withheld`, `role_taken_over` or `send_failed`; `edge_withheld` is a probe whose message the edge withholds from the session now, and on a listener that is not an edge one whose message the private-project rule withholds or gives back (`sessionRelays.privateWithholds`).
+  Each rewind out of a probe logs one INFO line, `session relay ends its pause probe and restarts at the ack floor`, whose `cause` names why: `reply`, `definite_mismatch`, `filter_changed`, `wake_filter_changed`, `edge_withheld`, `role_taken_over` or `send_failed`; `edge_withheld` is a probe whose message the edge withholds from the session now, and on a listener that is not an edge one whose message the private-project rule withholds or gives back (`sessionRelays.privateCheckedWithholds`).
   A restart keeps the consumer and has the server put back every message that awaits an acknowledgement, whichever process it was delivered to: it sets the consumer's `AckWait` to `requeueAckWait`, waits `requeueWait`, and sets `AckWait` back (`bus.SessionConsumers.RestartAtFloor`), and nats-server then delivers those messages before any new one, in the order they reached its queue.
   Before the relay hands on the first of them, its pull waits for the count that the restart's second update answered and puts those that came in stream order (`bus.SessionPull.AwaitRequeued`), since the server's queue holds a message that an ending relay returned before one that it could not return.
   One that comes later than `requeuedNextWait` after the one before it keeps the server's order.
@@ -236,7 +236,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The whole notice stays under 16 KiB.
 
 - The subject a frame names: a frame and its notice name in `Envoy-Subject` the subject the message was stored on, or the session's agent subject for a copy on one of the session's own per-session forms, the one subject every deployed client takes as its own (`bus.RelayFrameSubjects`).
-  The relay judges every frame by the copy's scope (`copyScopeOf`, `cmd/listener/copy_scope.go`): the session the subject it is stored on names, and the projects and repository of the subject it was first read on, which is the stored subject, or the `Envoy-Origin-Subject` that `bus.KeepOf` trusts on it.
+  The relay judges every frame by the copy's scope (`checkedCopyScope`, `cmd/listener/copy_scope.go`): the session the subject it is stored on names, and the projects and repository of the subject it was first read on, which is the stored subject, or the `Envoy-Origin-Subject` that `bus.KeepOf` trusts on it.
   What the text alone names, and the cut of a Dispatch event for its reader, are in the package `internal/frameprojects`, which knows neither the subject nor the reader, so that another program can judge a stored message by the same rule.
   A record on a private subject is the exception: `privateRecordVerdict` (`cmd/listener/private_frames.go`) judges it, since that rule compares the subject with the text and the reader.
   A person's direct Dispatch message of no project is the reader's own where its `target`, and its `thread_target` where it has one, name the reader, or, for a copy on the reader's own three-token agent subject, the session that the copy's trusted origin names (`copyScope.ownDirectMessage`).
@@ -269,7 +269,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   So while a relay and a socket run builds whose notices differ in more than the holder epoch, or hold their sends to different max payloads, each notice to an edge session is held until they agree: a delay, and a loss only where the stream drops the message first.
   A socket of a build that predates this judgment reads a notice by its own fields, as any frame, and can withhold one it cannot judge and answer `done`, which acknowledges the message with no notice reaching the session.
 
-- The lanes' readers' rule: a message stored on the broker's wake lane (`notifications.envoy.brokerwake.<session id>`) or the notice lane (`notifications.envoy.notice.<project>.<session id>`) is applied only under its writer's id form, `brokerwake.<nonce>` on the first and `notice.kept.<nonce>` or `notice.catchup.<nonce>` on the second, each nonce 32 lower-case hex digits (`native.LaneMessageIDAllowed`), and never as a direct get's answer (`bus.LaneMessageRefusal`).
+- The lanes' readers' rule: a message stored on the broker's wake lane (`notifications.envoy.brokerwake.<session id>`) or the notice lane (`notifications.envoy.notice.<project>.<session id>`) is applied only under its writer's id form, `brokerwake.<nonce>` on the first and `notice.kept.<nonce>` or `notice.catchup.<nonce>` on the second, each nonce 32 lower-case hex digits (`native.LaneMessageIDAllowed`), and never as a direct get's answer (`copyrules.LaneMessageRefusal`, in `internal/copyrules`, which imports no NATS package).
   The rule judges the stored subject and the raw header block as the stream stored it (`bus.StoredMessage.HeaderBlock`, read by `STREAM.MSG.GET`), never as nats.go decodes it: a line that does not end in CRLF or holds a bare CR, a status line other than `NATS/1.0`, a header line with no colon, no empty CRLF line or bytes past the first one, or the bytes of `Nats-Msg-Id` anywhere but as the name of one line (JetStream's search for a header's name can stop at such bytes and miss the field) are refused `lane_header_block`; `Nats-Stream`, `Nats-Subject`, `Nats-Sequence` or `Nats-Time-Stamp` are refused `lane_direct_get`; a missing or non-writer id for that lane is refused `lane_message_id`.
   It applies where the message would cause anything: the relay loop re-reads a lane copy of its own session by its sequence before the takeover copy, the private rule and the frame's publish, the pause probe passes on the loop's verdict for a frame the loop already sent, the durable path re-reads before it holds, wakes or hands off, the takeover pass judges each message it takes before it copies it to a successor, and an edge socket's notice check judges the message it reads.
   A refused message reaches no host, successor or daemon; it is acknowledged, counted by `envoy_lane_messages_refused_total{reason,path}` (`path` one of `relay`, `durable`, `handover`, `socket_notice`) and logged at INFO with the session and the subject.
@@ -768,6 +768,14 @@ Only a client that knows no max payload yet (0, before its first connection) ref
 The check sends nothing, and a message it refuses is refused before the sender limit or any bus request.
 On the publish route it follows the role-lane project check and precedes the read of the deployed stream's subjects.
 
+With `ENVOY_LISTENER_FINISHED_BODY_LIMIT=1` (off by default) both routes also judge a message by its finished body: the envelope as the stream stores it but without `github_body`, which no copy carries, encoded again as one JSON string, the form in which a copy's body and the read service's answer carry it to a reader, where a quotation mark of the text counts four times (`copyrules.FinishedBody`).
+A message over 1,000,000 bytes in that form is refused `413`, recorded `too_large` and counted once in `envoy_listener_finished_body_refused_total`, separately from a refusal of the server's payload limit.
+The initial check precedes sender admission and bus requests; later checks follow sender-stamp reads and may follow a stopped target's wake.
+A live role send measures the actual forward, including its dedupe prefix and holder epoch, immediately before publication.
+A kept forward is measured at HTTP admission in the form its drain builds (`roleForward.forwarded`), once with the prefixed key and once for each holder its `mention_dedupe_keys` names, with the widest epoch and time it can be given, since its eventual holder and store time are not known yet; the contracts bound no mention key's length, so the item's own keys are the longest any holder could get.
+A hand-off to a stopped agent's daemon measures its stamped envelope too.
+The server's max-payload checks remain alongside these checks, including the real message-id header for keyed sends and each later send's own check (`checkSend`, `ownTopicTooLarge`, `bus.Client.RelayFrameTooLarge`).
+
 A target whose entry the store holds within the gone horizon is resolved whatever its state, so a
 send to an `unresponsive` session is published to its inbox and waits there for it. The `404` is
 only a target with no entry within the gone horizon and no known-session record; it reports that
@@ -1040,7 +1048,7 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 | `delivery_status` | Outcome it counts |
 | --- | --- |
 | `delivered` | A role forward the stream acknowledged storing for its holder |
-| `skipped` | Nothing to deliver: the session's own consumer holds the message and the relay of that consumer delivers it, a message on a session's agent subject that the session's consumer took (read at the delivery after the listener's hold) or that no consumer of the session holds, a message on a followed topic that the stream stored before the session's own consumer starts, which an INFO line names with both sequences at each delivery, the durable's subject matches no session of this machine, a role message would echo back to the session that holds the role, a role message was published on a subject that holds a literal `*` or `>`, or the decoded durable path found a message on a program's topic whose envelope names another topic; the last two end with a WARN line |
+| `skipped` | Nothing to deliver: the session's own consumer holds the message and the relay of that consumer delivers it, a message on a session's agent subject that the session's consumer took (read at the delivery after the listener's hold) or that no consumer of the session holds, a message on a followed topic that the stream stored before the session's own consumer starts, which an INFO line names with both sequences at each delivery, the durable's subject matches no session of this machine, a role message would echo back to the session that holds the role, a role message was published on a subject that holds a literal `*` or `>`, or a message's envelope names another topic or a role that the subject it is stored on does not (`forged_topic`); the last two end with a WARN line |
 | `dedupe` | A repeat the dedupe cache recognised as already delivered, or the attempt cache as already attempted |
 | `kept` | A role message no live holder could take, kept for one hour for the next session to hold the role live, and dropped at the end of that hour if none does |
 | `failed` | The delivery, the role forward, or the delivery-mode guard before either, failed |
@@ -1080,7 +1088,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | Series | Program | Type | Labels and values | What it counts | Fleet reading |
 | --- | --- | --- | --- | --- | --- |
 | `envoy_session_delivery_outcomes_total` | listener | counter | `outcome`: `sent`, `received`, `done`, `nak`, `redelivered`, `refused`, `expired`, `dead_letter`, `gap` | each outcome of a session relay's delivery, counted once by the relay that owns the frame ("Outcomes", below); `received` is the delivered count | sum |
-| `envoy_session_delivery_refusals_total` | listener | counter | `reason`: `too_large`, `not_in_project`, `project_not_held`, `ambiguous_key`, `prototype_key`, `dispatch_project_unread`, `answer_unknown`, `private_project_not_named`, `frame_unread`, `another_session_form`, `session_list`, `program_topic_mismatch`, `lane_header_block`, `lane_direct_get`, `lane_message_id`, `other` | each `refused`, by the reason of its first refusal | sum |
+| `envoy_session_delivery_refusals_total` | listener | counter | `reason`: `too_large`, `not_in_project`, `project_not_held`, `ambiguous_key`, `prototype_key`, `dispatch_project_unread`, `answer_unknown`, `private_project_not_named`, `frame_unread`, `another_session_form`, `session_list`, `forged_topic`, `lane_header_block`, `lane_direct_get`, `lane_message_id`, `other` | each `refused`, by the reason of its first refusal | sum |
 | `envoy_session_delivery_expiries_total` | listener | counter | `reason`: `kept_hour`, `stream_removed`, `session_gone`, `other` | each `expired`, by its reason ("Expiries", below) | sum |
 | `envoy_session_delivery_handover_receipts_total` | listener | counter | none | first receipts of a relay at or below its boundary H ("Receipts and the boundary", below) | sum |
 | `envoy_session_delivery_open_receipts_total` | listener | counter | none | receipts a relay took and saw no completion for, counted when the relay ends; a run that a new run replaces adds nothing | sum |
@@ -1099,6 +1107,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_origin_copies_too_large_total` | listener | counter | `path`: `lane`, `takeover`, `handover`, `relay`, `drain` | each message the listener ends because its copy does not fit the max payload, on `lane` and `relay` only where it would fit without an `Envoy-Origin-Subject` header it may not lose, with an ERROR line, or a WARN line where the path itself sends the sender a dead letter, as every path but `drain` can ("A copy too large for its origin header", above); one message can count more than once, at one listener too, since each takeover of the role and each listener that tries the copy counts it | sum |
 | `envoy_origin_headers_dropped_total` | listener | counter | `path`: `lane`, `route`, `keep`, `drain`, `late`, `relay`, `takeover`, `handover`; `source`, the source the message claims, `other` for one that no envelope has | each message the listener sends a copy of without its `Envoy-Origin-Subject` header because only that header took the copy past the max payload, counted before the send, with a WARN line ("A copy too large for its origin header", above) | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
+| `envoy_listener_finished_body_refused_total` | listener | counter | none | send and publish requests refused by the opt-in finished-body limit, once per refusal; excludes server payload refusals | sum |
 | `envoy_listener_reports_dropped_total` | listener | counter | `kind`: `delivery_exception`, `refusal_exception`, `role_message`, `agent_message`, `listener_ready`; `cause`: `full`, `refused`, `stopped` | each of the listener's own reports that it gave up before NATS had it ("Kept reports", below) | sum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
@@ -1125,7 +1134,7 @@ The rules of the alerts on these series are in `alerts/README.md`.
 | `done` | The relay's first completion of a message by the session, where a listener's own answer is no completion |
 | `nak` | A session's nak of a frame; the copy sent after it counts here and not again as `redelivered` |
 | `redelivered` | A copy of a stored identity the relay sent before, in this run or pass or an earlier one; a copy whose `Envoy-Delivered` is above 1; or a sequence at or below the largest delivered position the relay's starts read from the consumer on that same stream (`PriorDelivered`). Thus a copy sent again after a pause or restart counts even when its delivery count reads 1; the copy after a session's nak counts in `nak` instead. |
-| `refused` | The relay's first refusal of a message, by its reason in `envoy_session_delivery_refusals_total`: a message too large to frame, counted when the notice sent in its place goes out (`sendFrame`, `too_large`), or under `too_large` too where a marked answer to the notice, such as an edge's nak of a notice it holds, reaches the relay first, whose answers from the session count no receipt or completion, its done settling the message and its nak counting as a nak; the edge's withheld verdict (the edge verdict's reason); on a listener that is not an edge, the private-project rule's dropped verdict (`sessionRelays.privateWithholds`: `private_project_not_named`, `frame_unread`, or the edge's reason for a frame the edge's readers cannot place); on every listener, a copy on another session's per-session form (`another_session_form`), a session's list (`session_list`), a message on a program's topic whose envelope names another topic (`program_topic_mismatch`) and a message on the broker's or the notice lane that its writer did not store (`lane_header_block`, `lane_direct_get`, `lane_message_id`); while a frame it gives back counts nothing; and the socket bridge's withheld answer; the edge answers a nak again at each delay for a frame it withholds for want of an answer, and those repeats count no second refusal, so `refused` counts messages |
+| `refused` | The relay's first refusal of a message, by its reason in `envoy_session_delivery_refusals_total`: a message too large to frame, counted when the notice sent in its place goes out (`sendFrame`, `too_large`), or under `too_large` too where a marked answer to the notice, such as an edge's nak of a notice it holds, reaches the relay first, whose answers from the session count no receipt or completion, its done settling the message and its nak counting as a nak; the edge's withheld verdict (the edge verdict's reason); on a listener that is not an edge, the private-project rule's dropped verdict (`sessionRelays.privateCheckedWithholds`: `private_project_not_named`, `frame_unread`, or the edge's reason for a frame the edge's readers cannot place); on every listener, a copy on another session's per-session form (`another_session_form`), a session's list (`session_list`), a frame whose topic or role mark names what the subject it is stored on does not, or cannot be read, or whose envelope holds a doubled field (`forged_topic`, `takeOverCheckedFrame`) and a message on the broker's or the notice lane that its writer did not store (`lane_header_block`, `lane_direct_get`, `lane_message_id`); while a frame it gives back counts nothing; and the socket bridge's withheld answer; the edge answers a nak again at each delay for a frame it withholds for want of an answer, and those repeats count no second refusal, so `refused` counts messages |
 | `expired` | An owed copy the delivery path dropped, by its reason in `envoy_session_delivery_expiries_total` ("Expiries", below) |
 | `dead_letter` | A kept role copy that ended with a dead letter to its sender (`endKeptCopyWithDeadLetter`) |
 | `gap` | A notice to a session that messages may be missing ("Gap notices", below) |
@@ -1434,8 +1443,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The notice also stands for mail that the walk passed while it could not read the record, even where the mail expires after the notice.
 
 - **What the record keeps:** the oldest owed message of each distinct set of access facts, by stream identity and sequence, and never its content.
-  The facts are what the frame rules read of the message itself: its projects, its repository, its role or recipient and the subject it was first published on (`expiryAccessFacts`).
-  Delivery and the record read them from the same scope with the same rules (`copyScopeOf`, `privateFrameProjects`, `edgeFrameRules`).
+  The facts are what the frame rules read of the message itself: its projects, its repository, its role or recipient and the subject it was first published on (`expiryCheckedAccessFacts`).
+  Delivery and the record read them from the same scope with the same rules (`checkedCopyScope`, `privateFrameProjects`, `edgeFrameRules`).
   The walk judges no session's access, so one unreadable access holds one session's notice and no other's.
   A set whose owed message was read, withheld or lost is open: old mail of it can wait that the record does not name.
   Of an open set the record holds the facts, its place and a time (`session.ExpiryOpenSet`).
@@ -1594,7 +1603,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Shutdown waits for the presence observer, including its known-session and walk-place writes, before draining NATS.
 
 - **Mail that names a session:** a message on a per-session form is owed to the session that it names and to no other, whatever a follow covers, and one under a form's prefix that names no session is owed to nobody, as in delivery (`expiryReach.takes`).
-- **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`bus.LaneMessageRefusal`), a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
+- **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`copyrules.LaneMessageRefusal`), a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
 
 Dispatch's interior CI receipt recovery uses the same bus batch proof.
 Its recorded stream epoch and each selected receipt's tail requirement are checked on that same final detailed response before any GitHub repair read or debt claim.
@@ -2086,7 +2095,7 @@ The listener writes an `envoy.delivery` line for each outcome that `envoy_sessio
 
 An outcome of a role message, a role subject or a role mark as `roleframe.Read` reads it, is the role recipient's, named by the role; every other outcome is the session's, named by its session id.
 So is the refusal of a copy of another session's per-session subject (`another_session_form`), whatever the copy holds, since the relay judges it by its subject alone.
-So is each outcome of a message on a program's topic (`notifications.team.program.`), whatever role its envelope names, since the relay gives no such message to a role.
+So is the refusal of a message whose envelope names what its subject does not (`forged_topic`), such as one on a program's topic (`notifications.team.program.`) that names a role, since no role is its recipient.
 Such an outcome's `delivery_count` is the relay's own count, which the copy's frame carries as `Envoy-Delivered`: it starts again at 1 after a restart that has the server put messages back, although the server's count goes on.
 A `nak` names the message of the copy it answers, from the relay's frame, also where the relay holds no identity for it, as for the replay of a message already completed; a `received` or `done` of such a copy counts nothing and writes nothing.
 What the outcome counter does not count writes no line: a relay's move, the presence backlog, the receipts after a hand-over and the open receipts.
@@ -2103,7 +2112,7 @@ Each program builds the line with `eventline.NewDurableAck` from the delivery's 
   A message whose delivery still fails at its last try is acknowledged to end it, and writes `give_up` and no `ack` (`retryFailed`).
   A message of which a session's wake cannot be stored at that try does the same (`reportNoRecordWake` for an agent message, `reportFollowedWakes` for a followed topic's), also where its other followers took it.
   The progress notes that keep a message in hand from being delivered again write no line.
-  An answer on a session's consumer (`takeOverFrame`) writes none.
+  An answer on a session's consumer (`takeOverCheckedFrame`) writes none.
   On `listener-ci-repairs` (`bus.ListenerCIRepairsDurable`), whose messages are Dispatch's repair answers, `ciRepairs.pull` (`cmd/listener/ci_repairs.go`) writes one line for each answer the client sent, by what `fold` made of the message.
   A failed write of the CI record writes `nak`.
   An acknowledgement of a message the listener should fold and never will writes `give_up` and no `ack`: one that is no envelope, an envelope with no repair message, a body that does not decode, or an answer a record's bounds refused (`bus.ErrTooLarge`).
@@ -3020,7 +3029,7 @@ A receipt tells a sender that a session of the role took its message: that the h
 answered the frame done to the relay that sent it, which it can also do after three failed tries to
 show the message. Neither the stream's acknowledgement of a forward nor the session consumer's ack floor is
 one: the first says the frame is on the holder's subject, and the relay acknowledges frames the
-session never receives - a frame it copies to the role's kept lane because the role's claim does not name the session (`takeOverFrame`; the session can have received one that it did not answer), one too large to relay, which it acknowledges at the session's
+session never receives - a frame it copies to the role's kept lane because the role's claim does not name the session (`takeOverCheckedFrame`; the session can have received one that it did not answer), one too large to relay, which it acknowledges at the session's
 `done` to the notice sent in its place (`noticeReply`), and one an edge's relay socket withholds
 from its session, which it answers done with the header `Envoy-Relay-Withheld: true`
 (`relayHeaderWithheld`). None of them sends a receipt. The answer stays the word `done`, which a
@@ -3066,7 +3075,7 @@ not take it, it is acknowledged with no wake and no hand-off (`envoyReceipt`). A
 consumer delivery cannot answer a relay frame, so it generates no take receipt.
 
 A shared listener's relay sends a role frame only while the role's claim names its session: it
-reads the claim before it sends the frame (`takeOverFrame`), copies a frame whose claim names
+reads the claim before it sends the frame (`takeOverCheckedFrame`), copies a frame whose claim names
 another session, or none, to the role's kept lane and acknowledges it, and gives back to the server
 a frame whose claim read or copy failed, neither sent nor acknowledged, apart from a copy that may not lose
 its header and does not fit with it, which it ends ("Runtime shape"). An edge's relay reads no
@@ -3350,11 +3359,10 @@ a publish on a literal wildcard from a client that asks for no strict checks, no
 lose the project that the subject names. The role lane, the durable path and a relay that would copy the message to
 its role's kept lane each end it, with one WARN line and the `skipped` count, and no dead letter. A session whose
 relay hands it the message itself still gets it, judged by the subject it is stored on.
-When the durable path decodes a message on a program's topic (`notifications.team.program.`), it ends the message with a WARN line and the `skipped` count if its envelope names another topic (`endsUnlessItNamesItsTopic`).
-Routing by that other topic could send it to another program or a role.
-The subject-only acknowledgment path (`durableNeedsDelivery`) does not inspect the envelope and adds no mismatch count; with no follower it acknowledges the message without decoding it.
-Each follower's session relay rejects such a mismatch before role takeover, acknowledges it undelivered, logs it and counts `program_topic_mismatch` (`judgeFrame`).
-A matching message reaches its follower, and its envelope's `role` field never causes a copy to a role's kept lane (`takeOverFrame`).
+A message on a program's topic (`notifications.team.program.`) is judged as one on any team subject: the door
+(`copyrules.ReadStoredFrame`) refuses it as `forged_topic` if its envelope names another topic or carries a `role`,
+since routing by either could send it to another program or a role.
+The subject-only acknowledgment path (`durableNeedsDelivery`) does not inspect the envelope and counts no refusal; with no follower it acknowledges the message without decoding it.
 A hand-over writes one INFO line for each copy under a publisher's source, the listener's own `envoy` among them,
 that was first published on an agent subject (`handOverDirectFrame`); a copy handed over again writes it again.
 
@@ -4104,7 +4112,7 @@ The listener's role lane names its own forward (`roleForward.msgID`) from `bus.M
 For a publisher-owned key and for the daemon's `legion-` family, the base is the dedupe key itself.
 A daemon outbox key's base also takes `#` and a digest of `payload_summary` and `payload`, since a new daemon store can reuse a legacy row id.
 A program's message (source `program`) has the base `envoy.program.`, its topic, a space and its dedupe key, whatever form the key has.
-A subject holds no space, and the listener ends a message on a program's topic whose envelope names another topic (`endsUnlessItNamesItsTopic`), so no two programs' messages have one base in the listener.
+A subject holds no space, and the listener refuses a message on a program's topic whose envelope names another topic (`copyrules.ReadStoredFrame`), so no two programs' messages have one base in the listener.
 Every other base is `envoy.caller.` followed by the forward's dedupe key.
 The base and agent subject make the forward id.
 An envelope whose key names no event and is no daemon outbox key instead uses its `event_id` and the agent subject, since distinct envelopes can share a caller-chosen key.
