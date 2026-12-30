@@ -57,7 +57,7 @@ func seedAsTheFlowDoes(t *testing.T) (*store.Store, http.Handler, copyRecord) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	finisher := seedFinisher{lg: log.New(io.Discard, "", 0)}
+	finisher := seedFinisher{timeout: 30 * time.Second, lg: log.New(io.Discard, "", 0)}
 	if err := finisher.settle(ctx, conn); err != nil {
 		t.Fatal(err)
 	}

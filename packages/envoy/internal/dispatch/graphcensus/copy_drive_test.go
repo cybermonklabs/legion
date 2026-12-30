@@ -33,6 +33,10 @@ func copiedFrameDrives(t *testing.T) []StoreDrive {
 			run = olderPodRun(t, database, model.Actor{Kind: "user", ID: "alice"}, "",
 				"CopiedFramePrivateQuestion", "CopiedFramePrivateAnswer")
 			giveRunItsNode(t, database, run)
+			if _, err := database.Pool.Exec(ctx, `insert into session_titles (session_id, title, titled_at)
+				values ('copied-frame-session', 'A titled session of the copied frames', now())`); err != nil {
+				t.Fatal(err)
+			}
 			binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "loadgen", Dir: "../../../loadtest"})
 			out = t.TempDir()
 			dsnFile = filepath.Join(out, "database-url")
