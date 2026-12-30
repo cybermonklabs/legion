@@ -231,7 +231,7 @@ func TestGitHubAuthorityEventHeldPublicAnswerCannotRestoreAuthority(t *testing.T
 	}
 }
 
-func startSnippetRevocationIntake(t *testing.T, rig *snippetAuthorityRig) (*bus.Client, func()) {
+func startSnippetRevocationIntake(t *testing.T, rig *snippetAuthorityRig, options ...delivery.IntakeOption) (*bus.Client, func()) {
 	t.Helper()
 	_, url := testnats.Start(t)
 	publisher, err := bus.ConnectOwningStream([]string{url}, bus.WithName("snippet-revocation-publisher"))
@@ -249,10 +249,11 @@ func startSnippetRevocationIntake(t *testing.T, rig *snippetAuthorityRig) (*bus.
 	}
 	deps := api.ServerDepsForTest(rig.servers[0])
 	ctx, cancel := context.WithCancel(t.Context())
+	options = append(options, delivery.WithIntakeLimits(delivery.IntakeLimits{HeadWriteRedeliverAfter: 100 * time.Millisecond}))
 	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 		Connect: func(name string) (*bus.Client, error) { return bus.Connect([]string{url}, bus.WithName(name)) },
 		Pool:    rig.database.Pool, Leases: leases, GitHub: deps.GitHub, Broker: deps.Events, Attributor: deps.Attributor,
-	}, delivery.WithIntakeLimits(delivery.IntakeLimits{HeadWriteRedeliverAfter: 100 * time.Millisecond}))
+	}, options...)
 	if err != nil {
 		cancel()
 		t.Fatal(err)
@@ -440,6 +441,17 @@ func TestRevocationCutoffRecoversAfterItsRawDeliveryIsGone(t *testing.T) {
 		envelope.SourceEventID).Scan(&parked); err != nil || parked {
 		t.Fatalf("control: raw delivery is gone and no owed envelope should exist, owed=%t error=%v", parked, err)
 	}
+	replaySnippetRevocation(t, rig)
+	requireSnippetRevocationState(t, rig, "alice", "reconnect_required", false, 0)
+	apitest.LinkGitHub(t, store.NewGitHubConnections(rig.database.Pool, apitest.TestSigningKey),
+		"alice", auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}, githuboauth.User{ID: 10, Login: "alice"},
+		githuboauth.Tokens{AccessToken: "ghu_alice_new"})
+	answer, _ = snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+}
+
+func replaySnippetRevocation(t *testing.T, rig *snippetAuthorityRig) {
+	t.Helper()
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -460,12 +472,66 @@ func TestRevocationCutoffRecoversAfterItsRawDeliveryIsGone(t *testing.T) {
 		}
 		return ran
 	})
-	requireSnippetRevocationState(t, rig, "alice", "reconnect_required", false, 0)
-	apitest.LinkGitHub(t, store.NewGitHubConnections(rig.database.Pool, apitest.TestSigningKey),
-		"alice", auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}, githuboauth.User{ID: 10, Login: "alice"},
-		githuboauth.Tokens{AccessToken: "ghu_alice_new"})
-	answer, _ = snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "main.go"))
+}
+
+func TestPrivateSnippetGatesAnAcknowledgedRevocationWhileTheOwedTableIsUnavailable(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PRIVATE")
+	rig.Connect(t, "alice", 10)
+	answer, _ := snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "main.go"))
 	requireLines(t, answer, snippetCommit, 10, 12)
+	staleSnippetProof(t, rig, "alice")
+	apitest.SeedExec(t, rig.database, "refuse the revocation update while the owed table is readable", `
+		create function refuse_snippet_revocation() returns trigger language plpgsql as $$
+		begin
+			raise exception 'the fixture refuses the connection update';
+		end $$;
+		create trigger refuse_snippet_revocation before update on github_connections
+			for each statement execute function refuse_snippet_revocation()`)
+
+	envelope := snippetRevocationEnvelope(t)
+	publisher, stop := startSnippetRevocationIntake(t, rig, delivery.WithTestAuthorityParkAge(time.Nanosecond))
+	item, err := publisher.PublishAckWithin(testwait.Context(t), envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the intake to acknowledge the revocation it parked", func() bool {
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && info.AckFloor.Stream >= item.Sequence
+	})
+	var parked bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `select exists (select from delivery_owed_envelopes where delivery_guid = $1)`,
+		envelope.SourceEventID).Scan(&parked); err != nil || !parked {
+		t.Fatalf("control: the acknowledged delivery has an owed envelope=%t error=%v, want a committed park", parked, err)
+	}
+	requireSnippetRevocationState(t, rig, "alice", "connected", true, 1)
+	stop()
+	if err := publisher.JS().DeleteMsg(bus.Stream, item.Sequence); err != nil {
+		t.Fatalf("remove the acknowledged delivery: %v", err)
+	}
+	apitest.SeedExec(t, rig.database, "isolate the outage to the owed table", `
+		drop trigger refuse_snippet_revocation on github_connections;
+		alter table delivery_owed_envelopes rename to delivery_owed_envelopes_unavailable`)
+
+	before := snippetUserGraphQL(rig, "alice")
+	answer, body := snippetAnswer(t, rig.response(t, 1, "alice", snippetCommit, "main.go"))
+	if got := snippetUserGraphQL(rig, "alice") - before; got != 0 {
+		t.Errorf("the acknowledged parked revocation sent %d user-token GraphQL requests during the owed-table outage, want zero", got)
+	}
+	if answer.Snippet != nil {
+		t.Errorf("the acknowledged parked revocation allowed private source: %s", body)
+	}
+	requireSnippetRevocationState(t, rig, "alice", "connected", true, 1)
+
+	apitest.SeedExec(t, rig.database, "restore the owed table", `alter table delivery_owed_envelopes_unavailable rename to delivery_owed_envelopes`)
+	restoredAt := time.Now()
+	replaySnippetRevocation(t, rig)
+	t.Logf("restoring the owed table through completion of the authority replay pass took %v", time.Since(restoredAt))
+	requireSnippetRevocationState(t, rig, "alice", "reconnect_required", false, 0)
+	if err := rig.database.Pool.QueryRow(t.Context(), `select exists (select from delivery_owed_envelopes where delivery_guid = $1)`,
+		envelope.SourceEventID).Scan(&parked); err != nil || parked {
+		t.Fatalf("the recovered authority pass left an owed envelope=%t error=%v, want none", parked, err)
+	}
 }
 
 func TestSnippetClaimRechecksPendingRevocationBeforeUsingTheUserToken(t *testing.T) {
