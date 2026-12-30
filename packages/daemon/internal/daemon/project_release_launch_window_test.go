@@ -114,6 +114,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	}
 	delivered := rig.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", stop.id, string(stop.raw))
 	rig.board.refuseWorkflowReads(issue.key, false)
+	dispatchHandled(t, rig.js, rig.cfg.Project, delivered)
 	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the Backlog commit, once the daemon can read it, to stop the architect's actual process", func() bool {
 		stored := readIssue(t, rig.pool, issue.key)
 		if stored.Status != "backlog" || stored.LastDispatchSeq != stop.seq || stored.StoppedBy != issue.key || rig.api.claim(window.token).Locator != nil {
@@ -122,7 +123,11 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 		seen, err := window.runtime.Probe(t.Context(), *loc)
 		return err == nil && (seen.Kind == runtime.Gone || seen.Kind == runtime.NotRecordedProcess)
 	})
-	dispatchHandled(t, rig.js, rig.cfg.Project, delivered)
+	for _, caughtUp := range []string{"issue worker: a stop the worker missed is taken at its own event", "workflow: took a stop from Dispatch's current facts, which no delivered event applied"} {
+		if n := rig.logged(caughtUp, map[string]string{"issue": issue.key}); n != 0 {
+			t.Fatalf("the daemon logged %q %d times for %s: the stop came from its own read of Dispatch, not from the delivered notification", caughtUp, n, issue.key)
+		}
+	}
 	t.Logf("Backlog at revision %d stopped the architect's process", stop.seq)
 
 	rig.stopDaemon()
