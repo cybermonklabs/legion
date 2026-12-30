@@ -112,9 +112,13 @@ func OpenAPIEmitterReflectorForTest(v *openAPIEmitter) *openapi31.Reflector { re
 
 var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 
+var OpenAPIRoutesForTest = openAPIRoutes
+
 var OpenAPITimestampForTest = openAPITimestamp
 
 type PersonNodesV2QueryForTest = personNodesV2Query
+
+func PersonNodesV2QueryPageQueryForTest(v *personNodesV2Query) core.PageQuery { return v.PageQuery }
 
 const PremortemConvertRouteForTest = premortemConvertRoute
 
@@ -162,6 +166,8 @@ type RouteLayerForTest = routeLayer
 
 var ServeAtCutForTest = serveAtCut
 
+var ServerAdmittedCallerForTest = (*server).AdmittedCaller
+
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
 	return &v.AfterControllerAdmitted
 }
@@ -194,6 +200,8 @@ var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
 type ServerProcessForTest = serverProcess
 
+var ServerReadEventRowsForTest = (*server).ReadEventRows
+
 var ServerReadEventsForTest = (*server).ReadEvents
 
 var ServerReadV2BodyForTest = (*server).readV2Body
@@ -214,6 +222,8 @@ var ServerViewerAtForTest = (*server).ViewerAt
 
 func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) { return v.whoami }
 
+var ServerWithinGoingRunForTest = (*server).withinGoingRun
+
 var ServerWriteRefreshedForTest = (*server).WriteRefreshed
 
 const SessionAnswersOldestForTest = sessionAnswersOldest
@@ -221,6 +231,8 @@ const SessionAnswersOldestForTest = sessionAnswersOldest
 var ShapelessRoutesForTest = shapelessRoutes
 
 const SocketsGaugeForTest = socketsGauge
+
+var SweepRequestInvocationsForTest = sweepRequestInvocations
 
 var TakeFilePickerUploadForTest = takeFilePickerUpload
 

@@ -819,8 +819,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const [createOpen, setCreateOpen] = useState(false);
   const unknownRoute = unknownToShell(
     location.pathname,
-    issuePageChoice === "outline",
-    location.search
+    location.search,
+    issuePageChoice === "outline"
   );
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
   useKeymap("global", [
@@ -970,6 +970,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     projectRoute?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
   const savesPage = projectRoute?.kind === "document" ? location.pathname : pageIdentity;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the page is what the saves are of; leaving it ends them.
   useLayoutEffect(() => endSavesOfPage, [savesPage]);
   const continuesExpired = replaced && continuesExpiredFollowing(location);
 

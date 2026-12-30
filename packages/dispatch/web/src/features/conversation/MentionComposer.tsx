@@ -16,6 +16,7 @@ import {
   type SubmitEvent,
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -759,9 +760,7 @@ export function MentionComposer({
     [owner.kind, seedMentions]
   );
   const seededFor = useRef(seedKey);
-  useLayoutEffect(() => {
-    if (seededFor.current === seedKey) return;
-    seededFor.current = seedKey;
+  const takeSeed = useEffectEvent(() => {
     if (hostDraft === undefined) {
       replaceDraft({ body: seededDraft(seedMentions, body, owner) });
     } else {
@@ -769,6 +768,11 @@ export function MentionComposer({
       hostSeeds.current = seed.seeds;
       replaceDraft({ body: seed.body });
     }
+  });
+  useLayoutEffect(() => {
+    if (seededFor.current === seedKey) return;
+    seededFor.current = seedKey;
+    takeSeed();
   }, [seedKey]);
   const changedSave =
     edit !== undefined &&
@@ -776,9 +780,12 @@ export function MentionComposer({
     waitsBesideComment(outgoing.held.refusal)
       ? outgoing.held.id
       : undefined;
-  useEffect(() => {
-    if (changedSave === undefined || owner.kind === "session") return;
+  const rereadCommentList = useEffectEvent(() => {
+    if (owner.kind === "session") return;
     void queryClient.invalidateQueries({ queryKey: commentListKey(owner) });
+  });
+  useEffect(() => {
+    if (changedSave !== undefined) rereadCommentList();
   }, [changedSave]);
   const editRead = useEditBlocks({
     changedSave,
@@ -942,6 +949,7 @@ export function MentionComposer({
     composerFootInsetActive(dormant, docked, frame !== undefined),
     "page"
   );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the name's hash is its identity; the key array itself is rebuilt by some hosts on every render, so with `mutationKey` among the dependencies the composer would register again on every render of such a host; `keepDraft` calls through a ref (useKeptDrafts), so the one registered stays current
   useEffect(() => {
     if (mutationKey === undefined) return;
     return registerComposer({ keepDraft, mutationKey });

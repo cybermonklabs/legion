@@ -24,8 +24,10 @@ type ghRelayQuota struct {
 
 func ghRoutedQuota(environ []string, routed, bundleRoot string, transport *http.Transport) ghRelayQuota {
 	proxy, _ := transport.Proxy(&http.Request{URL: &url.URL{Scheme: "https", Host: ghQuotaHost}})
-	if proxy != nil && proxy.User.Username() == cipheraddr.AirlockProxyUser {
-		return ghRelayQuota{viaAirlock: true}
+	if proxy != nil {
+		if _, _, _, ok := cipheraddr.AirlockProxyCaller(proxy.User.Username()); ok {
+			return ghRelayQuota{viaAirlock: true}
+		}
 	}
 	if envValue(environ, "GH_TOKEN") != "" || envValue(environ, "GITHUB_TOKEN") != "" {
 		return ghRelayQuota{}

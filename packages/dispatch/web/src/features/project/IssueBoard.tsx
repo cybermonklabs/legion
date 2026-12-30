@@ -581,6 +581,7 @@ export function IssueBoard({
     return landing !== null && document.activeElement === landing;
   };
   useFocusLossOwner(boardRef, readMoveFocusLoss);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the names left out read refs alone, and a second run would end the follow of a card.
   useEffect(() => {
     const leaves = ({ target }: Event) => {
       const key = pickedCard.current?.key ?? moveFocus.current?.key;
@@ -597,6 +598,7 @@ export function IssueBoard({
       endFollow();
     };
   }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the names left out read refs, the client and the scope, which are listed.
   useEffect(() => {
     if (!scope.lanes) return;
     return writesOf(queryClient).subscribe(() => {
@@ -605,6 +607,7 @@ export function IssueBoard({
     }, [{ kind: issueFieldWrite.name }]);
   }, [queryClient, scope]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the drawn cards are what this effect is of, and it runs with the functions of that draw.
   useLayoutEffect(() => {
     readMoveFocusLoss();
     const issueKey = pickedCard.current?.key;
@@ -614,6 +617,7 @@ export function IssueBoard({
       landForPick(focused, true);
     }
   }, [columns, boardLanes, isCollapsed, projection.reading]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the cards that a page brings are what this effect is of, and it runs with the functions of that draw.
   useLayoutEffect(() => {
     const next = nextFocus.current;
     if (next === null) return;
