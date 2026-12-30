@@ -224,6 +224,9 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 		}
 		line, visible, err := s.undoGoingEffect(ctx, id, person, signIn, l)
 		if err != nil {
+			if refused, ok := errors.AsType[*apicode.Refused](err); ok && refused.Code == apicode.WriteConflict && len(out.Lines) != 0 {
+				refused.Message = "the dependency graph changed while this reversal was locking it; the rows that it reversed before stay reversed, and the same request reverses the rest"
+			}
 			return out, err
 		}
 		if visible {

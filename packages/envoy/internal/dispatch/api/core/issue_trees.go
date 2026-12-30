@@ -11,7 +11,7 @@ import (
 )
 
 func createTrees(parent string, blockers []string) treelocks.Write {
-	trees := treelocks.Write{Shared: blockers, Walk: WalkBlockers(blockers)}
+	trees := treelocks.Write{Shared: blockers, Walk: walkBlockers(blockers)}
 	switch {
 	case parent == "":
 	case len(blockers) != 0:
@@ -55,11 +55,11 @@ func StatusChangeTrees(ctx context.Context, q Queryer, steps []StatusChangeStep)
 	return write, nil
 }
 
-func issueTreesOf(key string, read issueWriteRead, changes bool) treelocks.Write {
-	if !changes {
-		return treelocks.Write{Shared: []string{key}}
+func issueTreesOf(key string, read issueWriteRead, input UpdateIssueInput, changesGraph bool) (treelocks.Write, bool) {
+	if !changesGraph && input.Advances == nil && !read.componentsProvided && !read.repoProvided {
+		return treelocks.Write{Shared: []string{key}}, input.CheckAdmission
 	}
-	write := treelocks.Write{Exclusive: []string{key}}
+	write := treelocks.Write{Exclusive: []string{key}, TreesAlone: !changesGraph && !input.CheckAdmission}
 	switch {
 	case read.parent != nil:
 		write.Exclusive = append(write.Exclusive, *read.parent)
@@ -71,7 +71,7 @@ func issueTreesOf(key string, read issueWriteRead, changes bool) treelocks.Write
 			return walkIssueWrite(ctx, tx, holder, key, read)
 		}
 	}
-	return write
+	return write, true
 }
 
 func walkIssueWrite(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, key string, read issueWriteRead) error {

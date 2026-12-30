@@ -580,28 +580,44 @@ func TestAKeyedReversalWhoseCommitFailsLandsOnceThroughARetry(t *testing.T) {
 
 func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 	t.Parallel()
+	conflict := func(w http.ResponseWriter, _ *http.Request) {
+		core.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBody{Code: "WRITE_CONFLICT", Error: "the graph changed"})
+	}
 	for name, failure := range map[string]struct {
 		write          http.HandlerFunc
+		reversed       int64
 		status         int
 		code, waitsFor string
 	}{
-		"answers nothing": {func(http.ResponseWriter, *http.Request) {}, http.StatusInternalServerError, "INTERNAL", ""},
-		"lost to another write": {func(w http.ResponseWriter, _ *http.Request) {
-			core.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBody{Code: "WRITE_CONFLICT", Error: "the graph changed"})
-		}, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"answers nothing":                        {func(http.ResponseWriter, *http.Request) {}, 0, http.StatusInternalServerError, "INTERNAL", ""},
+		"lost to another write":                  {conflict, 0, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"lost to another write after one landed": {conflict, 1, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := testserver.NewCommandWitness(t)
-			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Unpublished chart")
-			path, client := w.Propose(t, "Publish the chart title", apitest.E4Rename(t, issue, "Published chart"))
+			first := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "First chart")
+			second := w.NewChild(t, "Second chart", first)
+			path, client := w.Propose(t, "Publish the chart titles",
+				apitest.E4Rename(t, first, "First public chart"), apitest.E4Rename(t, second, "Second public chart"))
 			plan := w.ReadPlan(t, path)
-			apitest.RequireCommandStatus(t, "approve the row", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
-			apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+			apitest.RequireCommandStatus(t, "approve both rows",
+				w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+			apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
+			reversed := func() int64 {
+				t.Helper()
+				return apitest.CountRows(t, w.Db, `select count(*) from going_plan_landings where run_id = $1::uuid and reversal is not null`, plan.Run)
+			}
 
 			canonical := (*api.ServerGoingWritesForTest(w.Server))
 			failing := http.NewServeMux()
-			failing.HandleFunc("/", failure.write)
+			failing.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+				if reversed() < failure.reversed {
+					canonical.ServeHTTP(rw, r)
+					return
+				}
+				failure.write(rw, r)
+			})
 			send := func() *httptest.ResponseRecorder {
 				req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
 				req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-after-a-failure")
@@ -617,11 +633,18 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 					name, broken.Code, broken.Header().Get("Retry-After"), broken.Body, failure.status, failure.waitsFor)
 			}
 			apitest.WantCode(t, broken, failure.code)
+			if got := reversed(); got != failure.reversed {
+				t.Errorf("the reversal whose write %s left %d rows reversed, want %d", name, got, failure.reversed)
+			}
+			if failure.reversed != 0 && strings.Contains(broken.Body.String(), "nothing was applied") {
+				t.Errorf("the reversal that kept %d rows says that nothing was applied: %s", failure.reversed, broken.Body)
+			}
 			again := send()
 			if again.Code != http.StatusOK || apitest.Replayed(again) {
 				t.Fatalf("the same reversal sent again under its key: HTTP %d %s (replayed=%t), want 200 run", again.Code, again.Body, apitest.Replayed(again))
 			}
-			apitest.E4IssueTitle(t, w.Alice, issue, "", "Unpublished chart")
+			apitest.E4IssueTitle(t, w.Alice, first, "", "First chart")
+			apitest.E4IssueTitle(t, w.Alice, second, "", "Second chart")
 		})
 	}
 }

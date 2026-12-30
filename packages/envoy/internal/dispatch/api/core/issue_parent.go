@@ -119,7 +119,14 @@ func RefuseUnseenDependencies(ctx context.Context, q Queryer, caller string, wai
 	if err != nil {
 		return err
 	}
-	unseen := unseenDependency(ctx, caller)
+	seen, credential := ReferenceSeen(ctx), ListedCredential(ctx, caller)
+	unseen := func(dependency dependencyKey) bool {
+		if caller != "" && (dependency.project == "" ||
+			!access.CredentialCovers(credential, dependency.project, dependency.private)) {
+			return true
+		}
+		return !seen(dependency.project)
+	}
 	if parent != "" {
 		if unseen(named[0]) {
 			return parentNotFound(parent)
@@ -140,18 +147,6 @@ func RefuseUnseenDependencies(ctx context.Context, q Queryer, caller string, wai
 func SeesDependencies(ctx context.Context, q Queryer, caller string, keys []string) (bool, error) {
 	visible, err := IssuesVisibleTo(ctx, q, caller, keys)
 	return !slices.Contains(slices.Collect(maps.Values(visible)), false), err
-}
-
-func unseenDependency(ctx context.Context, caller string) func(dependencyKey) bool {
-	seen := ReferenceSeen(ctx)
-	credential := ListedCredential(ctx, caller)
-	return func(dependency dependencyKey) bool {
-		if caller != "" && (dependency.project == "" ||
-			!access.CredentialCovers(credential, dependency.project, dependency.private)) {
-			return true
-		}
-		return !seen(dependency.project)
-	}
 }
 
 type dependencyKey struct {
@@ -530,9 +525,7 @@ func deliveriesOf(issues []string) []workflowstore.DependencyNode {
 	return nodes
 }
 
-// WalkBlockers is the walk of a write that makes an issue wait on targets: it reads what
-// assertBlockersLeaveNoWaitPath reads.
-func WalkBlockers(targets []string) func(context.Context, pgx.Tx, treelocks.Holder) error {
+func walkBlockers(targets []string) func(context.Context, pgx.Tx, treelocks.Holder) error {
 	return func(ctx context.Context, tx pgx.Tx, holder treelocks.Holder) error {
 		return workflowstore.NewDependencyGraph(tx, holder).ReadAll(ctx, deliveriesOf(targets), ParentDepthCap)
 	}

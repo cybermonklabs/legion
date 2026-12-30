@@ -240,9 +240,9 @@ func (joined *IssueWriteTransaction) HoldsOwner(key string) bool {
 	return held
 }
 
-func (joined *IssueWriteTransaction) treesFor(ctx context.Context, key string) (*treelocks.Trees, error) {
+func (joined *IssueWriteTransaction) treesFor(ctx context.Context, key string, write treelocks.Write) (*treelocks.Trees, error) {
 	if joined.Trees != nil {
-		if held, err := joined.Trees.Covers(ctx, treelocks.Write{Exclusive: []string{key}}); err != nil || held {
+		if held, err := joined.Trees.Covers(ctx, write); err != nil || held {
 			return joined.Trees, err
 		}
 	}
@@ -647,13 +647,11 @@ func (s *Server) PrepareIssueWrite(
 	changesGraph := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
 		input.RefuseOpenForeignChildren || mayStop ||
 		input.Status != nil && StatusWriteLocksDependencies(prior, !mayReopen, status)
-	dependencyWrite := changesGraph || input.CheckAdmission
-	setsTreeFields := input.Advances != nil || componentsProvided || repoProvided
 	ruleStatus := input.Status != nil && s.Deps.ParentStatusRule.On()
 	var provenSessions bool
 	var project string
 	var trees *treelocks.Trees
-	readsProject := dependencyWrite || input.Status != nil || input.Rank != nil || restoreRank
+	readsProject := changesGraph || input.CheckAdmission || input.Status != nil || input.Rank != nil || restoreRank
 	if readsProject {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return IssueWriteResult{}, err
@@ -684,17 +682,15 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	if dependencyWrite || setsTreeFields {
+	if write, takesTrees := issueTreesOf(key, read, input, changesGraph); takesTrees {
 		if joined == nil {
 			if err := RefuseUnseenDependencies(ctx, tx, callerProject, targets, parentKey); err != nil {
 				return IssueWriteResult{}, err
 			}
-			write := issueTreesOf(key, read, changesGraph || setsTreeFields)
-			write.TreesAlone = !dependencyWrite
 			if trees, err = s.LockDependencyWrite(ctx, tx, write, apicode.DependencyCycle); err != nil {
 				return IssueWriteResult{}, err
 			}
-		} else if trees, err = joined.treesFor(ctx, key); err != nil {
+		} else if trees, err = joined.treesFor(ctx, key, write); err != nil {
 			return IssueWriteResult{}, err
 		}
 	}
