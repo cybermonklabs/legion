@@ -60,7 +60,7 @@ func asksTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/ask-comparisons/{id}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				id := uuid.NewString()
-				started := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+tour.Issue(t).Key+"/ask-comparisons", compared(id), "alice")
+				started := apitest.SessionRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+tour.Issue(t).Key+"/ask-comparisons", compared(id))
 				if started.Code != http.StatusCreated {
 					t.Fatalf("start a comparison for the tour: %d %s", started.Code, started.Body.String())
 				}
