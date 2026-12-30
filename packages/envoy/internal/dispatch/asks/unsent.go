@@ -17,9 +17,12 @@ import (
 // their owner's lock. Once the queue went, the tables answer, and Unsent answers nothing. A nil
 // Unsent holds nothing.
 type Unsent struct {
-	writes      *writequeue.Writes
-	origins     text.Origins
-	known       map[string]known
+	writes  *writequeue.Writes
+	origins text.Origins
+	known   map[string]known
+	// added is the asks that this transaction opens, whose rows and ask.opened events no table
+	// holds before the queue goes, each with whether its node is marked.
+	added       map[string]bool
 	settled     map[string]settlement
 	settleReads map[string]*heldAnswerRead
 	parts       map[string]refs.ItemIndex
@@ -88,6 +91,22 @@ func (u *Unsent) remember(ask known) {
 	u.known[ask.ask.ID] = ask
 }
 
+func (u *Unsent) open(ask Ask, scope string, marked bool) {
+	if u.added == nil {
+		u.added = make(map[string]bool, 1)
+	}
+	u.added[ask.ID] = marked
+	u.change(known{ask: ask, scope: scope})
+}
+
+func (u *Unsent) isOpening(askID string) bool {
+	if u == nil {
+		return false
+	}
+	_, opening := u.added[askID]
+	return opening
+}
+
 func (u *Unsent) queueReads(b *pgx.Batch, askID string) (keep func(), err error) {
 	held := queueHeldAnswer(b, askID)
 	parts, err := refs.QueueWholeItemIndex(b, refs.ItemAsk, askID)
@@ -109,6 +128,8 @@ func (u *Unsent) planSettle(ctx context.Context, askID string, change Change) (s
 	var err error
 	if earlier, planned := u.settled[askID]; planned {
 		settled, err = planSettleAfter(earlier, change)
+	} else if marked, opening := u.added[askID]; opening {
+		settled, err = planSettle(askID, change, heldAnswer{marked: marked, state: StateOpen})
 	} else if read, ahead := u.settleReads[askID]; ahead {
 		delete(u.settleReads, askID)
 		settled, err = read.planSettle(change)
@@ -153,6 +174,20 @@ func (u *Unsent) changedBlocks(artifactID string) map[string]Ask {
 			blocks = make(map[string]Ask, 1)
 		}
 		blocks[*kept.ask.BlockID] = kept.ask
+	}
+	return blocks
+}
+
+// OpeningBlocks returns the asks of blocks that this transaction opens, by their document.
+func (u *Unsent) OpeningBlocks() map[string][]Ask {
+	if !u.held() {
+		return nil
+	}
+	blocks := make(map[string][]Ask)
+	for id := range u.added {
+		if kept := u.known[id]; kept.ask.BlockArtifactID != nil {
+			blocks[*kept.ask.BlockArtifactID] = append(blocks[*kept.ask.BlockArtifactID], kept.ask)
+		}
 	}
 	return blocks
 }

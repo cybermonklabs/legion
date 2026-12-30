@@ -1,0 +1,14 @@
+# nats-level-missing-json-reading: a files line without census-json-v1 gives a reading.
+# package: ./infra/census/
+# must fail: TestLoginLevelParserRefusesAMalformedLine
+--- a/packages/envoy/infra/census/log.go
++++ b/packages/envoy/infra/census/log.go
+@@ -78,7 +78,7 @@
+ 		}
+ 	}
+ 	if machine == nil {
+-		return fail()
++		return Reading{}, nil, nil
+ 	}
+ 	if len(hubs) != 1 || hubs[0].Namespace == "" || hubs[0].StatefulSet == "" {
+ 		return Reading{}, nil, errHubUnnamed
