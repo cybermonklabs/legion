@@ -212,6 +212,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     else if (token === undefined) await at.add(storedRow("2.1.358", "prompt", row))
     else await at.add({ ...started, message: { role: "user", content: text } })
     writer.rowStored(claim, uuid)
+    known.push(uuid)
     session.observe({
       kind: "append",
       at: Date.now(),
@@ -224,6 +225,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     return { text }
   }
   const asked: ModRowAttribution[] = []
+  const known: string[] = []
   const read: string[] = []
   const host: Attribute = (row) =>
     attributeModRow(row, {
@@ -239,6 +241,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     claudeVersion: () => claudeVersion,
     engine: () => engine,
     send: (event) => {
+      if (event.kind === "append") known.push(event.uuid)
       if (event.kind === "rows-read") read.push(...event.uuids)
       session.observe(event)
     },
@@ -359,6 +362,7 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   }
   return {
     asked,
+    known,
     read,
     prompts,
     appends: () => appends,
@@ -830,11 +834,10 @@ test.each([
     void sent.then(() => {
       isDone = true
     })
-    await until("the prompt's row", async () => (await at.showing(words)).length === 1)
-    await settled()
-    const [started] = await at.showing(words)
+    await until("the prompt's row", () => running.known.length === 1)
+    const [started = ""] = running.known
     running.writer.turnStarted(TURN)
-    at.takeBack(started?.uuid ?? "")
+    at.takeBack(started)
     await running.writer.turnEnded(TURN, "aborted")
     await settled()
     expect(running.read).toEqual([])
@@ -846,7 +849,7 @@ test.each([
     running.writer.turnStarted("next")
     running.request()
     await sent
-    expect(running.read).toEqual([started?.uuid ?? ""])
+    expect(running.read).toEqual([started])
     expect(await running.outcomes()).toEqual(["conversation"])
   },
 )
@@ -855,8 +858,7 @@ test("a gap's notice that waits at an Escape is recorded only once a request car
   const at = await conversation()
   const running = busyProcess(at, { holdsRequests: true })
   const gap = running.gap()
-  await until("the notice's row", () => running.appends() === 1)
-  await settled()
+  await until("the notice's row", () => running.known.length === 1)
   running.writer.responded()
   await running.writer.turnEnded(TURN, "aborted")
   expect(running.read).toEqual([])
@@ -878,13 +880,11 @@ test.each([
   const at = await conversation()
   const first = busyProcess(at, IDLE)
   const sent = first.send(FIRST, words)
-  await until("the prompt's row", async () => (await at.showing(words)).length === 1)
-  await settled()
+  await until("the prompt's row", () => first.known.length === 1)
   first.writer.turnStarted(TURN)
   first.request()
   const later = first.card(CARD_WORDS)
-  await until("the later card's row", () => first.appends() === 1)
-  await settled()
+  await until("the later card's row", () => first.known.length === 2)
   first.request()
   await later
   expect(sent.state.done).toBe(true)
