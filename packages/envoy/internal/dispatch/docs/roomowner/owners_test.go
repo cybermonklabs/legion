@@ -701,6 +701,55 @@ func TestReleaseGivesUpOneDocument(t *testing.T) {
 	}
 }
 
+func TestATakeThatNeverRanIsForgottenAtOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	cases := []struct {
+		name   string
+		giveUp func(ctx context.Context, owners *roomowner.Owners, q store.Queryer, room string) error
+	}{
+		{name: "Keep", giveUp: func(ctx context.Context, owners *roomowner.Owners, q store.Queryer, _ string) error {
+			_, err := owners.Keep(ctx, q, nil, func(string) bool { return false })
+			return err
+		}},
+		{name: "Release", giveUp: func(ctx context.Context, owners *roomowner.Owners, q store.Queryer, room string) error {
+			return owners.Release(ctx, q, room)
+		}},
+		{name: "ReleaseAll", giveUp: func(ctx context.Context, owners *roomowner.Owners, q store.Queryer, _ string) error {
+			return owners.ReleaseAll(ctx, q)
+		}},
+	}
+	rooms := createDocuments(t, database, len(cases))
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			room := rooms[i]
+			owners := roomowner.New(self, answering(nil))
+			claim := judge(t, owners, database, room)
+			ended, end := context.WithCancel(testwait.Context(t))
+			end()
+			if _, err := owners.Take(ended, database.Pool, claim); !errors.Is(err, context.Canceled) {
+				t.Fatalf("a take whose context had ended answered %v, want %v", err, context.Canceled)
+			}
+			if stands, found := readRow(t, database, room); found || !owners.Owns(room) {
+				t.Fatalf("the take left the row %+v (found: %t) and Owns %t, want no row for a document that counts as held", stands, found, owners.Owns(room))
+			}
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			sent := 0
+			if err := c.giveUp(ctx, owners, interrupted{database.Pool, func() {
+				if sent++; sent > 1 {
+					cancel()
+				}
+			}}, room); err != nil {
+				t.Fatalf("give up the document without a row: %v after %d statements", err, sent)
+			}
+			if owners.Owns(room) {
+				t.Fatal("the process still counts a document without a row as its own")
+			}
+		})
+	}
+}
+
 func TestAConditionalReleaseSparesALaterTake(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -787,6 +836,7 @@ func TestReleaseAllRetriesALockedDocument(t *testing.T) {
 			ctx, rooms := testwait.Context(t), createDocuments(t, database, 2)
 			owners := roomowner.New(self, answering(nil))
 			locked, free := rooms[0], rooms[1]
+			putRow(t, database, locked, row{"", 4, 3, 7})
 			take(t, owners, database, free)
 			tx := begin(t, database)
 			if uncommitted {
@@ -809,11 +859,11 @@ func TestReleaseAllRetriesALockedDocument(t *testing.T) {
 			if attempts < 3 {
 				t.Fatalf("ReleaseAll returned after %d statements while the document was still locked", attempts)
 			}
-			head := int64(1)
+			head := int64(8)
 			if uncommitted {
-				head = 0
+				head = 7
 			}
-			requireRow(t, database, locked, row{"", 1, 0, head}, "the retry after the lock ended")
+			requireRow(t, database, locked, row{"", 5, 3, head}, "the retry after the lock ended")
 			requireRow(t, database, free, row{"", 1, 0, 0}, "the give-up beside a locked document")
 			if owners.Owns(locked) || owners.Owns(free) {
 				t.Fatal("ReleaseAll kept a released ownership")
@@ -1115,7 +1165,7 @@ func (q *lateCommit) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 	}
 }
 
-func TestATakeThatCommitsDuringItsGiveUpIsGivenUp(t *testing.T) {
+func TestATakeThatCommitsDuringItsGiveUpKeepsNoOtherProcessOut(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	cases := []struct {
@@ -1123,7 +1173,7 @@ func TestATakeThatCommitsDuringItsGiveUpIsGivenUp(t *testing.T) {
 		stands *row
 		want   row
 	}{
-		{name: "the take opens the row", want: row{"", 1, 0, 0}},
+		{name: "the take opens the row", want: row{self, 1, 0, 0}},
 		{name: "the take changes the row", stands: &row{"", 4, 3, 7}, want: row{"", 5, 3, 7}},
 	}
 	rooms := createDocuments(t, database, len(cases))
@@ -1146,6 +1196,11 @@ func TestATakeThatCommitsDuringItsGiveUpIsGivenUp(t *testing.T) {
 				t.Fatalf("the overtaken Take answered %v, want %v", err, errLostAnswer)
 			}
 			requireRow(t, database, room, c.want, "the take that committed during its give-up")
+			if owners.Owns(room) {
+				t.Error("the process still counts the document as its own")
+			}
+			take(t, roomowner.New(other, answering(errGone)), database, room)
+			requireRow(t, database, room, row{other, c.want.Fence + 1, c.want.Generation, c.want.Head}, "the next process's take")
 		})
 	}
 }

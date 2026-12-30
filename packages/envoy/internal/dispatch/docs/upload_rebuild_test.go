@@ -78,6 +78,36 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	}
 }
 
+func TestAnUploadsRolledBackRebuildLeavesNoOwnership(t *testing.T) {
+	t.Parallel()
+	service, room := newTestService(t)
+	service.settle = time.Hour
+	ctx := testwait.Context(t)
+	seedServiceText(t, service, room, "Text.\n")
+	if err := service.Evict(ctx, room); err != nil {
+		t.Fatalf("close the document's room: %v", err)
+	}
+	if err := service.roomOwners.Release(ctx, service.store.Pool, room); err != nil {
+		t.Fatalf("give up the document before the rebuild: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(ctx, `delete from doc_room_state where artifact_id = $1`, room); err != nil {
+		t.Fatalf("take the document's room state row out: %v", err)
+	}
+	errStopped := errors.New("the upload stopped after its rebuild")
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		if _, err := rebuildJoined(ctx, service, room, capRebuildUpload, func() {}); err != nil {
+			return err
+		}
+		if !service.roomOwners.Owns(room) {
+			t.Error("the upload's rebuild took no ownership, so its rollback proves nothing")
+		}
+		return errStopped
+	}); !errors.Is(err, errStopped) {
+		t.Fatalf("the upload answered %v, want %v", err, errStopped)
+	}
+	requireOwnership(t, service, roomowner.Standing{Room: room}, false)
+}
+
 func TestAnUploadsRebuildPassesARoomLoadingInAnotherProcess(t *testing.T) {
 	t.Parallel()
 	pair := newSeededProcessPair(t, "Text.\n")
@@ -314,26 +344,30 @@ func TestARebuildSharesOneDeadlineWhenItsOwnerChangesDuringTheQuestion(t *testin
 }
 
 func attemptRebuild(service *Service, artifactID string, kind capRebuildKind, meanwhile func()) (kept *lossCheck, err error) {
-	err = joinedWrite(service, func(ctx context.Context) error {
-		op, err := service.openLiveOperation(ctx, artifactID)
-		if err != nil {
-			return err
-		}
-		defer op.abandon()
-		meanwhile()
-		valid, err := service.readForkTree(op.fork)
-		if err != nil {
-			return err
-		}
-		op.capRebuild = kind
-		if kind == capRebuildEdit {
-			op.write.loss = &lossCheck{client: op.write.clientID}
-		}
-		_, _, err = service.rebuildUpload(ctx, &op, valid.Node())
-		kept = op.write.loss
+	err = joinedWrite(service, func(ctx context.Context) (err error) {
+		kept, err = rebuildJoined(ctx, service, artifactID, kind, meanwhile)
 		return err
 	})
 	return kept, err
+}
+
+func rebuildJoined(ctx context.Context, service *Service, artifactID string, kind capRebuildKind, meanwhile func()) (*lossCheck, error) {
+	op, err := service.openLiveOperation(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	defer op.abandon()
+	meanwhile()
+	valid, err := service.readForkTree(op.fork)
+	if err != nil {
+		return nil, err
+	}
+	op.capRebuild = kind
+	if kind == capRebuildEdit {
+		op.write.loss = &lossCheck{client: op.write.clientID}
+	}
+	_, _, err = service.rebuildUpload(ctx, &op, valid.Node())
+	return op.write.loss, err
 }
 
 func rebuildRefused(t *testing.T, service *Service, artifactID, name string, err error, cause, next string, history historyCount) {

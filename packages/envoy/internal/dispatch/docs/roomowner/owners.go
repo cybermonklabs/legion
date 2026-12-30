@@ -148,7 +148,9 @@ const overtakenGiveUpLimit = 2 * time.Second
 // that another transaction has it locked, that a release is pending, or that ReleaseAll has begun.
 // A take that ReleaseAll overtakes is given up here, on q, since ReleaseAll cannot see it. After any
 // other error the document can be this process's, so it counts as held until a give-up settles it
-// or ForgetTake gets the Held that came with the error.
+// or ForgetTake gets the Held that came with the error. A give-up that finds no row forgets the
+// take: a row that the take commits later names this process until a question gives it up
+// (ReleaseIf) or another process finds this one gone.
 func (o *Owners) Take(ctx context.Context, q store.Queryer, claim Claim) (Held, error) {
 	standing := claim.standing
 	o.mu.Lock()
@@ -282,7 +284,7 @@ const releaseStatement = `
 		update doc_room_state state set owner = null
 		from standing where state.artifact_id = standing.artifact_id and standing.ours
 	)
-	select exists (select 1 from standing) or not exists (select 1 from artifacts where id = $1)
+	select exists (select 1 from standing) or not exists (select 1 from doc_room_state where artifact_id = $1)
 `
 
 const lockedRowRetryDelay = 25 * time.Millisecond
