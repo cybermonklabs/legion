@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A document settlement at shutdown that finds the document's cursor lock still held after its
+  100 ms wait now names the held lock in its shutdown warning, rather than SQLSTATE 25P02
+  (`current transaction is aborted`). The wait runs in a savepoint, and its end sent the rollback
+  to the savepoint and the release in one pgx batch. pgx prepares each statement of a batch that
+  its connection has not prepared before it runs any of them, so on a connection that had not
+  prepared the release yet, Postgres refused it in the transaction the timed-out wait had aborted,
+  and the rollback never ran. The rollback now goes alone, and the release after it. The document
+  is left for the next process to settle, as before, and nothing stored changes; a settlement that
+  takes the lock is unchanged.
+time: 2026-12-19T13:33:16Z
+custom:
+  Issue: INFRA-8556

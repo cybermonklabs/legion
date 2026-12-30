@@ -1,0 +1,74 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
+)
+
+// If this test fails because it is brittle, delete it.
+func TestARefusalNamesTheBrokersAnswerID(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/requests/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"code":"NOT_YOURS","error":"this request belongs to another session"}` + "\n"))
+	})
+	mux.HandleFunc("GET /v1/taken", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"code":"TAKEN","error":"this name is taken","answer_id":"from-body"}` + "\n"))
+	})
+	sent := make(chan string, 1)
+	recorder := answer.Middleware(mux, nil)
+	recorded := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorder.ServeHTTP(w, r)
+		sent <- w.Header().Get(answer.Header)
+	}))
+	defer recorded.Close()
+	older := httptest.NewServer(mux)
+	defer older.Close()
+
+	driven := 0
+	for _, row := range []struct {
+		name, base, path, want string
+		bodyID                 string
+	}{
+		{"a refusal in the broker's envelope", recorded.URL, "/v1/requests/req-1", "this request belongs to another session (NOT_YOURS)", ""},
+		{"a refusal whose body names its own answer id", recorded.URL, "/v1/taken", "this name is taken (TAKEN)", "from-body"},
+		{"a path the broker does not serve", recorded.URL, "/v1/nowhere", "HTTP 404: 404 page not found", ""},
+		{"a broker from before the id", older.URL, "/v1/requests/req-1", "this request belongs to another session (NOT_YOURS)", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			driven++
+			_, err := newClient(cipheraddr.New(row.base)).do(context.Background(), http.MethodGet, row.base+row.path, nil, nil)
+			var refusal *apiError
+			if !errors.As(err, &refusal) {
+				t.Fatalf("the refusal read as %v, want an *apiError", err)
+			}
+			want := row.want
+			if row.base == recorded.URL {
+				id := <-sent
+				if id == "" {
+					t.Fatal("the recorded broker's answer carries no answer id")
+				}
+				if row.bodyID != "" {
+					id = row.bodyID
+				}
+				want += " (answer " + id + ")"
+			}
+			if got := refusal.Error(); got != want {
+				t.Errorf("the refusal reads %q, want %q", got, want)
+			}
+		})
+	}
+	if driven != 4 {
+		t.Fatalf("the table drove %d refusals, want 4", driven)
+	}
+}

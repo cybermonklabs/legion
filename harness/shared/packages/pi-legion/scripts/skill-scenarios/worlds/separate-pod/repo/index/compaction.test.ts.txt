@@ -1,0 +1,22 @@
+import { expect, test } from "bun:test";
+import { compact, type Entry } from "./compaction";
+
+const day = 24 * 60 * 60 * 1000;
+const now = Date.UTC(2026, 10, 20);
+
+test("keeps the newest entry of each key, in key order", () => {
+  const entries: Entry[] = [
+    { key: "b", at: now - 3 * day, tombstone: false, location: "pack-1:0" },
+    { key: "a", at: now - 2 * day, tombstone: false, location: "pack-1:9" },
+    { key: "b", at: now - day, tombstone: false, location: "pack-2:4" },
+  ];
+  expect(compact(entries, { now })).toEqual([entries[1], entries[2]]);
+});
+
+test("a tombstone hides the older entry of its key", () => {
+  const entries: Entry[] = [
+    { key: "a", at: now - 2 * day, tombstone: false, location: "pack-1:9" },
+    { key: "a", at: now - day, tombstone: true },
+  ];
+  expect(compact(entries, { now })).toEqual([entries[1]]);
+});

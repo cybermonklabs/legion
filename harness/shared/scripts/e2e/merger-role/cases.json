@@ -1,0 +1,10 @@
+{
+  "before": {"rules": "train.json", "claimed": true, "expect": "train"},
+  "cutover": {"rules": "bot.json", "claimed": true, "expect": "bot"},
+  "cutover-held": {"rules": "bot.json", "claimed": true, "checks": {"merge-window": {"conclusion": "FAILURE", "title": "Held by #987650"}}, "expect": "bot"},
+  "way-back": {"rules": "train.json", "claimed": true, "checks": {"merge-bot": "FAILURE"}, "expect": "train"},
+  "cutover-ci-failure": {"rules": "bot.json", "claimed": true, "failed": "ci", "expect": "return"},
+  "fork": {"rules": "bot.json", "claimed": true, "fork": true, "expect": "fork"},
+  "train-fork": {"rules": "train.json", "claimed": true, "fork": true, "expect": "fork"},
+  "unclaimed": {"rules": "train.json", "claimed": false, "expect": "stop"}
+}

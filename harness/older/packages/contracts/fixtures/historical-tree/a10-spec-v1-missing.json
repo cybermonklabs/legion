@@ -1,0 +1,24 @@
+{
+  "header": "/tuples,/view_of",
+  "body": {
+    "issue": "HIST-10",
+    "view": "spec",
+    "version": 1,
+    "converted": false,
+    "tree": null,
+    "history": {
+      "content": "missing",
+      "boundary": "recording_event",
+      "membership": "complete",
+      "incomplete": []
+    },
+    "documents": {
+      "spec": "80720000-0000-4000-8000-000000000010",
+      "verification": null,
+      "plan": null
+    },
+    "nodes": [],
+    "cursor": null,
+    "comments_before": null
+  }
+}

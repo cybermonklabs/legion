@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The Docker command printed by daemon tests when no PostgreSQL server is configured starts the test database with 1 GiB of shared memory instead of Docker's 64 MiB default.
+time: 2026-12-22T09:10:52Z
+custom:
+    Issue: pr10612

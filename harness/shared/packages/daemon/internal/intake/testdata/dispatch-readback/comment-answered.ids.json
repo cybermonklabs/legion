@@ -1,0 +1,48 @@
+[
+  {
+    "id": 81,
+    "issue_key": "ACME-16",
+    "artifact_id": null,
+    "project": "ACME",
+    "seq": 5,
+    "type": "comment.answered",
+    "actor": {
+      "kind": "session",
+      "id": "00000000-0000-7000-8000-000000000003"
+    },
+    "notify": false,
+    "created_at": "2026-12-01T11:22:29.56654Z",
+    "payload": {
+      "id": "53728231-1d95-4e18-9382-64b2d5c14069",
+      "body": "The second approach.",
+      "turn": "human",
+      "anchor": null,
+      "ask_id": "af9c2301-33ee-46ef-b4a5-56bf7f716068",
+      "author": {
+        "id": "00000000-0000-7000-8000-000000000003",
+        "kind": "session"
+      },
+      "answers": "90852bba-c648-452a-99ca-bf9a5784accf",
+      "mentions": [],
+      "reply_to": null,
+      "resolved": false,
+      "ask_state": "open",
+      "edited_at": null,
+      "issue_key": "ACME-16",
+      "created_at": "2026-12-01T11:22:29.568901Z",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "suggestion": null,
+      "artifact_id": null,
+      "reply_block": null,
+      "resolved_at": null,
+      "resolved_by": null,
+      "ask_question": "Which approach?",
+      "artifact_name": "",
+      "thread_logins": ["smoke"],
+      "ask_waiting_on": "human",
+      "suppress_route": false
+    }
+  }
+]

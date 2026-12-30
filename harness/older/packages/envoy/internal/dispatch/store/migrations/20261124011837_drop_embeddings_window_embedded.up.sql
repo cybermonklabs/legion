@@ -1,0 +1,6 @@
+-- replaces: 20261124011837_drop_embeddings_window_embedded.up.sql sha256:aaa6209f38077c5c9fbe7e43ede44a2b9a8b306f213760e7d08009d41f16645b
+-- replaces: 20261124011837_drop_embeddings_window_embedded.up.sql sha256:a8ad4489ff8bfd433aa2e20413f2815a5eaee47aac453f287edf2601bfd60e89
+-- replaces: 20261124011837_drop_embeddings_window_embedded.up.sql sha256:0f8752148fb8a8de16f7db21905681c373f45888e7cbdc51b35b551f2c3cf472
+-- replaces: 20261124011837_drop_embeddings_window_embedded.up.sql sha256:e7fc588786f440e8013c42677843cade219100b4dc58a7fbc4236dd22c9aafb0
+set local lock_timeout = '120s';
+drop index embeddings_window_embedded;

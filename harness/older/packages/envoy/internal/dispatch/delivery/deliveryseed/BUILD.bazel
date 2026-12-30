@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "deliveryseed",
+    srcs = ["deliveryseed.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/delivery/linearhistory",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+    ],
+)

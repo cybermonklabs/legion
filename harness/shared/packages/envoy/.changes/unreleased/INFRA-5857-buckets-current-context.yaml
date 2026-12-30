@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `envoy-infra buckets check --kube-context ''` calls `kubectl` without `--request-timeout`. In a pod
+  with no kubeconfig, that flag makes `kubectl` dial `localhost:8080` in place of the pod's own
+  cluster. The one-minute bound of each call stays.
+time: 2026-12-28T00:45:00Z
+custom:
+  Issue: INFRA-5857

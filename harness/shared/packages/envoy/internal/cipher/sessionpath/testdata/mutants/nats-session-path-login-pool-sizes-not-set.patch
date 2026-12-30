@@ -1,0 +1,14 @@
+# nats-session-path-login-pool-sizes-not-set: the pool of the hold keeps its two connections, whatever its setting says.
+# package: ./cmd/cipherd/
+# must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/a-hub
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -623,7 +623,7 @@
+ 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
+ 		}
+ 		if cfg.NATS.HoldRead {
+-			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
++			holdPool, err := login.OpenPool("the hold read", 2, natshold.Store{Schema: login.Schema}.PrepareRead)
+ 			fatal(err)
+ 			defer holdPool.Close()
+ 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)

@@ -1,0 +1,82 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_CONVERSATION_SCALE = [
+    "TestConversationReadsAnIssueOf5000PersonPostsInTime",
+    "TestConversationReadsAnIssueOfAgentThreadsInTime",
+]
+
+go_library(
+    name = "issuetree",
+    srcs = [
+        "conversation.go",
+        "page.go",
+        "plan.go",
+        "source.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/issuetree",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/rows",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "issuetree_test",
+    size = "small",
+    srcs = [
+        "block_text_reads_test.go",
+        "conversation_test.go",
+        "fixtures_test.go",
+        "page_test.go",
+        "source_plan_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_CONVERSATION_SCALE),
+    ],  # keep
+    data = [
+        "//:go_work",  # keep
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+    ],
+    embed = [":issuetree"],
+    services = ["postgres_dispatch"],
+    shared_inner = True,  # keep
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],  # keep
+    tools = ["postgresql"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs/refstest",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/explaintest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "issuetree_conversation_scale_test",
+    size = "small",
+    timeout = "short",
+    of = "issuetree_test",
+    args = [
+        "-test.run",
+        anchored(_CONVERSATION_SCALE),
+    ],
+    deadline = 60,
+    shared = True,
+)

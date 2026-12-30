@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githuboauth",
+    srcs = ["client.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/githuboauth",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/accesslog"],
+)
+
+go_test(
+    name = "githuboauth_test",
+    srcs = ["client_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githuboauth/githuboauth_test.tsv",
+    embed = [":githuboauth"],
+)

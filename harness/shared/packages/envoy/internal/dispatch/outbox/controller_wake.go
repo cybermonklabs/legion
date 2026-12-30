@@ -1,0 +1,101 @@
+package outbox
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+const (
+	controllerWatchRetry      = time.Second
+	controllerWatchRetryBound = 30 * time.Second
+)
+
+type controllerWakes struct {
+	ready    chan struct{}
+	mu       sync.Mutex
+	projects map[string]struct{}
+}
+
+func (w *controllerWakes) offer(project string) {
+	w.mu.Lock()
+	w.projects[project] = struct{}{}
+	w.mu.Unlock()
+	select {
+	case w.ready <- struct{}{}:
+	default:
+	}
+}
+
+func (w *controllerWakes) take() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	projects := make([]string, 0, len(w.projects))
+	for project := range w.projects {
+		projects = append(projects, project)
+	}
+	clear(w.projects)
+	return projects
+}
+
+func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, func()) {
+	watch := o.deps.WatchControllerClaims
+	if watch == nil {
+		if o.deps.RoleClaims != nil {
+			o.deps.log().Warn("dispatch outbox: role claims are read but no controller claim watch is wired; pending controller feeds wait for their timed retries", "instance", o.instance)
+		}
+		return &controllerWakes{}, func() {}
+	}
+	wakes := &controllerWakes{ready: make(chan struct{}, 1), projects: make(map[string]struct{})}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wait, level := controllerWatchRetry, slog.LevelWarn
+		for {
+			err := watch(ctx, wakes.offer)
+			if ctx.Err() != nil {
+				return
+			}
+			if err == nil {
+				wait, level = controllerWatchRetry, slog.LevelWarn
+			}
+			o.deps.log().Log(ctx, level, "dispatch outbox: the controller claim watch ended and starts again after a wait; pending controller feeds keep their timed retries", "instance", o.instance, "wait", wait, "error", err)
+			retry := o.clock.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				retry.Stop()
+				return
+			case <-retry.C():
+			}
+			wait, level = min(2*wait, controllerWatchRetryBound), slog.LevelDebug
+		}
+	}()
+	return wakes, func() {
+		cancel()
+		<-done
+	}
+}
+
+func (o *Outbox) makeControllerFeedsDue(ctx context.Context, projects []string) {
+	if len(projects) == 0 {
+		return
+	}
+	if _, err := o.deps.Store.Pool.Exec(ctx, `
+		with ready as (
+			update events set next_attempt_at = now()
+			where coalesce(issue_key, artifact_id::text, project_key) = any($1::text[])
+			  and project_key = any($1::text[]) and type = $2
+			  and published_at is null and next_attempt_at > now()
+			  and (payload ->> 'pending') is distinct from 'true'
+		)
+		update outbox_role_copy_expiries x set next_attempt_at = now()
+		from events e where e.id = x.event_id and e.type = $2 and e.project_key = any($1::text[])
+		  and x.settled_at is null and x.next_attempt_at > now()
+	`, projects, model.ControllerFeedEventType); err != nil && ctx.Err() == nil {
+		o.deps.log().Debug("dispatch outbox: could not wake pending controller feeds; timed retries remain active", "error", err)
+	}
+}

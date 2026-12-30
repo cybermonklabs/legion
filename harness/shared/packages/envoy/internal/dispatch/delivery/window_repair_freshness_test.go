@@ -1,0 +1,753 @@
+package delivery
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
+)
+
+type windowTestFeed struct {
+	stream   WindowStream
+	consumer WindowConsumer
+	err      error
+}
+
+func (f *windowTestFeed) Stream(context.Context) (WindowStream, error)     { return f.stream, f.err }
+func (f *windowTestFeed) Consumer(context.Context) (WindowConsumer, error) { return f.consumer, f.err }
+
+func caughtUpFeed() *windowTestFeed {
+	return &windowTestFeed{stream: WindowStream{ID: "stream-1", LastSeq: 10, MaxAge: 72 * time.Hour}, consumer: WindowConsumer{Bound: true, AckFloor: 10}}
+}
+
+func windowReadAt(t *testing.T, ctx context.Context, pool *store.Pool) (readAt, complete time.Time) {
+	t.Helper()
+	if err := pool.QueryRow(ctx, `select read_at, complete_read_at from merge_window_repositories where repo = 'acme/widgets'`).Scan(&readAt, &complete); err != nil {
+		t.Fatalf("read acme/widgets' read times: %v", err)
+	}
+	return readAt, complete
+}
+
+// The repair pass stamps a repository's read_at, the time the window's state is current as of,
+// with the pass's start, only where the delivery durable is bound and its acknowledgement floor has
+// reached the stream's last sequence at that start (every event published before it applied) and
+// every read the repository owed was made. A floor one short of that sequence stamps nothing,
+// however briefly the durable lags, and has the next pass read the repository whole
+// (windowLeftEvents), which stamps read_at whatever the durable says; a floor past it stamps, though
+// more messages came since, which no empty queue at one instant could show. More owed than the
+// bound (windowRepairReads) reads the bound, the longest owed first, and stamps nothing.
+func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	feed := caughtUpFeed()
+	r.WithEventFeed(feed)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the cold start: %v", err)
+	}
+	cold, complete := windowReadAt(t, ctx, r.pool)
+	if !cold.Equal(complete) {
+		t.Fatalf("control: the cold start stamped read_at %s and complete_read_at %s, want one time", cold, complete)
+	}
+
+	feed.consumer.AckFloor, feed.consumer.Pending = feed.stream.LastSeq-1, 1
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass while the events lag: %v", err)
+	}
+	if lagging, _ := windowReadAt(t, ctx, r.pool); !lagging.Equal(cold) {
+		t.Errorf("read_at after a pass whose durable had not reached the stream's last sequence = %s, want it left at %s", lagging, cold)
+	}
+
+	feed.consumer.AckFloor, feed.consumer.Pending = feed.stream.LastSeq+5, 0
+	lists := windowGitHubReadsOf(fake).lists
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass after the lag: %v", err)
+	}
+	whole, complete := windowReadAt(t, ctx, r.pool)
+	if read := windowGitHubReadsOf(fake).lists - lists; read != 1 || !whole.After(cold) || !whole.Equal(complete) {
+		t.Errorf("the pass after a pass whose durable lagged read the list %d times and left read_at %s and complete_read_at %s; want one complete read past %s that stamps both",
+			read, whole, complete, cold)
+	}
+
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass caught up: %v", err)
+	}
+	current, stillComplete := windowReadAt(t, ctx, r.pool)
+	if !current.After(whole) || !stillComplete.Equal(complete) {
+		t.Errorf("after a caught-up pass read_at = %s and complete_read_at = %s, want read_at past %s and the complete read left at %s",
+			current, stillComplete, whole, complete)
+	}
+
+	fake.mu.Lock()
+	for n := 100; n < 100+windowRepairReads+5; n++ {
+		fake.direct[n] = windowTestPull(n, "main")
+	}
+	direct := fake.directReads
+	fake.mu.Unlock()
+	for n := 100; n < 100+windowRepairReads+5; n++ {
+		if err := oweWindowRepair(ctx, r.pool, "acme/widgets", n, windowRepairMarker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass with more owed than its bound: %v", err)
+	}
+	var owed int
+	if err := r.pool.QueryRow(ctx, `select count(*) from merge_window_repairs where repo = 'acme/widgets'`).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	queries := fake.directReads - direct
+	fake.mu.Unlock()
+	if owed != 5 || queries != (windowRepairReads+19)/20 {
+		t.Errorf("after a pass with %d owed: %d still owed and %d direct queries, want 5 left and the bound's %d queries",
+			windowRepairReads+5, owed, queries, (windowRepairReads+19)/20)
+	}
+	if bounded, _ := windowReadAt(t, ctx, r.pool); !bounded.Equal(current) {
+		t.Errorf("read_at after a pass that left reads owed = %s, want it left at %s", bounded, current)
+	}
+}
+
+// The caught-up rule over each state of the delivery durable, as a WindowEventFeed answers it (the
+// real durable's reading is TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing): the
+// window's events count as applied where the delivery durable is bound and the stream holds
+// nothing for it, undelivered or unacknowledged, even where its acknowledgement floor lies below
+// the stream's last sequence: the floor moves only when a message the durable's filters take
+// arrives, and ENVOY_NOTIFICATIONS carries the agent, Dispatch, Slack and CI subjects its filters
+// leave out, so one message of another lane after the last window event leaves a caught-up durable
+// below that sequence for as long as the lane is quiet. Measured on the build cluster (run
+// 20261220T220830Z-134c80c33b70-701d): after one notifications.dispatch.* message, the stream's
+// last sequence 2, the durable's floor 1, nothing pending or unacknowledged. A repair pass then
+// stamps the repository read. A durable with a message still pending, or one unacknowledged, below
+// the stream's last sequence stamps nothing, and neither does one no holder is bound to.
+//
+// Fails where the floor alone decides: the pass stamps no read_at.
+func TestTheCaughtUpRuleReadsEachStateOfTheDurable(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		consumer WindowConsumer
+		stamps   bool
+	}{
+		{"a message of another lane after the last window event", WindowConsumer{Bound: true, AckFloor: 1}, true},
+		{"the floor at the stream's last sequence", WindowConsumer{Bound: true, AckFloor: 10}, true},
+		{"a message of the window's own still pending", WindowConsumer{Bound: true, AckFloor: 1, Pending: 1}, false},
+		{"a message delivered and unacknowledged", WindowConsumer{Bound: true, AckFloor: 1, AckPending: 1}, false},
+		{"no holder bound", WindowConsumer{AckFloor: 10}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			feed := caughtUpFeed()
+			r.WithEventFeed(feed)
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the cold start: %v", err)
+			}
+			cold, _ := windowReadAt(t, ctx, r.pool)
+			feed.consumer = row.consumer
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the repair pass: %v", err)
+			}
+			stamped, _ := windowReadAt(t, ctx, r.pool)
+			if stamped.After(cold) != row.stamps {
+				t.Errorf("with %+v the pass left read_at at %s and the cold start stamped %s; want stamped = %t", row.consumer, stamped, cold, row.stamps)
+			}
+		})
+	}
+}
+
+func windowUncounted(t *testing.T, logs *logtest.Buffer) [][]string {
+	t.Helper()
+	var left [][]string
+	for line := range strings.Lines(logs.Lines("dispatch: merge window repository repair")) {
+		var logged struct {
+			Uncounted *[]string `json:"uncounted"`
+		}
+		if err := json.Unmarshal([]byte(line), &logged); err != nil {
+			t.Fatalf("decode the line %q: %v", line, err)
+		}
+		if logged.Uncounted == nil {
+			t.Fatalf("the line %q has no uncounted field", line)
+		}
+		left = append(left, *logged.Uncounted)
+	}
+	return left
+}
+
+func windowOwed(t *testing.T, ctx context.Context, pool *store.Pool) []int {
+	t.Helper()
+	var owed []int
+	if err := pool.QueryRow(ctx, `select coalesce(array_agg(number order by number), '{}') from merge_window_repairs where repo = 'acme/widgets'`).Scan(&owed); err != nil {
+		t.Fatalf("read acme/widgets' owed repairs: %v", err)
+	}
+	return owed
+}
+
+func oweListedWindowRepairs(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, reason string, numbers ...int) {
+	t.Helper()
+	fake.mu.Lock()
+	for _, n := range numbers {
+		fake.pulls = append(fake.pulls, windowTestPull(n, "main"))
+		fake.direct[n] = windowTestPull(n, "main")
+	}
+	fake.mu.Unlock()
+	for _, n := range numbers {
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", n, "main")
+		if err := oweWindowRepair(t.Context(), r.pool, "acme/widgets", n, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func oweWindowRepairsPastTheBound(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, reason string) {
+	t.Helper()
+	var numbers []int
+	for n := 100; n < 100+2*windowRepairReads+5; n++ {
+		numbers = append(numbers, n)
+	}
+	oweListedWindowRepairs(t, r, fake, reason, numbers...)
+}
+
+func oweWindowSlowReconcile(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `update merge_window_repositories set complete_read_at = clock_timestamp() - $1::interval where repo = 'acme/widgets'`,
+		windowColdReadAge+time.Minute); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A complete read ends the repairs owed before it began whose pull requests it read, so they do
+// not pile up past the most one repair pass reads (windowRepairReads) and keep every partial read
+// from moving read_at: #100 to #104 are owed, #104's for its mergeable answer, which GitHub gives,
+// and the slow reconcile's complete read lists and reads each of them and leaves none owed. The
+// pass after reads none of them again, and moves read_at with its start, since it owed nothing.
+//
+// Fails where only a repair pass's own reads end repairs: the complete read leaves all five owed,
+// and the pass after reads them directly.
+func TestACompleteReadEndsTheRepairsItRead(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	r.WithEventFeed(caughtUpFeed())
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the cold start: %v", err)
+	}
+	oweListedWindowRepairs(t, r, fake, windowRepairMarker, 100, 101, 102, 103)
+	oweListedWindowRepairs(t, r, fake, windowRepairMergeable, 104)
+	fake.mu.Lock()
+	fake.pulls[len(fake.pulls)-1]["mergeable"] = "MERGEABLE"
+	fake.mu.Unlock()
+	oweWindowSlowReconcile(t, ctx, r.pool)
+	before := windowGitHubReadsOf(fake)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the slow reconcile: %v", err)
+	}
+	if lists := windowGitHubReadsOf(fake).lists - before.lists; lists != 1 {
+		t.Fatalf("control: the slow reconcile read the list %d times, want once", lists)
+	}
+	if owed := windowOwed(t, ctx, r.pool); len(owed) != 0 {
+		t.Errorf("after the complete read the repairs of %v are still owed, want none", owed)
+	}
+	read, complete := windowReadAt(t, ctx, r.pool)
+
+	var logs logtest.Buffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	before = windowGitHubReadsOf(fake)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass after the complete read: %v", err)
+	}
+	if got := windowGitHubReadsOf(fake); got.lists != before.lists || got.direct != before.direct {
+		t.Errorf("the pass after the complete read made %d list reads and %d direct reads, want none",
+			got.lists-before.lists, got.direct-before.direct)
+	}
+	if readAt, stillComplete := windowReadAt(t, ctx, r.pool); !readAt.After(read) || !stillComplete.Equal(complete) {
+		t.Errorf("after the pass read_at = %s and complete_read_at = %s, want read_at past %s and the complete read left at %s",
+			readAt, stillComplete, read, complete)
+	}
+	if left := windowUncounted(t, &logs); !slices.EqualFunc(left, [][]string{{}}, slices.Equal[[]string]) {
+		t.Errorf("the partial read logged uncounted %q, want one line with no reason", left)
+	}
+}
+
+// A complete read leaves owed each repair it cannot show it read: #100's, owed again while the
+// read lists the open pull requests, as an event the list may predate owes it; #101's, a pull
+// request with no approval that the list passes over, in a repository not WithEveryPullRequest's,
+// its facts an earlier pass's; and those owed for a mergeable answer, which GitHub gives as
+// UNKNOWN: #102's, owed for a marker after; #103's, owed for a marker before; and #104's, which
+// conflicts at its head on the base it had before.
+//
+// Control: holds where no complete read ends a repair. Fails where a complete read ends a repair
+// owed again during it, one of a pull request it did not read (no mergeable_read_at bound), or a
+// mergeable repair it did not answer: #102's where the last reason owed counts, #103's where the
+// first does, and #104's where a conflict on another base counts as an answer.
+func TestACompleteReadLeavesOwedTheRepairsItCannotShowRead(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	r.WithEventFeed(caughtUpFeed())
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the cold start: %v", err)
+	}
+	unapproved, retargeted := windowTestUnapprovedPull(101, "main", "head-101"), windowTestPull(104, "release")
+	retargeted["mergeable"] = "CONFLICTING"
+	fake.mu.Lock()
+	fake.pulls = append(fake.pulls, unapproved)
+	fake.direct[101], fake.direct[104] = unapproved, retargeted
+	fake.mu.Unlock()
+	for n, reason := range map[int]string{101: windowRepairMarker, 104: windowRepairMergeable} {
+		if err := oweWindowRepair(ctx, r.pool, "acme/widgets", n, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass that reads #101 and #104: %v", err)
+	}
+	if owed := windowOwed(t, ctx, r.pool); len(owed) != 0 {
+		t.Fatalf("control: after a partial read of #101 and #104 the repairs of %v are owed, want none", owed)
+	}
+
+	oweListedWindowRepairs(t, r, fake, windowRepairMarker, 100, 103)
+	oweListedWindowRepairs(t, r, fake, windowRepairMergeable, 102, 104)
+	for n, reason := range map[int]string{101: windowRepairMarker, 102: windowRepairMarker, 103: windowRepairMergeable} {
+		if err := oweWindowRepair(ctx, r.pool, "acme/widgets", n, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake.mu.Lock()
+	for _, pull := range fake.pulls {
+		pull["mergeable"] = "UNKNOWN"
+	}
+	fake.beforeList = sync.OnceFunc(func() {
+		if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 100, windowRepairMarker); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	oweWindowSlowReconcile(t, ctx, r.pool)
+	lists := windowGitHubReadsOf(fake).lists
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the slow reconcile: %v", err)
+	}
+	if read := windowGitHubReadsOf(fake).lists - lists; read != 1 {
+		t.Fatalf("control: the slow reconcile read the list %d times, want once", read)
+	}
+	if owed, want := windowOwed(t, ctx, r.pool), []int{100, 101, 102, 103, 104}; !slices.Equal(owed, want) {
+		t.Errorf("after the complete read the repairs of %v are owed, want those of %v", owed, want)
+	}
+}
+
+// A partial read that leaves read_at for what a complete read makes up brings the slow
+// reconcile's complete read forward to the next pass (repair_passes at windowColdReadPeriods-1,
+// windowColdStartOwed), and that read renews read_at with its start: more pull requests owed than
+// one pass reads (windowRepairReads), with or without a repair read that fails, or the delivery
+// durable behind at the repository's turn. A repository whose reads work then keeps a read_at no
+// older than about two periods and does not give way as a whole (mergewindow.GitHubReadBound),
+// also where GitHub leaves every mergeable answer unknown, so that the complete read ends no
+// repair. The pass after a complete read that ended them is partial again and moves read_at. Each
+// partial read's line lists why it left read_at (uncounted). Controls: a repair read that fails,
+// alone, leaves read_at at each of three passes and brings no complete read forward, so a
+// repository whose GitHub reads fail still gives way; and a durable behind at the pass's start that
+// has caught up before the pass asks it leaves nothing uncounted.
+//
+// Fails where only the slow reconcile and a gap bring a complete read: the second pass, with more
+// than one bound still owed or the durable still behind, reads no list and leaves read_at. Fails
+// for more owed and a failed read where the failure hides the bound: the same.
+func TestAnUncountedPartialReadOwesTheNextPassACompleteRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		prepare   func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, feed *windowTestFeed)
+		lists     []int
+		moves     []bool
+		uncounted [][]string
+	}{
+		{"more owed than one pass reads", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestFeed) {
+			oweWindowRepairsPastTheBound(t, r, fake, windowRepairMarker)
+		}, []int{0, 1, 0}, []bool{false, true, true}, [][]string{{windowLeftBound}, {}}},
+		{"more owed than one pass reads, none of them answered", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestFeed) {
+			oweWindowRepairsPastTheBound(t, r, fake, windowRepairMergeable)
+		}, []int{0, 1, 0, 1}, []bool{false, true, false, true}, [][]string{{windowLeftBound}, {windowLeftBound}}},
+		{"more owed than one pass reads, and a repair read failed", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestFeed) {
+			oweWindowRepairsPastTheBound(t, r, fake, windowRepairMarker)
+			fake.mu.Lock()
+			fake.refuseDirectReads = 1
+			fake.mu.Unlock()
+		}, []int{0, 1, 0}, []bool{false, true, true}, [][]string{{windowLeftBound, windowLeftFailed}, {}}},
+		{"the delivery durable behind at the repository's turn", func(_ *testing.T, _ *WindowReconcile, _ *windowTestGitHub, feed *windowTestFeed) {
+			feed.consumer.AckFloor, feed.consumer.Pending = feed.stream.LastSeq-1, 1
+		}, []int{0, 1, 0}, []bool{false, true, true}, [][]string{{windowLeftEvents}, {}}},
+		{"control: the durable catches up before the pass asks it", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, feed *windowTestFeed) {
+			oweListedWindowRepairs(t, r, fake, windowRepairMarker, 100)
+			healthy := feed.consumer
+			feed.consumer.AckFloor, feed.consumer.Pending = feed.stream.LastSeq-1, 1
+			fake.mu.Lock()
+			fake.beforeDirect = func() { feed.consumer = healthy }
+			fake.mu.Unlock()
+		}, []int{0, 0, 0}, []bool{true, true, true}, [][]string{{}, {}, {}}},
+		{"control: a repair read failed, alone", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestFeed) {
+			oweListedWindowRepairs(t, r, fake, windowRepairMarker, 100)
+			fake.mu.Lock()
+			fake.directRefused = true
+			fake.mu.Unlock()
+		}, []int{0, 0, 0}, []bool{false, false, false}, [][]string{{windowLeftFailed}, {windowLeftFailed}, {windowLeftFailed}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			feed := caughtUpFeed()
+			r.WithEventFeed(feed)
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the cold start: %v", err)
+			}
+			prior, _ := windowReadAt(t, ctx, r.pool)
+			healthy := feed.consumer
+			row.prepare(t, r, fake, feed)
+			var logs logtest.Buffer
+			r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			for pass := range row.lists {
+				before := windowGitHubReadsOf(fake).lists
+				if err := r.Repair(ctx); err != nil {
+					t.Fatalf("repair pass %d: %v", pass+1, err)
+				}
+				if pass == 1 {
+					feed.consumer = healthy
+				}
+				lists := windowGitHubReadsOf(fake).lists - before
+				readAt, complete := windowReadAt(t, ctx, r.pool)
+				moved := readAt.After(prior)
+				if lists != row.lists[pass] || moved != row.moves[pass] || lists > 0 && !readAt.Equal(complete) {
+					t.Errorf("pass %d made %d list reads and moved read_at %t (read_at %s, complete read %s); want %d list reads and moved %t, a complete read to its own start",
+						pass+1, lists, moved, readAt, complete, row.lists[pass], row.moves[pass])
+				}
+				prior = readAt
+			}
+			if left := windowUncounted(t, &logs); !slices.EqualFunc(left, row.uncounted, slices.Equal[[]string]) {
+				t.Errorf("the partial reads logged uncounted %q, want %q", left, row.uncounted)
+			}
+		})
+	}
+}
+
+// A partial read that owes the CODEOWNERS file and does not get it leaves read_at and names the
+// file as its reason, but brings no complete read forward: each partial read asks for an owed file
+// itself, and a complete read would renew read_at without it, so that a repository whose file
+// GitHub never gives would read Not judged for good in place of giving way
+// (mergewindow.GitHubReadBound). The same holds where the durable is behind too, as at the second
+// pass. Once GitHub gives the file, a partial read moves read_at.
+//
+// Control: holds where only the slow reconcile and a gap bring a complete read. Fails where the
+// file, or the durable beside it, brings one forward: the pass after is whole and moves read_at.
+func TestAnUnreadCodeOwnersFileBringsNoCompleteReadForward(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}, codeOwnersRefused: true}
+	r := newCodeOwnersReconcile(t, g)
+	ctx := t.Context()
+	feed := caughtUpFeed()
+	r.WithEventFeed(feed)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the cold start: %v", err)
+	}
+	cold, complete := windowReadAt(t, ctx, r.pool)
+	var logs logtest.Buffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	for pass := range 3 {
+		feed.consumer = caughtUpFeed().consumer
+		if pass == 1 {
+			feed.consumer.AckFloor, feed.consumer.Pending = feed.stream.LastSeq-1, 1
+		}
+		if err := r.Repair(ctx); err != nil {
+			t.Fatalf("repair pass %d with the file refused: %v", pass+1, err)
+		}
+		if readAt, completeAt := windowReadAt(t, ctx, r.pool); !readAt.Equal(cold) || !completeAt.Equal(complete) {
+			t.Errorf("pass %d with the file refused left read_at %s and complete_read_at %s, want the cold start's %s and %s", pass+1, readAt, completeAt, cold, complete)
+		}
+	}
+	g.mu.Lock()
+	g.codeOwnersRefused = false
+	g.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass that reads the file: %v", err)
+	}
+	if readAt, completeAt := windowReadAt(t, ctx, r.pool); !readAt.After(cold) || !completeAt.Equal(complete) {
+		t.Errorf("the pass that read the file left read_at %s and complete_read_at %s, want read_at past %s and the complete read left at %s", readAt, completeAt, cold, complete)
+	}
+	refused := []string{windowLeftCodeOwners}
+	if left, want := windowUncounted(t, &logs), [][]string{refused, {windowLeftCodeOwners, windowLeftEvents}, refused, {}}; !slices.EqualFunc(left, want, slices.Equal[[]string]) {
+		t.Errorf("the partial reads logged uncounted %q, want %q", left, want)
+	}
+}
+
+// A pass that cannot read the stream leaves read_at, since it cannot tell which events are
+// applied, and has the next pass read the repository whole. A complete read brought forward that
+// fails leaves read_at and stays owed: the pass after it reads whole too, renews read_at and ends
+// the repairs owed.
+//
+// Fails where only the slow reconcile and a gap bring a complete read: neither pass after the
+// unread stream reads the list.
+func TestACompleteReadBroughtForwardStaysOwedUntilOneSucceeds(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	feed := caughtUpFeed()
+	r.WithEventFeed(feed)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the cold start: %v", err)
+	}
+	cold, _ := windowReadAt(t, ctx, r.pool)
+	var logs logtest.Buffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	feed.err = errors.New("no stream")
+	if err := r.Repair(ctx); err == nil {
+		t.Fatal("control: a pass that cannot read the stream returned no error")
+	}
+	feed.err = nil
+	if left, want := windowUncounted(t, &logs), [][]string{{windowLeftEvents}}; !slices.EqualFunc(left, want, slices.Equal[[]string]) {
+		t.Errorf("the pass without the stream logged uncounted %q, want %q", left, want)
+	}
+
+	oweListedWindowRepairs(t, r, fake, windowRepairMarker, 100)
+	fake.mu.Lock()
+	fake.failListOf = "acme/widgets"
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err == nil {
+		t.Error("the pass after the unread stream returned no error with the list refused, so it did not read the repository whole")
+	}
+	if readAt, _ := windowReadAt(t, ctx, r.pool); !readAt.Equal(cold) {
+		t.Errorf("read_at after a pass without the stream and a failed complete read = %s, want the cold start's %s", readAt, cold)
+	}
+
+	fake.mu.Lock()
+	fake.failListOf = ""
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass once GitHub answers the list: %v", err)
+	}
+	if readAt, complete := windowReadAt(t, ctx, r.pool); !readAt.After(cold) || !readAt.Equal(complete) {
+		t.Errorf("the pass once GitHub answers the list left read_at %s and complete_read_at %s, want a complete read past %s", readAt, complete, cold)
+	}
+	if owed := windowOwed(t, ctx, r.pool); len(owed) != 0 {
+		t.Errorf("after the complete read the repairs of %v are still owed, want none", owed)
+	}
+}
+
+// A complete read after a push moved the base that leaves an open pull request with no mergeable
+// answer, GitHub still computing the merges, owes another complete read: the merge bot takes a
+// pull request only where GitHub reads it mergeable at its head, and an UNKNOWN keeps no answer.
+// The next pass reads the repository whole again, and goes on while the answers are missing, at
+// most windowUnknownReads passes in a row at that base; once GitHub answers, no pass reads it whole
+// again. A read at no base move owes none: a pull request GitHub leaves unanswered then is one more
+// reads cannot help. The run counts for its base, so a second base move, its pull request still
+// unanswered after the first run used its reads, gets a run of its own.
+//
+// Fails where an unknown answer owes nothing: the pass after the first reads no list. Fails where
+// the run does not count for its base: the second base move gets no retries.
+func TestAnUnknownMergeableAnswerOwesAnotherCompleteRead(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	r.WithEventFeed(caughtUpFeed())
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPull(7, "main")}
+	fake.direct[7] = windowTestPull(7, "main")
+	fake.pulls[0]["mergeable"] = "UNKNOWN"
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the cold start: %v", err)
+	}
+	run := func(move string, moveBase func()) {
+		t.Helper()
+		moveBase()
+		before := windowGitHubReadsOf(fake).lists
+		if err := r.Repair(ctx); err != nil {
+			t.Fatalf("%s: the read after the base move: %v", move, err)
+		}
+		lists := windowGitHubReadsOf(fake).lists
+		if lists != before+1 {
+			t.Fatalf("%s: the pass after the base move read the list %d times, want once", move, lists-before)
+		}
+		for pass := 1; pass <= windowUnknownReads; pass++ {
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("%s: the pass after %d unknown answers: %v", move, pass, err)
+			}
+			if got, want := windowGitHubReadsOf(fake).lists, lists+pass; got != want {
+				t.Fatalf("%s: after %d passes the window read the list %d times, want %d: each unknown answer owes another complete read", move, pass, got, want)
+			}
+		}
+		if err := r.Repair(ctx); err != nil {
+			t.Fatalf("%s: the pass past the bound: %v", move, err)
+		}
+		if got, want := windowGitHubReadsOf(fake).lists, lists+windowUnknownReads; got != want {
+			t.Errorf("%s: past %d unknown reads in a row the window read the list %d times, want %d: the reads are bounded", move, windowUnknownReads, got, want)
+		}
+	}
+	run("the first base move, a push event's", func() {
+		if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_moved_at = clock_timestamp() where repo = 'acme/widgets'`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	run("the second base move, found by the queue read", func() {
+		fake.mu.Lock()
+		fake.base = "base-2"
+		fake.mu.Unlock()
+	})
+
+	fake.mu.Lock()
+	fake.pulls[0]["mergeable"] = "MERGEABLE"
+	fake.mu.Unlock()
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set mergeable_unknown_reads = 1 where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass that answers: %v", err)
+	}
+	answered := windowGitHubReadsOf(fake).lists
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass after the answer: %v", err)
+	}
+	if got := windowGitHubReadsOf(fake).lists; got != answered {
+		t.Errorf("after GitHub answered MERGEABLE the next pass read the list %d more times, want none", got-answered)
+	}
+}
+
+// Each way events of the window's stream can be lost before the window applies them records a gap,
+// and a gap owes each repository a cold start, a complete read, at the next repair pass, once: the
+// stream created again (its identity, bus.StreamIDMetadataKey, changed); the delivery durable
+// created again at the stream's next message with no start of its own while the window holds
+// events it applied (Intake.recordTipCreateGap); the durable not caught up for the stream's MaxAge
+// less windowGapAgeMargin; and an envelope of the repository that does not decode. A loss no gap
+// records is bounded by the slow reconcile: a repository whose last complete read began more than
+// an hour ago, by the database's clock, owes one too (windowColdReadAge). The pass after the cold
+// start, the loss over, makes no complete read. Negative control: the same passes with nothing lost
+// read no list.
+func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		gaps int
+		lose func(t *testing.T, r *WindowReconcile, feed *windowTestFeed)
+	}{
+		{"nothing lost", 0, func(*testing.T, *WindowReconcile, *windowTestFeed) {}},
+		{"the stream created again", 1, func(_ *testing.T, _ *WindowReconcile, feed *windowTestFeed) {
+			feed.stream.ID = "stream-2"
+		}},
+		{"the durable created at the stream's next message", 1, func(t *testing.T, r *WindowReconcile, _ *windowTestFeed) {
+			if _, err := r.pool.Exec(t.Context(), `insert into merge_window_event_positions (repo, stream_seq, applied_at) values ('acme/widgets', 41, clock_timestamp())`); err != nil {
+				t.Fatal(err)
+			}
+			in := &Intake{pool: r.pool, windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			if err := in.recordTipCreateGap(t.Context()); err != nil {
+				t.Fatalf("record the gap of a durable created at the tip: %v", err)
+			}
+		}},
+		{"an outage past the stream's MaxAge", 1, func(t *testing.T, r *WindowReconcile, feed *windowTestFeed) {
+			feed.consumer.AckFloor, feed.consumer.Pending = 0, 1
+			if _, err := r.pool.Exec(t.Context(), `update merge_window_event_stream set caught_up_at = clock_timestamp() - interval '72 hours'`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"an envelope that does not decode", 1, func(t *testing.T, r *WindowReconcile, _ *windowTestFeed) {
+			in := &Intake{pool: r.pool, windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			if in.windowUndecodable(t.Context(), "notifications.github.acme.widgets.pr.7", errors.New("not JSON")) {
+				t.Fatal("the gap of an envelope that does not decode was not recorded")
+			}
+		}},
+		{"an hour since the last complete read", 0, func(t *testing.T, r *WindowReconcile, _ *windowTestFeed) {
+			oweWindowSlowReconcile(t, t.Context(), r.pool)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			feed := caughtUpFeed()
+			r.WithEventFeed(feed)
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the cold start: %v", err)
+			}
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the pass that records the stream's state: %v", err)
+			}
+			lists := windowGitHubReadsOf(fake).lists
+			healthy := feed.consumer
+			gaps := func() (n int) {
+				if err := r.pool.QueryRow(ctx, `select count(*) from merge_window_event_gaps`).Scan(&n); err != nil {
+					t.Fatalf("count the gaps: %v", err)
+				}
+				return n
+			}
+			before := gaps()
+			row.lose(t, r, feed)
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the pass after %s: %v", row.name, err)
+			}
+			if recorded := gaps() - before; recorded != row.gaps {
+				t.Errorf("after %s the window recorded %d gaps, want %d", row.name, recorded, row.gaps)
+			}
+			feed.consumer = healthy
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the pass after that: %v", err)
+			}
+			want := lists + 1
+			if row.name == "nothing lost" {
+				want = lists
+			}
+			if got := windowGitHubReadsOf(fake).lists; got != want {
+				t.Errorf("after %s the two passes read the list %d times, want %d", row.name, got-lists, want-lists)
+			}
+		})
+	}
+}
+
+// A push to the base owes the CODEOWNERS file a read only where its body shows a commit touched a
+// path GitHub reads the file at, or says too little to tell: a forced push, a created or deleted
+// branch, no commit list, one as long as GitHub lists at most, and a commit that names no paths.
+func TestAPushOwesTheCodeOwnersFileOnlyWhereItMayHaveChangedIt(t *testing.T) {
+	t.Parallel()
+	commit := func(paths ...string) map[string]any {
+		return map[string]any{"added": []any{}, "removed": []any{}, "modified": paths}
+	}
+	for _, row := range []struct {
+		name string
+		edit func(map[string]any)
+		owes bool
+	}{
+		{"a commit elsewhere", func(map[string]any) {}, false},
+		{"a commit of .github/CODEOWNERS", func(b map[string]any) { b["commits"] = []any{commit("a.go"), commit(".github/CODEOWNERS")} }, true},
+		{"a commit of docs/CODEOWNERS", func(b map[string]any) { b["commits"] = []any{commit("docs/CODEOWNERS")} }, true},
+		{"a forced push", func(b map[string]any) { b["forced"] = true }, true},
+		{"a created branch", func(b map[string]any) { b["created"] = true }, true},
+		{"no commit", func(b map[string]any) { b["commits"] = []any{} }, true},
+		{"as many commits as GitHub lists", func(b map[string]any) {
+			commits := make([]any, windowPushCommitsWhole)
+			for i := range commits {
+				commits[i] = commit("a.go")
+			}
+			b["commits"] = commits
+		}, true},
+		{"a commit that names no paths", func(b map[string]any) { b["commits"] = []any{map[string]any{"id": "c"}} }, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := windowPushBody("base", "base-2", "a.go")
+			row.edit(body)
+			source, err := windowSourceOf([]string{"acme/widgets"}, windowBodyEnvelope(t, "d", "push.branch.main", "push", body), nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := source.p["code_owners_owed"]; got != fmt.Sprint(row.owes) {
+				t.Errorf("code_owners_owed = %q, want %t", got, row.owes)
+			}
+		})
+	}
+}

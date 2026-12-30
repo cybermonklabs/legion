@@ -1,0 +1,2070 @@
+[
+  {
+    "answer": "state",
+    "keyPath": "issues.*.phase",
+    "values": [
+      {
+        "value": "accepting",
+        "since": 193
+      },
+      {
+        "value": "admitted",
+        "since": 193
+      },
+      {
+        "value": "awaiting_person",
+        "since": 193
+      },
+      {
+        "value": "done",
+        "since": 193
+      },
+      {
+        "value": "held",
+        "since": 193
+      },
+      {
+        "value": "implementing",
+        "since": 193
+      },
+      {
+        "value": "integrating",
+        "since": 193
+      },
+      {
+        "value": "merging",
+        "since": 193
+      },
+      {
+        "value": "planning",
+        "since": 193
+      },
+      {
+        "value": "retro",
+        "since": 193
+      },
+      {
+        "value": "reviewing",
+        "since": 193
+      },
+      {
+        "value": "testing",
+        "since": 193
+      },
+      {
+        "value": "unrecorded",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.architect.state",
+    "values": [
+      {
+        "value": "failed",
+        "since": 193
+      },
+      {
+        "value": "idle",
+        "since": 193
+      },
+      {
+        "value": "launch_uncertain",
+        "since": 193
+      },
+      {
+        "value": "launching",
+        "since": 193
+      },
+      {
+        "value": "queued",
+        "since": 193
+      },
+      {
+        "value": "ready",
+        "since": 193
+      },
+      {
+        "value": "registered",
+        "since": 193
+      },
+      {
+        "value": "retired",
+        "since": 193
+      },
+      {
+        "value": "shim_connected",
+        "since": 193
+      },
+      {
+        "value": "suspended",
+        "since": 193
+      },
+      {
+        "value": "working",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.workers.*.claim.state",
+    "values": [
+      {
+        "value": "failed",
+        "since": 193
+      },
+      {
+        "value": "idle",
+        "since": 193
+      },
+      {
+        "value": "launch_uncertain",
+        "since": 193
+      },
+      {
+        "value": "launching",
+        "since": 193
+      },
+      {
+        "value": "queued",
+        "since": 193
+      },
+      {
+        "value": "ready",
+        "since": 193
+      },
+      {
+        "value": "registered",
+        "since": 193
+      },
+      {
+        "value": "retired",
+        "since": 193
+      },
+      {
+        "value": "shim_connected",
+        "since": 193
+      },
+      {
+        "value": "suspended",
+        "since": 193
+      },
+      {
+        "value": "working",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.architect.updateState",
+    "values": [
+      {
+        "value": "answered",
+        "since": 193
+      },
+      {
+        "value": "asked",
+        "since": 193
+      },
+      {
+        "value": "none",
+        "since": 193
+      },
+      {
+        "value": "open",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.workers.*.claim.updateState",
+    "values": [
+      {
+        "value": "answered",
+        "since": 193
+      },
+      {
+        "value": "asked",
+        "since": 193
+      },
+      {
+        "value": "none",
+        "since": 193
+      },
+      {
+        "value": "open",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.pullRequest.state",
+    "values": [
+      {
+        "value": "closed",
+        "since": 193
+      },
+      {
+        "value": "merged",
+        "since": 193
+      },
+      {
+        "value": "open",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.pullRequest.mergeState",
+    "values": [
+      {
+        "value": "behind",
+        "since": 193
+      },
+      {
+        "value": "blocked",
+        "since": 193
+      },
+      {
+        "value": "clean",
+        "since": 193
+      },
+      {
+        "value": "dirty",
+        "since": 193
+      },
+      {
+        "value": "draft",
+        "since": 193
+      },
+      {
+        "value": "has_hooks",
+        "since": 193
+      },
+      {
+        "value": "unknown",
+        "since": 193
+      },
+      {
+        "value": "unstable",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.mergeWait.mergeState",
+    "values": [
+      {
+        "value": "behind",
+        "since": 193
+      },
+      {
+        "value": "blocked",
+        "since": 193
+      },
+      {
+        "value": "clean",
+        "since": 193
+      },
+      {
+        "value": "dirty",
+        "since": 193
+      },
+      {
+        "value": "draft",
+        "since": 193
+      },
+      {
+        "value": "has_hooks",
+        "since": 193
+      },
+      {
+        "value": "unknown",
+        "since": 193
+      },
+      {
+        "value": "unstable",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.mergeWait.toldState",
+    "values": [
+      {
+        "value": "behind",
+        "since": 193
+      },
+      {
+        "value": "blocked",
+        "since": 193
+      },
+      {
+        "value": "clean",
+        "since": 193
+      },
+      {
+        "value": "dirty",
+        "since": 193
+      },
+      {
+        "value": "draft",
+        "since": 193
+      },
+      {
+        "value": "has_hooks",
+        "since": 193
+      },
+      {
+        "value": "unknown",
+        "since": 193
+      },
+      {
+        "value": "unstable",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.gatedSteps.*.step",
+    "values": [
+      {
+        "value": "criteria",
+        "since": 193
+      },
+      {
+        "value": "decisions",
+        "since": 193
+      },
+      {
+        "value": "spec",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.gatedSteps.*.status",
+    "values": [
+      {
+        "value": "approved",
+        "since": 193
+      },
+      {
+        "value": "changes_requested",
+        "since": 193
+      },
+      {
+        "value": "unregistered",
+        "since": 193
+      },
+      {
+        "value": "waiting",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.waitingOn.answeredBy",
+    "values": [
+      {
+        "value": "approved",
+        "since": 193
+      },
+      {
+        "value": "ask",
+        "since": 193
+      },
+      {
+        "value": "changes_requested",
+        "since": 193
+      },
+      {
+        "value": "closed",
+        "since": 193
+      },
+      {
+        "value": "declined",
+        "since": 193
+      },
+      {
+        "value": "reply",
+        "since": 193
+      },
+      {
+        "value": "retracted",
+        "since": 193
+      },
+      {
+        "value": "turn",
+        "since": 193
+      },
+      {
+        "value": "version",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.memoryGroup",
+    "values": [
+      {
+        "value": "memory",
+        "since": 193
+      },
+      {
+        "value": "none",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.memoryDrawMode",
+    "values": [
+      {
+        "value": "off",
+        "since": 193
+      },
+      {
+        "value": "on",
+        "since": 193
+      },
+      {
+        "value": "random",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "strandedClaims.*.role",
+    "values": [
+      {
+        "value": "architect",
+        "since": 193
+      },
+      {
+        "value": "implementer",
+        "since": 193
+      },
+      {
+        "value": "merger",
+        "since": 193
+      },
+      {
+        "value": "planner",
+        "since": 193
+      },
+      {
+        "value": "reviewer",
+        "since": 193
+      },
+      {
+        "value": "tester",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "strandedClaims.*.state",
+    "values": [
+      {
+        "value": "failed",
+        "since": 193
+      },
+      {
+        "value": "retired",
+        "since": 193
+      },
+      {
+        "value": "suspended",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "wakesWaiting.*.role",
+    "values": [
+      {
+        "value": "architect",
+        "since": 193
+      },
+      {
+        "value": "implementer",
+        "since": 193
+      },
+      {
+        "value": "merger",
+        "since": 193
+      },
+      {
+        "value": "planner",
+        "since": 193
+      },
+      {
+        "value": "reviewer",
+        "since": 193
+      },
+      {
+        "value": "tester",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "paused.waitsOn.*.role",
+    "values": [
+      {
+        "value": "architect",
+        "since": 193
+      },
+      {
+        "value": "implementer",
+        "since": 193
+      },
+      {
+        "value": "merger",
+        "since": 193
+      },
+      {
+        "value": "planner",
+        "since": 193
+      },
+      {
+        "value": "reviewer",
+        "since": 193
+      },
+      {
+        "value": "tester",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "controllerLocator.runtime",
+    "values": [
+      {
+        "value": "kubernetes",
+        "since": 193
+      },
+      {
+        "value": "tmux",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "capabilities.*.status",
+    "values": [
+      {
+        "value": "decided",
+        "since": 193
+      },
+      {
+        "value": "open",
+        "since": 193
+      },
+      {
+        "value": "present",
+        "since": 193
+      },
+      {
+        "value": "unchecked",
+        "since": 193
+      },
+      {
+        "value": "withheld",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "capabilities.*.source",
+    "values": [
+      {
+        "value": "boot",
+        "since": 193
+      },
+      {
+        "value": "caches",
+        "since": 213
+      },
+      {
+        "value": "configuration",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "repositories.mapped.*.cache.state",
+    "values": [
+      {
+        "value": "cloning",
+        "since": 193
+      },
+      {
+        "value": "failing",
+        "since": 193
+      },
+      {
+        "value": "ready",
+        "since": 193
+      },
+      {
+        "value": "refused",
+        "since": 193
+      },
+      {
+        "value": "starting",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "repositories.live.*.cache.state",
+    "values": [
+      {
+        "value": "cloning",
+        "since": 202
+      },
+      {
+        "value": "failing",
+        "since": 202
+      },
+      {
+        "value": "ready",
+        "since": 202
+      },
+      {
+        "value": "refused",
+        "since": 202
+      },
+      {
+        "value": "starting",
+        "since": 202
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "repositories.caches.*.state",
+    "values": [
+      {
+        "value": "cloning",
+        "since": 193
+      },
+      {
+        "value": "failing",
+        "since": 193
+      },
+      {
+        "value": "ready",
+        "since": 193
+      },
+      {
+        "value": "refused",
+        "since": 193
+      },
+      {
+        "value": "starting",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.heldFrom",
+    "values": [
+      {
+        "value": "accepting",
+        "since": 193
+      },
+      {
+        "value": "admitted",
+        "since": 193
+      },
+      {
+        "value": "awaiting_person",
+        "since": 193
+      },
+      {
+        "value": "done",
+        "since": 193
+      },
+      {
+        "value": "held",
+        "since": 193
+      },
+      {
+        "value": "implementing",
+        "since": 193
+      },
+      {
+        "value": "integrating",
+        "since": 193
+      },
+      {
+        "value": "merging",
+        "since": 193
+      },
+      {
+        "value": "planning",
+        "since": 193
+      },
+      {
+        "value": "retro",
+        "since": 193
+      },
+      {
+        "value": "reviewing",
+        "since": 193
+      },
+      {
+        "value": "testing",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.architect.failure.cause",
+    "values": [
+      {
+        "value": "died",
+        "since": 193
+      },
+      {
+        "value": "launch_refused",
+        "since": 193
+      },
+      {
+        "value": "never_registered",
+        "since": 193
+      },
+      {
+        "value": "prompt_retires_exhausted",
+        "since": 193
+      },
+      {
+        "value": "provider_error",
+        "since": 193
+      },
+      {
+        "value": "stale_plugin",
+        "since": 193
+      },
+      {
+        "value": "unrecorded",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.workers.*.claim.failure.cause",
+    "values": [
+      {
+        "value": "died",
+        "since": 193
+      },
+      {
+        "value": "launch_refused",
+        "since": 193
+      },
+      {
+        "value": "never_registered",
+        "since": 193
+      },
+      {
+        "value": "prompt_retires_exhausted",
+        "since": 193
+      },
+      {
+        "value": "provider_error",
+        "since": 193
+      },
+      {
+        "value": "stale_plugin",
+        "since": 193
+      },
+      {
+        "value": "unrecorded",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.architect.pendingCause",
+    "values": [
+      {
+        "value": "died",
+        "since": 193
+      },
+      {
+        "value": "launch_refused",
+        "since": 193
+      },
+      {
+        "value": "never_registered",
+        "since": 193
+      },
+      {
+        "value": "prompt_retires_exhausted",
+        "since": 193
+      },
+      {
+        "value": "provider_error",
+        "since": 193
+      },
+      {
+        "value": "stale_plugin",
+        "since": 193
+      },
+      {
+        "value": "unrecorded",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.workers.*.claim.pendingCause",
+    "values": [
+      {
+        "value": "died",
+        "since": 193
+      },
+      {
+        "value": "launch_refused",
+        "since": 193
+      },
+      {
+        "value": "never_registered",
+        "since": 193
+      },
+      {
+        "value": "prompt_retires_exhausted",
+        "since": 193
+      },
+      {
+        "value": "provider_error",
+        "since": 193
+      },
+      {
+        "value": "stale_plugin",
+        "since": 193
+      },
+      {
+        "value": "unrecorded",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.architect.pendingTask.phase",
+    "values": [
+      {
+        "value": "accepting",
+        "since": 193
+      },
+      {
+        "value": "admitted",
+        "since": 193
+      },
+      {
+        "value": "awaiting_person",
+        "since": 193
+      },
+      {
+        "value": "done",
+        "since": 193
+      },
+      {
+        "value": "held",
+        "since": 193
+      },
+      {
+        "value": "implementing",
+        "since": 193
+      },
+      {
+        "value": "integrating",
+        "since": 193
+      },
+      {
+        "value": "merging",
+        "since": 193
+      },
+      {
+        "value": "planning",
+        "since": 193
+      },
+      {
+        "value": "retro",
+        "since": 193
+      },
+      {
+        "value": "reviewing",
+        "since": 193
+      },
+      {
+        "value": "testing",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.workers.*.claim.pendingTask.phase",
+    "values": [
+      {
+        "value": "accepting",
+        "since": 193
+      },
+      {
+        "value": "admitted",
+        "since": 193
+      },
+      {
+        "value": "awaiting_person",
+        "since": 193
+      },
+      {
+        "value": "done",
+        "since": 193
+      },
+      {
+        "value": "held",
+        "since": 193
+      },
+      {
+        "value": "implementing",
+        "since": 193
+      },
+      {
+        "value": "integrating",
+        "since": 193
+      },
+      {
+        "value": "merging",
+        "since": 193
+      },
+      {
+        "value": "planning",
+        "since": 193
+      },
+      {
+        "value": "retro",
+        "since": 193
+      },
+      {
+        "value": "reviewing",
+        "since": 193
+      },
+      {
+        "value": "testing",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.waitingLine.part",
+    "values": [
+      {
+        "value": "returned",
+        "since": 193
+      },
+      {
+        "value": "starting",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.waitingLine.kind",
+    "values": [
+      {
+        "value": "answered",
+        "since": 193
+      },
+      {
+        "value": "first_phase",
+        "since": 193
+      },
+      {
+        "value": "queued_root",
+        "since": 193
+      },
+      {
+        "value": "returning",
+        "since": 193
+      },
+      {
+        "value": "waiting_on_issue",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.why.state",
+    "values": [
+      {
+        "value": "blocked",
+        "since": 193
+      },
+      {
+        "value": "claim_stopped",
+        "since": 193
+      },
+      {
+        "value": "unlisted",
+        "since": 193
+      },
+      {
+        "value": "waiting",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.architectStalls.*",
+    "values": [
+      {
+        "value": "claim-unreachable",
+        "since": 193
+      },
+      {
+        "value": "slow-before-gate",
+        "since": 193
+      },
+      {
+        "value": "took-nothing",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "admission.held.*.reason",
+    "values": [
+      {
+        "value": "accepted_ancestor",
+        "since": 193
+      },
+      {
+        "value": "ancestry",
+        "since": 193
+      },
+      {
+        "value": "at_work",
+        "since": 193
+      },
+      {
+        "value": "children_before_retro",
+        "since": 219
+      },
+      {
+        "value": "children_first",
+        "since": 193
+      },
+      {
+        "value": "design_gate",
+        "since": 193
+      },
+      {
+        "value": "dispatch_blocker",
+        "since": 193
+      },
+      {
+        "value": "label_off",
+        "since": 193
+      },
+      {
+        "value": "root_awaiting_person",
+        "since": 193
+      },
+      {
+        "value": "task_stopped",
+        "since": 219
+      },
+      {
+        "value": "tree_closed",
+        "since": 193
+      },
+      {
+        "value": "tree_parked",
+        "since": 193
+      },
+      {
+        "value": "unclassified",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "issues.*.holdReason",
+    "values": [
+      {
+        "value": "children",
+        "since": 219
+      },
+      {
+        "value": "escalated",
+        "since": 193
+      },
+      {
+        "value": "task-stopped",
+        "since": 219
+      }
+    ]
+  },
+  {
+    "answer": "state",
+    "keyPath": "intakeGiveUps.newest.*.reason",
+    "values": [
+      {
+        "value": "bound",
+        "since": 228
+      },
+      {
+        "value": "consumer moved past",
+        "since": 228
+      },
+      {
+        "value": "did not end",
+        "since": 228
+      },
+      {
+        "value": "retention",
+        "since": 228
+      },
+      {
+        "value": "undecodable",
+        "since": 228
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "phase",
+    "values": [
+      {
+        "value": "accepting",
+        "since": 193
+      },
+      {
+        "value": "admitted",
+        "since": 193
+      },
+      {
+        "value": "awaiting_person",
+        "since": 193
+      },
+      {
+        "value": "done",
+        "since": 193
+      },
+      {
+        "value": "held",
+        "since": 193
+      },
+      {
+        "value": "implementing",
+        "since": 193
+      },
+      {
+        "value": "integrating",
+        "since": 193
+      },
+      {
+        "value": "merging",
+        "since": 193
+      },
+      {
+        "value": "planning",
+        "since": 193
+      },
+      {
+        "value": "retro",
+        "since": 193
+      },
+      {
+        "value": "reviewing",
+        "since": 193
+      },
+      {
+        "value": "testing",
+        "since": 193
+      },
+      {
+        "value": "unrecorded",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "architect.state",
+    "values": [
+      {
+        "value": "failed",
+        "since": 193
+      },
+      {
+        "value": "idle",
+        "since": 193
+      },
+      {
+        "value": "launch_uncertain",
+        "since": 193
+      },
+      {
+        "value": "launching",
+        "since": 193
+      },
+      {
+        "value": "queued",
+        "since": 193
+      },
+      {
+        "value": "ready",
+        "since": 193
+      },
+      {
+        "value": "registered",
+        "since": 193
+      },
+      {
+        "value": "retired",
+        "since": 193
+      },
+      {
+        "value": "shim_connected",
+        "since": 193
+      },
+      {
+        "value": "suspended",
+        "since": 193
+      },
+      {
+        "value": "working",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "workers.*.claim.state",
+    "values": [
+      {
+        "value": "failed",
+        "since": 193
+      },
+      {
+        "value": "idle",
+        "since": 193
+      },
+      {
+        "value": "launch_uncertain",
+        "since": 193
+      },
+      {
+        "value": "launching",
+        "since": 193
+      },
+      {
+        "value": "queued",
+        "since": 193
+      },
+      {
+        "value": "ready",
+        "since": 193
+      },
+      {
+        "value": "registered",
+        "since": 193
+      },
+      {
+        "value": "retired",
+        "since": 193
+      },
+      {
+        "value": "shim_connected",
+        "since": 193
+      },
+      {
+        "value": "suspended",
+        "since": 193
+      },
+      {
+        "value": "working",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "architect.updateState",
+    "values": [
+      {
+        "value": "answered",
+        "since": 193
+      },
+      {
+        "value": "asked",
+        "since": 193
+      },
+      {
+        "value": "none",
+        "since": 193
+      },
+      {
+        "value": "open",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "workers.*.claim.updateState",
+    "values": [
+      {
+        "value": "answered",
+        "since": 193
+      },
+      {
+        "value": "asked",
+        "since": 193
+      },
+      {
+        "value": "none",
+        "since": 193
+      },
+      {
+        "value": "open",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "pullRequest.state",
+    "values": [
+      {
+        "value": "closed",
+        "since": 193
+      },
+      {
+        "value": "merged",
+        "since": 193
+      },
+      {
+        "value": "open",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "pullRequest.mergeState",
+    "values": [
+      {
+        "value": "behind",
+        "since": 193
+      },
+      {
+        "value": "blocked",
+        "since": 193
+      },
+      {
+        "value": "clean",
+        "since": 193
+      },
+      {
+        "value": "dirty",
+        "since": 193
+      },
+      {
+        "value": "draft",
+        "since": 193
+      },
+      {
+        "value": "has_hooks",
+        "since": 193
+      },
+      {
+        "value": "unknown",
+        "since": 193
+      },
+      {
+        "value": "unstable",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "mergeWait.mergeState",
+    "values": [
+      {
+        "value": "behind",
+        "since": 193
+      },
+      {
+        "value": "blocked",
+        "since": 193
+      },
+      {
+        "value": "clean",
+        "since": 193
+      },
+      {
+        "value": "dirty",
+        "since": 193
+      },
+      {
+        "value": "draft",
+        "since": 193
+      },
+      {
+        "value": "has_hooks",
+        "since": 193
+      },
+      {
+        "value": "unknown",
+        "since": 193
+      },
+      {
+        "value": "unstable",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "mergeWait.toldState",
+    "values": [
+      {
+        "value": "behind",
+        "since": 193
+      },
+      {
+        "value": "blocked",
+        "since": 193
+      },
+      {
+        "value": "clean",
+        "since": 193
+      },
+      {
+        "value": "dirty",
+        "since": 193
+      },
+      {
+        "value": "draft",
+        "since": 193
+      },
+      {
+        "value": "has_hooks",
+        "since": 193
+      },
+      {
+        "value": "unknown",
+        "since": 193
+      },
+      {
+        "value": "unstable",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "gatedSteps.*.step",
+    "values": [
+      {
+        "value": "criteria",
+        "since": 193
+      },
+      {
+        "value": "decisions",
+        "since": 193
+      },
+      {
+        "value": "spec",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "gatedSteps.*.status",
+    "values": [
+      {
+        "value": "approved",
+        "since": 193
+      },
+      {
+        "value": "changes_requested",
+        "since": 193
+      },
+      {
+        "value": "unregistered",
+        "since": 193
+      },
+      {
+        "value": "waiting",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "waitingOn.answeredBy",
+    "values": [
+      {
+        "value": "approved",
+        "since": 193
+      },
+      {
+        "value": "ask",
+        "since": 193
+      },
+      {
+        "value": "changes_requested",
+        "since": 193
+      },
+      {
+        "value": "closed",
+        "since": 193
+      },
+      {
+        "value": "declined",
+        "since": 193
+      },
+      {
+        "value": "reply",
+        "since": 193
+      },
+      {
+        "value": "retracted",
+        "since": 193
+      },
+      {
+        "value": "turn",
+        "since": 193
+      },
+      {
+        "value": "version",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "memoryGroup",
+    "values": [
+      {
+        "value": "memory",
+        "since": 193
+      },
+      {
+        "value": "none",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "memoryDrawMode",
+    "values": [
+      {
+        "value": "off",
+        "since": 193
+      },
+      {
+        "value": "on",
+        "since": 193
+      },
+      {
+        "value": "random",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "heldFrom",
+    "values": [
+      {
+        "value": "accepting",
+        "since": 193
+      },
+      {
+        "value": "admitted",
+        "since": 193
+      },
+      {
+        "value": "awaiting_person",
+        "since": 193
+      },
+      {
+        "value": "done",
+        "since": 193
+      },
+      {
+        "value": "held",
+        "since": 193
+      },
+      {
+        "value": "implementing",
+        "since": 193
+      },
+      {
+        "value": "integrating",
+        "since": 193
+      },
+      {
+        "value": "merging",
+        "since": 193
+      },
+      {
+        "value": "planning",
+        "since": 193
+      },
+      {
+        "value": "retro",
+        "since": 193
+      },
+      {
+        "value": "reviewing",
+        "since": 193
+      },
+      {
+        "value": "testing",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "architect.failure.cause",
+    "values": [
+      {
+        "value": "died",
+        "since": 193
+      },
+      {
+        "value": "launch_refused",
+        "since": 193
+      },
+      {
+        "value": "never_registered",
+        "since": 193
+      },
+      {
+        "value": "prompt_retires_exhausted",
+        "since": 193
+      },
+      {
+        "value": "provider_error",
+        "since": 193
+      },
+      {
+        "value": "stale_plugin",
+        "since": 193
+      },
+      {
+        "value": "unrecorded",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "workers.*.claim.failure.cause",
+    "values": [
+      {
+        "value": "died",
+        "since": 193
+      },
+      {
+        "value": "launch_refused",
+        "since": 193
+      },
+      {
+        "value": "never_registered",
+        "since": 193
+      },
+      {
+        "value": "prompt_retires_exhausted",
+        "since": 193
+      },
+      {
+        "value": "provider_error",
+        "since": 193
+      },
+      {
+        "value": "stale_plugin",
+        "since": 193
+      },
+      {
+        "value": "unrecorded",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "architect.pendingCause",
+    "values": [
+      {
+        "value": "died",
+        "since": 193
+      },
+      {
+        "value": "launch_refused",
+        "since": 193
+      },
+      {
+        "value": "never_registered",
+        "since": 193
+      },
+      {
+        "value": "prompt_retires_exhausted",
+        "since": 193
+      },
+      {
+        "value": "provider_error",
+        "since": 193
+      },
+      {
+        "value": "stale_plugin",
+        "since": 193
+      },
+      {
+        "value": "unrecorded",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "workers.*.claim.pendingCause",
+    "values": [
+      {
+        "value": "died",
+        "since": 193
+      },
+      {
+        "value": "launch_refused",
+        "since": 193
+      },
+      {
+        "value": "never_registered",
+        "since": 193
+      },
+      {
+        "value": "prompt_retires_exhausted",
+        "since": 193
+      },
+      {
+        "value": "provider_error",
+        "since": 193
+      },
+      {
+        "value": "stale_plugin",
+        "since": 193
+      },
+      {
+        "value": "unrecorded",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "architect.pendingTask.phase",
+    "values": [
+      {
+        "value": "accepting",
+        "since": 193
+      },
+      {
+        "value": "admitted",
+        "since": 193
+      },
+      {
+        "value": "awaiting_person",
+        "since": 193
+      },
+      {
+        "value": "done",
+        "since": 193
+      },
+      {
+        "value": "held",
+        "since": 193
+      },
+      {
+        "value": "implementing",
+        "since": 193
+      },
+      {
+        "value": "integrating",
+        "since": 193
+      },
+      {
+        "value": "merging",
+        "since": 193
+      },
+      {
+        "value": "planning",
+        "since": 193
+      },
+      {
+        "value": "retro",
+        "since": 193
+      },
+      {
+        "value": "reviewing",
+        "since": 193
+      },
+      {
+        "value": "testing",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "workers.*.claim.pendingTask.phase",
+    "values": [
+      {
+        "value": "accepting",
+        "since": 193
+      },
+      {
+        "value": "admitted",
+        "since": 193
+      },
+      {
+        "value": "awaiting_person",
+        "since": 193
+      },
+      {
+        "value": "done",
+        "since": 193
+      },
+      {
+        "value": "held",
+        "since": 193
+      },
+      {
+        "value": "implementing",
+        "since": 193
+      },
+      {
+        "value": "integrating",
+        "since": 193
+      },
+      {
+        "value": "merging",
+        "since": 193
+      },
+      {
+        "value": "planning",
+        "since": 193
+      },
+      {
+        "value": "retro",
+        "since": 193
+      },
+      {
+        "value": "reviewing",
+        "since": 193
+      },
+      {
+        "value": "testing",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "waitingLine.part",
+    "values": [
+      {
+        "value": "returned",
+        "since": 193
+      },
+      {
+        "value": "starting",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "waitingLine.kind",
+    "values": [
+      {
+        "value": "answered",
+        "since": 193
+      },
+      {
+        "value": "first_phase",
+        "since": 193
+      },
+      {
+        "value": "queued_root",
+        "since": 193
+      },
+      {
+        "value": "returning",
+        "since": 193
+      },
+      {
+        "value": "waiting_on_issue",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "why.state",
+    "values": [
+      {
+        "value": "blocked",
+        "since": 193
+      },
+      {
+        "value": "claim_stopped",
+        "since": 193
+      },
+      {
+        "value": "unlisted",
+        "since": 193
+      },
+      {
+        "value": "waiting",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "architectStalls.*",
+    "values": [
+      {
+        "value": "claim-unreachable",
+        "since": 193
+      },
+      {
+        "value": "slow-before-gate",
+        "since": 193
+      },
+      {
+        "value": "took-nothing",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "issue-record",
+    "keyPath": "holdReason",
+    "values": [
+      {
+        "value": "children",
+        "since": 219
+      },
+      {
+        "value": "escalated",
+        "since": 193
+      },
+      {
+        "value": "task-stopped",
+        "since": 219
+      }
+    ]
+  },
+  {
+    "answer": "register",
+    "keyPath": "role",
+    "values": [
+      {
+        "value": "architect",
+        "since": 193
+      },
+      {
+        "value": "implementer",
+        "since": 193
+      },
+      {
+        "value": "merger",
+        "since": 193
+      },
+      {
+        "value": "planner",
+        "since": 193
+      },
+      {
+        "value": "reviewer",
+        "since": 193
+      },
+      {
+        "value": "tester",
+        "since": 193
+      }
+    ]
+  },
+  {
+    "answer": "intake-replay",
+    "keyPath": "replayed.*.outcome",
+    "values": [
+      {
+        "value": "already applied",
+        "since": 228
+      },
+      {
+        "value": "applied",
+        "since": 228
+      },
+      {
+        "value": "failed",
+        "since": 228
+      },
+      {
+        "value": "no fact",
+        "since": 228
+      }
+    ]
+  }
+]

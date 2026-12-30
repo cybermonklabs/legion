@@ -1,0 +1,123 @@
+diff --git a/packages/daemon/internal/daemon/idle_release_just_released_test.go b/packages/daemon/internal/daemon/idle_release_just_released_test.go
+--- a/packages/daemon/internal/daemon/idle_release_just_released_test.go
++++ b/packages/daemon/internal/daemon/idle_release_just_released_test.go
+@@ -166,6 +166,8 @@ func idleRigOutboxWakesJustReleased(t *testing.T, rig *idleWakeRig) {
+ 	idleRigEventually(t, idleRigRecordWait, "the daemon's stop of "+issue.key+"'s session "+session, func() bool {
+ 		return rig.logged(idleRigStopLine, map[string]string{"session": session}) >= 1
+ 	})
++
++	prepareHookCompat(t, rig, issue, session)
+ 
+ 	// 2. The woken process will hold before Envoy, and the two rows are written through the
+ 	//    record store the daemon writes them through, each for the issue's implementer, the role
+@@ -193,6 +195,7 @@ func idleRigOutboxWakesJustReleased(t *testing.T, rig *idleWakeRig) {
+ 		}
+ 		return left == 0
+ 	})
++	requireHookCompatStatus(t, rig, issue)
+ 	rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true})
+ 
+ 	// 4. The pod comes back once. The first row's wake is the one resume: a later attempt of
+diff --git a/packages/daemon/internal/daemon/hook_listener_compat_test.go b/packages/daemon/internal/daemon/hook_listener_compat_test.go
+new file mode 100644
+--- /dev/null
++++ b/packages/daemon/internal/daemon/hook_listener_compat_test.go
+@@ -0,0 +1,98 @@
++package daemon
++
++import (
++	"bytes"
++	"encoding/json"
++	"net/http"
++	"os"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/sjawhar/legion/daemon/internal/notify"
++)
++
++// Use the stopped session's identity without restoring its live registration.
++func prepareHookCompat(t *testing.T, rig *idleWakeRig, issue idleRigIssue, session string) {
++	t.Helper()
++	if os.Getenv("LEGION_TEST_HOOK_COMPAT_CASE") != "keep-with-stopped-agent" {
++		return
++	}
++	put := func(path string, fields map[string]any) {
++		t.Helper()
++		data, err := json.Marshal(fields)
++		if err != nil {
++			t.Fatal(err)
++		}
++		req, err := http.NewRequest(http.MethodPut, rig.listener.url+path, bytes.NewReader(data))
++		if err != nil {
++			t.Fatal(err)
++		}
++		req.Header.Set("Content-Type", "application/json")
++		if status, body := rig.listener.answer(req); status != http.StatusOK {
++			t.Fatalf("PUT %s: HTTP %d: %s", path, status, body)
++		}
++	}
++	now := time.Now().UTC().Format(time.RFC3339)
++	role := string(rig.token(issue))
++	put("/v1/legion/projects/"+rig.project, map[string]any{"answering": true, "updated_at": now})
++	path := "/v1/legion/agents/sessions/" + session
++	put(path, map[string]any{
++		"session_id": session, "legion_project": rig.project, "issue": issue.key,
++		"role": string(issue.role), "role_token": role,
++		"title": "Stopped proof agent", "harness": "omp", "started_at": now,
++	})
++	request, err := http.NewRequest(http.MethodGet, rig.listener.url+path, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	status, body := rig.listener.answer(request)
++	var answer struct {
++		SessionID string `json:"session_id"`
++		RoleToken string `json:"role_token"`
++		Live      *bool  `json:"live"`
++		Answering bool   `json:"answering"`
++	}
++	if status != http.StatusOK || json.Unmarshal([]byte(body), &answer) != nil ||
++		answer.SessionID != session || answer.RoleToken != role || answer.Live == nil || *answer.Live || !answer.Answering {
++		t.Fatalf("GET %s: expected a matching stopped agent and answering project, got HTTP %d: %s", path, status, body)
++	}
++	t.Logf("stopped agent registry read: session=%s role_token=%s live=%t answering=%t", answer.SessionID, answer.RoleToken, *answer.Live, answer.Answering)
++}
++
++// The rig still holds the woken agent before it can register or claim this role. Read the
++// listener's responses to the daemon's own hook publishes, not replies to test requests.
++func requireHookCompatStatus(t *testing.T, rig *idleWakeRig, issue idleRigIssue) {
++	t.Helper()
++	want, outcome := http.StatusAccepted, "accepted"
++	switch mode := os.Getenv("LEGION_TEST_HOOK_COMPAT_CASE"); mode {
++	case "keep", "keep-with-stopped-agent":
++	case "refuse":
++		want, outcome = http.StatusNotFound, "role_no_source_session"
++	default:
++		t.Fatalf("invalid historical daemon proof case %q", mode)
++	}
++	var statuses []int
++	topic := notify.RoleTopicPrefix + string(rig.token(issue))
++	for line := range strings.SplitSeq(rig.listener.log(), "\n") {
++		var record struct {
++			Message       string `json:"msg"`
++			Topic         string `json:"topic"`
++			SourceSession string `json:"source_session"`
++			Status        int    `json:"status"`
++			Outcome       string `json:"outcome"`
++		}
++		if json.Unmarshal([]byte(line), &record) != nil || record.Message != "listener publish" ||
++			record.Topic != topic || record.SourceSession != "" {
++			continue
++		}
++		if record.Status != want || record.Outcome != outcome {
++			t.Fatalf("historical daemon hook reply: HTTP %d (%s), want %d (%s)", record.Status, record.Outcome, want, outcome)
++		}
++		statuses = append(statuses, record.Status)
++	}
++	if len(statuses) != 2 {
++		t.Fatalf("historical daemon hook replies: %v, want [%d %d]", statuses, want, want)
++	}
++	t.Logf("historical daemon hook replies: %v (%s, no source session)", statuses, outcome)
++}

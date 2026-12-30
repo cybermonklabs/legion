@@ -1,0 +1,5 @@
+0 -> pipe:[2915545]
+1 -> pipe:[2915546]
+2 -> /work/r/cases/non-listen-connected/owned-stderr.log
+4 -> socket:[2922567]
+5 -> socket:[2922568]

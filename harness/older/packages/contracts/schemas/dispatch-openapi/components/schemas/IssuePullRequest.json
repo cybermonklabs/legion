@@ -1,0 +1,28 @@
+{
+  "properties": {
+    "number": {
+      "type": "integer"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "open",
+        "merged",
+        "closed"
+      ],
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "number",
+    "state",
+    "url"
+  ],
+  "type": "object"
+}

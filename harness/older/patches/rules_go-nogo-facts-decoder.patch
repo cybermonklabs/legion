@@ -1,0 +1,25 @@
+--- a/go/tools/builders/nogo_main.go	2026-12-17 06:11:59.880383950 +0000
++++ b/go/tools/builders/nogo_main.go	2026-12-17 06:12:00.462746004 +0000
+@@ -544,7 +544,7 @@
+ 	}
+ 	pkg.types, pkg.typesInfo = types, info
+ 
+-	pkg.facts, err = facts.NewDecoder(pkg.types).Decode(imp.readFacts)
++	pkg.facts, err = facts.NewDecoder(pkg.types, imp.cachedPackage).Decode(imp.readFacts)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("internal error decoding facts: %v", err)
+ 	}
+@@ -767,6 +767,13 @@
+ 	return gcexportdata.Read(r, i.fset, i.packageCache, path)
+ }
+ 
++// cachedPackage returns the already-imported package with the given path, or
++// nil. The package cache holds every package (perhaps indirect) that may own an
++// object facts are attached to, which is the lookup facts.NewDecoder needs.
++func (i *importer) cachedPackage(path string) *types.Package {
++	return i.packageCache[path]
++}
++
+ func (i *importer) readFacts(pkgPath string) ([]byte, error) {
+ 	facts := i.factMap[pkgPath]
+ 	if facts == "" {

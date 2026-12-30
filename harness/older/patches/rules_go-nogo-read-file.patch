@@ -1,0 +1,47 @@
+index a801efb..ad00f83 100644
+--- a/go/tools/builders/nogo_main.go
++++ b/go/tools/builders/nogo_main.go
+@@ -334,6 +334,27 @@ func checkPackage(analyzers []*analysis.Analyzer, packagePath, goVersion string,
+ 	return diagnostics, pkg, err
+ }
+ 
++// passFile is whether filename is a file of pass: one of its OtherFiles or IgnoredFiles, or the
++// name of one of its Files.
++func passFile(pass *analysis.Pass, filename string) bool {
++	for _, name := range pass.OtherFiles {
++		if name == filename {
++			return true
++		}
++	}
++	for _, name := range pass.IgnoredFiles {
++		if name == filename {
++			return true
++		}
++	}
++	for _, f := range pass.Files {
++		if pass.Fset.File(f.FileStart).Name() == filename {
++			return true
++		}
++	}
++	return false
++}
++
+ type Range struct {
+ 	from token.Position
+ 	to   int
+@@ -466,6 +487,15 @@ func (act *action) execOnce() {
+ 		AllObjectFacts:    func() []analysis.ObjectFact { return act.pkg.facts.AllObjectFacts(factFilter) },
+ 		TypesSizes:        typesSizes,
+ 	}
++	// What go vet's unitchecker gives an analyzer: a read of a file of the pass, one of Files,
++	// OtherFiles or IgnoredFiles, and of no other. Without it an analyzer that reads a file the
++	// build leaves out, or the text of a compiled one, calls a nil function.
++	pass.ReadFile = func(filename string) ([]byte, error) {
++		if !passFile(pass, filename) {
++			return nil, fmt.Errorf("Pass.ReadFile: %s is not among OtherFiles, IgnoredFiles, or names of Files", filename)
++		}
++		return os.ReadFile(filename)
++	}
+ 	act.pass = pass
+ 
+ 	var err error

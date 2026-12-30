@@ -1,0 +1,33 @@
+package pmdoctest
+
+import (
+	"encoding/json"
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+const (
+	MarkdownAnswersSchemaVersion   = 11
+	MarkdownAnswersSchemaCreatable = 8
+)
+
+func BlockPointerSchema(claimAttributes pmdoc.BlockAttributes) pmdoc.BlockSchema {
+	var schema pmdoc.BlockSchema
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
+		panic("pmdoctest: decode the block schema: " + err.Error())
+	}
+	if claimAttributes == nil {
+		claimAttributes = pmdoc.BlockAttributes{{
+			Name:                 "serves",
+			BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeBlockList, Targets: []string{"requirement"}},
+		}}
+	}
+	schema.Types = slices.DeleteFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool {
+		return typ.Name == "claim"
+	})
+	schema.Types = append(schema.Types,
+		pmdoc.BlockTypeSchema{Name: "claim", Content: pmdoc.BlockContentParagraphs, Render: "host", Attributes: claimAttributes},
+	)
+	return schema
+}

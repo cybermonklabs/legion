@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "pmdoctest",
+    srcs = [
+        "lone_cr.go",
+        "pmdoctest.go",
+        "pmdoctest_testhooks.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/pmdoc"],
+)

@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cached": {
+      "type": "boolean"
+    },
+    "cases": {
+      "items": {
+        "$ref": "#/components/schemas/BuildTestCase"
+      },
+      "type": "array"
+    },
+    "external": {
+      "type": "boolean"
+    },
+    "failure": {
+      "type": "string"
+    },
+    "members": {
+      "items": {
+        "$ref": "#/components/schemas/BuildReportMember"
+      },
+      "type": "array"
+    },
+    "missing_output": {
+      "type": "boolean"
+    },
+    "result": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    }
+  },
+  "required": ["target", "result", "cached", "external", "cases", "members"],
+  "type": "object"
+}
