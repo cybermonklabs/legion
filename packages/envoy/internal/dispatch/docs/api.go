@@ -33,7 +33,7 @@ type API interface {
 	SetFormGate(gate FormGate)
 	SettleIssueDocuments(ctx context.Context, issueKey string) error
 	WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error
-	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string) error
+	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error
 	ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error)
 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
 	LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error)
