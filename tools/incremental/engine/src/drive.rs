@@ -63,13 +63,17 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// answer of a look that served on ([`Engine::confirm_looks`]), and once where a unit of the pass may have got "nothing" for a
 /// path that goes up out of a directory that the pass made later ([`Engine::went_up_early`]); where that comes again, the run
 /// ends as one that read too early, and the host runs again. A unit that ran or was restored in an earlier pass and is kept in
-/// a later one is told as in the earlier one.
+/// a later one is told as in the earlier one. For a host that looks back ([`Engine::look_back`]) all is decided once more, once,
+/// where somebody wrote unsaid, and a unit that ran starts again only where an output that it read is another one now.
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     let (mut before, mut went_up, mut looked_again) = (BTreeMap::new(), false, false);
+    // How each unit ended that failed in an earlier pass of this run.
+    let mut failed: BTreeMap<String, End> = BTreeMap::new();
+    engine.begin_run();
     let ends = loop {
         engine.begin_pass();
         let number = engine.store().withdrawn()?.number;
-        let mut ends = Drive::new(engine, wanted, jobs).settle().inspect_err(|_| {
+        let mut ends = Drive::new(engine, wanted, jobs, &failed).settle().inspect_err(|_| {
             // What ended has a result, whatever went wrong after it.
             let _ = engine.rescue();
         })?;
@@ -120,6 +124,8 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
                 Some(_) => {}
             }
         }
+        let of_failed = ends.iter().filter(|(_, end)| matches!(end, End::Failed(..)));
+        failed.extend(of_failed.map(|(unit, end)| (unit.clone(), end.clone())));
         // A pass that ends early has no end for the units that it did not come to: what an earlier one did with them stays.
         before.extend(ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..) | End::Restored(_))));
     };
@@ -339,6 +345,8 @@ struct Settled {
 struct Drive<'a, 'b> {
     engine: &'a mut Engine<'b>,
     wanted: &'a [String],
+    /// How each unit ended that failed in an earlier pass of this run.
+    failed: &'a BTreeMap<String, End>,
     jobs: usize,
     plan: Plan,
     /// The units of the project, as `plan` got them.
@@ -376,10 +384,11 @@ const ASKS_AGAIN: Duration = Duration::from_millis(500);
 const PORTION: usize = 256;
 
 impl<'a, 'b> Drive<'a, 'b> {
-    fn new(engine: &'a mut Engine<'b>, wanted: &'a [String], jobs: usize) -> Self {
+    fn new(engine: &'a mut Engine<'b>, wanted: &'a [String], jobs: usize, failed: &'a BTreeMap<String, End>) -> Self {
         Self {
             engine,
             wanted,
+            failed,
             jobs: jobs.max(1),
             plan: Plan::default(),
             listed: None,
@@ -645,6 +654,10 @@ impl<'a, 'b> Drive<'a, 'b> {
                 self.twice.insert(unit.unit.clone());
             }
             let (kept, what) = match verdict {
+                Verdict::Run(_) if self.engine.stays_failed(&unit.unit) && self.failed.contains_key(&unit.unit) => {
+                    self.end(&unit, self.failed[&unit.unit].clone())?;
+                    continue;
+                }
                 Verdict::Run(why) => {
                     self.queue.push((unit, why));
                     continue;
