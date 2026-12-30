@@ -557,7 +557,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	running := c.Locator != nil && c.ProcessEndedAt().IsZero()
 	readyProcess := running && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
 	sessionOwed := readyProcess && launch.Session == ""
-	if c.Pending != nil && !adoptQueued {
+	if c.Pending != nil && !adoptQueued && !(c.Pending.Relaunch() && c.Pending.TaskLaunch == nil && readyProcess && launch.ProcessGeneration != 0) {
 		if c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch.TaskLaunch {
 			if !sessionOwed && (running || launch.ProcessGeneration != 0) {
 				return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
