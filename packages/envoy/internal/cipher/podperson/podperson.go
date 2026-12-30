@@ -357,17 +357,25 @@ func reviewPod(ctx context.Context, cluster Cluster, audiences []string, token s
 	return held, review.PodName, nil
 }
 
-type establishedKey struct{}
-
-// WithEstablishedConnection marks a request on a connection whose CONNECT proved its Pod's token.
-func WithEstablishedConnection(ctx context.Context) context.Context {
-	return context.WithValue(ctx, establishedKey{}, true)
+// ProvedPod is the Pod whose projected token the CONNECT of a proxy connection verified.
+type ProvedPod struct {
+	Issuer, Subject, Namespace, Name, UID string
 }
 
-// EstablishedConnection reports whether ctx is a request on a connection whose CONNECT proved its Pod's token.
-func EstablishedConnection(ctx context.Context) bool {
-	established, _ := ctx.Value(establishedKey{}).(bool)
-	return established
+type provedPodKey struct{}
+
+// WithProvedPod marks ctx as a request on a connection whose CONNECT verified pod's token; a pod with no UID marks nothing.
+func WithProvedPod(ctx context.Context, pod ProvedPod) context.Context {
+	if pod.UID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, provedPodKey{}, pod)
+}
+
+// ProvedPodOf returns the Pod the CONNECT of ctx's connection verified, and false outside such a connection.
+func ProvedPodOf(ctx context.Context) (ProvedPod, bool) {
+	pod, ok := ctx.Value(provedPodKey{}).(ProvedPod)
+	return pod, ok
 }
 
 // BoundManagedRecipient rechecks held against its live Pod with the broker's own reader and no token.
