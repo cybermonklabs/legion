@@ -365,6 +365,27 @@ test("the call counts read as unknown under their one reason, calls_unknown", as
   );
 });
 
+test("a null per_proof.proofs reads as unknown under work_ms_reason and usd_reason, and fails without them", async () => {
+  const unread = "the merges were not read";
+  const perProof = (reason: string | null) => (answer: Json) =>
+    withMember(answer, "per_proof", {
+      work_ms: null,
+      work_ms_reason: reason,
+      usd: null,
+      usd_reason: reason,
+      proofs: null,
+    });
+  const spoken = await report({ item: perProof(unread) });
+  expect(spoken.report).toContain(
+    `UNKNOWN      per_proof.proofs: the API holds no number here (${unread})`
+  );
+  const silent = await report({ item: perProof(null) });
+  expect(silent.ok).toBe(false);
+  expect(silent.report).toContain(
+    "DIFFERENT    per_proof.proofs: the API answers null and sends no reason beside it"
+  );
+});
+
 test("the page's numbers can come from an oracle that is not the page route", async () => {
   const fake = startFake();
   let reads = 0;

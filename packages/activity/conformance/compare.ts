@@ -92,11 +92,22 @@ interface Walk {
 const countedKinds: readonly Kind[] = ["number", "duration", "usd", "timestamp"];
 
 /**
+ * Reasons the design writes in another member of the same object: the call counts are null
+ * together under `calls_unknown` (bound `together`), and `work_ms_reason` and `usd_reason` also give
+ * the reason for a null `per_proof.proofs` (agent guide, "Unknown numbers").
+ */
+function sharedReasons(parentPointer: string, name: string): string[] {
+  if (["model_calls", "unpriced", "uncosted"].includes(name)) return ["calls_unknown"];
+  if (parentPointer === "/per_proof" && name === "proofs") return ["work_ms_reason", "usd_reason"];
+  return [];
+}
+
+/**
  * The reason the answer sends beside the member at `pointer`: `<name>_unknown` or `<name>_reason`
- * in the same object, that object's own `reason` where the whole part is null, or, for a member of
- * a map such as `parts`, its entry in the list beside the map (`parts_unknown: [{ part, reason }]`).
- * The API design binds every null to its reason (R8), and these are the forms the item's answer
- * writes it in ("The item's answer").
+ * in the same object, a reason the design shares between members of that object, that object's own
+ * `reason` where the whole part is null, or, for a member of a map such as `parts`, its entry in the
+ * list beside the map (`parts_unknown: [{ part, reason }]`). The API design binds every null to its
+ * reason (R8), and these are the forms the item's answer writes it in ("The item's answer").
  */
 function reasonBeside(answer: Json, pointer: string): string | null {
   const unescape = (token: string) => token.replaceAll("~1", "/").replaceAll("~0", "~");
@@ -105,9 +116,12 @@ function reasonBeside(answer: Json, pointer: string): string | null {
   const parent = readPointer(answer, parentPointer);
   if (!parent.found || !isObject(parent.value)) return null;
   const name = unescape(pointer.slice(cut + 1));
-  // The call counts are null together under one reason (`calls_unknown`, bound `together`).
-  const shared = ["model_calls", "unpriced", "uncosted"].includes(name) ? ["calls_unknown"] : [];
-  for (const beside of [`${name}_unknown`, `${name}_reason`, ...shared, "reason"]) {
+  for (const beside of [
+    `${name}_unknown`,
+    `${name}_reason`,
+    ...sharedReasons(parentPointer, name),
+    "reason",
+  ]) {
     const held = parent.value[beside];
     if (typeof held === "string" && held !== "") return held;
   }
