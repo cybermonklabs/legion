@@ -17,10 +17,6 @@ permissions:
   contents: read
   id-token: write
 
-# Each ready CI head has a group, which ci-replaced-head.yaml cancels when a push replaces the head.
-# Full CI has one group per pull request. Reruns have their own group: GitHub replaces a waiting
-# run even where it cancels no running one.
-# Each staging push has a group of its own, so no staging run cancels or replaces another.
 concurrency:
   group: ${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || inputs.selection && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
