@@ -224,7 +224,11 @@ func TestADaemonsCleanStopRemovesOnlyARegistrationOfItsProjectOrOfNone(t *testin
 					Projects: []string{"PRIV"}, BrokerToken: true}); err != nil {
 					t.Fatalf("register %s elsewhere: %v", target, err)
 				}
-				if _, narrowed, err := rig.deps.sessions.NarrowCredentialWithin(t.Context(), target, nil); err != nil || !narrowed {
+				held, err := rig.deps.sessions.ReadCredential(t.Context(), target)
+				if err != nil {
+					t.Fatalf("read %s's credential: %v", target, err)
+				}
+				if _, narrowed, err := rig.deps.sessions.NarrowCredentialWithin(t.Context(), target, held, nil); err != nil || !narrowed {
 					t.Fatalf("narrow %s's registration to the projects of a token naming none: narrowed %t, %v", target, narrowed, err)
 				}
 				entry, found, err := rig.deps.sessions.StoredByWriter(t.Context(), target)
