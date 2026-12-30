@@ -152,8 +152,8 @@ The three share one module, which pins their dependency versions, and one image;
   Such a comment resolves to no node, block, block text or short id (`ItemKind.andOwned`).
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
 
-- An append can commit an event's static recipients and its mark in the event's transaction (`events.Broker.RecordRecipients`), so that the outbox and a keyed replay choose no recipient from later routing state.
-  No server does so yet: an outbox of a build that does not know the mark can hold the publisher hold during a roll, and would send a marked event by its own lookups.
+- With `DISPATCH_RECIPIENTS_AT_COMMIT=on` a write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
+  It is off by default: an outbox of a build that does not know the mark can hold the publisher hold during a roll, and would send a marked event by its own lookups.
   A role recipient stays a role until delivery resolves its holder.
   The answers view reads recorded session recipients and pending mention or message intents from their commit; a role adds no session item until an attempt reaches its holder.
   An event with no mark keeps the lookup path, whose record names each session that a copy reached, and every process with the role `api` catches up the older publisher's recorded session destinations before serving and throughout its life.

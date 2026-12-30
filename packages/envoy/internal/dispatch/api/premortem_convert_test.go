@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -219,7 +220,7 @@ func (r premortemRig) convert(entries []PremortemEntry, dryRun bool) (PremortemR
 		r.t.Fatalf("begin the conversion: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	report, events, err := ConvertPremortem(ctx, tx, PremortemConverter, PremortemConverter, model.ServerReader, r.issue, r.slug, entries, dryRun)
+	report, events, err := ConvertPremortem(ctx, tx, events.NewBroker(), PremortemConverter, PremortemConverter, model.ServerReader, r.issue, r.slug, entries, dryRun)
 	if err != nil {
 		return PremortemReport{}, err
 	}
@@ -540,6 +541,28 @@ func TestThePremortemRouteCountsItsRetirementsRoomSyncSendOnceItCommits(t *testi
 	want := map[string]int64{"document.retired": 1}
 	if rows, counted := gainedSince(beforeRows, eventTypeRows(t, rig.database)), committedCounts(t, registry); !maps.Equal(rows, want) || !maps.Equal(counted, want) {
 		t.Fatalf("the conversion persisted %v and counted %v, want %v", rows, counted, want)
+	}
+}
+
+// The conversion retires its document in the running server, so with recipients recorded at the
+// commit the retirement's event has them as every other write's has.
+func TestTheRetirementOfAConvertedPremortemRecordsItsRecipientsAtTheCommit(t *testing.T) {
+	t.Parallel()
+	rig := newPremortemRigOn(t, testServerOptions{recipientsAtCommit: true})
+	awaitSettledDocuments(t, rig.database)
+	w := &atCommitWorld{handler: rig.handler, database: rig.database, deps: rig.deps}
+	w.route(t, rig.issue, "session:"+atCommitRouted)
+	since := w.since(t)
+	w.must(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/artifacts/"+rig.slug+"/premortem-convert",
+		map[string]any{"prevented_by": rig.premortemMap()}, "alice")
+
+	event := w.written(t, model.DocumentRetiredEventType, since)
+	_, named := w.describe(t, event)
+	if !w.marked(t, event, named) {
+		t.Errorf("%s has no row in event_recipients_written", named)
+	}
+	if rows := w.recipientRows(t, event, named); rows[sessionAddressee(atCommitRouted)] != model.RecipientReasonRoute {
+		t.Errorf("%s: event_recipients holds %v, want %s with reason %s", named, rows, atCommitRouted, model.RecipientReasonRoute)
 	}
 }
 

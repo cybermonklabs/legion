@@ -239,6 +239,7 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 	`, ask.ID, contracts.LegacyAgentSubject(asOfAgentSession)); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("mark the answer delivered to the asking session: %s, %v", tag, err)
 	}
+	(&answersFixture{database: database}).publishedRecipient(t, "ask.answered", ask.ID, asOfAgentSession)
 	beforeRewording := takeCut()
 
 	reworded := answered

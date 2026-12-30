@@ -31,17 +31,17 @@ type Broker struct {
 
 const brokerBuffer = 64
 
-// NewBroker returns the broker that every process of the server appends through. Its appends write
-// no static recipient and no mark, because an outbox of a build that does not know the mark can
-// still take the publisher hold during a roll and would send a marked event by its own lookups.
-// The outbox looks up the recipients of an event with no mark.
+// NewBroker returns a broker whose appends write no static recipient and no mark, unless
+// RecordRecipients says so: an outbox of a build that does not know the mark can still take the
+// publisher hold during a roll, and would send a marked event by its own lookups. The outbox looks
+// up the recipients of an event with no mark.
 func NewBroker() *Broker {
 	return &Broker{stream: NewStream[model.Event]()}
 }
 
 // RecordRecipients has b's appends write each event's static recipients and its mark, which go
 // together: a row of an event with no mark would list the event for a session that the outbox's
-// lookups may not choose. It returns b.
+// lookups may not choose. Call it before b's first append. It returns b.
 func (b *Broker) RecordRecipients() *Broker {
 	b.recordsRecipients = true
 	return b

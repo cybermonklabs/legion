@@ -31,6 +31,7 @@ type bootConfig struct {
 	PoolSizes                     store.PoolSizes
 	ConnectionBudget              connectionBudget
 	MigrateStep                   bool
+	RecipientsAtCommit            bool
 	AgentTokens                   *auth.SharedAgentTokens
 	ProjectOwnerFallback          string
 	Admins                        []string

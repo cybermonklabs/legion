@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
-  Dispatch can decide who receives an event when the write commits. No server does so in this
-  release: a server of the release before would send such an event by its own lookups while it holds
-  the outbox during a roll. A write that does records its event's static recipients as rows of the
+  With the new setting `DISPATCH_RECIPIENTS_AT_COMMIT=on`, Dispatch decides who receives an event
+  when the write commits. The setting is `off` by default. Leave it off until the release that
+  turns it on: a server of the release before would send such an event by its own lookups while it
+  holds the outbox during a roll. With it on, a write records its event's static recipients as rows of the
   new table `event_recipients`, in its own transaction: the
   issue's route, the issue's session claimant, the authors of the issue's primary document and a
   document's credits, a thread's members, a thread root's and a replied message's author, the
@@ -15,8 +16,8 @@ body: |-
   The outbox sends a marked event to its owner topics, its delivery intents and then its rows,
   without using the current route or claim to choose its static recipients; the recipients a
   write answers come from the same rows. So a route or a claim that changes after a write no
-  longer changes who receives a marked event. Every event that a server of this release or before
-  writes has no mark: the outbox chooses its recipients as before, and records each one that a copy
+  longer changes who receives a marked event. An event written with the setting off, or by a server
+  of the release before, has no mark: the outbox chooses its recipients as before, and records each one that a copy
   reached as a row.
 
   For a marked event, a route that does not parse, or a session longer than 1,905 bytes (the longest

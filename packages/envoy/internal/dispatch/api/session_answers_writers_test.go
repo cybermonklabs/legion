@@ -260,6 +260,7 @@ func newWritersRig(t *testing.T, options writersRigOptions) *writersRig {
 	}
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: envoyURL, envoyTimeout: pastTheRun, clock: options.clock, agentStream: options.agentStream,
+		recipientsAtCommit: true,
 	})
 	const title = "Session answers"
 	issue := createInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
