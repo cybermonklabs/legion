@@ -134,13 +134,17 @@ type Row struct {
 const (
 	// OwnerLockNamespace, "OWNR" in ASCII, is the first of the owner lock's two keys:
 	// pg_advisory_xact_lock(OwnerLockNamespace, hashtext('<kind>:<key>')) (store.Owner.LockKey).
-	OwnerLockNamespace             int32 = 0x4F574E52
-	OwnerLockGateNamespace         int32 = 0x4F574E47
-	OwnerLockGateKey               int32 = 0
-	PersonMarksNamespace           int32 = 0x4D41524B
-	TestHookNamespace              int32 = 0x484F4F4B
-	ConditionalEditQueueNamespace  int32 = 0x51554555
-	ProjectCopiesNamespace         int32 = 0x434F5059
+	OwnerLockNamespace            int32 = 0x4F574E52
+	OwnerLockGateNamespace        int32 = 0x4F574E47
+	OwnerLockGateKey              int32 = 0
+	PersonMarksNamespace          int32 = 0x4D41524B
+	TestHookNamespace             int32 = 0x484F4F4B
+	ConditionalEditQueueNamespace int32 = 0x51554555
+	ProjectCopiesNamespace        int32 = 0x434F5059
+	// LeaseNamespace, "LOOP" in ASCII, is the first key of a duty lease (DutyLease).
+	// packages/dispatch/e2e/acceptance/graph-sizing.sh reads its value off this line by pattern
+	// (check C10): keep the name, the type and the hexadecimal literal on one line, with no
+	// comment after it.
 	LeaseNamespace                 int32 = 0x4C4F4F50
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
 	HNSWFreezeWorkNamespace        int32 = 0x46525A45
