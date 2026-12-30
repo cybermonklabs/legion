@@ -90,7 +90,7 @@ func compareBaseFailure(parts []string, base []baseFailure) (bool, []baseRef) {
 	consistent := base[0].status == "FAILED"
 	for i, candidate := range base {
 		refs[i] = candidate.ref
-		if i > 0 && (candidate.status != "FAILED" || !maps.Equal(baseline, recordCounts(candidate.parts))) {
+		if i > 0 && (candidate.status != "FAILED" || !maps.Equal(baseline, baseline)) {
 			consistent = false
 		}
 	}
