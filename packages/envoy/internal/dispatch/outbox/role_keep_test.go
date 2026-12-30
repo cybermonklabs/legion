@@ -83,8 +83,8 @@ type takenKeepsWindow struct {
 	publisher *takenKeeps
 }
 
-func (w takenKeepsWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	publish := func() <-chan error { return w.Sender.PublishStoredAsync(subject, item, msgID) }
+func (w takenKeepsWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) <-chan error {
+	publish := func() <-chan error { return w.Sender.PublishStoredAsync(subject, item, msgID, keep) }
 	nth := int(w.publisher.keeps.Add(1))
 	if nth > len(w.publisher.takers) {
 		return publish()
@@ -155,7 +155,7 @@ func (p *keepRecorder) WindowUntil(deadline func() time.Time) envoybustest.Sende
 
 func (p *keepRecorder) PublishAsync(contracts.Envelope) <-chan error { return answered(nil) }
 
-func (p *keepRecorder) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (p *keepRecorder) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, _ envoybustest.Keep) <-chan error {
 	p.mu.Lock()
 	p.kept = append(p.kept, keptPublish{subject: subject, msgID: msgID, item: item})
 	p.mu.Unlock()

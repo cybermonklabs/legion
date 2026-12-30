@@ -136,7 +136,7 @@ var errKeptKeyConflict = errors.New("the key belongs to another message")
 func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, handed roleForward, forward contracts.Envelope) (contracts.Envelope, uint64, bool, error) {
 	subject := contracts.LegacyAgentSubject(handed.sessionID)
 	keep := stored.Keep
-	keep.Keyed, keep.Since = false, keptCopyStart(stored)
+	keep.Keyed, keep.Attempt, keep.Since = false, 0, keptCopyStart(stored)
 	keep.OriginDropped = originDropReport(cfg, originCopyDrain, keep.Origin)
 	send := func(item contracts.Envelope, msgID string) (bus.StoredAck, error) {
 		keep.Receipt = keptCopyReceipt(role, msgID, stored, handed.item)
