@@ -57,6 +57,16 @@ class RoutingTest(unittest.TestCase):
                                  '//packages/envoy/internal/dispatch/apiv2:test'])
         self.assert_parts(infra=[WRITER], other=[DISPATCH])
 
+    def test_dispatch_with_an_api_subpackage(self):
+        delivery = '//packages/envoy/internal/dispatch/api/tests/delivery:test'
+        sibling = '//packages/envoy/internal/dispatch/apiv2:test'
+        self.assert_parts(programs=[DISPATCH], vets=['//packages/envoy:go_vet_linux'], other=[delivery])
+        self.assert_parts(programs=[DISPATCH], api=[delivery],
+                          other=['//packages/envoy/internal/bus:test', sibling])
+        server = 'packages/envoy/cmd/dispatch'
+        self.assertEqual(ROUTER['plan']({server, 'packages/envoy/internal/dispatch/apiv2'}), [])
+        self.assertEqual(ROUTER['plan']({'packages/envoy/internal/dispatch/api/tests/delivery'}), [])
+
     def test_dispatch_and_listener_share_work_with_existing_api_part(self):
         listener = '//packages/envoy/cmd/listener:listener_multiprocess_election_6_to_10_test'
         sibling = '//packages/envoy/cmd/listener-tools:test'
