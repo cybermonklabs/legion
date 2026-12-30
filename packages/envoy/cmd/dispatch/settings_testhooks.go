@@ -171,7 +171,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", Default: "`2s`", Required: "no",
 		Description: "How long each health probe a test process's shutdown runs to learn whether its database has stopped answering may take, in place of the two seconds a deployment's probe takes at most, with an eighth of it between two probes (a deployment's 250 ms at `2s`); a positive Go duration of at most `2s`, the store's own bound on a health probe, which bounds every probe whatever the value, so a longer one is refused at boot; for an end-to-end test whose database stops answering at shutdown, which waits three failed probes out before the process exits."},
 	{Name: "DISPATCH_TEST_BOOT_PROBE_TIMEOUT", Default: "`30s`", Required: "no",
-		Description: "How long a test process's boot probe of its database may take, in place of the thirty seconds a deployment's probe takes at most. Only a step-on start (`DISPATCH_MIGRATE_STEP=on`), whose readiness gate keeps the server starting until it registers, logs a probe that timed out and tries again; a step-off start fails its registration with the probe's error. A positive Go duration of at most `30s`, so a longer one is refused at boot; for an end-to-end test whose database does not answer the boot probe, which waits the probe out."},
+		Description: "How long the first probe of the database at a test process's start may take before the process says that it retries, in place of the thirty seconds a deployment allows; a positive Go duration of at most `30s`, so a longer one is refused at boot; for an end-to-end test whose database does not answer that probe."},
 	{Name: "DISPATCH_TEST_STOP_GRACE", Default: "`30s`", Required: "no",
 		Description: "The stop grace a test process's shutdown fits in, in place of the thirty seconds a deployment's runtime allows between SIGTERM and SIGKILL. It sets two things: the exit deadline, five seconds before the grace ends, that the shutdown work which takes one is given (the NATS exit, the lease exit, the events outbox wait and the access log drain), and, unless `DISPATCH_TEST_HTTP_DRAIN` is set, how long the process waits for the requests in flight: what the grace leaves after the document service's fourteen-second budget and that reserve. Nothing in the process stops it when the grace ends; that is the runtime's SIGKILL, which a test process does not get. A positive Go duration longer than `19s` and at most `30s`, so a longer one, or one that leaves the drain no time, is refused at boot; for an end-to-end test that holds a write through the shutdown, which waits the grace out."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", Default: "`5s` for the keyword fill, `2s` for search upkeep and the embedding queue", Required: "no",
@@ -288,7 +288,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", &boot.IndexBuildOverdueEvery},
 		{"DISPATCH_TEST_HTTP_DRAIN", &boot.HTTPDrain},
 		{"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", &boot.ShutdownProbe},
-		{"DISPATCH_TEST_BOOT_PROBE_TIMEOUT", &boot.BootProbeTimeout},
+		{"DISPATCH_TEST_BOOT_PROBE_TIMEOUT", &boot.BootProbe},
 		{"DISPATCH_TEST_STOP_GRACE", &boot.StopGrace},
 		{"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", &boot.SearchFillReleaseTimeout},
 		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
@@ -397,8 +397,8 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=%q (expected at most %s, a deployment's probe: the store's own bound on a health probe, which bounds every probe whatever the setting)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT")), store.HealthProbeTimeout))
 	}
-	if boot.BootProbeTimeout > bootProbeTimeout {
-		problems.invalid("DISPATCH_TEST_BOOT_PROBE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_BOOT_PROBE_TIMEOUT=%q (expected at most %s, a deployment's boot probe: a test shortens it, never lengthens it)",
+	if boot.BootProbe > bootProbeTimeout {
+		problems.invalid("DISPATCH_TEST_BOOT_PROBE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_BOOT_PROBE_TIMEOUT=%q (expected at most %s, a deployment's probe: a test shortens it, never lengthens it)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_BOOT_PROBE_TIMEOUT")), bootProbeTimeout))
 	}
 	if boot.SearchFillReleaseTimeout > textversions.MaxReleaseTimeout {

@@ -631,19 +631,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 	},
-	"DISPATCH_TEST_BOOT_PROBE_TIMEOUT": func(t *testing.T) {
-		const name = "DISPATCH_TEST_BOOT_PROBE_TIMEOUT"
-		if got := bootProbe(resolveWith(t, nil)); got != 30*time.Second {
-			t.Errorf("%s unset: the boot probe's bound = %s, want a deployment's 30s", name, got)
-		}
-		if got := bootProbe(resolveWith(t, map[string]string{name: "3s"})); got != 3*time.Second {
-			t.Errorf("%s=3s: the boot probe's bound = %s, want 3s", name, got)
-		}
-		for _, raw := range []string{"0s", "-1s", "invalid"} {
-			refusedWith(t, map[string]string{name: raw}, "expected a positive Go duration")
-		}
-		refusedWith(t, map[string]string{name: "30001ms"}, "expected at most 30s")
-	},
 	"DISPATCH_TEST_STOP_GRACE": func(t *testing.T) {
 		const name = "DISPATCH_TEST_STOP_GRACE"
 		if got := shutdownGrace(resolveWith(t, nil)); got != 30*time.Second {

@@ -23,14 +23,7 @@ import (
 
 const deregisterTimeout = 5 * time.Second
 
-// bootProbeTimeout bounds each boot probe of a deployment's database.
 const bootProbeTimeout = 30 * time.Second
-
-// bootProbe is the bound on each boot probe of the database: a deployment's bootProbeTimeout,
-// or the shorter DISPATCH_TEST_BOOT_PROBE_TIMEOUT of a test process.
-func bootProbe(boot bootConfig) time.Duration {
-	return cmp.Or(boot.BootProbeTimeout, bootProbeTimeout)
-}
 
 func joinRegistry(ctx context.Context, database *store.Store, instance processes.Instance,
 	assets []string, gate *readinessGate, probe time.Duration) (*processes.Registration, error) {
@@ -42,7 +35,7 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 		var registration *processes.Registration
 		var err error
 		if first || retryingConnection {
-			if _, err = database.Pool.HealthyWithin(ctx, probe); err != nil {
+			if _, err = database.Pool.HealthyWithin(ctx, cmp.Or(probe, bootProbeTimeout)); err != nil {
 				err = fmt.Errorf("probe the database: %w", err)
 			}
 		}

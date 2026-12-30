@@ -33,7 +33,7 @@ var registrationRetryLine = logLine("dispatch: database connection failed during
 
 // heldBootProbe bounds the boot probe of a test whose first probe Postgres never answers, in place
 // of a deployment's bootProbeTimeout, which the test would otherwise wait out.
-const heldBootProbe = 3 * time.Second
+const heldBootProbe = 2 * time.Second
 
 // heldBootProbeLimit tells a boot probe that ended at heldBootProbe from one that waited a
 // deployment's bootProbeTimeout out: halfway between the two.
