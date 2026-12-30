@@ -55,6 +55,7 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
+  StateChip,
   Switch,
   Tab,
   TabList,
@@ -100,6 +101,13 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
     />,
   ],
   ["Checkbox", <Checkbox checked key="checkbox" label="Shown" />],
+  [
+    "StateChip",
+    <span key="state-chip">
+      <StateChip label="Open" value={3} />
+      <StateChip chosen label="Failing" removable />
+    </span>,
+  ],
   ["Switch", <Switch checked key="switch" label="Live" />],
   [
     "Listbox",
