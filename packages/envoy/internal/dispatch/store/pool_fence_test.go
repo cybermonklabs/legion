@@ -20,8 +20,7 @@ func (r *stepRefusal) Error() string { return r.step + " refused the commit" }
 // fence's (WithFenceStep), then a request-write step (WithBeforeRequestWriteCommit), then the keyed
 // layer's commit mark (WithBeforeCommit), in that order whichever was set first.
 // WithoutBeforeCommit takes the request-write step and the mark off and leaves the fence's step, so
-// a request's bookkeeping transaction (docs.Service.admitConditionalEdit, api's
-// insertRelatedChecks) is still fenced, and the fence's step alone has the transaction wrapped. A
+// a request's bookkeeping transaction (api's insertRelatedChecks) is still fenced, and the fence's step alone has the transaction wrapped. A
 // step's refusal rolls the transaction back before any COMMIT is sent: nothing it wrote is stored,
 // no step after it runs, the caller's hold mark is cleared, and Commit answers a *BeforeCommitError
 // through which errors.Is and errors.As find the step's own error. A transaction that has already

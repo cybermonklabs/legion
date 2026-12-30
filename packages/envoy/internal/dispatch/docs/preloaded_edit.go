@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type preloadedEdit struct {
@@ -16,39 +18,39 @@ type preloadedEdit struct {
 
 type preloadedEditKey struct{}
 
-// LoadBeforeLock takes artifactID's edit turn and loads the stored document before the request
-// opens its transaction. Conditional edits count toward the shared queue; unconditional edits
-// wait without a queue place. A resident room needs no preload. Where the stored history leaves no
-// document an edit can own, the locked load folds that history without trying the edit's load again.
-// On success the caller owns the turn: it calls the returned release immediately
-// after CommitReading succeeds, which has already published the edit and judged its loss, and on
-// each path that ends without that commit. Release is idempotent. A load that fails or panics
-// releases the turn before its error returns or its panic goes on.
-func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error) {
-	release, err := s.acquireEditTurn(ctx, artifactID, conditional)
-	if err != nil {
-		return nil, nil, err
-	}
-	callerOwns := false
-	defer func() {
-		if !callerOwns {
-			release()
-		}
-	}()
-	defer s.hooks.parkBeforeLock(s.logger, artifactID)
-	if s.srv.GetDoc(artifactID) == nil {
-		loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
-		if err != nil {
-			err = clientEndedLoad(ctx, err)
-			if blamesDocument(err) {
-				s.log().Warn("dispatch: the load before a document edit's lock failed", "room", artifactID, "error", roomFailureClass(err), roomFailureSQLState(err))
+// LoadBeforeLock is the load that an edit of artifactID makes in its turn, before its transaction
+// (store.Pool.BeginInTurnLoading), and the context in which the edit's ApplyOps finds the loaded
+// document. The edit locks owner. A document that is open in this process has nothing to load. Where
+// the stored history leaves no document that an edit can own, the locked load folds that history
+// without trying the edit's load again.
+//
+// An opening that runs again keeps the loaded document, and ApplyOps applies the rows that came
+// since. ApplyOps writes into that document, so a second run of the edit itself loads its own.
+func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner store.Owner) (context.Context, store.TurnLoad) {
+	edit := &preloadedEdit{artifactID: artifactID}
+	return context.WithValue(ctx, preloadedEditKey{}, edit), store.TurnLoad{
+		Owner: owner,
+		Key:   artifactID,
+		Needed: func() bool {
+			return s.srv.GetDoc(artifactID) == nil || s.hooks.parksBeforeLock(artifactID)
+		},
+		Load: func(ctx context.Context) error {
+			defer s.hooks.parkBeforeLock(s.logger, artifactID)
+			if s.srv.GetDoc(artifactID) != nil {
+				return nil
 			}
-			return nil, nil, editLoadError(err)
-		}
-		ctx = context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded, foldFirst: loaded.Doc == nil})
+			loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
+			if err != nil {
+				err = clientEndedLoad(ctx, err)
+				if blamesDocument(err) {
+					s.log().Warn("dispatch: the load before a document edit's lock failed", "room", artifactID, "error", roomFailureClass(err), roomFailureSQLState(err))
+				}
+				return editLoadError(err)
+			}
+			edit.loaded, edit.foldFirst = loaded, loaded.Doc == nil
+			return nil
+		},
 	}
-	callerOwns = true
-	return ctx, release, nil
 }
 
 func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*LoadedDocument, error) {
