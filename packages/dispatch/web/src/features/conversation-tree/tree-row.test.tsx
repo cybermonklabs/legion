@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { type RenderResult, render, waitFor, within } from "@testing-library/react";
 
 import type { ReactNode } from "react";
 
@@ -8,8 +8,17 @@ import { api } from "../../api/client";
 import { NO_NEAR_CARDS } from "../../lib/near-cards";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { answerRowId, assembleTree, rowIdOf } from "./assemble";
+import type { ConversationNode } from "./conversation-wire";
 import { type RowHands, TreeRowItem } from "./TreeRow";
-import { AGENT, answered, askReadOf, IDS, sampleAsks, treeNode } from "./tree-fixtures";
+import {
+  AGENT,
+  answered,
+  askReadOf,
+  IDS,
+  sampleAsks,
+  sampleNodes,
+  treeNode,
+} from "./tree-fixtures";
 
 const HANDS: RowHands = {
   act: () => undefined,
@@ -22,7 +31,7 @@ const HANDS: RowHands = {
 };
 
 function drawn(
-  node: ReturnType<typeof treeNode>,
+  node: ConversationNode,
   wrap: (node: ReactNode) => ReactNode,
   field: string | ((container: HTMLElement) => string),
   answering = false
@@ -72,10 +81,10 @@ function drawn(
   }).finally(() => view.unmount());
 }
 
-function kindWords(nodes: ReturnType<typeof treeNode>[], id: string): readonly [string, number] {
+function drawnRow(nodes: ConversationNode[], id: string, selected = false): RenderResult {
   const row = assembleTree(nodes).rows.get(id);
   if (row === undefined) throw new Error(`the tree holds no row ${id}`);
-  const view = render(
+  return render(
     <QueryClientProvider client={new QueryClient()}>
       <NoTooltips>
         <TreeRowItem
@@ -98,7 +107,7 @@ function kindWords(nodes: ReturnType<typeof treeNode>[], id: string): readonly [
           pending={false}
           position={1}
           row={row}
-          selected={false}
+          selected={selected}
           serves={[]}
           siblings={1}
           tabStop
@@ -106,6 +115,10 @@ function kindWords(nodes: ReturnType<typeof treeNode>[], id: string): readonly [
       </NoTooltips>
     </QueryClientProvider>
   );
+}
+
+function kindWords(nodes: ConversationNode[], id: string): readonly [string, number] {
+  const view = drawnRow(nodes, id);
   try {
     return [
       view.container.querySelector("[data-tree-margin]")?.textContent ?? "",
@@ -208,4 +221,32 @@ test("a post and an answer carry no kind word, in the margin or on a narrow scre
     "requirement",
     1,
   ]);
+});
+
+/** The classes of a drawn row that paint its box: a fill, a ring, a shadow, an outline or a border.
+    A forced-colors outline is left out: it draws only where the system takes every fill away. */
+function boxPaint(nodes: ConversationNode[], id: string, selected: boolean): string[] {
+  const view = drawnRow(nodes, id, selected);
+  try {
+    const item = view.container.querySelector('[role="treeitem"]');
+    if (item === null) throw new Error(`row ${id} drew no tree item`);
+    return [...item.classList].filter((name) =>
+      /^(bg-|ring|shadow-|border|outline-(?!none$))/.test(name)
+    );
+  } finally {
+    view.unmount();
+  }
+}
+
+test("a requirement, a check and a post carry no fill across the row; only the selected row has one, quiet and with no ring", () => {
+  const nodes = sampleNodes();
+  const rows = {
+    check: rowIdOf("check", IDS.c1),
+    post: rowIdOf("comment", IDS.post),
+    requirement: rowIdOf("requirement", IDS.r1),
+  };
+  for (const [kind, id] of Object.entries(rows)) {
+    expect(boxPaint(nodes, id, false), `the ${kind} row, not selected`).toEqual([]);
+    expect(boxPaint(nodes, id, true), `the ${kind} row, selected`).toEqual(["bg-page-selected"]);
+  }
 });
