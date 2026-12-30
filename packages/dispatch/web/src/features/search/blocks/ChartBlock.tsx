@@ -176,7 +176,7 @@ export function ChartBlock({ block }: { readonly block: BlockOf<"chart"> }): Rea
   const [focused, setFocused] = useState<number | null>(null);
   const { mark, x, y } = block.spec;
   const points = useMemo(() => chartPoints(block), [block]);
-  const pointKeys = occurrenceKeys(points, (point) => point.label);
+  const pointKeys = useMemo(() => occurrenceKeys(points, (point) => point.label), [points]);
   const labelWidth = useLabelWidth(host);
   const widestWord = useMemo(
     () =>

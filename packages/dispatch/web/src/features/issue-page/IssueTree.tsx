@@ -489,7 +489,6 @@ export function IssueTree({
   >(undefined);
   const targetId = target?.id;
   const following = useFollowing();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `arrival` is the trigger: `arrive` clears `taken`, so each arrival on the page lands on the target's row again, and the landing reads `taken` from its ref
   useEffect(() => {
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
@@ -523,7 +522,6 @@ export function IssueTree({
     };
   }, [
     addressActs,
-    arrival,
     focusReveal,
     landingKey,
     landingReport,
