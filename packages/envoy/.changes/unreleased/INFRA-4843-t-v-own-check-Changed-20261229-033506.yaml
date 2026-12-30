@@ -14,8 +14,10 @@ body: |-
   holds only runs or statuses of those names, or only a check suite, reads unread and stays held;
   before, one completed `merge-window` run let it pass. The issue page's checks chip judges no run
   of those names, and reads `none` for a head with no other run. The merge window counts a commit
-  status of one of those names in none of its check lists; only the check's run counts. The queue
-  cap applies, and the approval check is refused, under either name of the window's check,
+  status of one of those names in none of its check lists; only the check's run counts. It serves
+  no view of a head's checks that an older build stored: those checks read unread until the first
+  repair pass of a process, at its start, or the head's next CI event takes the view again. The
+  queue cap applies, and the approval check is refused, under either name of the window's check,
   `merge-window` or `Legion merge order`. The new setting `DISPATCH_VERIFICATION_REPOS` (gcp input
   `verificationRepos`) names the repositories, as `owner/name=PROJECT` entries in
   `DISPATCH_MERGE_WINDOW_REPOS`, where Dispatch is to write `Dispatch verification`. Dispatch

@@ -69,6 +69,8 @@ type WindowReconcile struct {
 	verdictAppID        string
 	refreshBranches     bool
 	branchRefreshScope  string
+	olderViewsMu        sync.Mutex
+	olderViewsTaken     map[string]bool
 }
 
 // NewWindowReconcile builds the reconcile of repos, reading each head's checks from ci, Dispatch's

@@ -1537,6 +1537,29 @@ for (const fixture of [
     name: "a failed and a waiting run of checks that Dispatch posts beside a passing check",
     workflowRuns: [prTitleOnPullRequest],
   },
+  {
+    checkRuns: [
+      ...[
+        "Dispatch verification",
+        "Legion verification",
+        "legion-verdict",
+        "Legion merge order",
+        "merge-window",
+        "merge-bot",
+      ].map((name, i) => ({
+        app: { id: 5341305 },
+        check_suite: { id: 40 + i },
+        conclusion: "failure",
+        id: 10 + i,
+        name,
+        status: "completed",
+      })),
+      { check_suite: { id: 10 }, conclusion: "success", id: 3, status: "completed" },
+    ],
+    checks: "success",
+    name: "a failed run of each of the six checks that Dispatch's and Legion's processes post beside a passing check",
+    workflowRuns: [prTitleOnPullRequest],
+  },
 ]) {
   test(`IssuePage renders a merged pull request with ${fixture.name}`, async () => {
     const restore = stubIssuePage(

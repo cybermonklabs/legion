@@ -29,4 +29,6 @@ A stored version of the map that names one fails each read of it: the checks it 
 The merge window counts a commit status of one of those names in none of its check lists: only the check's run counts.
 A gap in the commit statuses of one of those names hides none of that check's runs, since the window reads no status of it.
 That holds only in a view that the store accepts (`ci_window_evidence_current`): the store refuses a head's whole view while, for example, a receipt of the head has no stored copy.
+The window also serves no view that an older build stored by other rules, such as one that read those statuses: the head's checks read as unread, naming why, until the window takes the view again from Dispatch's CI record.
+It does so in the first repair pass of each process, which runs at the process's start, and on the head's next CI event.
 A hold of the head as a whole hides every name, a status made before the CI lane's latest activation its cause or not: such a status proves no check, but its time proves that the head is older than the activation, so a delivery of any run of it may have been lost ([CI backfill](/legion/dispatch/server/ci-backfill/)).
