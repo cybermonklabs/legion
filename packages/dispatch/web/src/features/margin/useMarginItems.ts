@@ -660,7 +660,7 @@ export function useMarginItems(
     () => [...needsYou.map((ask) => ({ ask, kind: "ask" as const })), ...items],
     [items, needsYou]
   );
-  const { actionFailure, mutateItem, pendingActionIds, retryItem } = useCommentActionQueue<{
+  const { actionFailures, mutateItem, pendingActionIds, retryItem } = useCommentActionQueue<{
     key: readonly unknown[];
     previous: Comment[] | undefined;
   }>({
@@ -712,7 +712,7 @@ export function useMarginItems(
     answeredAskError === undefined ? undefined : () => void answeredAskError.refetch();
 
   return {
-    actionFailure,
+    actionFailures,
     answeredAsksPending: answeredAsks.pending,
     commentsError,
     commentsFetching: comments.isFetching,

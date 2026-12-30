@@ -1,0 +1,8 @@
+{
+  "name": "legion-host-records-claude-code",
+  "private": true,
+  "description": "A Claude Code beside the worker's pin, for the host records driver's --claude-version. `npm ci --ignore-scripts` installs it from this lockfile, whose integrity hashes are the verification.",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.358"
+  }
+}
