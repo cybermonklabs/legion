@@ -92,6 +92,8 @@ go_test(
         "issue_list_equality_test.go",
         "issue_list_event_reset_test.go",
         "issue_list_include_steps_test.go",
+        "issue_list_native_steps_plans_test.go",
+        "issue_list_native_steps_test.go",
         "issue_list_order_index_test.go",
         "issue_list_plan_test.go",
         "issue_list_request_line_test.go",

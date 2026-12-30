@@ -567,6 +567,7 @@ order:
   `pass issue-last-event-fill`, `pass version-counts-fill` and `pass person-answers-fill`
   (while this build's receipt is missing),
   `pass workflow-step-order-fill` (until the fill is done),
+  `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
   `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
@@ -1464,7 +1465,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 
 | Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
 | --- | --- | ---: | ---: | --- | --- |
-| Shared | Every role | 51 | 2 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Shared | Every role | 48 | 2 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
 | Health | Every role | 1 | — | — | `dispatch-health` |
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |
@@ -1478,6 +1479,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 | Display tree fill | `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_TEXT_TREES` | `dispatch-text-trees` |
 | GitHub bulk GraphQL | `worker` | 4 | — | — | `dispatch-github-graphql-bulk` |
 | GitHub targeted GraphQL | `api`, `worker` | 4 | — | — | `dispatch-github-graphql-targeted` |
+| Document checks | Every role | 3 | — | — | `dispatch-document-checks` |
 | HNSW freeze work connection | `worker` | 1 | — | — | `dispatch-hnsw-freeze`, with no prefix |
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
 | Room-sync sender | Every role | 1 | — | — | `dispatch-sender <process id>`, with no prefix |
@@ -1493,10 +1495,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 81 | 3 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 135 | 45 |
-| `api,worker` or `all` | 140 | 48 |
+| `worker` or `rooms,worker` | 139 | 49 |
+| `api,worker` or `all` | 144 | 52 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-five with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
+The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-nine with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
 
 ### Delivery-rank cutover
 
@@ -1658,10 +1660,11 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
-   the `person_answers` fill, the workflow step order fill, the decisions step's first phase,
-   the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
-   project owners pass, and the dashboard assets' publication and pruning. It logs how many asks
-   are outside the anchor artifact index, zero included. After the release passes, it builds the
+   the `person_answers` fill, the workflow step order fill, the workflow task attempt keys fill,
+   the decisions step's first phase, the parent status repair (with a project in
+   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the dashboard assets'
+   publication and pruning. It logs how many asks are outside the anchor artifact index, zero
+   included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new worker processes, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
@@ -1822,6 +1825,33 @@ What most of the release passes leave, and how some of them fail:
   cannot apply table changes to a view. Restore a data-only backup that contains the old tables
   at the schema version it was taken from, then migrate the restored database.
   See [the aggregate view migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261229230807_workflow_step_aggregate_views.up.sql).
+- The workflow task attempt keys fill prepares the metadata that issue lists use for steps.
+  The triggers update the metadata as earlier server versions continue serving.
+  The pass locks up to 256 source rows at a time and commits each batch with its cursor.
+  If `migrate` stops during the fill, run it again with the same database.
+  A step-on server names `pass workflow-task-attempt-keys-fill` in `/readyz` until the fill is done and its triggers are `ENABLE ALWAYS`.
+  A step-off server completes the pass before it listens.
+
+  On a logical replication publisher, include `workflow_task_attempts` and exclude `workflow_task_attempt_keys` and `workflow_task_attempt_keys_fill`.
+  The subscriber's source triggers maintain its own projection, and `migrate` fills any older attempts on that database.
+
+  For a data-only restore, stop all Dispatch processes, release passes, and replication apply on the target before restoring.
+  Exclude `workflow_task_attempt_keys` and `workflow_task_attempt_keys_fill` from the data dump with `pg_dump --exclude-table-data` for each table.
+  After restoring the authoritative source, run the following as the schema owner.
+  It also clears any derived rows or completion marker loaded from an existing dump.
+
+  ```sql
+  begin;
+  set local lock_timeout = '500ms';
+  alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_insert;
+  alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_update;
+  alter table public.workflow_task_attempts enable always trigger workflow_task_attempt_keys_delete;
+  truncate public.workflow_task_attempt_keys, public.workflow_task_attempt_keys_fill;
+  insert into public.workflow_task_attempt_keys_fill default values;
+  commit;
+  ```
+
+  Run `envoy-dispatch migrate` successfully before resuming replication apply and serving.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build. The build is the name the build claims for itself: the stamped commit; in a build
   that was not stamped, its Go build ID, when the first note of the executable's ELF

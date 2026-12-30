@@ -291,14 +291,23 @@ func TestAnAbortedRoomsReadKeepsItsPooledConnection(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
+		pool func(*store.Pool) (*pgxpool.Pool, error)
 		read func(ctx context.Context, persistence *PgVersioned, artifactIDs []string) error
 	}{
-		{"a document's load", func(ctx context.Context, persistence *PgVersioned, artifactIDs []string) error {
+		{"a document's load", (*store.Pool).Rooms, func(ctx context.Context, persistence *PgVersioned, artifactIDs []string) error {
 			_, err := persistence.Load(ctx, artifactIDs[0])
 			return err
 		}},
-		{"the stamps of several documents", func(ctx context.Context, persistence *PgVersioned, artifactIDs []string) error {
+		{"the stamps of several documents", (*store.Pool).DocumentChecks, func(ctx context.Context, persistence *PgVersioned, artifactIDs []string) error {
 			_, err := persistence.DocumentStamps(ctx, artifactIDs)
+			return err
+		}},
+		{"the rows that an open document lacks", (*store.Pool).DocumentChecks, func(ctx context.Context, persistence *PgVersioned, artifactIDs []string) error {
+			checks, err := persistence.store.Pool.DocumentChecks()
+			if err != nil {
+				return err
+			}
+			_, _, err = readBehind(ctx, checks, artifactIDs[0], 0)
 			return err
 		}},
 	} {
@@ -311,8 +320,14 @@ func TestAnAbortedRoomsReadKeepsItsPooledConnection(t *testing.T) {
 			if err := row.read(ctx, persistence, artifactIDs); err != nil {
 				t.Fatalf("read once: %v", err)
 			}
-			rooms, _ := database.Pool.RoomPoolStats()
-			before := rooms.NewConnsCount()
+			pool, err := row.pool(database.Pool)
+			if err != nil {
+				t.Fatalf("open the read's pool: %v", err)
+			}
+			before := pool.Stat().NewConnsCount()
+			if before == 0 {
+				t.Fatal("the read opened no connection of the pool, so the count below shows nothing")
+			}
 
 			holder, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -338,8 +353,8 @@ func TestAnAbortedRoomsReadKeepsItsPooledConnection(t *testing.T) {
 			if err := row.read(ctx, persistence, artifactIDs); err != nil {
 				t.Fatalf("read after the aborted read: %v", err)
 			}
-			if after, _ := database.Pool.RoomPoolStats(); after.NewConnsCount() != before {
-				t.Errorf("the rooms pool dialed %d connections after the aborted read, want none", after.NewConnsCount()-before)
+			if after := pool.Stat().NewConnsCount(); after != before {
+				t.Errorf("the read's pool dialed %d connections after the aborted read, want none", after-before)
 			}
 		})
 	}
@@ -529,6 +544,50 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 		}
 		requireText(t, service, artifactID, "Charlie paragraph.\n")
 	})
+}
+
+func TestAClientsCloseDuringAReadBehindTheHeadKeepsTheDocumentOpen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "behind")
+	history := newProofHistory(t, 861)
+	appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n"))
+	reader := newBehindReader(t, database)
+	reader.open(t, artifactID)
+	appendUpdates(t, NewPgVersioned(database), artifactID, history.write("One.\n\nTwo.\n"))
+	live := reader.srv.GetDoc(artifactID)
+	if live == nil {
+		t.Fatal("the document is not open, so nothing here is tested")
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds doc_guarded_ranges: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `lock table doc_guarded_ranges in access exclusive mode`); err != nil {
+		t.Fatalf("hold doc_guarded_ranges: %v", err)
+	}
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		_, err := reader.treeBehindHead(ctx, artifactID, live)
+		return err
+	})
+	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
+		t.Fatalf("%d backends wait behind the transaction that holds doc_guarded_ranges, want the read's", waiting)
+	}
+	request.End()
+	if answered := request.Answer(t, "the read its client closed"); !errors.Is(answered, context.Canceled) || errors.Is(answered, ErrServiceUnavailable) {
+		t.Errorf("the read its client closed answered %v, want context.Canceled and no fault of the document service", answered)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let doc_guarded_ranges go: %v", err)
+	}
+	if err := reader.roomFailure(artifactID); err != nil {
+		t.Errorf("the room holds the failure %v after its read's client closed, want none", err)
+	}
+	if reader.srv.GetDoc(artifactID) != live {
+		t.Error("the document closed after its read's client closed, want it open")
+	}
 }
 
 func TestAClientsCloseWhileOnLoadDocumentReadsIsLoggedAsCanceled(t *testing.T) {
