@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -183,9 +182,7 @@ func TestAStartWhoseRecordGotNoAnswerOutlivesALateDeleteOfTheDurable(t *testing.
 			fault := commitfaulttest.New()
 			var committed atomic.Bool
 			fault.AfterCommit = func() { committed.Store(true) }
-			faulty := storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) {
-				config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
-			}).Pool
+			faulty := storetest.Reopened(t, &store.Store{Pool: pool}, fault.Configure).Pool
 			intakeOn := func(leases DurableLeases, holdClock *clocktest.Fake) *Intake {
 				intake := newIntake(tuningFor(t), natsClient, pool, dayLongHoldRows{leases}, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 				intake.holdClock = holdClock
