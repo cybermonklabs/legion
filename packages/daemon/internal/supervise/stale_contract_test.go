@@ -63,8 +63,8 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 		h.wantState(StateWorking)
 		h.restart()
 		h.wantState(StateWorking)
-		if !h.m.askFirst {
-			t.Fatal("the restored claim has nothing to ask its agent; this test needs the question a restart leaves open")
+		if !h.m.restoredTurn {
+			t.Fatal("the restored claim does not hold the turn a restart left open; this test needs that open turn")
 		}
 		h.m.deps.PluginContract = podUpdateContract
 		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
