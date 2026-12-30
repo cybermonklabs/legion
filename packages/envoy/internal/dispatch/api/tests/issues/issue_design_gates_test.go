@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -37,7 +36,7 @@ func createDesignGateChild(t *testing.T, handler http.Handler, project, parent, 
 	}](t, response)
 }
 
-func requireNoDesignGates(t *testing.T, superseded *displaymodel.SupersededApproval, what string) {
+func requireNoDesignGates(t *testing.T, superseded *core.SupersededApprovalForTest, what string) {
 	t.Helper()
 	if len(superseded.DesignGates) != 0 {
 		t.Fatalf("%s reports design_gates %#v, want none", what, superseded.DesignGates)
@@ -213,7 +212,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		approved := apitest.ApproveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 
 		superseded := testserver.SupersededByEdit(t, handler, issue.PrimaryArtifactID, "A sentence the gate had not seen.", approved)
-		want := []displaymodel.SupersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepSpec}}
+		want := []core.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepSpec}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: the write reopened that issue's spec gate", superseded.DesignGates, want)
 		}
@@ -235,7 +234,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		approved := apitest.ApproveAdviceDocument(t, handler, owner.PrimaryArtifactID)
 
 		superseded := testserver.SupersededByEdit(t, handler, owner.PrimaryArtifactID, "A sentence neither gate had seen.", approved)
-		want := []displaymodel.SupersededApprovalGate{
+		want := []core.SupersededApprovalGateForTest{
 			{Issue: owner.Key, Step: model.GatedStepSpec},
 			{Issue: other.Key, Step: model.GatedStepCriteria},
 		}
@@ -257,7 +256,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		approved := apitest.ApproveAdviceDocument(t, handler, live.PrimaryArtifactID)
 
 		superseded := testserver.SupersededByEdit(t, handler, live.PrimaryArtifactID, "A sentence the open gate had not seen.", approved)
-		want := []displaymodel.SupersededApprovalGate{{Issue: live.Key, Step: model.GatedStepSpec}}
+		want := []core.SupersededApprovalGateForTest{{Issue: live.Key, Step: model.GatedStepSpec}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: a gate on a done issue holds no READY back", superseded.DesignGates, want)
 		}
@@ -275,7 +274,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 				approved := apitest.ApproveAdviceDocument(t, handler, document.PrimaryArtifactID)
 
 				superseded := testserver.SupersededByEdit(t, handler, document.PrimaryArtifactID, "A sentence the parked gate had not seen.", approved)
-				want := []displaymodel.SupersededApprovalGate{{Issue: parked.Key, Step: model.GatedStepSpec}}
+				want := []core.SupersededApprovalGateForTest{{Issue: parked.Key, Step: model.GatedStepSpec}}
 				if !slices.Equal(superseded.DesignGates, want) {
 					t.Fatalf("design_gates = %#v, want %#v: a gate whose issue is in %s, not done, is live",
 						superseded.DesignGates, want, status)
@@ -320,7 +319,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		approved := apitest.ApproveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 
 		superseded := testserver.SupersededByEdit(t, handler, issue.PrimaryArtifactID, "A sentence the spec gate had not seen.", approved)
-		want := []displaymodel.SupersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepSpec}}
+		want := []core.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepSpec}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: the criteria gate of a deployment that gates the spec alone holds no READY back",
 				superseded.DesignGates, want)
@@ -345,7 +344,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		approved := apitest.ApproveAdviceDocument(t, handler, verification.Artifact.ID)
 
 		superseded := testserver.SupersededByEdit(t, handler, verification.Artifact.ID, "One more check.", approved)
-		want := []displaymodel.SupersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepCriteria}}
+		want := []core.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepCriteria}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: the write reopened the criteria gate that holds this tree",
 				superseded.DesignGates, want)
@@ -375,7 +374,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		}
 		approved := apitest.ApproveAdviceDocument(t, handler, verification.Artifact.ID)
 		superseded := testserver.SupersededByEdit(t, handler, verification.Artifact.ID, "One more check.", approved)
-		want := []displaymodel.SupersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepCriteria}}
+		want := []core.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepCriteria}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: the /api/v2 write said the criteria row holds this tree",
 				superseded.DesignGates, want)
@@ -424,7 +423,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 		approvedSpec := apitest.ApproveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 		superseded := testserver.SupersededByEdit(t, handler, issue.PrimaryArtifactID, "A sentence the spec gate had not seen.", approvedSpec)
-		want := []displaymodel.SupersededApprovalGate{{Issue: issue.Key, Step: model.GatedStepSpec}}
+		want := []core.SupersededApprovalGateForTest{{Issue: issue.Key, Step: model.GatedStepSpec}}
 		if !slices.Equal(superseded.DesignGates, want) {
 			t.Fatalf("design_gates = %#v, want %#v: the list names the spec of a row that says nothing of it",
 				superseded.DesignGates, want)

@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -897,7 +896,7 @@ func parsePlansWindow(query url.Values) (workflowstore.Window, error) {
 }
 
 func parsePlansFilter(query url.Values) (workflowstore.PlansFilter, error) {
-	plannedOrRated, present, valid := apiform.QueryBool(query, "planned_or_rated", false, true)
+	plannedOrRated, present, valid := core.ParseQueryBool(query, "planned_or_rated", false, true)
 	if present && !valid {
 		return workflowstore.PlansFilter{}, core.Errorf(apicode.InvalidQuery, "planned_or_rated must be true or false")
 	}

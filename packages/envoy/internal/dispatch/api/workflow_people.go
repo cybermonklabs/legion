@@ -13,9 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -62,18 +60,18 @@ func workflowIssueAsks(people workflowstore.WorkflowPeople) []workflowIssueAsk {
 type workflowAskRead struct {
 	workflowstore.WorkflowAsk
 	QuestionTree displaymodel.DisplayTree            `json:"question_tree,omitempty"`
-	Options      []displaymodel.AskOptionRead        `json:"options" nullable:"false"`
+	Options      []core.AskOptionRead                `json:"options" nullable:"false"`
 	Answer       *displaymodel.AskAnswerWithTree     `json:"answer"`
 	Resolution   *displaymodel.AskResolutionWithTree `json:"resolution"`
 }
 
-func (a *workflowAskRead) shape(ask workflowstore.WorkflowAsk, reader *texttrees.Reader) {
+func (a *workflowAskRead) shape(ask workflowstore.WorkflowAsk, reader *core.DisplayTreeReader) {
 	a.WorkflowAsk = ask
-	a.Options = texttrees.AskOptions(ask.Options)
-	texttrees.RegisterAskTexts(reader, texttrees.AskContent{Question: ask.Question, Options: ask.Options}, func(text texttrees.AskText) *displaymodel.DisplayTree {
-		return texttrees.AskWordingTreeField(&a.QuestionTree, a.Options, text)
+	a.Options = core.AskOptionReads(ask.Options)
+	core.RegisterAskTexts(reader, texttrees.AskContent{Question: ask.Question, Options: ask.Options}, func(text texttrees.AskText) *displaymodel.DisplayTree {
+		return core.AskWordingTreeField(&a.QuestionTree, a.Options, text)
 	})
-	a.Answer = texttrees.NewAskAnswer(ask.Answer, reader)
+	a.Answer = core.NewAskAnswerWithTree(ask.Answer, reader)
 	a.Resolution = core.NewAskResolutionWithTree(ask.Resolution, reader)
 }
 
@@ -105,7 +103,7 @@ type workflowWaitRead struct {
 	Resolution *displaymodel.AskResolutionWithTree `json:"resolution"`
 }
 
-func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *texttrees.Reader) workflowPeopleRead {
+func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *core.DisplayTreeReader) workflowPeopleRead {
 	read := workflowPeopleRead{
 		WorkflowPeople: people,
 		Approvals:      make([]workflowApprovalRead, len(people.Approvals)),
@@ -126,7 +124,7 @@ func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *texttree
 	for index, wait := range people.Waits {
 		read.Waits[index] = workflowWaitRead{
 			WorkflowWait: wait,
-			Answer:       texttrees.NewAskAnswer(wait.Answer, reader),
+			Answer:       core.NewAskAnswerWithTree(wait.Answer, reader),
 			Resolution:   core.NewAskResolutionWithTree(wait.Resolution, reader),
 		}
 	}
@@ -142,7 +140,7 @@ func readWorkflowPeopleFor(ctx context.Context, q core.Queryer, issue string, ca
 	}
 	var person string
 	if caller.Credential.IsPerson() {
-		person = threads.DirectLogin(caller)
+		person = core.DirectPersonLogin(caller)
 	}
 	session := core.WorkflowPeopleSession(caller)
 	var issueRoleRoute string
@@ -280,7 +278,7 @@ func (s *server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 	}
 	ask, err := readWorkflowAsk(ctx, tx, writer.issue, input.AskID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = askroutes.NoAsk(input.AskID)
+		err = core.AskNotFoundV2(input.AskID)
 	}
 	if err != nil {
 		return workflowstore.WorkflowWait{}, nil, err

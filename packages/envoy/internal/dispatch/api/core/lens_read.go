@@ -2,8 +2,6 @@ package core
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type RiskTexts struct {
@@ -21,6 +19,6 @@ func (risk *RiskTexts) Texts(visit TextVisit) {
 	VisitTreeText(visit, &risk.PreventionTree, risk.Prevention)
 }
 
-func (risk *RiskTexts) Shape(reader *texttrees.Reader) {
+func (risk *RiskTexts) Shape(reader *DisplayTreeReader) {
 	risk.Texts(reader.Text)
 }

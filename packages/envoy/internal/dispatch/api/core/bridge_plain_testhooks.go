@@ -11,6 +11,8 @@ import (
 
 const ActReadForTest = ActRead
 
+type AdviceAskForTest = adviceAsk
+
 type AdviceAsksForTest = adviceAsks
 
 type ApprovedSpecDocumentFieldsForTest struct {
@@ -39,8 +41,14 @@ type JoinOrderForTest = joinOrder
 
 func MomentEventForTest(v *moment) int64 { return v.event }
 
+type MovedApprovalDocumentForTest = movedApprovalDocument
+
 func NewApprovedSpecDocumentForTest(f ApprovedSpecDocumentFieldsForTest) *approvedSpecDocument {
 	return &approvedSpecDocument{id: f.Id, issue: f.Issue, name: f.Name, terms: f.Terms, version: f.Version}
+}
+
+func NewWriteAdviceForTest(f WriteAdviceFieldsForTest) *WriteAdvice {
+	return &WriteAdvice{IssueStatus: f.IssueStatus, YourOpenAsks: f.YourOpenAsks, documentBlocks: f.DocumentBlocks}
 }
 
 var NewestReviewAsApprovalForTest = newestReviewAsApproval
@@ -66,3 +74,13 @@ func SpecFormDocumentListForTest(v *specFormDocument) *SpecFormList { return &v.
 func SpecFormResultDocumentsForTest(v *specFormResult) []specFormDocument { return v.Documents }
 
 var SpecFormResultSummaryForTest = specFormResult.summary
+
+var WithAdviceForTest = WithAdvice
+
+var WithRawAdviceForTest = withRawAdvice
+
+type WriteAdviceFieldsForTest struct {
+	IssueStatus    string
+	YourOpenAsks   []adviceAsk
+	DocumentBlocks *documentBlocks
+}

@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -13,7 +12,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerPersonForAPI},
 	Sight:       core.SightUntilPrivateForAPI,
 	Description: "Un-snooze an inbox row for the caller.",
-	Handler:     askRoute((*askroutes.Routes).DeleteSnooze),
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).deleteAskSnooze(arg0, arg1)
+	},
 	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=ask"),
 	WriteClass:  core.ScopeSessionForAPI,

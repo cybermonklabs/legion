@@ -29,7 +29,11 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	sessionID, actor, ok := s.askRoutes().Follower(w, r, follow)
+	sessionID, ok := s.FollowerPathSession(w, r, follow)
+	if !ok {
+		return
+	}
+	actor, ok := s.FollowerActor(w, r, sessionID)
 	if !ok {
 		return
 	}

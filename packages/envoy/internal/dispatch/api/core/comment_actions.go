@@ -3,8 +3,6 @@ package core
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -24,6 +22,6 @@ func CorrectionActsAsPerson(caller model.Actor, supplied *model.Actor) bool {
 }
 
 type AcceptedComment struct {
-	displaymodel.ShapedComment
-	Lost *bool `json:"lost"`
+	ShapedComment `dispatch:"private"`
+	Lost          *bool `json:"lost"`
 }

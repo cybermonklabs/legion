@@ -5,7 +5,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -42,7 +41,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"rejected": commentStateInput{},
 		}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: displaymodel.ShapedComment{},
+			Status: http.StatusOK, Response: core.ShapedComment{},
 			Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: core.AcceptedComment{}}},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.EditLostError{}}},
 		},

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -234,7 +233,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 }
 
 func PersonNodeTitleTrees(rows []PersonNode, trees bool) {
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+	ShapeBuilt(trees, func(reader *DisplayTreeReader) {
 		for index := range rows {
 			row := &rows[index]
 			reader.FirstLineIn(texttrees.ModeOfKind(row.Kind), &row.TitleTree, row.Title, row.TitlePiece)

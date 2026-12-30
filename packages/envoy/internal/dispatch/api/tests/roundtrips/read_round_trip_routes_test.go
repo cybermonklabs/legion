@@ -35,7 +35,7 @@ type routedRoundTripRead struct{ pattern, query string }
 var (
 	routedAskReads = []routedRoundTripRead{
 		{apitest.SingleAskRoute, ""},
-		{v2AskRoute, "include=thread"},
+		{apitest.V2AskRoute, "include=thread"},
 		{apitest.IssueAsksRoute, "thread=1"},
 		{apitest.V2IssueAsksRoute, "include=thread"},
 	}

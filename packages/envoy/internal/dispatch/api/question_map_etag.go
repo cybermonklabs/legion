@@ -175,7 +175,7 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 			if err != nil {
 				return "", false, err
 			}
-			if !projects.Reads(c.state.ProjectKey) {
+			if !core.ViewerReads(projects, c.state.ProjectKey) {
 				continue
 			}
 		}

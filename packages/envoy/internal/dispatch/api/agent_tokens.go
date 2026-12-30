@@ -447,7 +447,7 @@ func (s *server) tokenProjects(w http.ResponseWriter, r *http.Request, requested
 		return nil, false
 	}
 	for _, key := range projects {
-		if !viewer.Reads(key) {
+		if !core.ViewerReads(viewer, key) {
 			core.WriteError(w, r, apicode.TokenProjectsInput, fmt.Sprintf("%q is no project this request's credential sees", key))
 			return nil, false
 		}

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -241,23 +240,23 @@ func documentAskBlockIDs(t *testing.T, service *Service, artifactID string) []st
 func askRowsOn(t *testing.T, service *Service, artifactID string) []model.Ask {
 	t.Helper()
 	rows, err := service.store.Pool.Query(context.Background(),
-		`select `+asks.Columns+` from asks a where a.block_artifact_id = $1 order by a.created_at, a.id`, artifactID)
+		`select `+AskColumns+` from asks a where a.block_artifact_id = $1 order by a.created_at, a.id`, artifactID)
 	if err != nil {
 		t.Fatalf("read the document's asks: %v", err)
 	}
 	defer rows.Close()
-	var read []model.Ask
+	var asks []model.Ask
 	for rows.Next() {
-		ask, err := asks.Scan(rows)
+		ask, err := ScanAsk(rows)
 		if err != nil {
 			t.Fatalf("scan one of the document's asks: %v", err)
 		}
-		read = append(read, ask)
+		asks = append(asks, ask)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the document's asks: %v", err)
 	}
-	return read
+	return asks
 }
 
 func askRowSummary(ask model.Ask) string {

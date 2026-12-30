@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -33,7 +32,7 @@ func relatedTreesRequest(t *testing.T, handler http.Handler, project string, tre
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", "alice")
 	if trees {
-		request.Header.Set(texttrees.Header, "1")
+		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)

@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 func RecordedDesignGates(t *testing.T, handler http.Handler, issueKey string) []core.IssueDesignGateForTest {
@@ -22,7 +21,7 @@ func RecordedDesignGates(t *testing.T, handler http.Handler, issueKey string) []
 	}](t, response).DesignGates
 }
 
-func SupersededByEdit(t *testing.T, handler http.Handler, artifactID, markdown string, approved int) *displaymodel.SupersededApproval {
+func SupersededByEdit(t *testing.T, handler http.Handler, artifactID, markdown string, approved int) *core.SupersededApprovalForTest {
 	t.Helper()
 	superseded := EditAdviceDocument(t, handler, artifactID, markdown).SupersededApproval
 	if superseded == nil || superseded.ApprovedVersion != approved || superseded.Version != approved+1 {

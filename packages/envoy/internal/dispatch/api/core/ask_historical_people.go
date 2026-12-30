@@ -8,14 +8,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var pastWaitingOnStatement = `
 with listed as (
-	select a.id, coalesce(a.project_key, '') as project
-	from ` + askrows.Now(askrows.Judged(askrows.ID, askrows.ProjectKey)) + ` a
+	select a.id, coalesce(` + inboxsql.AskOwnerProject + `, '') as project
+	from public.asks a
+	left join public.issues i on i.key = a.issue_key
+	left join public.artifacts ar on ar.id = a.artifact_id
 	where a.id = any($1::uuid[])
 ), readable as (
 	select '' as project, '' as named_in
@@ -28,14 +31,14 @@ union all
 select null, scope.project, person.email from readable scope
 cross join lateral (` + projectNamedPeopleQuery("scope.named_in", "$2", "null::text[]") + `) person`
 
-func queueNamesSeen(ctx context.Context, b *pgx.Batch, askIDs []string) func(askID, person string) bool {
+func queuePastWaitingOn(ctx context.Context, b *pgx.Batch, ids []string) func(ask *model.Ask, at string) {
 	viewer, limited := RestrictedPersonViewer(ctx)
-	if _, past := asof.CutFrom(ctx); !past || !limited {
-		return nil
+	if _, past := asof.CutFrom(ctx); !past || !limited || len(ids) == 0 {
+		return func(*model.Ask, string) {}
 	}
-	projects := make(map[string]string, len(askIDs))
+	projects := make(map[string]string, len(ids))
 	named := map[string]map[string]bool{}
-	b.Queue(pastWaitingOnStatement, askIDs, viewer.Person, json.RawMessage(access.VisibilityArgument(viewer))).Query(func(rows pgx.Rows) error {
+	b.Queue(pastWaitingOnStatement, ids, viewer.Person, json.RawMessage(access.VisibilityArgument(viewer))).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var id, email *string
 			var project string
@@ -53,5 +56,34 @@ func queueNamesSeen(ctx context.Context, b *pgx.Batch, askIDs []string) func(ask
 		}
 		return rows.Err()
 	})
-	return func(askID, person string) bool { return named[projects[askID]][person] }
+	return func(ask *model.Ask, at string) {
+		if ask.WaitingOnPerson != "" && !named[projects[ask.ID]][ask.WaitingOnPerson] {
+			LeaveOut(ctx, at+"/waiting_on_person")
+		}
+	}
+}
+
+func (s *Server) leaveOutPastWaitingOn(ctx context.Context, asks []model.Ask, at func(int) string) error {
+	if _, limited := RestrictedPersonViewer(ctx); !limited {
+		return nil
+	}
+	var ids []string
+	for _, ask := range asks {
+		if ask.WaitingOnPerson != "" {
+			ids = append(ids, ask.ID)
+		}
+	}
+	var b pgx.Batch
+	apply := queuePastWaitingOn(ctx, &b, ids)
+	if b.Len() == 0 {
+		return nil
+	}
+	current := asof.WithoutCut(ctx)
+	if err := s.Deps.Store.Pool.SendBatchInOneTrip(current, &b).Close(); err != nil {
+		return err
+	}
+	for index := range asks {
+		apply(&asks[index], at(index))
+	}
+	return nil
 }

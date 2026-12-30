@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const readersFirstVersion = 12
@@ -138,7 +137,7 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodGet, path+"/text", nil)
 		request.Header.Set("X-Dispatch-User", "alice")
-		request.Header.Set(texttrees.Header, "1")
+		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		if response.Code != http.StatusOK {

@@ -9,13 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (*Server) OwnerlessRefusal(ctx context.Context, q Queryer, requested string) error {
-	id, ok := access.CanonicalID(requested)
+	id, ok := PostgresUUID(requested)
 	if !ok {
 		return nil
 	}
@@ -65,7 +64,7 @@ func (s *Server) WriteMissingMessage(w http.ResponseWriter, r *http.Request, err
 }
 
 func namesLaterPost(ctx context.Context, q Queryer, requested string) (bool, error) {
-	id, ok := access.CanonicalID(requested)
+	id, ok := PostgresUUID(requested)
 	if !ok {
 		return false, nil
 	}

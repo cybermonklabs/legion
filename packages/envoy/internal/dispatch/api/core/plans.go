@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -185,7 +184,7 @@ func (input PlanRecordInput) MatchesLegacyPlan(held workflowstore.Plan) bool {
 	if held.Document != nil {
 		document = *held.Document
 	}
-	return input.Document() == document && apiform.ChangesNothing(input, PlanHeld(input, held), apiform.NoSetterRecorded, "")
+	return input.Document() == document && PutChangesNothing(input, PlanHeld(input, held), NoSetterRecorded, "")
 }
 
 func (input PlanRecordInput) Document() workflowstore.PlanDocument {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -54,14 +55,16 @@ func (s *Server) ReadsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 		s.WriteHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return false
 	}
-	if project == "" || !viewer.Reads(project) {
+	if project == "" || !ViewerReads(viewer, project) {
 		s.WriteHandlerError(w, r, missing)
 		return false
 	}
 	return true
 }
 
-func ViewerReads(viewer model.Viewer, project string) bool { return viewer.Reads(project) }
+func ViewerReads(viewer model.Viewer, project string) bool {
+	return viewer.All || slices.Contains(viewer.Sees, project)
+}
 
 func (s *Server) CallerViewer(r *http.Request) (model.Viewer, error) {
 	caller, _, ok := AdmittedCallerOf(r)

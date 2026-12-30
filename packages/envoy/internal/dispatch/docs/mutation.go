@@ -23,7 +23,6 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -967,8 +966,8 @@ func droppedBlock(dropped map[string]struct{}) func(blockID string) bool {
 
 func (s *Service) openAskBlocks(ctx context.Context, artifactID string) (map[string]struct{}, error) {
 	rows, err := s.queryFrom(ctx).Query(ctx, `
-		select block_id from `+askrows.Judged(askrows.BlockID, askrows.BlockArtifactID, askrows.RowOpen)+` a
-		where block_artifact_id = $1 and row_open and block_id is not null
+		select block_id from asks
+		where block_artifact_id = $1 and state = 'open' and block_id is not null
 	`, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read open ask blocks: %w", err)
@@ -1037,9 +1036,9 @@ func refuseDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID 
 	rows, err := q.Query(ctx, `
 		select k.id::text, k.block_id, k.question, k.issue_key,
 		       d.issue_key, coalesce(d.project_key, ''), d.session_id, d.slug, d.kind, d.is_primary
-		from `+askrows.Judged(askrows.ID, askrows.IssueKey, askrows.BlockID, askrows.BlockArtifactID, askrows.Question, askrows.RowState)+` k
+		from asks k
 		join artifacts d on d.id = k.block_artifact_id
-		where k.block_artifact_id = $1 and k.row_state = 'answered' and k.block_id is not null
+		where k.block_artifact_id = $1 and k.state = 'answered' and k.block_id is not null
 		  and (not $2 or exists (
 			select 1 from document_blocks b
 			where b.artifact_id = k.block_artifact_id and b.block_id = k.block_id and b.type = any($3::text[])))
@@ -1654,8 +1653,8 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 
 var (
 	tableAskAnchorsQuery = `
-		select id::text, anchor->>'mark_id', row_open
-		from ` + asksAnchorTarget.from + `
+		select id::text, anchor->>'mark_id', state
+		from asks
 		where ` + asksAnchorTarget.anchoredOn() + ` and anchor->>'mark_id' = any($2::text[])
 	`
 	tableCommentAnchorsQuery = `
@@ -1687,14 +1686,13 @@ func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, sna
 		return fmt.Errorf("read table ask anchors: %w", err)
 	}
 	for rows.Next() {
-		var id, markID string
-		var open bool
-		if err := rows.Scan(&id, &markID, &open); err != nil {
+		var id, markID, state string
+		if err := rows.Scan(&id, &markID, &state); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan table ask anchor: %w", err)
 		}
 		seen[markID] = struct{}{}
-		if open {
+		if state == "open" {
 			active = append(active, "ask "+id+" (anchor "+markID+")")
 		}
 	}
@@ -2476,7 +2474,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		return versionWriteResult{}, err
 	}
 	if !spec.closedIssue {
-		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, versions.Stored{Text: markdown}, tree, actor, spec.keptEditor, spec.settlement); err != nil {
+		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, versions.Stored{Text: markdown}, tree, actor, spec.keptEditor, spec.settlement, s.origins); err != nil {
 			return versionWriteResult{}, err
 		}
 		if err := s.carryApproval(ctx, tx, artifactID, version, rendered, spec.steps, eventSink(ctx)); err != nil {

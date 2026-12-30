@@ -309,7 +309,7 @@ func (s *server) stepTargetHeld(ctx context.Context, q core.Queryer, of core.Pro
 		_, err := core.LoadArtifactRowByID(ctx, q, value)
 		return heldUnlessNotFound(err)
 	case core.ProjectPathAskForAPI:
-		return s.AskReads().In(q).Held(ctx, value)
+		return core.HeldV2(ctx, q, value, "ask", core.AskHeldSQL)
 	case core.ProjectPathCommentForAPI:
 		return core.HeldV2(ctx, q, value, "comment", commentHeldSQL)
 	case core.ProjectPathMessageForAPI:
@@ -321,7 +321,7 @@ func (s *server) stepTargetHeld(ctx context.Context, q core.Queryer, of core.Pro
 }
 
 func heldUnlessNotFound(err error) (bool, error) {
-	var refusal *apicode.Refused
+	var refusal *core.ApiError
 	if errors.As(err, &refusal) && refusal.Code.Status() == http.StatusNotFound {
 		return false, nil
 	}

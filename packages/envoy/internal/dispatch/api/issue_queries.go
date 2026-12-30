@@ -17,20 +17,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -252,7 +248,7 @@ func issueSummaryJoins(values core.ListingValues, progress, moved string) string
 	` + moved
 }
 
-var issueSubjectsJoins = `left join (
+const issueSubjectsJoins = `left join (
 		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
 		from issue_links l
 		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
@@ -261,8 +257,8 @@ var issueSubjectsJoins = `left join (
 	` + issueSummaryPrimaryArtifactJoin + `
 	left join (
 		select a.issue_key, count(*) as total
-		from ` + askrows.Unchecked(askrows.IssueKey, askrows.RowOpen) + ` a
-		where a.row_open and a.issue_key in (select key from subjects)
+		from asks a
+		where a.state = 'open' and a.issue_key in (select key from subjects)
 		group by a.issue_key
 	) open_asks on open_asks.issue_key = i.key`
 
@@ -288,7 +284,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	project := strings.TrimSpace(query.Get("project"))
 	statuses := core.ParseStatusFilter(query["status"])
 	parent := strings.TrimSpace(query.Get("parent"))
-	apiform.WarnLoneCR(r.Context(), "label", query["label"]...)
+	core.WarnOfALoneCR(r, "label", query["label"]...)
 	labels, err := core.NormalizeLabels(query["label"], core.LabelFilterLimit)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -454,7 +450,7 @@ func (s *server) finishIssueListing(w http.ResponseWriter, r *http.Request, issu
 }
 
 func (s *server) shapeComponentsReasons(r *http.Request, rows []displaymodel.IssueSummary) {
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	for index := range rows {
 		core.ComponentsReasonOf(reader, &rows[index])
 	}
@@ -754,8 +750,8 @@ func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 
 func (s *server) queryListingAtCut(ctx context.Context, listQuery string, arguments []any, scan func(pgx.Rows) error) error {
 	batch := &pgx.Batch{}
-	store.QueueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
-	store.QueueLocalSetting(batch, "enable_material", "off")
+	core.QueueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
+	core.QueueLocalSetting(batch, "enable_material", "off")
 	batch.Queue(listQuery, arguments...).Query(scan)
 	return s.Deps.Store.Pool.SendBatch(ctx, batch).Close()
 }
@@ -842,7 +838,7 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	core.NoteReadShape(r.Context(), shape)
-	trees := texttrees.Wanted(r)
+	trees := core.WantsDisplayTrees(r)
 	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees, parts)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -897,7 +893,8 @@ type issueRead struct {
 	heads             map[string]core.ArtifactHead
 	artifactCount     int
 	versionCounts     map[string]int
-	asks              *asks.Answer
+	asks              []model.Ask
+	replies           map[string]model.AskLastReply
 	children          []model.IssueChild
 	commentCount      int
 	designGates       []core.IssueDesignGate
@@ -926,7 +923,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	reader := s.ReadDisplayTrees(ctx, trees)
 	core.RegisterApprovalGateTrees(reader, read.ApprovalGate)
 	read.Artifacts = core.ArtifactReadsWithVersionCounts(ctx, parts.artifacts, parts.versionCounts, reader)
-	read.OpenAsks = issueOpenAsksOf(parts.asks.Asks, reader)
+	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)
 	if read.Issue.Components.Mode == "none" {
 		reader.TextOf(&read.ComponentsReasonTree, read.Issue.Components.Reason)
 	}
@@ -935,7 +932,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 }
 
 func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string, parts issueReadParts) (issueRead, error) {
-	read := issueRead{asks: &asks.Answer{}}
+	var read issueRead
 	var links []model.ExternalLink
 	issueCounts := map[string]int{}
 	missing := false
@@ -1000,10 +997,11 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.openAsks {
-		var err error
-		if read.asks, err = s.AskReads().Queue(ctx, first, asks.Reader{Who: who}, asks.OfIssue(key, asks.StateOpen, nil)); err != nil {
-			return issueRead{}, err
-		}
+		first.Queue(core.ReaderIssueAsksQueryOpen, key, refs.VisibilityArg(who)).Query(func(rows pgx.Rows) error {
+			scannedAsks, scannedReplies, err := core.ScanAskReads(rows)
+			read.asks, read.replies = scannedAsks, scannedReplies
+			return err
+		})
 	}
 	if parts.children {
 		first.Queue(issueChildrenStatementAt(ctx), key).Query(func(rows pgx.Rows) error {
@@ -1042,8 +1040,8 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.referencedByCount && !atCut {
-		store.QueueLocalSetting(first, "plan_cache_mode", "force_custom_plan")
-		store.QueueLocalSetting(first, "work_mem", "8MB")
+		core.QueueLocalSetting(first, "plan_cache_mode", "force_custom_plan")
+		core.QueueLocalSetting(first, "work_mem", "8MB")
 		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
 			return issueRead{}, err
 		}
@@ -1094,7 +1092,7 @@ func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *is
 	default:
 		applyArtifacts = core.QueueArtifactDetails(ctx, batch, listed)
 	}
-	applyAsks := s.AskReads().QueueBeside(ctx, batch, who, read.asks)
+	applyAsks := core.QueueAskReadDetails(ctx, batch, who, core.AskReadPointers(read.asks))
 	applyChildPlanNeeds := func() error { return nil }
 	if childPlanNeeds && len(read.children) > 0 {
 		applyChildPlanNeeds = queueChildPlanNeeds(ctx, s.Deps.Store.Pool, batch, read.children)
@@ -1112,11 +1110,14 @@ func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *is
 	return applyChildPlanNeeds()
 }
 
-func issueOpenAsksOf(listed []asks.Shown, reader *texttrees.Reader) []core.IssueOpenAsk {
-	openAsks := make([]core.IssueOpenAsk, len(listed))
-	for index, read := range listed {
-		openAsks[index].ShapedAsk.Ask, openAsks[index].LastReply = read.Ask, read.LastReply
-		reader.ShapeAsk(&openAsks[index].ShapedAsk)
+func issueOpenAsksOf(asks []model.Ask, replies map[string]model.AskLastReply, reader *core.DisplayTreeReader) []core.IssueOpenAsk {
+	openAsks := make([]core.IssueOpenAsk, len(asks))
+	for index, ask := range asks {
+		openAsks[index].ShapedAsk.Ask = ask
+		openAsks[index].ShapedAsk.Shape(reader)
+		if reply, ok := replies[ask.ID]; ok {
+			openAsks[index].LastReply = &reply
+		}
 	}
 	return openAsks
 }

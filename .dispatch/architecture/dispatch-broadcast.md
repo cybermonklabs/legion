@@ -5,7 +5,6 @@ depends_on:
   contracts: build
   design: build
   dispatch-agent-conversations: build
-  dispatch-documents: build
   dispatch-events: build
   dispatch-graph: build
   dispatch-lib: build

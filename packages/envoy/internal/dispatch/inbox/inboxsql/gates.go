@@ -1,7 +1,7 @@
 package inboxsql
 
 import (
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -110,32 +110,40 @@ var GateVersions = GateArtifactsTerms + `
 	from gate_issues i left join gate_artifacts d on d.key = i.key
 `
 
+// openApprovalAsksSelect is the select list shared by the present and historical request reads,
+// in scanOpenApprovalRequests order.
 const openApprovalAsksSelect = `
-		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', a.turn`
+		select a.id::text, a.author, document ->> 'artifact_id', a.approval -> 'documents', ` + WaitingOnExpression
 
-// OpenApprovalAsksFor reads the open approval requests that name a document of ids, an SQL array of
-// document ids: a row for each such document of a request, so either document finds a request that
-// covers a spec and its Verification document.
+// OpenApprovalAsksFor reads the open approval requests naming any document in ids, an SQL array of
+// document ids, with the turn WaitingOnExpression gives each; scanOpenApprovalRequests reads its
+// rows. One row per document of each open request naming one of these documents, so a request
+// that covers a spec and its Verification document is found by either and reported on both. A
+// request is open as the Inbox picks an ask (AskOpenOf): the row's state keeps the read on the
+// indexes of open asks, and the node's decides.
 //
-// The requests are picked by their row alone, behind offset 0, and only those are read for the
-// node's state and the newest reply. A document is compared with = any(ids), not looked up with ?|
-// in the GIN index of the documents' ids: a generic plan, which cannot see the array's length,
-// probes that index once for every id.
+// It picks the pairs first: each open approval request and each document it names in ids, read
+// from the request's row alone in a derived table that offset 0 fences, so the node's read of the
+// open state (AskOpenOf) and the newest reply (LastReplyJoin) run for the matches only, never for
+// every open request. The row's kind and state keep the pick on the indexes of open approval
+// requests; the table answers the request's whole row (a.*) and the document under the names
+// openApprovalAsksSelect, WaitingOnExpression, LastReplyJoin and AskOpenOf read. A document is
+// compared with = any(ids), not looked up with ?| in the GIN index of the documents' ids: a generic
+// plan, which cannot see the array's length, reads that index and probes it once for every id.
+// With = any, a target id named twice repeats no row, where a join on the ids' unnest would.
+// PostgreSQL hashes a constant array; against a parameter it searches the array once for each
+// document the open requests name.
 func OpenApprovalAsksFor(ids string) string {
 	return openApprovalAsksSelect + `
 		from (
-			select picked.id, named.document
-			from ` + askrows.Judged(askrows.ID, askrows.Kind, askrows.Approval, askrows.RowOpen) + ` picked
-			cross join lateral jsonb_array_elements(picked.approval -> 'documents') named(document)
-			where picked.kind = 'approval' and picked.row_open
+			select a.*, named.document
+			from asks a
+			cross join lateral jsonb_array_elements(a.approval -> 'documents') named(document)
+			where a.kind = 'approval' and a.state = '` + asks.StateOpen + `'
 			  and named.document ->> 'artifact_id' = any(` + ids + `)
 			offset 0
-		) named
-		cross join lateral (
-			select * from ` + askrows.Judged(askrows.ID, askrows.Author, askrows.Approval, askrows.Turn, askrows.Open) + ` a
-			where a.id = named.id limit 1
-		) a
-		where a.open
+		) a` + LastReplyJoin + `
+		where ` + AskOpenOf("a") + `
 	`
 }
 
@@ -152,12 +160,11 @@ func OpenApprovalAsksAtCutFor(ids string) string {
 	return openApprovalAsksSelect + `
 		from (select distinct candidate_id from (` + asof.ApprovalAsksNamingDocuments(ids) + `) matching) candidate
 		cross join lateral (
-			select * from ` + askrows.Judged(askrows.ID, askrows.Kind, askrows.Author, askrows.Approval, askrows.Turn, askrows.RowOpen) + ` a
-			where a.id = ` + store.CanonicalUUID("candidate.candidate_id") + ` and a.kind = 'approval' offset 0
-		) a
+			select a.* from asks a where a.id = ` + store.CanonicalUUID("candidate.candidate_id") + ` and a.kind = 'approval' offset 0
+		) a` + LastReplyJoin + `
 		cross join lateral jsonb_array_elements(coalesce(a.approval -> 'documents',
 			jsonb_build_array(jsonb_build_object('artifact_id', a.approval -> 'artifact_id')))) document
-		where a.row_open
+		where a.state = 'open'
 		  and document ->> 'artifact_id' = any(` + ids + `)
 	`
 }

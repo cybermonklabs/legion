@@ -120,7 +120,6 @@ func (rule ParentStatusRule) RequireChildReopenAuthority(ctx context.Context, q 
 	}
 	return requireChildReopenController(projectStatusControllerMatches(ctx, q, writer, issue.Project))
 }
-
 func requireChildReopenController(matches bool, err error) error {
 	if err != nil {
 		return err

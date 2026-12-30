@@ -5,8 +5,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -44,18 +42,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"state refuses, 409 ISSUE_CLOSED on a closed issue. 404 ASK_NOT_FOUND for an id no ask has and, before " +
 			"every rule over what the stored ask holds, for an ask the caller may not read: one of a project it does " +
 			"not read, or of an agent's conversation that the conversation's rule does not let it read.",
-		Handler: func(w http.ResponseWriter, r *http.Request) {
-			(&server{Server: s}).askRoutes().PutStateV2(w, r, core.V2BodyArm(r))
-		},
+		Handler:  (&server{Server: s}).putAskStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
-			"answered":  askroutes.AnswerAskStateInput{},
-			"resolved":  askroutes.ResolveAskStateInput{},
-			"retracted": askroutes.ResolveAskStateInput{},
-			"declined":  askroutes.DeclineAskStateInput{},
+			"answered":  answerAskStateInput{},
+			"resolved":  resolveAskStateInput{},
+			"retracted": resolveAskStateInput{},
+			"declined":  declineAskStateInput{},
 		}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: displaymodel.AskWriteV2{},
+			Status: http.StatusOK, Response: core.AskWriteV2{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 		},
 		Authorities: []core.AuthorityRuleForAPI{askAnsweredAuthority, askDeclinedAuthority},

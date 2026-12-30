@@ -22,7 +22,6 @@ depends_on:
   dispatch-graph: build
   dispatch-hnsw-freeze: build
   dispatch-identity: build
-  dispatch-inbox: build
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build

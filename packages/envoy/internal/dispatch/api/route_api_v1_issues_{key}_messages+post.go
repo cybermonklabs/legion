@@ -1,9 +1,9 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var routePostV1IssuesKeyMessages = core.DeclareRoute(core.RouteDecl{
@@ -31,6 +31,6 @@ var routePostV1IssuesKeyMessages = core.DeclareRoute(core.RouteDecl{
 	WriteClass: core.ScopeProjectForAPI,
 	Delegation: core.DelegationIssueMessageForAPI,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: issueMessageResponse{}, Request: core.CreateMessageInput{}, Advice: displaymodel.WriteAdvice{},
+		Status: http.StatusCreated, Response: issueMessageResponse{}, Request: core.CreateMessageInput{}, Advice: core.WriteAdvice{},
 	},
 })

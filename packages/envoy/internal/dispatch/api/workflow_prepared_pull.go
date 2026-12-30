@@ -19,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -72,7 +71,7 @@ func (s *server) checkPreparedPull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, issue := r.Context(), r.PathValue("key")
-	if access.HidesIssue(ctx, issue) {
+	if core.HidesIssue(ctx, issue) {
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}

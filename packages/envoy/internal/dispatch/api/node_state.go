@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -106,7 +105,7 @@ var goneNodeUnderIssueQuery = `
 
 func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, core.StoredEnd, error) {
 	node, end, err := findEndUnderIssue(ctx, q, who, key, id)
-	var refusal *apicode.Refused
+	var refusal *core.ApiError
 	if err == nil || !errors.As(err, &refusal) || refusal.Code.V1Status() != http.StatusNotFound {
 		return node, end, err
 	}
@@ -378,10 +377,10 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	wantsTrees := texttrees.Wanted(r)
+	wantsTrees := core.WantsDisplayTrees(r)
 	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
-	texttrees.ShapeBuilt(wantsTrees, func(trees *texttrees.Reader) {
+	core.ShapeBuilt(wantsTrees, func(trees *core.DisplayTreeReader) {
 		for _, target := range targets {
 			if node, found := resolved[target]; found {
 				proposed := proposedNode{Node: node.Node}

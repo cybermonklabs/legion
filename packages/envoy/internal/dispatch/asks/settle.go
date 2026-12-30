@@ -7,26 +7,26 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
-	StateOpen     = rows.StateOpen
-	StateAnswered = rows.StateAnswered
-	StateResolved = rows.StateResolved
+	StateOpen     = "open"
+	StateAnswered = "answered"
+	StateResolved = "resolved"
 )
 
 var States = []string{StateOpen, StateAnswered, StateResolved}
 
-var errStateMoved = errors.New("the ask is no longer in the state this write answers from")
+var ErrStateMoved = errors.New("the ask is no longer in the state this write answers from")
 
 type Change struct {
 	State          string
@@ -53,7 +53,7 @@ func Reopened() Change {
 	return Change{State: StateOpen}
 }
 
-func restored(state string, answer *model.AskAnswer) Change {
+func Restored(state string, answer *model.AskAnswer) Change {
 	return Change{State: state, Answer: answer}
 }
 
@@ -61,30 +61,25 @@ func Recorded(state string, answer *model.AskAnswer, resolution *model.AskResolu
 	return Change{State: state, Answer: answer, Resolution: resolution}
 }
 
-// SettleAtOnce writes a change of an ask's state at once, under the lock of the ask's row alone, and
-// appends no event. The decisions step and a seed of a test database call it, and nothing else does:
-// Settle is how the server changes a state.
-//
-// kept for one release: decisions-step
-func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change Change) (model.Ask, error) {
+func Settle(ctx context.Context, tx pgx.Tx, askID string, change Change) (model.Ask, error) {
 	held, err := readHeldAnswer(ctx, tx, askID, true)
 	if err != nil {
 		return model.Ask{}, err
 	}
 	if change.From != "" && held.state != change.From {
-		return model.Ask{}, fmt.Errorf("settle ask %s from %s: it is %s: %w", askID, change.From, held.state, errStateMoved)
+		return model.Ask{}, fmt.Errorf("settle ask %s from %s: it is %s: %w", askID, change.From, held.state, ErrStateMoved)
 	}
 	settled, err := planSettle(askID, change, held)
 	if err != nil {
 		return model.Ask{}, err
 	}
-	if err := store.RunWrite(ctx, tx, settled.queue); err != nil {
+	if err := store.RunWrite(ctx, tx, settled.Queue); err != nil {
 		return model.Ask{}, err
 	}
 	return settled.Ask, nil
 }
 
-type settlement struct {
+type Settled struct {
 	Ask        model.Ask
 	Held       graphstore.Uncaused
 	askID      string
@@ -94,25 +89,25 @@ type settlement struct {
 	leaves     heldAnswer
 }
 
-func readAndPlanSettle(ctx context.Context, q store.Queryer, askID string, change Change) (settlement, error) {
+func PlanSettle(ctx context.Context, q store.Queryer, askID string, change Change) (Settled, error) {
 	held, err := readHeldAnswer(ctx, q, askID, false)
 	if err != nil {
-		return settlement{}, err
+		return Settled{}, err
 	}
 	return planSettle(askID, change, held)
 }
 
-func planSettleAfter(earlier settlement, change Change) (settlement, error) {
+func PlanSettleAfter(earlier Settled, change Change) (Settled, error) {
 	return planSettle(earlier.askID, change, earlier.leaves)
 }
 
-type heldAnswerRead struct {
+type HeldAnswerRead struct {
 	askID string
 	held  heldAnswer
 }
 
-func queueHeldAnswer(b *pgx.Batch, askID string) *heldAnswerRead {
-	read := &heldAnswerRead{askID: askID}
+func QueueHeldAnswer(b *pgx.Batch, askID string) *HeldAnswerRead {
+	read := &HeldAnswerRead{askID: askID}
 	b.Queue(heldAnswerStatement(false), heldAnswerArguments(askID)...).QueryRow(func(row pgx.Row) error {
 		var err error
 		read.held, err = scanHeldAnswer(row, askID)
@@ -121,12 +116,12 @@ func queueHeldAnswer(b *pgx.Batch, askID string) *heldAnswerRead {
 	return read
 }
 
-func (r *heldAnswerRead) planSettle(change Change) (settlement, error) {
+func (r *HeldAnswerRead) PlanSettle(change Change) (Settled, error) {
 	return planSettle(r.askID, change, r.held)
 }
 
-func planSettle(askID string, change Change, held heldAnswer) (settlement, error) {
-	settled := settlement{
+func planSettle(askID string, change Change, held heldAnswer) (Settled, error) {
+	settled := Settled{
 		Ask:    model.Ask{ID: askID, State: change.State, Answer: change.Answer, Resolution: change.Resolution},
 		askID:  askID,
 		change: change,
@@ -142,7 +137,7 @@ func planSettle(askID string, change Change, held heldAnswer) (settlement, error
 		var nodes []graphstore.Node
 		var err error
 		if nodes, tuples, err = answerFacts(askID, change, held); err != nil {
-			return settlement{}, err
+			return Settled{}, err
 		}
 		for index := range tuples {
 			tuples[index].Changes = true
@@ -155,12 +150,12 @@ func planSettle(askID string, change Change, held heldAnswer) (settlement, error
 	}
 	var err error
 	if settled.answer, err = encodeAnswer(change.Answer); err != nil {
-		return settlement{}, err
+		return Settled{}, err
 	}
 	if change.Resolution != nil {
 		encoded, err := json.Marshal(change.Resolution)
 		if err != nil {
-			return settlement{}, fmt.Errorf("encode the resolution of ask %s: %w", askID, err)
+			return Settled{}, fmt.Errorf("encode the resolution of ask %s: %w", askID, err)
 		}
 		settled.resolution = encoded
 	}
@@ -195,7 +190,7 @@ func leftBy(held heldAnswer, ask model.Ask, tuples []graphstore.Tuple) heldAnswe
 	return left
 }
 
-func (s settlement) queue(b *store.WriteBatch) error {
+func (s Settled) Queue(b *store.WriteBatch) error {
 	graphstore.QueueNodes(b, s.Held)
 	if s.change.Held == nil {
 		graphstore.QueueCaused(b, s.Held, s.change.Event)
@@ -211,7 +206,7 @@ func (s settlement) queue(b *store.WriteBatch) error {
 			return nil
 		}
 		if s.change.From != "" {
-			return fmt.Errorf("settle ask %s from %s: %w", s.askID, s.change.From, errStateMoved)
+			return fmt.Errorf("settle ask %s from %s: %w", s.askID, s.change.From, ErrStateMoved)
 		}
 		return fmt.Errorf("settle ask %s: no such ask", s.askID)
 	})
@@ -270,7 +265,7 @@ func heldAnswerStatement(lock bool) string {
 }
 
 func heldAnswerArguments(askID string) []any {
-	return []any{askID, graphstore.KindAsk, graphstore.KindValue, rows.AnswerValueKinds(), rows.AnswerRelationKinds()}
+	return []any{askID, graphstore.KindAsk, graphstore.KindValue, answerValueKinds[:], answerRelationKinds[:]}
 }
 
 func scanHeldAnswer(row pgx.Row, askID string) (heldAnswer, error) {
@@ -307,6 +302,14 @@ func scanHeldAnswer(row pgx.Row, askID string) (heldAnswer, error) {
 	}
 	return held, nil
 }
+
+var (
+	answerValueKinds = [...]string{
+		graphstore.TupleAnswerState, graphstore.TupleAnswer, graphstore.TupleSelected,
+		graphstore.TupleAnsweredAt, graphstore.TupleResolution,
+	}
+	answerRelationKinds = [...]string{graphstore.TupleAnsweredBy, graphstore.TupleDecidedBy}
+)
 
 func AnswerFacts(askID, state string, answer *model.AskAnswer, resolution *model.AskResolution, who model.Actor, at time.Time, event int64) ([]graphstore.Node, []graphstore.Tuple, error) {
 	change := Recorded(state, answer, resolution)
@@ -406,6 +409,25 @@ func AnswererOf(answer model.AskAnswer) string {
 	return login
 }
 
+func AnswerKinds() []string {
+	kinds := append(slices.Clone(answerValueKinds[:]), answerRelationKinds[:]...)
+	slices.Sort(kinds)
+	return kinds
+}
+
+func NodeAnswerTuples(id string) string {
+	return NodeAnswerTuplesIn(`graph_tuples`, id)
+}
+
+func NodeAnswerTuplesIn(table, id string) string {
+	return graphstore.CurrentTupleReadIn(table,
+		`t.kind, t.to_kind, case when t.to_kind = '`+graphstore.KindValue+`' then '' else t.to_id end`,
+		`t.kind, t.to_kind, t.to_id, t.asserted`,
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+id+` and t.kind in (`+answerKindsList+`)`)
+}
+
+var answerKindsList = `'` + strings.Join(AnswerKinds(), `', '`) + `'`
+
 type NodeAnswer struct {
 	Named      bool
 	State      string
@@ -414,15 +436,6 @@ type NodeAnswer struct {
 	AnsweredAt *time.Time
 	AnsweredBy string
 	Resolution *model.AskResolution
-}
-
-// StatedState is the state that an ask's node holds, and open where it holds none, as
-// rows.NodeStateOf reads it.
-func StatedState(held *string) string {
-	if held == nil {
-		return StateOpen
-	}
-	return *held
 }
 
 func (n *NodeAnswer) Read(kind, value string) error {

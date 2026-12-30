@@ -11,11 +11,17 @@ import (
 
 const AgentArtifactsListMaxForTest = agentArtifactsListMax
 
+var ApprovalAskOptionsForTest = approvalAskOptions
+
+var ApprovalQuestionForTest = approvalQuestion
+
 const ApprovedCheckIndexSQLForTest = approvedCheckIndexSQL
 
 type ArtifactBlockChangeForTest = artifactBlockChange
 
 type AskRepairHookAnswerForTest = askRepairHookAnswer
+
+type AskRewriteInputForTest = askRewriteInput
 
 const BodyDrainLimitForTest = bodyDrainLimit
 
@@ -35,7 +41,9 @@ var GoingItemTextQueryForTest = goingItemTextQuery
 
 func IndexedCheckApprovalCandidateForTest(v *indexedCheck) int { return v.approvalCandidate }
 
-var IssueAskRepairCandidatesForTest = issueAskRepairCandidates
+const IssueAskRepairCandidatesForTest = issueAskRepairCandidates
+
+var JudgeSuggestionPageForTest = judgeSuggestionPage
 
 var JudgeSuggestionPageInTransactionForTest = judgeSuggestionPageInTransaction
 
@@ -43,11 +51,13 @@ var MarkRequestKeyCommittedForTest = markRequestKeyCommitted
 
 const MaxApprovalVersionForTest = maxApprovalVersion
 
+var ParseAnswerPreconditionForTest = parseAnswerPrecondition
+
 var ReadArtifactMultipartHeaderForTest = readArtifactMultipartHeader
 
 var ReadCutVersionForTest = readCutVersion
 
-var RefuseLongSummaryForTest = refuseLongSummary
+const ReadSuggestionPageForTest = readSuggestionPage
 
 var RepeatedUploadActorForTest = repeatedUploadActor
 
@@ -64,6 +74,8 @@ var ServerLimitedTokenMessagesForTest = (*server).LimitedTokenMessages
 var ServerLoadAnchorArtifactForTest = (*server).LoadAnchorArtifact
 
 var ServerLoadArtifactAtSlugForTest = (*server).LoadArtifactAtSlug
+
+var ServerLoadAskAnchorArtifactForTest = (*server).LoadAskAnchorArtifact
 
 var ServerMultipartArtifactUploadForTest = (*server).MultipartArtifactUpload
 

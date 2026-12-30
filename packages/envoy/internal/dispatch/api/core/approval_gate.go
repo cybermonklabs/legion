@@ -6,12 +6,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type ApprovalGateDocuments struct {
@@ -99,7 +97,7 @@ func FillGates(gates map[string][]displaymodel.ApprovalGateLine, inputs map[stri
 }
 
 func ApprovalGateAtTheCut(ctx context.Context, gate []displaymodel.ApprovalGateLine, place string) {
-	at := asof.ElementsOf(place + "/approval_gate")
+	at := ElementsOf(place + "/approval_gate")
 	for index, line := range gate {
 		if line.Approval != nil {
 			ApprovalAtTheCut(ctx, &line.Approval.ArtifactApproval, at(index))
@@ -107,7 +105,7 @@ func ApprovalGateAtTheCut(ctx context.Context, gate []displaymodel.ApprovalGateL
 	}
 }
 
-func RegisterApprovalGateTrees(reader *texttrees.Reader, gate []displaymodel.ApprovalGateLine) {
+func RegisterApprovalGateTrees(reader *DisplayTreeReader, gate []displaymodel.ApprovalGateLine) {
 	for _, line := range gate {
 		if line.Approval != nil {
 			reader.TextOf(&line.Approval.ReasonTree, line.Approval.Reason)

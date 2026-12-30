@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -77,7 +76,7 @@ func (report *PremortemReport) texts(visit core.TextVisit) {
 	}
 }
 
-func (report *PremortemReport) shape(reader *texttrees.Reader) {
+func (report *PremortemReport) shape(reader *core.DisplayTreeReader) {
 	report.texts(reader.Text)
 }
 
@@ -435,7 +434,7 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 			continue
 		}
 		_, _, isOwed, err := core.OwedBlock(ctx, q, who, "", target.ID)
-		var refusal *apicode.Refused
+		var refusal *core.ApiError
 		switch {
 		case errors.As(err, &refusal) && refusal.Code == apicode.BlockIndexOwed:
 			refusals[target] = refusal
@@ -713,13 +712,13 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	var refusedMap *PremortemMapError
 	var refusedDocument *PremortemDocumentError
 	var deleted *core.ArtifactDeletedRefusal
-	var owed *apicode.Refused
+	var owed *core.ApiError
 	switch {
 	case errors.As(err, &refusedMap) && errors.Is(err, graphstore.ErrInvalidPointer):
 		core.WriteError(w, r, apicode.InvalidPointer, refusedMap.Error())
 		return
 	case errors.As(err, &refusedMap) && errors.As(err, &owed) && owed.Code == apicode.BlockIndexOwed:
-		s.WriteHandlerError(w, r, &apicode.Refused{Code: owed.Code, RetryAfter: owed.RetryAfter, Message: refusedMap.Error()})
+		s.WriteHandlerError(w, r, &core.ApiError{Code: owed.Code, RetryAfter: owed.RetryAfter, Message: refusedMap.Error()})
 		return
 	case errors.As(err, &refusedMap):
 		core.WriteError(w, r, apicode.ArtifactInput, refusedMap.Error())
@@ -743,7 +742,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Publish(ctx, events...)
 	s.Deps.Docs.CountRoomSyncSends(report.sends)
-	texttrees.ShapeBuilt(texttrees.Wanted(r), report.shape)
+	core.ShapeBuilt(core.WantsDisplayTrees(r), report.shape)
 	if !report.DryRun {
 		s.StoreDisplayTrees(ctx, r.PathValue("key"), core.WalkedTexts(report.texts)...)
 	}

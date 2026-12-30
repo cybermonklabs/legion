@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +47,7 @@ func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	reads := core.ArtifactReads(r.Context(), artifacts, reader)
 	reader.Resolve()
 	core.ApprovalsAtTheCut(r.Context(), artifacts)
@@ -83,7 +81,7 @@ func (s *server) listLatestIssueArtifacts(w http.ResponseWriter, r *http.Request
 	}
 	apply()
 	core.ApprovalsAtTheCut(ctx, artifacts)
-	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
+	reader := s.ReadDisplayTrees(ctx, core.WantsDisplayTrees(r))
 	reads := core.ArtifactReadsWithVersionCounts(ctx, artifacts, counts, reader)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, reads)
@@ -123,8 +121,8 @@ func (s *server) refuseUploadToAClosedIssue(route core.ApiRoute, handler http.Ha
 		if core.RequestAPIVersion(r) == core.ApiV2 && errors.Is(refusal, pgx.ErrNoRows) {
 			refusal = core.Errorf(apicode.IssueNotFound, "no issue %s", r.PathValue("key"))
 		}
-		var ownerRefusal *apicode.Refused
-		if keyed && errors.As(refusal, &ownerRefusal) && refusedStatus(ownerRefusal, r) < http.StatusInternalServerError {
+		var ownerRefusal *core.ApiError
+		if keyed && errors.As(refusal, &ownerRefusal) && ownerRefusal.StatusFor(r) < http.StatusInternalServerError {
 			answers, failed := s.lookUpRequestKeyAnswers(r.Context(), w, r, requestKeyLogin(actor, human), requestKey)
 			if failed {
 				return
@@ -216,7 +214,6 @@ func (s *server) versionHoldsBytes(ctx context.Context, artifactID string, numbe
 }
 
 const issueDocumentsStatement = `select ` + docs.ArtifactColumns + core.LiveIssueArtifactsWhere + ` and artifacts.kind = 'doc' order by created_at, id`
-
 const issueArtifactCountStatement = `select count(*) ` + core.LiveIssueArtifactsWhere
 
 const issueArtifactsWithDeletedStatement = `

@@ -15,8 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
@@ -239,7 +237,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		WriteError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; step writes do not move it, so include=steps cannot be polled with changed_after; read GET /api/v2/issues/{key}/steps")
 		return
 	}
-	apiform.WarnLoneCR(r.Context(), "label", filters.Label...)
+	WarnOfALoneCR(r, "label", filters.Label...)
 	labels, err := NormalizeLabels(filters.Label, LabelFilterLimit)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

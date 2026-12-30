@@ -111,7 +111,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						if addressed {
 							handed = r.PathValue(core.SightRowValueForTest(&row))
 						}
-						marked = access.HidesTarget(r.Context(), r.PathValue("id"), r.PathValue("key"))
+						marked = core.HidesPathTargetForTest(r.Context(), r)
 						w.WriteHeader(http.StatusNoContent)
 					}
 					mux := http.NewServeMux()

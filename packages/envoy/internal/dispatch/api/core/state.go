@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -61,9 +60,9 @@ func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionI
 		if err := rows.Scan(&session, &clearedBefore, &readThrough, &state.UnreadReplies, &pinnedAt); err != nil {
 			return nil, err
 		}
-		state.ClearedBefore = apiform.TimestampPtr(clearedBefore)
-		state.ReadThrough = apiform.TimestampPtr(readThrough)
-		state.PinnedAt = apiform.TimestampPtr(pinnedAt)
+		state.ClearedBefore = TimestampPtr(clearedBefore)
+		state.ReadThrough = TimestampPtr(readThrough)
+		state.PinnedAt = TimestampPtr(pinnedAt)
 		states[session] = state
 	}
 	return states, rows.Err()

@@ -56,7 +56,7 @@ func parseSearchFilters(w http.ResponseWriter, r *http.Request, query url.Values
 	return status, author, since, true
 }
 
-func searchStatusRefusal() *apicode.Refused {
+func searchStatusRefusal() *core.ApiError {
 	return core.Errorf(apicode.InvalidStatus, "status must be one of %s", strings.Join(model.IssueStatuses, ", "))
 }
 
@@ -64,7 +64,7 @@ func searchAuthorTaken(author string) bool {
 	return searchAuthorPattern.MatchString(author) && text.Units16(author) <= searchAuthorMax
 }
 
-func searchAuthorRefusal() *apicode.Refused {
+func searchAuthorRefusal() *core.ApiError {
 	return core.Errorf(apicode.InvalidAuthor,
 		"author must be one actor id - a person's login or a session id, with no whitespace - of at most %d characters",
 		searchAuthorMax)

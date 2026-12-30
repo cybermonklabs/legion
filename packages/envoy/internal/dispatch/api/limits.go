@@ -5,10 +5,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 func (s *server) getLimits(w http.ResponseWriter, r *http.Request) {
@@ -27,10 +25,10 @@ func dispatchLimits() model.DispatchLimits {
 	return model.DispatchLimits{
 		BlockUnits:           contracts.DispatchBlockUnits,
 		ItemBlocks:           contracts.DispatchItemBlocks,
-		AskOptions:           askroutes.MaxOptions,
+		AskOptions:           core.MaxAskOptions,
 		AskUnits:             contracts.DispatchEventBodyMax,
-		AskQuestionUnits:     asking.MaxQuestionUnits,
-		ApprovalSummaryUnits: asking.MaxQuestionUnits,
+		AskQuestionUnits:     core.MaxAskInputUnits,
+		ApprovalSummaryUnits: core.MaxAskInputUnits,
 		EventBodyUnits:       contracts.DispatchEventBodyMax,
 		RequestBytes:         core.MaxJSONRequestBytes,
 		DocumentBytes:        core.MaxDocumentMarkdownBytes,

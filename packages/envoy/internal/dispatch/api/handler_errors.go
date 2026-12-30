@@ -22,7 +22,6 @@ func init() {
 		(*server).refuseStatusChangeKey,
 		(*core.Server).RefuseKeyed,
 		(*server).refusePriorityWrite,
-		core.AskKit.Refuse,
 	} {
 		core.HandlerErrorWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
 	}

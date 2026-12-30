@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -107,16 +108,6 @@ func BuildFullIssueRead(t *testing.T, handler http.Handler) apitest.FullIssueRea
 	return apitest.FullIssueRead{Key: issue.Key, OpenAsk: replied}
 }
 
-func TracedIssueReadOptions(t *testing.T, counter *RoundTrips) (TestServerOptions, *store.Store) {
-	t.Helper()
-	database := storetest.Open(t)
-	return TestServerOptions{
-		Store:    &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)},
-		Identity: apitest.HeaderIdentity(database),
-		Settle:   time.Hour,
-	}, database
-}
-
 type RoundTrips struct {
 	Mu            sync.Mutex
 	statements    []string
@@ -168,7 +159,7 @@ func (r *RoundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 	r.batched = append(r.batched, data.SQL)
 	switch {
 	case data.Err != nil:
-	case data.SQL == store.LocalSettingSQL:
+	case data.SQL == core.LocalSettingSQLForTest:
 		r.localSettings++
 	case data.CommandTag.String() == "SET":
 		r.setTags++
@@ -176,3 +167,13 @@ func (r *RoundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 }
 
 func (r *RoundTrips) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func TracedIssueReadOptions(t *testing.T, counter *RoundTrips) (TestServerOptions, *store.Store) {
+	t.Helper()
+	database := storetest.Open(t)
+	return TestServerOptions{
+		Store:    &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)},
+		Identity: apitest.HeaderIdentity(database),
+		Settle:   time.Hour,
+	}, database
+}

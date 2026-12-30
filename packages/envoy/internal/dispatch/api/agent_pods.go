@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 )
 
@@ -109,7 +108,7 @@ func agentPodRowOf(reading podview.Reading) agentPodRow {
 		CPUCores: reading.CPUCores, CPULimitCores: reading.CPULimitCores,
 		MemoryBytes: reading.MemoryBytes, MemoryLimitBytes: reading.MemoryLimit,
 		DiskBytes: reading.DiskBytes, DiskLimitBytes: reading.DiskLimit,
-		MeasuredAt: podReadTime(reading.MeasuredAt), LastTurnAt: apiform.TimestampPtr(reading.LastTurnAt),
+		MeasuredAt: podReadTime(reading.MeasuredAt), LastTurnAt: core.TimestampPtr(reading.LastTurnAt),
 		TurnsReadAt: podReadTime(reading.TurnsReadAt), SpendReadAt: podReadTime(reading.SpendReadAt),
 	}
 	if !reading.SpendReadAt.IsZero() {
@@ -125,7 +124,7 @@ func podReadTime(at time.Time) *string {
 	if at.IsZero() {
 		return nil
 	}
-	return apiform.TimestampPtr(&at)
+	return core.TimestampPtr(&at)
 }
 
 var agentPodsDescription = "The pod of each named session that runs in one, for the Agents page: each session whose id an id " +

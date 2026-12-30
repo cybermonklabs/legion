@@ -17,14 +17,14 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -164,7 +164,7 @@ type issueReadV2 struct {
 	CommentCount         *int                      `json:"comment_count,omitempty"`
 	Artifacts            []core.ArtifactV2         `json:"artifacts,omitzero"`
 	Progress             *model.IssueProgress      `json:"progress,omitempty"`
-	OpenAsks             *[]displaymodel.AskV2     `json:"open_asks,omitempty"`
+	OpenAsks             *[]core.AskV2             `json:"open_asks,omitempty"`
 	Children             *[]model.IssueChild       `json:"children,omitempty"`
 	DesignGates          *[]core.IssueDesignGate   `json:"design_gates,omitempty"`
 	Reach                *issueReachV2             `json:"reach,omitempty"`
@@ -265,8 +265,8 @@ type issueDecisionsV2Query struct {
 
 type issueDecisionsV2 struct {
 	core.Page[displaymodel.Decision] `dispatch:"private"`
-	Document                         *string               `json:"document"`
-	OpenQuestions                    *[]displaymodel.AskV2 `json:"open_questions,omitempty"`
+	Document                         *string       `json:"document"`
+	OpenQuestions                    *[]core.AskV2 `json:"open_questions,omitempty"`
 }
 
 type keepDecisionStateInput struct {
@@ -346,7 +346,7 @@ func referenceRowsV2(ctx context.Context, q core.Queryer, relation string, links
 			ids = append(ids, link.Node.ID)
 		}
 	}
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+	core.ShapeBuilt(trees, func(reader *core.DisplayTreeReader) {
 		for index := range rows {
 			reader.TextIn(core.GraphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
 		}
@@ -536,19 +536,29 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if parts.issue.Components.Mode == "none" {
-		reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+		reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 		reader.TextOf(&answer.ComponentsReasonTree, parts.issue.Components.Reason)
 		reader.Resolve()
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]displaymodel.AskV2, error) {
-	open := asks.OfIssue(key, asks.StateOpen, nil)
+func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]core.AskV2, error) {
+	who := s.RequestReader(r)
+	read := core.AskV2Read{Order: "a.created_at, a.id", ScopeFor: &who}
+	read.Where("a.issue_key = " + read.Argument(key))
+	read.Where(core.AskStateCondition("open", false))
 	if inDocument != "" {
-		open = asks.OpenInDocument(key, inDocument)
+		read.Where("a.block_artifact_id = " + read.Argument(inDocument) + "::uuid")
 	}
-	return s.askRoutes().RowsV2(ctx, s.RequestReader(r), open, texttrees.Wanted(r))
+	rows, err := s.AskV2Rows(ctx, s.Deps.Store.Pool, read, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.CompleteAsksV2(ctx, r, who, rows, false); err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
@@ -638,7 +648,7 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	trees := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	coverage, err := s.IssueCoverage(r.Context(), s.Deps.Store.Pool, s.RequestReader(r), key, trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -659,7 +669,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	_, decisions, err := s.decisionEntries(r.Context(), s.RequestReader(r), key, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -673,7 +683,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	reader.Resolve()
 	answer := issueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document}
 	if slices.Contains(query.Include, "open_questions") {
-		questions := []displaymodel.AskV2{}
+		questions := []core.AskV2{}
 		if specFound {
 			if questions, err = s.openIssueAsksV2(r.Context(), r, key, spec.ID); err != nil {
 				s.WriteHandlerError(w, r, err)
@@ -716,8 +726,8 @@ func (s *server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	if kept := decision.Kept; kept != nil {
 		present := body
 		present.TextSHA256 = kept.TextSHA256
-		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
+		keeper := core.SetBy(core.ActorIdentity(model.Actor{Kind: "user", ID: kept.KeptBy}))
+		if core.PutChangesNothing(body, present, keeper, core.ActorIdentity(actor)) {
 			core.WriteJSON(w, http.StatusOK, *kept)
 			return
 		}
@@ -758,7 +768,7 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	listed := core.PageOf(links, query.PageQuery)
-	rows, err := referenceRowsV2(r.Context(), s.Deps.Store.Pool, query.Relation, listed.Items, texttrees.Wanted(r))
+	rows, err := referenceRowsV2(r.Context(), s.Deps.Store.Pool, query.Relation, listed.Items, core.WantsDisplayTrees(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -789,7 +799,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	trees := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, credential.ReadOnly, nil, trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -946,7 +956,7 @@ func (s *server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
 		if body.StartOrdinal != nil {
 			held.StartOrdinal = stored.StartOrdinal
 		}
-		return apiform.ChangesNothing(body, held, apiform.NoSetterRecorded, "")
+		return core.PutChangesNothing(body, held, core.NoSetterRecorded, "")
 	})
 }
 
@@ -1017,7 +1027,7 @@ func (s *server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
 	body := core.V2Body[stepRatingInput](r)
 	body.RatingReason = core.LineFeedsOf(body.RatingReason)
 	s.putIssueStepRatingFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
-		return apiform.ChangesNothing(body, ratingHeld(body, stored), apiform.NoSetterRecorded, "")
+		return core.PutChangesNothing(body, ratingHeld(body, stored), core.NoSetterRecorded, "")
 	})
 }
 
@@ -1038,7 +1048,7 @@ func (s *server) putIssueStepExperimentV2(w http.ResponseWriter, r *http.Request
 	}
 	body := core.V2Body[stepExperimentInput](r)
 	s.putIssueStepExperimentFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
-		return apiform.ChangesNothing(body, experimentHeld(body, stored), apiform.NoSetterRecorded, "")
+		return core.PutChangesNothing(body, experimentHeld(body, stored), core.NoSetterRecorded, "")
 	})
 }
 
@@ -1072,6 +1082,6 @@ func (s *server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 		}) {
 			return false
 		}
-		return apiform.ChangesNothing(body, core.PlanHeld(body, stored), apiform.NoSetterRecorded, "")
+		return core.PutChangesNothing(body, core.PlanHeld(body, stored), core.NoSetterRecorded, "")
 	})
 }

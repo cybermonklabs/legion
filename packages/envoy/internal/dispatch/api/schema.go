@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type blockSchemaRead struct {
@@ -105,14 +104,14 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
+	reader := s.ReadDisplayTrees(ctx, core.WantsDisplayTrees(r))
 	answer.LensKinds = readLensKinds(catalogue, reader)
 	_ = tx.Rollback(ctx)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func readLensKinds(catalogue []refs.CatalogueKind, reader *texttrees.Reader) []lensKindRead {
+func readLensKinds(catalogue []refs.CatalogueKind, reader *core.DisplayTreeReader) []lensKindRead {
 	answer := make([]lensKindRead, len(catalogue))
 	for index, kind := range catalogue {
 		read := &answer[index]

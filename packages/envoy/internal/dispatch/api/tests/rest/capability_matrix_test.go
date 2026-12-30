@@ -269,7 +269,6 @@ func wantTargetWritable() apitest.MatrixWant {
 	want.Writable = true
 	return want
 }
-
 func wantGap(reason string) apitest.MatrixWant { return apitest.MatrixWant{Gap: reason} }
 
 var matrixDelegatedAllowed = apitest.WantAllowed()

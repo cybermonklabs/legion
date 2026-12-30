@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
@@ -105,7 +103,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, core.LogPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
@@ -161,7 +159,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := texttrees.Wanted(r)
+	trees := core.WantsDisplayTrees(r)
 	_, limited := core.RestrictedPersonViewer(r.Context())
 	var kept core.ListAnswerKey
 	if !limited {
@@ -220,7 +218,7 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	core.AttachEventTrees(events.Items, reader)
 	reader.Resolve()
 	if _, limited := core.RestrictedPersonViewer(r.Context()); limited {
@@ -319,7 +317,7 @@ func (s *server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 	response, err := s.readMyReplies(r, caller, myRepliesRead{
 		reply: reply, agent: agent, state: query.State,
 		limit: &limit, offset: query.Offset, from: from, after: after, issue: issue, artifact: artifact,
-		trees:    texttrees.Wanted(r),
+		trees:    core.WantsDisplayTrees(r),
 		afterRaw: core.Deref(query.After),
 	})
 	if err != nil {

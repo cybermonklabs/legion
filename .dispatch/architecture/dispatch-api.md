@@ -9,8 +9,6 @@ depends_on:
   dispatch-agents: build
   dispatch-architecture: build
   dispatch-asks: build
-  dispatch-asks-routes: build
-  dispatch-asks-rows: build
   dispatch-auth: build
   dispatch-checks: build
   dispatch-delivery: build
@@ -24,7 +22,6 @@ depends_on:
   dispatch-going: build
   dispatch-graph: build
   dispatch-identity: build
-  dispatch-inbox: build
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build

@@ -2,13 +2,11 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -65,7 +63,7 @@ func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 			plan := createOwedDocument(t, database, service, "CORE-5", "", "plan", "# Plan\n\nShip it.\n", "")
 			settle(t, database, plan)
 			documents := []model.AskApprovalDocument{{ArtifactID: plan, Name: "plan.md", Version: 1, RequestedVersion: 1}}
-			approval, err := json.Marshal(&model.AskApproval{Documents: documents})
+			approval, err := EncodeApproval(&model.AskApproval{Documents: documents})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -74,7 +72,7 @@ func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 				insert into asks (issue_key, author, question, options, urgency, kind, approval)
 				values ('CORE-5', '{"kind":"session","id":"asker"}', $1, '[{"label":"Approve"},{"label":"Request changes"}]', 'high', 'approval', $2)
 				returning id::text
-			`, asks.ApprovalQuestion(documents, linked), approval).Scan(&ask); err != nil {
+			`, ApprovalQuestion(documents, linked), approval).Scan(&ask); err != nil {
 				t.Fatalf("store the approval request: %v", err)
 			}
 			if _, err := joinedReplaceText(service, plan, "# Plan\n\nShip it on Monday.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {

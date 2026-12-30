@@ -2,13 +2,12 @@ package api
 
 import (
 	"context"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"net/http"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each other role, a " +
@@ -41,7 +40,7 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 	if err != nil || !found {
 		return false, zero, err
 	}
-	if !apiform.ChangesNothing(sent.Sorted(), storedSession.AsInput(sent.Actor), apiform.NoSetterRecorded, "") {
+	if !core.PutChangesNothing(sent.Sorted(), storedSession.AsInput(sent.Actor), core.NoSetterRecorded, "") {
 		return false, zero, nil
 	}
 	if slices.ContainsFunc(storedSession.Holders, func(holder core.IssueRoleHolderSetRecord) bool {

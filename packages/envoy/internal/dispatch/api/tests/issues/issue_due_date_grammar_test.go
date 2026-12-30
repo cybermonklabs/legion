@@ -68,8 +68,8 @@ func TestAnIssueDueDateIsADayOrNothing(t *testing.T) {
 			if err == nil {
 				t.Fatalf("parseIssueDueDate(%s) = %v, want DUE_DATE_INPUT refusal", tc.raw, day)
 			}
-			var apiErr *apicode.Refused
-			if !errors.As(err, &apiErr) || apiErr.Code != apicode.DueDateInput {
+			var apiErr *core.ApiErrorForTest
+			if !errors.As(err, &apiErr) || core.ApiErrorCodeForTest(apiErr) != apicode.DueDateInput {
 				t.Fatalf("parseIssueDueDate(%s) error = %v, want apicode.DueDateInput", tc.raw, err)
 			}
 		})

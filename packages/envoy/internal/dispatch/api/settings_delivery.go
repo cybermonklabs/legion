@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -167,7 +166,7 @@ func warnDeliverySettingsLoneCR(r *http.Request, input *deliverySettingsInput) {
 		{"pr_checks_rollup_job_name", input.PRChecksRollupJobName},
 	} {
 		if text.value != nil {
-			apiform.WarnLoneCR(r.Context(), text.name, *text.value)
+			core.WarnOfALoneCR(r, text.name, *text.value)
 		}
 	}
 	for _, list := range []struct {
@@ -178,7 +177,7 @@ func warnDeliverySettingsLoneCR(r *http.Request, input *deliverySettingsInput) {
 		{"population_authors", input.PopulationAuthors},
 		{"excluded_repos", input.ExcludedRepos},
 	} {
-		apiform.WarnLoneCR(r.Context(), list.name, list.values...)
+		core.WarnOfALoneCR(r, list.name, list.values...)
 	}
 }
 

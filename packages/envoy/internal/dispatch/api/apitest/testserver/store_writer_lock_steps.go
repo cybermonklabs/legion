@@ -626,7 +626,7 @@ func (r *StoreWriterRig) MessageDeleteForRun() apitest.StoreWriter {
 
 func (r *StoreWriterRig) AskFollow() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "the ask follow route",
+		Name: "changeAskFollower",
 		Steps: []apitest.StoreStep{
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
 			apitest.FollowNodeStep("the follower's node"),
@@ -649,7 +649,7 @@ func (r *StoreWriterRig) AskFollow() apitest.StoreWriter {
 
 func (r *StoreWriterRig) AskCreate() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "the ask create",
+		Name: "createAskFor",
 		Steps: []apitest.StoreStep{
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
 			{
@@ -677,7 +677,7 @@ func (r *StoreWriterRig) AskCreate() apitest.StoreWriter {
 
 func (r *StoreWriterRig) ApprovalRetry() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "an approval request on a retry",
+		Name: "renewApprovalAsk on a retry",
 		Steps: []apitest.StoreStep{
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
 			apitest.FollowNodeStep("the requester's node"),
@@ -700,7 +700,7 @@ func (r *StoreWriterRig) ApprovalRetry() apitest.StoreWriter {
 
 func (r *StoreWriterRig) ApprovalFollowerRetry() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "an approval request on a retry by a follower",
+		Name: "renewApprovalAsk on a retry by a follower",
 		Steps: []apitest.StoreStep{
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
 			{
@@ -729,7 +729,7 @@ func (r *StoreWriterRig) ApprovalFollowerRetry() apitest.StoreWriter {
 
 func (r *StoreWriterRig) ApprovalHandBack() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "an approval request handed back",
+		Name: "renewApprovalAsk handing the request back",
 		Steps: []apitest.StoreStep{
 			apitest.OwnerLockStep(store.IssueOwner(r.Issue)),
 			r.eventAppendStep(),

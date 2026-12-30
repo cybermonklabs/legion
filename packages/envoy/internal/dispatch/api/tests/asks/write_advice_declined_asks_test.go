@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -38,8 +37,8 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 	t.Parallel()
 	const question = "Which transport should the billing exporter use?"
 	const note = "I have no view on this one; pick what the team can run."
-	theDeclinedAsk := func(id string) displaymodel.AdviceDeclinedAsk {
-		return displaymodel.AdviceDeclinedAsk{ID: id, Question: question, Note: note}
+	theDeclinedAsk := func(id string) core.AdviceDeclinedAskForTest {
+		return core.AdviceDeclinedAskForTest{ID: id, Question: question, Note: note}
 	}
 
 	t.Run("the ask route and an edit that adds an ask block, but not a comment or a plain edit", func(t *testing.T) {
@@ -101,7 +100,7 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 		apitest.CreateAdviceProject(t, handler, "EACH")
 		spec := "# Three refusals\n"
 		issue := testserver.CreateAdviceIssue(t, handler, "EACH", "Three declined asks", &spec)
-		want := []displaymodel.AdviceDeclinedAsk{
+		want := []core.AdviceDeclinedAskForTest{
 			{Question: "Which transport should the exporter use?", Note: "Whatever the team can run."},
 			{Question: "Which store should it write to?", Note: "Not my call."},
 			{Question: "Which region holds the replica?", Note: ""},

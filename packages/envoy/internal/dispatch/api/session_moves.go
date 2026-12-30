@@ -80,7 +80,7 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 	}
 	var input sessionMoveReserveInput
 	if _, err := core.ReadJSONBodyAllowingNUL(r, &input, core.MaxJSONRequestBytes, core.ErrJSONTooLarge); err != nil {
-		var refusal *apicode.Refused
+		var refusal *core.ApiError
 		if errors.As(err, &refusal) && (refusal.Code == apicode.JSONContentType || refusal.Code == apicode.RequestTooLarge) {
 			s.WriteHandlerError(w, r, refusal)
 		} else {

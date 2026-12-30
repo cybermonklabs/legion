@@ -15,14 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type issueListItemV2 struct {
@@ -74,7 +72,7 @@ func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 	if link != "" {
 		w.Header().Add("Link", link)
 	}
-	if reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r)); reader != nil {
+	if reader := s.ReadDisplayTrees(r.Context(), WantsDisplayTrees(r)); reader != nil {
 		for index := range page.Items {
 			ComponentsReasonOf(reader, &page.Items[index].IssueSummary)
 		}
@@ -475,8 +473,8 @@ func issueQArmV2(q, viewer string, walk bool) string {
 		  ))`
 }
 
-var issueBoardOpenAsksArmV2 = `(not $21::boolean or (i.closed_at is null and exists (
-		    select 1 from ` + askrows.Judged(askrows.IssueKey, askrows.RowOpen) + ` board_ask where board_ask.issue_key = i.key and board_ask.row_open
+const issueBoardOpenAsksArmV2 = `(not $21::boolean or (i.closed_at is null and exists (
+		    select 1 from asks board_ask where board_ask.issue_key = i.key and board_ask.state = 'open'
 		  )))`
 
 var issueBoardFilterArmsV2 = `
@@ -1069,8 +1067,8 @@ var issueKeyedSummaryJoins = `left join (
 	) spec on true
 	left join lateral (
 		select count(*) as total
-		from ` + askrows.Judged(askrows.IssueKey, askrows.RowOpen) + ` a
-		where a.issue_key = i.key and a.row_open
+		from asks a
+		where a.issue_key = i.key and a.state = 'open'
 	) open_asks on true` + issueProgressLateralV2 + `
 	` + IssueListAdvancesJoin + `
 	` + IssueComponentsJoin + `

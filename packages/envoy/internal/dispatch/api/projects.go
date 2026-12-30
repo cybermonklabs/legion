@@ -13,30 +13,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-var projectListQuery = `
+const projectListQuery = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
 			p.created_at, ` + store.ProjectRankRevisionColumn + ` as rank_revision
 		from projects p` + projectOpenAsksJoin + store.ProjectRankRevisionJoin + `
 		order by p.key
 	`
 
-var projectOpenAsksJoin = `
+const projectOpenAsksJoin = `
 		left join (
-			select a.project_key, count(*) as total
-			from ` + askrows.Unchecked(askrows.ArtifactID, askrows.ProjectKey, askrows.RowOpen, askrows.IssueOpen) + ` a
-			left join artifact_deletions deletion on deletion.artifact_id = a.artifact_id
-			where a.row_open and a.issue_open and deletion.deleted_at is null
-			group by a.project_key
+			select coalesce(i.project_key, ar.project_key) as project_key, count(*) as total
+			from asks a
+			left join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			left join artifact_deletions ar_deletion on ar_deletion.artifact_id = ar.id
+			where a.state = 'open'
+			  and (i.key is null or i.closed_at is null)
+			  and (ar.id is null or ar_deletion.deleted_at is null)
+			group by coalesce(i.project_key, ar.project_key)
 		) open_asks on open_asks.project_key = p.key`
 
-var projectRowQuery = `select * from (` + projectListQuery + `) listed where listed.key = $1`
+const projectRowQuery = `select * from (` + projectListQuery + `) listed where listed.key = $1`
 
 func scanListedProject(row pgx.Row) (model.Project, error) {
 	var project model.Project
@@ -157,7 +159,7 @@ func projectNameRefusal(name string) error {
 		return core.Errorf(apicode.InvalidProject, "project name is required")
 	}
 	if length := text.Units16(name); length > contracts.ProjectNameMax {
-		return apiform.CapExceeded("name", length, contracts.ProjectNameMax)
+		return core.CapExceededError("name", length, contracts.ProjectNameMax)
 	}
 	if problem := projectNameProblem(name); problem != "" {
 		return core.Errorf(apicode.InvalidProject, "%s", problem)

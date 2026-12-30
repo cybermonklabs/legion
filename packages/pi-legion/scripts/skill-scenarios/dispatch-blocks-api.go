@@ -179,7 +179,7 @@ func SkillScenariosEventQuery(query string) error {
 func SkillScenariosAskState(query string) (string, error) {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/key/asks", nil)
 	request.URL.RawQuery = query
-	return skillScenariosAskListState(request)
+	return parseAskListState(request)
 }
 
 type skillScenariosHeldDocument struct {

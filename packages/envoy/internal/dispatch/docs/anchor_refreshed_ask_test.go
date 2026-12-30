@@ -5,8 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -21,7 +19,7 @@ func anchorDocument(t *testing.T, service *Service, artifactID string) model.Ask
 	return document
 }
 
-func TestRefreshedAnchorsAnswerOverAnArtifactIDThatDoesNotCast(t *testing.T) {
+func TestLoadAnchorRefreshedAskAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -39,26 +37,17 @@ func TestRefreshedAnchorsAnswerOverAnArtifactIDThatDoesNotCast(t *testing.T) {
 		t.Fatalf("store the anchor an earlier release could write: %v", err)
 	}
 
-	refreshed, scopes := map[string]model.Ask{}, map[string]string{}
-	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-		unsent, lock, err := lockedAsks(ctx, tx, artifactID)
-		if err != nil {
-			return err
-		}
-		written, err := asks.RefreshAnchors(ctx, unsent, lock, []asks.RefreshedAnchor{{ID: canonical, Quote: "red"}, {ID: uncastable, Quote: "red"}}, SettlementActor)
-		if err != nil {
-			return err
-		}
-		for _, event := range written {
-			payload := event.Event.Payload.(model.AskEventPayload)
-			refreshed[payload.ID], scopes[payload.ID] = payload.Ask, payload.ScopeArtifactID
-			if err := appendAskEvent(ctx, tx, service.events, event); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	ask, read := refreshed[canonical]
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the refreshed ask read: %v", err)
+	}
+	defer tx.Rollback(ctx)
+
+	asks, scopes, err := loadAnchorRefreshedAsks(ctx, tx, []string{canonical, uncastable})
+	if err != nil {
+		t.Fatalf("load the refreshed asks: %v", err)
+	}
+	ask, read := asks[canonical]
 	if !read {
 		t.Fatal("the canonically anchored refreshed ask was not read")
 	}
@@ -70,7 +59,7 @@ func TestRefreshedAnchorsAnswerOverAnArtifactIDThatDoesNotCast(t *testing.T) {
 		t.Fatalf("canonically anchored ask's scope = %q, want its anchor's document %q", scopes[canonical], artifactID)
 	}
 
-	ask, read = refreshed[uncastable]
+	ask, read = asks[uncastable]
 	if !read {
 		t.Fatal("the refreshed ask whose anchor artifact_id does not cast was not read")
 	}

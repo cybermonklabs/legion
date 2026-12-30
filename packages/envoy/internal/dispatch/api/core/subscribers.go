@@ -112,7 +112,7 @@ func (s *Server) requireSeenProject(w http.ResponseWriter, r *http.Request, call
 			s.WriteHandlerError(w, r, err)
 			return false
 		}
-		if viewer.Reads(project) {
+		if ViewerReads(viewer, project) {
 			return true
 		}
 	}
@@ -250,12 +250,8 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	case CredentialProvesSession(caller) && sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
-		acting, err := s.actingPersonFrom(r, caller)
-		if err == nil {
-			err = s.mayNameSession(r.Context(), acting, r.PathValue("session_id"))
-		}
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
+		acting, ok := s.actingPersonFrom(w, r, caller)
+		if !ok || !s.pathSessionOfThePerson(w, r, acting, r.PathValue("session_id")) {
 			return model.Actor{}, false
 		}
 		return s.ActSessionFromBody(w, r, acting, named)
@@ -328,7 +324,7 @@ func (s *Server) listedTopics(ctx context.Context, sessionID string, bases ...st
 }
 
 func namesNoTopicToRemove(err error) bool {
-	refused, ok := errors.AsType[*apicode.Refused](err)
+	refused, ok := errors.AsType[*ApiError](err)
 	return ok && (refused.Code == apicode.SubscriberNotFound || refused.Code == apicode.NotRemovable)
 }
 

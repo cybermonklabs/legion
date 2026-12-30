@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -444,7 +443,7 @@ func storeKinds() []StoreKind {
 		count: `(select count(*) from sized_texts t
 			where not t.written
 			  and exists (select 1 from asks k where k.block_artifact_id = t.artifact_id and k.block_id = t.block_id
-			              and ` + askrows.RowAnsweredOf("k") + `))`,
+			              and k.state = 'answered'))`,
 	}, {
 		Name: "block_move", MovedBy: movedWithAsks, Tuples: 1, Assumed: 1 * sizingWindowDays,
 		Driver: "assumed at one a day, since the one writer of a moved_to out of a block is the decisions step's" +

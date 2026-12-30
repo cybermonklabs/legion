@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -111,11 +111,10 @@ func TestAnAskEventCarriesEveryAskTextUnderItsPath(t *testing.T) {
 func TestTheAskReadShapesRegisterEveryAskText(t *testing.T) {
 	t.Parallel()
 	ask, previous := askWithEveryText()
-	reader := texttrees.Built(true)
-	asks := []displaymodel.ShapedAsk{{Ask: ask}}
-	reader.ShapeAsk(&asks[0])
-	edits := texttrees.AskEdits([]model.AskEdit{{Previous: previous}}, reader)
-	reader.Resolve()
+	reader := core.BuiltDisplayTreesForTest(true)
+	asks := api.ShapedAsksForTest([]model.Ask{ask}, reader)
+	edits := core.AskEditReadsForTest([]model.AskEdit{{Previous: previous}}, reader)
+	core.DisplayTreeReaderResolveForTest(reader)
 	trees := map[string]json.RawMessage{}
 	collectTreeFields(t, marshalRead(t, asks[0]), core.EventPayloadPrefixForTest, trees)
 	collectTreeFields(t, marshalRead(t, edits[0]), core.EventPayloadPrefixForTest, trees)
@@ -130,7 +129,7 @@ func requireTreesOfAskTexts(t *testing.T, what string, trees map[string]json.Raw
 			t.Errorf("%s holds no tree at %q, the path of %q", what, path, text)
 			continue
 		}
-		if want := texttrees.Build(pmdoc.TextSum(text), text, pmdoc.DisplayLatest); !bytes.Equal(tree, want) {
+		if want := core.BuiltDisplayTreeForTest(pmdoc.TextSum(text), text, pmdoc.DisplayLatest); !bytes.Equal(tree, want) {
 			t.Errorf("%s holds %s at %q, want the tree of %q, %s", what, tree, path, text, want)
 		}
 	}

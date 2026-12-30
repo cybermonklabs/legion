@@ -423,7 +423,7 @@ func callerSubscriptionRemoverRule(_ *callerWorld, _ callerMount, call callerCal
 	}
 	if key, issue := call.path["key"]; issue {
 		project, _, _ := strings.Cut(key, "-")
-		if !call.viewer.Reads(project) {
+		if !core.ViewerReadsForTest(call.viewer, project) {
 			return callerRefusesLate
 		}
 	}

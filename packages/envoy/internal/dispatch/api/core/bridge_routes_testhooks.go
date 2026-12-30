@@ -17,6 +17,8 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+type ActorInputForTest = ActorInput
+
 var AnswerNotModifiedForTest = AnswerNotModified
 
 var ApiRouteRichRefusalsForTest = ApiRoute.RichRefusals
@@ -138,6 +140,8 @@ var DeclaresMemberForTest = DeclaresMember
 
 var DeliverWriteAnswerForTest = deliverWriteAnswer
 
+func DisplayTreeReaderTextsForTest(v *DisplayTreeReader) []readDisplayText { return v.texts }
+
 const DocumentSocketPatternForTest = DocumentSocketPattern
 
 const DownloadCacheControlForTest = downloadCacheControl
@@ -186,6 +190,8 @@ const KeyedBookkeepingForTest = KeyedBookkeeping
 
 const KindLogForTest = KindLogForAPI
 
+var LeaveOutForTest = LeaveOut
+
 var MarkCISupersessionForTest = markCISupersession
 
 const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
@@ -206,17 +212,11 @@ func NewKeyedAnswerForTest(f KeyedAnswerFieldsForTest) *KeyedAnswer {
 	return &KeyedAnswer{Request: f.Request, W: f.W}
 }
 
-func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
-	return NewPage[T](items, total, query)
-}
-
 const NotCIResultRoleForTest = notCIResultRole
 
 var PastAnswerServeForTest = (*PastAnswer).Serve
 
 const PersonMarksLockNamespaceForTest = personMarksLockNamespace
-
-var PersonNodeTitleTreesForTest = PersonNodeTitleTrees
 
 var PreparedArtifactUploadForTest = preparedArtifactUpload
 
@@ -301,5 +301,3 @@ type WriteEventCaptureForTest = writeEventCapture
 func WriteEventCaptureIdsForTest(v *writeEventCapture) []int64 { return v.ids }
 
 func WriteEventCaptureObserveFuncForTest(v *writeEventCapture) func(id int64) { return v.observe }
-
-type ActorInputForTest = ActorInput

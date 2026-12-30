@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -531,7 +530,7 @@ func (r *scopedCostRig) Serve(t *testing.T, target string, trees bool, etag stri
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	request.AddCookie(r.cookie)
 	if trees {
-		request.Header.Set(texttrees.Header, "1")
+		request.Header.Set(core.DisplayTreesHeaderForTest, "1")
 	}
 	if etag != "" {
 		request.Header.Set("If-None-Match", etag)

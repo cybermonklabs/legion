@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func shapeItemBlocks(blocks *displaymodel.ItemBlocks, reader *texttrees.Reader) {
+func shapeItemBlocks(blocks *displaymodel.ItemBlocks, reader *core.DisplayTreeReader) {
 	mode := core.GraphTextMode(blocks.Item)
 	for index := range blocks.Blocks {
 		reader.TextIn(mode, &blocks.Blocks[index].TextTree, pmdoc.PieceMarkdown(blocks.Blocks[index].Text))
@@ -19,13 +19,13 @@ func shapeItemBlocks(blocks *displaymodel.ItemBlocks, reader *texttrees.Reader) 
 }
 
 func (s *server) withItemBlockTrees(r *http.Request, blocks *displaymodel.ItemBlocks) {
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	shapeItemBlocks(blocks, reader)
 	reader.Resolve()
 }
 
 func registerBacklinkExcerpts(rows []displaymodel.ReferencedByWithTree, trees bool) {
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+	core.ShapeBuilt(trees, func(reader *core.DisplayTreeReader) {
 		for index := range rows {
 			reader.TextIn(texttrees.ModeOfKind(rows[index].Kind), &rows[index].ExcerptTree, rows[index].Excerpt)
 		}
@@ -37,7 +37,7 @@ func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]core.BlockTr
 		return nil
 	}
 	reads := make([]core.GraphEdgeRead, len(edges))
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+	core.ShapeBuilt(trees, func(reader *core.DisplayTreeReader) {
 		for index := range edges {
 			edge, read := &edges[index], &reads[index]
 			*read = core.GraphEdgeRead{
@@ -61,14 +61,14 @@ func graphEdgeReads(edges []refs.Edge, trees bool, excerpts map[int]core.BlockTr
 
 func newIssueReferencesRead(references model.IssueReferences, trees bool) core.IssueReferencesRead {
 	read := core.IssueReferencesRead{Members: references.Members, Truncated: references.Truncated}
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+	core.ShapeBuilt(trees, func(reader *core.DisplayTreeReader) {
 		read.Links = referenceLinkReads(references.Links, reader)
 		read.LinkedFrom = referenceLinkReads(references.LinkedFrom, reader)
 	})
 	return read
 }
 
-func referenceLinkReads(rows []model.ReferenceLink, reader *texttrees.Reader) []core.ReferenceLinkRead {
+func referenceLinkReads(rows []model.ReferenceLink, reader *core.DisplayTreeReader) []core.ReferenceLinkRead {
 	if rows == nil {
 		return nil
 	}

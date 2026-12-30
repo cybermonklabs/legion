@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -116,7 +115,7 @@ func (s *server) writeProjectDefaultAssignee(ctx context.Context, tx pgx.Tx, act
 	return s.AppendEvent(ctx, tx, core.ProjectOwner(key).Event(
 		"settings.project_default_assignee.updated", actor, projectDefaultAssigneeUpdated{
 			projectDefaultAssignee: projectDefaultAssignee{Project: key, Assignee: assignee},
-			ThreadLogins:           events.MovedLogins(nil, previous, assignee),
+			ThreadLogins:           core.MovedLogins(nil, previous, assignee),
 		},
 	))
 }

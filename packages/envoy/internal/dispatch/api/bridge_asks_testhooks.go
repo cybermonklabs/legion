@@ -25,11 +25,15 @@ const ProjectPlansLimitMaxForTest = projectPlansLimitMax
 
 var QueueMyReplyPageDetailsForTest = queueMyReplyPageDetails
 
-var ServerProjectEventRelationshipsForTest = (*server).ProjectEventRelationships
+var ServerAskFollowerActorForTest = (*server).AskFollowerActor
+
+var ServerAskV2RowsForTest = (*server).AskV2Rows
 
 var ServerScanMyAgentRowsForTest = (*server).scanMyAgentRows
 
 var ServerScanMyReplyRowsForTest = (*server).scanMyReplyRows
+
+var ShapedAsksForTest = shapedAsks
 
 const SourceQuestionsCacheControlForTest = sourceQuestionsCacheControl
 

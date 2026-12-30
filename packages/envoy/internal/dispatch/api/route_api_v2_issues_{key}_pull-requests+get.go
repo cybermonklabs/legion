@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -57,7 +56,7 @@ func (s *server) listIssuePullRequestsV2(w http.ResponseWriter, r *http.Request)
 	var total int
 	var held bool
 	var revision string
-	if !access.HidesIssue(r.Context(), key) {
+	if !core.HidesIssue(r.Context(), key) {
 		if err := s.Deps.Store.Pool.QueryRow(r.Context(), issuePullRequestsPage, key, query.Limit, query.Offset).Scan(&held, &total, &revision, &pulls); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

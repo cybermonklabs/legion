@@ -6,18 +6,15 @@ import (
 
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // The index can be written after the cut and records no write time, so it cannot prove a version or digest at the cut.
-func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
+func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *DisplayTreeReader) ([]displaymodel.CheckBlock, error) {
 	version, err := approvedVerificationVersion(ctx, s.Deps.Store.Pool, artifact.ID)
 	if err != nil {
 		return nil, err
@@ -38,7 +35,7 @@ func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	return checks, nil
 }
 
-func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
+func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *DisplayTreeReader) ([]displaymodel.CheckBlock, error) {
 	tree, err := parseTypedBlocks(artifactID, "check", markdown)
 	if err != nil {
 		return nil, err
@@ -46,7 +43,7 @@ func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string
 	return checkBlocksOfTree(artifactID, tree, texts, trees), nil
 }
 
-func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]string, trees *texttrees.Reader) []displaymodel.CheckBlock {
+func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]string, trees *DisplayTreeReader) []displaymodel.CheckBlock {
 	var checks []displaymodel.CheckBlock
 	var typedTrees []TypedBlockTree
 	visitTypedBlocks(tree, "check", texts, trees != nil, func(node *pmdoc.Node, _ string, tree TypedBlockTree) {
@@ -67,19 +64,19 @@ func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]str
 }
 
 func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, index int, ci bool) {
-	place := asof.ElementsOf("/checks")(index)
-	asof.LeaveOut(ctx, place+"/version", place+"/sha256")
-	asof.LeaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
-	asof.LeaveOut(ctx, place+"/repo")
+	place := ElementsOf("/checks")(index)
+	LeaveOut(ctx, place+"/version", place+"/sha256")
+	LeaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
+	LeaveOut(ctx, place+"/repo")
 	if ci {
-		asof.LeaveOut(ctx, place+"/ci", place+"/ci_unread")
+		LeaveOut(ctx, place+"/ci", place+"/ci_unread")
 	}
-	resultAt := asof.ElementsOf(place + "/results")
+	resultAt := ElementsOf(place + "/results")
 	for number := range check.Results {
 		result := resultAt(number)
-		asof.LeaveOut(ctx, result+"/commit_stands", result+"/currency", result+"/check_words_moved")
+		LeaveOut(ctx, result+"/commit_stands", result+"/currency", result+"/check_words_moved")
 		if qualificationLeftOut(check, &check.Results[number]) {
-			asof.LeaveOut(ctx, result+"/not_counted")
+			LeaveOut(ctx, result+"/not_counted")
 		}
 	}
 }

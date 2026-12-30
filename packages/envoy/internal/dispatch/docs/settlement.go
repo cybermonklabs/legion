@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -145,7 +146,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 			return settle.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
 		}
 	}
-	ledger.openQueue(tx)
+	ledger.openQueue(tx, writequeue.Hooks{})
 	settle.ledger, settle.tx = ledger, tx
 	owner, open, err := lockArtifactOwner(ctx, tx, room)
 	if err != nil {
@@ -394,7 +395,7 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 	}
 	if st.issueClosed {
 		for index := range reconciliation.events {
-			reconciliation.events[index].event.Actor = SettlementActor
+			reconciliation.events[index].Actor = SettlementActor
 		}
 	}
 	st.reconciliation = reconciliation
@@ -461,27 +462,21 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 	return settleOn, settleOutcome{}
 }
 
-func (st *settlement) appendEvents(ctx context.Context, events ...settlementEvent) error {
+func (st *settlement) appendEvents(ctx context.Context, events []model.Event, caused map[int][]*graphstore.Uncaused) error {
 	if len(events) == 0 {
 		return nil
 	}
 	sink := eventSink(ctx)
 	return write(ctx, st.tx, func(b *store.WriteBatch) error {
-		for _, planned := range events {
-			if planned.ask != nil {
-				if err := planned.ask.Append(b, st.service.events, sink); err != nil {
-					return err
-				}
-				continue
-			}
-			if err := st.service.events.QueueAppend(b, planned.event, sink); err != nil {
+		for index, planned := range events {
+			if err := st.service.events.QueueAppendWithLogins(b, planned, settlementEventLogins(planned), sink); err != nil {
 				return err
 			}
-			if planned.event.Type == "artifact.version" {
-				refs.QueueStamp(b, "artifact", st.room)
+			if sourceKind, sourceID, ok := referenceSource(planned, st.room); ok {
+				refs.QueueStamp(b, sourceKind, sourceID)
 			}
-			for _, facts := range planned.facts {
-				graphstore.QueueCaused(b, *facts, graphstore.LatestEvent)
+			for _, stated := range caused[index] {
+				graphstore.QueueCaused(b, *stated, graphstore.LatestEvent)
 			}
 		}
 		return nil

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -187,7 +186,7 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, id string, annota
 		if present.Supersedes == annotation.Supersedes && present.Reason == annotation.Reason &&
 			present.EarlierContext == annotation.EarlierContext && present.LaterContext == annotation.LaterContext &&
 			present.LegacyBranchesAttested == annotation.LegacyBranchesAttested &&
-			apiform.IdentityOf(present.Actor) == apiform.IdentityOf(annotation.Actor) {
+			core.ActorIdentity(present.Actor) == core.ActorIdentity(annotation.Actor) {
 			return later, nil
 		}
 		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultSupersessionConflict, "this result already has a supersession explanation")

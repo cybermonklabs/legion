@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
@@ -29,7 +28,7 @@ const (
 	definitionAttempts = 3
 	pendingDefinition  = "d.attempts is not null and d.finished_at is null"
 
-	definitionClaimWait = askrows.RewriteHeartbeatLapse - 2*core.RunHeartbeat
+	definitionClaimWait = core.RunHeartbeatLapse - 2*core.RunHeartbeat
 )
 
 type definitionRun struct {
@@ -254,7 +253,7 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	options := draftstream.Options{Poll: draftstream.Poll, Bound: s.defineBound(), Clock: s.Clock()}
+	options := draftstream.Options{Poll: core.DraftStreamPoll, Bound: s.defineBound(), Clock: s.Clock()}
 	statement := `
 		select draft, ` + pendingDefinition + `, (` + pendingDefinition + ` and ` + core.StoppedRun("d", options.Bound) + `)
 		from definitions d where id = $1 and person = $2 and ` + core.DefinitionVisible("d", "$3")

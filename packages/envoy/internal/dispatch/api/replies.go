@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -266,13 +264,13 @@ func parseMyRepliesPage(r *http.Request, state string) (limit *int, offset int, 
 			"cursor is a query parameter of state=%s alone; this state pages with limit and offset",
 			myRepliesStateDismissed)
 	}
-	if value, present, valid := apiform.QueryInt(query, "limit", 1, ownhistory.MaxLimit); present {
+	if value, present, valid := core.ParseQueryInt(query, "limit", 1, core.MyAnswersMaxLimit); present {
 		if !valid {
-			return nil, 0, nil, core.Errorf(apicode.InvalidQuery, "limit must be one integer from 1 to %d", ownhistory.MaxLimit)
+			return nil, 0, nil, core.Errorf(apicode.InvalidQuery, "limit must be one integer from 1 to %d", core.MyAnswersMaxLimit)
 		}
 		limit = &value
 	}
-	if value, present, valid := apiform.QueryInt(query, "offset", 0, math.MaxInt); present {
+	if value, present, valid := core.ParseQueryInt(query, "offset", 0, math.MaxInt); present {
 		if !valid {
 			return nil, 0, nil, core.Errorf(apicode.InvalidQuery, "offset must be one non-negative integer")
 		}
@@ -308,7 +306,7 @@ func (s *server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 	}
 	response, err := s.readMyReplies(r, caller, myRepliesRead{
 		reply: wantReply, agent: wantAgent, state: state,
-		limit: limit, offset: offset, from: from, issue: issue, artifact: artifact, trees: texttrees.Wanted(r),
+		limit: limit, offset: offset, from: from, issue: issue, artifact: artifact, trees: core.WantsDisplayTrees(r),
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -511,7 +509,7 @@ func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]display
 			session.Name = delivery.SessionTitle(titles, session.ID)
 		}
 	}
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+	core.ShapeBuilt(trees, func(reader *core.DisplayTreeReader) {
 		for index := range rows {
 			row := &rows[index]
 			kind := row.Kind
@@ -780,7 +778,7 @@ func (s *server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, readThrough string) (*model.Event, error) {
-	if access.HidesID(ctx, threadID) {
+	if core.HidesID(ctx, threadID) {
 		return nil, nil
 	}
 	login := model.CanonicalLogin(actor.ID)

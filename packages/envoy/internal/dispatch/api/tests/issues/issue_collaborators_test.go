@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -201,8 +200,8 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	tester, newReviewer, oldReviewer, editor, asker, claimer := answer.Agents[0], answer.Agents[1], answer.Agents[2], answer.Agents[3], answer.Agents[4], answer.Agents[5]
 	token := func(role string) string { return "legion-test-" + strings.ToLower(key) + "-" + role }
 	if tester.Legion == nil || tester.Legion.Role != "tester" || tester.Legion.RoleToken != token("tester") ||
-		tester.Legion.StartedAt != apiform.Timestamp(testerAt) || tester.Legion.ReplacedBy != nil || tester.Legion.ReplacedAt != nil {
-		t.Fatalf("tester legion = %+v, want tester %s since %s, replaced by none", tester.Legion, token("tester"), apiform.Timestamp(testerAt))
+		tester.Legion.StartedAt != core.TimestampValueForTest(testerAt) || tester.Legion.ReplacedBy != nil || tester.Legion.ReplacedAt != nil {
+		t.Fatalf("tester legion = %+v, want tester %s since %s, replaced by none", tester.Legion, token("tester"), core.TimestampValueForTest(testerAt))
 	}
 	if tester.Title == nil || *tester.Title != "stamped tester title" {
 		t.Fatalf("tester title = %v, want the title it stamped", tester.Title)
@@ -211,17 +210,17 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 		t.Fatalf("tester, who posted and holds a role: reasons=%v last_at=%v", tester.Reasons, tester.LastAt)
 	}
 	if newReviewer.Legion == nil || newReviewer.Legion.Role != "reviewer" || newReviewer.Legion.RoleToken != token("reviewer") ||
-		newReviewer.Legion.StartedAt != apiform.Timestamp(newReviewerAt) || newReviewer.Legion.ReplacedBy != nil || newReviewer.Legion.ReplacedAt != nil ||
+		newReviewer.Legion.StartedAt != core.TimestampValueForTest(newReviewerAt) || newReviewer.Legion.ReplacedBy != nil || newReviewer.Legion.ReplacedAt != nil ||
 		len(newReviewer.Reasons) != 0 || newReviewer.LastAt != nil || newReviewer.Title != nil {
 		t.Fatalf("the current reviewer = %+v legion %+v, want the reviewer since %s, replaced by none, with no events and no title",
-			newReviewer, newReviewer.Legion, apiform.Timestamp(newReviewerAt))
+			newReviewer, newReviewer.Legion, core.TimestampValueForTest(newReviewerAt))
 	}
 	if oldReviewer.Legion == nil || oldReviewer.Legion.Role != "reviewer" || oldReviewer.Legion.RoleToken != token("reviewer") ||
-		oldReviewer.Legion.StartedAt != apiform.Timestamp(oldReviewerAt) ||
+		oldReviewer.Legion.StartedAt != core.TimestampValueForTest(oldReviewerAt) ||
 		oldReviewer.Legion.ReplacedBy == nil || *oldReviewer.Legion.ReplacedBy != "ses-new-reviewer" ||
-		oldReviewer.Legion.ReplacedAt == nil || *oldReviewer.Legion.ReplacedAt != apiform.Timestamp(newReviewerAt) {
+		oldReviewer.Legion.ReplacedAt == nil || *oldReviewer.Legion.ReplacedAt != core.TimestampValueForTest(newReviewerAt) {
 		t.Fatalf("the replaced reviewer's legion = %+v, want the reviewer since %s, replaced by ses-new-reviewer at its start %s",
-			oldReviewer.Legion, apiform.Timestamp(oldReviewerAt), apiform.Timestamp(newReviewerAt))
+			oldReviewer.Legion, core.TimestampValueForTest(oldReviewerAt), core.TimestampValueForTest(newReviewerAt))
 	}
 	if !slices.Equal(editor.Reasons, []string{"posted"}) || editor.Legion != nil {
 		t.Fatalf("editor = %+v", editor)
@@ -343,15 +342,15 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		}
 		token := "legion-take-" + strings.ToLower(key) + "-architect"
 		if a := answer.Agents[0].Legion; a == nil || a.Role != "architect" || a.RoleToken != token ||
-			a.StartedAt != apiform.Timestamp(firstA) || a.ReplacedBy != nil || a.ReplacedAt != nil {
-			t.Fatalf("ses-a legion = %+v, want architect %s started at %s and replaced by none", a, token, apiform.Timestamp(firstA))
+			a.StartedAt != core.TimestampValueForTest(firstA) || a.ReplacedBy != nil || a.ReplacedAt != nil {
+			t.Fatalf("ses-a legion = %+v, want architect %s started at %s and replaced by none", a, token, core.TimestampValueForTest(firstA))
 		}
 		if b := answer.Agents[1].Legion; b == nil || b.Role != "architect" || b.RoleToken != token ||
-			b.StartedAt != apiform.Timestamp(atB) ||
+			b.StartedAt != core.TimestampValueForTest(atB) ||
 			b.ReplacedBy == nil || *b.ReplacedBy != "ses-a" ||
-			b.ReplacedAt == nil || *b.ReplacedAt != apiform.Timestamp(takeBackA) {
+			b.ReplacedAt == nil || *b.ReplacedAt != core.TimestampValueForTest(takeBackA) {
 			t.Fatalf("ses-b legion = %+v, want architect %s started at %s, replaced by ses-a at %s",
-				b, token, apiform.Timestamp(atB), apiform.Timestamp(takeBackA))
+				b, token, core.TimestampValueForTest(atB), core.TimestampValueForTest(takeBackA))
 		}
 
 		apitest.AwaitDatabasePast(t, database, takeBackA)
@@ -364,12 +363,12 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 			t.Fatalf("ses-c legion = %+v, want replaced by none", c)
 		}
 		if a := later.Agents[1].Legion; a == nil || a.ReplacedBy == nil || *a.ReplacedBy != "ses-c" ||
-			a.ReplacedAt == nil || *a.ReplacedAt != apiform.Timestamp(atC) {
-			t.Fatalf("ses-a legion = %+v, want replaced by ses-c at %s", a, apiform.Timestamp(atC))
+			a.ReplacedAt == nil || *a.ReplacedAt != core.TimestampValueForTest(atC) {
+			t.Fatalf("ses-a legion = %+v, want replaced by ses-c at %s", a, core.TimestampValueForTest(atC))
 		}
 		if b := later.Agents[2].Legion; b == nil || b.ReplacedBy == nil || *b.ReplacedBy != "ses-a" ||
-			b.ReplacedAt == nil || *b.ReplacedAt != apiform.Timestamp(takeBackA) {
-			t.Fatalf("ses-b legion = %+v, want replaced by ses-a at %s", b, apiform.Timestamp(takeBackA))
+			b.ReplacedAt == nil || *b.ReplacedAt != core.TimestampValueForTest(takeBackA) {
+			t.Fatalf("ses-b legion = %+v, want replaced by ses-a at %s", b, core.TimestampValueForTest(takeBackA))
 		}
 	})
 
@@ -389,16 +388,16 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		impToken := "legion-move-" + strings.ToLower(key) + "-implementer"
 		testerToken := "legion-move-" + strings.ToLower(key) + "-tester"
 		if first := answer.Agents[0].Legion; first == nil || first.Role != "implementer" || first.RoleToken != impToken ||
-			first.StartedAt != apiform.Timestamp(firstImpAt) ||
+			first.StartedAt != core.TimestampValueForTest(firstImpAt) ||
 			first.ReplacedBy == nil || *first.ReplacedBy != "ses-worker" ||
-			first.ReplacedAt == nil || *first.ReplacedAt != apiform.Timestamp(impAt) {
+			first.ReplacedAt == nil || *first.ReplacedAt != core.TimestampValueForTest(impAt) {
 			t.Fatalf("ses-first-imp legion = %+v, want implementer %s started at %s, replaced by ses-worker at %s",
-				first, impToken, apiform.Timestamp(firstImpAt), apiform.Timestamp(impAt))
+				first, impToken, core.TimestampValueForTest(firstImpAt), core.TimestampValueForTest(impAt))
 		}
 		if worker := answer.Agents[1].Legion; worker == nil || worker.Role != "tester" || worker.RoleToken != testerToken ||
-			worker.StartedAt != apiform.Timestamp(testerAt) || worker.ReplacedBy != nil || worker.ReplacedAt != nil {
+			worker.StartedAt != core.TimestampValueForTest(testerAt) || worker.ReplacedBy != nil || worker.ReplacedAt != nil {
 			t.Fatalf("ses-worker legion = %+v, want tester %s started at %s, replaced by none",
-				worker, testerToken, apiform.Timestamp(testerAt))
+				worker, testerToken, core.TimestampValueForTest(testerAt))
 		}
 
 		apitest.AwaitDatabasePast(t, database, testerAt)
@@ -408,9 +407,9 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 			t.Fatalf("agents after release = %v, want %v", got, want)
 		}
 		if worker := after.Agents[1].Legion; worker == nil || worker.Role != "tester" || worker.RoleToken != testerToken ||
-			worker.StartedAt != apiform.Timestamp(testerAt) || worker.ReplacedBy != nil || worker.ReplacedAt != nil {
+			worker.StartedAt != core.TimestampValueForTest(testerAt) || worker.ReplacedBy != nil || worker.ReplacedAt != nil {
 			t.Fatalf("ses-worker legion after release = %+v, want tester %s started at %s, replaced by none",
-				worker, testerToken, apiform.Timestamp(testerAt))
+				worker, testerToken, core.TimestampValueForTest(testerAt))
 		}
 	})
 
@@ -423,7 +422,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		})
 		startedAt := map[string]string{}
 		for _, holder := range stored.Holders {
-			startedAt[holder.Session] = apiform.Timestamp(holder.RecordedAt)
+			startedAt[holder.Session] = core.TimestampValueForTest(holder.RecordedAt)
 		}
 
 		answer := readCollaborators(t, handler, key)
@@ -451,21 +450,21 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{})
 		againB := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-b"}}), "architect")
 		if !againB.After(firstB) {
-			t.Fatalf("the retried pair was recorded at %s, not after B's first take at %s", apiform.Timestamp(againB), apiform.Timestamp(firstB))
+			t.Fatalf("the retried pair was recorded at %s, not after B's first take at %s", core.TimestampValueForTest(againB), core.TimestampValueForTest(firstB))
 		}
 
 		answer := readCollaborators(t, handler, key)
 		if got, want := answer.sessionIDs(), []string{"ses-b", "ses-a"}; !slices.Equal(got, want) {
 			t.Fatalf("agents = %v, want %v (ses-b holds architect)", got, want)
 		}
-		if b := answer.Agents[0].Legion; b == nil || b.StartedAt != apiform.Timestamp(firstB) || b.ReplacedBy != nil || b.ReplacedAt != nil {
-			t.Fatalf("ses-b legion = %+v, want architect started at %s and replaced by none", b, apiform.Timestamp(firstB))
+		if b := answer.Agents[0].Legion; b == nil || b.StartedAt != core.TimestampValueForTest(firstB) || b.ReplacedBy != nil || b.ReplacedAt != nil {
+			t.Fatalf("ses-b legion = %+v, want architect started at %s and replaced by none", b, core.TimestampValueForTest(firstB))
 		}
-		if a := answer.Agents[1].Legion; a == nil || a.StartedAt != apiform.Timestamp(atA) ||
+		if a := answer.Agents[1].Legion; a == nil || a.StartedAt != core.TimestampValueForTest(atA) ||
 			a.ReplacedBy == nil || *a.ReplacedBy != "ses-b" ||
-			a.ReplacedAt == nil || *a.ReplacedAt != apiform.Timestamp(firstB) {
+			a.ReplacedAt == nil || *a.ReplacedAt != core.TimestampValueForTest(firstB) {
 			t.Fatalf("ses-a legion = %+v, want replaced by ses-b at %s, when ses-b took architect from it, not at %s, when ses-b's retried claim came back",
-				a, apiform.Timestamp(firstB), apiform.Timestamp(againB))
+				a, core.TimestampValueForTest(firstB), core.TimestampValueForTest(againB))
 		}
 	})
 
@@ -537,7 +536,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		atB := roleRecordedAt(t, apitest.DecodeBody[api.IssueRoleHoldersForTest](t, response), "architect")
 		if atB.Before(released) {
 			t.Fatalf("ses-b's pair is recorded at %s, before the lock it waited for was released at %s",
-				apiform.Timestamp(atB), apiform.Timestamp(released))
+				core.TimestampValueForTest(atB), core.TimestampValueForTest(released))
 		}
 		apitest.AwaitDatabasePast(t, database, atB)
 		atC := roleRecordedAt(t, testserver.PublishRoleHolders(t, handler, key, []api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-c"}}), "architect")
@@ -547,20 +546,20 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 			t.Fatalf("agents = %v, want %v (C replaced B, which replaced A)", got, want)
 		}
 		c, b, a := answer.Agents[0].Legion, answer.Agents[1].Legion, answer.Agents[2].Legion
-		if c == nil || c.StartedAt != apiform.Timestamp(atC) || c.ReplacedBy != nil || c.ReplacedAt != nil {
-			t.Fatalf("ses-c legion = %+v, want started at %s and replaced by none", c, apiform.Timestamp(atC))
+		if c == nil || c.StartedAt != core.TimestampValueForTest(atC) || c.ReplacedBy != nil || c.ReplacedAt != nil {
+			t.Fatalf("ses-c legion = %+v, want started at %s and replaced by none", c, core.TimestampValueForTest(atC))
 		}
-		if b == nil || b.StartedAt != apiform.Timestamp(atB) || b.ReplacedBy == nil || *b.ReplacedBy != "ses-c" ||
-			b.ReplacedAt == nil || *b.ReplacedAt != apiform.Timestamp(atC) {
-			t.Fatalf("ses-b legion = %+v, want started at %s, replaced by ses-c at %s", b, apiform.Timestamp(atB), apiform.Timestamp(atC))
+		if b == nil || b.StartedAt != core.TimestampValueForTest(atB) || b.ReplacedBy == nil || *b.ReplacedBy != "ses-c" ||
+			b.ReplacedAt == nil || *b.ReplacedAt != core.TimestampValueForTest(atC) {
+			t.Fatalf("ses-b legion = %+v, want started at %s, replaced by ses-c at %s", b, core.TimestampValueForTest(atB), core.TimestampValueForTest(atC))
 		}
-		if a == nil || a.StartedAt != apiform.Timestamp(atA) || a.ReplacedBy == nil || *a.ReplacedBy != "ses-b" ||
-			a.ReplacedAt == nil || *a.ReplacedAt != apiform.Timestamp(atB) {
-			t.Fatalf("ses-a legion = %+v, want started at %s, replaced by ses-b at %s", a, apiform.Timestamp(atA), apiform.Timestamp(atB))
+		if a == nil || a.StartedAt != core.TimestampValueForTest(atA) || a.ReplacedBy == nil || *a.ReplacedBy != "ses-b" ||
+			a.ReplacedAt == nil || *a.ReplacedAt != core.TimestampValueForTest(atB) {
+			t.Fatalf("ses-a legion = %+v, want started at %s, replaced by ses-b at %s", a, core.TimestampValueForTest(atA), core.TimestampValueForTest(atB))
 		}
 		if atB.Before(atA) || atC.Before(atB) {
 			t.Fatalf("the pairs are recorded at %s (ses-a), %s (ses-b) and %s (ses-c): a replaced_at falls before the started_at it ends",
-				apiform.Timestamp(atA), apiform.Timestamp(atB), apiform.Timestamp(atC))
+				core.TimestampValueForTest(atA), core.TimestampValueForTest(atB), core.TimestampValueForTest(atC))
 		}
 	})
 }
@@ -607,9 +606,9 @@ func TestIssueCollaboratorsAskNoListener(t *testing.T) {
 				t.Fatalf("agents = %+v, want the tester by its stamped title", answer.Agents)
 			}
 			if legion := answer.Agents[0].Legion; legion == nil || legion.Role != "tester" ||
-				legion.RoleToken != "legion-test-"+strings.ToLower(key)+"-tester" || legion.StartedAt != apiform.Timestamp(testerAt) ||
+				legion.RoleToken != "legion-test-"+strings.ToLower(key)+"-tester" || legion.StartedAt != core.TimestampValueForTest(testerAt) ||
 				legion.ReplacedBy != nil || legion.ReplacedAt != nil {
-				t.Fatalf("the tester's legion = %+v, want the tester since %s, replaced by none", legion, apiform.Timestamp(testerAt))
+				t.Fatalf("the tester's legion = %+v, want the tester since %s, replaced by none", legion, core.TimestampValueForTest(testerAt))
 			}
 		})
 	}

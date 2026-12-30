@@ -5,7 +5,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -30,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "edits", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.EditArtifactInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.EditArtifactResponse{}, Advice: displaymodel.WriteAdvice{},
+			Status: http.StatusOK, Response: core.EditArtifactResponse{}, Advice: core.WriteAdvice{},
 			OtherAdvice: []any{core.DocumentWriteAdvice{}},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.EditPreconditionError{}},

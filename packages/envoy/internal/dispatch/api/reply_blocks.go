@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -18,7 +17,7 @@ import (
 )
 
 func deferredRefusal(err error) (refusal, failure error) {
-	var refused *apicode.Refused
+	var refused *core.ApiError
 	if errors.As(err, &refused) {
 		return err, nil
 	}

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -56,7 +55,7 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		core.WriteError(w, r, apicode.InvalidArtifact, "artifact name is required")
 		return model.Artifact{}, false
 	}
-	apiform.WarnLoneCR(r.Context(), "name", input.Name)
+	core.WarnOfALoneCR(r, "name", input.Name)
 	if refusal := core.NewArtifactNameRefusal(name); refusal != nil {
 		s.WriteHandlerError(w, r, refusal)
 		return model.Artifact{}, false

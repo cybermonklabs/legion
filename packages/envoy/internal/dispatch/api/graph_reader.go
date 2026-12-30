@@ -30,7 +30,7 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return r, false
 	}
-	if !viewer.Reads(project) {
+	if !core.ViewerReads(viewer, project) {
 		hidden(w, r)
 		return r, false
 	}

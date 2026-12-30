@@ -10,8 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const HandoffColumns = `id::text, issue_key, phase, version, author, created_at, check_states_serial, step_session`
@@ -28,7 +26,7 @@ func (s *Server) WriteHandoff(w http.ResponseWriter, r *http.Request, missing, q
 		return
 	}
 	read.HandoffSummary = summary
-	texttrees.ShapeBuilt(texttrees.Wanted(r), read.Shape)
+	ShapeBuilt(WantsDisplayTrees(r), read.Shape)
 	WriteJSON(w, http.StatusOK, read)
 }
 

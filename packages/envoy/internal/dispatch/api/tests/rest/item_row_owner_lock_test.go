@@ -76,14 +76,14 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the ask create route",
-		file:     "internal/dispatch/asks/open.go",
-		function: "Open",
+		file:     "internal/dispatch/api/asks.go",
+		function: "openAsk",
 		ready:    readyAskCreate,
 	},
 	{
 		name:     "the ask edit route",
-		file:     "internal/dispatch/asks/reword.go",
-		function: "Reword",
+		file:     "internal/dispatch/api/asks.go",
+		function: "writeAskEdit",
 		ready:    readyAskEdit,
 	},
 	{
@@ -94,20 +94,20 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the ask hand-on route",
-		file:     "internal/dispatch/asks/handto.go",
-		function: "HandTo",
+		file:     "internal/dispatch/api/ask_asked_of.go",
+		function: "handAskOn",
 		ready:    readyAskHandOn,
 	},
 	{
 		name:     "the approval request route",
-		file:     "internal/dispatch/asks/open.go",
-		function: "Open",
+		file:     "internal/dispatch/api/reviews.go",
+		function: "openApprovalAsk",
 		ready:    readyApprovalRequest,
 	},
 	{
 		name:     "the approval hand-back",
-		file:     "internal/dispatch/asks/approval.go",
-		function: "HandBack",
+		file:     "internal/dispatch/api/reviews.go",
+		function: "handBackApprovalAsk",
 		ready:    readyApprovalHandBack,
 	},
 	{

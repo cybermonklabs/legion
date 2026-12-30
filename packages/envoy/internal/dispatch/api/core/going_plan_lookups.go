@@ -12,9 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -198,7 +196,7 @@ func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 }
 
 func goingPlanPermission(err error) error {
-	var refusal *apicode.Refused
+	var refusal *ApiError
 	if errors.As(err, &refusal) {
 		return goingplan.Refusal{Reason: refusal.Error()}
 	}
@@ -228,7 +226,7 @@ func (b *PlanBackend) Document(ctx context.Context, issueRef, artifactRef string
 	if issueRef == "" {
 		artifact, err = LoadLiveArtifactRowByID(ctx, b.Q, artifactRef)
 		if err != nil {
-			var refused *apicode.Refused
+			var refused *ApiError
 			if errors.As(err, &refused) || errors.Is(err, pgx.ErrNoRows) {
 				return issue, artifact, PlanTargetRefusal()
 			}
@@ -416,7 +414,7 @@ func (b *PlanBackend) read(ctx context.Context, kind, ref string) (json.RawMessa
 		if kind == "ask" {
 			return json.Marshal(ask)
 		}
-		followers, err := asks.FollowersUnchecked(ctx, b.Q, ask.ID)
+		followers, err := asks.Followers(ctx, b.Q, ask.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -504,7 +502,7 @@ type goingPlanAsk struct {
 }
 
 func (b *PlanBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error) {
-	id, whole := access.CanonicalID(ref)
+	id, whole := PostgresUUID(ref)
 	if !whole {
 		viewer := refs.Viewer{Human: true, Session: b.Lookups.SessionID, Origins: b.server.Deps.Origins, Projects: b.viewer}
 		candidate, err := refs.ResolvePrefix(ctx, b.Q, b.writer.Actor.Recorded(), "ask", refs.Scope{}, ref, viewer)
@@ -518,8 +516,8 @@ func (b *PlanBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error)
 		id = candidate.ID
 	}
 	var ask goingPlanAsk
-	err := b.Q.QueryRow(ctx, `select a.id::text, a.issue_key from `+askrows.Seen("$2", askrows.ID, askrows.IssueKey)+` a
-		where a.id = $1::uuid`, id, b.visibility).Scan(&ask.ID, &ask.IssueKey)
+	err := b.Q.QueryRow(ctx, `select a.id::text, a.issue_key from asks a where a.id = $1::uuid and `+
+		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return goingPlanAsk{}, PlanTargetRefusal()
 	}

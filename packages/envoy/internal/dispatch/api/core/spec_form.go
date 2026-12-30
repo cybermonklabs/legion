@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -275,13 +274,16 @@ func (r *specFormRefusal) heldFrom(ctx context.Context, q Queryer, reader string
 const askReaders = "some readers of this request"
 
 func (r *specFormRefusal) heldToAskReaders(ctx context.Context, q Queryer, askID string) (*specFormRefusal, error) {
-	facts, err := asks.FactsUnchecked(ctx, q, askID)
-	if err != nil {
+	var project *string
+	if err := q.QueryRow(ctx, `select coalesce(i.project_key, d.project_key) from asks a
+		left join issues i on i.key = a.issue_key
+		left join artifacts d on d.id = a.artifact_id
+		where a.id = $1`, askID).Scan(&project); err != nil {
 		return nil, fmt.Errorf("read the project of ask %s: %w", askID, err)
 	}
 	reader := model.Viewer{Restricted: true, AnyPrivate: true}
-	if facts.Project != nil {
-		reader.Sees = []string{*facts.Project}
+	if project != nil {
+		reader.Sees = []string{*project}
 	}
 	return r.heldFrom(WithHeldViewer(ctx, reader), q, askReaders)
 }

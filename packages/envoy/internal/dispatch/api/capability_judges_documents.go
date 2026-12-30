@@ -6,9 +6,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
+
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
-	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 var (
@@ -52,34 +51,26 @@ func (s *server) judgeApprovalRequest(ctx context.Context, q core.Queryer, calle
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseLongSummary(documents, summary); err != nil {
+	if _, err := approvalQuestion(documents, summary); err != nil {
 		return nil, err
 	}
 	settled, err := approvalRequestSettled(ctx, q, documents, artifact)
 	if err != nil || settled {
 		return nil, err
 	}
-	named := make([]string, len(documents))
-	for index, document := range documents {
-		named[index] = document.ArtifactID
-	}
-	open, err := asks.OpenRequestUnchecked(ctx, q, named...)
+	open, judged, err := openApprovalOver(ctx, q, documents)
 	if err != nil {
 		return nil, err
 	}
-	judged := asking.RequestedOver(open, documents)
 	if _, err := s.Deps.SpecForm.RefuseSpecForm(ctx, q, judged, specform.ActRequest); err != nil {
 		return nil, err
 	}
 	if open != nil {
-		facts, err := asks.FactsUnchecked(ctx, q, open.ID)
+		renewal, err := readApprovalRenewal(ctx, q, open, documents, summary)
 		if err != nil {
 			return nil, err
 		}
-		if err := asking.RefuseRenewing(*open, judged, summary, facts.Turn); err != nil {
-			return nil, err
-		}
-		if facts.Turn == "human" && !step.MemberSent("summary") {
+		if renewal.waitingOn == "human" && !step.MemberSent("summary") {
 			return core.RuleAtCallOf(apicode.ApprovalWaitsOnHuman,
 				"the approval request already waits on the human, and the call refuses a summary other than the one they are reading, which the check leaves out"), nil
 		}

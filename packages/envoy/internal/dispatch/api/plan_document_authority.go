@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func judgePlanSuggestionRemoval(ctx context.Context, q core.Queryer, writer core.IssueWriter, artifact model.Artifact) (*core.RuleAtCall, error) {
 	_, err := core.PlanDocumentWriteRefusal(ctx, q, writer, artifact)
-	var refusal *apicode.Refused
+	var refusal *core.ApiError
 	if !errors.As(err, &refusal) {
 		return nil, err
 	}

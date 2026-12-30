@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -40,8 +39,8 @@ func wholeCommentList(t *testing.T, served *api.ServerForTest, who model.Actor, 
 		t.Fatalf("read the list whole: %v", err)
 	}
 	reader := api.ServerReadDisplayTreesForTest(served, ctx, trees)
-	reads := texttrees.ShapedComments(comments, reader)
-	reader.Resolve()
+	reads := core.ShapedCommentsForTest(comments, reader)
+	core.DisplayTreeReaderResolveForTest(reader)
 	encoded, err := core.EncodeListAnswerForTest(reads)
 	if err != nil {
 		t.Fatalf("encode the list whole: %v", err)

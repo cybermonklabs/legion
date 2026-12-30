@@ -141,7 +141,7 @@ func (s *Server) judgeFileUpload(ctx context.Context, q Queryer, caller RuleCall
 		return nil, refused
 	}
 	code := apicode.CapExceededTooLarge
-	var refusal *apicode.Refused
+	var refusal *ApiError
 	if errors.As(refused, &refusal) {
 		code = refusal.Code
 	}

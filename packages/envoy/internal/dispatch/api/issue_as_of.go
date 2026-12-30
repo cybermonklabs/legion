@@ -2,43 +2,41 @@ package api
 
 import (
 	"context"
-
 	"fmt"
 	"log/slog"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // refuseListingFilterAtCut refuses a listing at a cut that sends a filter the records at the cut
-// cannot evaluate (apiform.RefuseAtCut): route_status reads the route roster now, and pinned
+// cannot evaluate (refuseParameterAtCut): route_status reads the route roster now, and pinned
 func refuseListingFilterAtCut(w http.ResponseWriter, r *http.Request) bool {
-	return core.RefuseAtCut(w, r,
-		apiform.RefuseAtCut(r, "route_status", "the route roster keeps no history, so a listing at a past time cannot filter by route_status"),
-		apiform.RefuseAtCut(r, "pinned", "the pins of a person keeps no history, so a listing at a past time cannot filter by pinned"))
+	return core.RefuseParameterAtCut(w, r, "route_status",
+		"the route roster keeps no history, so a listing at a past time cannot filter by route_status") ||
+		core.RefuseParameterAtCut(w, r, "pinned",
+			"the pins of a person keeps no history, so a listing at a past time cannot filter by pinned")
 }
 
 func (s *server) issueAtTheCut(ctx context.Context, read *core.IssueDetail, trees bool) error {
-	asof.LeaveOut(ctx, "/design_gates", "/"+model.ReferencedByCountKey)
-	asof.LeaveOut(ctx, "/pull_request")
-	asof.LeaveOut(ctx, "/plan_needs", "/plan_needed_by")
-	child := asof.ElementsOf("/children")
+	core.LeaveOut(ctx, "/design_gates", "/"+model.ReferencedByCountKey)
+	core.LeaveOut(ctx, "/pull_request")
+	core.LeaveOut(ctx, "/plan_needs", "/plan_needed_by")
+	child := core.ElementsOf("/children")
 	for index := range read.Children {
-		asof.LeaveOut(ctx, child(index)+"/plan_needs")
+		core.LeaveOut(ctx, child(index)+"/plan_needs")
 	}
-	asof.LeaveOutReach(ctx, read.Route, "")
+	core.LeaveOutRouteReach(ctx, read.Route, "")
 	if issueClaimSession(read.Claim) != "" {
-		asof.LeaveOut(ctx, "/holder_state", "/last_seen", "/takeable_at")
+		core.LeaveOut(ctx, "/holder_state", "/last_seen", "/takeable_at")
 	}
 	if read.Components.Mode == "explicit" {
-		asof.LeaveOut(ctx, "/components/ids", "/components/unknown")
+		core.LeaveOut(ctx, "/components/ids", "/components/unknown")
 	}
 	tasks, err := s.tasksAtTheCut(ctx, []string{read.Key})
 	if err != nil {
@@ -51,14 +49,15 @@ func (s *server) issueAtTheCut(ctx context.Context, read *core.IssueDetail, tree
 	for index := range read.OpenAsks {
 		asks[index] = read.OpenAsks[index].Ask
 	}
-	artifact := asof.ElementsOf("/artifacts")
+	artifact := core.ElementsOf("/artifacts")
 	for index := range read.Artifacts {
 		if approval := read.Artifacts[index].Approval; approval != nil {
 			core.ApprovalAtTheCut(ctx, &approval.ArtifactApproval, artifact(index))
 		}
 	}
 	core.ApprovalGateAtTheCut(ctx, read.ApprovalGate, "")
-	return s.AskReads().LeaveOut(ctx, asks, asof.ElementsOf("/open_asks"), trees)
+	_, err = s.AskFieldsAtTheCut(ctx, asks, core.ElementsOf("/open_asks"), trees)
+	return err
 }
 
 func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymodel.IssueSummary, prefix string) error {
@@ -70,18 +69,18 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymod
 	if err != nil {
 		return err
 	}
-	place := asof.ElementsOf(prefix)
+	place := core.ElementsOf(prefix)
 	for index := range issues {
 		at := place(index)
 		if counted, ok := tasks[issues[index].Key]; ok {
 			issues[index].Progress.Tasks = counted
 		}
-		asof.LeaveOutReach(ctx, issues[index].Route, at)
+		core.LeaveOutRouteReach(ctx, issues[index].Route, at)
 		if issueClaimSession(issues[index].Claim) != "" {
-			asof.LeaveOut(ctx, at+"/claim_liveness")
+			core.LeaveOut(ctx, at+"/claim_liveness")
 		}
 		if issues[index].Components.Mode == "explicit" {
-			asof.LeaveOut(ctx, at+"/components/ids", at+"/components/unknown")
+			core.LeaveOut(ctx, at+"/components/ids", at+"/components/unknown")
 		}
 	}
 	return nil

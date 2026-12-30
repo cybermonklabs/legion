@@ -11,6 +11,6 @@ const NoCheckReasonForTest = NoCheckReason
 
 var NodeGoneForTest = NodeGone
 
-var PlanHeldReferencesForTest = planHeldReferences
+var PlanFoundReferencesForTest = PlanFoundReferences
 
 const ReferencesSinceWaitForTest = ReferencesSinceWait

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const lensChainDepth = 50
@@ -94,7 +93,7 @@ type nodeLenses struct {
 	Chains []lensChain       `json:"chains"`
 }
 
-func (answer *nodeLenses) shape(reader *texttrees.Reader) {
+func (answer *nodeLenses) shape(reader *core.DisplayTreeReader) {
 	if reader == nil {
 		return
 	}
@@ -111,7 +110,7 @@ func (answer *nodeLenses) shape(reader *texttrees.Reader) {
 	}
 }
 
-func (lens *lensRead) shape(reader *texttrees.Reader) {
+func (lens *lensRead) shape(reader *core.DisplayTreeReader) {
 	reader.TextOf(&lens.VerdictTree, lens.Verdict)
 	if lens.Kind != nil {
 		reader.Text(&lens.Kind.WordsTree, lens.Kind.Words)
@@ -659,7 +658,7 @@ func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, i
 		}
 		removed, err = pinnedItemBlockNode(ctx, q, who, item, node, false, id, ref)
 	}
-	var refusal *apicode.Refused
+	var refusal *core.ApiError
 	if errors.As(err, &refusal) && refusal.Code.V1Status() == http.StatusNotFound {
 		return model.GraphNode{}, false, nil
 	}
@@ -714,7 +713,7 @@ func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address st
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	answer.shape(reader)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, answer)

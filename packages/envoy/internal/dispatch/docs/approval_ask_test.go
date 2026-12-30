@@ -2,15 +2,12 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -20,10 +17,10 @@ func TestApprovalAskSummaryRoundTripsTheSharedQuestion(t *testing.T) {
 	documents := []model.AskApprovalDocument{{ArtifactID: "artifact-1", Name: "spec.md", Version: 2, RequestedVersion: 2}}
 	ask := model.Ask{
 		ID:       "approval-1",
-		Question: asks.ApprovalQuestion(documents, "Names the rollback plan."),
+		Question: ApprovalQuestion(documents, "Names the rollback plan."),
 		Approval: &model.AskApproval{Name: "spec.md", Version: 2, Documents: documents},
 	}
-	if summary, err := asks.ApprovalSummary(ask); err != nil || summary != "Names the rollback plan." {
+	if summary, err := ApprovalAskSummary(ask); err != nil || summary != "Names the rollback plan." {
 		t.Fatalf("approval summary = %q, %v", summary, err)
 	}
 }
@@ -34,31 +31,31 @@ func TestApprovalAskSummaryRoundTripsATwoDocumentQuestion(t *testing.T) {
 		{ArtifactID: "artifact-1", Name: "spec.md", Version: 3, RequestedVersion: 3},
 		{ArtifactID: "artifact-2", Name: "verification.md", Version: 2, RequestedVersion: 2},
 	}
-	question := asks.ApprovalQuestion(documents, "Both describe the live sync.")
+	question := ApprovalQuestion(documents, "Both describe the live sync.")
 	if question != "Approve spec.md (version 3) and verification.md (version 2)? Both describe the live sync." {
 		t.Fatalf("two-document question = %q", question)
 	}
 	ask := model.Ask{ID: "approval-2", Question: question, Approval: &model.AskApproval{Documents: documents}}
-	if summary, err := asks.ApprovalSummary(ask); err != nil || summary != "Both describe the live sync." {
+	if summary, err := ApprovalAskSummary(ask); err != nil || summary != "Both describe the live sync." {
 		t.Fatalf("two-document summary = %q, %v", summary, err)
 	}
-	ask.Question = asks.ApprovalQuestion(documents[:1], "Both describe the live sync.")
-	if summary, err := asks.ApprovalSummary(ask); err != nil || summary != "Both describe the live sync." {
+	ask.Question = ApprovalQuestion(documents[:1], "Both describe the live sync.")
+	if summary, err := ApprovalAskSummary(ask); err != nil || summary != "Both describe the live sync." {
 		t.Fatalf("summary after an older release reworded the question = %q, %v", summary, err)
 	}
 }
 
-func TestMovingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing(t *testing.T) {
+func TestRewritingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	ctx := context.Background()
 	documents := []model.AskApprovalDocument{{ArtifactID: artifactID, Name: "document.md", Version: 1, RequestedVersion: 1}}
-	approval, err := json.Marshal(&model.AskApproval{Documents: documents})
+	approval, err := EncodeApproval(&model.AskApproval{Documents: documents})
 	if err != nil {
 		t.Fatalf("encode the approval: %v", err)
 	}
-	question := asks.ApprovalQuestion(documents, "The first cut.")
+	question := ApprovalQuestion(documents, "The first cut.")
 	if _, err := database.Pool.Exec(ctx, `
 		insert into asks (issue_key, author, question, kind, approval)
 		values ('DOC-1', '{"kind":"session","id":"planner"}', $1, 'approval', $2)
@@ -71,13 +68,14 @@ func TestMovingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing(t *testing.T)
 		t.Fatalf("begin the transaction no ledger joined: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	ask, err := asks.OpenRequestUnchecked(ctx, tx, artifactID)
+	ask, err := OpenApprovalAsk(ctx, tx, artifactID)
 	if err != nil || ask == nil {
 		t.Fatalf("read the open approval request = %v, %v", ask, err)
 	}
 	mover := model.Actor{Kind: "user", ID: "alice"}
-	if err := MoveApprovalAsk(ctx, tx, events.NewBroker(), artifactID, model.Version{Number: 2}, "# Second", mover, true); !errors.Is(err, writequeue.ErrNoQueue) {
-		t.Fatalf("moving an approval request with no ledger = %v, want writequeue.ErrNoQueue", err)
+	moved := []model.AskApprovalDocument{{ArtifactID: artifactID, Name: "document.md", Version: 2, RequestedVersion: 1}}
+	if err := RewriteApprovalAsk(ctx, tx, events.NewBroker(), ask, mover, moved, "The second cut.", testOrigins); !errors.Is(err, errUnjoined) {
+		t.Fatalf("rewording an approval request with no ledger = %v, want errUnjoined", err)
 	}
 	var stored string
 	var version int

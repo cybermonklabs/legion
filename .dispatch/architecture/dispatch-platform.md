@@ -21,7 +21,6 @@ depends_on:
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build
-  dispatch-model: build
   dispatch-pmdoc: build
   dispatch-posts: build
   dispatch-priorities: build
@@ -46,9 +45,6 @@ paths:
   - packages/envoy/internal/dispatch/platform/routing
   - packages/envoy/internal/dispatch/platform/absent
   - packages/envoy/internal/dispatch/platform/writequeue
-  - packages/envoy/internal/dispatch/platform/apiform
-  - packages/envoy/internal/dispatch/platform/threadpage
-  - packages/envoy/internal/dispatch/platform/ownhistory
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/testlimits
   - packages/envoy/internal/dispatch/safedeletehooks
