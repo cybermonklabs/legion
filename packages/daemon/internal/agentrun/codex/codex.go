@@ -116,9 +116,16 @@ func (c *Codex) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acp
 	return session, err
 }
 
-// Ask asks for the list of the conversations, which the adapter reads from Codex.
+// Ask asks for the list of the conversations, which the adapter reads from Codex. After several crashes
+// the adapter does not start Codex again, and says so.
 func (c *Codex) Ask(ctx context.Context, conn *acpclient.Conn, _ *acpclient.Session) error {
 	_, err := conn.ListSessions(ctx, acp.ListSessionsRequest{Cwd: &c.settings.Directory})
+	if failure, answered := errors.AsType[*acp.RequestError](err); answered && failure.Code == codexUnavailable {
+		var data turnFailure
+		if json.Unmarshal(failure.Data, &data) == nil && !data.Restartable {
+			return fmt.Errorf("%w: %w", agentrun.ErrNoFurtherTurn, err)
+		}
+	}
 	return err
 }
 
@@ -146,6 +153,8 @@ func (c *Codex) Extension(string, json.RawMessage) agentrun.Signal { return agen
 
 // Nested is false: the launcher does not ask the adapter for the updates of subagents.
 func (c *Codex) Nested(acpclient.Update) bool { return false }
+
+const codexUnavailable = 1001
 
 type turnFailure struct {
 	Message     string          `json:"message"`
