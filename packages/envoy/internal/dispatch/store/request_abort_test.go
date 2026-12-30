@@ -1442,22 +1442,6 @@ func TestAForeignCancelIsCountedOnItsPool(t *testing.T) {
 	database := openTestStore(t)
 	watch, pool := database.Pool, servingPool(t, database)
 	rooms := pooledByName(t, pool, "rooms")
-	sleep := func(raw *pgxpool.Pool, marker string) *aborttest.Request {
-		return aborttest.Serve(t, func(ctx context.Context) error {
-			_, err := raw.Exec(ctx, "select pg_sleep(30) /* "+marker+" */")
-			return err
-		})
-	}
-	cancelledElsewhere := func(raw *pgxpool.Pool, marker string) {
-		request := sleep(raw, marker)
-		backend := awaitRunning(t, watch, marker, false, 1, request)[0]
-		if _, err := watch.Exec(context.Background(), `select pg_cancel_backend($1)`, backend); err != nil {
-			t.Fatalf("cancel backend %d from another session: %v", backend, err)
-		}
-		if err := request.Answer(t, "the sleep another session cancelled"); !cancelRequested(err) {
-			t.Fatalf("the sleep another session cancelled answered %v, want the 57014 of a cancel request", err)
-		}
-	}
 
 	if err := rooms.AcquireFunc(context.Background(), func(conn *pgxpool.Conn) error {
 		if _, err := conn.Exec(context.Background(), `set statement_timeout = '50ms'`); err != nil {
@@ -1475,7 +1459,7 @@ func TestAForeignCancelIsCountedOnItsPool(t *testing.T) {
 	requireDropped(t, pool, "rooms")
 
 	const left = "foreign cancel, the client leaves"
-	request := sleep(rooms, left)
+	request := sleepOn(t, rooms, left)
 	awaitRunning(t, watch, left, false, 1, request)
 	request.End()
 	if err := request.Answer(t, "the sleep whose client left"); !cancelRequested(err) {
@@ -1483,15 +1467,35 @@ func TestAForeignCancelIsCountedOnItsPool(t *testing.T) {
 	}
 	requireDropped(t, pool, "rooms", droppedKept)
 
-	cancelledElsewhere(rooms, "foreign cancel on rooms")
+	cancelledElsewhere(t, watch, rooms, "foreign cancel on rooms")
 	if got := cancelsOn(t, pool, "rooms"); got == nil || got.Foreign != 1 || got.Dropped[droppedKept] != 1 {
 		t.Errorf("the rooms pool counts %+v after another session's cancel, want 1 foreign cancel beside the 1 kept", got)
 	}
 	requireDropped(t, pool, "system")
 
-	cancelledElsewhere(pooledByName(t, pool, "room-appends"), "foreign cancel on room-appends")
+	cancelledElsewhere(t, watch, pooledByName(t, pool, "room-appends"), "foreign cancel on room-appends")
 	if got := cancelsOn(t, pool, "room-appends"); got != nil {
 		t.Errorf("the room-appends pool counts %+v, want no count: its connections close as their context ends", got)
+	}
+}
+
+func sleepOn(t *testing.T, raw *pgxpool.Pool, marker string) *aborttest.Request {
+	t.Helper()
+	return aborttest.Serve(t, func(ctx context.Context) error {
+		_, err := raw.Exec(ctx, "select pg_sleep(30) /* "+marker+" */")
+		return err
+	})
+}
+
+func cancelledElsewhere(t *testing.T, watch *Pool, raw *pgxpool.Pool, marker string) {
+	t.Helper()
+	request := sleepOn(t, raw, marker)
+	backend := awaitRunning(t, watch, marker, false, 1, request)[0]
+	if _, err := watch.Exec(context.Background(), `select pg_cancel_backend($1)`, backend); err != nil {
+		t.Fatalf("cancel backend %d from another session: %v", backend, err)
+	}
+	if err := request.Answer(t, "the sleep another session cancelled"); !cancelRequested(err) {
+		t.Fatalf("the sleep another session cancelled answered %v, want the 57014 of a cancel request", err)
 	}
 }
 
@@ -1499,10 +1503,12 @@ func TestAForeignCancelIsCountedOnItsPool(t *testing.T) {
 // configuration has, so a wrong name there takes the pool's series off /metrics, or shows another's.
 func TestPoolStatsReadsEachPoolsOwnCount(t *testing.T) {
 	t.Parallel()
-	pool := servingPool(t, openTestStore(t))
+	database := openTestStore(t)
+	pool := servingPool(t, database)
 	openEveryPool(t, pool)
 	opened := map[string]*pgxpool.Pool{
-		"requests":                pool.pool,
+		"requests":                pool.requests[0].pool,
+		"system":                  pool.pool,
 		"rooms":                   pool.rooms,
 		"document-checks":         pool.documentChecks,
 		"outbox":                  pool.outbox,
@@ -1519,9 +1525,7 @@ func TestPoolStatsReadsEachPoolsOwnCount(t *testing.T) {
 		if raw == nil {
 			t.Fatalf("the test holds no open pool named %q", name)
 		}
-		if _, err := raw.Exec(context.Background(), `select pg_cancel_backend(pg_backend_pid()), pg_sleep(30)`); !cancelRequested(err) {
-			t.Fatalf("a statement of the %s pool that cancels its own backend answered %v, want the 57014 of a cancel request", name, err)
-		}
+		cancelledElsewhere(t, database.Pool, raw, "own count on "+name)
 		if got := cancelsOn(t, pool, name); got == nil || got.Foreign != 1 {
 			t.Errorf("after one foreign cancel on the %s pool, Pool.Stats counts %+v for it, want 1", name, got)
 		}
