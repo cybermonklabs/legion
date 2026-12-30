@@ -540,8 +540,8 @@ type Machine struct {
 	// no tagged secret (policy.Configuration.ProjectChecks).
 	Projects projectaccess.Access
 	// Exchange is the broker's token exchange configuration, read for the project an operator's
-	// entry maps a pod's account to (exchange.Set.Listed, oidc.NamesIssuer and MappedProjects, for
-	// the issuer the pod's enrollment recorded) or a machine's account to
+	// entry maps a pod's account to (exchange.Set.MappedProjectsFrom, for the issuer the pod's
+	// enrollment recorded) or a machine's account to
 	// (exchange.Set.MappedProjects), which is the project such a credential names. nil names none.
 	Exchange *exchange.Set
 	// Issuers is BROKER_K8S_OIDC_ISSUER, the issuers whose tokens a pod enrolls with, in the
@@ -581,7 +581,9 @@ type Machine struct {
 	// (policy.Loader.Groups): who is a member of a group approver, for a decision
 	// (ApplyDecision), a revoke (RevokeByApprover) and the lists of a member's pending records
 	// and grants (PendingForApprover, GrantsForApprover). A nil reader admits nobody to a group.
-	Groups record.Directory
+	Groups            record.Directory
+	BoxRequesterRoles map[identity.Account]string
+	PodRequesterRoles map[[2]string]string
 	// missRereads is MissRereads' per-enrollment buckets, built on first use (missRereadLimiter).
 	missRereads     *ratelimit.Keyed
 	missRereadsOnce sync.Once
@@ -1152,14 +1154,14 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 		answer.FromContext(ctx).NoteSecrets(chosen)
 	}
 	if _, err := checkGoogleAccountBundle(ctx, m.Store.Pool, set, names, func() (policy.Requester, error) {
-		return m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
+		return m.requesterForNames(ctx, m.Store.Pool, principal, enr, facts, set, names)
 	}); err != nil {
 		return Request{}, err
 	}
 	judgeBounded := false
 	var judgeLifetimeErr error
 	if m.Judge != nil && m.namesAJudgeKey(set, names) {
-		requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
+		requester, err := m.requesterForNames(ctx, m.Store.Pool, principal, enr, facts, set, names)
 		if err != nil {
 			return Request{}, err
 		}
@@ -1231,7 +1233,7 @@ func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal
 			return Request{}, err
 		}
 	}
-	requester, err := m.requesterFor(ctx, tx, principal, enr, facts)
+	requester, err := m.requesterForNames(ctx, tx, principal, enr, facts, set, names)
 	if err != nil {
 		return Request{}, err
 	}
@@ -3176,7 +3178,11 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		if enr.Restricted {
 			denied = &policyDenial{name: requested[0].name, reason: policy.CallerReason(policy.ReasonRestrictedMember)}
 		}
-		requester, err := m.requester(ctx, tx, enr, facts)
+		names := make([]string, len(requested))
+		for i, secret := range requested {
+			names[i] = secret.name
+		}
+		requester, err := m.requesterForNames(ctx, tx, m.principalOf(enr), enr, facts, set, names)
 		if err != nil {
 			return Decision{}, false, err
 		}

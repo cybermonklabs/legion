@@ -1,0 +1,2 @@
+v2 problem v2 SESSION_MOVE_CONSUMER_REQUIRED 403, v1 none	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#session_move_consumer_required","title":"Forbidden","status":403,"detail":"m","code":"SESSION_MOVE_CONSUMER_REQUIRED","error":"m"}
+v2 v2 SESSION_MOVE_CONSUMER_REQUIRED 403, v1 none	403	application/json	{}	{"code":"SESSION_MOVE_CONSUMER_REQUIRED","error":"m"}

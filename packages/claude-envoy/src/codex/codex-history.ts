@@ -78,6 +78,7 @@ const DRAWS_ROWS: Readonly<Record<CodexTranscriptEvent["kind"], boolean>> = {
   subagent: false,
   "tool-call": true,
   "tool-failed": false,
+  "tool-item": false,
   "tool-result": true,
   "turn-ended": false,
   "turn-started": false,
