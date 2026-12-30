@@ -295,10 +295,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	} else {
 		placed, err := w.bootStore.TaskTeamTree(ctx, snapshot.Issue)
-		if err != nil || placed == "" {
+		if err != nil {
 			return err
 		}
-		tree = placed
+		tree = cmp.Or(placed, tree)
 	}
 	worker, err := claim.AgentToken(w.projectID, issue, claim.Agent(name))
 	if err != nil {
