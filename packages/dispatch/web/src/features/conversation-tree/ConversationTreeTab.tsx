@@ -14,8 +14,8 @@ import {
   useState,
 } from "react";
 
-import type { WriteRequest } from "../../api/client";
-import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
+import { api, type WriteRequest } from "../../api/client";
+import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { useNearCards } from "../../lib/near-cards";
 import { mayChangeAnswer } from "../ask-body/answer-change";
@@ -78,6 +78,7 @@ import {
   underAddress,
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
+import { askAgain, commentAgain } from "./tree-remake";
 import { keepStanding } from "./tree-standing";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, zoomedItems } from "./tree-zoom";
@@ -611,37 +612,51 @@ export default function ConversationTreeTab({
       const row = treeNow.current.rows.get(id);
       if (row === undefined || !mayDelete(row)) return;
       select(id, false);
+      const node = row.node;
+      if (node.kind !== "comment" && node.kind !== "ask") {
+        acts.drop(row, undefined, undefined);
+        acts.say(id, TREE_WORDS.reports.deleted);
+        return;
+      }
       const key = encodeURIComponent(issueKey);
-      const node = encodeURIComponent(row.node.id);
+      const own = encodeURIComponent(node.id);
       const place = standingPlace(row);
-      const gone: WriteRequest | undefined =
-        row.node.kind === "comment"
-          ? { body: {}, method: "DELETE", path: `/api/v2/comments/${node}` }
-          : row.node.kind === "ask"
-            ? {
-                body: { kind: "retracted", reason: TREE_WORDS.takenBack },
-                method: "POST",
-                path: `/api/v1/asks/${node}/resolve`,
-              }
-            : undefined;
-      const again: WriteRequest | undefined =
-        place === undefined || row.node.kind === "requirement" || row.node.kind === "check"
-          ? undefined
-          : row.node.kind === "comment"
-            ? {
-                body: { body: row.text, ...place },
-                method: "POST",
-                path: `/api/v2/issues/${key}/comments`,
-              }
-            : {
-                body: { question: row.text, ...place },
-                method: "POST",
-                path: `/api/v2/issues/${key}/asks`,
-              };
-      acts.drop(row, gone, again);
-      acts.say(id, TREE_WORDS.reports.deleted);
+      const gone: WriteRequest =
+        node.kind === "comment"
+          ? { body: {}, method: "DELETE", path: `/api/v2/comments/${own}` }
+          : {
+              body: { kind: "retracted", reason: TREE_WORDS.takenBack },
+              method: "POST",
+              path: `/api/v1/asks/${own}/resolve`,
+            };
+      const read: Promise<Record<string, unknown> | undefined> =
+        place === undefined
+          ? Promise.resolve(undefined)
+          : node.kind === "comment"
+            ? api
+                .getComment(node.id)
+                .then((held) =>
+                  commentAgain(held.comment, node.visibility, place, node.responds_to)
+                )
+            : client
+                .fetchQuery({ ...askThreadQuery(node.id), staleTime: 0 })
+                .then((held) => askAgain(held.ask, place, node.responds_to));
+      void read
+        .catch(() => undefined)
+        .then((body) => {
+          const again: WriteRequest | undefined =
+            body === undefined
+              ? undefined
+              : {
+                  body,
+                  method: "POST",
+                  path: `/api/v2/issues/${key}/${node.kind === "comment" ? "comments" : "asks"}`,
+                };
+          acts.drop(row, gone, again);
+          acts.say(id, TREE_WORDS.reports.deleted);
+        });
     },
-    [acts, issueKey, mayDelete, select, standingPlace, treeNow]
+    [acts, client, issueKey, mayDelete, select, standingPlace, treeNow]
   );
 
   const moveRow = useCallback(

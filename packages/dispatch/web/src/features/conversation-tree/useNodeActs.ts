@@ -508,13 +508,17 @@ export function useNodeActs({
       send({ act: "undo", ops: [], request: step.request, rows: step.rows, undone: step });
       return;
     }
+    if (step.addresses.length === 0) {
+      note(step.rows, TREE_WORDS.notes.keptDeleted);
+      return;
+    }
     const ops: NodeOperation[] = step.addresses.map((address) =>
       step.kind === "text"
         ? withRevision({ node: address, op: "text", text: step.text ?? "" })
         : withRevision({ node: address, op: UNDO_OP[step.kind] ?? "restore" })
     );
     send({ act: "undo", ops, rows: step.rows, undone: step });
-  }, [forget, placeOps, send, takeBack, undoSteps, withRevision]);
+  }, [forget, note, placeOps, send, takeBack, undoSteps, withRevision]);
 
   const say = useCallback((row: string, words: string | undefined) => note([row], words), [note]);
 

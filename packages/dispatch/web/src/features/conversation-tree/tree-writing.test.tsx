@@ -6,6 +6,7 @@ import { http } from "msw";
 
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
+import type { Comment, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readTextReferences } from "../refs/text-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -60,6 +61,8 @@ interface Store {
   refuseDelete?: ApiError;
   refuseWrite?: ApiError;
   refuseReword?: Error;
+  asks?: IssueAskRow[];
+  comments?: Record<string, Comment>;
 }
 
 function addressOf(node: ConversationNode): string {
@@ -112,14 +115,22 @@ async function withTree(
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   answerRequests(
-    http.get("/api/v1/issues/:key/asks", () => Response.json(sampleAsks(store.nodes))),
+    http.get("/api/v1/issues/:key/asks", () =>
+      Response.json(store.asks ?? sampleAsks(store.nodes))
+    ),
+    http.get("/api/v1/comments/:id", ({ params }) => {
+      const comment = store.comments?.[String(params.id)];
+      return comment === undefined
+        ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
+        : Response.json({ comment, replaced_session: null, replies: [] });
+    }),
     http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
     http.get("/api/v1/users", () => Response.json([])),
     http.get("/api/v1/projects/:project/architecture", () =>
       Response.json({ components: [], edges: [] })
     ),
     http.get("/api/v1/asks/:id", ({ params }) => {
-      const read = askReadOf(sampleAsks(store.nodes), String(params.id));
+      const read = askReadOf(store.asks ?? sampleAsks(store.nodes), String(params.id));
       return read === undefined
         ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
         : Response.json(read);
@@ -674,8 +685,115 @@ test("Delete in the menu takes away the reader's own question and requirement, a
     await waitFor(() =>
       expect(store.askedAt?.at(-1)).toEqual({
         after: `dispatch://requirement/${IDS.r3}`,
+        kind: "question",
+        multiple: false,
+        options: [],
         question: "How wide should the map be on a phone?",
         under: `dispatch://${KEY}/comment/${IDS.post}`,
+        urgency: "med",
+      })
+    );
+  });
+});
+
+test("Delete and Ctrl+Z of the reader's own question opens it again with its options, several choices, its named person and its urgency", async () => {
+  const store: Store = { held: undefined, nodes: nodesWithMyQuestion(), sent: [] };
+  store.asks = sampleAsks(store.nodes).map((ask) =>
+    ask.id === MY_QUESTION
+      ? {
+          ...ask,
+          asked_of: "bob",
+          multiple: true,
+          options: [
+            {
+              description: "Narrow enough to leave the tree room.",
+              id: "o-1",
+              label: "A narrow column",
+            },
+            { id: "o-2", label: "A quarter of the screen" },
+          ],
+          urgency: "high",
+        }
+      : ask
+  );
+  await withTree(store, async ({ row, user }) => {
+    await pressMenu(row(`ask/${MY_QUESTION}`), "delete", user);
+    await waitFor(() => expect(store.retracted).toEqual([MY_QUESTION]));
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() =>
+      expect(store.askedAt?.at(-1)).toEqual({
+        after: `dispatch://requirement/${IDS.r3}`,
+        asked_of: "bob",
+        kind: "question",
+        multiple: true,
+        options: [
+          { description: "Narrow enough to leave the tree room.", label: "A narrow column" },
+          { label: "A quarter of the screen" },
+        ],
+        question: "How wide should the map be on a phone?",
+        under: `dispatch://${KEY}/comment/${IDS.post}`,
+        urgency: "high",
+      })
+    );
+  });
+});
+
+test("a question with a field the tree cannot send again is deleted with no way back: Ctrl+Z sends nothing and says so on its row", async () => {
+  const store: Store = { held: undefined, nodes: nodesWithMyQuestion(), sent: [] };
+  store.asks = sampleAsks(store.nodes).map((ask) =>
+    ask.id === MY_QUESTION ? { ...ask, question_document: "d-spec" } : ask
+  );
+  await withTree(store, async ({ row, user }) => {
+    await pressMenu(row(`ask/${MY_QUESTION}`), "delete", user);
+    await waitFor(() => expect(store.retracted).toEqual([MY_QUESTION]));
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() =>
+      expect(row(`ask/${MY_QUESTION}`).querySelector("[data-tree-note]")?.textContent).toBe(
+        TREE_WORDS.notes.keptDeleted
+      )
+    );
+    expect(store.askedAt).toBeUndefined();
+    expect(store.sent).toEqual([]);
+  });
+});
+
+const MY_REPLY = "c-my-reply";
+
+test("Delete and Ctrl+Z of the reader's own post opens it again with its mentions, their delivery, the post it responds to and its place", async () => {
+  const nodes = sampleNodes();
+  const post = nodes.find((node) => node.id === IDS.post);
+  if (post === undefined) throw new Error("the fixture holds no post");
+  const reply = treeNode({
+    author: [READER],
+    id: MY_REPLY,
+    kind: "comment",
+    made_at: "2026-12-21T10:50:00Z",
+    text: "A session should read this before the morning run.",
+  });
+  const store: Store = {
+    comments: {
+      [MY_REPLY]: {
+        body: "A session should read this before the morning run.",
+        id: MY_REPLY,
+        mentions: [{ delivery: "aside", session_id: "s-7", target: "session:s-7" }],
+      } as Comment,
+    },
+    held: undefined,
+    nodes: [...nodes, { ...reply, responds_to: `dispatch://${KEY}/comment/${IDS.post}` }],
+    sent: [],
+  };
+  await withTree(store, async ({ row, user }) => {
+    await pressMenu(row(`comment/${MY_REPLY}`), "delete", user);
+    await waitFor(() => expect(store.deleted).toEqual([MY_REPLY]));
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() =>
+      expect(store.sent.at(-1)?.body as unknown).toEqual({
+        after: expect.any(String),
+        body: "A session should read this before the morning run.",
+        delivery: "aside",
+        mentions: [{ target: "session:s-7" }],
+        responds_to: `dispatch://${KEY}/comment/${IDS.post}`,
+        under: `dispatch://${KEY}`,
       })
     );
   });
