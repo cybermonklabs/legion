@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -333,12 +332,11 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		rig := newScopeRig(t)
 		client, _ := registerScopeSession(t, rig, payloadSession)
 		own := contracts.LegacyAgentSubject(payloadSession)
-		body := strings.Repeat("a", model.StandInFieldBytes)
-		for name, whole := range map[string][]byte{
-			"a message": sent(t, apiEvent("", "message.created", message("", body, "session:"+payloadSession)), map[string]any{"attempt": 1, "mode": "steer"}, messageID+":steer", ""),
-			"a post":    directPost(t, payloadSet("body", body)),
+		for name, frame := range map[string]string{
+			"a message": "a person's message in the session's own conversation",
+			"a post":    "a direct post: " + firstDirectPost,
 		} {
-			small := formsEnvelope(t, smallCopy(t, whole))
+			small := fixedIDs(formsEnvelope(t, dispatchFrame(t, frame+textLeftOut)), "edge-scope-"+id.New())
 			if _, err := rig.harness.client.JS().Publish(own, marshalListenerEnvelope(t, small)); err != nil {
 				t.Fatalf("store %s: %v", name, err)
 			}

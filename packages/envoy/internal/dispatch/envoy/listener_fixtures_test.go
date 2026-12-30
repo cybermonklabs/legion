@@ -224,6 +224,20 @@ func sentFrame(t *testing.T, event model.Event, delivery map[string]any, key, ro
 	return frameJSON(t, item)
 }
 
+const textLeftOut = ", its text left out"
+
+var tooLongToKeep = strings.Repeat("a", model.StandInFieldBytes)
+
+func withTextLeftOut(t *testing.T, frame string) string {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal([]byte(frame), &item); err != nil {
+		t.Fatal(err)
+	}
+	item.Payload = model.StandInFrame(item.Payload)
+	return frameJSON(t, item)
+}
+
 func edgeVerdictFrames(t *testing.T) map[string]string {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(frameSession)
@@ -352,6 +366,9 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 			Text: "- PRIV-2 moved from `triage` to `done` (`include_children`)", Quote: new("triage"),
 		},
 	}}), alpha("comment.created"), "", "")
+	frames["a comment on ROOM-1"+textLeftOut] = withTextLeftOut(t, routedFrame(t,
+		frameIssueEvent("ROOM", "comment.created", frameCommentPayload("ROOM-1", tooLongToKeep)),
+		contracts.DispatchIssueSubject("ROOM", "ROOM-1", "comment.created"), "", ""))
 
 	conversation := func(change func(*model.MessageEventPayload)) string {
 		payload := frameMessagePayload("", "Look at the build.", target)
@@ -372,6 +389,9 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 	}
 	for name, frame := range map[string]string{
 		"a person's message in the session's own conversation": conversation(nil),
+		"a person's message in the session's own conversation" + textLeftOut: withTextLeftOut(t, conversation(func(payload *model.MessageEventPayload) {
+			payload.Body = tooLongToKeep
+		})),
 		"a BTW in the session's own conversation": sentFrame(t, frameAPIEvent("", "message.created", frameMessagePayload("", "fyi", target)),
 			map[string]any{"attempt": 2, "mode": "btw"}, "m-1:btw", ""),
 		"a reply in the session's own conversation": conversation(reply),
@@ -432,6 +452,17 @@ func privateActorFrames(t *testing.T) map[string]string {
 		event.Actor = model.Actor{Kind: "session", ID: daemon, Proven: true}
 		frames[kind+" on PUB-1, by PRIV's daemon"] = routedFrame(t, event, contracts.LegacyAgentSubject(frameSession), "", "")
 	}
+	for name, actor := range map[string]model.Actor{
+		"named by its project":                 {Project: new("PRIV")},
+		"named by the session it acts through": {Act: &model.ActorAct{Session: daemon}},
+	} {
+		event := frameIssueEvent("PUB", "workflow.task.changed", map[string]string{"issue": "PUB-1", "work": tooLongToKeep})
+		actor.Kind, actor.ID, actor.Origin = "session", "ses_private_writer", &model.ActorOrigin{SessionTitle: "the private plan"}
+		event.Actor = actor
+		frame := routedFrame(t, event, contracts.LegacyAgentSubject(frameSession), "", "")
+		frames["workflow.task.changed on PUB-1, by a session of PRIV "+name] = frame
+		frames["workflow.task.changed on PUB-1, by a session of PRIV "+name+textLeftOut] = withTextLeftOut(t, frame)
+	}
 	writer := model.Actor{Kind: "session", ID: "session-private-document-writer", Project: new("PRIV"), Proven: true}
 	sourceAuthor := model.Actor{Kind: "session", ID: "session-source-document-writer", Project: new("PUB"), Proven: true}
 	artifact := model.Artifact{
@@ -478,6 +509,24 @@ func directPostFrames(t *testing.T) map[string]string {
 			delivery["mode"] = "btw"
 		}
 	}
+	post := func(edits ...change) string {
+		payload := map[string]any{
+			"id": frameComment, "issue_key": nil, "artifact_id": nil, "artifact_name": "", "direct_session_id": frameSession,
+			"broadcast_id": nil, "author": framePerson, "body": "Look at the build.", "body_truncated": false,
+			"reply_to": nil, "answers": nil, "ask_id": nil, "thread_root_id": frameComment, "created_at": frameCreated,
+			"edited_at": nil, "deleted_at": nil, "deleted_by": nil,
+			"mentions":    []model.Mention{{Target: target, Delivery: "steer", SessionID: &session}},
+			"deliveries":  []model.CommentDelivery{attempt(1, "steer", "sent")},
+			"reply_block": nil,
+		}
+		delivery := map[string]any{"attempt": 1, "mode": "steer", "comment_id": frameComment, "target": target}
+		event := model.Event{ID: 41, Seq: 7, Type: "comment.created", Actor: framePerson, Notify: true, CreatedAt: frameCreated, Payload: payload}
+		for _, edit := range edits {
+			edit(&event, payload, delivery)
+		}
+		return sentFrame(t, event, delivery, key, "")
+	}
+	longBody := func(_ *model.Event, payload, _ map[string]any) { payload["body"] = tooLongToKeep }
 	frames := map[string]string{}
 	for name, edit := range map[string]change{
 		"the post that starts the session's conversation": func(*model.Event, map[string]any, map[string]any) {},
@@ -498,20 +547,16 @@ func directPostFrames(t *testing.T) map[string]string {
 			delivery["attempt"] = 2
 		},
 	} {
-		payload := map[string]any{
-			"id": frameComment, "issue_key": nil, "artifact_id": nil, "artifact_name": "", "direct_session_id": frameSession,
-			"broadcast_id": nil, "author": framePerson, "body": "Look at the build.", "body_truncated": false,
-			"reply_to": nil, "answers": nil, "ask_id": nil, "thread_root_id": frameComment, "created_at": frameCreated,
-			"edited_at": nil, "deleted_at": nil, "deleted_by": nil,
-			"mentions":    []model.Mention{{Target: target, Delivery: "steer", SessionID: &session}},
-			"deliveries":  []model.CommentDelivery{attempt(1, "steer", "sent")},
-			"reply_block": nil,
-		}
-		delivery := map[string]any{"attempt": 1, "mode": "steer", "comment_id": frameComment, "target": target}
-		event := model.Event{ID: 41, Seq: 7, Type: "comment.created", Actor: framePerson, Notify: true, CreatedAt: frameCreated, Payload: payload}
-		edit(&event, payload, delivery)
-		frames["a direct post: "+name] = sentFrame(t, event, delivery, key, "")
+		frames["a direct post: "+name] = post(edit)
+		frames["a direct post: "+name+textLeftOut] = withTextLeftOut(t, post(edit, longBody))
 	}
+	frames["a direct post: the post that starts another session's conversation"+textLeftOut] = withTextLeftOut(t, post(func(_ *model.Event, payload, delivery map[string]any) {
+		other, theirs := "ses_w", attempt(1, "steer", "sent")
+		theirs.Target, theirs.SessionID = "session:"+other, &other
+		payload["direct_session_id"], delivery["target"] = other, theirs.Target
+		payload["mentions"] = []model.Mention{{Target: theirs.Target, Delivery: "steer", SessionID: &other}}
+		payload["deliveries"] = []model.CommentDelivery{theirs}
+	}, longBody))
 	return frames
 }
 

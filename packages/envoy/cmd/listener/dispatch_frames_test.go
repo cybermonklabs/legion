@@ -16,6 +16,8 @@ const (
 	dispatchOutboxFramesFile = "testdata/dispatch-outbox-frames.json"
 )
 
+const textLeftOut = ", its text left out"
+
 const (
 	dispatchRequestTarget = "ses_fixture_target"
 	dispatchRequestRole   = "fixture-role"

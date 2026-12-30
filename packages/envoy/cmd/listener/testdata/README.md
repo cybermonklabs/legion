@@ -7,6 +7,7 @@ The listener's tests import no package of Dispatch, so the frames, events and re
 It also holds the JSON keys of `model.Event` and `model.MessageEventPayload`, the message of the copy Dispatch queues for a session no store holds, and the requests Dispatch's envoy client makes of the listener.
 `TestTheListenersDispatchFramesAreWhatDispatchWrites` (`internal/dispatch/envoy/listener_fixtures_test.go`) writes it, and fails once the types or the client write otherwise.
 That test fills in the envelope of a frame on an event's route itself, with the event's type as its summary and no `in_reply_to`, so a change of what the outbox puts there does not fail it.
+A frame whose name ends in `, its text left out` is the small copy that Dispatch stores of a frame too large to keep whole (`model.StandInFrame`).
 `dispatch-outbox-frames.json` holds the frames of the tests that read more of the envelope than that: its `in_reply_to`, its `source_session`, or the words that the outbox puts in its summary.
 `TestTheListenersOutboxFramesAreWhatTheOutboxWrites` (`internal/dispatch/outbox/routed_copy_test.go`) writes it with the outbox's own `Envelope`, and fails once the outbox writes otherwise.
 The two files hold no frame of the same name: `dispatchFrame` reads both and refuses one.
