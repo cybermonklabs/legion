@@ -1232,12 +1232,17 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 		}
 		return err
 	}
+	var missing runtime.MissingCheckout
+	checkoutUnavailable := errors.As(err, &missing)
+	if checkoutUnavailable && missing.CheckoutMismatchRevision() == "" {
+		m.claim.State = StateQueued
+		return errors.Join(err, m.persist(ctx))
+	}
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {
 		return m.failLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
 	}
-	var missing runtime.MissingCheckout
-	if errors.As(err, &missing) {
+	if checkoutUnavailable {
 		m.claim.State = StateQueued
 	}
 	return errors.Join(err, m.persist(ctx))

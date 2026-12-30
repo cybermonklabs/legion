@@ -345,7 +345,7 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 	broke := daemons.broke()
 	var mismatch runtime.MissingCheckout
 	if broke == nil && ctx.Err() == nil && errors.As(err, &mismatch) {
-		done.MissingHead = mismatch.CheckoutMismatchRevision()
+		done.MissingHead = new(mismatch.CheckoutMismatchRevision())
 	}
 	return s.finish(done, broke, err)
 }

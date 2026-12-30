@@ -574,12 +574,12 @@ func (e *TaskCheckoutUnavailable) Unwrap() error                    { return e.E
 func (e *TaskCheckoutUnavailable) CheckoutMismatchRevision() string { return e.Revision }
 
 func (start taskCheckout) openError(ctx context.Context, err error) error {
-	if start.revision == "" || ctx.Err() != nil {
+	if start.revision == "" && !start.existingOnly || ctx.Err() != nil {
 		return err
 	}
 	var layout workspaceLayoutError
 	var exit workspaceCommandExit
-	if errors.As(err, &layout) || errors.As(err, &exit) {
+	if errors.As(err, &layout) || start.revision != "" && errors.As(err, &exit) {
 		return &TaskCheckoutUnavailable{Revision: start.revision, Err: err}
 	}
 	return err
@@ -638,10 +638,13 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
 		return Workspace{}, err
 	}
 	if !exists && start.existingOnly {
-		return Workspace{}, fmt.Errorf("task workspace %s does not exist and has no recorded revision", task.Dir)
+		return Workspace{}, start.openError(ctx, workspaceLayoutError{fmt.Errorf("task workspace %s does not exist and has no recorded revision", task.Dir)})
 	}
 	checkedOut := false
 	if exists {
+		if _, _, _, err := taskGitWorktreeTarget(task); err != nil {
+			return Workspace{}, start.openError(ctx, err)
+		}
 		checkedOut, err = CheckedOut(ctx, run, task)
 		if err != nil {
 			return Workspace{}, start.openError(ctx, err)

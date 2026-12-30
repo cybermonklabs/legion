@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -108,7 +109,7 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
 		outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
 	worktree := "worktree"
-	start := func(key string, role claim.Role, choice *string, revision string) (claim.Token, *runtime.Locator) {
+	stage := func(key string, role claim.Role, choice *string, revision string) (dispatch.WorkflowSnapshot, dispatch.WorkflowTaskSlot) {
 		t.Helper()
 		take, err := st.ReserveTaskTake(ctx, custodyTestIssue, key, 5)
 		if err != nil {
@@ -128,10 +129,15 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 		snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 			Attempts: []dispatch.WorkflowAttempt{attempt}}
 		slot := dispatch.WorkflowTaskSlot{Key: key, TeamRun: take.TeamRun, Attempt: attemptID, LaunchReady: true, ReadinessRevision: 6}
+		return snapshot, slot
+	}
+	start := func(key string, role claim.Role, choice *string, revision string) (claim.Token, *runtime.Locator) {
+		t.Helper()
+		snapshot, slot := stage(key, role, choice, revision)
 		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 			t.Fatalf("start task %s: %v", key, err)
 		}
-		launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, key, attemptID)
+		launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, key, slot.Attempt)
 		if err != nil || !found {
 			t.Fatalf("read native launch of %s: found=%t err=%v", key, found, err)
 		}
@@ -196,6 +202,94 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 	_, bad := start("unavailable", claim.RoleImplementer, &worktree, missing)
 	if bad != nil || client.mismatch != "unavailable" {
 		t.Errorf("unavailable checkout started %+v and reported a mismatch for %q, want no process and a mismatch for unavailable", bad, client.mismatch)
+	}
+	t.Run("pod-placement", func(t *testing.T) {
+		pod := "pod"
+		snapshot, slot := stage("pod-task", claim.RoleImplementer, &pod, headA)
+		err := w.launchSelectedTask(ctx, snapshot, slot)
+		token, tokenErr := claim.AgentToken(r.project, custodyTestIssue, "pod-task")
+		if tokenErr != nil {
+			t.Fatal(tokenErr)
+		}
+		c, exists, readErr := st.ReadClaim(ctx, token)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if c.Locator != nil {
+			var ran []byte
+			testwait.WithinPolling(t, testwait.DefaultSpan, testwait.Poll, "unsupported pod to record physical checkout", func() bool {
+				ran, _ = os.ReadFile(filepath.Join(layout.Root, string(token)+".started"))
+				return strings.Count(string(ran), "\n") == 4
+			})
+			t.Errorf("pod placement started pane %s in checkout %q", c.Locator.Tmux.Pane, strings.Split(string(ran), "\n")[0])
+		}
+		if err == nil || !strings.Contains(err.Error(), "pod") || exists && c.Budgets != (supervise.Budgets{}) {
+			t.Errorf("unsupported pod placement returned %v for claim %t with budget %+v, want refusal without a charge", err, exists, c.Budgets)
+		}
+	})
+	for _, row := range []struct {
+		key, physical string
+		valid         bool
+	}{{key: writer, physical: shared.dir}, {key: "isolated-a", physical: a.dir, valid: true}} {
+		t.Run("reuse-"+row.key, func(t *testing.T) {
+			loc := startedProcesses[row.key]
+			m, unpin, found, err := r.sup.MachineOf(ctx, loc.Claim)
+			if err != nil || !found {
+				t.Fatalf("load the live claim: %v, found=%t", err, found)
+			}
+			defer unpin()
+			conn := fake.NewConn()
+			r.conns.Register(loc.Claim, conn)
+			session := "ses-" + row.key
+			generation := m.Claim().Generation
+			if err := m.Handle(ctx, supervise.RequestRegister{Claim: loc.Claim, Generation: generation,
+				Session: session, SessionFile: filepath.Join(layout.Root, session+".jsonl")}); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Handle(ctx, supervise.RequestReady{Claim: loc.Claim, Generation: generation, Session: session}); err != nil {
+				t.Fatal(err)
+			}
+			before := m.Claim()
+			if before.State != supervise.StateReady || before.Session != session {
+				t.Fatalf("the attached pane was not ready: state=%s session=%q", before.State, before.Session)
+			}
+			held, err := st.TaskClaimLaunches(ctx, loc.Claim)
+			if err != nil || len(held) != 1 {
+				t.Fatalf("read the pane's launch: %+v, %v", held, err)
+			}
+			attemptID := held[0].Attempt
+			placement := client.placements[attemptID]
+			if !row.valid {
+				placement.Workspace, placement.PlaceKey = "worktree", custodyTestIssue+"/isolated-a"
+				client.placements[attemptID] = placement
+			}
+			attempt := dispatch.WorkflowAttempt{ID: attemptID, TaskKey: row.key, TeamRun: held[0].TeamRun, Current: true,
+				Definition: dispatch.WorkflowTask{ID: row.key, Agent: row.key, Role: "implementer", Repository: repo, Workspace: &worktree},
+				Launches:   []dispatch.WorkflowLaunch{{Number: held[0].Launch, Placement: &placement, ReportWriteRoute: report.DurableWriteRoute}}}
+			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt}}
+			slot := dispatch.WorkflowTaskSlot{Key: row.key, TeamRun: attempt.TeamRun, Attempt: attemptID, LaunchReady: true, ReadinessRevision: 6}
+			launchErr := w.launchSelectedTask(ctx, snapshot, slot)
+			testwait.Returns(t, "the ready pane's delivery", m.Wait)
+			after := m.Claim()
+			observed, err := processes.Probe(ctx, loc)
+			if err != nil || observed.Kind != runtime.Alive || after.Locator == nil || after.Locator.Incarnation != loc.Incarnation ||
+				after.Budgets != before.Budgets {
+				t.Fatalf("reuse disturbed the original pane %s: %+v, %v, claim %+v", loc.Incarnation, observed, err, after)
+			}
+			delivered := len(conn.Prompts())
+			persisted, err := st.ReadTaskLaunch(ctx, held[0].TaskLaunch, held[0].TeamRun)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("pane %s at %s with recorded place %s got %d prompts, recorded session %q, error %v",
+				loc.Tmux.Pane, row.physical, placement.PlaceKey, delivered, persisted.Session, launchErr)
+			if row.valid && (launchErr != nil || delivered != 1 || persisted.Session != before.Session) {
+				t.Errorf("the pane in its assigned checkout did not receive its task")
+			}
+			if !row.valid && (delivered != 0 || persisted.Session != "") {
+				t.Errorf("the shared-checkout pane received a new worktree task")
+			}
+		})
 	}
 	bProcess := startedProcesses["isolated-b"]
 	observed, err := processes.Probe(ctx, bProcess)

@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,9 +16,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -297,6 +304,121 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 			}
 		})
 	}
+}
+
+func TestTmuxRevisionlessImportRetiresWithoutChargingWorker(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, rig := taskCustodyTestStore(t), newIssueRig(t)
+	const task, repo, pull = "legacy-copy", "acme/widgets", 41
+	layout := fixturegit.NewIssueLayout(t, claim.IssueBranch(custodyTestIssue), strings.ToLower(custodyTestIssue))
+	stateDir := filepath.Join(layout.Root, "state")
+	repository := ghrepo.MustParse(repo)
+	issue, err := workspace.Location(stateDir, repository, custodyTestIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := claim.TaskBranch(custodyTestIssue, task)
+	copy, err := workspace.TaskLocation(issue, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout.Do(layout.Clone, layout.JJ, "workspace", "add", copy.Dir, "--name", filepath.Base(copy.Dir), "-r", "main", "-R", layout.Clone)
+	layout.Do(copy.Dir, "git", "switch", "-c", "retained-work")
+	layout.Do(copy.Dir, "git", "commit", "--allow-empty", "-m", "retained local commit")
+	head := layout.Do(copy.Dir, "git", "rev-parse", "HEAD")
+	const dirty = "unsaved imported work\n"
+	if err := os.WriteFile(filepath.Join(copy.Dir, "base.txt"), []byte(dirty), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parked := filepath.Join(layout.Root, "parked-copy")
+	if err := os.Rename(copy.Dir, parked); err != nil {
+		t.Fatal(err)
+	}
+	composer, err := prompts.New(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.sup.store, rig.sup.deps.Store, rig.sup.deps.Runtime = st, st, nativeTaskPlacementTmux(t, st, rig, layout, task)
+	rig.sup.deps.Specs = specs{stateDir: stateDir, project: rig.project, runtimeName: "tmux", hostWorkspaces: true, prompts: composer,
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: repository, DefaultBranch: "main"}, nil
+		}}
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := claim.AgentToken(rig.project, custodyTestIssue, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{
+		Issue: custodyTestIssue, Task: task, Attempt: custodyTestAttempt, Launch: 1,
+	}, take.TeamRun, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktree := "worktree"
+	placement := report.Placement{Workspace: worktree, PlaceKey: branch, Repository: repo, PullRequest: pull}
+	prior := dispatch.WorkflowLaunch{Number: 1, Agent: string(worker), Placement: &placement}
+	recordSealedTaskWorkspaceImport(t, st, legacyTaskWorkflow{}, dispatch.TaskWorkflowImport{ID: bootStoreImportID,
+		Plan: &dispatch.TaskImportPlan{WorkflowPlan: dispatch.WorkflowPlan{ID: bootStoreImportID, Generation: 1}},
+		Attempts: []dispatch.TaskImportAttempt{{ID: custodyTestAttempt, Task: task, TeamRun: take.TeamRun, Current: true,
+			Launches: []dispatch.TaskImportLaunch{{BindingID: binding.BindingID, WorkflowLaunch: prior}},
+		}},
+	})
+	client := &nativeTaskPlacementClient{placements: map[string]report.Placement{custodyTestAttempt: placement}}
+	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: rig.project,
+		outbox: &outbox{supervisor: rig.sup}, log: quietLogger()}
+	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, Task: task, TaskKey: task, TeamRun: take.TeamRun,
+		PlanID: bootStoreImportID, Current: true, Launches: []dispatch.WorkflowLaunch{prior},
+		Definition: dispatch.WorkflowTask{ID: task, Role: "implementer", Workspace: &worktree, Repository: repo}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: pull}}, Attempts: []dispatch.WorkflowAttempt{attempt}}
+	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	startErr := w.launchSelectedTask(ctx, snapshot, slot)
+	stored, err := st.ReadTaskLaunch(ctx, binding.TaskLaunch, binding.TeamRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, found, err := st.ReadClaim(ctx, worker)
+	if err != nil || !found {
+		t.Fatalf("read claim %s: found=%t, %v", worker, found, err)
+	}
+	if startErr != nil || client.mismatch != task || stored.EndedAt == nil || stored.ProcessGeneration != 0 ||
+		stored.ProcessLocator != nil || c.Locator != nil || c.Budgets != (supervise.Budgets{}) {
+		t.Fatalf("missing revisionless checkout: error=%v retirement=%q ended=%t generation=%d pane=%v budget=%+v",
+			startErr, client.mismatch, stored.EndedAt != nil, stored.ProcessGeneration, c.Locator, c.Budgets)
+	}
+	if _, err := os.Lstat(copy.Dir); !os.IsNotExist(err) {
+		t.Fatalf("refusal changed the absent path %s: %v", copy.Dir, err)
+	}
+	if err := os.Rename(parked, copy.Dir); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Attempts[0].Launches[0].Retired = true
+	snapshot.Attempts[0].Launches[0].EndResult = report.CheckoutMismatch
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	latest, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+	if err != nil || !found || latest.Launch != 2 || latest.ProcessGeneration == 0 {
+		t.Fatalf("retry did not start a replacement on the retained copy: %+v, found=%t, %v", latest, found, err)
+	}
+	var started string
+	testwait.WithinPolling(t, testwait.DefaultSpan, testwait.Poll, "the recovered pane to record its checkout", func() bool {
+		data, _ := os.ReadFile(filepath.Join(layout.Root, string(worker)+".started"))
+		started = string(data)
+		return strings.Count(started, "\n") == 4
+	})
+	data, err := os.ReadFile(filepath.Join(copy.Dir, "base.txt"))
+	if !strings.HasPrefix(started, copy.Dir+"\n"+head+"\n") || err != nil || string(data) != dirty {
+		t.Fatalf("retry did not preserve the exact checkout's work: process %q, dirty file %q, %v", started, data, err)
+	}
+	t.Logf("retired missing launch and reopened %s at its unpushed %s", copy.Dir, head)
 }
 
 type importedPullPlacementClient struct {

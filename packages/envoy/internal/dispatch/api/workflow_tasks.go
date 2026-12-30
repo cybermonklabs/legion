@@ -755,34 +755,43 @@ func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, issue string, a *workflo
 	if !initialOrFailedTaskCheckout(latest, number) {
 		return latest, nil
 	}
-	if latest == nil || latest.Placement == nil || latest.Placement.Workspace != "worktree" ||
-		latest.Placement.PlaceKey == "" || latest.Placement.Repository == "" {
+	if latest == nil {
 		return nil, nil
 	}
-	placement := *latest.Placement
-	placement.RepositoryID, placement.PullID = 0, 0
-	var imported bool
-	err := tx.QueryRow(ctx, `select exists (
-		select from (
-			select imported.attempt
-			from workflow_task_imports i
-			cross join lateral jsonb_array_elements(i.contents->'attempts') imported(attempt)
-			where i.issue_key = $1 and i.plan_id::text = $2
-			union all
-			select c.contents->'attempt'
-			from workflow_task_import_continuations c
-			where c.issue_key = $1 and c.run_id = $3::uuid and c.contents->>'plan_id' = $2
-		) saved(attempt)
-		cross join lateral jsonb_array_elements(saved.attempt->'launches') l(launch)
-		where saved.attempt->>'id' = $3::uuid::text and saved.attempt->>'task' = $4
-		  and saved.attempt->>'team_run' = $5
-		  and saved.attempt->>'legacy_task' <> '' and (saved.attempt->>'legacy_place')::int > 0
-		  and ((l.launch->'placement') - array['repository_id', 'pull_id']) = $6::jsonb
-	)`, issue, a.PlanID, a.ID, a.Task, a.TeamRun, placement).Scan(&imported)
+	imported, err := importedTaskWorktreePlacement(ctx, tx, issue, a.ID, latest.Placement)
 	if err != nil || !imported {
 		return nil, err
 	}
 	return latest, nil
+}
+
+func importedTaskWorktreePlacement(ctx context.Context, tx pgx.Tx, issue, attempt string, place *report.Placement) (bool, error) {
+	if place == nil || place.Workspace != "worktree" || place.PlaceKey == "" || place.Repository == "" {
+		return false, nil
+	}
+	placement := *place
+	placement.RepositoryID, placement.PullID = 0, 0
+	var imported bool
+	err := tx.QueryRow(ctx, `select exists (
+		select from workflow_task_attempts a
+		cross join lateral (
+			select imported.attempt
+			from workflow_task_imports i
+			cross join lateral jsonb_array_elements(i.contents->'attempts') imported(attempt)
+			where i.issue_key = a.issue_key and i.plan_id::text = a.plan_id
+			union all
+			select c.contents->'attempt'
+			from workflow_task_import_continuations c
+			where c.issue_key = a.issue_key and c.run_id = a.id and c.contents->>'plan_id' = a.plan_id
+		) saved(attempt)
+		cross join lateral jsonb_array_elements(saved.attempt->'launches') l(launch)
+		where a.issue_key = $1 and a.id = $2::uuid
+		  and saved.attempt->>'id' = a.id::text and saved.attempt->>'task' = a.task_id
+		  and saved.attempt->>'team_run' = a.team_run::text
+		  and saved.attempt->>'legacy_task' <> '' and (saved.attempt->>'legacy_place')::int > 0
+		  and ((l.launch->'placement') - array['repository_id', 'pull_id']) = $3::jsonb
+	)`, issue, attempt, placement).Scan(&imported)
+	return imported, err
 }
 
 func taskLaunchRepository(workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, requested string) (string, error) {

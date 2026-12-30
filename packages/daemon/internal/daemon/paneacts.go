@@ -197,8 +197,8 @@ func (a paneUserActs) ProvisionTask(ctx context.Context, stateDir string, issue 
 		Act: paneuser.ActProvisionTask, Tools: a.tools, Workspace: WorkspaceAt(issue), TaskWorkspace: task.Name,
 		Head: task.Revision, OriginURL: origin.URL, CredentialDir: a.credentialDir(stateDir), GitBase: origin.Git.Base, GitCA: ca,
 	}, PaneAnswers{Store: store, Token: origin.Token, Log: log, Located: WorkspaceAt(located)})
-	if err != nil && ctx.Err() == nil && answer.MissingHead != "" && answer.MissingHead == task.Revision {
-		return "", &workspace.TaskCheckoutUnavailable{Revision: answer.MissingHead, Err: err}
+	if err != nil && ctx.Err() == nil && answer.MissingHead != nil && *answer.MissingHead == task.Revision {
+		return "", &workspace.TaskCheckoutUnavailable{Revision: task.Revision, Err: err}
 	}
 	return located.Dir, err
 }
@@ -218,8 +218,8 @@ func (a paneUserActs) PrepareReview(ctx context.Context, stateDir string, review
 		asked.GitBase, asked.GitCA = origin.Git.Base, ca
 	}
 	answer, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, asked, answers)
-	if err != nil && ctx.Err() == nil && answer.MissingHead != "" && answer.MissingHead == review.head {
-		return &workspace.MissingReviewHead{Head: answer.MissingHead, Err: err}
+	if err != nil && ctx.Err() == nil && answer.MissingHead != nil && *answer.MissingHead == review.head {
+		return &workspace.MissingReviewHead{Head: review.head, Err: err}
 	}
 	return err
 }

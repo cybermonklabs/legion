@@ -126,6 +126,121 @@ func TestAnImportedTaskCopyKeepsItsWorkWithoutARecordedStart(t *testing.T) {
 	}
 }
 
+func TestTaskCopyRejectsSiblingGitPointer(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := commitOf(t, issue.Clone, "main@origin")
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	files := map[string]string{}
+	heads := map[string]string{}
+	var copies []Workspace
+	for _, part := range []string{"target", "sibling"} {
+		name := "legion/WIDGETS-42." + part
+		copy, err := ProvisionTaskAt(ctx, run, issue, name, head, req.Log, nil, ReviewOrigin{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		copies = append(copies, copy)
+		runSetup(t, copy.Dir, "git", "switch", "-c", part)
+		runSetup(t, copy.Dir, "git", "commit", "--allow-empty", "-m", part)
+		heads[part] = strings.TrimSpace(runSetup(t, copy.Dir, "git", "rev-parse", "HEAD"))
+		dirty := filepath.Join(copy.Dir, "kept")
+		if err := os.WriteFile(dirty, []byte("staged "+part), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runSetup(t, copy.Dir, "git", "add", "kept")
+		if err := os.WriteFile(dirty, []byte("dirty "+part), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		index := strings.TrimSpace(runSetup(t, copy.Dir, "git", "rev-parse", "--path-format=absolute", "--git-path", "index"))
+		files[dirty], files[index] = read(dirty), read(index)
+	}
+	target, sibling := copies[0], copies[1]
+	if heads["target"] == heads["sibling"] || heads["target"] == head || heads["sibling"] == head {
+		t.Fatal("control needs distinct unpushed heads in both copies")
+	}
+	pointer := filepath.Join(target.Dir, ".git")
+	original := read(pointer)
+	foreign := read(filepath.Join(sibling.Dir, ".git"))
+	if err := os.WriteFile(pointer, []byte(foreign), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(runSetup(t, target.Dir, "git", "rev-parse", "HEAD")); got != heads["sibling"] {
+		t.Fatalf("injected git pointer sees %s, want sibling's %s", got, heads["sibling"])
+	}
+	got, err := ProvisionTaskAt(ctx, run, issue, target.Bookmark, head, req.Log, nil, ReviewOrigin{})
+	var mismatch *TaskCheckoutUnavailable
+	if got.Dir != "" || !errors.As(err, &mismatch) || mismatch.Revision != head {
+		t.Errorf("foreign pointer %q opened checkout %q with %v, want refusal before running Git or Jujutsu there", strings.TrimSpace(foreign), got.Dir, err)
+	}
+	if read(pointer) != foreign {
+		t.Error("refusal changed the Git pointer")
+	}
+	for path, before := range files {
+		if read(path) != before {
+			t.Errorf("refusal changed %s", path)
+		}
+	}
+	if err := os.WriteFile(pointer, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i, part := range []string{"target", "sibling"} {
+		if got := strings.TrimSpace(runSetup(t, copies[i].Dir, "git", "rev-parse", "HEAD")); got != heads[part] {
+			t.Errorf("%s unpushed head changed from %s to %s", part, heads[part], got)
+		}
+	}
+	if opened, err := ProvisionTaskAt(ctx, run, issue, target.Bookmark, head, req.Log, nil, ReviewOrigin{}); err != nil || opened.Dir != target.Dir {
+		t.Fatalf("own pointer did not reopen the copy: %q, %v", opened.Dir, err)
+	}
+}
+
+func TestRevisionlessTaskCopyCannotOpenMissingOrObstructedPath(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "legion/WIDGETS-42.legacy"
+	task, err := TaskLocation(issue, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuses := func() {
+		t.Helper()
+		got, err := ProvisionTaskAt(ctx, run, issue, name, "", req.Log, nil, ReviewOrigin{})
+		var mismatch *TaskCheckoutUnavailable
+		if got.Dir != "" || !errors.As(err, &mismatch) || mismatch.Revision != "" {
+			t.Errorf("opening revisionless copy returned %q, %v, want typed checkout refusal", got.Dir, err)
+		}
+	}
+	refuses()
+	if _, err := os.Lstat(task.Dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("refused start created %s: %v", task.Dir, err)
+	}
+	const contents = "unrelated data at the legacy path\n"
+	if err := os.WriteFile(task.Dir, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refuses()
+	if got, err := os.ReadFile(task.Dir); err != nil || string(got) != contents {
+		t.Fatalf("the refusal changed the obstruction at %s: %q, %v", task.Dir, got, err)
+	}
+}
+
 func TestNativeTaskWorkspaceReopensWithoutChangingUnpushedWork(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

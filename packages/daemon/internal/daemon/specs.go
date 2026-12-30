@@ -193,11 +193,8 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			spec.Repository = repo
 		}
 		if s.hostWorkspaces && task.Placement.Workspace == "worktree" {
-			name := task.ImportedWorktree
-			if name == "" {
-				name = workspace.NativeTaskWorktree(c.Issue, task.Placement.PlaceKey)
-			}
-			spec.TaskWorktree = &runtime.TaskWorktree{Name: name, Revision: task.Placement.Revision}
+			worktree := task.taskWorktree(c.Issue)
+			spec.TaskWorktree = &worktree
 		}
 		spec.TaskScope = task.Outside
 		spec.TaskPodUID = task.PodUID

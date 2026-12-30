@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1281,6 +1282,127 @@ func TestContinuedWorktreeLaunchRetainsRecordedPlacementAfterCheckoutMismatch(t 
 		rig.Call(t, http.MethodPut, path+"3"+apitest.DurableReportBind, rig.Daemon, body), http.StatusOK))
 	if got.Placement == nil || *got.Placement != want {
 		t.Fatalf("launch 3 placement = %+v, want continued worktree %+v", got.Placement, want)
+	}
+}
+
+func TestRevisionlessImportedTaskCheckoutRetirement(t *testing.T) {
+	for _, source := range []string{"import", "continuation", "native"} {
+		t.Run(source, func(t *testing.T) {
+			rig := testserver.NewTaskWorkflowRig(t)
+			const task, repo, pull = "default", "acme/widgets", 41
+			issue := rig.Issue.Key
+			want := report.Placement{Workspace: "worktree", PlaceKey: "legion/" + issue + "." + task,
+				Repository: repo, PullRequest: pull}
+			rig.ServeRepositoryRead(repo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(issue), repo)
+			definition := map[string]any{"id": task, "role": "implementer", "type": "implementation", "workspace": "worktree", "merges": false}
+			team := uuid.NewString()
+			var attempt string
+			if source == "native" {
+				rig.SetPlan(t, definition)
+				attempt = rig.Take(t, task, team)
+			} else {
+				importID, planID := uuid.NewString(), uuid.NewString()
+				run := uuid.New()
+				legacyPlace := 1
+				if source == "continuation" {
+					legacyPlace = 2
+					ns := uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record"))
+					run = uuid.NewSHA1(ns, []byte(issue+"/1/default/step/2/1"))
+				}
+				attempt = run.String()
+				worker := rig.Worker(t, "session-revisionless-legacy")
+				legacy := map[string]any{"number": 1, "binding_id": uuid.NewSHA1(run, []byte("launch/1")).String(),
+					"agent_key": "legacy-implementer", "session": worker.Token, "placement": want}
+				imported := map[string]any{"id": attempt, "task": task, "team_run": team, "current": true,
+					"legacy_task": task, "legacy_place": legacyPlace, "launches": []map[string]any{legacy}}
+				var attempts []map[string]any
+				if source == "import" {
+					legacy["retired"] = true
+					attempts = append(attempts, imported)
+				} else {
+					attempts = []map[string]any{}
+				}
+				apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+					"import_id": importID, "team_run": team, "attempts": attempts,
+					"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{definition}},
+				}), importID, planID, 1)
+				if source == "continuation" {
+					step := apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue)))
+					rig.WriteStep(t, rig.Issue, attempt, step)
+					legacy["agent_key"] = step["agent"]
+					imported["role"], imported["type"], imported["started_at"] = "implementer", "implementation", apitest.StepStart
+					apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, map[string]any{
+						"import_id": importID, "plan_id": planID, "generation": 1, "start": 1, "attempt": imported,
+					}), importID, planID, 1)
+					apitest.WantStatus(t, "retire the continued worker", rig.Call(t, http.MethodDelete,
+						"/runs/"+attempt+"/launches/1", rig.Daemon, nil), http.StatusOK)
+				}
+			}
+			number := 2
+			if source == "native" {
+				number = 1
+			}
+			path := "/runs/" + attempt + "/launches/"
+			binding := report.Binding{TeamRun: team, BindingID: uuid.NewString(), ReadinessRevision: rig.LaunchRevision(t, attempt)}
+			if source == "native" {
+				binding.Repository, binding.Revision = repo, apitest.TaskWorkflowHead
+			}
+			confirm := func(n int, body report.Binding) report.Confirmation {
+				t.Helper()
+				return apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the exact task launch",
+					rig.Call(t, http.MethodPut, path+strconv.Itoa(n)+apitest.DurableReportBind, rig.Daemon, body), http.StatusOK))
+			}
+			retire := func(id string) *httptest.ResponseRecorder {
+				t.Helper()
+				request := rig.RequestFor(t, http.MethodDelete, path+strconv.Itoa(number)+"?result="+report.CheckoutMismatch, rig.Daemon, nil)
+				request.Header.Set("X-Dispatch-Task-Binding", id)
+				return rig.Serve(request)
+			}
+			setPlacement := func(p report.Placement) {
+				t.Helper()
+				apitest.SeedExec(t, rig.Database, "set the launch placement", `
+					update workflow_run_launches set placement=$4::jsonb where issue_key=$1 and run_id=$2::uuid and launch=$3`,
+					issue, attempt, number, p)
+			}
+			got := confirm(number, binding)
+			if source == "native" {
+				if got.Placement == nil || got.Placement.Revision != apitest.TaskWorkflowHead {
+					t.Fatalf("native control did not confirm a worktree: %+v", got)
+				}
+				setPlacement(want)
+				apitest.RequireRefused(t, retire(binding.BindingID), http.StatusConflict, "RUN_REPORT_CONFLICT")
+				return
+			}
+			if got.Placement == nil || *got.Placement != want {
+				t.Fatalf("launch %d confirmed %+v, want its exact revisionless imported worktree %+v", number, got.Placement, want)
+			}
+			apitest.RequireRefused(t, retire(uuid.NewString()), http.StatusConflict, "RUN_REPORT_CONFLICT")
+			for _, other := range []report.Placement{
+				{Workspace: "worktree", PlaceKey: want.PlaceKey + ".another", Repository: repo, PullRequest: pull},
+				{Workspace: "worktree", PlaceKey: want.PlaceKey, Repository: repo, PullRequest: pull + 1},
+			} {
+				setPlacement(other)
+				apitest.RequireRefused(t, retire(binding.BindingID), http.StatusConflict, "RUN_REPORT_CONFLICT")
+			}
+			setPlacement(want)
+
+			for _, stage := range []string{"record the revisionless checkout failure", "replay the exact checkout failure"} {
+				ended := apitest.DecodeBody[report.Retirement](t, apitest.WantStatus(t, stage, retire(binding.BindingID), http.StatusOK))
+				if ended.Result != report.CheckoutMismatch || ended.Receipt != nil {
+					t.Fatalf("%s returned %+v, want checkout_mismatch alone", stage, ended)
+				}
+			}
+			apitest.RequireRefused(t, retire(uuid.NewString()), http.StatusConflict, "RUN_REPORT_CONFLICT")
+			binding.BindingID, binding.ReadinessRevision = uuid.NewString(), rig.LaunchRevision(t, attempt)
+			binding.Session = rig.Worker(t, "session-revisionless-replacement").Token
+			number++
+			got = confirm(number, binding)
+			if got.Placement == nil || *got.Placement != want {
+				t.Fatalf("replacement confirmed %+v, want the same revisionless placement %+v", got.Placement, want)
+			}
+			apitest.RequireRefused(t, retire(binding.BindingID), http.StatusConflict, "RUN_REPORT_CONFLICT")
+		})
 	}
 }
 

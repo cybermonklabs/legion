@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -237,6 +238,10 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
 	sup := w.outbox.supervisor
+	tmuxRuntime, _ := sup.deps.Runtime.(*tmux.Runtime)
+	if tmuxRuntime != nil && attempt.Definition.Workspace != nil && *attempt.Definition.Workspace == "pod" {
+		return fmt.Errorf("task %s requests a pod workspace, which the tmux runtime cannot provide", slot.Key)
+	}
 	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
 	outsideTask := attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue
 	var podPlacement runtime.TaskPodPlacement
@@ -556,6 +561,21 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	running := c.Locator != nil && c.ProcessEndedAt().IsZero()
 	readyProcess := running && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
+	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
+	expected := taskSessionPlacement(snapshot, launch, attempt)
+	expected.Repository = cmp.Or(expected.Repository, binding.Repository)
+	placementMatches := readyProcess && taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository)
+	pendingDelivery := c.Pending != nil && c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch.TaskLaunch
+	if tmuxRuntime != nil {
+		if expected.Workspace == "pod" {
+			return fmt.Errorf("task %s is bound to a pod workspace, which the tmux runtime cannot provide", slot.Key)
+		}
+		if readyProcess && expected.Workspace == "worktree" && (placementMatches || pendingDelivery) {
+			if err := w.verifyTaskPane(ctx, tmuxRuntime, snapshot, attempt, c, expected); err != nil {
+				return err
+			}
+		}
+	}
 	sessionOwed := readyProcess && launch.Session == ""
 	attachRecoverySession := false
 	if c.Pending != nil && !adoptQueued {
@@ -606,7 +626,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 		}
 	}
-	binding := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
 	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
 		retained := false
 		if !podRuntime {
@@ -645,7 +664,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if readyProcess && outside && !taskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
 		return nil
 	}
-	if readyProcess && !taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository) {
+	if readyProcess && !placementMatches {
 		if outside {
 			return nil
 		}
@@ -693,6 +712,18 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	if confirmed.Placement == nil {
 		return errors.New("Dispatch returned no task launch placement")
+	}
+	if tmuxRuntime != nil {
+		if confirmed.Placement.Workspace == "pod" {
+			return fmt.Errorf("task %s was confirmed in a pod workspace, which the tmux runtime cannot provide", slot.Key)
+		}
+		if binding.Session != "" && confirmed.Placement.Workspace == "worktree" &&
+			(expected.Workspace != "worktree" || expected.PlaceKey != confirmed.Placement.PlaceKey ||
+				!strings.EqualFold(expected.Repository, confirmed.Placement.Repository)) {
+			if err := w.verifyTaskPane(ctx, tmuxRuntime, snapshot, attempt, c, *confirmed.Placement); err != nil {
+				return err
+			}
+		}
 	}
 	if strings.HasPrefix(slot.Key, "generated/production/") &&
 		(confirmed.Placement.PullRequest <= 0 || confirmed.Placement.Repository == "" || !preparedCommit(confirmed.Placement.Revision)) {
@@ -748,6 +779,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return err
 	}
 	launchSpec.ConfirmedReviewBase = &confirmed.ReviewBase
+	if tmuxRuntime != nil && launchSpec.Placement.Workspace == "worktree" &&
+		launchSpec.Placement.Revision == "" && launchSpec.ImportedWorktree == "" {
+		return fmt.Errorf("task %s has no recorded worktree revision or matching imported workspace", slot.Key)
+	}
 	launchSpec.ReviewComparison = confirmed.ReviewComparison
 	if replaceSession != "" || restartReview {
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
@@ -861,7 +896,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return nil
 	}
 	var mismatch runtime.MissingCheckout
-	if !errors.As(err, &mismatch) || confirmed.Placement.Revision == "" || mismatch.CheckoutMismatchRevision() != confirmed.Placement.Revision {
+	if !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != confirmed.Placement.Revision ||
+		confirmed.Placement.Revision == "" && (tmuxRuntime == nil || launchSpec.ImportedWorktree == "") {
 		return err
 	}
 	if err := w.bootStore.RecordTaskCheckoutMismatch(ctx, launch, m.View().Claim.Generation); err != nil {
@@ -967,6 +1003,20 @@ func (w *workflowRuntime) importedMergerFailed(ctx context.Context, issue, attem
 	return false, nil
 }
 
+func (w *workflowRuntime) verifyTaskPane(ctx context.Context, rt *tmux.Runtime, snapshot dispatch.WorkflowSnapshot,
+	attempt dispatch.WorkflowAttempt, worker supervise.Claim, placement report.Placement,
+) error {
+	repo, err := ghrepo.Parse("task placement repository", placement.Repository)
+	if err != nil {
+		return err
+	}
+	launch, err := w.selectedTaskLaunchSpec(ctx, snapshot, attempt, worker.Issue, placement)
+	if err != nil {
+		return err
+	}
+	return rt.VerifyTaskWorktree(ctx, *worker.Locator, repo, worker.Issue, launch.taskWorktree(worker.Issue).Name)
+}
+
 func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue string, placement report.Placement) (taskLaunchSpec, error) {
 	launch := taskLaunchSpec{Definition: taskLaunchDefinition(snapshot, attempt), Placement: placement, Snapshot: snapshot, Outside: issue != snapshot.Issue, WorkerIssue: issue}
 	name, err := w.importedTaskWorktree(ctx, snapshot, attempt, issue, placement, nil)
@@ -1046,7 +1096,7 @@ func (w *workflowRuntime) revisionlessImportedPull(ctx context.Context, snapshot
 		}
 		p := prior.Placement
 		if p == nil || p.Workspace != "worktree" || p.Revision != "" || p.PullRequest != binding.PullRequest ||
-			!strings.EqualFold(p.Repository, binding.Repository) || prior.EndResult == report.CheckoutMismatch {
+			!strings.EqualFold(p.Repository, binding.Repository) {
 			return false, nil
 		}
 		saved := launch
@@ -1218,20 +1268,24 @@ func taskSessionOwnsLaunch(c supervise.Claim, launch store.SavedTaskLaunch, team
 		launch.ProcessLocator.Claim == c.Locator.Claim && launch.ProcessLocator.Incarnation == c.Locator.Incarnation
 }
 
+func taskSessionPlacement(snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt) report.Placement {
+	if want := taskBindingPlace(snapshot, launch.TaskLaunch); want != nil {
+		return *want
+	}
+	workspace, key := "issue", snapshot.Issue
+	if attempt.Definition.Workspace != nil {
+		workspace = *attempt.Definition.Workspace
+		if workspace != "issue" {
+			key += "/" + attempt.TaskKey
+		}
+	}
+	return report.Placement{Workspace: workspace, PlaceKey: key}
+}
+
 func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise.Claim, held []store.SavedTaskLaunch,
 	launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt, repository string,
 ) bool {
-	want := taskBindingPlace(snapshot, launch.TaskLaunch)
-	if want == nil {
-		workspace, key := "issue", snapshot.Issue
-		if attempt.Definition.Workspace != nil {
-			workspace = *attempt.Definition.Workspace
-			if workspace != "issue" {
-				key += "/" + attempt.TaskKey
-			}
-		}
-		want = &report.Placement{Workspace: workspace, PlaceKey: key}
-	}
+	want := taskSessionPlacement(snapshot, launch, attempt)
 	if c.WorkingRepository != nil && !strings.EqualFold(c.WorkingRepository.String(), repository) {
 		return false
 	}

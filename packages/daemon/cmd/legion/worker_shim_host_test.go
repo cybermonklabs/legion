@@ -382,8 +382,17 @@ func TestWorkerShimHostAnswersEachOp(t *testing.T) {
 		h.ask(paneuser.Request{Op: paneuser.OpWorkspace, Path: os.Getenv("PATH"), Body: body(t, wanted)})
 		var done paneuser.ActLine
 		oneAnswer(t, h, &done)
-		if done.Kind != paneuser.LineDone || done.Error == "" || done.MissingHead != head || done.Workspace.Dir != "" {
+		if done.Kind != paneuser.LineDone || done.Error == "" || done.MissingHead == nil || *done.MissingHead != head || done.Workspace.Dir != "" {
 			t.Fatalf("opening obstructed task %s returned %+v, want a terminal checkout mismatch at %s", blocked.Dir, done, head)
+		}
+
+		wanted.Head = ""
+		h = startHelper(t, hostEnviron(t), paneuser.OpWorkspace)
+		h.ask(paneuser.Request{Op: paneuser.OpWorkspace, Path: os.Getenv("PATH"), Body: body(t, wanted)})
+		var revisionless map[string]any
+		oneAnswer(t, h, &revisionless)
+		if errText, _ := revisionless["error"].(string); revisionless["kind"] != paneuser.LineDone || errText == "" || revisionless["missing_head"] != "" {
+			t.Errorf("revisionless checkout obstruction returned %v, want a terminal error with an explicit empty missing_head", revisionless)
 		}
 	})
 }
