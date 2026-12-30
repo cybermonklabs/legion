@@ -865,6 +865,7 @@ func clipCallers(callers []githubrate.CallerCalls) []githubrate.CallerCalls {
 		calls := make([]githubrate.CallCount, len(caller.Calls))
 		for j, call := range caller.Calls {
 			call.Resource, call.StatusClass = clip(call.Resource), clip(call.StatusClass)
+			call.Method = clip(call.Method)
 			calls[j] = call
 		}
 		out[i] = githubrate.CallerCalls{Caller: clip(caller.Caller), Calls: calls}
@@ -874,7 +875,7 @@ func clipCallers(callers []githubrate.CallerCalls) []githubrate.CallerCalls {
 
 func overLimit(caller githubrate.CallerCalls) bool {
 	return len(caller.Caller) > githubrate.ErrorLimit || slices.ContainsFunc(caller.Calls, func(call githubrate.CallCount) bool {
-		return len(call.Resource) > githubrate.ErrorLimit || len(call.StatusClass) > githubrate.ErrorLimit
+		return len(call.Resource) > githubrate.ErrorLimit || len(call.StatusClass) > githubrate.ErrorLimit || len(call.Method) > githubrate.ErrorLimit
 	})
 }
 

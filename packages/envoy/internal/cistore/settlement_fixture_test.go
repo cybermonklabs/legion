@@ -215,6 +215,7 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		"pull_request": {"head": {"sha": %q}, "updated_at": "2026-10-28T08:00:00Z"},
 		"repository": %s
 	}`, head.number, head.sha, repository), "d0")
+	ciHead := contracts.CIHead{Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha}
 	var unrecorded []string
 	for _, status := range fixture.Statuses {
 		observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{
@@ -226,7 +227,7 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 			unrecorded = append(unrecorded, status.State)
 			continue
 		}
-		if changed, err := writer.RecordStatus(ctx, observation); err != nil || !changed {
+		if changed, err := writer.RecordHeadEvidence(ctx, ciHead, nil, []contracts.StatusObservation{observation}); err != nil || !changed {
 			t.Fatalf("record the status %s: changed %v, %v", observation.Context, changed, err)
 		}
 	}
