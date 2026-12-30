@@ -26,6 +26,8 @@ test("the ProseMirror schema the editor builds has exactly the manifest's nodes 
   const wantMarks = names(manifest.marks);
   expect(names(manifest.nodes)).toHaveLength(21);
   expect(wantMarks).toHaveLength(11);
+  const image = manifest.nodes?.find(({ name }) => name === "image");
+  expect(Object.keys(image?.attribute_versions ?? {}).sort()).toEqual(["link", "linkTitle"]);
 
   await withMarksEditor(
     "Before",
@@ -254,6 +256,7 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
 
 const sizeCreatableSince = 19;
 
+const sizeCreatableManifest = { ...manifest, version: sizeCreatableSince } as BlockSchema;
 const beforeSizeManifest = { ...manifest, version: sizeCreatableSince - 1 } as BlockSchema;
 
 test("task skills and docs are created at 16, size is read from 16 and created from 19, and a version-15 editor knows none of them", async () => {
@@ -349,7 +352,7 @@ test("task skills and docs are created at 16, size is read from 16 and created f
   );
 });
 
-test("this manifest's editor creates a task's size, as the plain integer, and keeps a stored count outside the bound it sets none of", async () => {
+test("a version-19 editor creates a task's size, as the plain integer, and this manifest's editor keeps a stored count outside the bound it sets none of", async () => {
   await withMarksEditor(
     ":::plan_task{#task}\nBody.\n:::",
     ({ handle, view }) => {
@@ -357,7 +360,7 @@ test("this manifest's editor creates a task's size, as the plain integer, and ke
       expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(90);
       expect(handle.getMarkdown()).toContain('size="90"');
     },
-    { blockSchema: manifest }
+    { blockSchema: sizeCreatableManifest }
   );
   await withMarksEditor(
     ':::plan_task{#task size="12000m"}\nBody.\n:::',
@@ -377,7 +380,7 @@ test("this manifest's editor creates a task's size, as the plain integer, and ke
   );
 });
 
-test("this manifest's editor creates plan_role, a task's issue and a check's ci_repo and branches, which the editor of the version before it cannot", async () => {
+test("a version-19 editor creates plan_role, a task's issue and a check's ci_repo and branches, which a version-18 editor cannot", async () => {
   const markdown = ":::plan_task{#task}\nBody.\n:::\n\n:::check{#check}\nCheck it.\n:::";
   const attributes: [string, string, TypedBlockAttributes][] = [
     ["task", "plan_task", { issue: "dispatch://ACME-1" }],
@@ -398,7 +401,7 @@ test("this manifest's editor creates plan_role, a task's issue and a check's ci_
       expect(written).toContain('ci_repo="acme/widgets"');
       expect(written).toContain('branches="legion/ACME-1-p1"');
     },
-    { blockSchema: manifest }
+    { blockSchema: sizeCreatableManifest }
   );
   await withMarksEditor(
     markdown,
@@ -477,7 +480,65 @@ test("a stored task keeps its attestation target but the reader cannot introduce
   );
 });
 
-test("a size a task holds as a build of 16 stored it is kept, which the editor of the version before this manifest cannot change and this manifest's editor changes", async () => {
+test("a version-24 editor keeps a stored task's attestation target but cannot introduce it", async () => {
+  const target = "dispatch://ACME-1/artifact/plan-md#b-build";
+  const markdown =
+    ":::plan_task{#build}\nBuild it.\n:::\n\n" +
+    `:::plan_task{#review attests="${target}"}\nReview it.\n:::\n`;
+  await withMarksEditor(
+    markdown,
+    ({ handle, view }) => {
+      const review = view.state.doc.child(1);
+      expect(review.attrs.attests).toEqual([target]);
+      view.dispatch(view.state.tr.insertText(" after review", 2 + "Build it".length));
+      expect(handle.getMarkdown()).toContain("Build it after review.");
+      expect(handle.getMarkdown()).toContain(`attests="${target}"`);
+      expect(() => handle.setBlockAttributes("build", { attests: [target] })).toThrow(
+        /cannot write .* into typed block "plan_task" attribute "attests" yet/
+      );
+    },
+    { blockSchema: { ...manifest, version: 24 } as BlockSchema }
+  );
+});
+
+test("this manifest's editor keeps each task attribute staged for 27 and cannot introduce it, which a version-27 editor can", async () => {
+  const staged: TypedBlockAttributes = {
+    attests: ["dispatch://ACME-1/artifact/plan-md#b-build"],
+    fixes_defect: "13e783d2-b3d5-43cd-ba1d-a0f2c0fe434c",
+    role: "tester",
+    agent: "parser-checks",
+    model: "sonnet",
+  };
+  for (const [name, value] of Object.entries(staged)) {
+    const written = `${name}="${value}"`;
+    const markdown =
+      ":::plan_task{#build}\nBuild it.\n:::\n\n" +
+      `:::plan_task{#review ${written}}\nReview it.\n:::\n`;
+    await withMarksEditor(
+      markdown,
+      ({ handle, view }) => {
+        expect(view.state.doc.child(1).attrs[name]).toEqual(value);
+        view.dispatch(view.state.tr.insertText(" after review", 2 + "Build it".length));
+        expect(handle.getMarkdown()).toContain("Build it after review.");
+        expect(handle.getMarkdown()).toContain(written);
+        expect(() => handle.setBlockAttributes("build", { [name]: value })).toThrow(
+          new RegExp(`cannot write .* into typed block "plan_task" attribute "${name}" yet`)
+        );
+      },
+      { blockSchema: manifest }
+    );
+    await withMarksEditor(
+      ":::plan_task{#build}\nBuild it.\n:::\n",
+      ({ handle }) => {
+        expect(handle.setBlockAttributes("build", { [name]: value })).toBe(true);
+        expect(handle.getMarkdown()).toContain(written);
+      },
+      { blockSchema: { ...manifest, version: 27 } as BlockSchema }
+    );
+  }
+});
+
+test("a size a task holds as a build of 16 stored it is kept, which a version-18 editor cannot change and this manifest's editor changes", async () => {
   await withMarksEditor(
     ':::plan_task{#task size="90m"}\nBody.\n:::',
     ({ handle, view }) => {

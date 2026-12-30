@@ -49,7 +49,7 @@ func frozenSpecV3(t *testing.T, requestV3 bool) {
 	apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 2)
 	version(3, "The reader accepts three records in a request.")
 	citation := "dispatch://" + rig.Issue.Key + "/spec#b-limit@v3"
-	plan := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md",
+	plan := testserver.SeedPlanWithStagedAttributes(t, rig.Handler, rig.Issue.Key, "plan.md",
 		fmt.Sprintf(":::plan_task{#work role=\"implementer\" serves=%q}\nImplement the requirement at %s.\n:::\n", citation, citation))
 	testserver.AwaitSettled(t, rig.Database, plan.ID)
 	selected := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select the authored plan that cites Spec v3",
