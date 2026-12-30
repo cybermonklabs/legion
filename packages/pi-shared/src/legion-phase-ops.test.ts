@@ -682,7 +682,7 @@ test.each(["first send", "first startup", "lost reply", "lost insert race"] as c
 );
 
 test.each(["another call", "startup"] as const)(
-  "a winning insert still needs an echo after %s sends its saved row",
+  "%s shares the winning sender without settling an answer that lacks its echo",
   async (sender) => {
     const fixture = queuedReportFixture();
     const input = {
@@ -707,7 +707,6 @@ test.each(["another call", "startup"] as const)(
       const previous = stored.get(wire.key);
       if (previous === undefined) stored.set(wire.key, wire.body);
       else expect(wire.body).toBe(previous);
-      if (sends.length === 1) throw new Error("The first response was unavailable.");
       return echoed ? echoedReport(fixture.response, init) : Response.json(fixture.response);
     }) as typeof fetch;
     const dispatch = async () =>
@@ -725,33 +724,36 @@ test.each(["another call", "startup"] as const)(
       input
     ).catch((error: unknown) => error);
     let original: unknown[];
+    let joined: Promise<unknown>;
+    const warnings: string[] = [];
     try {
       await winnerReady.promise;
       original = fixture.pending();
       expect(original).toHaveLength(1);
       if (sender === "startup") {
-        const warnings: string[] = [];
-        await replayPendingTaskReports({
+        joined = replayPendingTaskReports({
           session: ops.claim.sessionID,
           env: ops.env,
           dispatch,
           warn: (message) => warnings.push(message),
         });
-        expect(warnings).toHaveLength(1);
       } else {
-        const later = await executePhaseOp(ops, input).catch((error: unknown) => error);
-        expect(writeOutcomeUnknown(later)).toBe(true);
+        joined = executePhaseOp(ops, input).catch((error: unknown) => error);
       }
       expect(fixture.pending()).toEqual(original);
+      expect(sends).toEqual([]);
     } finally {
       winnerResume.resolve();
     }
     expect(writeOutcomeUnknown(await winner)).toBe(true);
+    const joiningResult = await joined;
+    if (sender === "startup") expect(warnings).toHaveLength(1);
+    else expect(writeOutcomeUnknown(joiningResult)).toBe(true);
     expect(fixture.pending()).toEqual(original);
     echoed = true;
     await expect(executePhaseOp(ops, input)).resolves.toEqual(fixture.response);
     expect(fixture.pending()).toEqual([]);
-    expect(sends).toEqual(Array(3).fill(sends[0]));
+    expect(sends).toEqual(Array(2).fill(sends[0]));
     expect(JSON.parse(sends[0]?.body ?? "")).toHaveProperty(
       "after_receipt",
       input.task_report.after_receipt
@@ -767,7 +769,7 @@ test.each(["another call", "startup"] as const)(
   }
 );
 
-test("a fresh typed 503 keeps an earlier startup send uncertain", async () => {
+test("a fresh provider wait on an earlier startup send recovers its original request", async () => {
   const fixture = queuedReportFixture();
   const session = fixture.ops.claim.sessionID;
   const identity = [
@@ -787,6 +789,8 @@ test("a fresh typed 503 keeps an earlier startup send uncertain", async () => {
     });
   const warnings: string[] = [];
   await local.replay({
+    signal: undefined,
+    tellAgent: undefined,
     dispatch: async () =>
       client(async () => {
         throw new Error("The first reply went missing.");
@@ -794,23 +798,25 @@ test("a fresh typed 503 keeps an earlier startup send uncertain", async () => {
     warn: (message) => warnings.push(message),
   });
   expect(warnings).toHaveLength(1);
-  const error = await local
-    .send(
-      report,
-      async () =>
-        client(async () => {
+  const sent = await local.send(report, "agent", {
+    dispatch: async () => {
+      refreshes++;
+      return client(async (_issue, _run, submission, _signal, key, saved) => {
+        expect(key).toBe(JSON.parse(report.submission).request_key);
+        expect(saved).toMatchObject({ recovering: true, body: JSON.stringify(submission) });
+        if (refreshes === 1) {
           throw new DispatchServiceError(RUN_REPORT_PULL_IDENTITY_UNAVAILABLE, 503, "Try again.");
-        }),
-      async () => {
-        refreshes++;
-        return undefined;
-      },
-      undefined
-    )
-    .catch((cause: unknown) => cause);
-  expect(refreshes).toBe(0);
-  expect(writeOutcomeUnknown(error)).toBe(true);
-  expect(fixture.pending()).toEqual([{ identity: report.identity, submission: report.submission }]);
+        }
+        return fixture.response;
+      });
+    },
+    signal: undefined,
+    tellAgent: undefined,
+    sleep: async () => {},
+  });
+  expect(refreshes).toBe(2);
+  expect(sent).toEqual({ receipt: fixture.response });
+  expect(fixture.pending()).toEqual([]);
 });
 
 test("startup keeps a saved worker session member with a lone pull ID pending", async () => {
@@ -832,6 +838,8 @@ test("startup keeps a saved worker session member with a lone pull ID pending", 
   const warnings: string[] = [];
   let clients = 0;
   await local.replay({
+    signal: undefined,
+    tellAgent: undefined,
     dispatch: async () => {
       clients++;
       return undefined;
@@ -879,16 +887,13 @@ test("a stale paired-ID recovery leaves the corrected pending row and historical
       clients++;
       return undefined;
     };
-    await expect(local.send(first, dispatch, dispatch, undefined)).rejects.toThrow(
-      "repository_id and pull_id"
-    );
+    const send = { dispatch, signal: undefined, tellAgent: undefined };
+    await expect(local.send(first, "agent", send)).rejects.toThrow("repository_id and pull_id");
     const corrected = local.save(identity, "reports", "corrected IDs", {
       ...submission,
       pull_request: { repository: "acme/widgets", number: 91, repository_id: 10, pull_id: 123 },
     });
-    await expect(local.send(stale, dispatch, dispatch, undefined)).rejects.toThrow(
-      "repository_id and pull_id"
-    );
+    await expect(local.send(stale, "agent", send)).rejects.toThrow("repository_id and pull_id");
     expect(clients).toBe(0);
     expect(fixture.pending()).toEqual([
       { identity: fixture.row.identity, submission: corrected.submission },
@@ -1182,7 +1187,7 @@ test.each([
   ["CAP_EXCEEDED", false],
   ["RUN_REPORT_INPUT", true],
 ] as const)(
-  "a gateway %s keeps the original report pending (earlier 429: %s)",
+  "a gateway %s keeps the original report pending after earlier uncertainty (429: %s)",
   async (code, throttled) => {
     const fixture = queuedReportFixture();
     const input = {
@@ -1195,8 +1200,9 @@ test.each([
       const key = new Headers(init?.headers).get("Idempotency-Key");
       sent.push({ key, body: String(init?.body) });
       if (available) return echoedReport(fixture.response, init);
-      if (throttled && sent.length === 1) {
-        return Response.json({ code: "UPSTREAM_QUOTA" }, { status: 429 });
+      if (sent.length === 1) {
+        if (throttled) return Response.json({ code: "UPSTREAM_QUOTA" }, { status: 429 });
+        throw new Error("the first reply was unavailable");
       }
       return Response.json(
         { code, error: "The gateway supplied an input refusal." },
@@ -1208,6 +1214,9 @@ test.each([
         writeRetry: { ...DISPATCH_WRITE_RETRY, pause: async () => {} },
       });
     const ops = { ...fixture.ops, dispatch };
+    if (!throttled) {
+      await expect(executePhaseOp(ops, input)).rejects.toThrow();
+    }
 
     const first = await executePhaseOp(ops, input).catch((error: unknown) => error);
     expect(first).toMatchObject({
@@ -1215,7 +1224,7 @@ test.each([
       code: throttled ? "UPSTREAM_QUOTA" : code,
     });
     expect(writeOutcomeUnknown(first)).toBe(true);
-    expect(sent).toHaveLength(throttled ? 2 : 1);
+    expect(sent).toHaveLength(2);
     const standing = fixture.pending();
     expect(standing).toHaveLength(1);
     const db = new Database(fixture.database, { readonly: true });
@@ -1239,9 +1248,58 @@ test.each([
       db.close();
     }
     expect(sent[0]).toEqual({ key: expect.any(String), body: fixture.row.submission });
-    expect(sent).toEqual(Array(throttled ? 4 : 3).fill(sent[0]));
+    expect(sent).toEqual(Array(4).fill(sent[0]));
   }
 );
+
+test("a provider wait preserves an unanswered send from before the credential refreshed", async () => {
+  const fixture = queuedReportFixture();
+  const input = {
+    ...queuedInput,
+    task_report: { ...queuedInput.task_report, report_write_route: "reports" },
+  };
+  const sent: Array<{ key: string | null; body: string }> = [];
+  let refreshed = 0;
+  const credential = {
+    ...bearerCredential("session-token"),
+    stale: () => {
+      refreshed++;
+    },
+  };
+  const fetchReport = (async (_url, init) => {
+    sent.push({ key: new Headers(init?.headers).get("Idempotency-Key"), body: String(init?.body) });
+    switch (sent.length) {
+      case 1:
+        return Response.json(
+          { code: "BROKER_TOKEN_NOT_ACTIVE", error: "Token needs replacement." },
+          { status: 401 }
+        );
+      case 2:
+        return Response.json(
+          { code: RUN_REPORT_PULL_IDENTITY_UNAVAILABLE, error: "Pull identity is unavailable." },
+          { status: 503 }
+        );
+      default:
+        return Response.json(
+          { code: "RUN_REPORT_INPUT", error: "The request may need a correction." },
+          { status: 400 }
+        );
+    }
+  }) as typeof fetch;
+  const dispatch = async () => new DispatchClient("http://dispatch.test", credential, fetchReport);
+  const rejected = await executePhaseOp(
+    { ...fixture.ops, dispatch, restart: { sleep: async () => {} } },
+    input
+  ).catch((error: unknown) => error);
+  expect(refreshed).toBe(1);
+  expect(sent).toEqual(Array(3).fill({ key: expect.any(String), body: fixture.row.submission }));
+  expect(new Set(sent.map((row) => row.key)).size).toBe(1);
+  expect(rejected).toMatchObject({ code: "RUN_REPORT_INPUT", status: 400 });
+  expect(writeOutcomeUnknown(rejected)).toBe(true);
+  expect(fixture.pending()).toHaveLength(1);
+  using db = new Database(fixture.database, { readonly: true });
+  expect(db.query("SELECT identity FROM refused_reports").all()).toEqual([]);
+});
 
 test.each([true, false])(
   "startup skips a historical refusal with known caller input %s",

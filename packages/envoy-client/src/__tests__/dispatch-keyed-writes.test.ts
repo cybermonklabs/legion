@@ -982,6 +982,59 @@ describe("DispatchClient's writes", () => {
     expect(await (form.get("file") as Blob).text()).toBe("# Spec");
   });
 
+  test.each([
+    ["message", 403, "REPLY_FORBIDDEN", true],
+    ["message", 404, "MESSAGE_NOT_FOUND", true],
+    ["comment", 404, "COMMENT_NOT_FOUND", true],
+    ["comment", 404, "MESSAGE_NOT_FOUND", false],
+    ["message", 404, "COMMENT_NOT_FOUND", false],
+    ["message", 403, "PROJECT_SCOPE", false],
+    ["message", 404, "REPLY_FORBIDDEN", false],
+  ] as const)(
+    "a %s callback with HTTP %d %s reports whether it can stop",
+    async (resource, status, code, terminalReply) => {
+      const { fetchImpl, sent } = scripted(
+        [refusal(status, code, "this delivery cannot be answered")],
+        {
+          namesNoKey: true,
+        }
+      );
+      const id = "a368bd92-52d1-453d-ae95-5eeb3d522171";
+      const input = { actor: { kind: "session", id: "ses_writer" }, attempt: 1, body: "The reply" };
+      const error = await failure(
+        client(fetchImpl, pacing().retry).deliveryReply(resource, id, input)
+      );
+
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(error).toMatchObject({ status, code, terminalReply });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        method: "POST",
+        url: `http://dispatch.test/api/v1/${resource}s/${id}/reply`,
+        body: JSON.stringify(input),
+      });
+      expect(sent[0]?.headers["Idempotency-Key"]).toMatch(IDEMPOTENCY_KEY_PATTERN);
+    }
+  );
+
+  test("a declined message callback after a quota answer stops with the first status and code", async () => {
+    const id = "a368bd92-52d1-453d-ae95-5eeb3d522171";
+    const input = { actor: { kind: "session", id: "ses_writer" }, attempt: 1, body: "The reply" };
+    const { fetchImpl, sent } = scripted([
+      refusal(429, "FIRST_QUOTA", "check the original write"),
+      refusal(403, "REPLY_FORBIDDEN", "this session cannot answer"),
+    ]);
+    const { retry, pauses } = pacing();
+    const error = await failure(client(fetchImpl, retry).deliveryReply("message", id, input));
+
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ status: 429, code: "FIRST_QUOTA", terminalReply: true });
+    expect(pauses).toEqual([1_000]);
+    expect(sent).toHaveLength(2);
+    expect(sent[0]?.headers["Idempotency-Key"]).toMatch(IDEMPOTENCY_KEY_PATTERN);
+    expect(sent[1]).toEqual(sent[0]);
+  });
+
   test("a write whose retained answer is gone stops unconfirmed", async () => {
     for (const [answer, code, status] of [
       [

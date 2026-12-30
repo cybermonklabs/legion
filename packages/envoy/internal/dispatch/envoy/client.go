@@ -1230,7 +1230,7 @@ type RolePublishResult struct {
 	Session    string
 }
 
-// PublishToRole publishes a Dispatch frame on a role's topic (contracts.RoleTopicPrefix + role)
+// PublishToRole publishes a Dispatch frame on a role's topic (contracts.RoleTopic)
 // through the listener's publish route (cmd/listener/api.go publishHandler), asking it to keep the
 // message for the role's next holder when no live session holds the role (keep true, the route's
 // own default written out), and naming the post the publish delivers
@@ -1269,7 +1269,7 @@ func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (Rol
 	post := input.Post
 	response, err := c.post(ctx, publishRoute, input.LimitPassed, listenerwire.PublishRequest{
 		MessageBody:  body,
-		Topic:        contracts.RoleTopicPrefix + input.Role,
+		Topic:        contracts.RoleTopic(input.Role),
 		Keep:         &keep,
 		DispatchPost: &post,
 	})

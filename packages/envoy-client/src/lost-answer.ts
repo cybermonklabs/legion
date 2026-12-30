@@ -178,7 +178,7 @@ export function waitingAnswerNotice(
   const words = lostWords(delivery, result, undefined, /^[/!]/);
   if (words === undefined) return undefined;
   return [
-    `The sign-in of this session is not accepted. This session is waiting for confirmation of ${words.what} ${postNamed(commandsOfEach(delivery), delivery)}`,
+    `The sign-in of this session is not accepted, so Dispatch has not confirmed ${words.what} yet ${postNamed(commandsOfEach(delivery), delivery)}`,
     `The error is: ${reason}`,
     quotedAnswer(words.held, result),
     "This session retries under the same key. Read the conversation before trying to send it yourself.",

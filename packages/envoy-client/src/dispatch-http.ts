@@ -1420,6 +1420,19 @@ async function writeAnswer(
 
 export const RUN_REPORT_PULL_IDENTITY_UNAVAILABLE = "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE";
 
+export class DispatchReportProviderWaitError extends DispatchGatewayError {
+  constructor(reason: string, advice: string) {
+    super(503, reason, advice, `${reason} ${advice}`, true, RUN_REPORT_PULL_IDENTITY_UNAVAILABLE);
+  }
+}
+
+function reportInputRefusal(status: number, code: string | undefined): boolean {
+  return (
+    status === 400 &&
+    (code === "RUN_REPORT_INPUT" || code === "DECISION_BLOCK_IN_BODY" || code === "CAP_EXCEEDED")
+  );
+}
+
 function terminalMarker(answer: WriteAnswer): boolean {
   const { status } = answer.response;
   return (
@@ -1427,6 +1440,16 @@ function terminalMarker(answer: WriteAnswer): boolean {
     ((status === 409 && answer.code === IDEMPOTENCY_KEY_COMMITTED) ||
       (answer.replayed && answer.code === IDEMPOTENCY_ANSWER_NOT_KEPT))
   );
+}
+
+function replyRefusalEnds(answer: WriteAnswer, url: string): boolean {
+  if (answer.proxy !== undefined) return false;
+  const { status } = answer.response;
+  if (status === 403) return answer.code === "REPLY_FORBIDDEN";
+  if (status !== 404) return false;
+  const path = new URL(url).pathname;
+  if (answer.code === "MESSAGE_NOT_FOUND") return /\/api\/v1\/messages\/[^/]+\/reply$/.test(path);
+  return answer.code === "COMMENT_NOT_FOUND" && /\/api\/v1\/comments\/[^/]+\/reply$/.test(path);
 }
 
 function noWriteRoute(method: string, url: string, answer: WriteAnswer): boolean {
@@ -3362,12 +3385,25 @@ export class DispatchClient {
         refusal instanceof DispatchServiceError &&
         refusal.fromDispatch &&
         refusal.status === 503 &&
-        refusal.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE &&
-        error === refusal &&
-        !recovering
+        refusal.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+      ) {
+        const reason = redact(messageFor(refusal));
+        if (error === refusal && !recovering) {
+          throw scrubError(new DispatchServiceError(refusal.code, refusal.status, reason));
+        }
+        if (request.saved !== undefined) {
+          throw new DispatchReportProviderWaitError(reason, retryWords);
+        }
+      }
+      if (
+        request.saved !== undefined &&
+        refusal === error &&
+        refusal instanceof DispatchServiceError &&
+        refusal.fromDispatch &&
+        reportInputRefusal(refusal.status, refusal.code)
       ) {
         throw scrubError(
-          new DispatchServiceError(refusal.code, refusal.status, redact(messageFor(refusal)))
+          new DispatchServiceError(refusal.code, refusal.status, redact(refusal.message))
         );
       }
       if (
@@ -3418,11 +3454,15 @@ export class DispatchClient {
       }
       const { status } = refusal;
       const code = safeReportCode(redact(refusal.code), status);
+      const detail =
+        request.saved !== undefined && refusal.fromDispatch && status < 500
+          ? ` Dispatch says: ${redact(refusal.message)}`
+          : "";
       throw new DispatchGatewayError(
         status,
         summary,
         retryWords,
-        `${code}: ${summary} The report may have reached Dispatch. ${retryWords}`,
+        `${code}: ${summary} The report may have reached Dispatch.${detail} ${retryWords}`,
         true,
         code
       );
@@ -4250,12 +4290,8 @@ export class DispatchClient {
         false,
         terminal
       );
-    const nativeFirstReport =
-      key !== undefined &&
-      report?.firstSend === true &&
-      !report.recovering &&
-      this.fetchImpl === fetch &&
-      !defaultFetchUsesProxy();
+    const firstReport = key !== undefined && report?.firstSend === true && !report.recovering;
+    const nativeFirstReport = firstReport && this.fetchImpl === fetch && !defaultFetchUsesProxy();
     for (;;) {
       let sent: OneSend;
       try {
@@ -4352,10 +4388,12 @@ export class DispatchClient {
         }
       }
       if (
-        nativeFirstReport &&
+        firstRateLimit === undefined &&
         attempts === 1 &&
-        status === 503 &&
-        answer.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE
+        ((firstReport && report?.recovering === false && reportInputRefusal(status, answer.code)) ||
+          ((report?.recovering !== undefined || nativeFirstReport) &&
+            status === 503 &&
+            answer.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE))
       ) {
         throw this.#writeFailure(answer, report?.sensitive);
       }
@@ -5029,7 +5067,10 @@ export class DispatchClient {
       unanswered,
       running,
       false,
-      terminal,
+      terminal ||
+        (write.row === WRITE_ROWS.deliveryReply &&
+          latest !== undefined &&
+          replyRefusalEnds(latest, url)),
       verification
     );
   }

@@ -24,6 +24,7 @@ const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 
 export interface ClaimSession {
   readonly bootstrap: (context: SessionContext) => Promise<void>;
+  readonly signal: AbortSignal;
   readonly capability: (sessionID: string) => ClaimCapability | undefined;
   readonly registered: () => Pick<ClaimCapability, "issue" | "sessionID"> | undefined;
   readonly firstTurnStarted: () => void;
@@ -148,6 +149,7 @@ export function createClaimSession(
 
   return {
     bootstrap,
+    signal: stopped.signal,
     capability: (sessionID) => (capability?.sessionID === sessionID ? capability : undefined),
     registered: () => {
       if (capability === undefined) return undefined;

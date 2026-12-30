@@ -12,6 +12,7 @@ import {
   DispatchServiceError,
   DispatchUnreachableError,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
 } from "../dispatch-http";
 import { type AnswerNotice, sendDispatchAnswer } from "./dispatch-answer";
 
@@ -165,26 +166,35 @@ describe("sendDispatchAnswer", () => {
   });
 
   test.each([
-    ["an outage", "may have stored", UNAVAILABLE],
+    ["an outage", "unknown", UNAVAILABLE],
     [
       "a connection that broke after the send",
-      "may have stored",
-      new DispatchUnreachableError("socket closed", false, "ECONNRESET"),
+      "unknown",
+      new DispatchWriteUnsettledError(new Error("socket closed"), 1, undefined),
     ],
     [
       "a connection that never stood",
-      "did not store",
+      "refused",
       new DispatchUnreachableError("no connection", true, "ECONNREFUSED"),
     ],
-    ["a refused sign-in", "did not store", NOT_SIGNED_IN],
-    ["a release of Dispatch in progress", "did not store", new DispatchNoRouteError()],
-  ])("a refusal for good after %s is told as: Dispatch %s", async (_, said, first) => {
+    ["a refused sign-in", "refused", NOT_SIGNED_IN],
+    ["a release of Dispatch in progress", "refused", new DispatchNoRouteError()],
+  ] as const)("a later refusal after %s ends as %s", async (_, kind, first) => {
     const { end, pass, steps } = send((attempt) => (attempt === 1 ? first : NOT_ALLOWED));
 
     await pass(2_000);
 
-    expect(await end).toEqual({ kind: "refused", error: NOT_ALLOWED });
-    expect(steps).toEqual([expect.stringContaining(`${said} your answer`), "ended"]);
+    const ended = await end;
+    if ("thrown" in ended) throw ended.thrown;
+    expect(ended.kind).toBe(kind);
+    if (ended.kind === "unknown") {
+      expect(ended.error.last).toBe(
+        first instanceof DispatchWriteUnsettledError ? first.last : first
+      );
+    } else {
+      expect(ended).toEqual({ kind: "refused", error: NOT_ALLOWED });
+    }
+    expect(steps).toEqual([expect.stringContaining(ANSWER), "ended"]);
   });
 
   test.each([
@@ -409,11 +419,16 @@ describe("sendDispatchAnswer", () => {
   });
 
   test.each([
-    ["refused", () => NOT_ALLOWED, { kind: "answer-lost", beforeRecord: true }],
-    ["waits", () => NOT_SIGNED_IN, { kind: "answer-waits", beforeRecord: false }],
+    ["refused", () => NOT_ALLOWED, "did not store", { kind: "answer-lost", beforeRecord: true }],
+    [
+      "waits",
+      () => NOT_SIGNED_IN,
+      "has not confirmed",
+      { kind: "answer-waits", beforeRecord: false },
+    ],
   ] as const)(
     "the notice of an answer that %s names its attempt and recipient, and says whether a record follows",
-    async (_, answers, { kind, beforeRecord }) => {
+    async (_, answers, said, { kind, beforeRecord }) => {
       const told: AnswerNotice[] = [];
       const tell = async (notice: AnswerNotice) => void told.push(notice);
 
@@ -423,7 +438,7 @@ describe("sendDispatchAnswer", () => {
         stop.abort(new Error("the session ended"));
       }
 
-      const text = expect.stringContaining(ANSWER);
+      const text = expect.stringMatching(new RegExp(`${said} your answer[^]*${ANSWER}`));
       expect(told).toEqual([
         { id: `${kind}:comment ${POST}:session:ses_reader:1`, text, beforeRecord },
         { id: `${kind}:comment ${POST}:role:implementer:1`, text, beforeRecord },

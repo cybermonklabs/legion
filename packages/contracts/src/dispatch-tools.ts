@@ -29,6 +29,7 @@ import {
   MAX_COMMENT_MENTIONS,
   NODE_VISIBILITIES,
   PATH_KEEPS_BYTES,
+  PRIORITY_SCHEDULING,
   PROJECT_KEY_PATTERN,
   SEARCH_KINDS,
   SEARCH_QUERY_MAX,
@@ -103,10 +104,6 @@ const WRITE_REFUSAL_RETRY =
   "When an outcome is uncertain, including after HTTP 429, DATABASE_BUSY or COMMIT_OUTCOME_UNKNOWN, check what was saved before retrying. " +
   "Automatic CLI retries use the same key for the request. A new CLI call uses a new key and can repeat the write. " +
   "Check any separate picture uploads before resending the whole command.";
-
-const PRIORITY_SCHEDULING =
-  "Board rank orders admission, the merge window and the next issue. Numeric priority does not. " +
-  "P0 starts bypass ordinary start limits, subject to a separate P0 cap. A holder's resolved priority determines which cap counts it. ";
 
 const WRITE_RECIPIENTS_RULE =
   "The CLI prints the people, sessions and roles selected when the write ran, when the response names them. Nobody means the audience was known and empty. " +
