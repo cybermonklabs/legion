@@ -53,15 +53,12 @@ func (e *Engine) resumeReleasedArchitects(ctx context.Context, tx pgx.Tx, owners
 	}
 	for _, key := range keys {
 		run := runs[key.Token()]
-		if !run.Claim.ProjectReleased() || run.Claim.StopHolds() {
+		root := roots[key.Token()]
+		if !BootRestartsReleasedArchitect(root, true, run.Claim) {
 			continue
 		}
-		root := roots[key.Token()]
 		start := record.ReleaseRestart(root.Key, root.Tree, claim.RoleArchitect, "", root.GenerationOf("start", claim.RoleArchitect),
 			run.Claim.ReleaseGeneration())
-		if start.ReleaseGeneration == 0 && !record.HeldAcceptanceArchitect(root, claim.RoleArchitect) {
-			continue
-		}
 		held, err := store.TaskClaimHeldTx(ctx, tx, key.Token())
 		if err != nil {
 			return err
@@ -83,6 +80,22 @@ func (e *Engine) resumeReleasedArchitects(ctx context.Context, tx pgx.Tx, owners
 		}
 	}
 	return nil
+}
+
+// ReleasedArchitectMayStart is what any start of a root architect a project release stopped needs, whether the boot
+// restarts it or native task custody's roster starts it in the boot's place (store.TaskClaimHeldTx): its tree runs in
+// the workflow, no stop of the root holds it, and the claim is still as the release left it.
+func ReleasedArchitectMayStart(root record.Issue, runs bool, c *record.RoleClaim) bool {
+	return runs && record.InWorkflow(root) && root.StoppedBy == "" && c.ProjectReleased()
+}
+
+// BootRestartsReleasedArchitect is the boot's decision for a root architect a project release stopped that native task
+// custody does not hold: the boot restarts it where it may start, no stop of the claim holds it, and it kept the process
+// of its session or holds a task stopped at its acceptance. resumeReleasedArchitects and the release's forecast of the
+// next boot both decide by it.
+func BootRestartsReleasedArchitect(root record.Issue, runs bool, c *record.RoleClaim) bool {
+	return ReleasedArchitectMayStart(root, runs, c) && !c.StopHolds() &&
+		(c.ReleaseGeneration() != 0 || record.HeldAcceptanceArchitect(root, claim.RoleArchitect))
 }
 
 type OutOfWorkflowStart struct {

@@ -300,6 +300,37 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	return fmt.Sprintf("task-%x", sum[:12])
 }
 
+// selectedTaskWorker is the claim that runs a slot's selected attempt, as the task roster resolves it.
+type selectedTaskWorker struct {
+	claim  claim.Token
+	launch store.SavedTaskLaunch
+	found  bool
+	queued store.LegacyTaskDelivery
+}
+
+// selectedTaskWorkerOf resolves the claim that runs a slot's selected attempt: the claim of its latest launch, else
+// the claim of the delivery a task import queued for it when the attempt runs on its own issue, else named, the claim
+// its agent names. The task roster starts that claim, and the release's forecast of the next boot reads the same.
+func selectedTaskWorkerOf(ctx context.Context, st *store.Store, issue string, slot dispatch.WorkflowTaskSlot,
+	attempt dispatch.WorkflowAttempt, named claim.Token, ownIssue bool) (selectedTaskWorker, error) {
+	chosen := selectedTaskWorker{claim: named}
+	var err error
+	if chosen.launch, chosen.found, err = st.LatestTaskLaunch(ctx, issue, slot.Key, attempt.ID); err != nil {
+		return chosen, err
+	}
+	if ownIssue {
+		if chosen.queued, err = importedQueuedTaskDelivery(ctx, st.Pool(), issue, attempt.ID); err != nil {
+			return chosen, err
+		}
+	}
+	if chosen.found {
+		chosen.claim = chosen.launch.Claim
+	} else if chosen.queued.ID != "" {
+		chosen.claim = claim.Token(chosen.queued.Claim)
+	}
+	return chosen, nil
+}
+
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
 	sup := w.outbox.supervisor
 	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
@@ -340,22 +371,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err != nil {
 		return err
 	}
-	launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, attempt.ID)
+	chosen, err := selectedTaskWorkerOf(ctx, w.bootStore, snapshot.Issue, slot, attempt, worker, issue == snapshot.Issue)
 	if err != nil {
 		return err
 	}
-	var queued store.LegacyTaskDelivery
-	if issue == snapshot.Issue {
-		queued, err = importedQueuedTaskDelivery(ctx, w.bootStore.Pool(), snapshot.Issue, attempt.ID)
-		if err != nil {
-			return err
-		}
-	}
-	if found {
-		worker = launch.Claim
-	} else if queued.ID != "" {
-		worker = claim.Token(queued.Claim)
-	}
+	worker, launch, found, queued := chosen.claim, chosen.launch, chosen.found, chosen.queued
 	m, unpin, exists, err := sup.MachineOf(ctx, worker)
 	if err != nil {
 		return err
