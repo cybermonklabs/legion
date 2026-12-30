@@ -116,6 +116,14 @@ func callbackDispatchersIdle() bool {
 	return dispatchers > 0
 }
 
+func traceState(trace string) string {
+	header, _, _ := strings.Cut(trace, "\n")
+	_, state, _ := strings.Cut(header, "[")
+	state, _, _ = strings.Cut(state, "]")
+	state, _, _ = strings.Cut(state, ",")
+	return state
+}
+
 func callbackLinesWritten() bool {
 	for _, trace := range goroutinetest.Traces() {
 		if strings.Contains(trace, bus.CallbackLinesWriterName+"(") {
