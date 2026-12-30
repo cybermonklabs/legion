@@ -377,7 +377,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if !final && goingPassingCodes[code] {
 		return none, goingAgentRefusal(agentwire.CodeCallFailed, "the canonical route answered %s, which passes by itself", code)
 	}
-	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: goingRowRefusal(code, goingAnswerMessage(answer)), ContentType: "application/json"}
+	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: goingRowRefusal(code, GoingAnswerMessage(answer)), ContentType: "application/json"}
 	if err := a.finishGoingCall(ctx, request, landing, "failed"); err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
@@ -415,7 +415,7 @@ func GoingAnswerCode(answer agentwire.CallAnswer) string {
 	return ""
 }
 
-func goingAnswerMessage(answer agentwire.CallAnswer) string {
+func GoingAnswerMessage(answer agentwire.CallAnswer) string {
 	var told struct{ Error string }
 	if json.Unmarshal(answer.Body, &told) != nil || told.Error == "" {
 		return goingRowRefusedWords
