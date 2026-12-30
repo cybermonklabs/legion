@@ -250,8 +250,8 @@ func TestARefusedWakeGoesAsATargetEventOnceItsUnpublishedSourceTurnsPrivate(t *t
 	publisher.refuse, publisher.fail = "", contracts.PrivateSubject("AA", topic)
 	dueNow(t, database, source.ID)
 	holding(t, deps).scan(t.Context(), unfenced{})
-	if row := readRefusedRow(t, database, source.ID); row.publishedAt != nil || row.attempts != 2 {
-		t.Fatalf("setup: the source is %+v, want its private topic owed after a second attempt", row)
+	if row := readRefusedRow(t, database, source.ID); row.publishedAt != nil || row.attempts != 2 || row.failure == nil || !strings.Contains(*row.failure, publisher.failure.Error()) {
+		t.Fatalf("setup: the source is %+v with failure %s, want its private topic owed because the server failed it a second time", row, publishFailure(row.failure))
 	}
 	requireOwedKeys(t, database, source.ID, []string{model.OwedTopicFamily}, 1)
 	targetID, inline := readBB1Pair(t, database, source.ID)
@@ -263,7 +263,7 @@ func TestARefusedWakeGoesAsATargetEventOnceItsUnpublishedSourceTurnsPrivate(t *t
 	dueNow(t, database, source.ID)
 	holding(t, deps).scan(t.Context(), unfenced{})
 	if row := readRefusedRow(t, database, source.ID); row.publishedAt == nil {
-		t.Fatalf("the source is %+v, want it published", row)
+		t.Fatalf("the source is %+v with failure %s, want it published", row, publishFailure(row.failure))
 	}
 	requireOwedKeys(t, database, source.ID, nil, 1)
 	var wakes []string
