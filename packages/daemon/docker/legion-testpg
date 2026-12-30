@@ -185,6 +185,9 @@ answering() {
 	pg_isready -q -h "$probe_host" -p "$port" || [ $? -ne 2 ]
 }
 
+ownmnt=$(readlink "/proc/$$/ns/mnt")
+ours() { [ "$(readlink "/proc/$1/ns/mnt" 2> /dev/null)" = "$ownmnt" ]; }
+
 directory_identity() {
 	identity=$(LC_ALL=C stat --cached=always -Lc '%d:%i' -- "$1" 2> /dev/null) || return 1
 	case $identity in
@@ -199,6 +202,7 @@ postmaster_here() {
 	case $postmaster in
 	'' | *[!0-9]*) return 1 ;;
 	esac
+	ours "$postmaster" || return 1 # LC5 PLANT foreign-postmaster
 	here=$(directory_identity "$data") || return 1
 	postmaster_cwd=/proc/$postmaster/cwd
 	match=$(sh -c "$holders_batch" "$here" "$holders_records" "$stat_watchdog" "$postmaster_cwd") || return 1
@@ -314,6 +318,7 @@ holders() {
 			[ -z "$found" ] || continue
 			entry=${entry%/cwd}
 			[ "${entry#/proc/}" != "$$" ] || continue
+			ours "${entry#/proc/}" || continue # LC5 PLANT foreign-holder
 			found=${entry#/proc/}
 			;;
 		esac
