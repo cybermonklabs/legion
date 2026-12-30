@@ -30,6 +30,9 @@ type (
 	KeyValue                = bus.KeyValue
 	CIConsumerState         = bus.CIConsumerState
 	NotificationStreamState = bus.NotificationStreamState
+	SequenceBinding         = bus.SequenceBinding
+	SequenceTarget          = bus.SequenceTarget
+	StoreNotMadeError       = bus.StoreNotMadeError
 )
 
 // The bus's durables, buckets, keys, prefixes and settings.
@@ -50,7 +53,10 @@ const (
 	PublishDedupePrefix           = bus.PublishDedupePrefix
 	ConnLockWait                  = bus.ConnLockWait
 	RequestTimeout                = bus.RequestTimeout
+	RepairBucketsCreate           = bus.RepairBucketsCreate
 )
+
+const SequenceUnknown = bus.SequenceUnknown
 
 // The bus's errors, each the same value as internal/bus's.
 var (
@@ -65,9 +71,12 @@ var (
 	ErrRefused                   = bus.ErrRefused
 	ErrRequestLostWithConnection = bus.ErrRequestLostWithConnection
 	ErrStreamFull                = bus.ErrStreamFull
+	ErrStreamNotMade             = bus.ErrStreamNotMade
 	ErrSubscriptionHeld          = bus.ErrSubscriptionHeld
 	ErrTooLarge                  = bus.ErrTooLarge
+	ErrUnacknowledged            = bus.ErrUnacknowledged
 	ErrUnavailable               = bus.ErrUnavailable
+	ErrUnreadableSubject         = bus.ErrUnreadableSubject
 	ErrWindowDeadline            = bus.ErrWindowDeadline
 )
 
@@ -85,14 +94,6 @@ func ConnectCIPurgeOperator(urls []string, token string, inboxPrefix string) (*b
 
 func Dial(name string, urls []string, environment func(string) (string, bool), options ...bus.DialOption) (*nats.Conn, error) {
 	return bus.Dial(name, urls, environment, options...)
-}
-
-func HoldFirstConnectForTest(gate <-chan struct{}) (restore func()) {
-	return bus.HoldFirstConnectForTest(gate)
-}
-
-func AfterSeverResetForTest(reset func()) (restore func()) {
-	return bus.AfterSeverResetForTest(reset)
 }
 
 func WithName(name string) ConnectOption {
@@ -159,6 +160,10 @@ func StreamConfig() nats.StreamConfig {
 	return bus.StreamConfig()
 }
 
+func MissingStore(stream string, operatorMade, processMakesIt bool, answer error) error {
+	return bus.MissingStore(stream, operatorMade, processMakesIt, answer)
+}
+
 func StreamCaptures(topic string) bool {
 	return bus.StreamCaptures(topic)
 }
@@ -203,6 +208,10 @@ func ForwardMsgID(key string, subject string) string {
 	return bus.ForwardMsgID(key, subject)
 }
 
+func StoredMsgID(item contracts.Envelope) string {
+	return bus.StoredMsgID(item)
+}
+
 func KeptRoleSubject(role string) string {
 	return bus.KeptRoleSubject(role)
 }
@@ -221,6 +230,10 @@ func KeptMsgID(dedupeKey string, role string) string {
 
 func KeptAttemptMsgID(dedupeKey string, role string, attempt int) string {
 	return bus.KeptAttemptMsgID(dedupeKey, role, attempt)
+}
+
+func KeptCopyAttempt(msgID string, dedupeKey string, role string) int {
+	return bus.KeptCopyAttempt(msgID, dedupeKey, role)
 }
 
 func NewKeyValue(kv nats.KeyValue, watch jetstream.KeyValue, streams jetstream.JetStream) KeyValue {

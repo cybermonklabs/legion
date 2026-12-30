@@ -270,7 +270,7 @@ func projectEventCopy(t *testing.T, rig *roleRig, role string) model.Event {
 	ctx := context.Background()
 	seedProject(t, rig.database)
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
-		ProjectKey: new("TT"), Type: "project.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"name": "Renamed"},
+		ProjectKey: new("TT"), Type: "project.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Name: "Renamed"}},
 	})
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update events set published_at = now(), published_destinations = array[$2] where id = $1

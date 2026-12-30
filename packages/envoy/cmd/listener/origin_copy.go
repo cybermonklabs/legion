@@ -27,7 +27,7 @@ const (
 	originCopyTakeover = "takeover"
 	originCopyHandover = "handover"
 
-	originCopyTooLargeLine  = "listener ended a message whose copy is too large with its required headers"
+	originCopyTooLargeLine  = "listener ended a message whose copy is too large for the server's max payload"
 	originDroppedLine       = "listener sends a copy without the header that names the subject it was first published on, since only that header took it past the server's max payload"
 	publishersHandOverLine  = "listener handed over a publisher's copy that was first published on an agent subject"
 	keptIdentityRefusedLine = "listener ended a retained message whose kept-copy identity was refused"
@@ -35,7 +35,7 @@ const (
 
 func newOriginCopiesTooLargeCounter(met *metrics.Registry) *metrics.FixedCounter {
 	return met.NewFixedCounter("envoy_origin_copies_too_large_total",
-		"Messages the listener ended because their copy exceeds the server's max payload with required origin or kept-copy identity headers, by path: lane, takeover, handover, relay or drain. One message can count more than once, at one listener too, since each takeover of the role and each listener that tries the copy counts it. Each count has a log line: at WARN where the listener sent the sender a dead letter, else at ERROR; the drain's is always at ERROR, and its dead letter has a count and a line of its own",
+		"Messages the listener ended because their copy does not fit the server's max payload, by path: lane, takeover, handover, relay or drain. The lane and the relay end only a message whose copy would fit without the Envoy-Origin-Subject header, which a reader needs to tell who may see the message, or without the header that holds its kept-copy identity. One message can count more than once, at one listener too, since each takeover of the role and each listener that tries the copy counts it. Each is logged at ERROR, or at WARN where the path sends the sender a dead letter; the drain always logs ERROR, and its dead letter has a count and a line of its own",
 		metrics.Label{Name: "path", Values: []string{originCopyLane, originCopyTakeover, originCopyHandover, originCopyRelay, originCopyDrain}})
 }
 
@@ -54,6 +54,11 @@ func originCopyTooLarge(err error) bool {
 
 func retainedCopyRefused(err error) bool {
 	return originCopyTooLarge(err) || errors.Is(err, bus.ErrInvalidKeptIdentity)
+}
+
+func copyTooLarge(err error) bool {
+	var refused *bus.MessageTooLargeError
+	return errors.As(err, &refused)
 }
 
 type droppedCopy struct{ eventID, source string }
@@ -92,6 +97,7 @@ func reportOriginCopyTooLarge(cfg listenerDeliveryHandlerConfig, level slog.Leve
 type endedOriginCopy struct {
 	path, origin   string
 	role, replaced string
+	addressed      string
 	sequence       uint64
 	item           contracts.Envelope
 	refusal        error
@@ -109,9 +115,9 @@ func (e endedOriginCopy) told() (addressed, received string) {
 		if e.path != originCopyLane || errors.Is(e.refusal, errRepeatTooLarge) {
 			received = rolenotice.FormerHolder
 		}
-		return e.sentTo(), received
+		return rolenotice.ShownValue(e.sentTo()), received
 	}
-	session := sessionNamedBy(e.origin)
+	session := rolenotice.ShownValue(sessionNamedBy(e.addressed))
 	if session == "" {
 		return "a session", "The session that the message was sent to, or a session that replaced it, may have received the message."
 	}
@@ -123,9 +129,19 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 	level := slog.LevelError
 	if _, publishers := contracts.PublisherOf(e.item.Source); e.item.SourceSession != "" && !publishers {
 		letter, key := e.deadLetter(cfg.now())
+		path, err := chooseSessionNoticePath(ctx, cfg, e.item.SourceSession)
+		if err != nil {
+			return err
+		}
+		if path.onLane {
+			letter, key, err = identifyNotice(letter, newNoticeIdentity())
+			if err != nil {
+				return err
+			}
+		}
 		refusal := deadLetterRefusal(e.item.SourceSession, letter)
 		if refusal == nil {
-			refusal = cfg.publishDeadLetter(ctx, letter.Topic, letter, key)
+			refusal = path.publish(ctx, cfg, letter, key)
 			if refusal != nil && !forwardRefused(refusal) {
 				return fmt.Errorf("send %s the dead letter of its message %s to %s: %w", e.item.SourceSession, e.item.EventID, e.sentTo(), refusal)
 			}
@@ -154,6 +170,11 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 }
 
 func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
+	why := "Envoy adds data to a message when it copies the message. With that data, the message is too large for the message bus, so Envoy could not copy it."
+	var origin *bus.OriginTooLargeError
+	if errors.As(e.refusal, &origin) {
+		why = "The message fits the message bus only without the header that says where it was first published. A reader needs that header to tell who may see the message, so Envoy does not deliver it without the header."
+	}
 	key := rolenotice.KeyPrefix + "origin." + id.Keyed(e.sentTo()+"\x00"+e.item.EventID)
 	addressed, received := e.told()
 	eventID := rolenotice.ShownEventID(e.item.EventID)
@@ -165,15 +186,14 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 	if received != "" {
 		ended, remedy = "did not hand on", received+" "+remedy
 	}
-	explanation := "The message fits the message bus only without the header that says where it was first published. A reader needs that header to tell who may see the message, so Envoy does not deliver it without the header."
 	var metadata *bus.KeptMetadataTooLargeError
 	if errors.As(e.refusal, &metadata) {
-		explanation = "The message and its required kept-copy identity metadata exceed the message bus's size limit. Envoy does not store a copy without that metadata."
+		why = "The message and its required kept-copy identity metadata exceed the message bus's size limit. Envoy does not store a copy without that metadata."
 	}
 	cause := "it is too large for the message bus"
 	if identityRefused {
 		cause = "Envoy could not validate its kept-copy identity"
-		explanation = "The message's role and key do not match the identity of a copy Envoy can keep. Envoy did not store that copy."
+		why = "The message's role and key do not match the identity of a copy Envoy can keep. Envoy did not store that copy."
 	}
 	return contracts.Envelope{
 		EventID:        id.Keyed(key),
@@ -186,7 +206,7 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 		Payload: strings.Join([]string{
 			"Envoy " + ended + " a message to " + addressed + " that names your session as its sender.",
 			"The event ID of the message is " + eventID + ".",
-			explanation,
+			why,
 			remedy,
 		}, "\n"),
 		TraceID: id.New(),

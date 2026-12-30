@@ -30,7 +30,7 @@ type BatchOutcome struct {
 
 // BatchSends is one fast batch's answers, as PublishBatchAsync gives them. An item's answer is nil
 // once the bus read the stream's acknowledgement covering it before the window stopped
-// (window.Stop). Past what was covered, it is given once the batch has ended: as BatchItemAnswer
+// (Sender.Stop). Past what was covered, it is given once the batch has ended: as BatchItemAnswer
 // reads the batch's outcome, or, where the window stopped before the batch's end, ErrWindowStopped
 // for an item the batch handed off and ErrUnsent wrapping ErrWindowStopped for one it never did.
 type BatchSends struct {
@@ -127,8 +127,22 @@ func (w *window) payloadLimit() int64 {
 	return limit
 }
 
-func (w *window) checkSend(msg *nats.Msg) error {
-	refused := copyPayloadTooLarge(int64(len(msg.Data)), msg.Header, w.payloadLimit())
+func (w *window) pinFitting(msg *nats.Msg, laterCopy bool) error {
+	limit := w.payloadLimit()
+	if err := w.checkSend(msg, laterCopy, limit); err != nil {
+		return err
+	}
+	if err := w.pinToSend(); err != nil {
+		return unsentBy(err)
+	}
+	if pinned := w.payloadLimit(); pinned != limit {
+		return w.checkSend(msg, laterCopy, pinned)
+	}
+	return nil
+}
+
+func (w *window) checkSend(msg *nats.Msg, laterCopy bool, limit int64) error {
+	refused := windowSendTooLarge(msg, laterCopy, limit)
 	if refused == nil {
 		return nil
 	}
@@ -160,7 +174,7 @@ func (c *Client) batchRefusal(msg *nats.Msg, limit int64) error {
 	if err := c.lineFits(msg, asyncReply); err != nil {
 		return err
 	}
-	if err := copyPayloadTooLarge(int64(len(msg.Data)), msg.Header, limit); err != nil {
+	if err := windowSendTooLarge(msg, false, limit); err != nil {
 		return err
 	}
 	if c.lineFits(msg, batchReply) != nil {
@@ -275,7 +289,7 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []contracts.Envelo
 	}
 	if pinned := w.payloadLimit(); pinned != limit {
 		for _, msg := range messages {
-			if err := copyPayloadTooLarge(int64(len(msg.Data)), msg.Header, pinned); err != nil {
+			if err := windowSendTooLarge(msg, false, pinned); err != nil {
 				return refuseItem(err)
 			}
 		}

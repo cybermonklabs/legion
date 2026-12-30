@@ -392,7 +392,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(holder(stream), RoleAccount, entry, Response{})
 		}
 	}
-	for _, subject := range []string{bus.RoleNoticeSubjects, bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()} {
+	for _, subject := range []string{bus.RoleNoticeSubjects, bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), natsgrant.PrivateRoleWakes} {
 		b.service(holder(bus.Stream), RoleAccount, subject, Response{})
 	}
 	b.stream(holder(kvStream+bus.RoleLeasesBucket), RoleAccount, natsgrant.RoleStorageInbox+".>")
@@ -501,7 +501,7 @@ func clientsFamilies() []string {
 	for _, subject := range bus.StreamCarriedSubjects() {
 		switch subject {
 		case bus.KeptTopicPrefix + ">":
-			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">")
+			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.UnseenSessionSubject)
 		case contracts.LegionNoticeTopicPrefix + ">":
 			families = append(families,
 				bus.LegionWakeTopic,
@@ -516,7 +516,7 @@ func clientsFamilies() []string {
 			families = append(families, subject)
 		}
 	}
-	return families
+	return append(families, native.NoticePrefix+">")
 }
 
 type writerFamily struct{ account, stream, subject string }
@@ -536,7 +536,7 @@ func writerFamilies() []writerFamily {
 }
 
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
 }
 
 func flowControlPair(services []ContextService) []DisjointPair {

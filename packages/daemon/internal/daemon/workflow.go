@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,12 +23,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -64,6 +68,7 @@ type workflowRuntime struct {
 	controllerP0                                            bool
 	recordStore                                             *record.Postgres
 	stateRun                                                string
+	selectedClaims                                          *selectedClaimPublication
 	bootSchemaVersion                                       int64
 	issueLocks                                              *issuelock.Locks
 	gatedSteps                                              []record.DesignStep
@@ -76,6 +81,9 @@ type workflowRuntime struct {
 	grants                                                  *credential.Grants
 	projectID                                               string
 	dispatchProject                                         string
+	agentRuns                                               *taskwayRuns
+	agentProgramRole                                        func(claim.Role) bool
+	custodyRefusals                                         taskCustodyRefusals
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs
@@ -105,6 +113,7 @@ type workflowRuntime struct {
 	controllerWake                                          time.Duration
 	controllerFirstWake                                     time.Duration
 	controllerTicks                                         <-chan time.Time
+	logCapabilities                                         func()
 	workerTicks                                             <-chan time.Time
 	owedWorkerEvents                                        func(context.Context)
 	idleStore                                               *store.Store
@@ -144,6 +153,8 @@ type workflowRuntime struct {
 	refreshClock                                            legionclock.Clock
 	listedWritesMu                                          sync.Mutex
 	listedWritesOwed                                        map[string]listedWriteOwed
+	recoveryReclaimMu                                       sync.Mutex
+	recoveryReclaimOwed                                     bool
 	issueReconcileWake                                      chan struct{}
 	issueReconcileMu                                        sync.Mutex
 	issueReconcileOwed                                      issueReconcileOwed
@@ -434,6 +445,22 @@ func (w *workflowRuntime) readRankOrder(ctx context.Context) error {
 }
 
 func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool, watch *listingWatch) ([]string, map[string]listedWriteOwed, error) {
+	return w.reconcileListingWithOptions(ctx, issues, keep, listingOptions{boot: boot, watch: watch})
+}
+
+type listingOptions struct {
+	boot, repositoryRecovery bool
+	watch                    *listingWatch
+}
+
+func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, options listingOptions) ([]string, map[string]listedWriteOwed, error) {
+	boot, watch := options.boot, options.watch
+	ctx := parent
+	if options.repositoryRecovery {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(parent, w.callBounds().attempt)
+		defer cancel()
+	}
 	held, err := w.catchUpListedOwnWrites(ctx, issues)
 	if err != nil {
 		return nil, nil, err
@@ -513,6 +540,16 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		}
 		listed = append(listed, fact)
 	}
+	var recoveryGeneration int64
+	if options.repositoryRecovery {
+		recoveryGeneration, err = w.stageRecoveryListing(parent, scope)
+		if err != nil {
+			return nil, nil, err
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(parent, w.callBounds().attempt)
+		defer cancel()
+	}
 	target, position, err := w.consumers.ReconcileDispatch(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -520,8 +557,14 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	var refused []string
 	if err := store.TransactScoped(ctx, w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		refused = nil
+		if err := store.LockAdmission(ctx, tx); err != nil {
+			return err
+		}
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
 		if boot {
+			if err := w.records.AbandonDispatchRecovery(ctx, tx, w.dispatchProject); err != nil {
+				return err
+			}
 			removed, refilled, err := w.records.TakeDispatchRefill(ctx, tx, w.dispatchProject)
 			if err != nil {
 				return err
@@ -543,7 +586,11 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				})
 			}
 		}
-		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope); err != nil {
+		if options.repositoryRecovery {
+			if err := w.records.PublishDispatchRecovery(ctx, tx, recoveryGeneration); err != nil {
+				return err
+			}
+		} else if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope); err != nil {
 			return err
 		}
 		if boot {
@@ -582,7 +629,141 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	}); err != nil {
 		return nil, nil, fmt.Errorf("reconcile admission: %w", err)
 	}
+	if boot {
+		w.reclaimRecoveryOrOweIt(parent)
+	}
 	return refused, leftOut, nil
+}
+
+const recoveryMirrorBatchSize = 1024
+
+func (w *workflowRuntime) stageRecoveryListing(ctx context.Context, summaries []dispatch.IssueSummary) (int64, error) {
+	if err := w.reclaimRecoveryListings(ctx); err != nil {
+		return 0, err
+	}
+	keys := make([]string, len(summaries))
+	for i, summary := range summaries {
+		keys[i] = summary.Key
+	}
+	slices.Sort(keys)
+	digest := sha256.New()
+	if err := json.NewEncoder(digest).Encode(slices.Compact(keys)); err != nil {
+		return 0, fmt.Errorf("encode the scope of repository recovery: %w", err)
+	}
+	listing := fmt.Sprintf("%x", digest.Sum(nil))
+	var generation int64
+	if err := w.recoveryMirrorTransaction(ctx, "prepare a Dispatch recovery generation", func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		generation, err = w.records.BeginDispatchRecovery(ctx, tx, w.dispatchProject, listing)
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	for batch := range slices.Chunk(summaries, recoveryMirrorBatchSize) {
+		if err := w.recoveryMirrorTransaction(ctx, "stage a Dispatch recovery batch", func(ctx context.Context, tx pgx.Tx) error {
+			return blockers.StageRecovery(ctx, tx, w.records, generation, w.dispatchProject, batch)
+		}); err != nil {
+			return 0, fmt.Errorf("stage the Dispatch recovery batch beginning at %s: %w", batch[0].Key, err)
+		}
+	}
+	return generation, nil
+}
+
+func (w *workflowRuntime) reclaimRecoveryListings(ctx context.Context) error {
+	for {
+		var reclaimed bool
+		if err := w.recoveryMirrorTransaction(ctx, "reclaim a Dispatch recovery batch", func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			reclaimed, err = w.records.ReclaimDispatchRecovery(ctx, tx, w.dispatchProject, recoveryMirrorBatchSize)
+			return err
+		}); err != nil {
+			return err
+		}
+		if !reclaimed {
+			return nil
+		}
+	}
+}
+
+// reclaimRecoveryOrOweIt folds what a published generation still holds into the base tables, and
+// where that fails leaves the remaining rows owed. The rows a copy left behind are in no listing
+// and in no repository's recovery, so once the last repository settles nothing would list them
+// again; the refresh loop retries the copy on its own instead (refreshRepositories).
+func (w *workflowRuntime) reclaimRecoveryOrOweIt(ctx context.Context) {
+	if err := w.reclaimRecoveryListings(ctx); err != nil {
+		w.log.Warn("workflow: the daemon could not copy what a Dispatch recovery generation still holds into its base tables; it copies them again on its own",
+			"error", err)
+		w.oweRecoveryReclaim()
+		return
+	}
+	w.clearRecoveryReclaimOwed()
+}
+
+// discardInterruptedRecovery ends a repository recovery this daemon's last run left unfinished. The
+// boot listing has recorded everything Dispatch shows, so a generation still preparing carries
+// nothing the record needs. BeginDispatchRecovery adopts the preparing generation of its project
+// when the listing is the same, so a discard after this boot has started a recovery of its own
+// could end that live staging. The discard therefore runs at boot alone, by project, before the
+// daemon attaches and its refresher starts any recovery (admitAtBoot), and never by a remembered id.
+func (w *workflowRuntime) discardInterruptedRecovery(ctx context.Context) error {
+	return w.recoveryMirrorTransaction(ctx, "discard an interrupted Dispatch recovery", func(ctx context.Context, tx pgx.Tx) error {
+		return w.records.AbandonDispatchRecovery(ctx, tx, w.dispatchProject)
+	})
+}
+
+// admitAtBoot is the admission the daemon's start runs: the boot listing, then the discard of a
+// recovery the last run left preparing, each a boot step that tries again on a transient failure
+// and fails the start on any other. The discard is a step of its own so that a moment's failure of
+// it does not list Dispatch again, and the start does not go on while it stands: a generation left
+// preparing would stay so for the life of the daemon. The rows of every generation no longer
+// preparing then leave in bounded batches, a published one into the base tables and a discarded
+// one into nothing; a failed batch is owed to the refresher (reclaimRecoveryOrOweIt).
+func (w *workflowRuntime) admitAtBoot(probing context.Context, log *slog.Logger, bound time.Duration) error {
+	if err := bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
+		readinessAttempt(w.reconcileTaskAdmissionAtBoot, bound, dispatch.Unreachable)); err != nil {
+		return err
+	}
+	if err := bootprobe.Run(probing, "discard an interrupted Dispatch recovery", readinessRetry, log,
+		readinessAttempt(w.discardInterruptedRecovery, bound, transientStoreWrite)); err != nil {
+		return err
+	}
+	w.reclaimRecoveryOrOweIt(probing)
+	return nil
+}
+
+func transientStoreWrite(err error) bool {
+	return fault.Postgres(fault.Transact, err).Class == fault.Transient
+}
+
+func (w *workflowRuntime) oweRecoveryReclaim() {
+	w.recoveryReclaimMu.Lock()
+	defer w.recoveryReclaimMu.Unlock()
+	w.recoveryReclaimOwed = true
+}
+
+func (w *workflowRuntime) clearRecoveryReclaimOwed() {
+	w.recoveryReclaimMu.Lock()
+	defer w.recoveryReclaimMu.Unlock()
+	w.recoveryReclaimOwed = false
+}
+
+func (w *workflowRuntime) owesRecoveryReclaim() bool {
+	w.recoveryReclaimMu.Lock()
+	defer w.recoveryReclaimMu.Unlock()
+	return w.recoveryReclaimOwed
+}
+
+func (w *workflowRuntime) retryRecoveryReclaimOnce(ctx context.Context) {
+	if !w.owesRecoveryReclaim() {
+		return
+	}
+	w.reclaimRecoveryOrOweIt(ctx)
+}
+
+func (w *workflowRuntime) recoveryMirrorTransaction(ctx context.Context, what string, write func(context.Context, pgx.Tx) error) error {
+	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancel()
+	return store.TransactScoped(attempt, w.pool, what, treelock.Exclusive(), write)
 }
 
 type listingWatch struct {

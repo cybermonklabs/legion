@@ -19,12 +19,14 @@ func DefaultBranch(ctx context.Context, github githubrest.Client, repo ghrepo.Re
 type Repository struct {
 	Name          ghrepo.Repository
 	DefaultBranch string
+	ID            uint64
 }
 
 func Read(ctx context.Context, github githubrest.Client, repo ghrepo.Repository) (Repository, error) {
 	var info struct {
 		FullName      string `json:"full_name"`
 		DefaultBranch string `json:"default_branch"`
+		ID            uint64 `json:"id"`
 	}
 	if err := github.Get(ctx, "", &info); err != nil {
 		return Repository{}, fmt.Errorf("read the default branch of %s: %w", repo, err)
@@ -36,5 +38,5 @@ func Read(ctx context.Context, github githubrest.Client, repo ghrepo.Repository)
 	if err != nil {
 		return Repository{}, err
 	}
-	return Repository{Name: name, DefaultBranch: info.DefaultBranch}, nil
+	return Repository{Name: name, DefaultBranch: info.DefaultBranch, ID: info.ID}, nil
 }

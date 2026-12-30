@@ -5,13 +5,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/known-sessions", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
-		Read:  s.declaredRead("GET /api/v1/agents/known"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/known-sessions", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/agents/known"),
 		Description: fmt.Sprintf("Which of the sessions the repeated id parameter names (1 to %d session ids) "+
 			"Dispatch holds any record of, so a page links a dispatch://agent/<session "+
 			"id> reference only where that conversation exists, an ended session's included, "+
@@ -24,12 +25,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"no session id, or one longer than %d bytes, the longest session id a reference in text names, is 400 "+
 			"INVALID_QUERY naming the parameter. Every authenticated caller reads it: a session's record belongs "+
 			"to no project.", contracts.KnownSessionsMax, contracts.KnownSessionsMax,
-			contracts.KnownSessionsMax, contracts.KnownSessionsMax, knownSessionIDMax),
-		Handler:  s.listKnownSessionsV2,
-		Resource: "known-sessions", Kind: kindCollection,
+			contracts.KnownSessionsMax, contracts.KnownSessionsMax, core.KnownSessionIDMax),
+		Handler:  (&server{Server: s}).listKnownSessionsV2,
+		Resource: "known-sessions", Kind: core.KindCollectionForAPI,
 		Query:    knownSessionsV2Query{},
-		List:     listBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[knownSession]{}},
-		Refusals: listRefusals(),
+		List:     core.ListBoundsForAPI{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.KnownSession]{}},
+		Refusals: core.ListRefusals(),
 	}
 })

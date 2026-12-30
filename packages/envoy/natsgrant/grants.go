@@ -70,6 +70,9 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 			return nil, err
 		}
 		for _, row := range rows {
+			if row.FixedName {
+				continue
+			}
 			connection := row.Name + "/" + generation
 			grant, err := DaemonGenerationGrant(projects, daemonAccount, connection)
 			if err != nil {
@@ -78,8 +81,8 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 			grants["DaemonGenerationGrant("+list+", "+daemonAccount+", "+connection+")"] = grant
 		}
 	}
-	for _, phase := range []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld} {
-		grants["Operator("+string(phase)+")"] = Operator(phase)
+	for _, phase := range OperatorPhases() {
+		grants[operatorBuilder(phase)] = Operator(phase)
 	}
 	for _, id := range machineIDs {
 		edge, err := Edge(id, projects)

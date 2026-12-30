@@ -1,6 +1,6 @@
 -- The gaps in the lines' sequences: the lines and marks the copy lost.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each gap: the program, replica and lifetime id, the first and last line
 -- number missing, and the part of the window between the kept entries around the gap, where the
 -- lost lines were written. A gap qualifies the numbers that read that program's lines, and never
@@ -9,14 +9,17 @@
 -- Each lifetime numbers its lines 1, 2, 3 and so on across every kind, its marks included, so a
 -- lost line or a lost mark is a number between two kept entries. The gaps are read over every
 -- kept entry of the copy, which runs past each bound of the window, so a line lost just inside the
--- window has kept neighbours outside it. A line takes its number before its time, so a line
--- numbered after another can carry the earlier time: a gap spans its neighbours' times from the
--- earlier to the later, both included, and is named where that span shares an instant with the
--- window, so neighbours written at one time inside it name the gap at that time.
+-- window has kept neighbours outside it. A line takes its number and its time in one step, and the
+-- clock can step back between two lines, so a line numbered after another can carry the earlier
+-- time: a gap spans its neighbours' times from the earlier to the later, both included, and is
+-- named where that span shares an instant with the window, so neighbours written at one time
+-- inside it name the gap at that time.
 -- The gaps do not show a loss after a lifetime's last kept entry, a loss before its first kept
--- entry where none of it is kept before the window, or a lifetime with no kept entry: a comparison,
--- for each replica and minute, of the count of lines with the growth of the program's counter of
--- the same outcomes shows those.
+-- entry where none of it is kept before the window, or a lifetime with no kept entry. For the
+-- listener's envoy.delivery lines alone, a comparison for each replica and minute with the growth
+-- of its counter of the same outcomes shows such a loss, each line that carries messages counted
+-- as that many. A lost tail of any other line, as of Dispatch's or of envoy.webhook lines, shows
+-- nowhere.
 
 SET TimeZone = 'UTC';
 

@@ -396,15 +396,15 @@ export function readClaudeTranscriptEvent(
   row: Record<string, unknown>,
   id: string,
   time: number | undefined,
+  child = false,
 ): AgentStreamEvent | undefined {
-  const base = { role: "event", id, timestamp: time } as const
+  const base = { role: "event", id, timestamp: time, eventKind: "notice" } as const
 
   if (row["type"] === "user") {
     const message = fields(row["message"])
     if (
-      row["promptSource"] === "system" &&
-      row["turnOrigin"] === "task_notification" &&
       fields(row["origin"])?.["kind"] === "task-notification" &&
+      (child || (row["promptSource"] === "system" && row["turnOrigin"] === "task_notification")) &&
       message?.["role"] === "user" &&
       typeof message["content"] === "string"
     ) {
@@ -619,20 +619,19 @@ function drawsContent(row: Record<string, unknown>, type: ClaudeTimelineType): b
 export function claudeTimelineRow(
   row: Record<string, unknown>,
   sessionId: string,
+  agentId?: string,
 ): ClaudeTimelineRow | undefined {
   const { timestamp, type, uuid } = row
-  if (
-    row["sessionId"] !== sessionId ||
-    row["isSidechain"] === true ||
-    row["agentId"] !== undefined
-  ) {
-    return undefined
-  }
+  const own =
+    agentId === undefined
+      ? row["isSidechain"] !== true && row["agentId"] === undefined
+      : row["isSidechain"] === true && row["agentId"] === agentId
+  if (row["sessionId"] !== sessionId || !own) return undefined
   if (!isTimelineType(type)) return undefined
   if (typeof uuid !== "string" || uuid === "") return undefined
   const parsed = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
   const time = Number.isFinite(parsed) ? parsed : undefined
-  const event = readClaudeTranscriptEvent(row, uuid, time)
+  const event = readClaudeTranscriptEvent(row, uuid, time, agentId !== undefined)
   const compaction =
     type === "system" && row["subtype"] === "compact_boundary"
       ? "boundary"
@@ -670,6 +669,7 @@ export interface ClaudeTranscriptFollowing {
   readonly failed: () => void
   readonly row?: (row: Record<string, unknown>) => void
   readonly caughtUp?: () => void
+  readonly found?: (path: string) => void
   readonly discover?: typeof waitForTranscript
 }
 
@@ -679,6 +679,7 @@ export function followClaudeTranscriptEvents({
   configDir,
   discover = waitForTranscript,
   failed,
+  found,
   place,
   ready,
   record,
@@ -710,6 +711,7 @@ export function followClaudeTranscriptEvents({
   void Promise.all([discover(configDir, sessionId, abort.signal), ready])
     .then(([path]) => {
       if (abort.signal.aborted) return
+      found?.(path)
       follower = followTranscript(
         path,
         (line, at) => {
@@ -752,7 +754,13 @@ export function followClaudeTranscriptEvents({
             if (position === undefined || compaction?.event.id === id) return
             finishCompaction()
             compaction = {
-              event: { id, origin: "Claude Code compaction", role: "event", timestamp: time },
+              event: {
+                eventKind: "compaction",
+                id,
+                origin: "Claude Code compaction",
+                role: "event",
+                timestamp: time,
+              },
               position,
             }
             return

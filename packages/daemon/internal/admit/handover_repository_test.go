@@ -29,7 +29,7 @@ func seedHandOverFence(t *testing.T, pool *pgxpool.Pool, repo, branch string) {
 				HandedOver: handed, LingerUntil: &until, LastDispatchSeq: 3}),
 			seedPut(ctx, tx, records, record.Issue{Key: fencedChild, Repo: repo, DefaultBranch: branch, GitHubRepo: repo, Tree: fencedRoot,
 				Project: testProject, Title: fencedChild, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress",
-				DispatchStatus: "todo", Rank: "B", HandedOver: handed, LastDispatchSeq: 4}),
+				DispatchStatus: "todo", TodoMoveSeq: 4, Rank: "B", HandedOver: handed, LastDispatchSeq: 4}),
 			records.PutHandover(ctx, tx, record.Handover{Issue: fencedChild, Tree: fencedRoot, Generation: 1}),
 		} {
 			if put != nil {

@@ -13,6 +13,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const keptIdentityHeader = "Envoy-Kept-Copy"
@@ -22,9 +24,6 @@ const emptyKeptOriginalKey = "="
 
 // KeptAfterSeparator joins a legacy publication to the ended copy it follows.
 const KeptAfterSeparator = ":after:"
-
-// TakenFrameKeyPrefix reserves the listener's takeover-copy envelope keys.
-const TakenFrameKeyPrefix = "agent.takeover."
 
 // WithdrawnCopyPrefix distinguishes withdrawal envelopes from takeover mail.
 const WithdrawnCopyPrefix = "withdrawn."
@@ -63,7 +62,7 @@ func TakenFrameMsgID(key, role string, seq uint64) string {
 // TakenFrameDedupeKey preserves the envelope key independently of its storage ID.
 func TakenFrameDedupeKey(key, source string, seq uint64) string {
 	sum := sha256.Sum256([]byte(key + keptFrameSeparator + strconv.FormatUint(seq, 10)))
-	prefix := TakenFrameKeyPrefix
+	prefix := contracts.TakeoverKeyPrefix
 	if strings.HasPrefix(key, PublishDedupePrefix) {
 		prefix = PublishDedupePrefix
 		if source == "dispatch" {
@@ -83,13 +82,13 @@ func LegacyTakenFrameOf(logical, role string) (key string, seq uint64, ok bool) 
 }
 
 func legacyMarkedKeptID(logical, role, mark string) (key string, seq uint64, ok bool) {
-	suffix := KeptMsgID("", role) + mark
-	at := strings.LastIndex(logical, suffix)
-	if at < 0 {
+	key, rest, kept := CutKeptMsgID(logical, role)
+	number, marked := strings.CutPrefix(rest, mark)
+	if !kept || !marked {
 		return "", 0, false
 	}
-	seq, err := strconv.ParseUint(logical[at+len(suffix):], 10, 64)
-	return logical[:at], seq, err == nil
+	seq, err := strconv.ParseUint(number, 10, 64)
+	return key, seq, err == nil
 }
 
 func copyKeyMatches(item contracts.Envelope, identity KeptCopyIdentity) bool {
@@ -214,6 +213,9 @@ func (c *Client) envelopeHeader(subject string, item contracts.Envelope, logical
 		}
 	}
 	physical := c.storageID("envelope", logical)
+	if native.LaneMessageIDAllowed(subject, logical) {
+		physical = physicalMessageID(logical)
+	}
 	if physical != "" {
 		if header == nil {
 			header = make(nats.Header, 1)
@@ -269,14 +271,7 @@ func validatedKeptIdentity(stored StoredMessage, item contracts.Envelope, role s
 }
 
 func keptEnvelopeMatches(item contracts.Envelope, role string) bool {
-	if topicRole, named := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); named && topicRole != "" {
-		claim, _ := contracts.RoleClaimOf(topicRole)
-		if claim.Key != "" {
-			return claim.Key == role
-		}
-	}
-	claim, _ := contracts.RoleClaimOf(item.Role)
-	return claim.Key != "" && claim.Key == role
+	return role != "" && roleframe.RoleOf(item) == role
 }
 
 // InvalidKeptIdentity rejects contradictory or missing keyed-copy metadata on role kept lanes.

@@ -24,6 +24,7 @@ _CATALOG_READS = [
 ]
 
 _CATALOG_VALIDATION_READS = _CATALOG_READS + [
+    ":dispatch_fence_manifest_paths",
     "//:go_work",
     "//packages/envoy/internal/mergestate:go_files",
     "//packages/envoy/internal/store:go_files",
@@ -51,6 +52,12 @@ _SUSPENDED_MARKS_LEGS = {
     "suspended-marks-small/owed-end-faults": ["cpu:4"],
 }
 
+# Their targets are in //packages/envoy/modelreplay/roleservice.
+_ROLE_SERVICE_LEGS = [
+    "role-service/searches",
+    "role-service/tests",
+]
+
 # keep
 filegroup(
     name = "delivery_promise_model_reads",
@@ -62,6 +69,7 @@ filegroup(
 _MANIFEST_READS = _CATALOG_READS + [
     "//:go_work",
     "//packages/envoy/internal/mergestate:all_files",
+    ":dispatch_fence_manifest_paths",
     "//packages/envoy/internal/store:all_files",
     "//packages/envoy/listenerwire/native:all_files",
     "//packages/envoy/marks:all_files",
@@ -73,13 +81,21 @@ _MANIFEST_READS = _CATALOG_READS + [
 
 # keep
 filegroup(
-    name = "model_reads",
+    name = "model_leg_catalog_reads",
     testonly = True,
-    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
+    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "dispatch_fence_model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__"],
 )
 
 # keep
@@ -119,7 +135,7 @@ with_tools_test(
         "validate",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
-    ] + AGENTSESSION_PART_IDS + list(_SUSPENDED_MARKS_LEGS),
+    ] + AGENTSESSION_PART_IDS + list(_SUSPENDED_MARKS_LEGS) + _ROLE_SERVICE_LEGS,
     data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
@@ -326,6 +342,7 @@ exports_files(
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/ciphertoken:__pkg__",
+        "//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
@@ -333,6 +350,19 @@ exports_files(
 )
 
 all_files()
+
+# keep
+filegroup(
+    name = "dispatch_fence_manifest_paths",
+    srcs = [
+        "//packages/envoy/internal/dispatch/legion:fence.go",
+        "//packages/envoy/internal/dispatch/legion/fencemodel:all_files",
+    ],
+    visibility = [
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
+)
 
 workspace_sources(name = "tree")
 

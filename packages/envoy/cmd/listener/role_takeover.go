@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,7 +34,7 @@ const (
 
 const takeoverRecordWindow = time.Second
 
-var errTakeoverUnrecorded = errors.New("the takeover record of this claim did not store, so the claim was not written")
+var errTakeoverUnrecorded = errors.New("the takeover record of this claim did not store, so the claim was not written; claim again")
 
 func takeoverRecordUnanswered(err error) bool {
 	var unrecorded takeoverUnrecordedError
@@ -57,14 +58,11 @@ func (e takeoverUnrecordedError) Is(target error) bool { return target == errTak
 
 func (e takeoverUnrecordedError) Unwrap() error { return e.err }
 
-func takeoverRefusalText(err error, named bool) string {
-	message := err.Error()
+func takeoverRefusalText(err error, role string) string {
 	if !errors.Is(err, errTakeoverUnrecorded) {
-		return message
+		return err.Error()
 	}
-	if !named {
-		message = errTakeoverUnrecorded.Error()
-	}
+	message := fmt.Sprintf("%s (role %s)", errTakeoverUnrecorded, role)
 	if takeoverRecordUnanswered(err) {
 		message = fmt.Sprintf("%s: %s", busUnansweredPrefix, message)
 	}
@@ -286,7 +284,7 @@ func runTakenRolePasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	for {
 		records, err := passRecords(ctx, cfg, role)
 		if lostConnection(err) == nil {
-			if err != nil {
+			if err != nil && ctx.Err() == nil {
 				cfg.logger.Warn("listener takeover copy could not read the role's takeover records",
 					slog.String("role", role),
 					slog.String("error", err.Error()))
@@ -350,6 +348,22 @@ const takeoverPlaceWindow = 10 * time.Second
 
 const takeoverPlaceUnreadLine = "listener takeover copy could not search for the place to save; its record keeps the place that the pass reached"
 
+func (m *mailList) settledPlace(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord) uint64 {
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, takeoverPlaceWindow)
+	defer cancel()
+	first, err := cfg.client.FirstSequenceSince(ctx, m.lastStored.Add(-cmp.Or(cfg.placeAge, takeoverPlaceAge)))
+	if err != nil {
+		if !errors.Is(err, nats.ErrMsgNotFound) {
+			cfg.logger.Warn(takeoverPlaceUnreadLine,
+				slog.String("role", record.Role),
+				slog.String("previous_session_id", record.Previous),
+				slog.String("error", err.Error()))
+		}
+		return 0
+	}
+	return min(first, m.last+1)
+}
+
 type takeoverPassResult struct {
 	record        bus.StoredTakeoverRecord
 	done          bool
@@ -367,7 +381,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	lifeOver := started.Sub(lifeFrom) > life
 	if lifeOver {
-		cfg.formMail = nil
+		cfg.mailList = nil
 	}
 	result := takeoverPassResult{record: stored}
 	written := func(record bus.TakeoverRecord, done bool, err error) (takeoverPassResult, error) {
@@ -470,7 +484,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	base := takeoverBase(record)
 	next := record.Next
-	scan := newTakenSubjectScan(cfg.client, record.Previous, last, cfg.formMail)
+	scan := newTakenSubjectScan(cfg.client, record.Previous, last, cfg.mailList)
 	if next == 0 {
 		start, missed, err := takeoverStart(reads, cfg, scan, record, base.Add(-maxRoleKeepWindow), handover)
 		if err != nil {
@@ -543,7 +557,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			item := frame.Envelope()
 			keep := takenFrameKeep(message.Keep, item, message.Time)
 			_, err := keepTakenRoleFrame(ctx, cfg, originCopyTakeover, frame.Role, item, message.Sequence, keep)
-			if retainedCopyRefused(err) {
+			if copyTooLarge(err) || errors.Is(err, bus.ErrInvalidKeptIdentity) {
 				ended := endedOriginCopy{path: originCopyTakeover, role: frame.Role, origin: keep.Origin, sequence: message.Sequence, item: item, refusal: err}
 				if err := ended.end(ctx, cfg); err != nil {
 					return stop(err)
@@ -559,8 +573,8 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			}
 		case takenDirectCopy:
 			err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message)
-			if originCopyTooLarge(err) {
-				ended := endedOriginCopy{path: originCopyHandover, replaced: record.Previous, origin: message.Keep.Origin, sequence: message.Sequence, item: frame.Envelope(), refusal: err}
+			if copyTooLarge(err) {
+				ended := endedOriginCopy{path: originCopyHandover, replaced: record.Previous, origin: message.Keep.Origin, addressed: addressedSubject(message), sequence: message.Sequence, item: frame.Envelope(), refusal: err}
 				if err := ended.end(ctx, cfg); err != nil {
 					return stop(err)
 				}
@@ -876,15 +890,11 @@ type roleFrameResult struct {
 	nakUntil time.Time
 }
 
-func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
-	if m.cfg.edge != nil || strings.HasPrefix(msg.Subject, native.ProgramTopicPrefix) {
-		return roleFrameResult{}
-	}
-	frame, err := roleframe.Read(msg.Data)
-	if err != nil || frame.Role == "" {
-		return roleFrameResult{}
-	}
+func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, frame roleframe.Frame, reserve func() bool) roleFrameResult {
 	role := frame.Role
+	if role == "" || m.cfg.edge != nil || strings.HasPrefix(msg.Subject, native.ProgramTopicPrefix) {
+		return roleFrameResult{}
+	}
 	eventID, _ := roleframe.FieldText("event_id", frame.EventID)
 	giveBack := func(why string, err error) roleFrameResult {
 		delay := relayNakDelayFor(m.nakDelay, msg.Delivered)
@@ -931,6 +941,8 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID s
 			slog.String("role", role),
 			slog.String("event_id", eventID),
 			slog.String("error", err.Error()))
+	} else {
+		m.takenElsewhere(sessionID, streamID, msg.StreamSeq)
 	}
 	if uncopied {
 		return roleFrameResult{handled: true, ended: ended}

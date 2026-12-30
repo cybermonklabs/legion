@@ -145,6 +145,8 @@ func ParseKeepFor(raw string) (time.Duration, bool) {
 
 const KeptExpiredSubjectPrefix = KeptTopicPrefix + "expired."
 
+// KeptExpiredSubject names the lane of the notices that a kept message of role expired, or that lane
+// of every role for role ">".
 func KeptExpiredSubject(role string) string {
 	return KeptExpiredSubjectPrefix + role
 }
@@ -235,6 +237,24 @@ func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
 		return id
 	}
 	return id + keptAttemptSeparator + strconv.Itoa(attempt)
+}
+
+// CutKeptMsgID splits an id that KeptAttemptMsgID made for role, whatever its attempt, into its
+// dedupe key and what was put behind the id.
+func CutKeptMsgID(msgID, role string) (dedupeKey, rest string, ok bool) {
+	lane := KeptMsgID("", role)
+	at := strings.LastIndex(msgID, lane)
+	if at < 0 {
+		return "", "", false
+	}
+	rest = msgID[at+len(lane):]
+	if attempt, again := strings.CutPrefix(rest, keptAttemptSeparator); again {
+		rest = strings.TrimLeft(attempt, "0123456789")
+		if rest == attempt {
+			return "", "", false
+		}
+	}
+	return msgID[:at], rest, true
 }
 
 func KeptCopyAttempt(msgID, dedupeKey, role string) int {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestMessageIDConfigurationFailsBeforeAnyConstructorDials(t *testing.T) {
@@ -147,9 +148,20 @@ func TestMatchingSynchronousAndWindowProducersShareKeyedSequences(t *testing.T) 
 	if err := <-dispatch.WindowUntil(nil).PublishAsync(queued); err != nil {
 		t.Fatal(err)
 	}
+	form, _, err := contracts.DispatchSessionCopyNames("CORE", holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, err := listener.PublishAckAsKeptFor(ctx, form, queued, StoredMsgID(queued), Keep{})
+	if err != nil || !moved.Duplicate || moved.Sequence != third.Sequence {
+		t.Fatalf("a copy that moved to %s = %+v, %v; want the copy stored at %d", form, moved, err, third.Sequence)
+	}
+	if err := <-dispatch.WindowUntil(nil).PublishStoredAsync(form, queued, StoredMsgID(queued), nil); err != nil {
+		t.Fatal(err)
+	}
 	setStreamAllowsBatches(t, listener.Conn, true)
 	batched := contracts.AgentSendEnvelope(holder, "batched", contracts.Message{Source: "dispatch", Text: "batched"})
-	batch := testwait.Receive(t, "the fast batch that repeats the queued send", dispatch.WindowUntil(nil).(BatchSender).PublishBatchAsync(ctx, []contracts.Envelope{queued, batched}).Outcome)
+	batch := testwait.Receive(t, "the fast batch that repeats the queued send", dispatch.WindowUntil(nil).PublishBatchAsync(ctx, []contracts.Envelope{queued, batched}).Outcome)
 	if batch.Err != nil || batch.Stored != 2 {
 		t.Fatalf("the fast batch that repeats the queued send = %+v, want both items covered", batch)
 	}
@@ -330,5 +342,38 @@ func TestCanonicalSessionAliasesShareOneStoredSequenceInBothModes(t *testing.T) 
 				t.Fatalf("stored identity changed mode: %q, %v", stored.MsgID, err)
 			}
 		})
+	}
+}
+
+func TestOnlyAnEnvoyLaneStoresItsWritersMessageIDUnderAKey(t *testing.T) {
+	t.Parallel()
+	client := &Client{messageIDKey: new(MessageIDKey)}
+	wake, err := native.BrokerWakeSubject("ses_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice, err := native.NoticeSubject("PRIV", "ses_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := contracts.PrivateSubject("PRIV", contracts.DispatchRecordSubject("PRIV", "PRIV-1", "plan.recorded"))
+	wakeID, noticeID := laneMessageID(t, wake), laneMessageID(t, notice)
+	for _, row := range []struct {
+		name, subject, logical string
+		plain                  bool
+	}{
+		{"the broker's wake lane", wake, wakeID, true},
+		{"the notice lane", notice, noticeID, true},
+		{"a private record", private, "dispatch-42", false},
+		{"a private record with a wake's id", private, wakeID, false},
+		{"a private record with a notice's id", private, noticeID, false},
+	} {
+		header, err := client.envelopeHeader(row.subject, contracts.Envelope{}, row.logical, nil, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if stored := header.Get(nats.MsgIdHdr); (stored == row.logical) != row.plain || canonicalStorageID(stored) == row.plain {
+			t.Errorf("%s, on %s: the id %q is stored as %q, want it as it is: %t", row.name, row.subject, row.logical, stored, row.plain)
+		}
 	}
 }

@@ -819,6 +819,42 @@ func TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled(t *testing.T) {
 	}
 }
 
+// TestAMentionMetByALateForwardIsNotWithdrawn has a role's forward sent twice and answered with the
+// mention its holder has under the same key. No role sent the mention, so the forward writes no mark
+// for it, though the role has a new holder.
+func TestAMentionMetByALateForwardIsNotWithdrawn(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLateForwardRig(t)
+	const a, b, role = "ses_lateretry_mention_a", "ses_lateretry_mention_b", "lateretry-mention"
+	rig.relayed(b, answerDone)
+	rig.claim(rig.mux, b, role)
+	agent, resolvedAt := contracts.LegacyAgentSubject(a), time.Now().Add(-2*lateFrameAge)
+	mention := listenerTestEnvelope(agent, contracts.AgentSendDedupeKey(a, "comment:steer"))
+	mention.IssuedAt = resolvedAt.UnixMilli()
+	msgID := bus.StoredMsgID(mention)
+	if err := rig.harness.client.PublishStoredAs(testwait.Context(t), agent, mention, msgID); err != nil {
+		t.Fatal(err)
+	}
+	stored := rig.stored(agent)
+	if len(stored) != 1 {
+		t.Fatalf("%s holds %d messages, want the mention alone", agent, len(stored))
+	}
+	forward := mention
+	forward.Topic = contracts.RoleTopicPrefix + role
+	recorder := httptest.NewRecorder()
+	send := &roleSend{w: recorder, record: &requestRecord{logger: rig.cfg().logger, line: "listener publish", laneKey: "topic", item: &forward},
+		d: rig.deps, ctx: t.Context(), item: forward, role: role, arrived: time.Now()}
+	send.hold(roles.Resolution{State: roles.Live, Holder: a})
+	answered, past := send.answeredLateForward(t.Context(), resolvedAt, forward, msgID, bus.Keep{},
+		bus.StoredAck{Sequence: stored[0].seq, Duplicate: true, Resent: true})
+	if answered || past != nil {
+		t.Errorf("the forward was answered (%t, %d %s) or goes past a withdrawal (%+v), want neither: the mention stands", answered, recorder.Code, recorder.Body, past)
+	}
+	if kept := rig.kept(role); len(kept) != 0 {
+		t.Errorf("role %s's kept lane holds %v, want nothing", role, kept)
+	}
+}
+
 func TestARetryAfterTheHourLeavesACopyAnotherSessionReceivedStanding(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

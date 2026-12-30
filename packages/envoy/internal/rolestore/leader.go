@@ -22,12 +22,14 @@ const (
 func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, storeLimit)
 	defer cancel()
+	limit, _ := ctx.Deadline()
 	for {
 		try, end := context.WithTimeout(ctx, leaderTry)
+		deadline, _ := try.Deadline()
 		value, err := ask(try)
-		silent := err != nil && try.Err() != nil
 		end()
-		if !silent || ctx.Err() != nil {
+		silent := err != nil && !time.Now().Before(deadline)
+		if !silent || !deadline.Before(limit) {
 			return value, err
 		}
 	}
@@ -56,7 +58,7 @@ func streamInfo(ctx context.Context, conn *nats.Conn, stream string) (jetstream.
 			return jetstream.StreamInfo{}, answer.Error
 		}
 		cluster := answer.Cluster
-		if cluster == nil || cluster.Leader == "" || slices.ContainsFunc(cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
+		if cluster == nil || cluster.Leader == "" || answer.Config.Replicas > 1 && cluster.LeaderSince == nil || slices.ContainsFunc(cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
 			return peer.Name == cluster.Leader
 		}) {
 			return jetstream.StreamInfo{}, errors.New("the server that answered does not lead it")

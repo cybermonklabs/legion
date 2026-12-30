@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestMandatoryKeptMetadataCannotLeaveATakeoverStalledAtThePayloadLimit(t *testing.T) {
@@ -300,13 +301,25 @@ func TestHeaderBlockMetadataOverflowKeepsPublisherAndSourceLessEndsLogOnly(t *te
 	}
 }
 
+// admissionRows are the ways into a role's mail. A send leaves native.OriginHeaderRoomBytes free, which
+// holds what a takeover's copy adds for a short key. For a long key the listener's own reserve decides.
+var admissionRows = []struct {
+	name, route      string
+	key, limit, free int
+	copyFits         bool
+}{
+	{name: "publish", route: "publish", key: 1_000, limit: 4096},
+	{name: "send", route: "send", key: 30_000, limit: 96 << 10, free: native.OriginHeaderRoomBytes},
+	{name: "send with a short key", route: "send", key: 1_000, limit: 4096 + native.OriginHeaderRoomBytes, free: native.OriginHeaderRoomBytes, copyFits: true},
+}
+
 func TestKeyedListenerAdmissionReservesCopiesForRoleForwardsAndMarkedSends(t *testing.T) {
 	t.Parallel()
 	for _, keyed := range []bool{false, true} {
-		for _, route := range []string{"publish", "send"} {
-			name := "clear/" + route
+		for _, row := range admissionRows {
+			route, name := row.route, "clear/"+row.name
 			if keyed {
-				name = "keyed/" + route
+				name = "keyed/" + row.name
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -315,7 +328,7 @@ func TestKeyedListenerAdmissionReservesCopiesForRoleForwardsAndMarkedSends(t *te
 				if keyed {
 					env = keyedProofEnvironment(t)
 				}
-				client := setupPublishTestClientOn(t, uri, bus.WithEnvironment(env), bus.WithMaxPayloadCap(4096))
+				client := setupPublishTestClientOn(t, uri, bus.WithEnvironment(env), bus.WithMaxPayloadCap(int64(row.limit)))
 				harness := newListenerDeliveryHarnessOn(t, client)
 				d := withPublishRoute(t, harness.publishDeps(t))
 				useDispatchPrincipal(d, rigDispatchPrincipal)
@@ -326,9 +339,9 @@ func TestKeyedListenerAdmissionReservesCopiesForRoleForwardsAndMarkedSends(t *te
 					"payload": "p",
 				}
 				if route == "publish" {
-					body["topic"], body["dedupe_key"] = contracts.RoleTopicPrefix+role, strings.Repeat("c", 1_000)
+					body["topic"], body["dedupe_key"] = contracts.RoleTopicPrefix+role, strings.Repeat("c", row.key)
 				} else {
-					body["target_session"], body["role"], body["idempotency_key"] = holder, role, strings.Repeat("c", 1_000)
+					body["target_session"], body["role"], body["idempotency_key"] = holder, role, strings.Repeat("c", row.key)
 				}
 				callerKeyAccepted(t, callerKeyPost(t, d, route, body, callerKeyCredential{principal: rigDispatchPrincipal}), http.StatusOK, false)
 				subject := contracts.LegacyAgentSubject(holder)
@@ -336,18 +349,18 @@ func TestKeyedListenerAdmissionReservesCopiesForRoleForwardsAndMarkedSends(t *te
 				if err != nil {
 					t.Fatal(err)
 				}
-				room := 4096 - max(len(calibration.HeaderBlock), bus.RelayFrameHeaderBytes(subject)) - len(calibration.Data) + 1
+				room := row.limit - max(len(calibration.HeaderBlock)+row.free, bus.RelayFrameHeaderBytes(subject)) - len(calibration.Data) + 1
 				if room <= 0 {
 					t.Fatal("the calibration publication leaves no body room")
 				}
 				body["payload"] = strings.Repeat("p", room)
 				if route == "publish" {
-					body["dedupe_key"] = strings.Repeat("d", 1_000)
+					body["dedupe_key"] = strings.Repeat("d", row.key)
 				} else {
-					body["idempotency_key"] = strings.Repeat("d", 1_000)
+					body["idempotency_key"] = strings.Repeat("d", row.key)
 				}
 				answer := callerKeyPost(t, d, route, body, callerKeyCredential{principal: rigDispatchPrincipal})
-				if keyed {
+				if keyed && !row.copyFits {
 					if answer.Code != http.StatusRequestEntityTooLarge || !strings.Contains(answer.Body.String(), "too large") {
 						t.Fatalf("keyed %s admitted an uncopyable publication: %d %s", route, answer.Code, answer.Body)
 					}
@@ -468,10 +481,10 @@ func TestAdmissionMeasuresTheTakeoverCopyThatIsActuallyStored(t *testing.T) {
 func TestNoHolderAcceptanceReservesKeyedTakeoverRoom(t *testing.T) {
 	t.Parallel()
 	for _, keyed := range []bool{false, true} {
-		for _, route := range []string{"publish", "send"} {
-			name := "clear/" + route
+		for _, row := range admissionRows {
+			route, name := row.route, "clear/"+row.name
 			if keyed {
-				name = "keyed/" + route
+				name = "keyed/" + row.name
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -480,7 +493,7 @@ func TestNoHolderAcceptanceReservesKeyedTakeoverRoom(t *testing.T) {
 				if keyed {
 					env = keyedProofEnvironment(t)
 				}
-				client := setupPublishTestClientOn(t, uri, bus.WithEnvironment(env), bus.WithMaxPayloadCap(4096))
+				client := setupPublishTestClientOn(t, uri, bus.WithEnvironment(env), bus.WithMaxPayloadCap(int64(row.limit)))
 				harness := newListenerDeliveryHarnessOn(t, client)
 				d := withPublishRoute(t, harness.publishDeps(t))
 				useDispatchPrincipal(d, rigDispatchPrincipal)
@@ -490,9 +503,9 @@ func TestNoHolderAcceptanceReservesKeyedTakeoverRoom(t *testing.T) {
 					"source": "agent", "source_session": "ses_unheld_sender", "message": "wait for a holder", "payload": "p",
 				}
 				if route == "publish" {
-					body["topic"], body["dedupe_key"] = contracts.RoleTopicPrefix+role, strings.Repeat("c", 1_000)
+					body["topic"], body["dedupe_key"] = contracts.RoleTopicPrefix+role, strings.Repeat("c", row.key)
 				} else {
-					body["target_session"], body["role"], body["idempotency_key"] = target, role, strings.Repeat("c", 1_000)
+					body["target_session"], body["role"], body["idempotency_key"] = target, role, strings.Repeat("c", row.key)
 				}
 				first := callerKeyAccepted(t, callerKeyPost(t, d, route, body, callerKeyCredential{principal: rigDispatchPrincipal}), http.StatusAccepted, false)
 				if !first.Kept {
@@ -507,9 +520,9 @@ func TestNoHolderAcceptanceReservesKeyedTakeoverRoom(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				room := 4096 - len(raw.Data) - bus.MessageBytes(&natsgo.Msg{Header: raw.Header})
+				room := row.limit - row.free - len(raw.Data) - bus.MessageBytes(&natsgo.Msg{Header: raw.Header})
 				if route == "publish" {
-					room = 4096 - max(len(raw.Data)+bus.MessageBytes(&natsgo.Msg{Header: raw.Header}), len(raw.Data)+bus.RelayFrameHeaderBytes(contracts.RoleTopicPrefix+role))
+					room = row.limit - max(len(raw.Data)+bus.MessageBytes(&natsgo.Msg{Header: raw.Header}), len(raw.Data)+bus.RelayFrameHeaderBytes(contracts.RoleTopicPrefix+role))
 				}
 				if room <= 0 {
 					t.Fatal("the calibration keep leaves no payload room")
@@ -520,12 +533,12 @@ func TestNoHolderAcceptanceReservesKeyedTakeoverRoom(t *testing.T) {
 				}
 				body["payload"] = strings.Repeat("p", room)
 				if route == "publish" {
-					body["dedupe_key"] = strings.Repeat("d", 1_000)
+					body["dedupe_key"] = strings.Repeat("d", row.key)
 				} else {
-					body["idempotency_key"] = strings.Repeat("d", 1_000)
+					body["idempotency_key"] = strings.Repeat("d", row.key)
 				}
 				answer := callerKeyPost(t, d, route, body, callerKeyCredential{principal: rigDispatchPrincipal})
-				if keyed {
+				if keyed && !row.copyFits {
 					if answer.Code != http.StatusRequestEntityTooLarge || !strings.Contains(answer.Body.String(), "too large") {
 						t.Fatalf("no-holder %s accepted a predictably uncopyable keep: %d %s", route, answer.Code, answer.Body)
 					}

@@ -3,6 +3,7 @@ package bus
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestCompatibleWritersStoreKeptIdentityWithAndWithoutAKey(t *testing.T) {
@@ -258,7 +260,8 @@ func TestCompactKeptMetadataRejectsMalformedCoordinatesAndRetainsAttempts(t *tes
 
 func TestGeneralWindowAndStoredSendsDoNotReserveHypotheticalCopies(t *testing.T) {
 	t.Parallel()
-	_, uri := testnats.StartConfig(t, "max_payload: 4096\n", []string{"-js"}, true)
+	const limit = 96 << 10
+	_, uri := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", limit), []string{"-js"}, true)
 	client, err := ConnectOwningStream([]string{uri}, WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))))
 	if err != nil {
 		t.Fatal(err)
@@ -266,9 +269,9 @@ func TestGeneralWindowAndStoredSendsDoNotReserveHypotheticalCopies(t *testing.T)
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
 	const subject, role = "notifications.agent.ses_accepted_mail", "accepted-mail"
-	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "accepted"}, subject, strings.Repeat("k", 1_000))
+	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "accepted"}, subject, strings.Repeat("k", 30_000))
 	item.Role = role
-	sizeEnvelopeJSON(t, &item, 4096-max(MessageBytes(&nats.Msg{Header: withMsgID(windowHeader(), physicalMessageID(storageIDPrefix+strings.Repeat("a", 64)))}), RelayFrameHeaderBytes(subject)))
+	sizeEnvelopeJSON(t, &item, limit-native.OriginHeaderRoomBytes-max(MessageBytes(&nats.Msg{Header: withMsgID(windowHeader(), physicalMessageID(storageIDPrefix+strings.Repeat("a", 64)))}), RelayFrameHeaderBytes(subject)))
 	copy := item
 	copy.DedupeKey = TakenFrameDedupeKey(item.DedupeKey, item.Source, ^uint64(0))
 	identity := &KeptCopyIdentity{Key: item.DedupeKey, Role: role, Frame: ^uint64(0), Attempt: 1}

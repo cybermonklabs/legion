@@ -6,7 +6,7 @@ Use the Envoy plugin's `dispatch` tool for reads and writes as this session. Use
 
 Use the `legion` tool from the Legion server for role operations. Use its `handoff_complete` operation when your role calls for a completion, with the report the task requests. A completed Codex turn leaves the assignment open until that operation succeeds.
 
-When the assignment gives a `legion working-copy` command, call `prepare_working_copy` on the `legion` tool. If it succeeds, use the returned workspace as your working directory.
+When the assignment gives a `working-copy` command, call `prepare_working_copy` on the `legion` tool. If it succeeds, use the returned workspace as your working directory.
 Copy `--from` as `from` or the paired `--base` and `--merged-head` as `base` and `merged_head` when the command includes them.
 If preparation fails, follow step 2 under “Before your turn's first commit” in “In an issue's pod”.
 

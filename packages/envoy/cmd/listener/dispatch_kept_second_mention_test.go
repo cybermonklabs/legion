@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -48,7 +50,7 @@ func outboxFailedRoleComment(
 			t.Fatalf("create the failed attempt of %s: %v", target, err)
 		}
 		mentions = append(mentions, model.Mention{Target: target, Delivery: "steer", SessionID: new(sessionID)})
-		keys = append(keys, contracts.AgentSendDedupeKey(sessionID, model.CommentMentionIdempotencyKey(commentID, target, "steer")))
+		keys = append(keys, contracts.AgentSendDedupeKey(sessionID, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1)))
 	}
 	event := outboxEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
@@ -140,5 +142,46 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 	}
 	if _, ok := keys[firstKey]; ok || len(keys) != 1 {
 		t.Fatalf("%s's host was handed the comment under %v, want its own mention's key %q alone", second, keys, secondKey)
+	}
+}
+
+// TestAKeptCopyPassesItsMentionStoredLate holds a role's kept copy whose holder has the comment already,
+// from a mention that the stream stored an hour after the comment was written. The mention went to the
+// session itself, so nothing can have withdrawn it.
+func TestAKeptCopyPassesItsMentionStoredLate(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	const role, holder = "kept-late-mention", "ses_kept_late_mention"
+	agent := contracts.LegacyAgentSubject(holder)
+	kept, next := outboxCopy(role, "", "a comment that mentions the holder"), outboxCopy(role, "", "the role's next message")
+	mention := kept
+	mention.EventID, mention.Topic, mention.DedupeKey = id.New(), agent, contracts.AgentSendDedupeKey(holder, "comment:steer")
+	mention.PayloadSummary, mention.IssuedAt = "the mention", time.Now().Add(-2*lateFrameAge).UnixMilli()
+	if err := rig.client().PublishStoredAs(rig.ctx, agent, mention, bus.StoredMsgID(mention)); err != nil {
+		t.Fatal(err)
+	}
+	kept.MentionDedupeKeys = map[string]string{holder: mention.DedupeKey}
+	rig.claim(rig.listeners[0], holder, role, liveRoleActEntry)
+	rig.settle(role)
+	rig.keep(role, kept)
+	last := rig.keep(role, next)
+
+	lane := keptLane{role: role}
+	head, err := readKeptLaneHead(rig.ctx, rig.client(), lane)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := walkKeptRole(rig.ctx, rig.listeners[0].cfg, lane, holder, liveRoleActEntry, head, rig.now, reportsInline); err != nil {
+		t.Errorf("the drain stopped at the comment that its holder has: %v", err)
+	}
+	var got []string
+	for _, item := range rig.envelopesOn(agent) {
+		got = append(got, item.PayloadSummary)
+	}
+	if want := []string{mention.PayloadSummary, next.PayloadSummary}; !slices.Equal(got, want) {
+		t.Errorf("%s's subject holds %q, want %q", holder, got, want)
+	}
+	if copies, cursor := len(rig.laneCopies(role)), rig.cursor(role); copies != 2 || cursor.Kept != last.sequence {
+		t.Errorf("the role's lane holds %d copies with its cursor at %d, want the 2 kept with the cursor at %d", copies, cursor.Kept, last.sequence)
 	}
 }

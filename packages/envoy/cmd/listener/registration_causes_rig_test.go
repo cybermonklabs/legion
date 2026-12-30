@@ -133,7 +133,7 @@ func (h *causeHook) call(sessionID string) {
 type causeHooks struct {
 	afterStoredRowRead, afterFilterUpdate, beforeRepairPlan, afterRepairPlan causeHook
 	beforeConsumerDelete, beforeDeleteRepair, afterDeleteRepairFence         causeHook
-	beforeNextPull, afterRunDropped                                          causeHook
+	beforeNextPull, beforeRelayPass, afterRunDropped                         causeHook
 }
 
 type causeRigConfig struct {
@@ -268,6 +268,7 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	known := openKnownSessionsOn(t, client.Conn, time.Now, cfg.knownOptions...)
 	consumers.deps.known = known
 	relay := relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil)
+	relay.relays.beforeOwnershipDrain = func() { hooks.beforeRelayPass.call("") }
 	relay.relays.beforeGapSettle = func(sessionID string, _ relayCancelReason, _ uint64) { hooks.afterRunDropped.call(sessionID) }
 	if cfg.relayClock != nil {
 		relay.relays.clock = cfg.relayClock
@@ -328,6 +329,8 @@ type causeCase struct {
 	a        *causeRig
 	wire     *causeWire
 	lastFrom int
+	heldPull func()
+	heldLoop func()
 }
 
 func newCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
@@ -347,6 +350,22 @@ func (c *causeCase) second(t *testing.T, cfg causeRigConfig) *causeRig {
 	b := newCauseRig(t, c.url, false, cfg)
 	wireSessionRewrites(t, b)
 	return b
+}
+
+func (c *causeCase) trustClock() *clocktest.Fake {
+	moment := clocktest.New(time.Now())
+	delivery := c.a.deps.consumers
+	delivery.clock = clocktest.WithNow(delivery.clock, moment.Now)
+	return moment
+}
+
+func (c *causeCase) handOver(t *testing.T, s *causeSession, next *causeRig) {
+	t.Helper()
+	testwait.Returns(t, "the first listener's session relays to stop", func() { c.a.relays.stop(testwait.Context(t)) })
+	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
+	next.relays.setOwned(true)
+	c.wire.awaitPull(t, s.consumer, from)
+	c.a = next
 }
 
 func (c *causeCase) register(t *testing.T, s *causeSession, what string, want causeWant) subscribeAnswer {
@@ -437,8 +456,37 @@ func (c *causeCase) fullThenUnchanged(t *testing.T, s *causeSession, cause strin
 func (c *causeCase) fullThenUnchangedAfterRestart(t *testing.T, s *causeSession, cause string) {
 	t.Helper()
 	c.register(t, s, "the registration after "+cause, wantFullPath)
+	c.resumeRelayLoop()
 	c.wire.awaitPull(t, s.consumer, c.lastFrom)
 	c.register(t, s, "the heartbeat after the full registration that followed "+cause, wantUnchangedPath)
+}
+
+func (c *causeCase) holdRelayLoop(t *testing.T) {
+	t.Helper()
+	reached, held, bound := make(chan struct{}, 1), make(chan struct{}), testwait.Context(t)
+	c.a.hooks.beforeRelayPass.set(func(string) {
+		select {
+		case reached <- struct{}{}:
+		default:
+		}
+		select {
+		case <-held:
+		case <-bound.Done():
+		}
+	})
+	c.heldLoop = sync.OnceFunc(func() {
+		c.a.hooks.beforeRelayPass.set(nil)
+		close(held)
+	})
+	t.Cleanup(c.heldLoop)
+	c.a.relays.enqueue("ses_cause_loop_wake_"+id.New(), relayCheck, 0, relayConsumerFloor{})
+	testwait.Receive(t, "A's relay loop to hold before its next pass", reached)
+}
+
+func (c *causeCase) resumeRelayLoop() {
+	if c.heldLoop != nil {
+		c.heldLoop()
+	}
 }
 
 func (c *causeCase) holdBetweenPulls(t *testing.T, s *causeSession) (release func()) {
@@ -458,6 +506,7 @@ func (c *causeCase) holdBetweenPulls(t *testing.T, s *causeSession) (release fun
 		}
 	})
 	release = func() { released.Do(func() { close(held) }) }
+	c.heldPull = release
 	t.Cleanup(func() {
 		c.a.hooks.beforeNextPull.set(nil)
 		release()

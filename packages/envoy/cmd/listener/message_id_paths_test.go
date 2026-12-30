@@ -297,25 +297,31 @@ func TestARealKeylessListenerExpiryMakesTheKeyedOutboxKeepTheEventAgain(t *testi
 
 func TestTheActualDispatchQueueAndKeyedListenerShareADirectSendSequence(t *testing.T) {
 	t.Parallel()
-	warm, cold, sessionClock := stillRouteListeners(t)
-	rig := &dispatchRig{
-		warm: warm, cold: cold, sessionClock: sessionClock,
-		database: migratedDispatchDatabase(t), deliveryLog: startListenerDelivery(t, warm),
-		clock: clocktest.New(time.Now()),
-	}
-	uri := testnats.URL(t)
+	listener := newListenerRig(t, nil)
+	uri := listener.nats
 	publisher := keyedReaderWriter(t, uri)
-	routes := http.NewServeMux()
-	registerV1Routes(routes, rig.cold, rigMachineID, rig.cold.delivery.logger)
-	listener, token := dispatchsListener(t, rig.cold, routes)
-	server := httptest.NewServer(listener)
+	server := httptest.NewServer(listener.listener)
 	t.Cleanup(server.Close)
-	rig.dispatch = queueingDispatchMux(t, rig.database, server.URL, publisher, rig.clock, func(input *dispatchapi.DepsInput) {
-		presentAccountToken(input, token)
-		input.ListenerTakeoverWindow = rigTakeoverWindow
+	rig := &dispatchRig{warm: listener.warm, database: migratedDispatchDatabase(t), clock: clocktest.New(time.Now())}
+	dispatch, broker, background := dispatchMux(t, rig.database, server.URL, publisher, rig.clock, func(input *dispatchapi.DepsInput) {
+		presentAccountToken(input, accountTokenFile(t, listener.token))
+		input.ListenerTakeoverWindow = time.Millisecond
 	})
+	rig.dispatch = dispatch
+	relayIntentsBeside(t, rig.database, broker, background)
 	const target, text = "ses_keyed_actual_queue", "the actual queue and listener share one direct publication"
-	created := rig.asHumanMovingClock(t, http.MethodPost, "/api/v1/agents/"+target+"/messages", map[string]any{"body": text, "delivery": rigDeliveryMode})
+	const deliveryMode = "steer"
+	answered := serveOnItsOwn(rig.dispatch, dispatchRequest(t, http.MethodPost, "/api/v1/agents/"+target+"/messages",
+		map[string]any{"body": text, "delivery": deliveryMode}, rigUserHeader, rigHuman).WithContext(t.Context()))
+	var created *httptest.ResponseRecorder
+	testwait.Until(t, "Dispatch's answer to the direct message, its clock moved past each bound that it waits out", func() (string, bool) {
+		select {
+		case created = <-answered:
+			return "Dispatch answered", true
+		default:
+			return rig.step(), false
+		}
+	})
 	requireStatus(t, created, http.StatusCreated, "the actual Dispatch direct message")
 	message := decodeRigBody[rigMessage](t, created)
 	attempt := rig.awaitTry(t, "the actual queue fallback to settle", messageTry, settled, message.ID)
@@ -331,7 +337,7 @@ func TestTheActualDispatchQueueAndKeyedListenerShareADirectSendSequence(t *testi
 	if err := json.Unmarshal(stored.Data, &queued); err != nil {
 		t.Fatal(err)
 	}
-	registered := rig.registerSession(t, target, "Receiver of the actual queued message")
+	registered := listener.registerSession(t, target, "Receiver of the actual queued message")
 	var delivered contracts.Envelope
 	if frame := registered.awaitFrame(t); json.Unmarshal([]byte(frame), &delivered) != nil || delivered.EventID != queued.EventID || delivered.DedupeKey != queued.DedupeKey {
 		t.Fatalf("the real keyless relay did not deliver the queued protocol identity: %s", frame)
@@ -342,7 +348,7 @@ func TestTheActualDispatchQueueAndKeyedListenerShareADirectSendSequence(t *testi
 	useDispatchPrincipal(d, rigDispatchPrincipal)
 	payload := queued.Payload
 	request := listenerwire.SendRequest{TargetSession: target, MessageBody: listenerwire.MessageBody{
-		Source: "dispatch", Message: queued.PayloadSummary, Payload: &payload, IdempotencyKey: message.ID + ":" + rigDeliveryMode,
+		Source: "dispatch", Message: queued.PayloadSummary, Payload: &payload, IdempotencyKey: message.ID + ":" + deliveryMode,
 	}}
 	for range 2 {
 		answer := callerKeyAccepted(t, callerKeyPost(t, d, "send", request, callerKeyCredential{principal: rigDispatchPrincipal}), http.StatusOK, true)

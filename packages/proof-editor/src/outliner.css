@@ -2,15 +2,14 @@
   --proof-outline-size: 24px;
   --proof-outline-height: 24px;
   position: fixed;
-  z-index: 190;
+  z-index: var(--layer-popup);
   display: flex;
   width: var(--proof-outline-size);
   transform: translate(-100%, -50%);
   user-select: none;
 }
 
-.proof-outline-controls[hidden],
-.proof-outline-controls button[hidden] {
+.proof-outline-controls[hidden] {
   display: none;
 }
 
@@ -19,36 +18,7 @@
   min-width: var(--proof-outline-size);
   height: var(--proof-outline-height);
   min-height: var(--proof-outline-height);
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--blockquote-color, #666);
   line-height: var(--proof-outline-height);
-  cursor: pointer;
-}
-
-.proof-outline-controls button:hover,
-.proof-outline-controls button:focus-visible {
-  background: var(--code-bg, #f5f5f5);
-  outline: 2px solid currentColor;
-  outline-offset: -2px;
-}
-
-.proof-outline-controls button[draggable="true"] {
-  cursor: grab;
-}
-
-.proof-outline-controls button::before {
-  content: "⠿";
-}
-
-.proof-outline-controls button[aria-expanded]::before {
-  content: "▾";
-}
-
-.proof-outline-controls button[aria-expanded="false"]::before {
-  content: "▸";
 }
 
 /* A floating selection bar must not intercept a block's native drop target. */
@@ -66,9 +36,9 @@
 
 .proof-outline-drop-line {
   position: fixed;
-  z-index: 1000;
+  z-index: var(--layer-popup);
   height: 2px;
-  background: #2563eb;
+  background: var(--color-page-question);
   pointer-events: none;
 }
 
