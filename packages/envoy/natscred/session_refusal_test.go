@@ -468,7 +468,7 @@ func TestARefusedTokenToTryAgainIsAskedForNoSoonerThanEachHalfMinute(t *testing.
 	handlers.awaitConnected(t, "the admission by the token without the problem", 1)
 }
 
-func TestAnAskThatFailedAfterARefusalIsMadeAgainNoSoonerThanAHalfMinuteLater(t *testing.T) {
+func TestAFailedAskAfterARefusalPresentsTheKeptTokenAndAsksAgainAtTheEndOfTheRetryWait(t *testing.T) {
 	hub := newSessionHub(t, tradeAnswer{status: http.StatusOK}, tradeAnswer{status: http.StatusInternalServerError})
 	hub.admit("tok-3")
 	handlers := hostsHandlers(t)
@@ -477,12 +477,14 @@ func TestAnAskThatFailedAfterARefusalIsMadeAgainNoSoonerThanAHalfMinuteLater(t *
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
 	handlers.awaitFailed(t, 8)
-	hub.clock.Advance(29 * time.Second)
+	hub.clock.Advance(14 * time.Second)
 	handlers.awaitFailed(t, 5)
-	require.Len(t, hub.asked(), 2, "a redial repeated the ask that failed inside the half minute")
-	require.Equal(t, []string{"tok-1", "tok-1"}, hub.seen(), "the dropped token was presented again")
+	require.Len(t, hub.asked(), 2, "a redial repeated the ask that failed inside the retry wait")
+	require.Empty(t, slices.DeleteFunc(hub.seen(), func(token string) bool { return token == "tok-1" }),
+		"a dial after the failed ask presented another token than the kept one")
+	require.GreaterOrEqual(t, hub.times("tok-1"), 13, "the dials after the failed ask presented no token: the drop discarded the live token")
 	hub.clock.Advance(time.Second)
-	handlers.awaitConnected(t, "the admission by the token of the ask after the failed one", 1)
+	handlers.awaitConnected(t, "the admission by the token of the ask at the end of the retry wait", 1)
 	require.Len(t, hub.asked(), 3)
 }
 
