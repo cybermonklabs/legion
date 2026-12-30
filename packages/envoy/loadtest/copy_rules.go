@@ -3246,7 +3246,7 @@ var copyRules = map[string]copyTableRule{
 		Why:   "each issue's number of runs, which the trigger of workflow_step_order keeps; written again with it (settleNewerTables)",
 	},
 	"workflow_step_fill": {
-		Table:    copyRuleGlobal,
+		Table:    copyRuleOmit,
 		UUIDCols: []string{"after_id"},
 		Why: "the one progress row of the workflow step order's fill, which only its migration inserts and the server reads at boot; kept as the clone holds it, since a fill that goes on " +
 			"finds each later run in its order already and changes no row",
