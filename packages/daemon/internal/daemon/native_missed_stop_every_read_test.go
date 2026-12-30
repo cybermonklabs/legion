@@ -22,8 +22,9 @@ import (
 // of another project's stop on it, which the worker never received (R45: the first successful read
 // of the issue takes what it missed). The lifecycle branch must not skip the read of the log after
 // the record's cursor: the notice stops the run at its own sequence, with the source's receipt.
-//   - a running root whose lifecycle event changes no work (a session's backlog that Dispatch does not
-//     attribute to the controller), then the notice;
+//   - a running root whose lifecycle event changes no work (a session's move of the root to todo: a
+//     session clears only its own stop of a child (R35), so its todo resumes no root, while a
+//     session's park would stop the root at its own event (R36)), then the notice;
 //   - a running root whose notice comes before its controller's backlog, read at that backlog: the
 //     notice is taken before the backlog moves the record's cursor past it;
 //   - a child a person parked and moved back to todo, read at that todo, then the notice.
@@ -71,11 +72,11 @@ func TestANativeReadOnAnotherBranchStillTakesTheStopNoticeItsCursorPasses(t *tes
 			return rows
 		}
 		running := nativeStatusMove(root, 1, person, "in_progress", map[string]any{"changed": []string{"title"}})
-		park := nativeStatusMove(root, 2, dispatch.Actor{Kind: "session", ID: "ses-other"}, "backlog", nil)
-		snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "backlog", Revision: 3}
+		todo := nativeStatusMove(root, 2, dispatch.Actor{Kind: "session", ID: "ses-other"}, "todo", nil)
+		snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: 3}
 		board := &nativeRecoveryBoard{
-			nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{1002: park, 1003: notice(root, 3)}},
-			log:             map[string][]json.RawMessage{root: {running, park, notice(root, 3)}},
+			nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{1002: todo, 1003: notice(root, 3)}},
+			log:             map[string][]json.RawMessage{root: {running, todo, notice(root, 3)}},
 			snapshot:        &snapshot,
 		}
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
@@ -84,7 +85,7 @@ func TestANativeReadOnAnotherBranchStillTakesTheStopNoticeItsCursorPasses(t *tes
 		before := ends()
 
 		if err := queue.reconcile(ctx, nativeLifecycleHint(root, 2)); err != nil {
-			t.Fatalf("the worker's read of the session's backlog at 2: %v", err)
+			t.Fatalf("the worker's read of the session's todo at 2: %v", err)
 		}
 		if got := readIssue(t, pool, root); got.StoppedBy != source || record.InWorkflow(*got) || receipt(t, pool, records, root) != bySeq || ends() == before {
 			t.Fatalf("%s after the read of its lifecycle event at 2, while Dispatch shows %s's notice at 3, stands at %s/%s, stopped by %q, receipt %d, end rows %d (were %d); want it stopped by %s at %d and its session ended",
