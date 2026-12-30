@@ -490,13 +490,14 @@ export function IssueTree({
   useEffect(() => {
     if (request === undefined || !takeRequest(request)) return;
     if (request.focusBranch && request.id !== undefined) {
+      readerZoom.current = { addressKey };
       setZoom(request.id);
       setWanted({ id: request.id });
       return;
     }
     setZoom(undefined);
     if (request.id !== undefined) goToNode(request.id);
-  }, [goToNode, request, takeRequest]);
+  }, [addressKey, goToNode, request, takeRequest]);
 
   const firstChild = useMemo(
     () => pathToTarget(root, { id: root.id, kind: "children" })?.at(-1)?.id,

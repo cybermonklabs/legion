@@ -25,7 +25,6 @@ import {
   MarginComposerSlot,
   MarginKeptDrafts,
 } from "./CommentsTab";
-import { marginReplySendKey } from "./margin-context";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
 import type { PinnedAsksStatus } from "./useAnsweredAsks";
@@ -40,8 +39,8 @@ import type {
   MarkPlacement,
   PinnedConversationCard,
   Thread,
-  ThreadComment,
 } from "./useMarginItems";
+import type { MarginReply } from "./useMarginReply";
 
 type MarginDialog = "review" | "thread";
 
@@ -73,7 +72,6 @@ export interface MarginSheetModel {
     commentsPending: boolean;
     decisions: readonly DecisionMarginItem[];
     historicalAsks: Ask[];
-    heldRepliesByThread?: ReadonlyMap<string, ThreadComment>;
     marginRef: RefObject<HTMLElement | null>;
     isClosed: boolean;
     issueError: boolean;
@@ -109,14 +107,14 @@ export interface MarginSheetModel {
     routeMarkedItemId: string | undefined;
     selectedItemId: string | undefined;
     showResolved: boolean;
-    showingHeldReply?: boolean;
   };
+  recoveredReply?: boolean;
   sheet: {
     closedByReader: (dialog: MarginDialog) => boolean;
     closeThread: () => void;
     expanded: boolean;
+    reply: MarginReply | undefined;
     replySending: boolean;
-    replyTarget?: ThreadComment | undefined;
     thread: Thread | undefined;
     toggle: (expanded?: boolean) => void;
   };
@@ -157,7 +155,6 @@ export function MarginSheet({
       commentsFetching,
       commentsPending,
       decisions,
-      heldRepliesByThread,
       historicalAsks,
       marginRef,
       isClosed,
@@ -355,7 +352,7 @@ export function MarginSheet({
           className={sheet.expanded ? "px-4 pb-4 xl:px-0 xl:pb-0" : "hidden xl:block"}
           drawer={drawer}
           hidden={covered}
-          showingHeldReply={selection.showingHeldReply === true}
+          recoveredReply={model.recoveredReply === true}
         >
           {covered ? null : (
             <>
@@ -479,7 +476,6 @@ export function MarginSheet({
               editingCommentId={selection.editingCommentId}
               savingCommentEditId={selection.savingCommentEditId}
               onEditingChange={actions.onEditingChange}
-              heldRepliesByThread={heldRepliesByThread}
               historicalAsks={historicalAsks}
               hoveredItemId={selection.hoveredItemId}
               hoveredMarkId={selection.hoveredMarkId}
@@ -493,7 +489,10 @@ export function MarginSheet({
               onRetryAction={actions.onRetryAction}
               onRetryAnsweredAsk={actions.onRetryAnsweredAsk}
               onRetryComments={actions.onRetryComments}
-              onSelectCard={onSelectCard}
+              onSelectCard={(id, blockId) => {
+                threadCard.pressed(id);
+                onSelectCard(id, blockId);
+              }}
               onToggleResolved={actions.onToggleResolved}
               onToggleThread={(key) => {
                 threadCard.pressed(key);
@@ -550,8 +549,7 @@ export function MarginSheet({
                 onToggle={sheet.closeThread}
                 owner={owner}
                 pendingAction={pendingActionIds.has(phoneThread.key)}
-                replyMutationKey={marginReplySendKey(sheet.replyTarget?.id ?? phoneThread.key)}
-                replyTarget={sheet.replyTarget}
+                reply={sheet.reply}
                 thread={phoneThread}
                 viewerLogin={viewerLogin}
               />
@@ -568,13 +566,13 @@ function SheetBody({
   className,
   drawer,
   hidden,
-  showingHeldReply,
+  recoveredReply,
 }: {
   children: ReactNode;
   className: string;
   drawer: boolean;
   hidden: boolean;
-  showingHeldReply: boolean;
+  recoveredReply: boolean;
 }): ReactNode {
   const fill = useMarginSlotFill();
   if (!drawer) {
@@ -584,5 +582,5 @@ function SheetBody({
       </div>
     );
   }
-  return fill === undefined ? null : <div hidden={hidden}>{fill(children, showingHeldReply)}</div>;
+  return fill === undefined ? null : <div hidden={hidden}>{fill(children, recoveredReply)}</div>;
 }

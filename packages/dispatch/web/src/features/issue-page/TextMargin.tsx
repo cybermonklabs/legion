@@ -13,19 +13,14 @@ import {
 import { issueCommentsKey, whoAmIQuery } from "../../api/queries";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import {
-  heldMarginReply,
-  marginReplySendKey,
-  useMarginHeldReplyIds,
-} from "../margin/margin-context";
+import { useMarginHeldReplyIds } from "../margin/margin-context";
 import { ThreadCard } from "../margin/ThreadCard";
 import {
   type MarginOwner,
-  type ThreadComment,
   useMarginCommentActions,
   useMarginCommentEdit,
 } from "../margin/useMarginItems";
-import { postDeletion } from "../refs/post-marks";
+import { useMarginReply } from "../margin/useMarginReply";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { quoteInto } from "../threads/quote-reply";
 import type { AddressedTextThread } from "./text-comment-landing";
@@ -110,41 +105,39 @@ export function TextMargin({
   const [editing, setEditing] = useState<string>();
   const { onEdit, savingCommentEditId } = useMarginCommentEdit(actions.editComment);
   const keep = useContext(KeepTextMargin);
-  const held = heldMarginReply(thread, useMarginHeldReplyIds());
-  const [replyOpenByReader, setReplyOpen] = useState<boolean>();
-  const replyOpen = replyOpenByReader ?? (held !== undefined && postDeletion(held) === null);
-  const [replyTo, setReplyTo] = useState<{ address: string; post: ThreadComment | undefined }>();
-  const addressedReply = thread.replies.find(
-    (reply) => reply.id === named && postDeletion(reply) === null
-  );
-  const selected =
-    replyTo !== undefined && (replyOpen || replyTo.address === named)
-      ? replyTo.post
-      : (held ?? addressedReply);
-  const replyTarget = thread.replies.find((reply) => reply.id === selected?.id) ?? selected;
-  const replyMutationKey = marginReplySendKey(replyTarget?.id ?? thread.key);
-  const openReply = () => {
-    const focused = window.document.activeElement?.getAttribute("data-issue-comment-result");
-    const focusedReply = thread.replies.find((reply) => reply.id === focused);
-    const target = focused === thread.key ? undefined : (focusedReply ?? replyTarget);
-    if (target !== undefined && postDeletion(target) !== null) return undefined;
-    setReplyTo({ address: named, post: target });
-    setReplyOpen(true);
-    return marginReplySendKey(target?.id ?? thread.key);
-  };
-  const toggleReply = () => {
-    if (replyOpen) {
-      setReplyTo({ address: named, post: replyTarget });
-      setReplyOpen(false);
-    } else {
-      openReply();
+  const held = useMarginHeldReplyIds();
+  const reply = useMarginReply(thread, { expanded: true, held, named });
+  const openReply = (mentionAgent: boolean) => {
+    const active = window.document.activeElement;
+    const editorPost = active
+      ?.closest("[data-thread-reply-editor]")
+      ?.getAttribute("data-thread-reply-editor");
+    const focusedPost = active?.matches("[data-thread-reply]")
+      ? undefined
+      : active?.closest("[data-issue-comment-result]")?.getAttribute("data-issue-comment-result");
+    const target = editorPost ?? focusedPost ?? named;
+    if (reply.isOpen && reply.post?.id === target) {
+      const field = active
+        ?.closest("[data-text-margin]")
+        ?.querySelector<HTMLTextAreaElement>("[data-thread-reply-editor] textarea:not(:disabled)");
+      if (
+        mentionAgent &&
+        (reply.post.author.kind === "session" || (reply.post.mentions?.length ?? 0) > 0) &&
+        reply.mentionAgent !== true &&
+        field?.value === ""
+      ) {
+        return reply.open(target, { mentionAgent });
+      }
+      field?.focus();
+      return reply.mutationKey;
     }
+    return reply.open(target, { mentionAgent });
   };
   const quoteReply = (blocks: readonly string[]) => {
-    const key = replyOpen ? replyMutationKey : openReply();
+    const key = reply.isOpen ? reply.mutationKey : openReply(false);
     if (key !== undefined) quoteInto(key, blocks);
   };
-  const editorOpen = replyOpen || editing !== undefined;
+  const editorOpen = reply.isOpen || editing !== undefined;
   useLayoutEffect(() => {
     if (!editorOpen) return;
     keep(landing);
@@ -172,15 +165,14 @@ export function TextMargin({
         onAction={(id, kind) => actions.mutateItem({ id, kind })}
         onEdit={onEdit}
         onEditingChange={setEditing}
+        onOpenReply={() => openReply(true)}
         onQuoteReply={quoteReply}
         onRetryAction={actions.retryItem}
-        onToggle={toggleReply}
+        onToggle={reply.close}
         owner={owner}
         pendingAction={actions.pendingActionIds.has(thread.key)}
         pulseOrphanBlock={false}
-        replyMutationKey={replyMutationKey}
-        replyOpen={replyOpen}
-        replyTarget={replyTarget}
+        reply={reply}
         savingCommentEditId={savingCommentEditId}
         thread={thread}
         viewerLogin={viewerLogin}

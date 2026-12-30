@@ -413,7 +413,17 @@ test("Resolve is held while a write on its card is out: it keeps the focus, says
 test("an expanded text thread can keep its posts visible with Reply closed", async () => {
   const user = userEvent.setup();
   const onToggle = jest.fn();
-  const view = renderCard(undefined, { onToggle, replyOpen: false });
+  const view = renderCard(undefined, {
+    onToggle,
+    reply: {
+      close: () => {},
+      focus: false,
+      isOpen: false,
+      mutationKey: undefined,
+      open: () => undefined,
+      post: undefined,
+    },
+  });
   try {
     expect(screen.getByText("Root comment")).toBeVisible();
     expect(screen.getByText("First reply")).toBeVisible();

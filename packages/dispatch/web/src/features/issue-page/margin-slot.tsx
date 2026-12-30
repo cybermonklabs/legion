@@ -11,7 +11,7 @@ import {
 
 import { useFollowing } from "./slots/following";
 
-export type MarginFill = (content: ReactNode, showingHeldReply: boolean) => ReactNode;
+export type MarginFill = (content: ReactNode, recoveredReply: boolean) => ReactNode;
 
 const MarginFillContext = createContext<MarginFill | undefined>(undefined);
 

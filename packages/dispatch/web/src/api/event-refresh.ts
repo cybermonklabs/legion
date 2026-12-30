@@ -1465,9 +1465,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       });
       targets.push({
         queryKey: ["comment"],
-        when: (data, query) =>
-          query.meta?.positionArtifactId === artifactId ||
-          field(field(field(data, "comment"), "anchor"), "artifact_id") === artifactId,
+        when: (_data, query) => query.meta?.positionArtifactId === artifactId,
       });
       targets.push({ queryKey: ["decisions", key] });
     } else {

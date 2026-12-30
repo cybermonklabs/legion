@@ -4,17 +4,17 @@ import { type ReactNode, useMemo } from "react";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { useCardStack } from "./card-stack";
-import { marginReplySendKey } from "./margin-context";
-import { ThreadCard } from "./ThreadCard";
+import { useMarginHeldReplyIds } from "./margin-context";
+import { ThreadCard, type ThreadCardProps } from "./ThreadCard";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import {
   type MarginItemAction,
   type MarginOwner,
   type MarkPlacement,
   type Thread,
-  type ThreadComment,
   threadMarkId,
 } from "./useMarginItems";
+import { useMarginReply } from "./useMarginReply";
 
 interface ThreadListProps {
   actionFailures: ReadonlyMap<string, CommentActionFailure>;
@@ -23,7 +23,6 @@ interface ThreadListProps {
   editingCommentId: string | undefined;
   savingCommentEditId: string | undefined;
   onEditingChange(id: string | undefined): void;
-  heldRepliesByThread?: ReadonlyMap<string, ThreadComment>;
   hoveredItemId: string | undefined;
   hoveredMarkId: string | undefined;
   isClosed: boolean;
@@ -84,6 +83,18 @@ function anchorElementFor(thread: Thread): HTMLElement | null {
 
 const threadKey = (thread: Thread): string => thread.key;
 
+function ListedThreadCard({
+  held,
+  ...props
+}: ThreadCardProps & { readonly held: ReadonlySet<string> }): ReactNode {
+  const reply = useMarginReply(props.thread, { expanded: props.expanded, held });
+  const toggle = () => {
+    if (!props.expanded && reply.post !== undefined) reply.open(reply.post.id);
+    props.onToggle();
+  };
+  return <ThreadCard {...props} onToggle={toggle} reply={reply} />;
+}
+
 export function ThreadList({
   actionFailures,
   artifactSlug,
@@ -91,7 +102,6 @@ export function ThreadList({
   editingCommentId,
   savingCommentEditId,
   onEditingChange,
-  heldRepliesByThread,
   hoveredItemId,
   hoveredMarkId,
   isClosed,
@@ -112,6 +122,7 @@ export function ThreadList({
   threads,
   viewerLogin,
 }: ThreadListProps): ReactNode {
+  const held = useMarginHeldReplyIds();
   const { anchored, discussion } = useMemo(
     () => ({
       anchored: threads.filter((thread) => isAnchoredThread(thread)),
@@ -128,11 +139,12 @@ export function ThreadList({
   );
 
   const card = (thread: Thread, composerClassName?: string) => (
-    <ThreadCard
+    <ListedThreadCard
       actionFailure={actionFailures.get(thread.key)}
       artifactSlug={artifactSlug}
       composerClassName={composerClassName}
       expanded={expandedThreadKey === thread.key}
+      held={held}
       editingCommentId={editingCommentId}
       savingCommentEditId={savingCommentEditId}
       onEditingChange={onEditingChange}
@@ -147,8 +159,6 @@ export function ThreadList({
       owner={owner}
       selected={selectedItemId === thread.key}
       pendingAction={pendingActionIds.has(thread.key)}
-      replyMutationKey={marginReplySendKey(heldRepliesByThread?.get(thread.key)?.id ?? thread.key)}
-      replyTarget={heldRepliesByThread?.get(thread.key)}
       thread={thread}
       viewerLogin={viewerLogin}
     />
