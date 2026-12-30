@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -120,6 +122,44 @@ func TestAProtectedProjectRefusesEachUnauthorizedStopAndKeepsEachLawfulOne(t *te
 	})
 	p.step("withheld-controller-park-keeps-its-authority-at-commitment", func(t *testing.T) { p.withheldControllerPark(t, managed, controlled) })
 	p.step("a-stopped-root-resumes-only-on-a-persons-todo", func(t *testing.T) { p.rootResume(t, managed) })
+	t.Logf("wall time %s", time.Since(began))
+}
+
+// TestOnlyTheCurrentControllersParkKeepsAVerifyingChildStopped compares two parks of a child in
+// verification, each in a fresh one-tree project: the current controller's park where both of
+// Dispatch's gates are on, and an ordinary session's park, which Dispatch accepts only where both
+// gates are off. The idle rig cannot reach verification through a real merge, so each trial writes the
+// child's daemon record into verifying with a pending close-wait check, as the checker-wait test does
+// on its live rig. That record is the only seeded state: each park is a real write to Dispatch under
+// the writer's own proven session. The controller's park keeps the verification, stopped and with its
+// wait; the ordinary session's park ends it.
+func TestOnlyTheCurrentControllersParkKeepsAVerifyingChildStopped(t *testing.T) {
+	t.Parallel()
+	began := time.Now()
+	t.Run("the-current-controllers-park-in-a-protected-project", func(t *testing.T) {
+		p := newProtectedParkRig(t, "verifying")
+		tree := p.trees[0]
+		p.gates(t, tree)
+		p.controller(t, protectedParkControllerA)
+		kept, entered := p.verifyingPark(t, tree, "the current controller "+protectedParkControllerA, protectedParkControllerA, "controller")
+		if kept.Phase != phase.Verifying || kept.Status != "backlog" || !record.VerificationParked(kept) || kept.StoppedBy != tree.child ||
+			kept.CloseWaitSince == nil || !kept.CloseWaitSince.Equal(entered) {
+			t.Fatalf("after the current controller's park, %s stands in %s at %s, stopped by %q, with a close wait since %v; "+
+				"want verifying at backlog, stopped by itself, with its wait since %s: the controller's park keeps the verification stopped",
+				tree.child, kept.Phase, kept.Status, kept.StoppedBy, kept.CloseWaitSince, entered)
+		}
+	})
+	t.Run("an-ordinary-sessions-accepted-park-in-a-compatibility-project", func(t *testing.T) {
+		p := &protectedParkRig{newAdmittedParkRig(t, "verifying")}
+		tree := p.trees[0]
+		p.setting(t, false)
+		ended, _ := p.verifyingPark(t, tree, "the ordinary session "+admittedParkProven, admittedParkProven, "")
+		if ended.Phase != phase.Done || record.VerificationParked(ended) || ended.Status != "backlog" {
+			t.Fatalf("after the ordinary session's accepted park, %s stands in %s at %s, stopped by %q, in the workflow %t; "+
+				"want it out of verification, at done and backlog: only the controller's park keeps a verification stopped",
+				tree.child, ended.Phase, ended.Status, ended.StoppedBy, record.InWorkflow(ended))
+		}
+	})
 	t.Logf("wall time %s", time.Since(began))
 }
 
@@ -362,6 +402,62 @@ func (p *protectedParkRig) rootResume(t *testing.T, tree admittedParkTree) {
 	idleRigEventually(t, tree.child+" resumed by its own todo", func() bool { return p.row(t, tree.child).stoppedBy == "" })
 	worker := p.worker(t, tree.child)
 	t.Logf("the person's todo of %s resumed it: its %s worker process %d", tree.child, worker.role, worker.pid)
+}
+
+func (p *protectedParkRig) verifyingPark(t *testing.T, tree admittedParkTree, who, session, wantRole string) (record.Issue, time.Time) {
+	t.Helper()
+	p.worker(t, tree.child)
+	p.inFlight(t, tree.child)
+	entered := p.verifying(t, tree.child)
+	read := p.issueRead(t, tree.child)
+	workers, launched := p.liveWorkers(tree.child), p.launches(tree.child)
+	status, answer := p.provenWrite(t, session, http.MethodPatch, "/api/v1/issues/"+tree.child,
+		map[string]any{"status": "backlog", "expected_sequence": read.LastSeq})
+	t.Logf("%s, on a broker token of its own session with proof of possession: PATCH %s from %s to backlog at expected sequence %d = %d %s",
+		who, tree.child, read.Status, read.LastSeq, status, answerNote(answer))
+	if status != http.StatusOK {
+		t.Fatalf("%s's park of the verifying child %s = %d %s, want 200", who, tree.child, status, answerNote(answer))
+	}
+	park := p.committed(t, tree.child, "status")
+	p.logEvent(t, tree.child, park)
+	if park.actor() != "session:"+session || !park.Actor.Proven || park.Payload.Status != "backlog" || park.Payload.StatusRole != wantRole {
+		t.Fatalf("premise: the park is %s proven %t to %s with status_role %q, want session:%s proven to backlog with status_role %q",
+			park.actor(), park.Actor.Proven, park.Payload.Status, park.Payload.StatusRole, session, wantRole)
+	}
+	p.taken(t, tree.child, park.Seq)
+	p.exits(t, who+"'s park of the verifying child "+tree.child, workers...)
+	got := readIssue(t, p.pool, tree.child)
+	t.Logf("after %s's park at sequence %d, the daemon records %s in %s at %s, stopped by %q, stop mark %+v, close wait since %v, in the workflow %t; %d worker processes ran before the park and none runs",
+		who, park.Seq, tree.child, got.Phase, got.Status, got.StoppedBy, p.row(t, tree.child), got.CloseWaitSince, record.InWorkflow(*got), len(workers))
+	p.noLaunch(t, "after "+who+"'s park of the verifying child", tree.child, launched)
+	if after := readIssue(t, p.pool, tree.child); after.Phase != got.Phase || after.Status != got.Status || after.StoppedBy != got.StoppedBy {
+		t.Fatalf("within %s of %s's park, %s moved from %s at %s stopped by %q to %s at %s stopped by %q",
+			admittedParkQuiet, who, tree.child, got.Phase, got.Status, got.StoppedBy, after.Phase, after.Status, after.StoppedBy)
+	}
+	return *got, entered
+}
+
+func (p *protectedParkRig) verifying(t *testing.T, key string) time.Time {
+	t.Helper()
+	read := readIssue(t, p.pool, key)
+	entered := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	wait, err := json.Marshal(record.StoredWait{Entered: entered, EnteredGeneration: read.Generation,
+		Checks: []record.WaitCheck{{ID: "c-" + key, When: "merge", Answer: "no result", Since: entered}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.pool.Exec(t.Context(), `update issues set phase = $2, status = $3, close_wait_since = $4, close_wait = $5 where key = $1`,
+		key, string(phase.Verifying), "testing", entered, wait); err != nil {
+		t.Fatalf("write %s's daemon record into verifying: %v", key, err)
+	}
+	got := readIssue(t, p.pool, key)
+	t.Logf("seeded: %s's daemon record, which stood in %s at %s, now stands in %s at %s with a close wait since %s on check c-%s, generation %d; Dispatch shows %s",
+		key, read.Phase, read.Status, got.Phase, got.Status, entered.Format(time.RFC3339Nano), key, got.Generation, p.issueRead(t, key).Status)
+	if got.Phase != phase.Verifying || got.Status != "testing" || got.CloseWaitSince == nil || !got.CloseWaitSince.Equal(entered) {
+		t.Fatalf("premise: %s's daemon record stands in %s at %s with a close wait since %v, want verifying at testing since %s",
+			key, got.Phase, got.Status, got.CloseWaitSince, entered)
+	}
+	return entered
 }
 
 func (p *protectedParkRig) personMove(t *testing.T, key, status string) admittedParkEvent {
