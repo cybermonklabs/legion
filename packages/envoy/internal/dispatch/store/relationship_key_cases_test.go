@@ -106,7 +106,7 @@ func relationshipMoveSources(t *testing.T, database *Store) {
 	graphRelationshipExec(t, tx, `insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ('00000000-0000-4000-8000-000000000901', 2, 'Replacement key words',
 			'[{"kind":"user","id":"surface@example.com","project":"MOVED"}]')`)
-	if err := CopyKeys(t.Context(), tx, "artifacts", map[string]any{"id": "00000000-0000-4000-8000-000000000901"}); err != nil {
+	if err := CopyKeys(t.Context(), tx, "artifacts", map[string]string{"id": "00000000-0000-4000-8000-000000000901"}); err != nil {
 		t.Fatal(err)
 	}
 	graphRelationshipExec(t, tx, `

@@ -366,10 +366,10 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
 	}
 	for _, copied := range []struct {
 		table string
-		row   map[string]any
+		row   map[string]string
 	}{
-		{"pull_request_items", map[string]any{"repo": "acme/free", "number": 1500}},
-		{"deploys", map[string]any{"id": 1500, "repo": "acme/free", "program": "web", "commit_sha": fmt.Sprintf("%040x", 1500)}},
+		{"pull_request_items", map[string]string{"repo": "acme/free", "number": "1500"}},
+		{"deploys", map[string]string{"id": "1500", "repo": "acme/free", "program": "web", "commit_sha": fmt.Sprintf("%040x", 1500)}},
 	} {
 		asked := &copiedStatements{}
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {

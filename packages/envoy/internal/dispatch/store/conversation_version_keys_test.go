@@ -45,7 +45,7 @@ func TestANewVersionOfAConversationsFileGivesTheFileItsWritersKeys(t *testing.T)
 				want = "HIDDEN | HIDDEN | {HIDDEN}"
 				requireRowSecurityExpectedKeys(t, database, []string{"artifact_version_counts", "artifact_versions", "artifacts", "going_request_sources"})
 			} else {
-				found, err := database.misKeyedRows(t.Context(), keyedTables()...)
+				found, err := database.MisKeyedRowsForTest(t.Context(), KeyedTablesForTest()...)
 				if err != nil || !slices.ContainsFunc(found, func(rows string) bool { return strings.HasPrefix(rows, "artifacts holds 1 rows ") }) {
 					t.Errorf("the check of every table reports %q (%v), want the file that kept the first writer's keys", found, err)
 				}

@@ -291,7 +291,7 @@ func rowSecurityMetadataUnder(t *testing.T, classes RowSecurityList, table strin
 
 func requireRowSecurityExpectedKeys(t *testing.T, database *Store, tables []string) {
 	t.Helper()
-	found, err := database.misKeyedRows(context.Background(), tables...)
+	found, err := database.MisKeyedRowsForTest(context.Background(), tables...)
 	if err != nil {
 		t.Fatal(err)
 	}

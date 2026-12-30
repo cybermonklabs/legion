@@ -400,7 +400,7 @@ var storeWriters = []struct {
 	}},
 	{name: "WriteArmsWhere", write: func(ctx context.Context, conn *pgxpool.Conn, nodes []Node, tuples []Tuple) error {
 		relations, values := splitTuples(tuples)
-		arms, params, err := WriteArmsWhere(1, nodes, values, nil, ConditionalTuples{Where: "true", Tuples: relations})
+		arms, params, err := WriteArmsWhere(ctx, 1, nodes, values, nil, ConditionalTuples{Where: "true", Tuples: relations})
 		if err != nil {
 			return err
 		}
