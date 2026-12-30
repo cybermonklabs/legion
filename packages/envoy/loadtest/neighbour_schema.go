@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
 )
 
 type neighbourSchemaSource struct {
@@ -229,7 +228,7 @@ func readNeighbourSchemas(p neighbourProfile, repo, at string, releases map[stri
 
 func readNeighbourMigrationSet(repo, name, commit string) (neighbourSchemaSet, error) {
 	src := neighbourSchemaSources[name]
-	files, err := gitfs.Read(repo, commit, src.dir)
+	files, err := readGitFiles(repo, commit, src.dir)
 	if err != nil {
 		return neighbourSchemaSet{}, fmt.Errorf("read the %s migrations: %w", name, err)
 	}

@@ -24,6 +24,7 @@ go_library(
 go_test(
     name = "versions_test",
     srcs = [
+        "delta_test.go",
         "export_test.go",
         "pass_test.go",
         "plan_test.go",

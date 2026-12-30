@@ -27,6 +27,7 @@ go_test(
         "accesslog_test.go",
         "github_calls_test.go",
         "lines_test.go",
+        "metrics_abort_test.go",
         "metrics_test.go",
         "refusal_code_test.go",
         "sample_line_test.go",

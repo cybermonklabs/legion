@@ -338,9 +338,8 @@ One route per line. Blank lines and lines that start with `#` are skipped.
     tail of the log pages (`GET /api/v1/events/log?after={event_head}&limit=1000`).
 
   - `{roster_middle}` and `{roster_end}`: time-only `after` positions for `GET /api/v2/agents`, written as `<RFC3339 time>,` and computed at each request.
-    They are 45 s and 414.695 s before the request.
-    The latter includes the fixture's 324.695 s lag and the 90 s heartbeat cycle.
-    It selects a terminal band that can be empty, not an exact final page.
+    They are 45 s and 90 s before the request: half and all of the heartbeat cycle over which the roster front spreads its sessions.
+    The latter selects a terminal band that can be empty, not an exact final page.
 
   - Only the loop's own seed fills six more, the first four from the proposal the request landed
     on (The spec loop's route mix, below): `{part_artifact_id}` and `{part_slug}`, the

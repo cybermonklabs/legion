@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
 )
 
 // serverStepOpenStatus is loadgen server-step's exit status when it wrote every file and a decision
@@ -113,7 +112,7 @@ func readServerSide(root, fixtures, commit string) (*serverSide, error) {
 	if len(side.Indexes) == 0 {
 		return nil, fmt.Errorf("the catalog of %s holds no index", commit)
 	}
-	files, err := gitfs.Read(root, commit, serverStepMigrationsDir)
+	files, err := readGitFiles(root, commit, serverStepMigrationsDir)
 	if err != nil {
 		return nil, err
 	}
