@@ -120,6 +120,7 @@ function seededClient(seed: {
       queries: {
         gcTime: Number.POSITIVE_INFINITY,
         retry: false,
+        retryDelay: 0,
         staleTime: Number.POSITIVE_INFINITY,
       },
     },
