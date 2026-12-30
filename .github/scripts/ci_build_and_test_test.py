@@ -175,12 +175,15 @@ class BuildAndTestStep(unittest.TestCase):
                 concurrent.futures.ThreadPoolExecutor(2) as pool:
             streams = [pool.submit(read, stream) for stream in (process.stdout, process.stderr)]
             started = time.monotonic()
+            sent = False
             if interrupt:
                 while not (runner / interrupt).exists() and process.poll() is None and time.monotonic() < started + STEP_SECONDS:
                     time.sleep(0.05)
                 started = time.monotonic()
-                if process.poll() is None:
+                # The cancel comes only at its moment: a SIGINT sent when the wait for it ran out would be an earlier cancel.
+                if process.poll() is None and (runner / interrupt).exists():
                     os.kill(process.pid, signal.SIGINT)
+                    sent = True
             try:
                 process.wait(STEP_SECONDS)
             except subprocess.TimeoutExpired:
@@ -188,8 +191,11 @@ class BuildAndTestStep(unittest.TestCase):
             stdout, stderr = (stream.result() for stream in streams)
         if stopped:
             raise AssertionError(f"the step was stopped after {stopped[0]}; its stderr began {stderr[:300]!r}")
+        if interrupt and not sent:
+            raise AssertionError(f"the step got no SIGINT, since it made no {interrupt} while it ran; its stderr began {stderr[:300]!r}")
         ran = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
         ran.seconds = time.monotonic() - started
+        ran.interrupted = sent
         return ran
 
     @classmethod
@@ -1273,6 +1279,8 @@ class CancelledStepTest(LocalBuildStep):
         for name, (given, signals, record, want) in cases.items():
             with self.subTest(name):
                 runner, ran = done[name].result()
+                # Without the cancel, the step ends the same way.
+                self.assertTrue(ran.interrupted, ran.stderr)
                 self.assertEqual(ran.returncode, 124, ran.stderr)
                 self.assertEqual(re.findall(r"^timeout: sending signal (\w+) ", ran.stderr, re.MULTILINE), signals, ran.stderr)
                 command = given["interrupt"].removesuffix(".term")
@@ -1306,6 +1314,8 @@ class FullStderrCancelTest(LocalBuildStep):
         self.assertEqual(ran.returncode, 137, tail)
         self.assertEqual(re.findall(r"^timeout: sending signal (\w+) ", ran.stderr, re.MULTILINE), ["TERM", "KILL"], tail)
         self.assertNotIn(" Killed ", ran.stderr)
+        # The client's output filled the pipe, which holds 64 KiB, before the reader started.
+        self.assertGreaterEqual(ran.stderr.count("xxxxxxx\n"), 4096, tail)
         # The output was read only after the deadline and the grace: the cancel came 1 s before the deadline.
         self.assertGreater(ran.seconds, 6, tail)
         self.assertFalse((runner / "ci-build-and-test/test.expired").exists())
