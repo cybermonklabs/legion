@@ -486,14 +486,25 @@ The three share one module, which pins their dependency versions, and one image;
 - An open live view of Delivery or Legion follows its reader's access.
   Once an access epoch has ended, the hub reads what a subscriber sees now before it reads a view for that subscriber (`refreshSocketReaders` in `internal/dispatch/api/core/socket_delivery_privacy.go`), and the views, the writer and the event feed of one connection share that read (`LiveSocketReader`).
   A subscriber whose access gives another key moves to the view of that key and keeps the revisions that its page holds, so the page gets a delta that takes away what the answer for the new access leaves out.
-  A Delivery body that was read for one reader serves only the epoch that it was read in, because a key that stays the same does not show that the rows behind it stayed the same.
+  A Delivery body that was read for one reader keeps the values that decide who may see its rows (`deliveryInputs` in `internal/dispatch/api/core/delivery_inputs.go`), because a key that stays the same does not show that the rows behind it stayed the same.
+  Those values are read in the snapshot of the rows, so a change that commits while the body is made shows at the next comparison.
+  Once an epoch has ended, one read of the same values serves every kept body (`proveBodies`): a body whose values stayed serves the new epoch without a recompute, and any other is read again.
+  Each session and pull request of the window counts, and each member of every group, also where the body leaves it out, because a change can bring a row back and one hidden member hides a whole group.
+  The columns are those that give a session, its title, a pull request or a run to its readers; the ones that change with ordinary work are left out, because each such change would make every view again.
+  Where that read fails, no page gets a body of the ended epoch, and the hub reads the values again after five seconds while its other views go on.
+  A recompute that shows its reader nothing new keeps the bytes of the body, and the position that a page is told is read with its reader's access, so a page that a hidden change made again gets nothing.
+  A freshness frame is made for one connection: it counts the unfetchable pull requests that the reader sees, and a reader who misses a project gets a fixed text in place of the stored error and no time of the last event.
   Readers who see every row share a view that is read as the server, so before the hub keeps such a body it reads what each subscriber sees, and it drops the body and ends the epoch where one of them no longer sees every row.
   That check stops at the first subscriber whose viewer says that no project is private, so it costs one read while everything is public.
-  A read of a Legion view that finds that a subscriber's access has changed ends the epoch too, so a change that no notice told reaches the other pages of that reader.
+  A read that finds that a subscriber's access has changed ends the epoch too, so a change that no notice told reaches the other pages of that reader.
   The writer of a socket checks the epoch of each queued frame, because a frame can wait behind a slow client, and it answers the frames that it discards with one snapshot of the present body.
   The hub reads the access of its subscribers one after the other, so each read that gets no answer holds up the other subscribers for at most 3 seconds (`liveSocketReaderWait`).
   A subscriber whose access cannot be read is read again after 5 seconds, and the others go on until then.
   A page that still waits for its first answer is told once that its view cannot be read, and gets its snapshot from the first read that works.
+  Settings and delivery answers project hidden references on caller-local values; raw job identities remain unchanged until matching and grouping finish.
+  Title selection uses the projected display fields so a query cannot match a hidden reference.
+  A view that expires is made again from rows that it kept as they were read, so the expiry hides those references once more, and a view whose reader's access has ended meanwhile is read again.
+  Every live view is read under the owner rules that are declared for the socket's route (`liveViewOwnerRules`), so a read that needs another rule fails in the first test of that view.
   A limited member gets no Delivery view and no freshness frame, because both describe the whole deployment.
   A reader who misses a project is told of a Legion daemon's batch of events only where the batch lists at least one project and the reader sees each project that it lists, and gets a fixed text for a failed read, whose own text can name any issue.
 

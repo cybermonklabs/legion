@@ -105,6 +105,7 @@ go_library(
         "delegation_policy.go",
         "delivery.go",
         "delivery_attempt_times.go",
+        "delivery_inputs.go",
         "delivery_intent_wait.go",
         "delivery_intents.go",
         "delivery_live_diff.go",
