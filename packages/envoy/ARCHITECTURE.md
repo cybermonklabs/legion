@@ -406,6 +406,12 @@ The three share one module, which pins their dependency versions, and one image;
   None of them grants `EXECUTE` to `PUBLIC`, so no other role calls one with its owner's rights.
   The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
 
+- A trigger function can run code supplied by the owner of the table to which it is bound, so a function that runs as its owner is not safe merely because it returns no data.
+  PostgreSQL checks `EXECUTE` when the trigger is bound, not when it fires.
+  So one migration revokes public execution on a fixed list of trigger functions from Dispatch's earlier migrations, and only after its commit a second one refuses a role's named right to execute one and existing bindings on another owner's tables, and gives a function its owner's rights.
+  A trigger in a transaction that has not committed is in no catalog the migration can read, so the second one waits, through the runner's retries, for each open or prepared transaction that holds the lock of `CREATE TRIGGER` on a table that is not the owner's own, or whose owner nobody can read yet.
+  A trigger function added after that list was derived should revoke public execution itself; one that runs as its owner must.
+
 - No index of `priority_members` covers `last_seq`, `last_event_at` or `last_event_at_seq`, in its keys, its included columns or its predicate (`TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites`).
   Every event of a member issue writes the three on each of its rows.
   If an index covered one, no such update would be heap-only, and each index of the table whose predicate the new row meets, that one included, would take an entry at each event.
@@ -553,6 +559,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
+  When the push service accepts a message and the process stops, loses its hold or gets no answer before it commits the send, the message can be sent again.
   First-device enrollment records the asks already waiting on that person without sending them.
   Enrollment and the sender's comparison take the same transaction lock, so asks that begin waiting after enrollment are not mistaken for that baseline.
   The notification's data carries the waiting list and its read timestamp, so the worker can use them whether a browser delivers raw push data or a proposed notification.
