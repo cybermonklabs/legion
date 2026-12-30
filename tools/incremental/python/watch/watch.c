@@ -1068,12 +1068,12 @@ static int through_link(long fd, int flags, int dir, const char *path, const voi
 
 // After an open that gave the descriptor `fd`, or -1 where it is not in this process: what it opened for, but a file to
 // write anew only where it worked, since one that was there is not new; where it failed, what that depended on. One that
-// asks for a directory and finds none reads nothing: it is a look, and so is one that opens a directory, whose names a
+// asks for a directory and finds none reads nothing: it is a look, and so is one that finds a directory, whose names a
 // list gives. An unnamed file (O_TMPFILE) asks for its directory.
 static long opened_as(long answer, long fd, int flags, int dir, const char *path, const void *from) {
     struct stat s;
     int unnamed = (flags & O_TMPFILE) == O_TMPFILE, error = errno;
-    int looks = (flags & O_DIRECTORY) && (error == ENOTDIR || error == ENOENT);
+    int looks = error == EISDIR || ((flags & O_DIRECTORY) && (error == ENOTDIR || error == ENOENT));
     if (answer < 0 && (unnamed || KIND(flags) != 'r')) refused_to_write(error, dir, path, from), errno = error;
     if (unnamed && answer >= 0) note_at('l', OPENS, dir, path, from);
     else if (answer < 0 && (unnamed || looks || (flags & O_ACCMODE) == O_WRONLY || KIND(flags) == 'w'))

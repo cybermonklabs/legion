@@ -2389,7 +2389,7 @@ def _in_folder(folder: str, opens: Callable[[int], object]) -> None:
 FROM_A_FOLDER: dict[str, tuple[Callable[[], object], dict[str, object]]] = {
     "an open": (
         lambda: _in_folder("sub", lambda at: os.close(os.open("data", os.O_RDONLY, dir_fd=at))),
-        {"files": ["sub", "sub/data"]},
+        {"links": ["sub"], "files": ["sub/data"]},
     ),
     "an open and another one after it": (
         lambda: _in_folder(
@@ -2399,19 +2399,19 @@ FROM_A_FOLDER: dict[str, tuple[Callable[[], object], dict[str, object]]] = {
                 open("other").read(),
             ),
         ),
-        {"files": ["other", "sub", "sub/data"]},
+        {"links": ["sub"], "files": ["other", "sub/data"]},
     ),
     "a listing": (
         lambda: _in_folder("sub", os.listdir),
-        {"files": ["sub"], "dirs": ["sub"]},
+        {"dirs": ["sub"]},
     ),
     "a listing with the kinds": (
         lambda: _in_folder("sub", lambda at: list(os.scandir(at))),
-        {"files": ["sub"], "dirs": ["sub"]},
+        {"dirs": ["sub"]},
     ),
     "an open of nothing": (
         lambda: _in_folder("sub", lambda at: _fails_to_open("none", at)),
-        {"files": ["sub", "sub/none"]},
+        {"links": ["sub"], "files": ["sub/none"]},
     ),
     "an opener": (
         lambda: _in_folder(
@@ -2420,7 +2420,7 @@ FROM_A_FOLDER: dict[str, tuple[Callable[[], object], dict[str, object]]] = {
                 "data", opener=lambda name, flags: os.open(name, flags, dir_fd=at)
             ).read(),
         ),
-        {"files": ["data", "sub", "sub/data"]},
+        {"links": ["sub"], "files": ["data", "sub/data"]},
     ),
     "a removal of a tree": (
         lambda: (os.makedirs("new/data"), shutil.rmtree("new")),

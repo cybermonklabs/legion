@@ -195,11 +195,13 @@ class Stage:
         self.watcher, self.library, self.notes = watcher, library, place / "stage.notes"
         assert watcher.begin(self.notes) == 0
         self.ended = False
+        self.began_in = set[str]()
 
     def run(
         self, *argv: str | os.PathLike, check: bool = True, **keywords
     ) -> subprocess.CompletedProcess:
         variables = keywords.pop("env", {})
+        self.began_in.add(str(keywords.get("cwd")))
         found = subprocess.run(
             [str(a) for a in argv],
             env=environment(self.library, self.notes, **variables),
@@ -219,7 +221,9 @@ class Stage:
         return read(str(self.notes))
 
     def kinds(self, kind: str) -> list[str]:
-        return [text for k, text in self.read()[0] if k == kind]
+        """Without the look at the directory in which a program began: `calls` opens it first."""
+        own = self.began_in if kind == "l" else ()
+        return [text for k, text in self.read()[0] if k == kind and text not in own]
 
 
 @pytest.fixture
@@ -385,8 +389,8 @@ def test_an_open_that_asks_for_a_directory_reads_no_file(
         found = stage.run(programs["calls"], "open-directory", name, cwd=tmp_path)
         assert found.stdout == answer
     assert stage.kinds("s") == [str(tmp_path / "absent")]
-    assert stage.kinds("l") == [str(tmp_path / "file.txt")]
-    assert stage.kinds("y") == [str(tmp_path / "folder")]
+    assert stage.kinds("l") == [str(tmp_path / "file.txt"), str(tmp_path / "folder")]
+    assert ("y", str(tmp_path / "folder")) in read(stage.notes, tells=True)[0]
     assert str(tmp_path / "folder") not in stage.kinds("r")
     assert str(tmp_path / "file.txt") not in stage.kinds("r")
 
@@ -484,8 +488,7 @@ def test_a_write_through_a_symbolic_link_notes_the_link_and_the_file_it_leads_to
     (tmp_path / "dead").symlink_to("made.txt")
     assert stage.run(programs["calls"], function, named, cwd=tmp_path).stdout == "0 0\n"
     notes = stage.read()[0]
-    links = [] if named == written else [str(tmp_path / named)]
-    assert [path for k, path in notes if k == "l"] == links
+    assert stage.kinds("l") == ([] if named == written else [str(tmp_path / named)])
     assert [(k, path) for k, path in notes if k in "wab"] == [(kind, str(tmp_path / written))]
 
 
@@ -2120,7 +2123,7 @@ cell("open-both open-change fopen-r+", "yes", Note("b", "file"))
 cell("open-both open-append fopen-a", "no", asks("absent/new"))
 cell("open-change fopen-r+", "no", asks("absent"))
 cell("open-both open-append fopen-a open-change fopen-r+", "error", asks("dir"))
-cell("open-directory", "yes", Note("y", "dir"))
+cell("open-directory", "yes", Note("l", "dir"))
 cell("open-directory", "no", asks("absent"))
 cell("open-directory", "error", asks("file"))
 cell("open-tmpfile", "yes", Note("sl", "dir"))

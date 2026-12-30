@@ -477,7 +477,8 @@ class Seen:
         if _places.is_installed(path + "/") or (at := there(path)) is None:
             return
         self.ask(path)
-        self.found(path, _hooks.SOMETHING)
+        if self.got.get(path) not in (_hooks.DIRECTORY, _hooks.FILE):  # a look said more
+            self.found(path, _hooks.SOMETHING)
         rights = [right for right, bit in _hooks.RIGHTS.items() if asked & bit]
         is_known = (is_given or len(rights) == 1) and at.st_ctime_ns >= self.began
         for right in rights:
