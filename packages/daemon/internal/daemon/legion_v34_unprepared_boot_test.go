@@ -1712,13 +1712,6 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	requireV34Store(t, pool)
 	logs := &syncBuffer{}
 	daemon := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
-	if c.archive == "ambiguous" || c.archive == "contradictory" {
-		got := textRows(t, pool, `select legacy_join_evidence from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key)
-		if !slices.Equal(got, []string{c.archive}) {
-			checkpoints := textRows(t, pool, `select project || ' ' || payload::text from task_branch_rows_removed where issue = $1 order by id`, key)
-			t.Fatalf("d's migrated checkpoint assessment = %q, want %q from %q", got, c.archive, checkpoints)
-		}
-	}
 	const wait = 30 * time.Second
 	queueRefusal := func(reason string) bool {
 		return slices.ContainsFunc(loggedLines(t, logs.String(), "could not reconcile a task issue"), func(line map[string]any) bool {

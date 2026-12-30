@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    Upgrading a workflow that was waiting to join its inputs no longer starts a positional worker while the task import is pending. The importer preserves the saved pull request when its input evidence is valid and reports when archived checkpoints conflict.
+time: 2026-12-30T12:11:12Z
+custom:
+    Issue: INFRA-10405
