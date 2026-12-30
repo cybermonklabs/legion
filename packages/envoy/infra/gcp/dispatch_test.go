@@ -778,6 +778,16 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeWindowQueueCaps = map[string]int{"owner-a/" + lower: 6}
 		}},
+		{"a seed in a running-holder limit's repository", "mergeWindowRunningHolderLimits", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeWindowRunningHolderLimits = map[string]string{"owner-a/" + lower: "90m"}
+		}},
+		{"a seed as a running-holder limit's value", "mergeWindowRunningHolderLimits", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeWindowRunningHolderLimits = map[string]string{"owner-a/repo-a": lower}
+		}},
 		{"a seed in a merge bot mode's repository", "mergeBotModes", func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
@@ -902,6 +912,14 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.ExistingCluster = exampleExistingCluster()
 			a.ExistingDatabaseInstance = pulumi.String(replicaConnectionName)
 			a.ExistingNetwork = pulumi.StringRef("projects/example-project/global/networks/" + lower)
+		}},
+		{"a seed inside the adopted network path", "adoptedNetwork.network", func(a *gcp.DispatchArgs) {
+			a.AdoptedNetwork = &gcp.DispatchAdoptedNetworkArgs{Network: "projects/example-project/global/networks/" + lower}
+		}},
+		{"a seed inside the adopted subnet path", "adoptedNetwork.subnetwork", func(a *gcp.DispatchArgs) {
+			a.AdoptedNetwork = &gcp.DispatchAdoptedNetworkArgs{
+				Network: exampleExistingNetworkPath, Subnetwork: "projects/example-project/regions/us-central1/subnetworks/" + lower,
+			}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

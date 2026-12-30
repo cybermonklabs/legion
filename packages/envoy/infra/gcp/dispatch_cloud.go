@@ -23,10 +23,10 @@ import (
 )
 
 type dispatchNetwork struct {
-	network    *compute.Network
-	subnetwork *compute.Subnetwork
-	connection *servicenetworking.Connection
-	project    organizations.LookupProjectResultOutput
+	network, subnetwork pulumi.StringInput
+	ownedNetworkName    pulumi.StringInput
+	connection          *servicenetworking.Connection
+	project             organizations.LookupProjectResultOutput
 }
 
 type dispatchCluster struct {
@@ -76,6 +76,9 @@ func providerFor(ctx context.Context, pkg string, opts ...pulumi.ResourceOption)
 func newDispatchNetwork(ctx *pulumi.Context, comp *Dispatch, s dispatchSettings, gcpProvider pulumi.ProviderResource) (*dispatchNetwork, error) {
 	child := pulumi.Parent(comp)
 	project := organizations.LookupProjectOutput(ctx, organizations.LookupProjectOutputArgs{}, pulumi.Provider(gcpProvider))
+	if adopted := s.adoptedNetwork; adopted != nil {
+		return &dispatchNetwork{network: pulumi.String(adopted.Network), subnetwork: pulumi.String(adopted.Subnetwork), project: project}, nil
+	}
 	if s.existingNetwork != "" {
 		return &dispatchNetwork{project: project}, nil
 	}
@@ -83,7 +86,7 @@ func newDispatchNetwork(ctx *pulumi.Context, comp *Dispatch, s dispatchSettings,
 	if err != nil {
 		return nil, err
 	}
-	vpc := &dispatchNetwork{network: network, project: project}
+	vpc := &dispatchNetwork{network: network.ID(), ownedNetworkName: network.Name, project: project}
 	if s.regionalNetwork {
 		subnetwork, err := compute.NewSubnetwork(ctx, s.hostname, &compute.SubnetworkArgs{
 			Network: network.ID(), Region: pulumi.String(s.region), IpCidrRange: pulumi.String("10.64.0.0/20"), PrivateIpGoogleAccess: pulumi.Bool(true),
@@ -104,7 +107,7 @@ func newDispatchNetwork(ctx *pulumi.Context, comp *Dispatch, s dispatchSettings,
 				return nil, err
 			}
 		}
-		vpc.subnetwork = subnetwork
+		vpc.subnetwork = subnetwork.ID()
 	}
 	if s.clusterOnly {
 		return vpc, nil
@@ -132,7 +135,7 @@ func newDispatchCluster(ctx *pulumi.Context, comp *Dispatch, name string, s disp
 	child := pulumi.Parent(comp)
 	workloadPool := vpc.project.ProjectId().Elem().ApplyT(func(id string) string { return id + ".svc.id.goog" }).(pulumi.StringOutput)
 	clusterArgs := &container.ClusterArgs{
-		Name: pulumi.String(s.hostname), Location: pulumi.String(s.region), EnableAutopilot: pulumi.Bool(true), Network: vpc.network.ID(), Subnetwork: vpc.subnetwork.ID(),
+		Name: pulumi.String(s.hostname), Location: pulumi.String(s.region), EnableAutopilot: pulumi.Bool(true), Network: vpc.network, Subnetwork: vpc.subnetwork,
 		IpAllocationPolicy:   &container.ClusterIpAllocationPolicyArgs{},
 		PrivateClusterConfig: &container.ClusterPrivateClusterConfigArgs{EnablePrivateNodes: pulumi.Bool(true), EnablePrivateEndpoint: pulumi.Bool(false)},
 		ReleaseChannel:       &container.ClusterReleaseChannelArgs{Channel: pulumi.String("REGULAR")},
@@ -235,8 +238,8 @@ func lookupDispatchCluster(ctx *pulumi.Context, s dispatchSettings, gcpProvider 
 func newDispatchExistingCluster(name string, vpc *dispatchNetwork, cluster *dispatchLookedUpCluster) *dispatchCluster {
 	dispatch := dispatchType + " " + name
 	kubeconfig := pulumi.String(renderKubeconfig(cluster.endpoint, cluster.caCertificate, cluster.name)).ToStringOutput()
-	if vpc.network != nil {
-		kubeconfig = vpc.network.Name.ApplyT(func(network string) (string, error) {
+	if vpc.ownedNetworkName != nil {
+		kubeconfig = vpc.ownedNetworkName.ToStringOutput().ApplyT(func(network string) (string, error) {
 			if cluster.network != network {
 				return "", fmt.Errorf("%s: %w", dispatch, core.InputErrorf("existingCluster",
 					"existingCluster: cluster %s in %s runs on network %s, not on the component's own network %s: the Cloud SQL proxy reaches the instance's private address on the component's network",
@@ -395,7 +398,7 @@ func newDispatchSeedGrantByUID(ctx *pulumi.Context, comp *Dispatch, name string,
 	return secretmanager.NewSecretIamMember(ctx, accountName+"-nats-seed-uid-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.NatsSeedSecret, dispatch, "natsSeedSecret"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: member}, pulumi.Parent(comp), pulumi.DependsOn(cloud.waitFor))
 }
 
-func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *DispatchArgs, s dispatchSettings, child pulumi.ResourceOption, network *compute.Network, connection *servicenetworking.Connection, password *random.RandomPassword) (*sql.DatabaseInstance, []pulumi.Resource, error) {
+func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *DispatchArgs, s dispatchSettings, child pulumi.ResourceOption, network pulumi.StringInput, connection *servicenetworking.Connection, password *random.RandomPassword) (*sql.DatabaseInstance, []pulumi.Resource, error) {
 	instanceOpts := []pulumi.ResourceOption{child}
 	if connection != nil {
 		instanceOpts = append(instanceOpts, pulumi.DependsOn([]pulumi.Resource{connection}))
@@ -408,7 +411,7 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 		Settings: &sql.DatabaseInstanceSettingsArgs{
 			DeletionProtectionEnabled: pulumi.Bool(s.deletionProtection),
 			Tier:                      pulumi.String(s.databaseTier), Edition: pulumi.String("ENTERPRISE"), AvailabilityType: pulumi.String(s.databaseAvailabilityType), DiskType: pulumi.String("PD_SSD"), DiskSize: pulumi.Int(10), DiskAutoresize: pulumi.Bool(true),
-			IpConfiguration:     &sql.DatabaseInstanceSettingsIpConfigurationArgs{Ipv4Enabled: pulumi.Bool(false), PrivateNetwork: network.ID(), SslMode: pulumi.String("ENCRYPTED_ONLY")},
+			IpConfiguration:     &sql.DatabaseInstanceSettingsIpConfigurationArgs{Ipv4Enabled: pulumi.Bool(false), PrivateNetwork: network, SslMode: pulumi.String("ENCRYPTED_ONLY")},
 			BackupConfiguration: &sql.DatabaseInstanceSettingsBackupConfigurationArgs{Enabled: pulumi.Bool(true), PointInTimeRecoveryEnabled: pulumi.Bool(true), StartTime: pulumi.String("08:00"), TransactionLogRetentionDays: pulumi.Int(7), BackupRetentionSettings: &sql.DatabaseInstanceSettingsBackupConfigurationBackupRetentionSettingsArgs{RetainedBackups: pulumi.Int(14)}},
 			DatabaseFlags: sql.DatabaseInstanceSettingsDatabaseFlagArray{
 				sql.DatabaseInstanceSettingsDatabaseFlagArgs{Name: pulumi.String("cloudsql.enable_pg_textsearch"), Value: pulumi.String("on")},
