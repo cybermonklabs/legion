@@ -619,7 +619,7 @@ const failingProofStoreMessage = "terminating connection due to administrator co
 type failingProofStore struct{}
 
 func (failingProofStore) CheckAndSetDPoPProofUsed(context.Context, string, string, string, string, string, time.Time) (bool, error) {
-	return false, fmt.Errorf("record DPoP proof: %w", &pgconn.PgError{Severity: "FATAL", Code: "57P01", Message: failingProofStoreMessage})
+	return false, fmt.Errorf("record DPoP proof: %w", &pgconn.PgError{Severity: "FATAL", Code: pgerrcode.AdminShutdown, Message: failingProofStoreMessage})
 }
 
 type blockingProofStore struct {

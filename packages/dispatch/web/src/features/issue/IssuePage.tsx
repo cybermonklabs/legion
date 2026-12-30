@@ -82,7 +82,7 @@ const ConversationTreeTab = React.lazy(() => import("../conversation-tree/Conver
 const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
 
 export function IssuePage(): ReactNode {
-  const { pathname, search } = useLocation();
+  const { hash, pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   if (route === undefined) {
     return <NotFoundPage />;
@@ -92,7 +92,7 @@ export function IssuePage(): ReactNode {
     return (
       <Navigate
         replace
-        to={{ pathname: buildIssuePath({ key: route.key, kind: "plan" }), search }}
+        to={{ hash, pathname: buildIssuePath({ key: route.key, kind: "plan" }), search }}
       />
     );
   }
