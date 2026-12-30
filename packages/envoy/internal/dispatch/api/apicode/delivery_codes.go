@@ -11,4 +11,4 @@ var (
 )
 
 // MergeBotWorkflowUnconfigured refuses a shadow report that needs GitHub runs when the group workflow is unset.
-var MergeBotWorkflowUnconfigured = v2Only("MERGE_BOT_WORKFLOW_UNCONFIGURED", http.StatusServiceUnavailable)
+var MergeBotWorkflowUnconfigured = v2Only("MERGE_BOT_WORKFLOW_UNCONFIGURED", http.StatusServiceUnavailable, "A merge bot shadow report needs GitHub runs while the merge bot's group workflow (ENVOY_MERGE_BOT_STAGING_WORKFLOW) is not set.")
