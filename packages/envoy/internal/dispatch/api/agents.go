@@ -56,13 +56,15 @@ func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (m
 	return counts, nil
 }
 
+// agentLastActivityQuery leaves out check_in.reminded: Dispatch records a reminder under the session that it reminds,
+// so a reminder is no work of the session's.
 const agentLastActivityQuery = `
 		select s.id, e.created_at
 		from unnest($1::text[]) s(id)
 		cross join lateral (
 			select created_at
 			from events
-			where actor->>'kind' = 'session' and actor->>'id' = s.id
+			where actor->>'kind' = 'session' and actor->>'id' = s.id and type <> 'check_in.reminded'
 			order by created_at desc
 			limit 1
 		) e

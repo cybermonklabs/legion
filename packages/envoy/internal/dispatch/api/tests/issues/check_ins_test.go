@@ -912,3 +912,43 @@ func TestACheckInReminderFollowsItsIssuesProject(t *testing.T) {
 		return stored
 	})
 }
+
+// TestAReminderLeavesTheAgentsLastActivity: Dispatch records a reminder under the session that it
+// reminds, but the reminder is no work of the session's, so GET /api/v2/agents keeps the time of
+// the session's newest other event.
+func TestAReminderLeavesTheAgentsLastActivity(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.thread(t, "Report here every two hours.")
+	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	f.reply(t, thread, "The review is open.", apitest.AnswersSession)
+	newest := func(step, kinds string) time.Time {
+		t.Helper()
+		var at time.Time
+		if err := f.Database.Pool.QueryRow(t.Context(), `select max(created_at) from events
+			where actor->>'kind' = 'session' and actor->>'id' = $1 and `+kinds, apitest.AnswersSession).Scan(&at); err != nil {
+			t.Fatalf("%s: read the session's newest event: %v", step, err)
+		}
+		return at
+	}
+	own := newest("the session's post", "type <> 'check_in.reminded'")
+	f.clock.Advance(2 * time.Hour)
+	f.recorded(t, "the reminder", view.ID, apitest.AnswersSession)
+	if reminded := newest("the reminder", "type = 'check_in.reminded'"); !reminded.After(own) {
+		t.Fatalf("the reminder's event at %s is not after the session's post at %s, so the list cannot tell them apart", reminded, own)
+	}
+	response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v2/agents", nil, "alice")
+	requireStatus(t, "the agents list", response, http.StatusOK, "")
+	type agentRow struct {
+		SessionID    string  `json:"session_id"`
+		LastActivity *string `json:"last_activity"`
+	}
+	rows := apitest.DecodeBody[core.PageForTest[agentRow]](t, response).Items
+	at := slices.IndexFunc(rows, func(row agentRow) bool { return row.SessionID == apitest.AnswersSession })
+	if at < 0 || rows[at].LastActivity == nil {
+		t.Fatalf("the agents list is %+v, want %s with a last activity", rows, apitest.AnswersSession)
+	}
+	if got, err := time.Parse(time.RFC3339Nano, *rows[at].LastActivity); err != nil || !got.Equal(own) {
+		t.Fatalf("the agents list gives %s the last activity %s (%v), want its post's %s", apitest.AnswersSession, *rows[at].LastActivity, err, own.UTC().Format(time.RFC3339Nano))
+	}
+}
