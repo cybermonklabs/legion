@@ -218,7 +218,9 @@ function question(
       id: `m-${id}`,
       parts: [
         {
-          argsText: "{}",
+          argsText: JSON.stringify({
+            html: '<form><label>Which file first? <input name="file" /></label></form>',
+          }),
           kind: "question",
           status,
           toolCallId: id,
