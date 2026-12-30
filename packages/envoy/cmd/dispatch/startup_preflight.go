@@ -21,7 +21,8 @@ import (
 )
 
 func prepareStartup(build buildOptions) *startupState {
-	slog.SetDefault(slog.New(slog.NewTextHandler(build.holds.diagnostics(), nil)))
+	log := &switchedLines{direct: build.holds.diagnostics()}
+	slog.SetDefault(slog.New(slog.NewTextHandler(log, nil)))
 	env := processSettings()
 	boot, err := resolveBootConfig(env)
 	if err != nil {
@@ -108,6 +109,7 @@ func prepareStartup(build buildOptions) *startupState {
 		intakeLimits:         build.limits,
 		githubRateFirstAfter: build.githubRateFirstAfter,
 		met:                  metrics.New(),
+		log:                  log,
 	}
 	state.lines.Watch(signals, state.killAfter)
 	state.cancel = func() {

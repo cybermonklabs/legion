@@ -5,10 +5,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -67,8 +70,9 @@ const heldStopTakes = 2 * time.Second
 // The write counted from the end of the ordered stop ends another half second later.
 const lateExit = 1500 * time.Millisecond
 
-// TestASignalledStopExitsByItsBudgetWithStandardErrorHeld measures the complete stop before the
-// final Log drain, with standard error blocked from the first mark and legacy diagnostics writable.
+// TestASignalledStopExitsByItsBudgetWithStandardErrorHeld measures the stop and its cleanup,
+// all but the emptying of the diagnostic and stop-report queues, before the final Log drain, with
+// standard error blocked from the first mark and legacy diagnostics writable.
 // A role route settled before the signal leaves its line in the Log's queue. Nothing reads the
 // queue where standard error stays held, so the second row, the same up to the end of Dispatch's
 // own stop, takes standard error only then: what it reads had waited in the queue through the stop,
@@ -248,6 +252,25 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 			}
 			if code := p.Cmd.ProcessState.ExitCode(); code != 1 {
 				t.Fatalf("Dispatch exited %d, want 1 from the Serve failure its closed socket made:\n%s", code, out)
+			}
+			var opened, closed githubrate.Receipt
+			for line := range strings.Lines(out) {
+				var receipt githubrate.Receipt
+				if json.Unmarshal([]byte(line), &receipt) != nil || receipt.Schema != githubrate.ReceiptSchema {
+					continue
+				}
+				switch receipt.Kind {
+				case "open":
+					opened = receipt
+				case "close":
+					closed = receipt
+				}
+			}
+			if opened.Instance == "" || opened.Instance != closed.Instance || closed.Sequence <= opened.Sequence {
+				t.Errorf("the forced exit lost its receipt close: open %+v, close %+v:\n%s", opened, closed, out)
+			}
+			if !strings.Contains(out, `level=WARN msg="dispatch: /metrics ends with the server's listener"`) {
+				t.Errorf("the closed listener did not report its failed metrics handover:\n%s", out)
 			}
 			t.Logf("Dispatch exited %s after its Serve failure and %s after SIGTERM", exited.Sub(failed), exited.Sub(signalled))
 			end := failed.Add(failedStopWrite)
