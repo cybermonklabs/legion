@@ -73,8 +73,9 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     engine.begin_run();
     let ends = pass(engine, wanted, jobs).and_then(|ends| engine.note_struck().map(|()| ends));
-    engine.end_run();
-    ends
+    // Also where the run ends with an error: what ended before that has its result.
+    let is_said = engine.end_run();
+    ends.and_then(|ends| is_said.map(|()| ends))
 }
 
 /// Passes over the units until one stands ([`settle`]).

@@ -10,7 +10,7 @@ use incremental::message::{
     Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, PutAnswer,
     Question, Ran, ToPut, Two, Unit, Use, Why,
 };
-use incremental::plugin::{Event, Plugin, WithoutRun};
+use incremental::plugin::{Event, Plugin, StartsLater, WithoutRun};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde_json::{Value, json};
@@ -144,6 +144,8 @@ pub struct Closures<'a> {
     pub claim: Option<ClaimWith<'a>>,
     /// Each unit that the engine claimed or let go, in turn.
     pub claims: RefCell<Vec<String>>,
+    /// What it does with the units that the next run starts ([`Plugin::starts_next_run`]). Without it, the engine says a line.
+    pub hears_later: Option<Box<dyn FnMut(&[StartsLater]) -> Result<bool> + 'a>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
     pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
     /// What [`Plugin::foresees`] said, in turn.
@@ -192,6 +194,7 @@ impl<'a> Closures<'a> {
             loaded: None,
             claim: None,
             claims: RefCell::default(),
+            hears_later: None,
             without_run: RefCell::default(),
             foreseen: Vec::new(),
             before_put: None,
@@ -365,6 +368,10 @@ impl Plugin for Closures<'_> {
         let started = self.started.borrow().len();
         self.without_run.borrow_mut().extend(units.into_iter().map(|unit| (started, unit)));
         Ok(())
+    }
+
+    fn starts_next_run(&mut self, units: &[StartsLater]) -> Result<bool> {
+        self.hears_later.as_mut().map_or(Ok(false), |hears| hears(units))
     }
 
     fn before_put(&mut self, unit: &str, puts: &[ToPut]) -> Result<Option<Vec<PutAnswer>>> {

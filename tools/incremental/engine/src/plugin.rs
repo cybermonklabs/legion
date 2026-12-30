@@ -4,6 +4,7 @@ use crate::clock::Clock;
 use crate::drive::End;
 use crate::foreseen::Entry;
 use crate::message::{
+    Why,
     Answer, Asked, Asker, Asks, Claim, Complete, Do, Full, Given, Group, Handed, Load, Named, Observer, Output, Part,
     PutAnswer, Question, Ran, Reply, Request, SPEAKS, ToPut, Two, Unit, Use,
 };
@@ -102,6 +103,13 @@ pub trait Plugin {
     fn ended_without_run(&mut self, _units: Vec<WithoutRun>) -> Result<()> {
         Ok(())
     }
+
+    /// These units ran in this run and stay as they ended, and the next run starts them, as something is wrong with their
+    /// records. It comes once, with all of them, when the run ends, and not where there are none. True says that the plug-in
+    /// tells it to whoever has to know. Else the engine says a line of each.
+    fn starts_next_run(&mut self, _units: &[StartsLater]) -> Result<bool> {
+        Ok(false)
+    }
     /// Only a status calls this: a run would put this output of `unit` back, which is not in its place now. `entries` is
     /// what lies there then, each by its path below that place, the place itself by the empty path ([`World::foresee`]). It
     /// comes before anything of a unit behind `unit` is asked, so that a plug-in that lists the output for an answer lists
@@ -144,6 +152,16 @@ pub trait Plugin {
     /// Where it takes the times of the file systems of the outputs when a `ran` line comes ([`Ran::said_at`]). One that
     /// takes none leaves that to the engine, which takes them when it hears of the end.
     fn clock(&mut self, _clock: &Clock) {}
+}
+
+/// A unit that ran and that the next run starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StartsLater {
+    /// Its name.
+    pub unit: String,
+    /// Why, as the next run says it to the plug-in with the unit ([`crate::message::Do::why`]), unless something else changes
+    /// before that.
+    pub why: Why,
 }
 
 /// How a unit ended that nobody had to run.

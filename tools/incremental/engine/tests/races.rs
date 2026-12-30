@@ -6,7 +6,7 @@ mod common;
 
 use common::*;
 use incremental::drive::End;
-use incremental::message::{Complete, Own, Ran, Why};
+use incremental::message::{Complete, Ended, Own, Ran, Why};
 use incremental::races::nanos;
 use serde_json::json;
 use std::cell::Cell;
@@ -131,6 +131,31 @@ fn units_that_say_that_one_ran_after_the_other_do_not_disturb_each_other() {
     assert_eq!(both(Some((10, 21)), Some((20, 30))), ["a", "b"]);
     assert_eq!(both(Some((10, 40)), Some((20, 30))), ["a", "b"]);
     assert_eq!(both(None, None), ["a", "b"]);
+}
+
+/// `b` fails after it changed `r/x`. It changed the place all the same, so `a` is for the next run. `b` has nothing to lose.
+#[test]
+fn a_unit_that_failed_changed_the_place_all_the_same() {
+    for (path, wanted) in [("r/x", vec!["a"]), ("r/y", vec![])] {
+        let scratch = Scratch::new();
+        let does = |name: &str| {
+            let says = if name == "a" {
+                Says { changed: &["r/x"], seen: &["r/x"], ..Says::default() }
+            } else {
+                Says { changed: if path == "r/x" { &["r/x"] } else { &["r/y"] }, ..Says::default() }
+            };
+            let ran = run(&scratch, name, says, 0);
+            if name == "a" { ran } else { Ran { ended: Ended::Failed, word: Some("it broke".to_owned()), ..ran } }
+        };
+        for order in [["a", "b"], ["b", "a"]] {
+            let mut plugin = Closures::new(order.map(unit).into(), |_, asked| yes(asked), does);
+            plugin.takes = 2;
+            let scratch = Scratch::new();
+            let (ends, later) = drive_and_later(&scratch, &mut plugin);
+            assert!(matches!(&ends["b"], End::Failed(..)), "{ends:?}");
+            assert_eq!(later.keys().collect::<Vec<_>>(), wanted, "{path}, {order:?}: {later:?}");
+        }
+    }
 }
 
 /// `b` is kept, and its output `r/x` is put back once `c` ended, while `a` runs, which made `r/x` and looks there.
