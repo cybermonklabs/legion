@@ -35,6 +35,10 @@ bun_test(
     bun_args = _HOST_TESTS,
     data = _HOST_DATA,
     script = None,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
     tools = [
         "claude",
         "codex",
