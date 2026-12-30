@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -438,6 +439,9 @@ func sessionDecision(session string, layout natslayout.Layout) (Decision, error)
 	grant, err := natsgrant.Session(session)
 	if err != nil {
 		return Decision{}, refuse(labelBadSessionID, "session id is not one subject token")
+	}
+	if len(session) > exchange.MaxSessionBytes {
+		return Decision{}, refuse(labelBadSessionID, fmt.Sprintf("session id is longer than %d bytes", exchange.MaxSessionBytes))
 	}
 	return Decision{Name: sessionNamePrefix + session, Grant: grant,
 		Account: layout.Place(natslayout.Occupant{Kind: natslayout.KindSession})}, nil

@@ -514,6 +514,7 @@ go_library(
         "stopped_agent_delivery.go",
         "store_tuples.go",
         "store_writer_lock_steps.go",
+        "stored_documents.go",
         "stored_tree_reads.go",
         "subscribers.go",
         "suggestion_outcomes.go",
