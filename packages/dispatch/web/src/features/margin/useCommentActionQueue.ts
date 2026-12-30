@@ -29,13 +29,6 @@ export interface CommentActionFailure {
 
 const decidedRefusals = new Set(["ALREADY_ACTIONED"]);
 
-const permanentRefusals = new Set([
-  "CAP_EXCEEDED",
-  "INVALID_ASK_BLOCK",
-  "INVALID_MARKDOWN",
-  "INVALID_OP",
-]);
-
 function actionFailure(
   { id }: CommentActionInput,
   action: { readonly error: Error; readonly method: WriteMethod | undefined }
@@ -46,9 +39,7 @@ function actionFailure(
     const words = "This suggestion was already decided.";
     return { decided: true, id, ...fail(words, words) };
   }
-  const reason = apiErrorMessage(action.error, "Could not save this action.");
-  const final = apiErrorCodeIn(action.error, permanentRefusals) ? reason : undefined;
-  return { id, ...fail(reason, final) };
+  return { id, ...fail(apiErrorMessage(action.error, "Could not save this action.")) };
 }
 
 type ActedComment = Pick<Comment, "id" | "resolved" | "suggestion">;

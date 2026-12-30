@@ -54,6 +54,7 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly write?: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
   readonly subject?: (variables: TVariables) => string;
   readonly keepsRefusal?: boolean;
+  readonly replacesRefused?: boolean;
   readonly removesRow?: (variables: TVariables) => boolean;
   readonly takesRow?: (variables: TVariables) => boolean;
   readonly onPress?: (variables: TVariables) => void;
@@ -64,7 +65,7 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
     before: InboxRowsBefore,
     focus: WritePress
   ) => void;
-  readonly onKeptError?: (error: Error, write: Write) => boolean;
+  readonly onKeptRefusal?: (refusal: Error, id: number) => void;
   readonly onKeptSuccess?: (data: TData | null, write: Write, body?: unknown) => void;
   readonly onSettled?: () => void;
   readonly onSuccess?: (data: TData | null, variables: TVariables, focus: WritePress) => void;
@@ -98,6 +99,7 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
     label: (press) => surfaceOf(press).label(press),
     made: (press) => surfaceOf(press).made,
     refreshesUnanswered: (press) => surfaceOf(press).refreshesUnanswered?.(press) ?? false,
+    replacesRefused: (press) => surfaceOf(press).replacesRefused === true,
     request: (press) => surfaceOf(press).request(press),
     subject: (press) => surfaceOf(press).subject?.(press),
     target: () => undefined,
@@ -312,7 +314,7 @@ export function useOwnAnswerWrite<TData, TVariables extends AskPress>(
   return useKeyedWrite({
     ...outstandingAnswerWrite(useQueryClient(), () => options),
     drawnFor: options.drawnFor,
-    onKeptError: options.onKeptError,
+    onKeptRefusal: options.onKeptRefusal,
     onKeptSuccess: options.onKeptSuccess,
   });
 }
@@ -334,7 +336,7 @@ export function useInboxAnswerWrite<TData, TVariables extends AskPress>(
     askId,
     {
       drawnFor: inbox === undefined ? undefined : options.drawnFor,
-      onKeptError: options.onKeptError,
+      onKeptRefusal: options.onKeptRefusal,
       onKeptSuccess: options.onKeptSuccess,
     },
     inbox?.pressedBy(askId, surface) ?? false

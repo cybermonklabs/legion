@@ -35,14 +35,10 @@ import { useAgentText } from "../refs/AgentName";
 import type { TextExtent } from "../refs/code-ranges";
 import { usePlainHeadline } from "../refs/plain-text";
 import { blockTextScope } from "../refs/task-comments";
-import {
-  endedWithoutVerdict,
-  SendInterruptedError,
-  SendStoppedError,
-  stoppedWriteNote,
-} from "../writes/keyed-write";
-import { type KeptSurfaceWrite, keptNote } from "../writes/useKeyedWrite";
+import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
+import { keptChangeNote } from "./change-anchor";
 import {
   DECISION_ACT_WORDS,
   DECISION_KIND_WORDS,
@@ -448,23 +444,13 @@ function DecisionActs({
           {change.kept.refusal instanceof SendInterruptedError ? (
             <QueryError
               alert={change.kept.alert}
-              message={keptNote(change.kept, stopped.change, stopped.change_done)}
+              message={keptChangeNote(change.kept)}
               onRetry={change.kept.retry}
               retrying={change.pending}
             />
           ) : (
             <>
-              <QueryError
-                alert={change.kept.alert}
-                message={
-                  endedWithoutVerdict(change.kept.refusal)
-                    ? stoppedWriteNote(stopped.change, stopped.change_done, {
-                        anew: stopped.change_anew,
-                        stopped: change.kept.refusal,
-                      })
-                    : keptNote(change.kept, stopped.change, stopped.change_done)
-                }
-              />
+              <QueryError alert={change.kept.alert} message={keptChangeNote(change.kept)} />
               {change.kept.body === undefined ? null : (
                 <button
                   className={tones.filled}

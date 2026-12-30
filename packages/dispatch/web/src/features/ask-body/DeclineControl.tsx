@@ -48,7 +48,6 @@ import { useQuestionLabel } from "../inbox/question-label";
 import { useDialog } from "../shell/useDialog";
 import {
   endedWithoutVerdict,
-  refusedForGood,
   stoppedWriteNote,
   type WriteFailure,
   writeFailure,
@@ -93,13 +92,13 @@ export function declineFailure(refusal: Error, noteChanged = false): WriteFailur
       retryable: false,
     };
   }
-  const { message } = writeFailure(
+  const { message, retryable } = writeFailure(
     { error: refusal, method: "POST" },
     what,
     done,
     apiErrorMessage(refusal, ASK_DECLINE_WORDS.failed)
   );
-  return { message, retryable: !noteChanged && !refusedForGood(refusal) };
+  return { message, retryable: retryable && !noteChanged };
 }
 
 function DeclineAct({

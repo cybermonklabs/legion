@@ -985,7 +985,7 @@ test("a failed action carries the API's reason, and a refusal of what it writes 
       ),
       want: {
         message:
-          "Dispatch has not confirmed this action: it may have been saved. invalid document operation",
+          'Dispatch has not confirmed this action: it may have been saved. Dispatch\'s last answer: "invalid document operation".',
         retryable: false,
       },
     },

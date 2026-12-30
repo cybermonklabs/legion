@@ -31,6 +31,7 @@ import {
   changeWordsOf,
   changeWrite,
   decisionBlockId,
+  keptChangeNote,
 } from "../decision-card/change-anchor";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import {
@@ -46,7 +47,7 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { documentSourceOf, type TextSource } from "../refs/text-references";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
-import { keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
@@ -244,11 +245,7 @@ function DecisionControls({
               ? ANSWER_LINES.change_interrupted
               : kept.refusal instanceof SendStoppedError
                 ? ANSWER_LINES.change_not_confirmed
-                : keptNote(
-                    kept,
-                    DECISION_ACT_WORDS.stopped.change,
-                    DECISION_ACT_WORDS.stopped.change_done
-                  )}
+                : keptChangeNote(kept)}
           </p>
           {kept.refusal instanceof SendInterruptedError ? (
             <button

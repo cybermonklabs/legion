@@ -44,6 +44,8 @@ export type KeptRefusal =
       readonly code: string | null;
       readonly message: string;
       readonly beforeKey?: boolean | undefined;
+      readonly changesReason?: string | undefined;
+      readonly refusal?: string | undefined;
     }
   | { readonly kind: "error"; readonly message: string };
 
@@ -87,9 +89,11 @@ const keptRefusalShape = shape.either(
   shape.record({ kind: shape.oneOf("interrupted", "stopped") }),
   shape.record({
     beforeKey: shape.optional(shape.boolean),
+    changesReason: shape.optional(shape.string),
     code: shape.nullable(shape.string),
     kind: shape.oneOf("api"),
     message: shape.string,
+    refusal: shape.optional(shape.string),
     status: shape.number,
   }),
   shape.record({ kind: shape.oneOf("error"), message: shape.string })
@@ -152,8 +156,8 @@ export function keptRefusal(error: Error): KeptRefusal {
   if (error instanceof SendInterruptedError) return { kind: "interrupted" };
   if (error instanceof SendStoppedError) return { kind: "stopped" };
   if (error instanceof ApiError) {
-    const { beforeKey, code = null, message, status } = error;
-    return { beforeKey, code, kind: "api", message, status };
+    const { beforeKey, changesReason, code = null, message, refusal, status } = error;
+    return { beforeKey, changesReason, code, kind: "api", message, refusal, status };
   }
   return { kind: "error", message: error.message };
 }
@@ -186,7 +190,12 @@ function rebuiltRefusal(
     case "api":
       return new ApiError(
         kept.status,
-        { code: kept.code ?? undefined, error: kept.message },
+        {
+          changes_reason: kept.changesReason,
+          code: kept.code ?? undefined,
+          error: kept.message,
+          refusal: kept.refusal,
+        },
         undefined,
         undefined,
         kept.beforeKey ?? unseen !== undefined

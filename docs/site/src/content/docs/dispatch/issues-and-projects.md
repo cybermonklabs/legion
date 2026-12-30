@@ -463,11 +463,14 @@ some changes, such as a pin or an unfollow, Dispatch does not look for the first
 refusal shown after a lost answer reads that way.
 
 The place where you made the change says the same, and follows its line in the corner: a **Retry** or a
-**Discard** there changes what the page says too. If Dispatch read the change on that later try and
-refused it, most places give the reason and no **Retry**, and neither does the corner, since Dispatch
-would refuse the next try as well. A change for which Dispatch does not look for the first try, such
-as a pin or an unfollow, keeps its **Retry**, unless the answer itself says that no try can succeed,
-as for a question that is closed when you hand it to someone else. A change that replaces a version,
+**Discard** there changes what the page says too. If a **Retry** of a change that a reload interrupted
+is refused, both keep the reason until you choose **Discard** or a **Retry** succeeds; a new answer,
+approval, hand-on or snooze takes the place of a refused one too. If Dispatch read the change on that
+later try and refused it, most places give the reason and no **Retry**, and neither does the corner,
+since Dispatch would refuse the next try as well. A change for which Dispatch does not look for the
+first try, such as a pin or an unfollow, keeps its **Retry**, unless the answer itself says that no try
+can succeed, as for a question that is closed when you hand it to someone else. Such an answer takes
+the **Retry** away in both places even if no answer was lost before. A change that replaces a version,
 such as an edit of a comment or an upload whose page you have left, can also be refused because that
 version is no longer the current one. Its line in the corner then has only **Discard**: read what is
 there now, then make the change again. If Dispatch could not read the document that an upload would

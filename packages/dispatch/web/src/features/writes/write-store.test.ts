@@ -827,7 +827,7 @@ test.each([
     file: spec,
     press: async (bounds: WriteBounds) => {
       const base = await captureUploadBase({ issue: "CORE-1" }, spec);
-      return uploadFile({ issue: "CORE-1" }, spec, { base }, bounds);
+      return uploadFile({ issue: "CORE-1" }, spec, { readBase: async () => base }, bounds);
     },
     sent: "1",
   },

@@ -430,6 +430,7 @@ export function ApprovalChip({
     label: ({ artifact: reviewed, input }: DocumentReview) =>
       `${input.state === "approved" ? "Approval" : "Change request"} on ${reviewed.name}`,
     made: REVIEW_WORDS.made,
+    replacesRefused: () => true,
     onSettled: () => submitGuard.release(),
     request: ({ artifact: reviewed, input }: DocumentReview) =>
       createArtifactReviewRequest(reviewed.id, input),
@@ -449,14 +450,10 @@ export function ApprovalChip({
         setFormRefusal(refusalKey, { error: refusal, press: { ...at, byReader: false } });
       }
     },
-    onKeptError: (error, write) => {
-      const at = pressOfKeptRetry(queryClient, write.id, refusalSurface, formRefusalVersions);
-      if (isSpecFormRefusal(error)) {
-        setFormRefusal(formRefusalKey, { error, press: at });
-        return true;
-      }
-      settlePress(at);
-      return false;
+    onKeptRefusal: (error, row) => {
+      const press = pressOfKeptRetry(queryClient, row, refusalSurface, formRefusalVersions);
+      if (isSpecFormRefusal(error)) setFormRefusal(formRefusalKey, { error, press, row });
+      else settlePress(press);
     },
     onKeptSuccess: (_result, write) => {
       settlePress(pressOfKeptRetry(queryClient, write.id, refusalSurface, formRefusalVersions));

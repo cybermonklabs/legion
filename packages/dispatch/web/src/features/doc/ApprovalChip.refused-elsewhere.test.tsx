@@ -10,7 +10,7 @@ import { answerArtifactReviews } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
+import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, createArtifactReviewRequest, NetworkError } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -135,31 +135,64 @@ async function onKeptChip(
   });
 }
 
-test("an approval kept over a reload says beside the title that it may have been made, whoever sends it again and however that ends", async () => {
-  await onKeptChip(async (chip, client, sent) => {
-    await walkKeptRefusals({ client, doubt: UNSURE, place: () => chip, sent });
-  });
-});
+test.each([...KEPT_ORDERS])(
+  "an approval kept over a reload says beside the title what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    await onKeptChip(async (chip, client, sent) => {
+      await walkKeptRefusals({ client, doubt: UNSURE, place: () => chip, sent, steps });
+    });
+  }
+);
 
-test("a new Approve ends the words about a kept approval that Dispatch refused, and keeps one in doubt in Pending changes", async () => {
+const REFUSED_NOW = "no review now";
+const refusedNow = () => new ApiError(422, { code: "REVIEW_INVALID", error: REFUSED_NOW });
+
+test("a new Approve takes the place of a kept approval that Dispatch refused, and keeps one in doubt in Pending changes", async () => {
   await onKeptChip(async (chip, client, reviews) => {
     const user = userOnFakeClock();
-    const refused = new ApiError(422, { code: "REVIEW_INVALID", error: "no review now" });
-    reviews.mockImplementation(() => Promise.reject(refused));
+    reviews.mockImplementation(() => Promise.reject(refusedNow()));
     await user.click(retryIn(chip) as HTMLElement);
     await tick(0);
-    expect(within(chip).getByRole("alert").textContent).toBe("no review now");
-    expect(writesOf(client).rows()).toEqual([]);
+    expect(within(chip).getByRole("alert").textContent).toStartWith(REFUSED_NOW);
+    expect(screen.getByTestId("pending-writes").textContent).toContain(REFUSED_NOW);
 
     reviews.mockImplementation(() => new Promise<never>(() => {}));
     await user.click(within(chip).getByRole("button", { name: "Approve" }));
     await tick(0);
     expect(within(chip).queryByRole("alert")).toBeNull();
-    expect(chip.textContent).not.toContain("no review now");
+    expect(chip.textContent).not.toContain(REFUSED_NOW);
+    const rows = writesOf(client).rows();
+    expect(rows.map(({ resumed, status }) => ({ resumed, status }))).toEqual([
+      { resumed: false, status: "sending" },
+    ]);
   });
   await onKeptChip(async (chip, client) => {
     await userOnFakeClock().click(within(chip).getByRole("button", { name: "Approve" }));
     await tick(0);
     expect(writesOf(client).rows()).toHaveLength(2);
+  });
+});
+
+test("a kept approval that Dispatch refused does not come back when a refused Request changes is cancelled", async () => {
+  await onKeptChip(async (chip, client, reviews) => {
+    const user = userOnFakeClock();
+    reviews.mockImplementation(() => Promise.reject(refusedNow()));
+    await user.click(retryIn(chip) as HTMLElement);
+    await tick(0);
+    expect(within(chip).getByRole("alert").textContent).toStartWith(REFUSED_NOW);
+
+    await user.click(within(chip).getByRole("button", { name: "Request changes" }));
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    await user.type(within(dialog).getByRole("textbox"), "Shorten it.");
+    await user.click(within(dialog).getByRole("button", { name: "Request changes" }));
+    await tick(0);
+    expect(dialog.textContent).toContain("Could not request changes.");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await tick(0);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(within(chip).queryByRole("alert")).toBeNull();
+    expect(chip.textContent).not.toContain(REFUSED_NOW);
+    const rows = writesOf(client).rows();
+    expect(rows.map(({ label }) => label)).toEqual(["Change request on spec.md"]);
   });
 });

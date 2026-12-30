@@ -7,7 +7,13 @@ import { endAfterRead, readWithinBound } from "../../api/read-bound";
 import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
 import { retryCanHelp } from "./keyed-write";
 import { type KeyedWriteKind, useKeyedWrite } from "./useKeyedWrite";
-import { isLive, useWriteSelection, useWrites, type Write } from "./write-store";
+import {
+  isLive,
+  newestRefused,
+  type RefusedWrite,
+  useWriteSelection,
+  useWrites,
+} from "./write-store";
 
 export type ListedWriteOptions<TList, D, K> = KeyedWriteKind<ListedPress<TList>, D, K> & {
   readonly label: (press: ListedPress<TList>) => string;
@@ -32,17 +38,6 @@ export interface ListedWrite {
   readonly retry: (() => void) | undefined;
   readonly submittedAt: number;
   readonly variables: string | undefined;
-}
-
-type RefusedWrite = Extract<Write, { readonly status: "refused" }>;
-
-function newestRefused(rows: readonly Write[]): RefusedWrite | undefined {
-  return rows
-    .filter((row): row is RefusedWrite => row.status === "refused")
-    .reduce<RefusedWrite | undefined>(
-      (newest, row) => (newest === undefined || row.joined > newest.joined ? row : newest),
-      undefined
-    );
 }
 
 function agentIn(request: WriteRequest | undefined): string | undefined {

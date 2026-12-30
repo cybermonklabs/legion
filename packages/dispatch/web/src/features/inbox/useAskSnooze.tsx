@@ -34,7 +34,7 @@ const SNOOZE_STOPPED_WORDS = {
   unsnooze: "the un-snooze",
 } as const;
 
-function snoozeSubject(askId: string): string {
+export function snoozeSubject(askId: string): string {
   return `snooze:${askId}`;
 }
 
@@ -129,6 +129,7 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
   const writes = useAskWrites(snoozeAsk, {
     holds: () => ({ endsOn: snoozeWritten, keys: inboxAsksKeys(queryClient) }),
     inline: true,
+    replacesRefused: () => true,
     label: ({ until }: AskSnoozePress) => (until === null ? "Ask brought back now" : "Ask snoozed"),
     made: SNOOZE_STOPPED_WORDS.made,
     onMutate: async (press) => {
