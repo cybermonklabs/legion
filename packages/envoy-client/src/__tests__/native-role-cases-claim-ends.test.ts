@@ -314,7 +314,7 @@ describe("leases that a restore brings back", () => {
       "read reviewer",
       `release reviewer release ${epoch}`,
       "read reviewer",
-      "claim reviewer hard",
+      `claim reviewer hard seen ${epoch}`,
     ]);
     expect(holdOf(bench)?.session).toBe(SESSION);
     expect(bench.hears()).toEqual(["reviewer held"]);
@@ -363,12 +363,12 @@ describe("leases that a restore brings back", () => {
     expect(epochOf(bench)).toBeGreaterThan(before.epoch);
   });
 
-  test("K4: the answer to that release is lost, each look names nobody with a lower epoch than the one known, and the library claims softly", async () => {
-    const { bench } = await lostAndRestored();
+  test("K4: the answer to that release is lost, each look names nobody with a lower epoch than the one known, and the claim names that epoch", async () => {
+    const { bench, epoch } = await lostAndRestored();
     bench.service.plan("release", { answer: "lost" });
     bench.program.mail.take(REVIEWER);
     await bench.run(MINUTE);
-    expect(bench.asked("claim")).toEqual(["claim reviewer soft"]);
+    expect(bench.asked("claim")).toEqual([`claim reviewer hard seen ${epoch}`]);
     expect(holdOf(bench)?.session).toBe(SESSION);
     expect(bench.hears()).toEqual(["reviewer held"]);
   });

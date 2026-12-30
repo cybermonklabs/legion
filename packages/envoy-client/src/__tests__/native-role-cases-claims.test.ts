@@ -112,7 +112,7 @@ describe("claims", () => {
   test("K4: a hard claim repeats only with its seen epoch and cannot steal a later hold", async () => {
     for (const [isSeen, calls] of [
       [true, ["claim reviewer hard seen", "claim reviewer hard seen"]],
-      [false, ["read reviewer", "claim reviewer hard", "read reviewer"]],
+      [false, ["read reviewer", "claim reviewer hard seen", "read reviewer"]],
     ] as const) {
       const bench = newBench();
       const { epoch } = bench.service.give("reviewer", OTHER_SESSION);
@@ -878,7 +878,7 @@ describe("claims", () => {
       expect(bench.hears()).toEqual([`${LOST}nobody known`, "reviewer held"]);
       expect(bench.service.role("reviewer").hold?.session).toBe(SESSION);
       expect(bench.asked("release")).toEqual([]);
-      const seen = isSeen ? ` seen ${other.epoch}` : "";
+      const seen = ` seen ${other.epoch}`;
       expect(bench.asked("claim").slice(0, calls.length)).toEqual(
         calls.map((mode) => `claim reviewer ${mode}${mode === "hard" ? seen : ""}`)
       );

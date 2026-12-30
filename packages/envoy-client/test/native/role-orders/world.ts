@@ -4,12 +4,13 @@ import type { RoleActor, RoleActorOptions } from "../../../src/native/role-actor
 import { KNOWN } from "../envelope-text";
 import { asksWho, Calls, epochOf, type Flight, type Verb } from "./calls";
 import { RoleJudge, type Word } from "./judge";
-import { ME, ROLE, RoleService } from "./service";
+import { HOLDS_IT, ME, ROLE, RoleService } from "./service";
 
 const START_MS = 1_800_000_000_000;
 const HEARTBEAT_MS = 90_000;
 const NAMED_MS = 60_000;
 const LONG_NAMED_MS = 600_000;
+const LONGEST_NAMED_MS = 14 * 60_000;
 const ARRIVES_AT_LAST_MS = 605_000;
 const REST_MS = 18 * 60_000;
 const MOST_CALLS = 400;
@@ -39,6 +40,7 @@ const OTHER_EVENTS = [
   "other releases",
   "leases are lost",
   "an old lease comes back",
+  "the lease before comes back",
   "earlier process holds",
   "earlier process ends",
   "rights go",
@@ -54,6 +56,9 @@ const OTHER_EVENTS = [
   "receipt answer lost",
   "release answer lost",
   "claim told to wait long",
+  "release told to wait long",
+  "release told to wait long and carried out",
+  "claim refused in its own name",
   "old claim arrives",
   "old claim answers",
   "claim newest arrives",
@@ -356,6 +361,13 @@ export class OrderWorld {
         service.restore({ ...lastOfOurs, handedBack: false, isLate: true });
         return true;
       }
+      case "the lease before comes back": {
+        const { before } = service;
+        if (before === undefined) return false;
+        service.restore({ ...before, handedBack: false, isLate: true });
+        if (word !== undefined && service.ours === undefined) word.mustWin = false;
+        return true;
+      }
       case "earlier process holds":
         if (hold !== undefined || service.isEarlierProcessLive) return false;
         service.grant(ME.session, "p0", this.#now);
@@ -411,6 +423,21 @@ export class OrderWorld {
         return this.#overAt === undefined;
       case "claim told to wait long":
         return this.#putOff("claim", LONG_NAMED_MS);
+      case "release told to wait long":
+        return this.#putOff("release", LONGEST_NAMED_MS);
+      case "release told to wait long and carried out": {
+        const flight = calls.first("release");
+        if (flight === undefined || flight.isServed) return false;
+        this.#answerTo(flight);
+        return this.#putOff("release", LONGEST_NAMED_MS);
+      }
+      case "claim refused in its own name": {
+        const flight = calls.first("claim");
+        if (flight === undefined || flight.isServed || !flight.isAllowed) return false;
+        flight.served = { result: "refused", reason: "held_by_other", holder: HOLDS_IT };
+        this.#deliver(flight);
+        return true;
+      }
       case "old claim arrives": {
         const flight = calls.oldClaim();
         if (flight === undefined) return false;
@@ -492,6 +519,7 @@ export class OrderWorld {
     service.isAllowed = isAllowed;
     judge.isRefused = false;
     judge.refusedAt = undefined;
+    judge.rightsAt = this.#now;
     const { word } = judge;
     if (judge.isLetGo && (word?.kind === "release" || word?.kind === "hand_back")) {
       judge.mode = word.kind;
@@ -508,6 +536,7 @@ export class OrderWorld {
         isLeftToKnown: false,
         claims: 0,
         looks: 0,
+        freeEpoch: undefined,
       };
     }
     this.#connects();
@@ -529,10 +558,14 @@ export class OrderWorld {
   #beat(): boolean {
     const { length } = this.calls.all;
     const isDue = this.judge.isLookDue(this.#now);
+    const isClaimDue = this.judge.isClaimDue(this.#now);
     this.judge.moves += 1;
     this.#actor.on({ kind: "beat" });
     if (isDue && !this.judge.hasAskedSince(length)) {
       this.judge.fail("no look goes with the heartbeat");
+    }
+    if (isClaimDue && !this.calls.of("claim").some(({ id }) => id > length)) {
+      this.judge.fail("no claim goes with the heartbeat after new rights");
     }
     return true;
   }
