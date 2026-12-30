@@ -89,7 +89,7 @@ func ageConfirmation(t *testing.T, database *store.Store, email string, age time
 	}
 }
 
-func TestEndJudgedWritesOnlyForTheTokenTheRefreshRead(t *testing.T) {
+func TestEndSubjectWritesOnlyForTheTokenTheRefreshRead(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)
 	ctx := context.Background()
@@ -145,6 +145,15 @@ func TestEndJudgedWritesOnlyForTheTokenTheRefreshRead(t *testing.T) {
 	after := databaseNow(t, database.Pool)
 	if got.RefreshToken != "refresh-3" || got.HostedDomain != "example.org" || !confirmedBetween(got, 0, before, after) {
 		t.Fatalf("ada after the confirmation = %#v, want refresh-3 confirmed now with example.org", got)
+	}
+	if !got.SignedInAt.Equal(current.SignedInAt) || got.Subject != current.Subject {
+		t.Fatal("a confirmation that rotates the token must leave the sign-in and account unchanged")
+	}
+	if ended, err := people.EndJudged(ctx, ada, current, auth.EndHold); err != nil || ended {
+		t.Fatalf("a refusal of the token from before rotation: ended %t, err %v; want nothing written", ended, err)
+	}
+	if wrote, err := people.ConfirmJudged(ctx, ada, current, "refresh-stale", "stale.example"); err != nil || wrote {
+		t.Fatalf("a confirmation of the token from before rotation: wrote %t, err %v; want nothing written", wrote, err)
 	}
 	if ended, err := people.EndJudged(ctx, ada, got, auth.EndHold); err != nil || !ended {
 		t.Fatalf("Google's refusal of the token the row holds: ended %t, err %v; want ada held", ended, err)

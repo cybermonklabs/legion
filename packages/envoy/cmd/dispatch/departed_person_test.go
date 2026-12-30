@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -25,6 +26,8 @@ import (
 const departedWhoami = "/api/v1/whoami"
 
 const departedHoldScale clock.DurationScale = 6
+
+var releaseRealClock = flag.Bool("hold-release-real-clock", false, "use production cache durations in TestASignInReleasesAHold")
 
 func TestTheRigKeepsTheBrokersThirtySecondPersonAnswerUnlessScaled(t *testing.T) {
 	if projectaccess.CacheTTL != 30*time.Second {
@@ -159,9 +162,14 @@ func refuseDepartedSignIn(r *credentialsRig, p *rigPerson) {
 
 func TestASignInReleasesAHold(t *testing.T) {
 	t.Parallel()
+	scale := departedHoldScale
+	if *releaseRealClock {
+		scale = 0
+		t.Logf("production release timing: broker person cache %s", projectaccess.CacheTTL)
+	}
 	t.Run("same credentials work within forty seconds", func(t *testing.T) {
 		t.Parallel()
-		r := newCredentialsRig(t, rigOptions{machineSignIn: true, holdTimingScale: departedHoldScale})
+		r := newCredentialsRig(t, rigOptions{machineSignIn: true, holdTimingScale: scale})
 		ada := r.personWithEveryCredential(rigAda)
 		readOnly := *ada
 		readOnly.dsp, _ = departedMintedToken(t, r.cookieSend(ada, http.MethodPost, "/api/v1/me/agent-tokens", `{"name":"read only","scopes":["read","person"]}`))
@@ -232,7 +240,7 @@ func TestASignInReleasesAHold(t *testing.T) {
 	})
 	t.Run("a confirmation releases a hold after a Google outage", func(t *testing.T) {
 		t.Parallel()
-		r := newCredentialsRig(t, rigOptions{holdTimingScale: departedHoldScale})
+		r := newCredentialsRig(t, rigOptions{holdTimingScale: scale})
 		ada := r.signIn(rigAda)
 		r.mintPersonalToken(ada)
 		r.mintMachineLogin(ada)
@@ -263,7 +271,7 @@ func TestASignInReleasesAHold(t *testing.T) {
 	})
 	t.Run("an expired sign-in on a machine needs its next trade", func(t *testing.T) {
 		t.Parallel()
-		r := newCredentialsRig(t, rigOptions{machineSignIn: true, holdTimingScale: departedHoldScale})
+		r := newCredentialsRig(t, rigOptions{machineSignIn: true, holdTimingScale: scale})
 		ada := r.signIn(rigAda)
 		r.mintPersonalToken(ada)
 		checkDepartedAnswer(t, "ada's sign-in on a machine", r.signInOnMachine(ada), 200, "")
@@ -309,7 +317,7 @@ func (r *credentialsRig) brokerCacheTTL() time.Duration {
 }
 
 func (r *credentialsRig) releaseBound() time.Duration {
-	return r.brokerCacheTTL() + 10*time.Second
+	return min(r.brokerCacheTTL()+10*time.Second, 40*time.Second)
 }
 
 func checkDepartedBound(r *credentialsRig, start time.Time, trigger string) {

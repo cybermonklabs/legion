@@ -45,7 +45,6 @@ printf serving > "$root/serving"
       TMPDIR: process.env.TMPDIR,
       DATABASE_URL: "postgres://127.0.0.1/launcher_fixture",
       DISPATCH_E2E_SERVER_BIN: binary,
-      DISPATCH_E2E_IAP_SERVER_BIN: binary,
       DISPATCH_E2E_PORT: "17001",
       FAKE_ENVOY_PORT: "17002",
       FAKE_GITHUB_PORT: "17003",

@@ -1,4 +1,4 @@
-package api
+package cipher_test
 
 import (
 	"context"
@@ -18,10 +18,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 func outlivingTokenFile(t *testing.T, token string) string {
 	t.Helper()
@@ -102,6 +105,10 @@ func (b *personAccessBroker) serve(t *testing.T, answers map[string]brokerAnswer
 	return server
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func (b *personAccessBroker) silent(t *testing.T, person string) http.RoundTripper {
 	empty := personAccessAnswer(t, person, 0, 0, 0, 0)
 	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -181,7 +188,7 @@ func TestOutlivingAccessCountsTokensThenTheBroker(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			began := time.Now()
-			has, err := Outliving(ctx, database.Pool, row.client, row.person)
+			has, err := api.Outliving(ctx, database.Pool, row.client, row.person)
 			took := time.Since(began)
 			asks, auths := broker.take()
 			if row.failed {
@@ -225,15 +232,17 @@ func TestOutlivingAccessCountsTokensThenTheBroker(t *testing.T) {
 	}
 
 	t.Run("the sign-in's ask is the same question", func(t *testing.T) {
-		ask := outlivingAskOf(database.Pool, answering)
+		deps := &api.Deps{Store: database}
+		deps.AgentSecrets = answering
+		ask := api.OutlivingAsk(deps)
 		if has, err := ask(ctx, "ada@example.com"); err != nil || !has {
-			t.Errorf("outlivingAskOf for ada, who holds an unrevoked personal token = %t, %v; want true", has, err)
+			t.Errorf("OutlivingAsk for ada, who holds an unrevoked personal token = %t, %v; want true", has, err)
 		}
 		if has, err := ask(ctx, "bob@example.com"); err != nil || has {
-			t.Errorf("outlivingAskOf for bob, who holds only revoked tokens and nothing at the broker = %t, %v; want false", has, err)
+			t.Errorf("OutlivingAsk for bob, who holds only revoked tokens and nothing at the broker = %t, %v; want false", has, err)
 		}
 		if has, err := ask(ctx, "frank@example.com"); err == nil {
-			t.Errorf("outlivingAskOf for frank, whose broker answers 500 = %t with no error; want an error", has)
+			t.Errorf("OutlivingAsk for frank, whose broker answers 500 = %t with no error; want an error", has)
 		}
 		broker.take()
 	})
