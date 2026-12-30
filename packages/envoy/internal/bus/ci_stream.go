@@ -264,22 +264,20 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 	return c.ciStreamInfo(ctx, stream, c.requestConfirmed, false)
 }
 
-// CIStreamInfoFromLeader reads stream's state as CIStreamInfo does and takes only the answer of the
-// stream's leader (answeredByLeader). nats-server lets a copy of a replicated stream answer
-// STREAM.INFO while its group has no leader; a copy that is behind then answers with the current
-// time and an older last sequence. A reader that takes the last sequence as every message stored by
-// the answer's time takes only the leader's; any other answer fails with ErrNotFromLeader.
+// CIStreamInfoFromLeader reads stream's state as CIStreamInfo does, from the stream's leader alone:
+// a copy that is behind can answer while its group has no leader, and any other answer fails with
+// ErrNotFromLeader.
 func (c *Client) CIStreamInfoFromLeader(ctx context.Context, stream string) (NotificationStreamState, error) {
 	return c.ciStreamInfo(ctx, stream, c.requestConfirmed, true)
 }
 
-// CIStreamInfoWithin reads stream's state as CIStreamInfo does, as one step of a store whose later
-// steps need the time that it leaves: it waits for the stream's answer at most PublishBound, on the
-// clock of a stored publish's bound, and sends its STREAM.INFO once more where half of that passes
-// with no answer. So a server that never answers holds the read no longer than an unanswered stored
-// publish.
+// CIStreamInfoWithin reads stream's state as CIStreamInfoFromLeader does, as one step of a store
+// whose later steps need the time that it leaves: it waits for the stream's answer at most
+// PublishBound, on the clock of a stored publish's bound, and sends its STREAM.INFO once more where
+// half of that passes with no answer. So a server that never answers holds the read no longer than an
+// unanswered stored publish.
 func (c *Client) CIStreamInfoWithin(ctx context.Context, stream string) (NotificationStreamState, error) {
-	return c.ciStreamInfo(ctx, stream, c.requestStoreStep, false)
+	return c.ciStreamInfo(ctx, stream, c.requestStoreStep, true)
 }
 
 func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(context.Context, string, []byte) (*nats.Msg, error),

@@ -566,11 +566,9 @@ func TestAWriteFenceOfTheCopyStreamIsAcknowledgedAlone(t *testing.T) {
 	}
 }
 
-// A repair message whose payload names CopyFenceKind is no fence, since only a fence subject on the
-// copy stream is one: it parks no_handler with its bytes, as a repair of any kind with no handler
-// does, while a fence of the copy stream in the same batch is still acknowledged alone (the
-// control). Mutant: applyOne's fence case keyed on the decoded kind (msg.Kind == CopyFenceKind)
-// instead of subjectKind(raw) (the repair is acknowledged as a fence and parks no row; fails).
+// A repair message whose payload names CopyFenceKind is no fence: it parks no_handler, while a fence
+// of the copy stream in the same batch is acknowledged alone.
+// Mutant: the fence case keyed on the decoded kind.
 func TestARepairMessageOfTheCopyFenceKindIsParkedNoHandler(t *testing.T) {
 	t.Parallel()
 	fence := Raw{

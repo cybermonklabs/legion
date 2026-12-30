@@ -19,12 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A loss range whose stream retained copies past it waits until the copy intake's committed position
-// reaches the range's watermark. The position is the highest copy the intake committed, so it passes a
-// lower copy that the intake handed back for retry. The repair then reads the range's lost receipt at
-// once, as main's pass, which has no wait, reads it, and the next pass does not read it again. The
-// repair sends no consumer read to tell a handed-back copy from an applied one, since a consumer read
-// is a request to the hub that main does not send. This pins the limit at main's one read.
+// The committed copy position is the highest copy the intake committed, so it passes a lower copy
+// that the intake handed back. The range's lost receipt is then read once, and not again.
 func TestALossRangeIsReadOnceWhenTheCommittedPositionPassesAHandedBackCopy(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -155,7 +151,7 @@ func TestALossRangeIsReadOnceWhenTheCommittedPositionPassesAHandedBackCopy(t *te
 			t.Fatalf("cumulative GitHub object reads = %d and claimed receipts = %d, want %d of each", got, claimed, want)
 		}
 	}
-	pass(1) // The position at copy 9 passes copy 8, handed back and unapplied: the pass reads now, as main's does.
+	pass(1)
 	redelivered, err := sub.Fetch(1, natsgo.Context(ctx))
 	if err != nil || len(redelivered) != 1 || streamSeq(redelivered[0]) != 8 {
 		t.Fatalf("fetch the handed-back copy again: %d messages, %v; want copy 8", len(redelivered), err)

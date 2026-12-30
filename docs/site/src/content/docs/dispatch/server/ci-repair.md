@@ -34,8 +34,9 @@ A retained copy of the same delivery still takes precedence over a recovery read
 The copy intake has then applied every copy up to it, its own copy among them, or the stream no longer holds it.
 A copy stored after that first pass, a redelivery, is not waited for, and costs the one read the receipt needs anyway.
 The wait sends no request to the hub: the pass reads the copy stream once, and the committed position is a database row.
-Where the intake holds no position at the receipt's stream epoch, no intake applies a copy, and the repair reads the receipt at once.
-A wrong position costs no read: one too far makes the repair read the receipt now, and one too short leaves it until the stream's first sequence passes the wait.
+Where the intake holds no position at the receipt's stream epoch, the repair's claim is refused, and the receipt waits until the intake holds one.
+A position that is too far makes the repair read the receipt now, once, possibly while its copy is still held.
+A position that is too short leaves the receipt until the stream's first sequence passes the wait.
 GitHub matches status contexts without case, so an unanswered status receipt also withholds a stored status whose context matches the receipt's without case.
 A receipt of a commit status names that status's `created_at` and GitHub id (`status_created_at`, `status_id`), and a read settles it only where its answer holds a status of that context, spelled as the receipt spells it, that GitHub created at or after that time: a read whose boundary reaches the receipt began after the listener took the delivery, but GitHub's list can still answer the status held before it.
 A status of the receipt's own second settles it only with an id at or above the receipt's.

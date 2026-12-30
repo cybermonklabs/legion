@@ -108,16 +108,10 @@ func TestALostRangeWithoutItsSettledReceiptsEndsTheSame(t *testing.T) {
 	recoverDedicatedLoss(t, true, false)
 }
 
-// The loss pass takes the copy intake's progress from Dispatch's committed copy position alone, with
-// no request to the hub, so a wrong position must cost no GitHub request. A position at another
-// stream epoch, as a replaced stream leaves it, however far it reaches, and one short of the copies
-// retained past the range both leave the range ready, its lost receipts owed and unread, with no
-// request to GitHub, until the stream's first sequence passes them (recoverDedicatedLoss). A
-// position that wrongly says copies 8 and 9 are applied only makes the pass read the range now, as
-// main's pass, which has no wait, does.
-// Mutant: the position read at any epoch. The replaced stream's position 100 opens the range, and
-// each read mints a token before its claim, whose own epoch check then refuses it: the mutant costs
-// GitHub requests but no object read, so only the request count fails it.
+// A committed copy position at another stream epoch, or short of the retained copies, leaves the
+// range's lost receipts owed with no GitHub request; one that is too far makes the pass read them.
+// Mutant: the position read at any epoch (the claim's epoch check refuses the read, but its token
+// requests fail the test).
 func TestAWrongCopyPositionOnlyMakesTheLossRepairReadOrWait(t *testing.T) {
 	t.Parallel()
 	recoverDedicatedLoss(t, false, true)
@@ -486,13 +480,9 @@ func TestReceiptCoverageNeedsADurableThatDeliversAllAndIsAcknowledged(t *testing
 	}
 }
 
-// A copy of the receipt stream that is behind answers STREAM.INFO while its group has no leader,
-// with the stream's own creation time and the current time but an older last sequence. Taken as the
-// coverage read's first answer, it would cover receipts 3 and 4, which the receipt durable has not
-// acknowledged and Dispatch has not committed. Both reads take only the leader's answer, so that
-// answer fails the read; the leader's answers keep the range uncovered until the durable and the
-// commit reach receipt 4, and then cover it.
-// Mutant: the coverage read takes the first answer (CIStreamInfo; the behind answer covers; fails).
+// A copy of the receipt stream that is behind, answering while its group has no leader, must not
+// cover receipts that nobody has committed.
+// Mutant: the coverage read takes the first answer (CIStreamInfo).
 func TestTheReceiptCoverageTakesNoAnswerFromACopyThatIsBehind(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -537,8 +527,6 @@ func TestTheReceiptCoverageTakesNoAnswerFromACopyThatIsBehind(t *testing.T) {
 		}
 	}
 	commit(2)
-	// The behind copy's answer: the stream's own answer, as a member of three copies with no leader
-	// whose last receipt is 2.
 	answer, err := admin.Connection().RequestWithContext(ctx, "$JS.API.STREAM.INFO."+cievidence.ReceiptsStream, nil)
 	if err != nil {
 		t.Fatal(err)

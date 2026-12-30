@@ -6,7 +6,8 @@ body: |-
   stored without a receipt; Dispatch's webhook redelivery sweep asks again for a delivery answered
   5xx. Before the first receipt the listener reads the copy stream's last sequence and identity:
   the receipt names the next sequence, and a stream that answers another identity than the listener
-  holds, before the receipt or after the copy, stores nothing more and answers 5xx. That read and
+  holds, before the receipt or after the copy, stores nothing more and answers 5xx, as does an answer
+  to that read from a copy that is not the stream's leader. That read and
   the read that confirms the copy's fence each wait at most the 5 s bound of one stored publish and
   ask once more within it, and a copy whose acknowledgement was lost with the connection is sent
   once more within its bound, where the hub answers a copy it holds as a duplicate. Each attempt at

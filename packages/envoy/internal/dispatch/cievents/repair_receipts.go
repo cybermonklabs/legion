@@ -88,7 +88,7 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 			and not exists (
 				select 1 from ci_receipt_debts o where o.repo = $1 and o.head_sha = $3 and o.kind = $4 and o.object_id = $5
 					and o.context = $6 and o.attempt = $7 and o.delivery_guid = $8 and o.stream_epoch <> $9
-					and o.raw_seq <= o.answered_through)
+					and o.raw_seq <= o.answered_through and (o.status_created_at is not null or $15::timestamptz is null))
 		on conflict (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid) do update
 			set raw_seq = least(ci_receipt_debts.raw_seq, excluded.raw_seq),
 				receipt_seq = case when excluded.raw_seq < ci_receipt_debts.raw_seq then excluded.receipt_seq else ci_receipt_debts.receipt_seq end,
@@ -147,9 +147,7 @@ type receiptDebt struct {
 	delivery      string
 	statusCreated *time.Time
 	statusID      *int64
-	// copyWait is the copy stream's last sequence when the first loss pass would have read the
-	// receipt (copy_wait_through), or 0 (copyRetained).
-	copyWait int64
+	copyWait      int64
 }
 
 func applyReceiptGaps(records []headRecord, sameContext func(string, string) bool) {
@@ -297,7 +295,6 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		if !lost {
 			return false, nil
 		}
-		// The wait comes before the token, so a receipt left to its copy costs no GitHub request.
 		if retained, err := s.copyRetained(ctx, d, copies); err != nil || retained {
 			if err != nil {
 				return false, fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)

@@ -43,10 +43,6 @@ func copyPositionKey(stream string) string {
 	return bus.DispatchCICopiesPosition
 }
 
-// committedCopyPosition returns the last copy that the copy intake committed in the copy stream of
-// epoch (ci_event_positions.last_applied_seq of copyPositionKey), and whether it holds a position at
-// that epoch. It is a database read, which sends no request to the hub. The position is keyed by the
-// stream's epoch, so the position of a replaced stream never stands for its replacement.
 func (s *RepairStep) committedCopyPosition(ctx context.Context, epoch int64) (int64, bool, error) {
 	var seq int64
 	err := s.Pool.QueryRow(ctx, `select last_applied_seq from ci_event_positions where durable=$1 and worker=0 and stream_epoch=$2`,
@@ -57,22 +53,6 @@ func (s *RepairStep) committedCopyPosition(ctx context.Context, epoch int64) (in
 	return seq, err == nil, err
 }
 
-// copyRetained reports whether the copy intake may still apply a copy of d's delivery, so the repair
-// leaves d to that copy, with no token, no claim and no GitHub read. It sends no request to the hub:
-// it takes the copy stream's state from the pass's snapshot (copies), read once per pass, and the
-// intake's progress from Dispatch's committed copy position. It reads no copy either, which
-// Dispatch's NATS grant (natsgrant.Dispatch, no STREAM.MSG.GET of the copy stream) would refuse. The
-// first pass that would read d keeps the snapshot's last sequence as d's copy wait
-// (copy_wait_through), and d waits until the committed position reaches it or the stream's first
-// sequence passes it. The intake has then applied every copy up to the wait, d's own copy among them,
-// which settles d, or the stream no longer holds the copy. The wait stays the sequence that first
-// pass saw, since a later one moves away from the position while copies keep arriving. A copy stored
-// after that pass, a redelivery, is not waited for, and costs the one read d needs anyway. A wait
-// below d's own copy was kept for an earlier copy of the row, and the pass keeps a new one. Where the
-// intake holds no position at d's epoch no intake applies a copy, and the repair reads d at once. A
-// wrong position answer costs no read: one too far makes the repair read d, as a repair that never
-// waits does, and one too short leaves d until the stream's first sequence passes the wait. A legacy
-// receipt, whose copy is in the notification stream, is not checked.
 func (s *RepairStep) copyRetained(ctx context.Context, d receiptDebt, copies bus.NotificationStreamState) (bool, error) {
 	stream := s.Publisher.CopyStream()
 	if stream != cievidence.CopiesStream || d.rawSeq <= 0 || d.delivery == "" {
@@ -80,7 +60,6 @@ func (s *RepairStep) copyRetained(ctx context.Context, d receiptDebt, copies bus
 	}
 	own := max(d.rawSeq, d.copySeq)
 	if copies.Epoch != d.epoch || copies.LastSeq < uint64(own) || copies.LastSeq > math.MaxInt64 {
-		// The read refuses this stream state itself, before any object request.
 		return false, nil
 	}
 	wait := d.copyWait
@@ -236,7 +215,7 @@ select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_e
 		where prior.stream_epoch=p.stream_epoch and prior.raw_stream=p.raw_stream and prior.repo=p.repo and prior.kind=p.kind
 			and (p.kind <> 'status' or prior.head_sha=p.head_sha) and prior.object_id=p.object_id
 			and prior.context=p.context and prior.attempt=p.attempt
-			and (prior.status_created_at, coalesce(prior.status_id,0)) is not distinct from (p.status_created_at, coalesce(p.status_id,0))
+			and (prior.claim_versioned or (prior.status_created_at, coalesce(prior.status_id,0)) is not distinct from (p.status_created_at, coalesce(p.status_id,0)))
 			and prior.claimed_through > 0 and prior.claimed_through >= p.raw_seq)
 from page p order by p.raw_seq, coalesce(p.receipt_seq,0), p.delivery_guid`
 
@@ -347,12 +326,6 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			if !ready {
 				continue
 			}
-			// The copies retained past the range when it was recorded are applied once the stream
-			// no longer holds them or the intake's committed position at the range's epoch reaches
-			// them. The position is a database read, with no request to the hub. A wrong answer
-			// only moves the range's reads: one too far reads now, as a pass with no wait does, and
-			// one too short waits until the stream's first sequence passes the watermark. No answer
-			// finishes a range, which takes a page with no receipt still owed.
 			applied := c.watermark <= c.last || stream.FirstSeq > uint64(c.watermark)
 			if !applied {
 				position, held, err := s.committedCopyPosition(ctx, c.epoch)
@@ -455,7 +428,6 @@ func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stre
 	return len(page), pass.started, errors.Join(probeErr, err)
 }
 
-// processLossReceipts reads the receipts of page. copies is the pass's snapshot of the copy stream.
 func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt, requests int,
 	seen map[lanerepair.Object]bool, interiorThrough int64, copies bus.NotificationStreamState) (pass lossReceiptPass, err error) {
 	var proofs []bus.SequenceResult
@@ -595,10 +567,6 @@ type receiptCoverage struct {
 	coveredAt    time.Time
 }
 
-// readReceiptCoverage takes both reads of the receipt stream from its leader alone
-// (CIStreamInfoFromLeader). A copy that is behind answers STREAM.INFO too while its group has no
-// leader, with the current time and an older last sequence, and its answer would cover receipts
-// that nobody has committed yet. Any other copy's answer fails the pass, which reads again later.
 func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, error) {
 	b := s.Publisher.Bus
 	before, err := b.CIStreamInfoFromLeader(ctx, cievidence.ReceiptsStream)

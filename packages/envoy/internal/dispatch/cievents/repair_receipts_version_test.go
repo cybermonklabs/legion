@@ -46,17 +46,11 @@ func newVersionRig(t *testing.T) *versionRig {
 	return newVersionRigAs(t, false)
 }
 
-// newVersionRigAs starts the rig as newVersionRigCounting does, with no relay.
 func newVersionRigAs(t *testing.T, dispatchGrant bool) *versionRig {
 	t.Helper()
 	return newVersionRigCounting(t, dispatchGrant)
 }
 
-// newVersionRigCounting starts the rig. With dispatchGrant, the repair's client holds Dispatch's NATS
-// grant as a hub renders it (natsgrant.Dispatch with the listener family's denies), and the rig makes
-// its streams, copies and consumers through the server's admin user. The repair's client reaches the
-// server through one relay for each of counted, which counts the requests it sends on that subject
-// (rig.relays).
 func newVersionRigCounting(t *testing.T, dispatchGrant bool, counted ...string) *versionRig {
 	t.Helper()
 	ctx := t.Context()
@@ -156,7 +150,6 @@ func newVersionRigCounting(t *testing.T, dispatchGrant bool, counted ...string) 
 	return rig
 }
 
-// copies is a loss pass's snapshot of the copy stream, as recoverLoss reads it once per pass.
 func (rig *versionRig) copies() bus.NotificationStreamState {
 	rig.t.Helper()
 	info, err := rig.step.Publisher.Bus.CIStreamInfo(rig.t.Context(), cievidence.CopiesStream)
@@ -364,19 +357,10 @@ func TestTheLossRepairReadsEachStatusContextOnce(t *testing.T) {
 	})
 }
 
-// The accepted copy has left a proved loss range, but a redelivery with the same delivery ID is
-// still retained, so the repair waits for it. It waits under Dispatch's own NATS grant, which holds
-// no read of a copy, and sends no request to the hub for the wait: it takes the copy stream from the
-// pass's snapshot and the intake's progress from the committed copy position. The first pass keeps
-// the snapshot's last sequence as the receipt's copy wait and costs no GitHub request, not even a
-// token, and no STREAM.INFO or CONSUMER.INFO of the copy stream, as main's repair sends none before
-// its read (readExpiredReceipt at 322b8442). Once the committed position reaches the wait the receipt
-// is read, also while a later copy still waits, with the one STREAM.INFO that the read itself sends
-// on main too (lanerepair's readInStream).
-// Mutants: the wait's own STREAM.INFO per receipt (the first pass sends one; fails); the durable's
-// floor read per receipt (one CONSUMER.INFO; fails); no wait (the first pass reads while copy 8
-// waits; fails); the wait taken again from each pass's snapshot (copy 10 keeps the position below it,
-// nothing is read; fails); a read of the retained copies (the grant refuses STREAM.MSG.GET; fails).
+// A receipt whose copy is still retained waits for the committed copy position, under Dispatch's
+// own NATS grant, with no GitHub request and no STREAM.INFO or CONSUMER.INFO of the copy stream.
+// Mutants: a STREAM.INFO or CONSUMER.INFO per receipt; no wait; the wait taken from each pass's
+// snapshot; a read of the retained copies.
 func TestARetainedCopyPastTheLossRangeCostsNoGitHubRead(t *testing.T) {
 	t.Parallel()
 	streamInfo := "$JS.API.STREAM.INFO." + cievidence.CopiesStream
@@ -417,8 +401,6 @@ func TestARetainedCopyPastTheLossRangeCostsNoGitHubRead(t *testing.T) {
 		}
 		return wait
 	}
-	// pass runs the repair of late-6 as a loss pass does, on the pass's snapshot, and returns the
-	// STREAM.INFO and CONSUMER.INFO requests of the copy stream that the repair itself sent.
 	pass := func(what string) (infos, floors int) {
 		t.Helper()
 		copies := rig.copies()
@@ -893,6 +875,77 @@ func TestAnAppliedStatusAnswerKeepsTheGreatestProvedVersion(t *testing.T) {
 				if !sameInstant(createdAt, tc.wantAt) || !reflect.DeepEqual(id, tc.wantID) {
 					t.Errorf("%s proof = (%v, %v), want (%v, %v)", delivery, createdAt, id, tc.wantAt, tc.wantID)
 				}
+			}
+		})
+	}
+}
+
+// A status receipt whose claim is refused, because a versioned claim of its context already reaches
+// it, must not take its context's place from a later lost status in the same pass.
+// Mutant: the page skips only a claim of the same version (the later status stays unread).
+func TestARefusedClaimLeavesALaterStatusOfItsContextToTheSamePass(t *testing.T) {
+	for _, withTie := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a status of the same second before it %t", withTie), func(t *testing.T) {
+			rig := newVersionRig(t)
+			ctx := t.Context()
+			rig.graphQLAt = func(context string) string { return statusContextAt(context, "success", stamp(50)) }
+			rig.receipt("first", "ci/x", 5, stamp(50), 101, true)
+			if withTie {
+				rig.receipt("tie", "ci/x", 6, stamp(50), 102, true)
+			}
+			if _, err := rig.step.readExpiredReceipt(ctx, rig.debt("first").receiptDebt, false, rig.copies()); err != nil {
+				t.Fatal(err)
+			}
+			rig.finish()
+			if _, err := rig.js.Publish(cievidence.CopiesSubjectPrefix+"octo-org.octo-repo.status.failure", []byte("copy")); err != nil {
+				t.Fatal(err)
+			}
+			rig.receipt("later", "ci/x", 7, stamp(55), 103, true)
+			if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 8}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rig.pool.Exec(ctx, `update ci_loss_recovery set last_seq = 7, retained_through = 7`); err != nil {
+				t.Fatal(err)
+			}
+			rig.graphQLAt = func(context string) string { return statusContextAt(context, "failure", stamp(56)) }
+			for i := 1; i <= 4; i++ {
+				page, err := rig.step.receiptPage(ctx, rig.copyEpoch, 1, 7, lossPosition{}, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := rig.step.processLossReceipts(ctx, page, 10, make(map[lanerepair.Object]bool), 0, rig.copies()); err != nil {
+					t.Fatal(err)
+				}
+				rig.finish()
+			}
+			if r := rig.row("later"); r.answered < r.raw || rig.graphQL.Load() != 2 {
+				t.Errorf("after four passes the later status is %+v with %d reads in all; want it answered by the second read", r, rig.graphQL.Load())
+			}
+		})
+	}
+}
+
+// A receipt that names a status version, stored at a new stream epoch, must open its delivery again
+// when the delivery's answered row at the old epoch named no version.
+// Mutant: any answered row at another epoch drops the receipt.
+func TestAVersionLearntAfterAReplacementReopensTheDelivery(t *testing.T) {
+	for _, versioned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the earlier receipt versioned %t", versioned), func(t *testing.T) {
+			rig := newVersionRig(t)
+			ctx := t.Context()
+			rig.receipt("again", "ci/x", 5, stamp(50), 602, versioned)
+			if _, err := rig.pool.Exec(ctx, `update ci_receipt_debts set claimed_through = 6, answered_through = 6 where delivery_guid = 'again' and not $1`, versioned); err != nil {
+				t.Fatal(err)
+			}
+			first := rig.copyEpoch
+			rig.copyEpoch += 1000
+			rig.receipt("again", "ci/x", 1, stamp(50), 602, true)
+			var rows int
+			if err := rig.pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where delivery_guid = 'again' and stream_epoch > $1`, first).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			if rows != 1 {
+				t.Errorf("the redelivery's receipt at the new epoch has %d rows, want 1", rows)
 			}
 		})
 	}
