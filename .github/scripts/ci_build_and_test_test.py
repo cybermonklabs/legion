@@ -910,8 +910,9 @@ class RecorderTest(LocalBuildStep):
         tested, ran = self.build_and_test("odd status", BAZEL_EXIT_test="3")
         self.assertEqual(ran.returncode, 3, ran.stderr)
         interrupted = ("test", "interrupted", None)
-        for name, content, want in (("124", "124\n", ("test", "timed_out", 124)), ("0124", "0124\n", interrupted),
-                                    ("1000", "1000\n", interrupted), ("124 junk", "124 junk\n", interrupted)):
+        for name, content, want in (("124", "124\n", ("test", "timed_out", 124)), ("255", "255\n", ("test", "interrupted", 255)),
+                                    ("0124", "0124\n", interrupted), ("1000", "1000\n", interrupted),
+                                    ("256", "256\n", interrupted), ("124 junk", "124 junk\n", interrupted)):
             with self.subTest(name):
                 runner = self.temp / f"odd status {name}"
                 shutil.copytree(tested, runner, symlinks=True)
@@ -1227,6 +1228,25 @@ class CancelledStepTest(LocalBuildStep):
         self.assertEqual(ran.returncode, 130, ran.stderr)
         self.assertEqual((runner / "ci-build-and-test/test-build.exit").read_text(), "0\n")
         self.assertEqual(sorted(path.name for path in runner.glob("*.args")), ["test-build.args"])
+
+    def test_a_cancel_just_before_the_budget_ends_is_not_an_expiry(self):
+        """Review round 23: the cancel comes 1 s before the budget ends, to a client that does not stop on TERM. After that
+        TERM, timeout's next signal is KILL, which its own deadline sends 1 s later. The shell then reads what timeout said
+        7 s late, as when the runner reads the step's output late, past the budget and the grace, where the rule for
+        timeout's 137 read the kill as an expiry, and the step exited 124."""
+        late = ('if [[ ${ci_bazel_phase:-$1} == test ]]; then '
+                '(sleep "$((ci_bazel_deadline - SECONDS - 1))"; : > "$RUNNER_TEMP/cancel") > /dev/null 2>&1 & fi; '
+                'ci_bazel_said() { local said; said=$(cat); printf "%s\\n" "$said" >&2; sleep 7; [[ $said != *" KILL "* ]]; }; ')
+        runner, ran = self.build_and_test("cancelled before the budget ends", late, deadline=12, interrupt="cancel",
+                                          LEGION_PACKAGE_TESTS="required", BAZEL_EXIT_test="ignores-term")
+        self.assertEqual(ran.returncode, 137, ran.stderr)
+        signals = re.findall(r"^timeout: sending signal (\w+) ", ran.stderr, re.MULTILINE)
+        self.assertEqual((signals[:1], signals[-1:]), (["TERM"], ["KILL"]), ran.stderr)
+        self.assertNotIn("budget expired", ran.stderr)
+        self.assertFalse((runner / "ci-build-and-test/test.expired").exists())
+        for name in ("Release report disk reserve", "Record failed targets and how Bazel ended"):
+            self.assertEqual(self.step(name, runner).returncode, 0)
+        self.assertEqual(written(runner)["ci-failed-targets"][:3], ("test", "interrupted", 137))
 
 
 if __name__ == "__main__":

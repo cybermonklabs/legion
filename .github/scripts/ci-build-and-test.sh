@@ -137,9 +137,12 @@ ci_bazel_run() {
     fi
     trap - INT TERM
     eval "$traps"
-    # 137 is also the status of a client that something else killed.
+    # 137 is also the status of a client that something else killed. After the trap passed a cancel to timeout as TERM,
+    # timeout's next signal is KILL, at its own deadline or after the grace, so after a cancel only 124 says that the
+    # budget ran out: timeout gives it when its own deadline came first.
     if [[ $status == 124 ]] ||
-      { [[ $status == 137 && ${ended[1]} != 0 ]] && (( SECONDS >= ci_bazel_deadline + grace )); }; then
+      { [[ $status == 137 && ${ended[1]} != 0 && -z ${ci_bazel_cancelled-} ]] &&
+        (( SECONDS >= ci_bazel_deadline + grace )); }; then
       expired=1
       # When this marker cannot be written, the step still exits 124, and .exit gets 124 (in place of timeout's 137
       # after its KILL, or of a status write that failed) so that record_phase still reads an expiry. The file is read,
