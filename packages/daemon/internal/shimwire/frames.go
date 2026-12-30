@@ -145,6 +145,9 @@ type LauncherHello struct {
 	// Orders names the orders of the controller that this launcher takes, such as
 	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
 	Orders []string `json:"orders,omitempty"`
+	// RecordedStarts says the launcher checks LauncherStart.Recorded. The daemon sends Recorded to no
+	// launcher without it, since an older launcher would ignore the field and start unchecked.
+	RecordedStarts bool `json:"recordedStarts,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -372,6 +375,17 @@ type LauncherStart struct {
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
 	Agent            *LauncherAgentOrder       `json:"agent,omitempty"`
+	Recorded         *LauncherRecorded         `json:"recorded,omitempty"`
+}
+
+// LauncherRecorded is the daemon's expectation for a recorded Oh My Pi start: the session ID the
+// Sessions recorder bound to the Pod with PodUID, for Role and Generation. The launcher compares it
+// with the ID that the installed agent-start handed it and refuses the start on any difference.
+type LauncherRecorded struct {
+	SessionID  string `json:"sessionId"`
+	PodUID     string `json:"podUid"`
+	Role       string `json:"role"`
+	Generation uint64 `json:"generation"`
 }
 
 type LauncherGitHubCredential struct {
@@ -1157,7 +1171,33 @@ func (f LauncherStart) Validate() error {
 			return fmt.Errorf("%w: launcher_start argv holds %s %d times, want it exactly once for resumeSession", ErrMalformedFrame, resume, held)
 		}
 	}
+	if err := f.validateRecorded(); err != nil {
+		return err
+	}
 	return f.validateAgent()
+}
+
+// validateRecorded refuses a recorded expectation the launcher could not compare: one with no ID,
+// Pod UID or role, an ID holding a path separator, white space or NUL, another generation, no
+// Oh My Pi executable, or a resume field that names the session by other means.
+func (f LauncherStart) validateRecorded() error {
+	r := f.Recorded
+	if r == nil {
+		return nil
+	}
+	switch {
+	case r.SessionID == "" || strings.ContainsAny(r.SessionID, "/\x00 \t\r\n"):
+		return fmt.Errorf("%w: launcher_start recorded sessionId %q is not a single path element", ErrMalformedFrame, r.SessionID)
+	case r.PodUID == "" || r.Role == "":
+		return fmt.Errorf("%w: launcher_start recorded names no podUid or role", ErrMalformedFrame)
+	case r.Generation != f.Generation:
+		return fmt.Errorf("%w: launcher_start recorded generation %d differs from the start's %d", ErrMalformedFrame, r.Generation, f.Generation)
+	case f.AgentExecutable == "":
+		return fmt.Errorf("%w: launcher_start recorded names no agentExecutable", ErrMalformedFrame)
+	case f.ResumeFile != "" || f.ResumeSession != "" || f.ResumeSessionID != "":
+		return fmt.Errorf("%w: launcher_start recorded also names a resume field", ErrMalformedFrame)
+	}
+	return nil
 }
 
 // Validate refuses an adoption the launcher cannot act on before it writes anything: one with no
