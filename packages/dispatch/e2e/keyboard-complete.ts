@@ -3,7 +3,7 @@ import { createAsk, createIssue, createProject, patchIssue } from "./api";
 import { machineSession } from "./machines";
 import { sessionIds } from "./session-ids";
 
-export const asker = {
+const asker = {
   actor: { id: "e2e-keyboard-complete", kind: "session" as const },
   as: "agent" as const,
 };

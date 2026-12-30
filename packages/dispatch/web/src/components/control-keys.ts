@@ -2,11 +2,13 @@ import { type RefObject, useLayoutEffect } from "react";
 
 import { type KeyBinding, useKeymap } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
-import { CONTROL, type ControlName, controlIn } from "./control-names";
+import { CONTROL, controlIn } from "./control-names";
 import { firstFocusableIn } from "./focus-place";
 import { panelOf } from "./panel-nesting";
 
 export type ControlRowScope = "agents" | "board" | "dialog" | "inbox" | "project";
+
+type KeyedControl = typeof CONTROL.panelTrigger | typeof CONTROL.displayMenu;
 
 const ROW_ACTIONS: Record<ControlRowScope, { readonly display?: string; readonly filter: string }> =
   {
@@ -101,12 +103,12 @@ function openPanel(
   return watched;
 }
 
-function moreHolding(row: Element, name: ControlName): HTMLElement | null {
+function moreHolding(row: Element, name: KeyedControl): HTMLElement | null {
   const held = name === CONTROL.displayMenu && row.hasAttribute(DISPLAY_IN_MORE);
   return held ? controlIn(row, CONTROL.moreMenu) : null;
 }
 
-function openInMore(row: Element, more: HTMLElement, name: ControlName): void {
+function openInMore(row: Element, more: HTMLElement, name: KeyedControl): void {
   const from = document.activeElement;
   const watched = openPanel(row, more, from);
   const pressItem = () => {
@@ -120,7 +122,7 @@ function openInMore(row: Element, more: HTMLElement, name: ControlName): void {
   pressItem();
 }
 
-export function openRowControl(row: Element, name: ControlName): boolean {
+export function openRowControl(row: Element, name: KeyedControl): boolean {
   const trigger = controlIn(row, name);
   if (trigger !== null) {
     openPanel(row, trigger, document.activeElement);
@@ -147,7 +149,7 @@ export function useControlRowKeys(
       });
     };
   }, [rowRef]);
-  const binding = (id: string, keys: string, label: string, name: ControlName): KeyBinding => ({
+  const binding = (id: string, keys: string, label: string, name: KeyedControl): KeyBinding => ({
     effect: "moves the reader",
     id,
     keys,
