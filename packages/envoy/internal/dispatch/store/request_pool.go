@@ -16,9 +16,9 @@ import (
 )
 
 type requestPart struct {
-	system  *Pool
-	form    settingsForm
-	observe func(ctx context.Context, sql string, args []any)
+	requestObservation
+	system *Pool
+	form   settingsForm
 }
 
 // OpenRequestPool opens a pool whose connections run as RequestRole and whose SQL requires a viewer.
@@ -88,7 +88,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	}
 	request := (&Pool{
 		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
-		request: &requestPart{system: system, form: form, observe: observeRequestStatement},
+		request: &requestPart{requestObservation: newRequestObservation(), system: system, form: form},
 	}).under(system.decorators)
 	if err := system.adopt(request); err != nil {
 		opened.Close()

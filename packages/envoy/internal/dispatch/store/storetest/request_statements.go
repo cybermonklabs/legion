@@ -52,8 +52,7 @@ var mountedRoutes = struct {
 }{sent: map[string]bool{}}
 
 func observeRequests() {
-	store.ObserveMountedRoutesForTest(func(route string) { noteRoute(route, false) })
-	store.ObserveRequestStatementsForTest(func(ctx context.Context, sql string, args []any) {
+	observeStore(func(route string) { noteRoute(route, false) }, func(ctx context.Context, sql string, args []any) {
 		if own, _ := ctx.Value(ownRequestStatementsKey{}).(*RequestStatements); own != nil {
 			own.add(ctx, sql, args)
 			return
@@ -167,7 +166,7 @@ const (
 )
 
 var sendingFiles = []string{
-	"decorator.go", "owner_rules.go", "pool.go", "request_pool.go", "request_statements.go", "viewer.go", "writebatch.go",
+	"decorator.go", "owner_rules.go", "pool.go", "request_pool.go", "request_statements_testhooks.go", "viewer.go", "writebatch.go",
 }
 
 var forwardingMethods = []string{"Exec", "Query", "QueryRow", "SendBatch"}

@@ -223,7 +223,7 @@ var indexExceptions = append([]indexException{
 
 func eventKeyExceptions() []indexException {
 	var exceptions []indexException
-	for _, function := range store.EventKeyFunctionsForTest() {
+	for _, function := range eventKeyFunctions() {
 		exceptions = append(exceptions, indexException{table: "projects", function: function,
 			reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"})
 	}

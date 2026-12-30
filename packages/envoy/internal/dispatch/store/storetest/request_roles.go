@@ -27,9 +27,8 @@ type requestRun struct {
 // Watch returns ctx under which each transaction of request on a request pool reports its role to roles. The name of the
 // request is for the failure text.
 func (roles *RequestRoles) Watch(ctx context.Context, request string) context.Context {
-	return store.WithRequestViewerObserverForTest(ctx, func(_ context.Context, state store.RequestViewerStateForTest) {
-		viewer := state.Viewer
-		run := requestRun{request: request, role: state.Role,
+	return watchRequestViewers(ctx, func(sql, role string, viewer store.Viewer) {
+		run := requestRun{request: request, role: role,
 			reader: viewer.Open || len(viewer.Sees) > 0 || viewer.Person != "" || viewer.Session != "" || viewer.HeldTo != ""}
 		roles.mu.Lock()
 		defer roles.mu.Unlock()
@@ -37,7 +36,7 @@ func (roles *RequestRoles) Watch(ctx context.Context, request string) context.Co
 			roles.runs = map[requestRun]string{}
 		}
 		if _, known := roles.runs[run]; !known {
-			roles.runs[run] = state.SQL
+			roles.runs[run] = sql
 		}
 	})
 }

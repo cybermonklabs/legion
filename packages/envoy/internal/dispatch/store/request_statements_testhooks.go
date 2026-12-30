@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -40,11 +42,28 @@ type observedTx struct {
 	switchedToOwner bool
 }
 
-func (r *requestPart) observed(tx pgx.Tx, role *txRole) pgx.Tx {
+type requestObservation struct {
+	observe func(ctx context.Context, sql string, args []any)
+}
+
+func newRequestObservation() requestObservation {
+	return requestObservation{observe: observeRequestStatement}
+}
+
+func (r requestObservation) observed(tx pgx.Tx, role *txRole) pgx.Tx {
 	if r.observe == nil {
 		return tx
 	}
 	return &observedTx{Tx: tx, observe: r.observe, role: role}
+}
+
+func (r requestObservation) observeBatch(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) {
+	if r.observe == nil || settings.form != asRequestRole {
+		return
+	}
+	for _, query := range queued {
+		r.observe(ctx, query.SQL, query.Arguments)
+	}
 }
 
 func (t *observedTx) see(ctx context.Context, sql string, args []any) {
