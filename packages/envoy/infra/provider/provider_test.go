@@ -414,6 +414,12 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.Equal(t, input.name == "chatTokenSecret", dispatch.InputProperties[input.name].Secret, input.name)
 		require.NotContains(t, dispatch.RequiredInputs, input.name)
 	}
+	for _, input := range []string{"webSearchKind", "webSearchEndpoint", "webSearchKeySecret"} {
+		require.Equal(t, "string", dispatch.InputProperties[input].Type, input)
+		require.Equal(t, input == "webSearchKind", dispatch.InputProperties[input].Plain, input)
+		require.Equal(t, input == "webSearchKeySecret", dispatch.InputProperties[input].Secret, input)
+		require.NotContains(t, dispatch.RequiredInputs, input)
+	}
 	require.Equal(t, "integer", dispatch.InputProperties["pprofPort"].Type)
 	require.False(t, dispatch.InputProperties["pprofPort"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "pprofPort")

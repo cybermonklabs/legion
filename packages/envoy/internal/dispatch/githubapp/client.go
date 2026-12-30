@@ -246,12 +246,13 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 			return zero, err
 		}
 		led := false
+		source := githubrate.WithCallerSource(ctx)
 		results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
 			led = true
 			if value, ok := c.fresh(key); ok {
 				return value, nil
 			}
-			shared, cancel := c.bound(context.WithoutCancel(ctx), calls)
+			shared, cancel := c.bound(context.WithoutCancel(source), calls)
 			defer cancel()
 			fetched, err := fetch(shared)
 			if err != nil {
