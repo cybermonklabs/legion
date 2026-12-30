@@ -57,7 +57,7 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 	var read planRoleReader
 	d := task.Definition
 	if c.Role == claim.RoleRetro && d.Role == string(claim.RoleRetro) &&
-		d.ID == d.BlockID && strings.HasPrefix(d.ID, "generated/retro/") {
+		d.ID == d.BlockID && strings.HasPrefix(d.ID, record.RetroTaskPrefix) {
 		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
 			return record.PlanRole{Role: d.Role, Type: stepplan.TypeReview,
 				Prompt: "# Retro\n\nFollow `skill://legion-retro` for the assigned delivery."}, true, nil

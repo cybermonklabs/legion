@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -227,6 +228,7 @@ const (
 	verifiedClose closeKind = "closed on its checks"
 	personsClose  closeKind = "closed by a person"
 	listedClose   closeKind = "closed by a person and first seen in the list"
+	listedAlone   closeKind = "closed by a person and seen in the list alone"
 )
 
 func (p *pacedLaunchRig) takeTheVerifiedClose() {
@@ -267,13 +269,16 @@ func (p *pacedLaunchRig) takeTheClose(kind closeKind) {
 	})
 	engine := workflow.New(p.w.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	p.w.taskIssues.lifecycleHandlers = admit.Handlers(p.w.records, "LEGION", engine, admit.New(p.w.records, engine, 1, "LEGION", quietLogger()))
-	if kind == listedClose {
+	if kind == listedClose || kind == listedAlone {
 		parent, _ := payload["parent"].(string)
 		fact := intake.DispatchIssue{Key: p.issue, Parent: parent, Status: "done", Title: "Build the fixture", Rank: "A", Seq: revision,
 			HandedOver: true, ResolvedRepo: pacedLaunchRepo, Listed: true}
 		if err := p.w.applyUnseenListedStatus(p.ctx, fact); err != nil {
 			p.t.Fatalf("take the listed close: %v", err)
 		}
+	}
+	if kind == listedAlone {
+		return
 	}
 	if err := p.w.taskIssues.reconcile(p.ctx, intake.IssueHint{Issue: p.issue, Revision: revision, Event: event, Kind: "issue.closed"}); err != nil {
 		p.t.Fatalf("read the issue %s: %v", kind, err)
@@ -360,7 +365,92 @@ func TestARetroThatStartsAsItsIssueClosesOutlivesTheClosesStops(t *testing.T) {
 	}
 }
 
+type pacedTurn struct {
+	machine *supervise.Machine
+	clock   *heldClock
+	at      time.Time
+}
+
+// waitsItsTurn paces the retro's start, and tells its machine of a close as the daemon does: as the close commits.
+func (p *pacedLaunchRig) waitsItsTurn() pacedTurn {
+	p.t.Helper()
+	clock := &heldClock{at: time.Now().UTC()}
+	p.sup.deps.Clock, p.sup.deps.WakePace, p.sup.deps.TaskStartDue = clock, parkedFor(clock, time.Minute), p.w.taskStartDue
+	p.w.life = p.ctx
+	p.deliverSettled()
+	machine, unpin, found, err := p.sup.MachineOf(p.ctx, p.launch().Claim)
+	if err != nil || !found {
+		p.t.Fatalf("the paced retro's claim: found %t, %v", found, err)
+	}
+	unpin()
+	waiting := machine.View().WakeWaiting
+	if waiting == nil {
+		p.t.Fatal("the retro waits for no turn before the close")
+	}
+	p.w.records = projectRecords{Store: record.NewStore(), project: "LEGION", overMoved: func(issue string, left bool) {
+		p.sup.takeOverMove(p.ctx, issue, left)
+		testwait.Until(p.t, "the retro's machine to take the close", func() (struct{}, bool) {
+			c := machine.View().Claim
+			return struct{}{}, supervise.ClaimOver(&c)
+		})
+		machine.Wait()
+	}}
+	return pacedTurn{machine: machine, clock: clock, at: waiting.At}
+}
+
+func (turn pacedTurn) comes(t *testing.T) {
+	t.Helper()
+	turn.clock.advance(turn.at.Sub(turn.clock.Now()))
+	if fired := turn.clock.fireAt(turn.at); fired != 1 {
+		t.Fatalf("the turn fired %d timers, want one: the close dropped the retro's place in the pacing", fired)
+	}
+}
+
 func TestARetroThatWaitsItsTurnAsItsIssueClosesStartsAtThatTurn(t *testing.T) {
+	t.Parallel()
+	for name, root := range map[string]string{"a root": "", "a child": closedRetroRoot} {
+		for _, kind := range []closeKind{verifiedClose, listedAlone} {
+			t.Run(name+" "+string(kind), func(t *testing.T) {
+				t.Parallel()
+				p := newRetroRig(t)
+				if root != "" {
+					p.asChildOf(root)
+				}
+				turn := p.waitsItsTurn()
+				p.takeTheClose(kind)
+				suspensions := p.runTheClosesStops()
+				turn.machine.Wait()
+				if spawns := len(p.rt.CallsOf("Spawn")); suspensions != 0 || spawns != 0 {
+					t.Fatalf("before its turn the retro has %d processes and %d suspensions of its pod, want none", spawns, suspensions)
+				}
+				turn.comes(t)
+				testwait.Receive(t, "the turn to read the closed issue", p.applied)
+				if spawns := len(p.rt.CallsOf("Spawn")); spawns != 1 {
+					t.Fatalf("the turn after the close started %d processes, want the retro's one", spawns)
+				}
+			})
+		}
+	}
+}
+
+func TestARetroWhoseTurnStartsNothingLetsItsMachineGo(t *testing.T) {
+	t.Parallel()
+	p := newRetroRig(t)
+	turn := p.waitsItsTurn()
+	p.takeTheClose(listedAlone)
+	p.dispatch.change(func() { closeTeamPlan(p.dispatch.snapshot) })
+	turn.comes(t)
+	testwait.Receive(t, "the turn to read the closed issue", p.applied)
+	testwait.Until(t, "the supervisor to let the machine of the lost retro go", func() (struct{}, bool) {
+		_, held := p.sup.Machine(p.launch().Claim)
+		return struct{}{}, !held
+	})
+	if spawns := len(p.rt.CallsOf("Spawn")); spawns != 0 {
+		t.Fatalf("the turn of a retro whose team closed its plan started %d processes, want none", spawns)
+	}
+}
+
+func TestAClosedIssuesRetroLeavesTheSessionOfAnotherModel(t *testing.T) {
 	t.Parallel()
 	for name, root := range map[string]string{"a root": "", "a child": closedRetroRoot} {
 		t.Run(name, func(t *testing.T) {
@@ -369,35 +459,92 @@ func TestARetroThatWaitsItsTurnAsItsIssueClosesStartsAtThatTurn(t *testing.T) {
 			if root != "" {
 				p.asChildOf(root)
 			}
-			clock := &heldClock{at: time.Now().UTC()}
-			p.sup.deps.Clock, p.sup.deps.WakePace, p.sup.deps.TaskStartDue = clock, parkedFor(clock, time.Minute), p.w.taskStartDue
-			p.w.life = p.ctx
+			p.dispatch.change(func() {
+				p.dispatch.snapshot.Attempts[0].Definition.Model = "a-provider/the-roles-model"
+				p.dispatch.refuse = func(report.Binding) error { return staleLaunch }
+			})
 			p.deliverSettled()
-			machine, unpin, found, err := p.sup.MachineOf(p.ctx, p.launch().Claim)
+			p.secondLaunchWaits()
+			worker, found, err := p.st.ReadClaim(p.ctx, p.launch().Claim)
 			if err != nil || !found {
-				t.Fatalf("the paced retro's claim: found %t, %v", found, err)
+				t.Fatalf("read the retro's claim: found %t, %v", found, err)
 			}
-			unpin()
-			waiting := machine.View().WakeWaiting
-			if waiting == nil {
-				t.Fatal("the retro waits for no turn before the close")
+			worker.Session, worker.SessionFile, worker.Generation = "earlier-session", "/sessions/earlier-session.jsonl", 3
+			worker.SessionRun = supervise.SessionRun{Backend: runtime.BackendOmp, Role: worker.Role, WorkerModel: "a-provider/a-fallback"}
+			worker.Locator = &runtime.Locator{Claim: worker.Token, Incarnation: "ended"}
+			worker.ProcessEnded = supervise.EndedProcess{At: time.Now(), Generation: worker.Generation, Incarnation: "ended"}
+			if _, err := p.st.PutClaim(p.ctx, worker); err != nil {
+				t.Fatal(err)
 			}
+			p.restartFrom(worker)
+			p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
 			p.takeTheVerifiedClose()
-			suspensions := p.runTheClosesStops()
-			p.sup.takeOverMove(p.ctx, p.issue, true)
-			machine.Wait()
-			if spawns := len(p.rt.CallsOf("Spawn")); suspensions != 0 || spawns != 0 {
-				t.Fatalf("before its turn the retro has %d processes and %d suspensions of its pod, want none", spawns, suspensions)
-			}
-			clock.advance(waiting.At.Sub(clock.Now()))
-			if fired := clock.fireAt(waiting.At); fired != 1 {
-				t.Fatalf("the turn fired %d timers, want one: the close dropped the retro's place in the pacing", fired)
-			}
-			testwait.Receive(t, "the turn to read the closed issue", p.applied)
-			if spawns := len(p.rt.CallsOf("Spawn")); spawns != 1 {
-				t.Fatalf("the turn after the close started %d processes, want the retro's one", spawns)
+			p.runTheClosesStops()
+			spawns, resumes, launch := len(p.rt.CallsOf("Spawn")), len(p.rt.CallsOf("Resume")), p.launch()
+			after, _, err := p.st.ReadClaim(p.ctx, launch.Claim)
+			if err != nil || spawns != 1 || resumes != 0 || after.State != supervise.StateLaunching || after.Session != "" ||
+				launch.Launch != 2 || launch.ProcessGeneration != after.Generation {
+				t.Fatalf("after the close the retro's claim is %s with session %q and its launch %+v, after %d new and %d resumed processes (%v); want launch 2 in one new session",
+					after.State, after.Session, launch, spawns, resumes, err)
 			}
 		})
+	}
+}
+
+type rootLeave struct {
+	name, status string
+	labelled     bool
+}
+
+var rootLeaves = []rootLeave{
+	{name: "closed", status: "done", labelled: true},
+	{name: "was parked", status: "backlog", labelled: true},
+	{name: "lost its label", status: "in_progress"},
+}
+
+func (p *pacedLaunchRig) theRootLeaves(leave rootLeave) {
+	p.t.Helper()
+	fact := intake.DispatchIssue{Key: closedRetroRoot, ResolvedRepo: pacedLaunchRepo, Seq: 2, Type: "issue.updated", Status: leave.status, Title: "Root",
+		Rank: "A", HandedOver: leave.labelled, PersonActor: "a-person", StatusChanged: leave.labelled,
+		TaskRootHistory: &intake.TaskRootHistoryRead{After: 1, Through: 2}}
+	if leave.status == record.DoneStatus {
+		fact.Type = "issue.closed"
+	}
+	if _, err := intake.ApplyFact(p.ctx, p.w.pool, "dispatch", "the-root-leaves", fact, p.w.taskIssues.lifecycleHandlers...); err != nil {
+		p.t.Fatalf("take the leave of the root that %s: %v", leave.name, err)
+	}
+	if root := readIssue(p.t, p.st.Pool(), closedRetroRoot); root == nil || !root.Lingers() {
+		p.t.Fatalf("the root that %s does not linger: %+v", leave.name, root)
+	}
+}
+
+func TestTheRetroOfAClosedChildOutlivesItsRoot(t *testing.T) {
+	t.Parallel()
+	for _, leave := range rootLeaves {
+		for _, queued := range []bool{true, false} {
+			t.Run("the root "+leave.name+map[bool]string{true: ", the retro queued", false: ", the retro at work"}[queued], func(t *testing.T) {
+				t.Parallel()
+				p := newRetroRig(t)
+				p.asChildOf(closedRetroRoot)
+				if queued {
+					p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
+				}
+				p.takeTheVerifiedClose()
+				p.theRootLeaves(leave)
+				if suspensions := p.runTheClosesStops(); suspensions != 0 {
+					t.Fatalf("the two leaves queued %d suspensions of the child's pod, want none", suspensions)
+				}
+				if queued {
+					p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
+					p.nextPacedRead(p.dispatch.asked())
+				}
+				p.started(pacedLaunchHead)
+				worker, found, err := p.st.ReadClaim(p.ctx, p.launch().Claim)
+				if err != nil || !found || worker.State != supervise.StateLaunching || worker.Locator == nil {
+					t.Fatalf("after its root left the retro's claim is %+v, found %t, %v; want its one process running", worker, found, err)
+				}
+			})
+		}
 	}
 }
 
@@ -446,23 +593,31 @@ func TestTheCloseKeepsNoRetroThatWillNotStart(t *testing.T) {
 	}
 }
 
-func TestThePodOfAClosedChildStaysUntilItsRetroReported(t *testing.T) {
+func TestThePodOfAClosedIssueStaysUntilItsRetroReported(t *testing.T) {
 	t.Parallel()
-	running := func(p *pacedLaunchRig) {
-		launch := p.launch()
-		if _, err := p.st.Pool().Exec(p.ctx, `update claims set state = 'idle', session = 'ses-retro', activity_at = now() + interval '1 second',
-			activity_background = false, activity_kinds = '' where token = $1`, launch.Claim); err != nil {
+	execute := func(p *pacedLaunchRig, statement string, args ...any) {
+		p.t.Helper()
+		if _, err := p.st.Pool().Exec(p.ctx, statement, args...); err != nil {
 			p.t.Fatal(err)
 		}
+	}
+	running := func(p *pacedLaunchRig) {
+		launch := p.launch()
+		execute(p, `update claims set state = 'idle', session = 'ses-retro', activity_at = now() + interval '1 second',
+			activity_background = false, activity_kinds = '' where token = $1`, launch.Claim)
 		p.dispatch.change(func() {
 			p.dispatch.snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: "ses-retro"}}
 		})
 	}
-	for name, tc := range map[string]struct {
-		refused bool
-		then    func(*pacedLaunchRig)
-		kept    bool
-	}{
+	reported := func(p *pacedLaunchRig) {
+		running(p)
+		p.dispatch.change(func() { p.dispatch.snapshot.Attempts[0].Report = &report.Receipt{} })
+	}
+	type podCase struct {
+		refused, kept, gone bool
+		then                func(*pacedLaunchRig)
+	}
+	cases := map[string]podCase{
 		"the retro is queued":                      {refused: true, then: func(*pacedLaunchRig) {}, kept: true},
 		"the retro waits with its second launch":   {refused: true, then: (*pacedLaunchRig).secondLaunchWaits, kept: true},
 		"the retro runs and is idle between turns": {then: running, kept: true},
@@ -470,34 +625,51 @@ func TestThePodOfAClosedChildStaysUntilItsRetroReported(t *testing.T) {
 			running(p)
 			p.dispatch.change(func() { p.dispatch.unread = contradictedLaunch })
 		}},
-		"the retro has reported": {then: func(p *pacedLaunchRig) {
-			running(p)
-			p.dispatch.change(func() { p.dispatch.snapshot.Attempts[0].Report = &report.Receipt{} })
+		"the retro has reported": {then: reported},
+		"the retro has reported and its turn goes on": {kept: true, then: func(p *pacedLaunchRig) {
+			reported(p)
+			execute(p, `update claims set state = 'working' where token = $1`, p.launch().Claim)
 		}},
-		"the child is parked": {then: func(p *pacedLaunchRig) {
-			running(p)
-			p.dispatch.change(func() { p.dispatch.snapshot.Open, p.dispatch.snapshot.Status = true, "backlog" })
-			if _, err := p.st.Pool().Exec(p.ctx, `update issues set status = 'backlog', dispatch_status = 'backlog' where key = $1`, p.issue); err != nil {
-				p.t.Fatal(err)
-			}
+		"the retro has reported and a production check is open": {kept: true, then: func(p *pacedLaunchRig) {
+			reported(p)
+			execute(p, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at)
+				select key, project, tree, $2, $3, $4, now(), now() + interval '1 day' from issues where key = $1`,
+				p.issue, pacedLaunchRepo, pacedLaunchPull, pacedLaunchHead)
 		}},
-	} {
+		"the retro has reported and the project is paused": {kept: true, then: func(p *pacedLaunchRig) {
+			reported(p)
+			execute(p, `insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', now(), 'operator', 'a test')`)
+		}},
+		"the pod is gone and nobody asks Dispatch": {kept: true, gone: true, then: func(p *pacedLaunchRig) {
+			reported(p)
+			p.dispatch.change(func() { p.dispatch.unread = contradictedLaunch })
+		}},
+	}
+	parked := podCase{then: func(p *pacedLaunchRig) {
+		running(p)
+		p.dispatch.change(func() { p.dispatch.snapshot.Open, p.dispatch.snapshot.Status = true, "backlog" })
+		execute(p, `update issues set status = 'backlog', dispatch_status = 'backlog' where key = $1`, p.issue)
+	}}
+	check := func(name, under string, leave *rootLeave, tc podCase) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p := newRetroRig(t)
-			p.asChildOf(closedRetroRoot)
+			if under != "" {
+				p.asChildOf(under)
+			}
 			if tc.refused {
 				p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
 				p.deliverSettled()
 			}
 			p.takeTheVerifiedClose()
+			if leave != nil {
+				p.theRootLeaves(*leave)
+			}
 			p.runTheClosesStops()
 			tc.then(p)
-			if _, err := p.st.Pool().Exec(p.ctx, `delete from outbox where issue = $1`, p.issue); err != nil {
-				t.Fatal(err)
-			}
+			execute(p, `delete from outbox where issue = $1`, p.issue)
 			p.rt.ScriptIssuePod(p.issue, releasedPodUID)
-			p.w.idleStore, p.w.idleRuntime = p.st, &releaseRuntime{Runtime: p.rt, sandboxName: "the-pod-of-the-child"}
+			p.w.idleStore, p.w.idleRuntime = p.st, &releaseRuntime{Runtime: p.rt, sandboxName: "the-pod-of-the-issue", sandboxGone: tc.gone}
 			p.w.idlePass(p.ctx)
 			var stops []string
 			if err := p.st.Pool().QueryRow(p.ctx, `select coalesce(array_agg(case kind when 'supervise' then payload->>'op' else kind end order by id), '{}')
@@ -505,8 +677,19 @@ func TestThePodOfAClosedChildStaysUntilItsRetroReported(t *testing.T) {
 				t.Fatal(err)
 			}
 			if want := map[bool][]string{true: {}, false: {"end_session", "issue_suspend"}}[tc.kept]; !slices.Equal(stops, want) {
-				t.Fatalf("the pass over the closed child's pod queued %v, want %v", stops, want)
+				t.Fatalf("the pass over the closed issue's pod queued %v, want %v", stops, want)
+			}
+			if tc.gone && strings.Contains(p.logs.String(), "left pod close") {
+				t.Fatalf("the pass decided an issue with no pod:\n%s", p.logs.String())
 			}
 		})
 	}
+	for name, tc := range cases {
+		check("a root, "+name, "", nil, tc)
+		check("a child under a running tree, "+name, closedRetroRoot, nil, tc)
+		for _, leave := range rootLeaves {
+			check("a child whose root "+leave.name+", "+name, closedRetroRoot, &leave, tc)
+		}
+	}
+	check("a child under a running tree, the child is parked", closedRetroRoot, nil, parked)
 }

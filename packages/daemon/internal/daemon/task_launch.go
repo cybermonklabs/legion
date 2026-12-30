@@ -160,13 +160,23 @@ func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.Workflow
 }
 
 func ownRetro(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) bool {
-	return slot.Role == string(claim.RoleRetro) && strings.HasPrefix(slot.Key, "generated/retro/") &&
+	return slot.Role == string(claim.RoleRetro) && strings.HasPrefix(slot.Key, record.RetroTaskPrefix) &&
 		(attempt.TeamIssue == "" || attempt.TeamIssue == snapshot.Issue)
 }
 
 func retroStandsAfterClose(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, project string) bool {
 	return !snapshot.Open && snapshot.Status == record.DoneStatus && ownRetro(snapshot, slot, attempt) && attempt.Current &&
 		(attempt.TeamIssue == "" || ownPlanStands(snapshot, project, attempt.TeamRun))
+}
+
+func taskStartOf(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, project string) supervise.TaskStart {
+	switch {
+	case retroStandsAfterClose(snapshot, slot, attempt, project):
+		return supervise.RetroAfterClose
+	case ownRetro(snapshot, slot, attempt):
+		return supervise.RetroOfIssue
+	}
+	return supervise.EndsWithIssue
 }
 
 func (w *workflowRuntime) taskLaunchOwed(ctx context.Context, client dispatch.TaskWorkflowClient, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (bool, error) {
@@ -268,7 +278,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	sup := w.outbox.supervisor
 	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
 	outsideTask := attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue
-	afterClose := retroStandsAfterClose(snapshot, slot, attempt, w.dispatchProject)
+	start := taskStartOf(snapshot, slot, attempt, w.dispatchProject)
+	afterClose := start == supervise.RetroAfterClose
 	var podPlacement runtime.TaskPodPlacement
 	var podSlot claim.Agent
 	if outsideTask {
@@ -773,7 +784,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			if err := m.StopReadyTaskProcess(ctx, c); err != nil {
 				return err
 			}
-		} else if err := m.EndIncompatibleTaskSession(ctx, c, role, replaceSession); err != nil {
+		} else if err := m.EndIncompatibleTaskSession(ctx, c, start, role, replaceSession); err != nil {
 			return err
 		}
 	}
@@ -847,7 +858,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	starting := withTaskLaunch(ctx, launchSpec)
 	if recoverNotice == nil {
-		err = m.StartTaskProcess(starting, startBinding, afterClose, prepare)
+		err = m.StartTaskProcess(starting, startBinding, start, prepare)
 	} else {
 		if prepare != nil {
 			prepare = func(ctx context.Context, generation uint64, _ string) error {
@@ -857,7 +868,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return w.bootStore.BindTaskProcess(ctx, launch, generation)
 			}
 		}
-		err = m.StartTaskProcessWithRecoveryNotice(starting, startBinding, afterClose, recoverNotice, confirm, prepare)
+		err = m.StartTaskProcessWithRecoveryNotice(starting, startBinding, start, recoverNotice, confirm, prepare)
 	}
 	if errors.Is(err, supervise.ErrStopHolds) {
 		return nil
@@ -902,9 +913,9 @@ func (w *workflowRuntime) takeTaskReadmission(ctx context.Context, m *supervise.
 	return m.TakeTaskReadmission(ctx, readmitted)
 }
 
-func (w *workflowRuntime) taskStartDue(c supervise.Claim) {
+func (w *workflowRuntime) taskStartDue(c supervise.Claim, passed func()) {
 	if w.life != nil && c.Issue != "" {
-		go w.wakeTaskClaimSlot(w.life, c)
+		go w.wakeTaskClaimStart(w.life, c, passed)
 	}
 }
 

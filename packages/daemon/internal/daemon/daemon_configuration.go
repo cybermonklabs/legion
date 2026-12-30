@@ -160,7 +160,7 @@ type plan struct {
 	launchMarks             *launchMarks
 	pauseFlag               *pauseFlag
 	taskConfirmed           func(context.Context, supervise.Claim)
-	taskStartDue            func(supervise.Claim)
+	taskStartDue            func(supervise.Claim, func())
 	launchStarted           func(c supervise.Claim) bool
 	workerEvent             func(context.Context, workerevent.Event) error
 	workerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error

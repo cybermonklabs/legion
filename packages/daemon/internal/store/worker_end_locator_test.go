@@ -58,7 +58,7 @@ func TestATaskProcessStoppedWithItsLocatorKeptEndsItsSessionOnce(t *testing.T) {
 		{
 			name: "the next launch has another role and a fresh session",
 			stop: func(ctx context.Context, m *supervise.Machine) error {
-				return m.EndIncompatibleTaskSession(ctx, m.Claim(), claim.RoleReviewer, "the next task has another role")
+				return m.EndIncompatibleTaskSession(ctx, m.Claim(), supervise.EndsWithIssue, claim.RoleReviewer, "the next task has another role")
 			},
 			role: claim.RoleReviewer, session: "",
 			next: "ses-2", launch: "launch reviewer ses-2 fresh", end: "end reviewer ses-2 ",
@@ -118,7 +118,7 @@ func TestATaskProcessStoppedWithItsLocatorKeptEndsItsSessionOnce(t *testing.T) {
 				}
 				runOn := func(session, launch string) {
 					t.Helper()
-					if err := m.StartTaskProcess(ctx, "", false, nil); err != nil {
+					if err := m.StartTaskProcess(ctx, "", supervise.EndsWithIssue, nil); err != nil {
 						t.Fatalf("start the task's process for %s: %v", session, err)
 					}
 					generation := m.Claim().Generation

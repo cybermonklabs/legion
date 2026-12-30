@@ -890,6 +890,11 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		}
 	}
 	for _, member := range members {
+		if member.Key != root.Key && member.Closed() {
+			// The member's own close ended its agents, but for a retro or a check that goes on after it. The
+			// retro may be a task that only Dispatch knows, so the pod pass ends what is left (LeftPodClose).
+			continue
+		}
 		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key && !stopNeedsRelease(ctx, root)) || fenced[member.Key] {
 			continue
 		}

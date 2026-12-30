@@ -130,7 +130,7 @@ func (m *Machine) paceTaskStart() error {
 	}
 	due := m.deps.TaskStartDue
 	ask := func(context.Context) error {
-		due(m.current())
+		due(m.current(), m.taskStartPassed)
 		return nil
 	}
 	waiting := &wake{place: place, joined: place.JoinedAt(), kind: WakeLaunch, state: m.claim.State, paid: true,
@@ -138,6 +138,16 @@ func (m *Machine) paceTaskStart() error {
 	m.wakeQueued(waiting, "the wake gate parked this task process start")
 	m.wake = waiting
 	return ErrTaskStartPaced
+}
+
+// taskStartPassed ends the hold of a retro whose turn started nothing, so that the machine of its closed
+// issue can go. A start that waits for a later turn keeps its hold.
+func (m *Machine) taskStartPassed() {
+	m.mu.Lock()
+	defer m.unlock()
+	if m.taskStartLet {
+		m.pacedRetro = false
+	}
 }
 
 func (m *Machine) wakeQueued(w *wake, why string) {

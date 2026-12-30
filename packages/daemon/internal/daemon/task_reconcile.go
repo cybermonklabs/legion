@@ -2069,9 +2069,17 @@ func (q *taskIssueQueue) enqueue(ctx context.Context, hint intake.IssueHint, com
 	return ctx.Err()
 }
 
-func (w *workflowRuntime) wakeTaskIssue(ctx context.Context, issue string) error {
+func (w *workflowRuntime) wakeTaskIssue(ctx context.Context, issue string, passed func()) error {
 	hint := intake.IssueHint{Issue: issue, Reload: true}
-	return w.taskIssues.enqueue(ctx, hint, w.taskIssues.retryAfter(w.life, hint))
+	retry := w.taskIssues.retryAfter(w.life, hint)
+	err := w.taskIssues.enqueue(ctx, hint, func(err error) {
+		retry(err)
+		passed()
+	})
+	if err != nil {
+		passed()
+	}
+	return err
 }
 
 func (w *workflowRuntime) readAffectedTaskIssue(ctx context.Context, issue string) error {
@@ -2562,7 +2570,7 @@ func closesDelivered(snapshot dispatch.WorkflowSnapshot) bool {
 		if slot.Cancelled {
 			continue
 		}
-		if backlog && slot.ID == slot.Key && strings.HasPrefix(slot.Key, "generated/retro/") &&
+		if backlog && slot.ID == slot.Key && strings.HasPrefix(slot.Key, record.RetroTaskPrefix) &&
 			slot.Serves != nil && *slot.Serves != "" && slot.MergeOccurrence != nil && *slot.MergeOccurrence != "" {
 			continue
 		}

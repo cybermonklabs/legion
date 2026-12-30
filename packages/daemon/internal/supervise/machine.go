@@ -433,8 +433,9 @@ type Deps struct {
 	TaskSessionOwed         func(context.Context, Delivery) (bool, error)
 	// TaskStartDue asks the daemon's task roster to run the claim's task launch again: the wake pacing held
 	// the claim's task process start (ErrTaskStartPaced), and its turn has come. It runs on the machine, so it
-	// must not wait for the roster's pass. Nil leaves task process starts unpaced.
-	TaskStartDue            func(c Claim)
+	// must not wait for the roster's pass. The daemon calls passed once that pass has ended, whatever it
+	// started. Nil leaves task process starts unpaced.
+	TaskStartDue            func(c Claim, passed func())
 	HeldRefreshPending      func(context.Context, string) (bool, error)
 	RetireBoundReports      func(context.Context, Claim) (ReportRetirement, error)
 	ReadReportRetryStart    func(context.Context, Claim) (StartWork, error)
@@ -560,8 +561,10 @@ type Machine struct {
 
 	keptPlace wakepace.KeptPlace
 	// taskStartLet says the wake pacing let out the task process start it held; the next start spends it.
-	taskStartLet    bool
-	pacedAfterClose bool
+	taskStartLet bool
+	// pacedRetro says the start that waits for its turn, or was let out and is not spent, is the retro of
+	// the claim's own issue, which keeps its turn when the issue closes.
+	pacedRetro bool
 
 	timers                map[TimerKind]armed
 	seq                   uint64
@@ -772,7 +775,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
-	m.wake, m.pluginRelaunch, m.taskStartLet, m.pacedAfterClose = nil, nil, false, false
+	m.wake, m.pluginRelaunch, m.taskStartLet, m.pacedRetro = nil, nil, false, false
 	if !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
@@ -1114,20 +1117,33 @@ func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 	return nil
 }
 
-// StartTaskProcess starts the process of a queued task claim. afterClose starts it although its issue
-// left the workflow, which only the retro of a closed issue does.
-func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, afterClose bool, prepare func(context.Context, uint64, string) error) error {
-	return m.startTaskProcess(ctx, startBinding, afterClose, nil, nil, prepare)
+// TaskStart says what a close of the task's issue does to the start of its process.
+type TaskStart int
+
+const (
+	// EndsWithIssue is the start of every task but a retro of its own issue.
+	EndsWithIssue TaskStart = iota
+	// RetroOfIssue keeps its turn in the wake pacing over the close.
+	RetroOfIssue
+	// RetroAfterClose starts although the claim is over.
+	RetroAfterClose
+)
+
+func (s TaskStart) refuses(c *Claim) bool { return ClaimOver(c) && s != RetroAfterClose }
+
+// StartTaskProcess starts the process of a queued task claim.
+func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, start TaskStart, prepare func(context.Context, uint64, string) error) error {
+	return m.startTaskProcess(ctx, startBinding, start, nil, nil, prepare)
 }
 
 // StartTaskProcessWithRecoveryNotice confirms the replacement before clearing its predecessor's process end.
-func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, startBinding string, afterClose bool, matches func(Claim) bool,
+func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, startBinding string, start TaskStart, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
-	return m.startTaskProcess(ctx, startBinding, afterClose, matches, confirm, prepare)
+	return m.startTaskProcess(ctx, startBinding, start, matches, confirm, prepare)
 }
 
-func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, afterClose bool, matches func(Claim) bool,
+func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, start TaskStart, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
 	m.mu.Lock()
@@ -1144,7 +1160,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, aft
 	if matches != nil && !matches(m.claim) {
 		return nil
 	}
-	if m.claim.State == StateFailed || ClaimOver(&m.claim) && !afterClose || m.claim.UnfinishedLaunch() {
+	if m.claim.State == StateFailed || start.refuses(&m.claim) || m.claim.UnfinishedLaunch() {
 		return fmt.Errorf("the task claim is %s", m.claim.State)
 	}
 	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
@@ -1168,7 +1184,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, aft
 		}
 	}
 	if err := m.paceTaskStart(); err != nil {
-		m.pacedAfterClose = afterClose
+		m.pacedRetro = start != EndsWithIssue
 		return err
 	}
 	var prebuilt *runtime.SpawnSpec
@@ -1307,7 +1323,7 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error 
 
 // EndIncompatibleTaskSession leaves the old session's report identity intact.
 // The caller holds Dispatch's confirmation for a new launch without a session.
-func (m *Machine) EndIncompatibleTaskSession(ctx context.Context, expected Claim, role claim.Role, why string) error {
+func (m *Machine) EndIncompatibleTaskSession(ctx context.Context, expected Claim, start TaskStart, role claim.Role, why string) error {
 	m.mu.Lock()
 	defer m.unlock()
 	if err := m.rereadWait(); err != nil {
@@ -1321,7 +1337,7 @@ func (m *Machine) EndIncompatibleTaskSession(ctx context.Context, expected Claim
 	if c.Token != expected.Token || c.Generation != expected.Generation || c.Session != expected.Session ||
 		c.Session == "" || c.Locator == nil || expected.Locator == nil ||
 		c.Locator.Claim != c.Token || expected.Locator.Claim != c.Token ||
-		c.Locator.Incarnation != expected.Locator.Incarnation || ClaimOver(&c) ||
+		c.Locator.Incarnation != expected.Locator.Incarnation || start.refuses(&c) ||
 		c.Pending != nil || !ended && c.State != StateReady && c.State != StateIdle {
 		return errors.New("the task worker changed before its incompatible process could be replaced")
 	}
@@ -1943,8 +1959,11 @@ func (m *Machine) rereadOver(ctx context.Context) error {
 }
 
 func (m *Machine) evictableLocked() bool {
-	pacedRetro := m.pacedAfterClose && (m.taskStartLet || m.wake != nil && m.wake.taskStart)
-	return ClaimOver(&m.claim) && !pacedRetro && m.relaunch == nil && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
+	return ClaimOver(&m.claim) && !m.retroKeepsTurn() && m.relaunch == nil && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
+}
+
+func (m *Machine) retroKeepsTurn() bool {
+	return m.pacedRetro && (m.taskStartLet || m.wake != nil && m.wake.taskStart)
 }
 
 func (m *Machine) quiescentLocked() func(*Machine) {

@@ -38,12 +38,16 @@ func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervis
 }
 
 func (w *workflowRuntime) wakeTaskClaimSlot(ctx context.Context, c supervise.Claim) {
+	w.wakeTaskClaimStart(ctx, c, func() {})
+}
+
+func (w *workflowRuntime) wakeTaskClaimStart(ctx context.Context, c supervise.Claim, passed func()) {
 	launches, err := w.bootStore.TaskClaimLaunches(ctx, c.Token)
 	if err != nil {
 		w.log.Warn("read original task launches for an observation", "claim", c.Token, "error", err)
 	}
 	seen := map[string]bool{c.Issue: true}
-	w.wakeTaskObservation(ctx, c.Issue)
+	w.wakeTaskIssueThen(ctx, c.Issue, passed)
 	for _, launch := range launches {
 		if !seen[launch.Issue] {
 			seen[launch.Issue] = true
@@ -53,10 +57,14 @@ func (w *workflowRuntime) wakeTaskClaimSlot(ctx context.Context, c supervise.Cla
 }
 
 func (w *workflowRuntime) wakeTaskObservation(ctx context.Context, issue string) {
+	w.wakeTaskIssueThen(ctx, issue, func() {})
+}
+
+func (w *workflowRuntime) wakeTaskIssueThen(ctx context.Context, issue string, passed func()) {
 	if w.taskIssues == nil || ctx.Err() != nil {
 		return
 	}
-	if err := w.wakeTaskIssue(ctx, issue); err != nil && ctx.Err() == nil {
+	if err := w.wakeTaskIssue(ctx, issue, passed); err != nil && ctx.Err() == nil {
 		w.log.Warn("reconcile a task launch observation", "issue", issue, "error", err)
 	}
 }

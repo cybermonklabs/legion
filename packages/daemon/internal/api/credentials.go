@@ -131,7 +131,8 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 // beginLinger spares them (record.LingerRetroAgents, record.LingerCheckWorkers): the agent of an
 // open retro of the tree at the issue, and the worker of an open production check of the issue
 // that can run in it, unless a stop holds the issue: a stop keeps no check's worker, since
-// workflow's stopMembers spares only retros and a holding leave spares no checking worker. The
+// workflow's stopMembers spares only retros and a holding leave spares no checking worker. A retro
+// that is a task in Dispatch goes on after its issue's close too (record.Store.ServesRetroTask). The
 // root's architect is left to its own fence, the retro wake (workflow.retroWake,
 // endArchitectAfterRetros), which starts it again while the tree takes a retro's wake, and a root
 // that left the workflow while the operator holds its tree ends no claim (workflow's
@@ -202,6 +203,11 @@ func lingerKeeps(ctx context.Context, records record.Store, tx pgx.Tx, issue rec
 	}
 	if issue.StoppedBy != "" {
 		return false, nil
+	}
+	if issue.Closed() {
+		if serves, err := records.ServesRetroTask(ctx, tx, issue.Key, token); err != nil || serves {
+			return serves, err
+		}
 	}
 	workers, err := record.LingerCheckWorkers(ctx, records, tx, issue, held)
 	return err == nil && slices.Contains(workers, token), err
