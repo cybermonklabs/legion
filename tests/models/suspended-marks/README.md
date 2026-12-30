@@ -65,14 +65,31 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 
 - **Whole:** [`suspended_marks_small.qnt`](suspended_marks_small.qnt), at the deep depth.
   It has session `a`, any number of suspends, both processes of its owner, one message and one loss.
-  That is a loss of the store of marks, a loss of the last mark in it without a word, a mark that nobody can decode any more, or a record of the owner that comes back from before the suspend.
+  Four searches share it, one for each kind of loss, and together they go through its orders, since an order has one loss at most:
+
+  | Model in the manifest | Its loss |
+  | --- | --- |
+  | `suspended-marks-small-store` | the store of marks |
+  | `suspended-marks-small-mark` | the last mark in it, without a word |
+  | `suspended-marks-small-damage` | a mark that nobody can decode any more |
+  | `suspended-marks-small-record` | a record of the owner that comes back from before the suspend |
+
+  Each of them has a witness that its loss happens.
   The owner's processes can pause or stop before each of their writes, and the services act in one step each.
   A soft claim is asked for in every state, and each of its reads sees that state.
   Both processes begin acts, in any order, and either can begin one while the other pauses within its own.
+  They are alike, so the short form tells them apart only by what they do and know.
   TLC goes through the states that these steps reach, the nearest first, and takes states as one that differ only in what no later step reads.
+  So it searches a short form of each state (`plain`).
   The run passes only once it has seen each of them.
   Where its time is over before that, it fails with the time-out, and has shown nothing of the states that lie further.
   That merging takes one thing for granted: ids and revisions are compared only for being the same, never as higher or lower.
+  That the short form leaves out nothing else is tested by chance, and not proven.
+  `suspended_marks_small_form` takes the same steps in the full form.
+  At each state it asks whether each step from the full form is matched by one from the short form (`lacksNoStep`), and the other way round (`addsNoStep`).
+  A step that the short form lacks could hide a fault.
+  `endsAlike` compares what both forms break once every part runs.
+  It finds few of these differences by itself, so it only adds to the other two.
   Five properties cannot break there, since it lacks the acts that they judge: `workingKeepsRole`, `lateEndHarmless`, `listStays`, `wakesTold` and `othersEndStays`.
 
 - **By chance:** everything else.
@@ -121,7 +138,9 @@ The whole search looks at that state in every state that it visits, and a search
 - **A claim that read the mark before it was written, on an agent that was silent already.**
   `since` holds when the session's mark began to count.
 
-The model judges no role after an end that is not "resumed", nor after an operator's `complete`.
+The model judges no role after an end that is not "resumed".
+An operator's word that the owner is gone lets go of a suspend that began before that word, and only while no mark of its session stands.
+Such a session needs no role kept, no answer and no wake.
 How soon a soft claim gets the role then is the role service's rule.
 
 `endNotRefusedForGood` says that no process of the owner leaves a mark that its record does not expect, whatever it has read and however long it paused.
@@ -153,6 +172,7 @@ A write of the owner that was on its way over the lost value then lands over tha
   Each other property still has to hold for such an order.
   This is a limit that is still open, not one that is accepted: `endAboutToBeLostUnsaved` counts it by itself.
   Each other end counts although a mark has gone over it: the suspend is over once every part runs.
+  An operator's end that the write had read counts too: the fault `operators-end-is-not-saved` writes over one that the owner has read and not saved, and breaks `endHolds`.
 
 - **`othersEndStays` does not ask for the reason of an end that the owner's own end has replaced so.**
 
