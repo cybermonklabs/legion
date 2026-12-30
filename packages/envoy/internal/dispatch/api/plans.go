@@ -121,7 +121,7 @@ func (s *server) gateIssuePlan(route apiRoute, next http.HandlerFunc) http.Handl
 				return
 			}
 		} else {
-			actor, err := s.recordedActor(r, caller, human, input.Actor)
+			actor, err := s.judgedActor(r, caller, human, input.Actor)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -140,7 +140,7 @@ func (s *server) gateIssuePlan(route apiRoute, next http.HandlerFunc) http.Handl
 // writer passes only as the issue's current plan holder: another project's daemon that relays its
 // team's plan for the current plan attempt and architect, or that architect's own proven session.
 func (s *server) admitTaskPlanWriter(r *http.Request, key string, input planRecordInput) error {
-	writer, err := s.requestWriter(r, input.Actor)
+	writer, err := s.judgedWriter(r, input.Actor)
 	if err != nil {
 		return err
 	}
