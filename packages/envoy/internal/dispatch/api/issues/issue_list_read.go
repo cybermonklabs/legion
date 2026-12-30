@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const issueListRollbackBound = 5 * time.Second
+const IssueListRollbackBound = 5 * time.Second
 
 const preferIndexReads = `set_config('random_page_cost', '1.1', true)`
 
@@ -57,7 +57,7 @@ func (read *issueListRead) send(ctx context.Context, batch *pgx.Batch, last bool
 
 func (read *issueListRead) release(ctx context.Context) {
 	if read.tx != nil && !read.ended {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), issueListRollbackBound)
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), IssueListRollbackBound)
 		defer cancel()
 		_ = read.tx.Rollback(rollback)
 	}

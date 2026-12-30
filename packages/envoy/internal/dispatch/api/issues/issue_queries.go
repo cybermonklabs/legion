@@ -361,7 +361,7 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 		arguments = append(arguments, login)
 	}
 	cut, atCut := asof.CutFrom(r.Context())
-	deadline := time.Now().Add(s.issueStreamBound())
+	deadline := time.Now().Add(s.IssueStreamBound())
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); onePriority && s.servesPriorityPage(r.Context()) {
 		if page == nil {
 			s.streamIssues(w, r, deadline, priorityListings.keys, []any{priority, open}, false, nil)

@@ -37,6 +37,7 @@ go_library(
         "artifact_items.go",
         "artifact_removal.go",
         "artifact_upload_preparation.go",
+        "artifact_version_stream.go",
         "artifacts.go",
         "as_of_answer.go",
         "ask_as_of.go",
