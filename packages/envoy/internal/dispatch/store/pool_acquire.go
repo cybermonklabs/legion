@@ -29,6 +29,7 @@ var poolLabels = map[string]string{
 	poolTable[horizonPool].Name:               "horizon",
 	poolTable[relayPool].Name:                 "relay",
 	poolTable[textTreesPool].Name:             "text-trees",
+	poolTable[indexBuildsPool].Name:           "index-builds",
 	poolTable[githubGraphQLBulkPool].Name:     "github-graphql-bulk",
 	poolTable[githubGraphQLTargetedPool].Name: "github-graphql-targeted",
 }

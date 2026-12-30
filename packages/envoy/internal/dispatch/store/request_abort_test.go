@@ -2020,11 +2020,12 @@ func openEveryPool(t *testing.T, pool *Pool) {
 			}
 			return err
 		},
-		"outbox":     func() error { _, err := pool.Outbox(); return err },
-		"relay":      pool.OpenRelay,
-		"compaction": func() error { _, err := pool.Compaction(); return err },
-		"horizon":    func() error { _, err := pool.Horizon(); return err },
-		"text-trees": func() error { _, err := pool.TextTrees(); return err },
+		"outbox":       func() error { _, err := pool.Outbox(); return err },
+		"relay":        pool.OpenRelay,
+		"compaction":   func() error { _, err := pool.Compaction(); return err },
+		"horizon":      func() error { _, err := pool.Horizon(); return err },
+		"text-trees":   func() error { _, err := pool.TextTrees(); return err },
+		"index-builds": func() error { _, err := pool.IndexBuilds(); return err },
 		"github-graphql-bulk": func() error {
 			_, err := pool.githubGraphQLPool(true)
 			return err

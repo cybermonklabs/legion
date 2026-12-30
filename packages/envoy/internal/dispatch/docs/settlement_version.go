@@ -27,12 +27,23 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if !reused {
 		markdown, offsets, err = renderTreeWithOffsets(st.versioned)
 	}
+	var staged stagedVersion
+	if err == nil {
+		staged, err = s.stageVersion(ctx, room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, nil)
+	}
+	if errors.Is(err, ErrSchemaChangedDuringWrite) && st.repaired {
+		staged, err = st.stageVersionReadAgain(ctx)
+	}
+	if errors.Is(err, ErrSchemaChangedDuringWrite) && !st.repaired {
+		return settleDone, st.storeWithoutRepairs(ctx, st.overtaken())
+	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
 			return settleDone, settleOutcome{}
 		}
 		return settleDone, st.abandon(err)
 	}
+	st.staged, ledger.fixed = staged, true
 
 	if st.roomRefusedUpdate() {
 		return settleDone, st.endOnRefusedUpdate()
@@ -45,7 +56,6 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	}
 	s.unlockState(room, state)
 
-	st.markdown, st.offsets = markdown, offsets
 	versioning, err := st.queueVersion(ctx)
 	if err != nil {
 		if len(st.slots) == 0 && errors.Is(err, ErrDocNewerContent) && skipUnreadableSettlement(s.logger, room, err) {
@@ -85,9 +95,20 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	return settleDone, settleOutcome{}
 }
 
+func (st *settlement) stageVersionReadAgain(ctx context.Context) (stagedVersion, error) {
+	if err := st.readVersion(ctx); err != nil {
+		return stagedVersion{}, err
+	}
+	markdown, offsets, err := renderTreeWithOffsets(st.versioned)
+	if err != nil {
+		return stagedVersion{}, err
+	}
+	return st.service.stageVersion(ctx, st.room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, nil)
+}
+
 func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 	s, room, tx := st.service, st.room, st.tx
-	markdown, offsets := st.markdown, st.offsets
+	markdown, offsets := st.staged.rendered.markdown, st.staged.rendered.offsets
 	contentChanged, err := contentChangedSinceVersion(ctx, tx, room, st.latest.docUpdateVersion)
 	if err != nil {
 		return false, err
@@ -129,7 +150,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 				return false, err
 			}
 		}
-		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, st.credit.versionActor(), &versionWrite{
+		result, writeErr := s.writeVersionTx(ctx, tx, room, st.staged.rendered, st.credit.versionActor(), &versionWrite{
 			authors:          st.credit.authors,
 			capture:          &st.credit.capture,
 			docUpdateVersion: &st.snapshotCursor,
@@ -138,6 +159,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 			settlement:       true,
 			deferBlockIndex:  true,
 			keptEditor:       keptEditor,
+			staged:           &st.staged,
 		})
 		if writeErr != nil {
 			return false, writeErr

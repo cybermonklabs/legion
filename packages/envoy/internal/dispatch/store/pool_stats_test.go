@@ -1,18 +1,23 @@
 package store
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+)
 
 func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 
 	initial := database.Pool.Stats()
-	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != sharedPoolSize {
-		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, sharedPoolSize)
+	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != workerSharedPoolSize {
+		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, workerSharedPoolSize)
 	}
 	if _, err := OpenRequestPool(t.Context(), database.Pool); err != nil {
 		t.Fatal(err)
 	}
+	requests, _ := SharedPartsFor(roles.All, PoolSizes{})
 
 	openEveryPool(t, database.Pool)
 
@@ -20,8 +25,8 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		name     string
 		maxConns int32
 	}{
-		{"requests", sharedPoolSize - defaultSystemPoolSize},
-		{"system", sharedPoolSize},
+		{"requests", int32(requests)},
+		{"system", workerSharedPoolSize},
 		{"rooms", RoomsPoolSize},
 		{"document-checks", DocumentChecksPoolSize},
 		{"room-appends", roomAppendsPoolSize},
@@ -33,6 +38,7 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		{"compaction", compactionPoolSize},
 		{"horizon", horizonPoolSize},
 		{"text-trees", textTreePoolSize},
+		{"index-builds", IndexBuildConnections},
 		{"github-graphql-bulk", githubGraphQLLanePoolSize},
 		{"github-graphql-targeted", githubGraphQLLanePoolSize},
 	}
