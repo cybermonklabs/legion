@@ -46,7 +46,7 @@ export function QueryError({
       {refilling ? (
         <AgentListRefilling />
       ) : (
-        <p className={`break-words whitespace-pre-line ${compact ? "min-w-0" : ""}`}>{message}</p>
+        <p className={`wrap-anywhere whitespace-pre-line ${compact ? "min-w-0" : ""}`}>{message}</p>
       )}
       {onRetry === undefined && children == null ? null : (
         <span className="flex shrink-0 items-center gap-3">
