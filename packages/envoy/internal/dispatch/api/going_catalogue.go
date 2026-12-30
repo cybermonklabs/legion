@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+
 	"net/http"
 
 	"slices"
@@ -80,6 +81,7 @@ type goingToolRoute struct {
 	WhenArgument string
 	WhenValue    any
 	Relations    []string
+	Members      map[string]goingtools.Member
 }
 
 var goingToolRoutes = map[string][]goingToolRoute{
@@ -102,6 +104,7 @@ var goingToolRoutes = map[string][]goingToolRoute{
 			Route:     routePatchV1IssuesKey,
 			Path:      map[string]string{"key": "issue"},
 			Relations: []string{"child_of", "affects"},
+			Members:   map[string]goingtools.Member{"before": {To: "rank.before"}, "after": {To: "rank.after"}},
 		},
 	},
 	"dispatch_claim": {
@@ -384,7 +387,7 @@ func resolveGoingToolRoutes(routes []core.ApiRoute, version core.ApiVersion, tab
 			}
 			bound = append(bound, goingtools.Route{
 				Method: route.Method, Pattern: route.Pattern, Path: row.Path,
-				WhenArgument: row.WhenArgument, WhenValue: row.WhenValue, Relations: row.Relations,
+				WhenArgument: row.WhenArgument, WhenValue: row.WhenValue, Relations: row.Relations, Members: row.Members,
 			})
 		}
 		resolved[tool] = bound
@@ -451,6 +454,15 @@ func buildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, ta
 			if row.WhenArgument != "" && !takes[row.WhenArgument] {
 				refusals = append(refusals, fmt.Sprintf("%s: %s is picked by %q, which is no argument of the tool", tool.Name, name, row.WhenArgument))
 			}
+			for argument, member := range row.Members {
+				if !takes[argument] {
+					refusals = append(refusals, fmt.Sprintf("%s: %s maps %q to a body member, which is no argument of the tool", tool.Name, name, argument))
+				}
+				if (member.To == "") == (member.Unsent == "") || (member.Joins && !strings.Contains(member.To, ".")) || (member.List && member.To == "") {
+					refusals = append(refusals, fmt.Sprintf("%s: %s says of %q neither or both of a member it is sent as and why it is unsent, "+
+						"joins it to no object's member, or sends it as a list at no member", tool.Name, name, argument))
+				}
+			}
 			for member := range row.Body {
 				if takes[member] {
 					refusals = append(refusals, fmt.Sprintf("%s: %s fixes the body member %q, which is an argument of the tool", tool.Name, name, member))
@@ -472,6 +484,7 @@ func buildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, ta
 				WhenArgument: row.WhenArgument,
 				WhenValue:    row.WhenValue,
 				Body:         row.Body,
+				Members:      row.Members,
 			})
 		}
 		catalogue.ByAction[tool.Name] = len(catalogue.ActionsForAPI)
