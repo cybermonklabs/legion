@@ -164,7 +164,7 @@ sh_test rule //pkg/nested:unit
         root = 'packages/envoy/internal/dispatch'
         model = root + '/legion/fencemodel'
         target = f'//{model}:formal_model_dispatch_fence'
-        for package in [root + '/' + name for name in ('legion', 'api', 'api/apicode', 'store', 'processes')]:
+        for package in [root + '/' + name for name in ('legion', 'api', 'api/apicode', 'api/core', 'store', 'processes')]:
             self.write(package + '/BUILD.bazel')
             self.write(package + '/changed.go')
         self.write(model + '/BUILD.bazel')
@@ -182,6 +182,22 @@ go_test rule //{root}/store:store_test
                           '//packages/envoy:go_vet_linux'], self.select(head, rows).stdout.splitlines())
         self.assertNotIn(f'Changed package: //{model}', self.select(head, rows).stderr)
         self.assertEqual('', self.select(head, f'source file //{root}/store:BUILD.bazel\n', mode=('larger',)).stdout)
+
+    def test_a_change_of_the_api_core_alone_selects_the_fence_model(self):
+        root = 'packages/envoy/internal/dispatch'
+        model = root + '/legion/fencemodel'
+        target = f'//{model}:formal_model_dispatch_fence'
+        for package in (root + '/api/core', model):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(root + '/api/core/legion_fence.go')
+        head = self.commit()
+        rows = f'''source file //{root}/api/core:BUILD.bazel
+source file //{model}:BUILD.bazel
+service_test rule {target}
+'''
+        self.comparison(rows)
+        self.assertIn(target, self.select(head, rows).stdout.splitlines())
 
     def test_missing_fence_package_does_not_hide_ordinary_tests(self):
         package = 'packages/envoy/internal/dispatch/legion'
@@ -778,7 +794,10 @@ sh_test rule //pkg/new:moved
     def test_larger_tests_run_separately_on_prs(self):
         required = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
         full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
-        self.assertEqual({'pull_request': required[True]['pull_request']}, full[True])
+        self.assertEqual(['pull_request'], list(full[True]))
+        self.assertEqual({'types': ['opened', 'reopened', 'ready_for_review']}, full[True]['pull_request'])
+        self.assertNotIn('synchronize', full[True]['pull_request']['types'])
+        self.assertIn('synchronize', required[True]['pull_request']['types'])
         self.assertEqual(['larger'], list(full['jobs']))
         larger = full['jobs']['larger']
         self.assertEqual('Larger package tests', larger['name'])

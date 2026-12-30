@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/legion/fence", Caller: callerRule{Kind: callerSignedIn},
-		Read:  readNoHistory,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/projects/{key}/legion/fence", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Read:  core.ReadNoHistory,
+		Sight: core.SightPathForAPI,
 		Description: "The Legion fence of the project its path names, {project, epoch, raised_at, raised_by}: the " +
 			"highest epoch a leader of the project's Legion daemon raised it to (PUT /projects/{key}/legion/fence), " +
 			"when that raise wrote it, holding the gate, just before its commit, and the session that made it; epoch 0 " +
@@ -19,9 +20,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"above 0, is refused 409 STALE_EPOCH. 404 PROJECT_NOT_FOUND for a project that does not exist and, one " +
 			"answer for both, for a private project the caller does not see: its person neither owns it nor is on its " +
 			"access list, or it is an agent's credential that does not list it.",
-		Handler:  s.getLegionFence,
-		Resource: "fence", Kind: kindSingleton,
-		Shape:    routeShape{Status: http.StatusOK, Response: legionFenceAnswer{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},
+		Handler:  (&server{Server: s}).getLegionFence,
+		Resource: "fence", Kind: core.KindSingletonForAPI,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: legionFenceAnswer{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
 	}
 })

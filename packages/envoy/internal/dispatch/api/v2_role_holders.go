@@ -6,6 +6,8 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each other role, a " +
@@ -17,37 +19,37 @@ const issueRoleHolderRevisionText = "revision, the fold's revision: 0 for a fold
 	"stored pairs raises the revision by one too"
 
 func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body := v2Body[issueRoleHoldersInput](r)
+	body := core.V2Body[issueRoleHoldersInput](r)
 	putIssueRoleHoldersFrom(s, w, r, body.asSetInput(), body.ExpectedRevision, v1RoleHolderShape, true)
 }
 
 func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
-	if !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body := v2Body[issueRoleHolderSetInput](r)
+	body := core.V2Body[core.IssueRoleHolderSetInput](r)
 	putIssueRoleHoldersFrom(s, w, r, body, nil, sessionRoleHolderShape, true)
 }
 
-func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
+func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent core.IssueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
 	var zero A
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return false, zero, err
 	}
 	defer tx.Rollback(ctx)
-	storedSession, revision, found, err := readIssueRoleHolderSetRevised(ctx, tx, key)
+	storedSession, revision, found, err := core.ReadIssueRoleHolderSetRevised(ctx, tx, key)
 	if err != nil || !found {
 		return false, zero, err
 	}
-	if !putChangesNothing(sent.sorted(), storedSession.asInput(sent.Actor), noSetterRecorded, "") {
+	if !core.PutChangesNothing(sent.Sorted(), storedSession.AsInput(sent.Actor), core.NoSetterRecorded, "") {
 		return false, zero, nil
 	}
-	if slices.ContainsFunc(storedSession.Holders, func(holder issueRoleHolderSetRecord) bool {
-		return holder.daemonProven != daemonProven
+	if slices.ContainsFunc(storedSession.Holders, func(holder core.IssueRoleHolderSetRecord) bool {
+		return holder.DaemonProven != daemonProven
 	}) {
 		return false, zero, nil
 	}

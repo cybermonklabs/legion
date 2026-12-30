@@ -39,7 +39,7 @@ from going_requests r where r.id = $1::uuid`
 
 func (s *server) shortCardStop(ctx context.Context, id string) (string, error) {
 	var reason string
-	err := s.deps.Store.Pool.QueryRow(ctx, shortCardStopQuery, id, going.AnswerStopped, going.AnswerSuperseded).Scan(&reason)
+	err := s.Deps.Store.Pool.QueryRow(ctx, shortCardStopQuery, id, going.AnswerStopped, going.AnswerSuperseded).Scan(&reason)
 	return reason, err
 }
 
@@ -73,7 +73,7 @@ func (s *server) holdShortCard(ctx context.Context, cancel context.CancelCauseFu
 			if ctx.Err() != nil {
 				return nil
 			}
-			hold, err := duty.TryHold(acquiring, s.deps.Store.Pool, "short-card:"+shortCardPerson(request.Author), holder,
+			hold, err := duty.TryHold(acquiring, s.Deps.Store.Pool, "short-card:"+shortCardPerson(request.Author), holder,
 				duty.HoldOptions{TTL: 15 * time.Second, Renew: 2 * time.Second, Margin: 3 * time.Second})
 			if err != nil {
 				if acquiring.Err() == nil {

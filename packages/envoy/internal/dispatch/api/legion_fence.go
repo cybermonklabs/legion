@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -12,8 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -40,14 +39,10 @@ const (
 	raiseOutcomeUnchanged  = "unchanged"
 	raiseOutcomeBusy       = "busy"
 	raiseOutcomeNotChecked = "not_checked"
-	raiseOutcomeRefused    = "refused"
 	raiseOutcomeInput      = "input"
 )
 
-const (
-	legionFenceRefusedMessage = "dispatch: the Legion fence refused a daemon's write"
-	legionFenceRaiseMessage   = "dispatch: a raise of a Legion fence"
-)
+const legionFenceRefusedMessage = "dispatch: the Legion fence refused a daemon's write"
 
 func registerLegionFenceMetrics(registry *metrics.Registry) (checks, raises *metrics.Counter) {
 	if registry == nil {
@@ -61,12 +56,7 @@ func registerLegionFenceMetrics(registry *metrics.Registry) (checks, raises *met
 }
 
 func (s *server) countFenceCheck(check, outcome string) {
-	s.legionFenceChecks.Inc([2]string{"check", check}, [2]string{"outcome", outcome})
-}
-
-func (s *server) judgedRaise(project, outcome string, attrs ...any) {
-	s.legionFenceRaises.Inc([2]string{"outcome", outcome})
-	slog.Info(legionFenceRaiseMessage, append([]any{"project", project, "outcome", outcome}, attrs...)...)
+	s.LegionFenceChecks.Inc([2]string{"check", check}, [2]string{"outcome", outcome})
 }
 
 var legionEpochNumber = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
@@ -77,22 +67,22 @@ func parseLegionEpoch(header http.Header, project string) (epoch int64, named bo
 	case len(values) == 0:
 		return 0, false, nil
 	case len(values) > 1:
-		return 0, false, errorf(apicode.EpochInput,
+		return 0, false, core.Errorf(apicode.EpochInput,
 			"%s is sent in %d field lines; a write of the Legion daemon of %s carries one, %s/<epoch>",
 			contracts.LegionEpochHeader, len(values), project, project)
 	}
 	key, number, slashed := strings.Cut(values[0], "/")
-	if !slashed || !projectKeyPattern.MatchString(key) || !legionEpochNumber.MatchString(number) {
-		return 0, false, errorf(apicode.EpochInput,
+	if !slashed || !core.ProjectKeyPattern.MatchString(key) || !legionEpochNumber.MatchString(number) {
+		return 0, false, core.Errorf(apicode.EpochInput,
 			"%s %q is no <project>/<epoch>: a project key and a whole number from 1, with no sign, no leading zero and no space",
 			contracts.LegionEpochHeader, values[0])
 	}
 	if epoch, err = strconv.ParseInt(number, 10, 64); err != nil {
-		return 0, false, errorf(apicode.EpochInput, "%s %q names an epoch past the largest, 9223372036854775807",
+		return 0, false, core.Errorf(apicode.EpochInput, "%s %q names an epoch past the largest, 9223372036854775807",
 			contracts.LegionEpochHeader, values[0])
 	}
 	if key != project {
-		return 0, false, errorf(apicode.EpochInput,
+		return 0, false, core.Errorf(apicode.EpochInput,
 			"%s %q names project %s, and this write's credential proves the session of the Legion daemon of %s, whose epoch it names on every write",
 			contracts.LegionEpochHeader, values[0], key, project)
 	}
@@ -100,27 +90,20 @@ func parseLegionEpoch(header http.Header, project string) (epoch int64, named bo
 }
 
 func (s *server) legionDaemonProject(r *http.Request) (project string, daemon bool, err error) {
-	actor, broker, err := s.brokerCredentialActor(r)
+	actor, broker, err := s.BrokerCredentialActor(r)
 	if err != nil || !broker {
 		return "", false, err
 	}
-	project, daemon = daemonSessionProject(actor)
+	project, daemon = core.DaemonSessionProject(actor)
 	return project, daemon, nil
 }
 
-func daemonSessionProject(actor model.Actor) (string, bool) {
-	if !credentialProvesSession(actor) {
-		return "", false
-	}
-	return strings.CutPrefix(actor.ID, legionDaemonSessionPrefix)
-}
-
-func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) fenceDaemonWrites(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
-	if s.fenceMounted != nil {
-		s.fenceMounted(name)
+	if s.FenceMounted != nil {
+		s.FenceMounted(name)
 	}
-	if refuses := callerKindFactsOf(route.Caller.Kind).fenceRefuses; refuses != nil {
+	if refuses := core.CallerKindFactsOf(route.Caller.Kind).FenceRefuses; refuses != nil {
 		return s.refusingGate(route, refuses, handler)
 	}
 	judgedTransaction := func(outcome string, stale *legion.StaleEpochError) {
@@ -133,7 +116,7 @@ func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) htt
 	return func(w http.ResponseWriter, r *http.Request) {
 		project, daemon, err := s.legionDaemonProject(r)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		if !daemon {
@@ -143,9 +126,9 @@ func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) htt
 			handler(w, r)
 			return
 		}
-		fence, err := legion.ReadFence(r.Context(), s.deps.Store.Pool, project)
+		fence, err := legion.ReadFence(r.Context(), s.Deps.Store.Pool, project)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		epoch, named, err := parseLegionEpoch(r.Header, project)
@@ -153,88 +136,51 @@ func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) htt
 			s.countFenceCheck(fenceCheckRequest, checkOutcomeEpochInput)
 			slog.Info(legionFenceRefusedMessage, "route", name, "project", project,
 				"field_lines", len(r.Header.Values(contracts.LegionEpochHeader)), "fence", fence.Epoch, "code", apicode.EpochInput.Name())
-			s.writeHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, err)
 			return
 		}
 		outcome, refusal := judgeLegionEpoch(project, epoch, named, fence.Epoch)
 		s.countFenceCheck(fenceCheckRequest, outcome)
 		if refusal != nil {
 			slog.Info(legionFenceRefusedMessage, "route", name, "project", project, "epoch", epoch, "named", named,
-				"fence", fence.Epoch, "code", refusal.code.Name())
-			s.writeHandlerError(w, r, refusal)
+				"fence", fence.Epoch, "code", refusal.Code.Name())
+			s.WriteHandlerError(w, r, refusal)
 			return
 		}
-		fenced := r.WithContext(withFencedWrite(store.WithFenceStep(r.Context(),
-			legion.TransactionStep(project, epoch, judgedTransaction, s.afterFenceGate)), project, epoch))
-		if s.afterFenceCheck != nil {
-			s.afterFenceCheck()
+		fenced := r.WithContext(core.WithFencedWrite(store.WithFenceStep(r.Context(),
+			legion.TransactionStep(project, epoch, judgedTransaction, s.AfterFenceGate)), project, epoch))
+		if s.AfterFenceCheck != nil {
+			s.AfterFenceCheck()
 		}
 		handler(w, fenced)
 	}
 }
 
-type fencedWriteKey struct{}
-
-type fencedWrite struct {
-	project string
-	epoch   int64
-}
-
-func withFencedWrite(ctx context.Context, project string, epoch int64) context.Context {
-	return context.WithValue(ctx, fencedWriteKey{}, fencedWrite{project: project, epoch: epoch})
-}
-
-func staleAtOwnEpoch(r *http.Request, stale *legion.StaleEpochError) bool {
-	if r == nil {
-		return false
-	}
-	own, ok := r.Context().Value(fencedWriteKey{}).(fencedWrite)
-	return ok && own.project == stale.Project && own.epoch == stale.Epoch
-}
-
-func judgeLegionEpoch(project string, epoch int64, named bool, fence int64) (string, *apiError) {
+func judgeLegionEpoch(project string, epoch int64, named bool, fence int64) (string, *core.ApiError) {
 	switch {
 	case !named && fence == 0:
 		return checkOutcomeUnfenced, nil
 	case !named:
-		return legion.OutcomeStaleEpoch, errorf(apicode.StaleEpoch,
+		return legion.OutcomeStaleEpoch, core.Errorf(apicode.StaleEpoch,
 			"this write of the Legion daemon of %s names no %s, and the project's fence stands at epoch %d: a daemon leader raised it, and this write changed nothing",
 			project, contracts.LegionEpochHeader, fence)
 	case epoch < fence:
-		return legion.OutcomeStaleEpoch, errorf(apicode.StaleEpoch,
+		return legion.OutcomeStaleEpoch, core.Errorf(apicode.StaleEpoch,
 			"this write's %s %s/%d is below the project's fence, epoch %d: a newer daemon leader of %s raised it, and this write changed nothing",
 			contracts.LegionEpochHeader, project, epoch, fence, project)
 	case epoch > fence:
-		return checkOutcomeEpochNotRaised, errorf(apicode.EpochNotRaised,
+		return checkOutcomeEpochNotRaised, core.Errorf(apicode.EpochNotRaised,
 			"this write's %s %s/%d is above the project's fence, epoch %d: raise the fence to it (PUT /api/v1/projects/%s/legion/fence) and send the write again; it changed nothing",
 			contracts.LegionEpochHeader, project, epoch, fence, project)
 	}
 	return legion.OutcomePassed, nil
 }
 
-func refusesFenceRaiser(_ *server, r *http.Request, actor model.Actor, _ bool) bool {
-	project, daemon := daemonSessionProject(actor)
-	return !daemon || project != r.PathValue(callerKindFactsOf(callerFenceRaiser).path) ||
-		!actor.Credential.Holds(model.ScopeLegionStatus) || actor.Credential.Holds(model.ScopePerson)
-}
-
-func (s *server) refuseFenceRaiser(w http.ResponseWriter, r *http.Request, rule callerRule) {
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
-		return
-	}
-	project := r.PathValue(callerKindFactsOf(rule.Kind).path)
-	s.judgedRaise(project, raiseOutcomeRefused, "caller", actor.ID, "code", callerRuleRefusalCode(rule).Name())
-	writeError(w, r, callerRuleRefusalCode(rule), "only the Legion daemon of "+project+" raises its fence: a credential that proves the session "+
-		legionDaemonSessionPrefix+project+", holds the "+model.ScopeLegionStatus+" scope and does not hold "+model.ScopePerson+
-		"; the fence stays as it stood")
-}
-
 func (s *server) refuseFenceInput(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if input := v2Body[putLegionFenceInput](r); input.Epoch < 1 {
-			s.judgedRaise(r.PathValue("key"), raiseOutcomeInput, "code", apicode.FenceInput.Name())
-			writeError(w, r, apicode.FenceInput, "epoch must be a whole number from 1 to 9223372036854775807")
+		if input := core.V2Body[putLegionFenceInput](r); input.Epoch < 1 {
+			s.JudgedRaise(r.PathValue("key"), raiseOutcomeInput, "code", apicode.FenceInput.Name())
+			core.WriteError(w, r, apicode.FenceInput, "epoch must be a whole number from 1 to 9223372036854775807")
 			return
 		}
 		handler(w, r)
@@ -289,55 +235,55 @@ const (
 
 func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("key")
-	epoch := int64(v2Body[putLegionFenceInput](r).Epoch)
-	caller, _, ok := s.admittedCaller(w, r)
+	epoch := int64(core.V2Body[putLegionFenceInput](r).Epoch)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	raised, err := legion.RaiseFence(r.Context(), s.deps.Store.Pool, project, epoch, caller.ID, legion.RaiseHooks{AfterGate: s.afterRaiseGate})
+	raised, err := legion.RaiseFence(r.Context(), s.Deps.Store.Pool, project, epoch, caller.ID, legion.RaiseHooks{AfterGate: s.AfterRaiseGate})
 	var notChecked *legion.FenceNotCheckedError
 	switch {
 	case errors.As(err, &notChecked):
-		s.judgedRaise(project, raiseOutcomeNotChecked, "epoch", epoch, "fence", raised.Fence.Epoch,
+		s.JudgedRaise(project, raiseOutcomeNotChecked, "epoch", epoch, "fence", raised.Fence.Epoch,
 			"processes", len(notChecked.Processes), "error", err)
-		refusal := errorf(apicode.FenceNotChecked, "%s", notChecked.Error())
-		refusal.retryAfter = fenceNotCheckedRetryAfter
-		s.writeHandlerError(w, r, refusal)
+		refusal := core.Errorf(apicode.FenceNotChecked, "%s", notChecked.Error())
+		refusal.RetryAfter = fenceNotCheckedRetryAfter
+		s.WriteHandlerError(w, r, refusal)
 		return
 	case errors.Is(err, legion.ErrFenceBusy):
-		s.judgedRaise(project, raiseOutcomeBusy, "epoch", epoch, "fence", raised.Fence.Epoch, "error", err)
-		refusal := errorf(apicode.FenceBusy,
+		s.JudgedRaise(project, raiseOutcomeBusy, "epoch", epoch, "fence", raised.Fence.Epoch, "error", err)
+		refusal := core.Errorf(apicode.FenceBusy,
 			"the raise of the Legion fence of %s to %d waited longer than %s for a lock (a daemon write's transaction holding the fence's gate, or a server process's registration holding its activation lock), and changed nothing; send it again",
 			project, epoch, legion.RaiseLockTimeout)
-		refusal.retryAfter = fenceBusyRetryAfter
-		s.writeHandlerError(w, r, refusal)
+		refusal.RetryAfter = fenceBusyRetryAfter
+		s.WriteHandlerError(w, r, refusal)
 		return
 	case err != nil:
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	outcome := raiseOutcomeUnchanged
 	if raised.Raised {
 		outcome = raiseOutcomeRaised
 	}
-	s.judgedRaise(project, outcome, "epoch", epoch, "fence", raised.Fence.Epoch, "by", caller.ID)
-	WriteJSON(w, http.StatusOK, answerLegionFence(raised.Fence))
+	s.JudgedRaise(project, outcome, "epoch", epoch, "fence", raised.Fence.Epoch, "by", caller.ID)
+	core.WriteJSON(w, http.StatusOK, answerLegionFence(raised.Fence))
 }
 
 func (s *server) getLegionFence(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	project := r.PathValue("key")
 	if err := s.refuseUnseenProject(r.Context(), caller, project); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	fence, err := legion.ReadFence(r.Context(), s.deps.Store.Pool, project)
+	fence, err := legion.ReadFence(r.Context(), s.Deps.Store.Pool, project)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answerLegionFence(fence))
+	core.WriteJSON(w, http.StatusOK, answerLegionFence(fence))
 }
