@@ -7,8 +7,8 @@ It refuses a removal that changes the URL's authority or makes malformed passwor
 A service profile can override `PGPASSWORD`, so extracting a URL password in that case would change authentication.
 `PGSERVICEFILE` alone selects no profile and remains supported, as does service selection without a URL password.
 An unexported `PGSERVICE` shell variable does not select a profile for a child process and remains allowed.
-The Go, Python and TypeScript splitters share `fixtures/pg-url.json`; their client launchers enforce the same ambient-service refusal.
-They refuse any raw `?` in the user name, since a URL parser such as Go's `net/url` ends the host at the first `?`.
+The shell, Go, Python and TypeScript splitters are tested on the shared `fixtures/pg-url.json`, and their client launchers enforce the same ambient-service refusal.
+The Go, Python and TypeScript ones refuse any raw `?` in the user name, since a URL parser such as Go's `net/url` ends the host at the first `?`.
 `lib/pg-url.sh` takes one, since `psql` reads the user information up to the `@`, and refuses a raw `?` before the `@` only where an `=` or `&` follows it: there `psql` would read a query's password as part of the user name.
 
 ## e2e-local.sh
@@ -489,8 +489,8 @@ Its database input is the last `--database-url VALUE` or `--database-url=VALUE` 
 Prefer an environment variable when the URL holds a password; a caller's CLI arguments are visible in the process list.
 Before creating a work directory or starting a client or build, the script clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and checks the effective URL with the shared libpq loopback guard.
 It refuses any `service` or `sslpassword` key, including an empty or percent-encoded key, without printing connection-string values.
-`pg_url_run` (`lib/pg-url.sh`) moves only the password forms its URL splitter recognizes into `PGPASSWORD`; a libpq-accepted spelling such as the raw query key `password ` remains in psql's URL argument.
-The SSL-key passphrase is refused because the splitter would leave it in psql's arguments.
+`pg_url_run` (`lib/pg-url.sh`) moves the URL's password into `PGPASSWORD`, and reads a query key as libpq does, with percent escapes decoded and the spaces around it dropped, so `password ` is the password too.
+The SSL-key passphrase is refused because libpq reads one from no environment variable, so it would stand in psql's arguments.
 
 Dispatch's migrations need `vector` and `btree_gin`.
 `pg_textsearch` is optional in a database that does not hold it: preload it in `shared_preload_libraries` to rank search by BM25; without it Dispatch uses PostgreSQL's built-in ranking.
@@ -1906,10 +1906,15 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),
   `envoy-cluster`, `dispatch` (Dispatch's listener), `dispatch-server` or `envoy-infra`. The
   operator's entry (`operator/<account>`) maps to `envoy-infra`, the plugin whose commands the hold
-  runs as the operator. An edge listener's entry
-  (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment names the edge listener's
-  replicas as that stack's. No edge listener runs yet, so until that stack runs one on a pin
-  `--listeners` reads, the mapping is the operator's claim. It is true when every such user is
+  runs as the operator.
+  A broker's entry (`broker-wake/<account>`, without an account's `google:` prefix) needs a
+  `--publisher` mapping to the pin key for the broker's own image, not an unrelated listener's.
+  The option accepts that key by hand, but `daemon-release-gate.sh --listeners` currently reads
+  no broker image pin.
+  An entry with no mapping, or a key for which the pin reader prints no `PASS`, is `UNKNOWN`.
+  An edge listener's entry (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment
+  names the edge listener's replicas as that stack's. No edge listener runs yet, so until that
+  stack runs one on a pin `--listeners` reads, the mapping is the operator's claim. It is true when every such user is
   mapped and every key it maps to printed `PASS`; a key that printed `GATE SHUT` makes it false; a
   user no `--publisher` maps, a key with no `PASS`, a `--hub-server` (whose users cannot be read),
   an `auth.conf` of another shape, a callout with no `--broker`, whose Deployment cannot be read,
@@ -2081,7 +2086,7 @@ What it reads, all of it read-only:
   nobody named, or one offline, asleep or restarting at the reading, is never left out of the count
   while its durable lasts (7 days unbound); the line says to name it with `--listener` if it runs
   outside the cluster, or its `NATS_URLS` with `--bus-alias` if it runs in the cluster and dials the
-  bus by another address. In the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`) the durable is
+  bus by another address. For a listener of an earlier build with `ENVOY_CONSUMER_NAMES=fresh` the durable is
   `listener-<machine>~<random>`, and the gate reads its machine from its metadata `envoy.logical`,
   which names the durable `listener-<machine>`, never from the name past its `~`; a fresh name
   whose `envoy.logical` is missing or names another durable than the one before its last `~` prints

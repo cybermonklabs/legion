@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -576,7 +577,7 @@ func readTaskRunStartsTextsOf(ctx context.Context, tx pgx.Tx, owed []owedTaskRun
 		return err
 	})
 	state := ReadSQLState(err)
-	if !state.Is("XX001", "22021") {
+	if !state.Is(pgerrcode.DataCorrupted, pgerrcode.CharacterNotInRepertoire) {
 		return texts, err
 	}
 	if len(owed) == 1 {
