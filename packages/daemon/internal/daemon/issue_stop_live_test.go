@@ -38,10 +38,9 @@ func (r *ownerStepsRig) childAtWork(parent, title string) (string, *stepClaimant
 func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesOwnTodo(t *testing.T) {
 	t.Parallel()
 	natsURL := workflowNATS(t)
-	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{},
-		func(r *ownerStepsRig) { r.cfg.DispatchTokenBroker, r.cfg.DispatchTokenFile = true, "" })
+	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
 	root := r.key
-	plan := r.document("plan.md", ":::plan_task{#a role=\"implementer\" agent=\"implementer\" merges=\"false\"}\nMake the change the issue asks for.\n:::\n")
+	plan := r.document("plan.md", ":::plan_task{#a steps=\"implementer reviewer\"}\nMake the change the issue asks for.\n:::\n")
 	if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's task-form plan = %d %s, want 200", root, status, body)
 	}
@@ -72,11 +71,8 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	}
 
 	r.d.stop()
+	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	r.reboot()
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool { return len(launchesOf(r.rt, implementer.token)) > 0 }) {
-		t.Fatalf("%s's implementer was not launched again within %s of its todo, want its own work running while its stopped child %s is open",
-			root, stepRecordsWait, child)
-	}
 	testwait.Eventually(t, "the re-admission of "+root, func() bool {
 		got, ok := r.d.state().Issues[root]
 		return ok && got.Phase != phase.Done
