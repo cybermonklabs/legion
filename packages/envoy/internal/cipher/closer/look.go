@@ -37,8 +37,8 @@ type Connection struct {
 
 // Row is one end whose connections have to go. Number and Cause are the caller's own: a Cut brings
 // them back, and the closer reads neither. Label is the ended record as natscallout.NewLabel spells it
-// on a connection. Age is the time since the row was found. ReadAt is the caller's clock reading before
-// reading Age; its zero value uses the start of Look. Server clocks are used only to measure connection age.
+// on a connection. Age is the time since the row was found. ReadAt is a reading of Options.Clock from after
+// Age was read, so that no row counts as older than it is; its zero value stands for the start of Look.
 type Row struct {
 	Number int64
 	Label  string
@@ -252,7 +252,6 @@ type connectionID struct {
 }
 
 func (c *Closer) take(l *look, conn *nats.Conn, asked time.Time, data []byte) {
-	arrived := c.o.Clock.Now()
 	var a answer
 	if json.Unmarshal(data, &a) != nil || a.Error != nil || a.Data == nil {
 		return
@@ -261,28 +260,14 @@ func (c *Closer) take(l *look, conn *nats.Conn, asked time.Time, data []byte) {
 	for _, each := range a.Data.Connections {
 		age := a.Data.Now.Sub(each.Start)
 		unlabelled := c.lacksLabels(each)
-		found := l.rowsOf(each, age, unlabelled)
+		found := l.rowsOf(each, age, asked, unlabelled)
 		if len(found) == 0 {
 			continue
 		}
 		cut := Cut{Server: a.Server.Name, Connection: each.ID, User: each.User, Unlabelled: unlabelled, PendingBytes: each.PendingBytes}
 		for _, i := range found {
 			stays[i] = true
-			row := l.rows[i]
-			if unlabelled || row.Holds != nil {
-				readAt := row.ReadAt
-				if readAt.IsZero() {
-					readAt = l.readAt
-				}
-				late := arrived.Sub(readAt)
-				if age <= row.Age+late && (row.Holds == nil || age <= settle+late) {
-					continue
-				}
-			}
-			cut.Rows = append(cut.Rows, row)
-		}
-		if len(cut.Rows) == 0 {
-			continue
+			cut.Rows = append(cut.Rows, l.rows[i])
 		}
 		if id := (connectionID{a.Server.ID, each.ID}); c.beginKick(id, asked) {
 			c.spawn(func() { c.kick(conn, id, cut) })
@@ -412,29 +397,36 @@ func newLook(rows []Row, inquiries []Inquiry, servers []string) *look {
 	return l
 }
 
-func (l *look) rowsOf(each connection, age time.Duration, unlabelled bool) []int {
-	var found []int
-	older := func(i int) {
-		if age > l.rows[i].Age {
-			found = append(found, i)
-		}
+func (l *look) ageAt(i int, asked time.Time) time.Duration {
+	readAt := l.rows[i].ReadAt
+	if readAt.IsZero() {
+		readAt = l.readAt
 	}
+	return l.rows[i].Age + asked.Sub(readAt)
+}
+
+func (l *look) rowsOf(each connection, age time.Duration, asked time.Time, unlabelled bool) []int {
+	var found []int
 	if unlabelled {
 		for i := range l.rows {
-			older(i)
+			if age > l.ageAt(i, asked) {
+				found = append(found, i)
+			}
 		}
 		return found
 	}
 	if each.SignedInBy != "" && strings.HasPrefix(each.User, sessionUserPrefix) {
 		for _, i := range l.predicates {
-			if age > l.rows[i].Age && l.rows[i].Holds(Connection{User: each.User, Labels: each.Labels}) {
+			if age > l.ageAt(i, asked) && l.rows[i].Holds(Connection{User: each.User, Labels: each.Labels}) {
 				found = append(found, i)
 			}
 		}
 	}
 	for _, label := range each.Labels {
 		for _, i := range l.byLabel[label] {
-			older(i)
+			if age > l.rows[i].Age {
+				found = append(found, i)
+			}
 		}
 	}
 	return found

@@ -940,8 +940,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A missing list still holds every project, while present rights decide which are lost; old-path project authority is excluded only with a positive path label.
   Completion names its own events, checks that the rights hash and contact epoch still stand, and changes no held list.
   The closer accepts pure predicates but retains authenticated candidate selection, connection ages and server coverage.
-  For predicate and unlabelled matches, the closer advances the row's age on its own clock from before the read to answer arrival.
-  A connection between those age bounds keeps the row open unless it began more than five seconds before the snapshot read; then its present authority decides.
+  For predicate and unlabelled matches, the closer advances the row's age on its own clock from after the read until it asks the server.
+  A server works its answer out later than that, so a connection from before the find is always older than the row, and the first answer that lists it ends it, however late it comes.
+  One that began after the find, within the server's own delay, can be cut once without need; it comes back by itself, and the same delay cannot cut it again.
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
