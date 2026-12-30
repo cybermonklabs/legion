@@ -129,7 +129,7 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	switch {
 	case isTaskSubagentAddress(request.SessionID):
 		return "", nil, errBadEndpointRequest("a task subagent's address takes plain direct agent messages alone")
-	case strings.HasPrefix(contracts.AgentSendDedupeKey(request.SessionID, ""), takenFrameKeyPrefix):
+	case contracts.TakeoverTarget(request.SessionID):
 		return "", nil, errBadEndpointRequest("session_id is reserved for the listener's takeover copies")
 	case !natsgrant.SessionToken(request.SessionID):
 		return unknown()

@@ -81,10 +81,7 @@ Where the architect's copy ends with no delivery, the `outcome` of its record be
 
 - `the listener could not forward it (<why>), and it was sent again the most times a notice is`
 
-A listener's report of a failed forward after the publish takes back the record's `delivered`.
-While a copy queued in its place waits, the record holds no end, and that copy writes the end when it ends.
-Where no copy is queued, the record says why the notice was not delivered.
-The same report can reach the daemon before the listener's answer to that publish, and that answer then writes no `delivered` over what the report wrote.
+While a copy that a receipt timeout queued waits, the record holds no end, and that copy writes the end when it ends.
 The controller's copy waits for a live controller, as every controller notice does.
 While the project is paused, both rows stay queued ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 

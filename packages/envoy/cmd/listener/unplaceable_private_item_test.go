@@ -80,7 +80,7 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 		now := time.Now()
 		copied := newPrivateProjects(nil, logging.New("test"))
 		copied.now = func() time.Time { return now }
-		copied.recordRead(projects, "")
+		copied.recordRead(projects, "", copied.now())
 		return copied
 	}
 	unlisted := newPrivateProjects(nil, logging.New("test"))

@@ -847,7 +847,7 @@ func TestAPrivateItemToAStoppedSessionReportsOnlyTheWake(t *testing.T) {
 		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, waiting)
 		rig.requireOutcome(t, "an item to a session with an entry", send(live, item("INFRA")(live)), listenerwire.DispatchOutcomeConnected)
 		rig.requireOutcome(t, "an item that Dispatch keeps from the daemon", send(optsOut, item("INFRA")(optsOut), map[string]any{"handoff": false}), stopped)
-		unread.recordRead([]string{"PRIV"}, "")
+		unread.recordRead([]string{"PRIV"}, "", unread.now())
 		rig.requireOutcome(t, "the same request once the list is read", public, listenerwire.DispatchOutcomeHandedOff)
 		requireWhole(t, waiting, public)
 	})

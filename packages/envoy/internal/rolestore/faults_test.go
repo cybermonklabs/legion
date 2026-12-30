@@ -9,7 +9,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
+	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -145,6 +148,23 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 		if err := read(testwait.Context(t)); err != nil {
 			t.Errorf("%s once its block opens again: %v", name, err)
 		}
+	}
+}
+
+// Such a member has no Raft node yet, names itself as the leader and holds nothing. It passes each question on
+// under a subject that the login of the role service may not use, so the connection here has every right.
+func TestTheStoresDoNotOpenOnAMemberThatIsStillStarting(t *testing.T) {
+	r := start(t)
+	member := testnats.StartStartingMember(t, r.cluster.Servers[0].URL(), bus.Stream)
+	member.Answers(func(bool) bool { return true })
+	conn := testnats.Connect(t, member.URL())
+	t.Cleanup(conn.Close)
+	_, end, err := rolestore.Open(testwait.Context(t), conn, &rolestore.SeenLeases{}, nil, slog.New(slog.DiscardHandler))
+	if err == nil {
+		end()
+	}
+	if err == nil || !strings.Contains(err.Error(), "does not lead") {
+		t.Errorf("open the stores: %v, want an error that says that the leader did not answer", err)
 	}
 }
 
@@ -292,6 +312,53 @@ func TestAStreamThatStandsStill(t *testing.T) {
 	relay, leases = lost("$KV."+bus.RoleLeasesBucket+".ACME.tester", 1)
 	if landed, err := leases.Write(testwait.Context(t), "ACME.tester", storetest.Record("held"), 0); err == nil || landed || relay.Sent() != 1 {
 		t.Errorf("a write that was lost is %t (%v) after it was sent %d times", landed, err, relay.Sent())
+	}
+}
+
+// A request compares the clock with its deadline too, and gives its error a moment before the context has
+// one. A read that waited for the context's error took that one for an answer, and ended with time left.
+func TestAReadWhoseTimeIsUpIsAskedAgain(t *testing.T) {
+	const try, tries = time.Second, 5
+	for name, timeIsUp := range map[string]error{
+		"with the context's error":  fmt.Errorf("the window elapsed: %w", context.DeadlineExceeded),
+		"with an error of its own":  errors.New("the window elapsed"),
+		"with the client's timeout": nats.ErrTimeout,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				before := 0
+				read := func(unheard int, wait time.Duration) (asked int, took time.Duration, err error) {
+					started := time.Now()
+					_, err = rolestore.AtLeader(t.Context(), func(ctx context.Context) (string, error) {
+						if asked++; asked > unheard {
+							return "read", nil
+						}
+						time.Sleep(wait)
+						if ctx.Err() == nil {
+							before++
+						}
+						return "", timeIsUp
+					})
+					return asked, time.Since(started), err
+				}
+				const early = try - time.Nanosecond
+				if asked, took, err := read(1, early); !errors.Is(err, timeIsUp) || asked != 1 || took != early {
+					t.Errorf("an error that comes in time: %v after %d tries and %s, want it at once", err, asked, took)
+				}
+				before = 0
+				for range 100 {
+					if asked, took, err := read(tries-1, try); err != nil || asked != tries || took != (tries-1)*try {
+						t.Fatalf("a read that the last try answers: %v after %d tries and %s", err, asked, took)
+					}
+					if asked, took, err := read(tries, try); !errors.Is(err, timeIsUp) || asked != tries || took != tries*try {
+						t.Fatalf("a read that nobody answers: %v after %d tries and %s, want the error after %d", err, asked, took, tries)
+					}
+				}
+				if before == 0 {
+					t.Error("no try ended before its context had an error")
+				}
+			})
+		})
 	}
 }
 
