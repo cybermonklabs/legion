@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+agent-stop.sh: a person stops an issue, and its agents and their background work end (INFRA-8609)
+
+  bash scripts/e2e/agent-stop.sh --issue <key> --turn <file> --job <file>
+      [--pod <name> --namespace <name> --context <name>] [--limit <seconds>] [--quiet <seconds>]
+
+It runs against a deployment that works on the issue already. Two agents of the issue share a working
+copy. One of them runs this in a turn, the other has left it as a background job in a session of its
+own (setsid):
+
+  while :; do date +%s.%N >>FILE; sleep 1; done
+
+--turn and --job name the two files, as absolute paths. Without --pod the agents run on this machine,
+as with tmux. The person's own dispatch login moves the issue to Backlog. After --limit seconds (10,
+the limit of INFRA-3570 R45) neither file may get a line, and no process of the issue may be left.
+For --quiet seconds (600) no agent may start on it.
+
+Exit 0 is PASS, 1 is FAIL, and 2 is UNKNOWN: the script could not see what it judges.
+EOF
+}
+
+issue='' turn='' job='' pod='' namespace='' context='' limit=10 quiet=600
+while [ $# -gt 0 ]; do
+  case $1 in
+    --issue | --turn | --job | --pod | --namespace | --context | --limit | --quiet)
+      [ $# -ge 2 ] || {
+        usage >&2
+        exit 2
+      }
+      printf -v "${1#--}" '%s' "$2"
+      shift 2
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+unknown() {
+  echo "UNKNOWN: $*" >&2
+  exit 2
+}
+[ -n "$issue" ] && [ -n "$turn" ] && [ -n "$job" ] || {
+  usage >&2
+  exit 2
+}
+[ -z "$pod" ] || { [ -n "$namespace" ] && [ -n "$context" ]; } || unknown "--pod also needs --namespace and --context"
+
+evidence=$(mktemp -d "${TMPDIR:-/tmp}/agent-stop.XXXXXXXX")
+followers=()
+trap '[ ${#followers[@]} -eq 0 ] || kill "${followers[@]}" 2>/dev/null || true; echo "evidence: $evidence" >&2' EXIT
+
+cluster() { kubectl --context "$context" --namespace "$namespace" "$@"; }
+
+# there runs a shell command where the agents run.
+there() {
+  if [ -n "$pod" ]; then cluster exec "$pod" -c roles -- sh -c "$1" sh "${@:2}"; else sh -c "$1" sh "${@:2}"; fi
+}
+
+pod_is_gone() {
+  local found
+  [ -n "$pod" ] && found=$(cluster get pod "$pod" --ignore-not-found -o name 2>>"$evidence/errors") && [ -z "$found" ]
+}
+
+# An agent and what it starts have the issue and a role in their environment. The launcher of a pod has
+# no role there.
+# shellcheck disable=SC2016
+list_processes='grep -slzx -e "LEGION_ISSUE=$1" /proc/[0-9]*/environ | xargs -r grep -slz "^LEGION_ROLE=" |
+  while read -r file; do
+    each=${file%/environ}
+    echo "${each#/proc/} $(tr "\0" " " <"$each/cmdline")"
+  done'
+
+# processes prints the processes of the issue. A pod that is gone has none.
+processes() {
+  local listed
+  if listed=$(there "$list_processes" "$issue" 2>>"$evidence/errors"); then
+    [ -z "$listed" ] || printf '%s\n' "$listed"
+  elif ! pod_is_gone; then
+    unknown "the processes of $issue could not be listed; see $evidence/errors"
+  fi
+}
+
+follow() {
+  # shellcheck disable=SC2016
+  there 'exec tail -n 1 -F "$1"' "$2" >"$evidence/$1" 2>>"$evidence/errors" &
+  followers+=($!)
+}
+lines() { wc -l <"$evidence/$1"; }
+
+follow turn "$turn"
+follow job "$job"
+sleep 2
+before_turn=$(lines turn) before_job=$(lines job)
+sleep 3
+[ "$(lines turn)" -gt "$before_turn" ] || unknown "$turn gets no lines, so the end of the agent in its turn would show nothing"
+[ "$(lines job)" -gt "$before_job" ] || unknown "$job gets no lines, so the end of the background job would show nothing"
+processes >"$evidence/processes-before"
+for file in "$turn" "$job"; do
+  grep -qF -- "$file" "$evidence/processes-before" || unknown "the process that writes $file is not among the processes of $issue that the script sees"
+done
+echo "before the stop: $(wc -l <"$evidence/processes-before") processes of $issue, and both files grow"
+
+stopped=$(there 'date +%s.%N')
+dispatch issue-update --issue "$issue" --status backlog
+echo "the person moved $issue to Backlog at $stopped"
+
+ended=''
+while [ -z "$ended" ]; do
+  left=$(processes)
+  now=$(date +%s.%N)
+  if [ -z "$left" ]; then
+    ended=$now
+  elif awk -v a="$stopped" -v b="$now" -v l="$((limit + 60))" 'BEGIN { exit !(b - a > l) }'; then
+    printf '%s\n' "$left" >"$evidence/processes-left"
+    break
+  fi
+  sleep 0.5
+done
+sleep 2
+
+failed=''
+for name in turn job; do
+  last=$(tail -n 1 "$evidence/$name")
+  after=$(awk -v a="$last" -v b="$stopped" 'BEGIN { printf "%.1f", a - b }')
+  echo "$name: the last line came $after seconds after the stop"
+  awk -v a="$after" -v l="$limit" 'BEGIN { exit !(a > l) }' && failed="$failed; $name wrote $after seconds after the stop"
+done
+if [ -z "$ended" ]; then
+  failed="$failed; $(wc -l <"$evidence/processes-left") processes of $issue are left"
+else
+  echo "no process of $issue was left $(awk -v a="$ended" -v b="$stopped" 'BEGIN { printf "%.1f", a - b }') seconds after the stop"
+  until=$((SECONDS + quiet))
+  while [ "$SECONDS" -lt "$until" ]; do
+    started=$(processes)
+    if [ -n "$started" ]; then
+      printf '%s\n' "$started" >"$evidence/processes-after"
+      failed="$failed; an agent started on the stopped issue"
+      break
+    fi
+    sleep 5
+  done
+fi
+
+[ -z "$failed" ] || {
+  echo "FAIL: ${failed#; }" >&2
+  exit 1
+}
+echo "PASS: $issue stopped, and nothing of it was left or started for $quiet seconds"

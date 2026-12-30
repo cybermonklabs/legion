@@ -21,16 +21,18 @@ func TestACPRolesNamesNoRoleByDefault(t *testing.T) {
 	}
 }
 
-func TestACPRolesNamesTheImplementerOfAClaudeKubernetesDeployment(t *testing.T) {
-	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+claudeImplementer+"acp_roles: [implementer]\n"), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
-	}
-	if !cfg.ACPRole(claim.RoleImplementer) {
-		t.Errorf("ACPRole(implementer) = false, want true")
-	}
-	if cfg.ACPRole(claim.RoleReviewer) {
-		t.Errorf("ACPRole(reviewer) = true, want false: the setting names the implementer alone")
+func TestACPRolesNamesTheImplementerOfAClaudeDeployment(t *testing.T) {
+	for name, file := range map[string]string{"Kubernetes": kubernetesFile, "tmux": minimalFile} {
+		cfg, err := LoadForValidation(writeConfigFile(t, file+claudeImplementer+"acp_roles: [implementer]\n"), noEnv)
+		if err != nil {
+			t.Fatalf("under %s: %v", name, err)
+		}
+		if !cfg.ACPRole(claim.RoleImplementer) {
+			t.Errorf("under %s ACPRole(implementer) = false, want true", name)
+		}
+		if cfg.ACPRole(claim.RoleReviewer) {
+			t.Errorf("under %s ACPRole(reviewer) = true, want false: the setting names the implementer alone", name)
+		}
 	}
 }
 
@@ -43,10 +45,6 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 		"a role beside the implementer": {
 			kubernetesFile + claudeImplementer + "acp_roles: [reviewer]\n",
 			"implementer",
-		},
-		"a deployment that is not Kubernetes": {
-			minimalFile + claudeImplementer + "acp_roles: [implementer]\n",
-			"kubernetes",
 		},
 		"a model key that comes from a command": {
 			kubernetesFile + claudeImplementer + "acp_roles: [implementer]\nmodel_key_command: cat /etc/model-key\n",

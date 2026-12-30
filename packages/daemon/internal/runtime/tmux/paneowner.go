@@ -312,7 +312,7 @@ func isWorkerShim(cmdline []byte) bool {
 		return false
 	}
 	second, _, _ := bytes.Cut(rest, []byte{0})
-	return string(second) == "worker-shim"
+	return string(second) == "worker-shim" || string(second) == "launcher"
 }
 
 func (r *Runtime) childOf(parent, pid int) (incarnation, error) {

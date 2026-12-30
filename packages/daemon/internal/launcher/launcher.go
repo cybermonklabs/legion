@@ -136,7 +136,9 @@ func Run(ctx context.Context, cfg Config) error {
 	var address string
 	network := "tcp"
 	var err error
-	if strings.HasPrefix(cfg.Connect, "wss://") {
+	if socket, local := strings.CutPrefix(cfg.Connect, "unix://"); local {
+		address, network = socket, "unix"
+	} else if strings.HasPrefix(cfg.Connect, "wss://") {
 		address = cfg.Connect
 		network = "wss"
 		err = transport.ValidateAddress(address)

@@ -125,6 +125,15 @@ func (r *Runtime) verifyPane(ctx context.Context, pane string, recorded incarnat
 	case paneLookupFailed:
 		return verdict{reason: reasonListingFailed, detail: lookup.detail}, nil
 	case paneAbsent:
+		if recorded.launcher {
+			ticks, alive, err := r.startTicks(recorded.pid)
+			if err != nil {
+				return verdict{}, err
+			}
+			if alive && ticks == recorded.ticks {
+				return verdict{reason: reasonListingFailed, detail: fmt.Sprintf("it is closed, and its launcher %d still ends what runs below it", recorded.pid)}, nil
+			}
+		}
 		return verdict{reason: reasonPaneGone}, nil
 	}
 	if lookup.pid != recorded.pid {
@@ -271,6 +280,12 @@ func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Obser
 		if r.paneUserUnconfirmed(loc) {
 			obs.Kind = runtime.Uncertain
 			obs.Detail = fmt.Sprintf("pane %s runs its recorded process, and this daemon has not read that its worker shim runs as runtime.tmux.pane_user %s: the next orphan reconciliation reads it again", pane, r.pane.Account().Name)
+		}
+		if inc.launcher && r.agentEnded(loc) {
+			obs.Kind, obs.Detail = runtime.Gone, fmt.Sprintf("the agent of pane %s ended", pane)
+			if err := r.stop(ctx, loc); err != nil {
+				obs.Kind, obs.Detail = runtime.Uncertain, err.Error()
+			}
 		}
 	case reasonPaneGone:
 		obs.Kind = runtime.Gone

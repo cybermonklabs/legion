@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -59,8 +60,8 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 	if !slices.Equal(order.PluginDirs, []string{claudePluginDir}) {
 		t.Errorf("the order names the plugin directories %q, want %q", order.PluginDirs, []string{claudePluginDir})
 	}
-	if order.NewTries != agentNewTries {
-		t.Errorf("the order allows %d new tries after a model error, want %d", order.NewTries, agentNewTries)
+	if order.NewTries != launcherconn.AgentNewTries {
+		t.Errorf("the order allows %d new tries after a model error, want %d", order.NewTries, launcherconn.AgentNewTries)
 	}
 	if len(order.ToolServers) != 1 || order.ToolServers[0].Name != claudelaunch.MCPServer ||
 		order.ToolServers[0].Command == "" || len(order.ToolServers[0].Args) == 0 {

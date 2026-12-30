@@ -24,9 +24,26 @@ printf '%s' "$$" > "$STANDIN_PID.tmp" && mv "$STANDIN_PID.tmp" "$STANDIN_PID"
 while :; do sleep 1; done
 `
 
+// A pod's end sends the launcher SIGTERM, and a closed tmux pane sends it SIGHUP.
 func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, network string
+		end           syscall.Signal
+	}{{"SIGTERM in a pod", "tcp", syscall.SIGTERM}, {"SIGHUP in a tmux pane", "unix", syscall.SIGHUP}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testLauncherEnd(t, tc.network, tc.end)
+		})
+	}
+}
+
+func testLauncherEnd(t *testing.T, network string, end syscall.Signal) {
+	dir, err := os.MkdirTemp("", "launcher-end-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	script, pidFile, termed := filepath.Join(dir, "shim"), filepath.Join(dir, "shim.pid"), filepath.Join(dir, "termed")
 	if err := execfile.Write(script, []byte(sigtermStandIn), 0o700); err != nil {
 		t.Fatal(err)
@@ -35,9 +52,11 @@ func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 	if err := os.WriteFile(token, []byte("token-controller\n"), 0o400); err != nil {
 		t.Fatal(err)
 	}
-	private := filepath.Join(dir, "private")
-	if err := os.Mkdir(private, 0o700); err != nil {
-		t.Fatal(err)
+	private, temporary := filepath.Join(dir, "private"), filepath.Join(dir, "tmp")
+	for _, made := range []string{private, temporary} {
+		if err := os.Mkdir(made, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Cleanup(func() {
 		if pid, ok := standInPID(pidFile); ok && standInRuns(pid, script) {
@@ -45,13 +64,17 @@ func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 		}
 	})
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	address, place := "127.0.0.1:0", []string{"--private-dir", private}
+	if network == "unix" {
+		address, place = filepath.Join(dir, "daemon.sock"), []string{"--reap-orphans"}
+	}
+	listener, err := net.Listen(network, address)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 	deadline := time.Now().Add(testwait.Remaining(t))
-	if err := listener.(*net.TCPListener).SetDeadline(deadline); err != nil {
+	if err := listener.(interface{ SetDeadline(time.Time) error }).SetDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}
 	logFile, err := os.Create(filepath.Join(dir, "launcher.log"))
@@ -63,9 +86,9 @@ func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 		written, _ := os.ReadFile(logFile.Name())
 		return string(written)
 	}
-	cmd := exec.Command(legionCopy(t), "launcher", "--connect", "tcp://"+listener.Addr().String(), "--sandbox", "s", "--pod-uid", "p",
-		"--token-file", token, "--role", "controller", "--private-dir", private, "--stop-grace", "10s")
-	cmd.Env = append(os.Environ(), testMainEnv+"=1")
+	cmd := exec.Command(legionCopy(t), append([]string{"launcher", "--connect", network + "://" + listener.Addr().String(), "--sandbox", "s", "--pod-uid", "p",
+		"--token-file", token, "--role", "controller", "--stop-grace", "10s"}, place...)...)
+	cmd.Env = append(os.Environ(), testMainEnv+"=1", "TMPDIR="+temporary)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -142,7 +165,7 @@ func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 		t.Fatalf("the launcher exited before its stand-in shim wrote its pid: %v; it wrote: %s", cmd.ProcessState, logged())
 	}
 
-	t.Run("the launcher's SigCgt holds SIGTERM", func(t *testing.T) {
+	t.Run("the launcher's SigCgt holds the signal", func(t *testing.T) {
 		testkernel.RequireSignalMasks(t, "SigCgt")
 		status, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid), "status"))
 		if err != nil {
@@ -152,17 +175,20 @@ func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 		switch {
 		case !ok:
 			t.Fatalf("the status of the launcher (pid %d) lacks SigCgt, which this kernel's probe found in a shell's:\n%s", cmd.Process.Pid, status)
-		case caught&(uint64(1)<<(syscall.SIGTERM-1)) == 0:
-			t.Fatalf("the launcher holds no handler for SIGTERM (SigCgt %#x)", caught)
+		case caught&(uint64(1)<<(end-1)) == 0:
+			t.Fatalf("the launcher holds no handler for %v (SigCgt %#x)", end, caught)
 		}
 	})
 
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatalf("send SIGTERM to the launcher: %v", err)
+	if err := cmd.Process.Signal(end); err != nil {
+		t.Fatalf("send the launcher %v: %v", end, err)
 	}
-	testwait.Receive(t, "the launcher's exit after its SIGTERM", exited)
+	testwait.Receive(t, "the launcher's exit after its signal", exited)
 	if state := cmd.ProcessState; !state.Exited() || state.ExitCode() != 0 {
-		t.Errorf("the launcher ended with %v after its SIGTERM, want its own exit, status 0, at the end of its stop; it wrote: %s", state, logged())
+		t.Errorf("the launcher ended with %v after its %v, want its own exit, status 0, at the end of its stop; it wrote: %s", state, end, logged())
+	}
+	if left, err := filepath.Glob(filepath.Join(temporary, "legion-launcher-*")); err != nil || len(left) != 0 {
+		t.Errorf("the launcher left its private directory %v (%v)", left, err)
 	}
 	if _, err := os.Stat(termed); err != nil {
 		t.Errorf("the stand-in shim had caught no SIGTERM by the launcher's exit (%v): the launcher did not ask its role to stop", err)
