@@ -94,8 +94,9 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 	value, err := s.writeUserIssueState(r.Context(), actor, r.PathValue("key"), input)
 	var stale *userStateStale
 	if errors.As(err, &stale) {
-		code, status := core.RefusalPair(r, apicode.StateStale)
-		core.WriteJSON(w, status, userStateStaleError{Code: code, Error: stale.Error(), State: stale.state})
+		core.WriteBody(w, r, apicode.StateStale, 0, func(name string) any {
+			return userStateStaleError{Code: name, Error: stale.Error(), State: stale.state}
+		})
 		return
 	}
 	if err != nil {

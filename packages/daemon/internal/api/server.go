@@ -69,6 +69,7 @@ type Options struct {
 	PluginRelaunchable   bool
 	NoPluginInstall      func(c supervise.Claim) bool
 	Backend              func(role claim.Role) runtime.Backend
+	AgentRun             func(claim.Token, uint64) bool
 	Ready                func() bool
 	Stopping             context.Context
 	ProjectReleaseHolds  func() bool
@@ -161,6 +162,7 @@ type server struct {
 	pluginRelaunchable       bool
 	noPluginInstall          func(c supervise.Claim) bool
 	backend                  func(role claim.Role) runtime.Backend
+	agentRun                 func(claim.Token, uint64) bool
 	controllerMu             sync.Mutex
 	tokens                   appauth.Source
 	served                   func(ghrepo.Repository) bool
@@ -263,6 +265,7 @@ func newServer(opts Options) *server {
 		pluginRelaunchable:       opts.PluginRelaunchable,
 		noPluginInstall:          opts.NoPluginInstall,
 		backend:                  opts.Backend,
+		agentRun:                 opts.AgentRun,
 		tokens:                   opts.Tokens,
 		served:                   served,
 		renames:                  opts.RepositoryRenames,

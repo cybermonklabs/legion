@@ -380,6 +380,11 @@ type LatestEntry struct {
 	Revision uint64
 }
 
+// GetLatest reads key's latest value as Get does. For a key whose newest message is a marker it
+// answers nats.ErrKeyNotFound with the marker's revision. A direct get's answer holds the stored
+// message's headers and after them the server's own, under the same names, and nats.go reads the
+// first. So for a marker that the server copied from another key, Revision is the revision of that
+// other marker, a write that expects it is refused, and GetLatestFromLeader reads the true one.
 func (kv KeyValue) GetLatest(key string) (LatestEntry, error) {
 	entry, err := kv.Get(key)
 	eventline.APIError("KeyValue.GetLatest", "DIRECT.GET", err)
@@ -406,7 +411,7 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 			return kv.newestMessage(key, opt)
 		})
 	} else {
-		message, err = kv.newestMessage(key, nats.MaxWait(kv.owner.jetStreamWait()), nats.DirectGet())
+		message, err = kv.newestMessage(key, nats.MaxWait(kv.owner.jetStreamWait()))
 	}
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):
@@ -962,7 +967,7 @@ func (kv KeyValue) newestMarkerWithin(ctx context.Context, key string) (uint64, 
 		}
 		return newest.Revision(), nil
 	}
-	message, err := kv.newestMessage(key, nats.DirectGet(), nats.Context(ctx))
+	message, err := kv.newestMessage(key, nats.Context(ctx))
 	if err != nil || kvOperation(message.Header) == nats.KeyValuePut {
 		return 0, err
 	}
