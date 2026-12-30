@@ -718,7 +718,7 @@ func (s *Service) runMargin(ctx context.Context, op *liveOperation, markID strin
 	if outsideSchema != nil {
 		return renderedTree{}, outsideSchema
 	}
-	if err := margin.refusal(); err != nil {
+	if err := refuseGrowth(growth{margin: margin, unchanged: true}); err != nil {
 		return renderedTree{}, err
 	}
 	return rendered, nil
