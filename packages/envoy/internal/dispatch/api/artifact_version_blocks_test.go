@@ -123,6 +123,13 @@ func createIssueDocument(t *testing.T, handler http.Handler, issueKey, name, con
 	}](t, created).Artifact
 }
 
+func seedPlanWithStagedAttributes(t *testing.T, handler http.Handler, issueKey, name, content string) model.Artifact {
+	t.Helper()
+	restore := pmdoc.CreateStagedForTest()
+	defer restore()
+	return createIssueDocument(t, handler, issueKey, name, content)
+}
+
 func editToVersion(t *testing.T, handler http.Handler, artifactID string, version int, op map[string]any) {
 	t.Helper()
 	if edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{

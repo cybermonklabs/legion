@@ -6,6 +6,7 @@ depends_on:
   contracts: build
   dispatch-asks: build
   dispatch-corpora: build
+  dispatch-docs: build
   dispatch-documents: build
   dispatch-graph: build
   dispatch-identity: build

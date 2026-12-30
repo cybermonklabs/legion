@@ -26,6 +26,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -433,7 +434,7 @@ func (dr *openDocsDrive) hold(ctx context.Context) {
 	var sockets []*openDocsDriveSocket
 	for d, doc := range dr.docs {
 		ed := &editorDoc{key: doc.id, artifactID: doc.id, editors: doc.sockets, anyParagraph: true}
-		url := base + "/ws/doc/" + doc.id + "?schema_version=" + schema
+		url := base + "/ws/doc/" + doc.id + "?" + schemapage.Query()
 		for k := range doc.sockets {
 			sockets = append(sockets, &openDocsDriveSocket{doc: d, login: fmt.Sprintf("%s-%d-%d", dr.prefix, d, k), url: url, ed: ed})
 		}
