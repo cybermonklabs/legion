@@ -327,7 +327,7 @@ func runTakenRolePasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	for {
 		records, err := passRecords(ctx, cfg, role)
 		if lostConnection(err) == nil {
-			if err != nil {
+			if err != nil && ctx.Err() == nil {
 				cfg.logger.Warn("listener takeover copy could not read the role's takeover records",
 					slog.String("role", role),
 					slog.String("error", err.Error()))
@@ -879,15 +879,11 @@ type roleFrameResult struct {
 	nakUntil time.Time
 }
 
-func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
-	if m.cfg.edge != nil {
-		return roleFrameResult{}
-	}
-	frame, err := roleframe.Read(msg.Data)
-	if err != nil || frame.Role == "" {
-		return roleFrameResult{}
-	}
+func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, frame roleframe.Frame, reserve func() bool) roleFrameResult {
 	role := frame.Role
+	if role == "" || m.cfg.edge != nil {
+		return roleFrameResult{}
+	}
 	eventID, _ := roleframe.FieldText("event_id", frame.EventID)
 	giveBack := func(why string, err error) roleFrameResult {
 		delay := relayNakDelayFor(m.nakDelay, msg.Delivered)

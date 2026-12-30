@@ -5,7 +5,7 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { broadcastQuery } from "../../api/queries";
 import type { BroadcastCreated } from "../../api/types";
-import { armHeldClick, heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   borderDefault,
@@ -13,7 +13,6 @@ import {
   dangerText,
   linkHoverText,
   linkText,
-  secondaryButtonCompact,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -188,23 +187,27 @@ export function BroadcastSends({
                 <StopTrying onStop={() => onStop(row)} stopping={row.stopping} />
               ) : null}
               {row.status === "queued" ? (
-                <button
-                  className={secondaryButtonCompact}
-                  onClick={() => onDiscard(row)}
-                  type="button"
+                <Button
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    onDiscard(row);
+                  }}
+                  variant="secondary-compact"
                 >
                   {DISCARD_LABEL}
-                </button>
+                </Button>
               ) : null}
               {row.status === "failed" ? (
                 <>
-                  <button
-                    className={secondaryButtonCompact}
-                    {...heldPress(false, () => onRetry(row))}
-                    type="button"
+                  <Button
+                    onClick={(event) => {
+                      armHeldClick(event);
+                      onRetry(row);
+                    }}
+                    variant="secondary-compact"
                   >
                     Retry
-                  </button>
+                  </Button>
                   <Button
                     onClick={(event) => {
                       armHeldClick(event);
@@ -220,13 +223,15 @@ export function BroadcastSends({
                     Restore draft
                   </Button>
                   {row.error instanceof SendStoppedError ? (
-                    <button
-                      className={secondaryButtonCompact}
-                      onClick={() => onDiscard(row)}
-                      type="button"
+                    <Button
+                      onClick={(event) => {
+                        armHeldClick(event);
+                        onDiscard(row);
+                      }}
+                      variant="secondary-compact"
                     >
                       {DISCARD_LABEL}
-                    </button>
+                    </Button>
                   ) : null}
                   {restoreRefusal === null ? null : (
                     <span
