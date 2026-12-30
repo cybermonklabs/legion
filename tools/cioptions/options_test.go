@@ -11,6 +11,8 @@
 package cioptions
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"os"
@@ -536,6 +538,49 @@ func TestAnOptionThatBuildAndTestDoNotShareIsReported(t *testing.T) {
 	}
 }
 
+// This test checks what the candidate's option generator installs while pull-request CI
+// still uses the comparison base's setup-bazel. The canary checks what the sandbox mounts.
+func TestSandboxRCInstallsPinnedHosts(t *testing.T) {
+	actionDir := filepath.Join("..", "..", filepath.FromSlash(setupBazel))
+	mountDir := t.TempDir()
+	t.Setenv("LEGION_NAME_FILES_DIR", mountDir)
+	fixture, err := os.ReadFile(filepath.Join(actionDir, "name-files", "hosts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture) == 0 {
+		t.Fatal("hosts fixture is empty")
+	}
+	sum := sha256.Sum256(fixture)
+	digest := fmt.Sprintf("%x", sum[:6])
+	installed := filepath.Join(mountDir, "hosts-"+digest)
+	expectedLines := []string{
+		"build --sandbox_add_mount_pair=" + installed + ":/etc/hosts",
+		"build --test_env=LEGION_SANDBOX_HOSTS_DIGEST=" + digest,
+	}
+	out, err := exec.Command("bash", filepath.Join(actionDir, "sandbox-rc.sh")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run sandbox-rc.sh: %v\n%s", err, out)
+	}
+	var lines []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, "--sandbox_add_mount_pair=") || strings.Contains(line, "--test_env=LEGION_SANDBOX_HOSTS_DIGEST=") {
+			lines = append(lines, line)
+		}
+	}
+	if !slices.Equal(lines, expectedLines) {
+		t.Fatalf("sandbox-rc.sh wrote hosts options %q, want %q", lines, expectedLines)
+	}
+	contents, err := os.ReadFile(installed)
+	if err != nil {
+		t.Fatalf("read emitted mount source %s: %v", installed, err)
+	}
+	installedSum := sha256.Sum256(contents)
+	if installedDigest := fmt.Sprintf("%x", installedSum[:6]); installedDigest != digest || !bytes.Equal(contents, fixture) {
+		t.Errorf("emitted mount source %s differs from the hosts fixture. Its digest is %s, want %s from the mount path and marker", installed, installedDigest, digest)
+	}
+}
+
 func TestAnAdditionalBuildPhaseUsesTheSameAnalysisOptions(t *testing.T) {
 	workflow := ciWorkflows[0]
 	files := readCIFiles(t)
@@ -645,7 +690,11 @@ func TestUnaccountedSharedBuildFlagsAreReported(t *testing.T) {
 }
 
 func TestCIsBuildStepTakesOnlyTheLineThatSetupBazelWrites(t *testing.T) {
-	out, err := exec.Command("bash", filepath.Join("..", "..", filepath.FromSlash(setupBazel), "sandbox-rc.sh")).Output()
+	// The generator installs the hosts fixture where LEGION_NAME_FILES_DIR says, and writes to the
+	// shared /tmp without it, where another run of another session would read what this one wrote.
+	command := exec.Command("bash", filepath.Join("..", "..", filepath.FromSlash(setupBazel), "sandbox-rc.sh"))
+	command.Env = append(os.Environ(), "LEGION_NAME_FILES_DIR="+t.TempDir())
+	out, err := command.Output()
 	if err != nil {
 		t.Fatal(err)
 	}
