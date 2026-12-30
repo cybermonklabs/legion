@@ -130,9 +130,9 @@ func ConsumerRepairs() []string {
 // that a host, a session, an edge or another service may not see, and no other grant here names a read of one or an
 // address of those answers. While the hub's clients share one account, or import the whole JetStream API, that does not
 // keep two users out. Dispatch's may update the listener's buckets (KVWrite) and read their messages, so it can add the
-// waiting items to one of them as a source and read each item's text there. Topology's may update the waiting items' own
-// stream, so it can have the server send each new item to its own inbox. JSRead, Measure and Topology list the keys
-// through the stream's info.
+// waiting items to one of them as a source and read each item's text there, until ForCallout takes the update out of its
+// grant. Topology's may update the waiting items' own stream, so it can have the server send each new item to its own
+// inbox, and it keeps that update. JSRead, Measure and Topology list the keys through the stream's info.
 // They also take edge handoff requests on bus.EdgeWaitingSubjects in bus.EdgeWaitingQueue and answer under
 // bus.EdgeWaitingReplyPrefix. Edge holds only its own machine's request publication and reply subscription.
 func Listener(machineID string) Permissions {

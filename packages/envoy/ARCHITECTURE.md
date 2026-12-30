@@ -716,6 +716,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Dispatch's user holds no grant on the store, but it can read every item while one account holds the store and its login, or while its account imports the whole JetStream API, as at `first-hold`.
   It may update and read a listener's bucket, so it can add the store to that bucket as a source and read the copies there.
   Dispatch's server decides who may see these texts, so its user keeps those grants.
+  Where only the operator and the topology Job make streams (`streamsOperatorMade` and `BROKER_NATS_STREAMS_OPERATOR_MADE`), that update is taken out of its grant (`natsgrant.ForCallout`).
   The topology user may update the store's own stream, so in the same cases it can have the server send each new item to its own inbox.
   It is the login with which `envoy-infra topology` makes every declared stream, so it keeps that grant too.
   At `containment` no stream update crosses into `CLIENTS`, so nothing answers either update.
