@@ -1785,6 +1785,24 @@ accepted "a leg that runs one Go test and holds the binaries of the whole model"
 accepted "a leg that runs another Go test of the same binary" seeds
 accepted "a leg that runs two Go tests of one binary" both
 accepted "a leg that runs no Go test" proofs
+extra="$(leg_rule runner compare 'data += ["//bazel/sh:checkout.sh", "//tests/models:matrix-leg.sh", "//tools/models/cmd/models:models"]')
+$(RULE_TEST="$pkg:demo_runner" rule "$pkg:demo_runner_test" service_test - - -)"$'\n'
+run_check model_leg_runner
+check "a leg that a service test runs too is accepted" "$(is "$status:$out" '0:')"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/model_leg_runner.jsonl" "$pkg" <<'PY'
+import sys
+
+from go_name_lists import go_tests
+
+graph, package = sys.argv[1:]
+targets = go_tests(graph)
+print(*(f"{package}:{name}" in targets for name in (
+    "daemon_test", "daemon_service_test", "demo_runner", "demo_runner_test",
+)))
+PY
+) || status=$?
+check "and neither it nor that service test counts as a Go test target" "$(is "$status:$out" '0:True True False False')"
 accepted "a control that expects its leg to fail" proofs 'args[1:1] = ["bash", "bazel/lean/expect-failure.sh"]'
 
 extra=
@@ -1903,6 +1921,13 @@ refused "the same test without a declaration" compare \
   'declared = run = None'
 
 extra+="$(leg_rule accepted compare '')"$'\n'
+refused "a shard check with a model's declaration" compare "$no_leg" \
+  'source, args = "//bazel/go:shard-partition-check.sh", ["$(rootpath :daemon_group1_test_inner)", "8"]; del env["LEGION_WRAPPED_TEST"]'
+refused "a tools test that runs the shard check with a model's declaration" compare "$no_leg" \
+  'env["LEGION_WRAPPED_TEST"], args = "$(rlocationpath //bazel/go:shard-partition-check.sh)", ["$(rootpath :daemon_group1_test_inner)", "8"]; data.append("//bazel/go:shard-partition-check.sh")'
+refused "an ordinary Go test wrapper with a model's declaration that a service test runs" compare "$no_leg" \
+  'source, args = "//bazel/go:wrapper.sh", ["$(rootpath :daemon_group1_test_inner)", "-test.run", "^TestA$$"]; del env["LEGION_WRAPPED_TEST"]'
+extra+="$(RULE_TEST="$pkg:demo_${#descriptions[@]}" rule "$pkg:demo_service_test" service_test - - -)"$'\n'
 run_check model_legs_refused
 for at in "${!findings[@]}"; do
   found=$(grep -F "$pkg:demo_$((at + 1)): " <<<"$out" || true)
