@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -211,14 +210,9 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	if listenerSessionAckWait > 0 {
 		consumers.SetAckWait(listenerSessionAckWait)
 	}
-	consumers.SetNarrowed(func(sessionID string, passedOver map[string]uint64, confirmed bool) {
-		topics := slices.Sorted(maps.Keys(passedOver))
-		var sum uint64
-		for _, pending := range passedOver {
-			sum += pending
-		}
-		attrs := []slog.Attr{slog.String("session_id", sessionID), slog.Any("topics", topics),
-			slog.String("from", leftOutByNarrowing), slog.Any("pending_by_topic", passedOver), slog.Uint64("pending_passed_over", sum)}
+	consumers.SetNarrowed(func(sessionID string, dropped []string, confirmed bool) {
+		attrs := []slog.Attr{slog.String("session_id", sessionID), slog.Any("topics", dropped),
+			slog.String("from", leftOutByNarrowing)}
 		if !confirmed {
 			attrs = append(attrs, slog.Bool("delete_confirmed", false))
 		}
