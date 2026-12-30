@@ -409,6 +409,21 @@ impl State {
     }
 }
 
+impl Answers {
+    /// Takes the names that are in the directory, as `names` reads them.
+    fn list(&mut self, names: impl FnOnce(&[u8]) -> Result<Vec<(Vec<u8>, u32)>, i32>) -> Result<(), i32> {
+        let before = answer::stat(&self.path, true).ok().map(|there| answer::stamp(&there));
+        // A change within one tick of the clock would not move the stamp, also one behind the reader: so the age is the one from
+        // before the listing. gVisor asks another program for its files, and says nothing of when that tells it.
+        let tells = |stamp: &Stamp| mem::age_ms(stamp.ctime) >= 20 && crate::notify::works();
+        self.names_at = before.filter(|stamp| tells(stamp) && !answer::is_made_up(&self.path));
+        let mut names = names(&self.path)?;
+        names.sort_unstable();
+        self.names = Some(names);
+        Ok(())
+    }
+}
+
 /// What is asked about a path, where this version of it has no answer yet. It gives back what it could not see.
 type Look<'a> = &'a dyn Fn(&World, &mut Answers) -> Option<(&'static str, String)>;
 
@@ -681,19 +696,7 @@ impl World {
             if had.names.is_some() {
                 return None;
             }
-            let before = answer::stat(&had.path, true).ok().map(|there| answer::stamp(&there));
-            match answer::names(&had.path) {
-                Ok(mut names) => {
-                    // A change within one tick of the clock would not move the stamp. gVisor asks another program for its
-                    // files, and says nothing of when that tells it.
-                    let tells = |stamp: &Stamp| mem::age_ms(stamp.ctime) >= 20 && crate::notify::works();
-                    had.names_at = before.filter(|stamp| tells(stamp) && !answer::is_made_up(&had.path));
-                    names.sort_unstable();
-                    had.names = Some(names);
-                    None
-                }
-                Err(error) => Some(("unreadable", format!("error {error} at its listing"))),
-            }
+            had.list(answer::names).err().map(|error| ("unreadable", format!("error {error} at its listing")))
         });
     }
 
@@ -2827,6 +2830,37 @@ mod tests {
         }
         std::fs::remove_file(&at).unwrap();
         println!("it changed and kept its stamp {kept_its_stamp} times of 40");
+    }
+
+    /// The same for a directory: a name that comes behind who lists it, in the tick of the last change, leaves the stamp as it was.
+    #[test]
+    fn no_stamp_is_kept_for_a_listing_of_a_directory_that_was_young_when_it_began() {
+        let at = std::env::temp_dir().join(format!("observer-young-names-{}", std::process::id()));
+        std::fs::create_dir(&at).unwrap();
+        let path = at.as_os_str().as_encoded_bytes();
+        let makes = |name: String| drop(std::fs::File::create(at.join(name)).unwrap());
+        let stamp = || answer::stamp(&answer::stat(path, true).unwrap());
+        let (mut missed, mut wrong) = (0, 0);
+        for time in 0..40 {
+            makes(format!("first{time}"));
+            let was = stamp();
+            let mut had = Answers { path: path.to_vec(), ..Answers::default() };
+            // One more name comes behind the reader, and the rest of the listing takes long.
+            let listed = had.list(|path| {
+                let names = answer::names(path);
+                makes(format!("second{time}"));
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                names
+            });
+            assert_eq!(listed, Ok(()));
+            if stamp() == was {
+                missed += 1;
+                wrong += usize::from(had.names_at.is_some());
+            }
+        }
+        std::fs::remove_dir_all(&at).unwrap();
+        println!("a name came behind the listing and left the stamp as it was {missed} times of 40");
+        assert_eq!(wrong, 0, "of {missed}: the stamp stands for a listing without that name");
     }
 
     /// What a call gave counts for whoever made it, also where its thread is gone by then and nobody can ask whose it was.
