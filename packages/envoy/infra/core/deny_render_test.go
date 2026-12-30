@@ -41,9 +41,7 @@ server_tags: ["envoy-layout-containment"]
 
 // ConfUsers reads every user of an auth.conf, the top-level block's and then each account's, the
 // accounts in sorted order and the users of each in the text's order, each named by the comment
-// line before it, with its nkey, and normalizes each permission from the three forms nats-server
-// reads. nkey: each keyed user's NKey is its entry's nkey, in the top-level block and an accounts
-// block, and a user with none has "".
+// line before it, with its nkey.
 func TestConfUsersReadsEveryBlock(t *testing.T) {
 	t.Parallel()
 	rules := func(allow, deny []string) *core.Rules { return &core.Rules{Allow: allow, Deny: deny} }
@@ -70,38 +68,12 @@ func TestConfUsersReadsEveryBlock(t *testing.T) {
 			{Account: "CLIENTS", Name: "example-daemon", NKey: "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF", Publish: rules([]string{"$JS.API.CONSUMER.>"}, nil), Subscribe: rules([]string{"_INBOX.>"}, nil)},
 			{Account: "JETSTREAM", Name: "example-store", NKey: "UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW", Publish: rules([]string{"$JS.API.>"}, nil), Subscribe: rules([]string{"_INBOX_envoy.>"}, nil)},
 		}},
-		{"subject-form", `authorization {
-  users: [
-    # example-subject
-    {
-      nkey: UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG
-      permissions: { publish: "notifications.>", subscribe: "_INBOX.>" }
-    }
-  ]
-}
-`, []core.ConfUser{{Name: "example-subject", NKey: "UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG", Publish: rules([]string{"notifications.>"}, nil), Subscribe: rules([]string{"_INBOX.>"}, nil)}}},
-		{"list-form", `authorization {
-  users: [
-    # example-list
-    {nkey: UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD, permissions: {publish: ["a.>", "b.>"], subscribe: ["_INBOX.>"]}}
-  ]
-}
-`, []core.ConfUser{{Name: "example-list", NKey: "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD", Publish: rules([]string{"a.>", "b.>"}, nil), Subscribe: rules([]string{"_INBOX.>"}, nil)}}},
-		{"map-form", `authorization {
-  users: [
-    # example-map
-    {nkey: UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT, permissions: {publish: {allow: ">", deny: ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"]}, subscribe: {allow: ["_INBOX.>"], deny: "_INBOX.x"}}}
-  ]
-}
-`, []core.ConfUser{{Name: "example-map", NKey: "UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT", Publish: rules([]string{">"}, []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}), Subscribe: rules([]string{"_INBOX.>"}, []string{"_INBOX.x"})}}},
 		{"no-permissions", `authorization {
   users: [
-    # example-open
-    {nkey: UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4}
-    {user: example-password, password: placeholder}
+    {"nkey": "UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4"}
   ]
 }
-`, []core.ConfUser{{Name: "example-open", NKey: "UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4"}, {Name: "example-password"}}},
+`, []core.ConfUser{{Name: "UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4", NKey: "UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -110,32 +82,56 @@ func TestConfUsersReadsEveryBlock(t *testing.T) {
 			require.Equal(t, row.want, got)
 		})
 	}
-	t.Run("nkey", func(t *testing.T) {
-		t.Parallel()
-		got, err := core.ConfUsers([]byte(`authorization {
-  users: [
-    {nkey: UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4}
-    {user: example-password, password: placeholder}
-  ]
+	users, err := core.ConfUsers([]byte(`accounts { a { users: [{nkey: "UA"}] }, A { users: [{nkey: "UB"}] } }`))
+	require.NoError(t, err, "two accounts whose names differ in case alone")
+	require.Len(t, users, 2)
 }
-accounts {
-  CLIENTS {
-    users: [
-      {nkey: UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG}
-    ]
-  }
-}
-`))
-		require.NoError(t, err)
-		var keys []string
-		for _, u := range got {
-			keys = append(keys, u.NKey)
-		}
-		require.Equal(t, []string{"UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4", "", "UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG"}, keys,
-			"each keyed user's nkey, in the top-level block and an accounts block, and none for a user with none")
-	})
-	_, err := core.ConfUsers([]byte("authorization { users: [ {nkey: "))
-	require.Error(t, err, "a text nats-server cannot parse")
+
+// TestConfUsersTakesOnlyWhatARenderWrites gives a file in a form that no render writes. nats-server takes
+// most of them, and reads some in another way than a reader of the known names would.
+func TestConfUsersTakesOnlyWhatARenderWrites(t *testing.T) {
+	t.Parallel()
+	user := func(fields string) string { return `authorization { users: [{nkey: "UA", ` + fields + `}] }` }
+	for _, row := range []struct{ name, conf, err string }{
+		{"a text that does not parse", "authorization { users: [ {nkey: ", "line 1"},
+		{"a carriage return", "authorization { users: [] }\n# a\rAccounts {}\n", "carriage return"},
+		{"a variable", user(`permissions: {"ſubscribe": {allow: ["a"]}, publish: $ſubscribe}`), "line 1"},
+		{"an unquoted text", `authorization { users: [{nkey: UA}] }`, "line 1"},
+		{"the authorization block in capitals", `AUTHORIZATION { users: [] }`, "its top level holds the key AUTHORIZATION"},
+		{"the accounts block in capitals beside it", "accounts {}\nAccounts {}", "its top level holds the key Accounts"},
+		{"a setting of the server", "authorization {}\nport: 4222", "its top level holds the key port"},
+		{"the block's own user", `authorization { user: "a", password: "b" }`, "authorization holds the key password"},
+		{"the block's default permissions", `authorization { default_permissions: {publish: {allow: ["b"]}}, users: [] }`, "authorization holds the key default_permissions"},
+		{"an account's default permissions", `accounts { A { default_permissions: {}, users: [] } }`, "accounts.A holds the key default_permissions"},
+		{"a second users list", `accounts { A { users: [], Users: [] } }`, "accounts.A holds the key Users"},
+		{"a second callout block", `authorization { auth_callout: {}, auth_hook: {} }`, "authorization holds the key auth_hook"},
+		{"the callout's users under another name", `authorization { auth_callout: {users: ["UA"]} }`, "authorization.auth_callout holds the key users"},
+		{"another entry of the metadata", `server_metadata: {"region": "example"}`, "server_metadata holds the key region"},
+		{"a user with a password", `authorization { users: [{user: "a", password: "b"}] }`, "authorization.users[0] holds the key password"},
+		{"a user with no key", `authorization { users: [{permissions: {}}] }`, "authorization.users[0] holds no nkey"},
+		{"a user's key in capitals", `authorization { users: [{NKEY: "UA"}] }`, "authorization.users[0] holds the key NKEY"},
+		{"permissions under another name", user(`permission: {}`), "authorization.users[0] holds the key permission"},
+		{"publish under another name", user(`permissions: {import: {allow: ["b"]}}`), "permissions holds the key import"},
+		{"subscribe under another name", user(`permissions: {sub: {allow: ["b"]}}`), "permissions holds the key sub"},
+		{"subscribe in another letter", user(`permissions: {"ſubscribe": {allow: ["b"]}}`), "permissions holds the key ſubscribe"},
+		{"a deny in capitals", user(`permissions: {publish: {allow: ["b"], Deny: ["c"]}}`), "publish holds the key Deny"},
+		{"rules that are a list", user(`permissions: {publish: ["b"]}`), "permissions.publish is no block"},
+		{"rules that are a subject", user(`permissions: {publish: "b"}`), "permissions.publish is no block"},
+		{"an allow that is a subject", user(`permissions: {publish: {allow: "b"}}`), "permissions.publish.allow is no list"},
+		{"an allow that holds a number", user("permissions: {publish: {allow: [1\n]}}"), "permissions.publish.allow[0] is no text"},
+		{"users that are a block", `authorization { users: {} }`, "authorization.users is no list"},
+		{"a fallback user that is no text", `no_auth_user: 1`, "no_auth_user is no text"},
+		{"a user that is a text", `authorization { users: ["UA"] }`, "authorization.users[0] is no block"},
+		{"accounts that are a list", `accounts: []`, "accounts is no block"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			users, err := core.ConfUsers([]byte(row.conf))
+			require.ErrorContains(t, err, "auth.conf: ")
+			require.ErrorContains(t, err, row.err)
+			require.Empty(t, users)
+		})
+	}
 }
 
 func withDeny(a core.Authorization, name, entry string) core.Authorization {
