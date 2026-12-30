@@ -531,7 +531,7 @@ func (w *liveWrite) withOwnAppends(base int64) int64 {
 }
 
 func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
-	if !w.renderingStored || w.fork != fork {
+	if !w.renderingStored || w.fork != fork || w.rendered.Schema != pmdoc.ServedSchema() {
 		return renderedTree{}, false
 	}
 	return w.storedRendering(), true
@@ -547,6 +547,9 @@ func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, 
 		known, path = write.forkRendering.of(before.Node()), &s.renderPaths.beforeFromRoom
 	}
 	write.forkRendering = nil
+	if known != nil && known.Schema != pmdoc.ServedSchema() {
+		known = nil
+	}
 	if write.rendered == nil {
 		write.rendered = known
 	}

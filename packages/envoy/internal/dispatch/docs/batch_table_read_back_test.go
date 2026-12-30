@@ -112,4 +112,28 @@ func TestABatchOnATableSettlesAsTheWholeTable(t *testing.T) {
 			}
 		})
 	}
+
+	for index, test := range pmdoctest.TablesWithUnclearCellIDs() {
+		t.Run(test.Name, func(t *testing.T) {
+			t.Parallel()
+			split := pmdoctest.TablesWithUnclearCellIDs()[index]
+			split.After[0].Children[2].Children[0].Children[0].Children = pmdoctest.LineEnds()[:1]
+			broken := compareBatch(test.Name+", with a row on two lines", split.Before[:]...)
+			broken.replace(t, 0, split.After[0])
+			if broken.refused == 0 {
+				t.Error("no check refuses a row on two lines")
+			}
+
+			batch := compareBatch(test.Name, test.Before[:]...)
+			for at, table := range test.After {
+				batch.replace(t, at, table)
+			}
+			if batch.refused != 0 {
+				t.Errorf("%d checks refuse the edits, want none", batch.refused)
+			}
+			if _, read := batch.settle(t); !read {
+				t.Error("a table does not read back")
+			}
+		})
+	}
 }
