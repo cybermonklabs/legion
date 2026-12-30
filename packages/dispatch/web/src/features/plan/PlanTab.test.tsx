@@ -7,13 +7,14 @@ import { MemoryRouter, useNavigate } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
-import { issueStepsQuery, type ReferenceTargetsAnswer } from "../../api/queries";
+import { issueStepsQuery } from "../../api/queries";
 import type {
   Artifact,
   ArtifactApproval,
   ArtifactBlock,
   GraphReferences,
   IssueSteps,
+  ReferenceTargets,
 } from "../../api/types";
 import { theReaderIsScrolling } from "../doc/readers-scroll";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -829,7 +830,7 @@ test.each([
     ) {
       landings.push(this);
     });
-    const read = Promise.withResolvers<ReferenceTargetsAnswer>();
+    const read = Promise.withResolvers<ReferenceTargets>();
     try {
       const { names } = renderTab(
         publishedPlan,
