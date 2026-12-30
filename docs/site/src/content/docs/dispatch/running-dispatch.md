@@ -619,7 +619,7 @@ fields below. `/readyz` says why. After that, `/healthz` answers `200` when Post
 the outbox's reply path is ready, as `/readyz` reads it. This example has no live roster available:
 
 ```json
-{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"fleet_pods":null,"fleet_pods_age_ms":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"document_delete":"off"}
+{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"fleet_pods":null,"fleet_pods_age_ms":null,"schema_version":121,"outbox_publisher":false,"idempotency_keys":true,"document_delete":"off"}
 ```
 
 - `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
