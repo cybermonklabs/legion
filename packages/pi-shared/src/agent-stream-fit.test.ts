@@ -387,3 +387,36 @@ test("T9 a conversation row counts no omitted picture whose place the cut remove
   expect(placeholder(dropped)).toBe(false);
   expect(dropped.pictures).toBeUndefined();
 });
+
+test.each([
+  ["event", { id: "event", origin: "Fixture", role: "event" }, []],
+  [
+    "card",
+    { customType: "envoy-message", details: { event_id: "card" }, display: true, role: "custom" },
+    [{ type: "text", text: "card head" }],
+  ],
+] as const)(
+  "T9 exception 11: the %s text cut holds no room for the pictures after it",
+  (_kind, host, head) => {
+    const published = (pictures: number) => {
+      const { stream, frames, errors } = fixture();
+      const content = [
+        ...head,
+        { type: "text", text: "x".repeat(700_000) },
+        ...Array.from({ length: pictures }, () => picture),
+      ];
+      stream.record(subject, { ...host, content, timestamp: 1 }, false);
+      expect(errors).toEqual([]);
+      const frame = frames.at(-1);
+      if (frame?.kind !== "message") throw new Error("The row was not published");
+      return frame;
+    };
+    const bare = published(0);
+    const last = bare.message.parts.at(-1);
+    expect(last?.type === "text" && last.text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true);
+    const pictured = published(3);
+    expect(pictured.message.parts).toEqual(bare.message.parts);
+    expect(pictured).toEqual(bare);
+    expect(size(pictured)).toBeLessThanOrEqual(frameLimit);
+  }
+);
