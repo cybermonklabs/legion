@@ -28,8 +28,10 @@ func (a TokenAnswer) MaySend() bool {
 	return slices.Contains([]string{RoleScopeNamed, RoleScopePerson, RoleScopePublic, RoleScopeAll}, a.Scope) && !a.ReadOnly && !a.ApproveOnly
 }
 
-// VerifiedDelegatedCaller holds the selected verified fields of a caller. It holds no caller of its
-// own, so a delegation cannot delegate again.
+// VerifiedDelegatedCaller holds the selected fields of a caller, as its sign-in proved them. A listener
+// alone states a caller of kind RoleCallerUnnamed, whose send names no session and whose Identity is
+// RoleUnnamedIdentity, or one whose OnBehalfOf is RoleUnverified, which nobody proved. It holds no
+// caller of its own, so a delegation cannot delegate again.
 type VerifiedDelegatedCaller struct {
 	Kind     string         `json:"kind"`
 	Identity string         `json:"identity"`
@@ -93,8 +95,9 @@ type RoleSendRequest struct {
 }
 
 // RoleAuthorityError is a send whose authority alone is at fault: missing, unreadable, without a
-// member or with one that this build does not know. The rest of the request was read. Its text names
-// the member and the rule, and never a value of the authority, since services log it.
+// member, with one that this build does not know, or that of a caller that names no session beside an
+// envelope that names one. The rest of the request was read. Its text names the member and the rule,
+// and never a value of the authority, since services log it.
 type RoleAuthorityError struct{ fault error }
 
 func (e *RoleAuthorityError) Error() string { return e.fault.Error() }
@@ -145,10 +148,10 @@ type RolePassAnswer struct {
 
 var roleServiceVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
-var roleSendingKinds = []string{RoleCallerSession, RoleCallerDispatch, RoleCallerDaemon, RoleCallerOperator}
+var roleDelegatedKinds = []string{RoleCallerSession, RoleCallerDispatch, RoleCallerDaemon, RoleCallerOperator, RoleCallerUnnamed}
 
 func roleCallerSuffix(kind, identity, contextID string) (string, error) {
-	if !slices.Contains(roleCallerKinds, kind) || !ValidSubjectToken(identity) ||
+	if kind == RoleCallerUnnamed || !slices.Contains(roleCallerKinds, kind) || !ValidSubjectToken(identity) ||
 		kind == RoleCallerSession && !ValidNativeSessionID(identity) {
 		return "", fmt.Errorf("native: %q %q is no role service caller", kind, identity)
 	}
@@ -184,11 +187,16 @@ func RoleSendSubject(kind, identity, contextID string) (string, error) {
 
 // RoleServiceReplyPrefix is the prefix of the replies that a caller takes from the role service,
 // which each of them extends. It lies below the caller's inbox, whose other replies the role service
-// may not publish.
+// may not publish. A listener's holds RoleReplyToken before its context id: the token after its
+// identity can also be the word of a store account (natsgrant.ListenerAccountReplyPattern), so the
+// role service's own word stands there.
 func RoleServiceReplyPrefix(kind, identity, contextID string) (string, error) {
 	suffix, err := roleCallerSuffix(kind, identity, contextID)
 	if err != nil {
 		return "", err
+	}
+	if kind == RoleCallerListener {
+		return bounded(inboxRoot + kind + "." + identity + "." + RoleReplyToken + "." + contextID)
 	}
 	return bounded(inboxRoot + suffix + "." + RoleReplyToken)
 }
@@ -242,10 +250,18 @@ func readRoleScope(r *recordReader) CanonicalScope {
 	return scope
 }
 
+func readProvedScope(r *recordReader) CanonicalScope {
+	scope := readRoleScope(r)
+	if scope.OnBehalfOf == RoleUnverified {
+		r.fail("on_behalf_of is %s, which a listener states of its caller alone", RoleUnverified)
+	}
+	return scope
+}
+
 func readRoleDelegated(r *recordReader) VerifiedDelegatedCaller {
 	r.keys([]string{"kind", "identity", "session", "process", "scope"})
 	caller := VerifiedDelegatedCaller{
-		Kind:     readRoleWord(r, "kind", roleSendingKinds),
+		Kind:     readRoleWord(r, "kind", roleDelegatedKinds),
 		Identity: r.matching("identity", ValidSubjectToken, "one identity token"),
 		Process:  r.text("process", PresenceClientInstanceIDMaxBytes, false),
 		Scope:    readRoleScope(r.object("scope", r.fields["scope"])),
@@ -258,6 +274,25 @@ func readRoleDelegated(r *recordReader) VerifiedDelegatedCaller {
 	if caller.Session != session || session != "" && !ValidNativeSessionID(session) {
 		r.fail("session does not match the caller's kind and identity")
 	}
+	if caller.Kind == RoleCallerUnnamed && caller.Identity != RoleUnnamedIdentity {
+		r.fail("identity of a caller of kind %s is not %s", RoleCallerUnnamed, RoleUnnamedIdentity)
+	}
+	if caller.Scope.OnBehalfOf == RoleUnverified {
+		if caller.Kind != RoleCallerSession && caller.Kind != RoleCallerUnnamed {
+			r.fail("on_behalf_of is %s for a caller of kind %s", RoleUnverified, caller.Kind)
+		}
+		if caller.Scope.Scope != RoleScopePublic || len(caller.Scope.Projects) > 0 {
+			r.fail("an unverified caller has another scope than public with no projects")
+		}
+	}
+	return caller
+}
+
+func readPassedCaller(r *recordReader) VerifiedDelegatedCaller {
+	caller := readRoleDelegated(r.object("caller", r.fields["caller"]))
+	if caller.Kind == RoleCallerUnnamed || caller.Scope.OnBehalfOf == RoleUnverified {
+		r.fail("caller is nobody whom the role service verified")
+	}
 	return caller
 }
 
@@ -268,22 +303,25 @@ func readRoleAuthority(r *recordReader) RoleRequestAuthority {
 		if r.has("ceiling") || r.has("delegated") {
 			r.fail("a direct scope beside a listener's authority")
 		}
-		authority.Scope = new(readRoleScope(r.object("scope", r.fields["scope"])))
+		authority.Scope = new(readProvedScope(r.object("scope", r.fields["scope"])))
 		return authority
 	}
 	if !r.has("ceiling") {
 		r.fail("missing field scope or ceiling")
 		return authority
 	}
-	authority.Ceiling = new(readRoleScope(r.object("ceiling", r.fields["ceiling"])))
+	authority.Ceiling = new(readProvedScope(r.object("ceiling", r.fields["ceiling"])))
 	if r.has("delegated") {
 		authority.Delegated = new(readRoleDelegated(r.object("delegated", r.fields["delegated"])))
 	}
 	return authority
 }
 
-// DecodeRoleRequestAuthority strictly decodes scope metadata.
-func DecodeRoleRequestAuthority(raw []byte) (RoleRequestAuthority, error) {
+func (a RoleRequestAuthority) namesNoSession() bool {
+	return a.Delegated != nil && a.Delegated.Kind == RoleCallerUnnamed
+}
+
+func decodeRoleAuthority(raw []byte) (RoleRequestAuthority, error) {
 	r := readRecord("role authority", raw, RoleAuthorityMaxBytes)
 	authority := readRoleAuthority(r)
 	if err := r.failed(); err != nil {
@@ -292,14 +330,29 @@ func DecodeRoleRequestAuthority(raw []byte) (RoleRequestAuthority, error) {
 	return authority, nil
 }
 
-// EncodeRoleRequestAuthority encodes scope metadata that DecodeRoleRequestAuthority takes back.
-func EncodeRoleRequestAuthority(authority RoleRequestAuthority) ([]byte, error) {
+func encodeRoleAuthority(authority RoleRequestAuthority, decode func([]byte) (RoleRequestAuthority, error)) ([]byte, error) {
 	if authority.Delegated != nil {
 		if err := checkRoleCallerText(*authority.Delegated); err != nil {
 			return nil, err
 		}
 	}
-	return checkedRoleRecord(authority, DecodeRoleRequestAuthority)
+	return checkedRoleRecord(authority, decode)
+}
+
+// DecodeRoleRequestAuthority strictly decodes the scope metadata of a call other than a send, which
+// goes in its header. It refuses a caller of kind RoleCallerUnnamed, which a send alone names, in its
+// own body.
+func DecodeRoleRequestAuthority(raw []byte) (RoleRequestAuthority, error) {
+	authority, err := decodeRoleAuthority(raw)
+	if err == nil && authority.namesNoSession() {
+		return RoleRequestAuthority{}, fmt.Errorf("native: role authority: delegated is of kind %s, which a send alone names", RoleCallerUnnamed)
+	}
+	return authority, err
+}
+
+// EncodeRoleRequestAuthority encodes scope metadata that DecodeRoleRequestAuthority takes back.
+func EncodeRoleRequestAuthority(authority RoleRequestAuthority) ([]byte, error) {
+	return encodeRoleAuthority(authority, DecodeRoleRequestAuthority)
 }
 
 func checkRoleCallerText(caller VerifiedDelegatedCaller) error {
@@ -372,11 +425,11 @@ func ValidateRoleAuthority(caller RoleServiceCaller, authority RoleRequestAuthor
 	if _, err := roleCallerSuffix(caller.Kind, caller.Identity, caller.ContextID); err != nil {
 		return VerifiedDelegatedCaller{}, err
 	}
-	body, err := EncodeRoleRequestAuthority(authority)
+	body, err := encodeRoleAuthority(authority, decodeRoleAuthority)
 	if err != nil {
 		return VerifiedDelegatedCaller{}, err
 	}
-	if authority, err = DecodeRoleRequestAuthority(body); err != nil {
+	if authority, err = decodeRoleAuthority(body); err != nil {
 		return VerifiedDelegatedCaller{}, err
 	}
 	verified := VerifiedDelegatedCaller{Kind: caller.Kind, Identity: caller.Identity}
@@ -444,6 +497,12 @@ func readRoleEnvelope(r *recordReader) []byte {
 	return []byte(envelope)
 }
 
+func namesSourceSession(envelope []byte) bool {
+	var session string
+	fields, err := ReadEnvelope(envelope)
+	return err == nil && json.Unmarshal(fields["source_session"], &session) == nil && session != ""
+}
+
 func readStatedAuthority(r *recordReader) RoleRequestAuthority {
 	stated := r.fields["authority"]
 	switch {
@@ -485,6 +544,9 @@ func DecodeRoleSendRequest(raw []byte) (RoleSendRequest, error) {
 		return RoleSendRequest{}, err
 	}
 	authority := readStatedAuthority(r)
+	if r.failed() == nil && authority.namesNoSession() && namesSourceSession(request.Envelope) {
+		r.fail("the envelope names a source session, and its caller is of kind %s", RoleCallerUnnamed)
+	}
 	if err := r.failed(); err != nil {
 		return request, &RoleAuthorityError{fault: err}
 	}
@@ -494,7 +556,7 @@ func DecodeRoleSendRequest(raw []byte) (RoleSendRequest, error) {
 
 // EncodeRoleSendRequest encodes a role send that DecodeRoleSendRequest takes back.
 func EncodeRoleSendRequest(request RoleSendRequest) ([]byte, error) {
-	authority, err := EncodeRoleRequestAuthority(request.Authority)
+	authority, err := encodeRoleAuthority(request.Authority, decodeRoleAuthority)
 	if err != nil {
 		return nil, err
 	}
@@ -640,7 +702,7 @@ func DecodeRolePassRequest(raw []byte) (RolePassRequest, error) {
 		PublicationID: r.text("publication_id", RoleServiceTextMaxBytes, true),
 		Envelope:      readRoleEnvelope(r),
 		DeliveryMode:  r.word("delivery_mode", roleDeliveryModes),
-		Caller:        readRoleDelegated(r.object("caller", r.fields["caller"])),
+		Caller:        readPassedCaller(r),
 	}
 	if err := r.failed(); err != nil {
 		return RolePassRequest{}, err

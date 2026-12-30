@@ -22,6 +22,10 @@ func (e *Engine) Holders(ctx context.Context, ask native.RoleHoldersRequest) nat
 	return answer
 }
 
+var wireSides = map[Side]string{
+	SideMoving: native.RoleGroupSideMoving, SideListener: native.RoleGroupSideListener, SideService: native.RoleGroupSideService,
+}
+
 func (e *Engine) holders(ctx context.Context, after string) (native.RoleHoldersAnswer, error) {
 	var last rolelease.Role
 	if after != "" {
@@ -56,6 +60,7 @@ func (e *Engine) holders(ctx context.Context, after string) (native.RoleHoldersA
 	slices.SortFunc(leases, func(a, b rolelease.Lease) int { return byProject(a.Role, b.Role) })
 	page := native.RoleHoldersAnswer{
 		Result: native.RoleHoldersResultPage, ListenerServesAll: groups.Small.Side == SideListener && groups.Rest.Side == SideListener,
+		Small: native.RoleGroupState{Side: wireSides[groups.Small.Side]}, Rest: native.RoleGroupState{Side: wireSides[groups.Rest.Side]},
 	}
 	return e.fillPage(page, leases)
 }
