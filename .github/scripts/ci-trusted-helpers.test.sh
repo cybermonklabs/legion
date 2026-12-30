@@ -56,8 +56,6 @@ helperless_head=$(commit 'the proposed source')
 printf 'echo "the proposed helper ran"\n' > "$origin/bazel/check-inventory.sh"
 printf 'proposed module\n' > "$origin/bazel/size_ratchet.py"
 head=$(commit 'the proposed inventory helper')
-printf 'startup --output_base=/shared/output\n' > "$origin/bazel/ci.bazelrc"
-output_base_head=$(commit 'an rc line that names an output base')
 
 git -C "$origin" checkout -q main
 printf '2.0.0\n' > "$origin/.bazelversion"
@@ -85,7 +83,6 @@ removes_source_merge=$(git -C "$origin" commit-tree "$merge^{tree}" -p "$source_
 git -C "$origin" update-ref refs/pull/12/merge "$removes_source_merge"
 adds_source_merge=$(git -C "$origin" commit-tree "$source_merge^{tree}" -p "$new_base" -p "$head" -m merge)
 git -C "$origin" update-ref refs/pull/13/merge "$adds_source_merge"
-output_base_merge=$(merge_of "$new_base" "$output_base_head" 14)
 
 job_steps=('Find the comparison base' 'Verify CI helper paths' 'Check test inventory against the comparison base'
   'Check test inventory beside Build and test')
@@ -149,6 +146,20 @@ names = [step.get("name") or step.get("wait") for step in steps]
 build = names.index("Build and test")
 if not names.index("Check test inventory beside Build and test") < build or names[build + 1] != "inventory-beside-build":
     sys.exit("The background inventory must start before Build and test, and its wait must follow Build and test")
+# Both steps write one Bazel wrapper; only the background step gives each of its servers an output
+# base of its own, so the foreground inventory starts Bazel as before.
+wrapper_texts = []
+for name in ("Check test inventory against the comparison base", "Check test inventory beside Build and test"):
+    lines = named_step(name)["run"].splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip() == """cat > "$scratch/inventory-bazel" <<'SH'""")
+    wrapper_texts.append("\n".join(lines[start + 1:lines.index("SH", start)]) + "\n")
+if wrapper_texts[0] != wrapper_texts[1]:
+    sys.exit("Both inventory steps must write the same Bazel wrapper")
+(work / "inventory-wrapper.sh").write_text(wrapper_texts[1])
+switch = "LEGION_INVENTORY_OWN_OUTPUT_BASES"
+if (named_step("Check test inventory beside Build and test").get("env", {}).get(switch) != "true" or
+        switch in named_step("Check test inventory against the comparison base").get("env", {})):
+    sys.exit(f"Only the background inventory sets {switch}")
 PY
 
 checkout() {
@@ -250,13 +261,53 @@ for given in LEGION_BUILD_SERVICE=true LEGION_BUILD_SERVICE=false; do
   in_foreground "package-${given#*=}"
 done
 
-echo "case: on the build service, the candidate has a Bazel rc line that names an output base"
-run_job output-base 14 "$new_base" "$output_base_merge" LEGION_PACKAGE_TESTS=required LEGION_BUILD_SERVICE=true \
-  ACTIONS_ID_TOKEN_REQUEST_URL=https://token.invalid
-check "the job passes" "$(is "$(<"$work/output-base/status")" 0)"
-check "the foreground step says why it keeps the inventory" \
-  "$(contains "$(<"$work/output-base/output")" 'The candidate may name a Bazel output base')"
-in_foreground output-base
+echo "case: beside Build and test, the inventory's Bazel wrapper gives each of its servers an output base of its own"
+wrapper_dir=$(mktemp -d "$work/wrapper.XXXXXXXX")
+cp "$work/inventory-wrapper.sh" "$wrapper_dir/inventory-bazel"
+chmod +x "$wrapper_dir/inventory-bazel"
+mkdir -p "$work/wrapper-tree-a" "$work/wrapper-tree-b" "$work/wrapper-workspace"
+tree_a=$(cd "$work/wrapper-tree-a" && pwd -P)
+tree_b=$(cd "$work/wrapper-tree-b" && pwd -P)
+wrapper_workspace=$(cd "$work/wrapper-workspace" && pwd -P)
+for kind in inventory target; do
+  cat > "$work/stub-$kind-bazel" <<STUB
+#!/usr/bin/env bash
+printf '%s|%s|%s\n' $kind "\$(pwd -P)" "\$*" >> "\$WRAPPER_CALLS"
+STUB
+  chmod +x "$work/stub-$kind-bazel"
+done
+call_wrapper() {
+  local dir=$1 switch=$2
+  shift 2
+  (cd "$dir" && LEGION_INVENTORY_OWN_OUTPUT_BASES=$switch LEGION_INVENTORY_BAZEL="$work/stub-inventory-bazel" \
+    LEGION_TARGET_BAZEL="$work/stub-target-bazel" GITHUB_WORKSPACE="$wrapper_workspace" \
+    WRAPPER_CALLS="$work/wrapper-calls" "$wrapper_dir/inventory-bazel" "$@")
+  tail -n 1 "$work/wrapper-calls"
+}
+output_base_of() { sed -n 's/^[a-z]*|[^|]*|--output_base=\([^ ]*\) .*/\1/p' <<< "$1"; }
+check "without the switch it passes each call on unchanged" \
+  "$(is "$(call_wrapper "$tree_a" '' query //...)" "inventory|$tree_a|query //...")"
+check "the compiler build goes unchanged to the trusted workspace" \
+  "$(is "$(call_wrapper "$tree_a" '' build //bazel/bun:typescript)" "target|$wrapper_workspace|build //bazel/bun:typescript")"
+first=$(call_wrapper "$tree_a" true query //...)
+base_a=$(output_base_of "$first")
+check "with the switch a query gets an output base before its command" \
+  "$(is "$first" "inventory|$tree_a|--output_base=$base_a query //...")"
+check "that output base is in the wrapper's own directory" "$(is "${base_a%/*}" "$wrapper_dir/output-bases")"
+check "a second call in the same tree reaches the same server" "$(is "$(call_wrapper "$tree_a" true query //...)" "$first")"
+base_b=$(output_base_of "$(call_wrapper "$tree_b" true query //...)")
+check "another tree gets another output base in the same directory" \
+  "$(is "$([[ -n $base_b && $base_b != "$base_a" && ${base_b%/*} == "$wrapper_dir/output-bases" ]] && echo own)" own)"
+compiler=$(call_wrapper "$tree_a" true build //bazel/bun:typescript)
+base_compiler=$(output_base_of "$compiler")
+check "the compiler build in the trusted workspace gets an output base of its own" \
+  "$(is "$compiler" "target|$wrapper_workspace|--output_base=$base_compiler build //bazel/bun:typescript")"
+check "that output base is neither tree's" \
+  "$(is "$([[ ${base_compiler%/*} == "$wrapper_dir/output-bases" && $base_compiler != "$base_a" && $base_compiler != "$base_b" ]] && echo own)" own)"
+check "the compiler's bazel-bin comes from the server that built it" \
+  "$(is "$(call_wrapper "$tree_b" true info bazel-bin)" "target|$wrapper_workspace|--output_base=$base_compiler info bazel-bin")"
+check "a caller that names an output base keeps it" \
+  "$(is "$(call_wrapper "$tree_a" true --batch --output_base=/own query //...)" "inventory|$tree_a|--batch --output_base=/own query //...")"
 
 echo "case: the merge commit's first parent is outside the target branch"
 run_job outside 8 "$new_base" "$outside_merge"
