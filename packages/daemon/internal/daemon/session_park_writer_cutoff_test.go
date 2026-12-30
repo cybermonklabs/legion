@@ -820,7 +820,8 @@ func (l *dispatchLink) set(cut bool) (carried, refused int) {
 // just before the last check that can refuse it, and keeps the stop's cleanup rows from running. An
 // ordinary authenticated session parks the root while the action is held. When the daemon has taken
 // the park, the action goes on through its final check with the stop's cleanup still held: no held
-// start starts a process or a launch, and no held assignment gives its task to the running worker.
+// start starts a process or a launch, and no held assignment gives its task to the running worker. After a
+// person resumes the root and a start is written after the stop, the held assignment's task is served once.
 func TestASessionsParkLetsNoHeldActionStartOrAssignStoppedWork(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
@@ -1123,8 +1124,47 @@ func (p *parkWriterRig) heldAssignment(t *testing.T, h *parkHolds, tree admitted
 			tree.root, worker.pid, gate.row.ID, time.Since(released).Round(time.Millisecond), p.launches(tree), launches, token,
 			h.checksOf(token, released), tree.root, p.logLines(tree.root, 80))
 	}
-	t.Logf("for %s after its release %s's running implementer took no task held before its delivery and started no process", parkHeldQuiet, tree.root)
+	refused := p.sendFenced(gate.row.ID)
+	if len(refused) == 0 {
+		t.Fatalf("(final check) %s's implementer took no held task, but no send of delivery %s%d met the stop fence after the release\nthe daemon's log lines naming %s:\n%s",
+			tree.root, supervise.OutboxDeliveryPrefix, gate.row.ID, tree.root, p.logLines(tree.root, 80))
+	}
+	t.Logf("for %s after its release %s's running implementer took no task held before its delivery and started no process; the send's final check refused it %d times: %s",
+		parkHeldQuiet, tree.root, len(refused), refused[0])
 	p.cleanupAfterHold(t, h, tree, team)
+	p.resumeServesOnce(t, tree, task)
+}
+
+func (p *parkWriterRig) sendFenced(row int64) []string {
+	var refused []string
+	delivery := `"delivery":"` + supervise.OutboxDeliveryPrefix + strconv.FormatInt(row, 10) + `"`
+	for _, line := range strings.Split(p.logs.String(), "\n") {
+		if strings.Contains(line, "fences this send") && strings.Contains(line, delivery) {
+			refused = append(refused, line)
+		}
+	}
+	return refused
+}
+
+func (p *parkWriterRig) resumeServesOnce(t *testing.T, tree admittedParkTree, held string) {
+	t.Helper()
+	if status, answer := dispatchAnswerWith(t, p.board.base, http.MethodPatch, "/api/v1/issues/"+tree.root,
+		map[string]any{"status": "todo"}, signedInAsThePerson); status != http.StatusOK {
+		t.Fatalf("the person's move of %s to todo = %d %s, want 200", tree.root, status, answerNote(answer))
+	}
+	settled(t, p.api, "readmit "+tree.root+" after the person's resume", func(s api.State) bool { return slices.Contains(s.Admission.Active, tree.root) })
+	launches := p.launches(tree)
+	task := "the task of the start written after " + tree.root + "'s resume"
+	p.queueStart(t, tree, task)
+	testwait.WithinPolling(t, 2*parkTakeWithin, idleRigPoll, "the implementer of "+tree.root+" to take the held task and the resume's task after the resume", func() bool {
+		return p.took(tree, held) > 0 && p.took(tree, task) > 0
+	})
+	if testwait.Holds(parkHeldQuiet, idleRigPoll, func() bool { return p.took(tree, held) != 1 || p.took(tree, task) != 1 }) {
+		t.Fatalf("(resume) after a person resumed %s, its implementer took the held task %d times and the resume's task %d times, want each once\nthe daemon's log lines naming %s:\n%s",
+			tree.root, p.took(tree, held), p.took(tree, task), tree.root, p.logLines(tree.root, 80))
+	}
+	t.Logf("after a person resumed %s and a start was written after the stop, the implementer's new process (%d role processes, was %d) took the held task once and the resume's task once, and for %s no more",
+		tree.root, p.launches(tree), launches, parkHeldQuiet)
 }
 
 func (p *parkWriterRig) implementerOf(t *testing.T, tree admittedParkTree) claim.Token {
