@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -36,7 +37,7 @@ type outboxReadsPair struct {
 func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
 	t.Helper()
 	seed, public := testnats.User(t)
-	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grantOf(natsgrant.FamilyDeny(natsgrant.Dispatch(machine), natsgrant.FamilyGrantListener))})
+	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grantOf(natsgrant.FamilyDeny(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener))})
 	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{Environment: testnats.SeedOnly("")})
 	admin := bustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
 	t.Cleanup(admin.Close)
@@ -73,7 +74,7 @@ func awaitPublishing(t *testing.T, what string, process *startupState) {
 func (p *outboxReadsPair) write(t *testing.T, label string) model.Event {
 	t.Helper()
 	written := []model.Event{{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "T-1-" + label, IssueKey: new("T-1"), Body: label}}}
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "T-1-" + label, IssueKey: new("T-1"), Body: label}}}}
 	appendEvents(t, p.database, p.broker, written)
 	return written[0]
 }

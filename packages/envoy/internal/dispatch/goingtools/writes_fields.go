@@ -89,7 +89,7 @@ var fieldWrites = map[string]fieldWrite{
 		routes: []Route{
 			{
 				Method: http.MethodDelete, Pattern: issueClaim,
-				Path: map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: GuardTrue,
+				Path: map[string]string{"key": "issue"}, WhenArgument: "release", WhenValue: GuardTrue{},
 				UndoRoutes: []string{claimIssue},
 			},
 			{
