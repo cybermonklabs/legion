@@ -36,7 +36,9 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		}
 		t.Cleanup(client.Close)
 		bustest.Fixture(client.Conn)
-		return budgetRouteDeps(t, client, fake), relay, fake
+		state := budgetRouteDeps(t, client, fake)
+		state.consumers = setupSessionConsumers(t, client)
+		return state, relay, fake
 	}
 	t.Run("the publish went out and was never acknowledged: 503 maybe_stored, ErrStoreUnconfirmed", func(t *testing.T) {
 		t.Parallel()
