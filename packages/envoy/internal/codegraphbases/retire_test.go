@@ -3284,3 +3284,337 @@ printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"
 		t.Fatalf("hidden sibling or initial deadline lost after scoped retry: %+v, %v", last, err)
 	}
 }
+
+func TestR175RecordedRetryCannotWitnessRetargetedAlias(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("CODEGRAPH_DIR", "")
+	c, checkout, original, _ := retireFixture(t)
+	alias := filepath.Join(checkout, ".codegraph")
+	if err := os.Symlink(filepath.Base(original), alias); err != nil {
+		t.Fatal(err)
+	}
+	writer := lifecycleFlock(t, original, unix.LOCK_EX)
+	defer writer.Close()
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, writer)
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	pending := retirePendingFile(c, checkout)
+	witnessed, err := readJSONFile[pendingIndexDeletion](pending)
+	if err != nil || len(witnessed.RetryTargets) != 0 || len(witnessed.Removals) != 1 ||
+		!completeRetirementDirectoryIdentity(witnessed.Removals[filepath.Base(original)]) {
+		t.Fatalf("exclusive replay did not witness the original directory: %+v, %v", witnessed, err)
+	}
+	replacement := filepath.Join(checkout, ".independent-unselected-index")
+	const replacementContents = "unselected replacement"
+	legacy := filepath.Join(replacement, legacyDatabase)
+	lifecycleWrite(t, legacy, replacementContents)
+	lifecycleWrite(t, filepath.Join(replacement, legacyLock), "")
+	replacementLink := filepath.Join(checkout, ".replacement-link")
+	if err := os.Symlink(filepath.Base(replacement), replacementLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacementLink, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("R175_REPLACEMENT_DB", legacy)
+	c.CodeGraph = lifecycleCLI(t, `
+set -eu
+[ "$PWD" = "$LIFECYCLE_CHECKOUT" ]
+case "$*" in
+  'status --json')
+    printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+    ;;
+  'status --json --verify-content')
+    if flock -s -n "$R175_REPLACEMENT_DB.flock" -c true; then exit 13; fi
+    printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+    ;;
+  *) exit 11 ;;
+esac
+`)
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil && !errors.Is(err, errRetirementUnknown) {
+		t.Fatal(err)
+	}
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(legacy); err != nil || string(body) != replacementContents {
+		t.Fatalf("second enqueue retired the replacement via a retargeted witnessed alias: %q, %v", body, err)
+	}
+	assertLegacyIndex(t, original, true)
+	lifecycleExists(t, filepath.Join(replacement, retirementDirectoryToken), false)
+	last, err := readJSONFile[pendingIndexDeletion](pending)
+	if err != nil || len(last.Removals) != 1 || last.Removals[filepath.Base(original)].DirectoryToken != witnessed.Removals[filepath.Base(original)].DirectoryToken {
+		t.Fatalf("retargeting disturbed the original witness: %+v, %v", last, err)
+	}
+}
+
+func TestR175InterruptedRetryRollsBackDespiteRetargetedAlias(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("CODEGRAPH_DIR", "")
+	c, checkout, original, _ := retireFixture(t)
+	alias := filepath.Join(checkout, ".codegraph")
+	if err := os.Symlink(filepath.Base(original), alias); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(original, legacyDatabase)
+	before, err := os.Stat(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := lifecycleFlock(t, original, unix.LOCK_EX)
+	defer writer.Close()
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, writer)
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	pending := retirePendingFile(c, checkout)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := c.retireIndex(cancelAfterLegacyDatabaseUnlink{Context: ctx, cancel: cancel, database: db}, checkout, pending, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupt converted retirement after first unlink: %v", err)
+	}
+	lifecycleExists(t, db, false)
+	lifecycleExists(t, filepath.Join(original, retirementMarker), true)
+	lifecycleExists(t, filepath.Join(original, retirementAlias), true)
+	interrupted, err := readJSONFile[pendingIndexDeletion](pending)
+	witness := interrupted.Removals[filepath.Base(original)]
+	if err != nil || witness.RequiredAlias != filepath.Base(alias) || witness.Complete || witness.Marker == "" {
+		t.Fatalf("the interrupted receipt does not retain the nonterminal alias witness: %+v, %v", witness, err)
+	}
+	replacement := filepath.Join(checkout, ".replacement")
+	replacementDB := filepath.Join(replacement, legacyDatabase)
+	lifecycleWrite(t, replacementDB, "other database")
+	link := filepath.Join(checkout, ".replacement-link")
+	if err := os.Symlink(filepath.Base(replacement), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(link, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(db)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("retargeted alias prevented rollback of the original database: %v", err)
+	}
+	assertLegacyIndex(t, original, true)
+	lifecycleExists(t, filepath.Join(original, retirementMarker), false)
+	lifecycleExists(t, filepath.Join(original, retirementAlias), false)
+	if body, err := os.ReadFile(replacementDB); err != nil || string(body) != "other database" {
+		t.Fatalf("rollback touched the replacement database: %q, %v", body, err)
+	}
+	restored, err := readJSONFile[pendingIndexDeletion](pending)
+	next := restored.Removals[filepath.Base(original)]
+	if err != nil || next.DirectoryToken != witness.DirectoryToken || next.RequiredAlias != witness.RequiredAlias ||
+		!restored.Deadline.Equal(interrupted.Deadline) {
+		t.Fatalf("rollback lost the original alias witness or deadline: %+v, %v", restored, err)
+	}
+}
+
+func TestR175ReenqueueCannotCreateAnUnboundDuplicateWitness(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("CODEGRAPH_DIR", "")
+	c, checkout, original, _ := retireFixture(t)
+	alias := filepath.Join(checkout, ".codegraph")
+	if err := os.Symlink(filepath.Base(original), alias); err != nil {
+		t.Fatal(err)
+	}
+	writer := lifecycleFlock(t, original, unix.LOCK_EX)
+	defer writer.Close()
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, writer)
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	reader := lifecycleFlock(t, original, unix.LOCK_SH)
+	defer reader.Close()
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, reader)
+	replacement := filepath.Join(checkout, ".replacement")
+	if err := os.Mkdir(replacement, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(checkout, ".replacement-link")
+	if err := os.Symlink(filepath.Base(replacement), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(link, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(filepath.Join(original, legacyDatabase)); err != nil || string(body) != "legacy" {
+		t.Fatalf("a duplicate witness let the owner retire the original after alias retarget: %q, %v", body, err)
+	}
+	last, err := readJSONFile[pendingIndexDeletion](retirePendingFile(c, checkout))
+	if err != nil || len(last.Removals) != 1 || last.Removals[filepath.Base(original)].RequiredAlias != filepath.Base(alias) {
+		t.Fatalf("repeat enqueue changed the authorized removal set: %+v, %v", last, err)
+	}
+}
+
+func TestR175BusyReceiptWithoutRecordCannotAcknowledgeRetirement(t *testing.T) {
+	for _, enqueue := range []bool{false, true} {
+		t.Run(map[bool]string{false: "default", true: "enqueue"}[enqueue], func(t *testing.T) {
+			c, checkout, original, _ := retireFixture(t)
+			writer := lifecycleFlock(t, original, unix.LOCK_EX)
+			defer writer.Close()
+			pending := retirePendingFile(c, checkout)
+			lifecycleWrite(t, pending+".lock", "")
+			stale := lifecycleFlock(t, pending+".lock", unix.LOCK_EX)
+			defer stale.Close()
+			lifecycleExists(t, pending, false)
+			run := c.RetireIndex
+			if enqueue {
+				run = c.QueueRetirement
+			}
+			bounded, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+			err := run(bounded, checkout)
+			cancel()
+			if err == nil {
+				t.Fatal("retirement acknowledged a stale receipt lock without a durable retry")
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("blocked retirement did not respect its context: %v", err)
+			}
+			lifecycleExists(t, pending, false)
+			lifecycleRelease(t, stale)
+			if err := run(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := readJSONFile[pendingIndexDeletion](pending)
+			if err != nil || len(saved.RetryTargets) != 1 || len(saved.Removals) != 0 ||
+				saved.Deadline.Sub(saved.EligibleAt) != retirementDeadline {
+				t.Fatalf("released receipt lock did not allow the original durable retry: %+v, %v", saved, err)
+			}
+			assertLegacyIndex(t, original, true)
+		})
+	}
+}
+
+func TestR175VisibleRequiredSpellingPreventsScopedRetirement(t *testing.T) {
+	_, checkout, original, _ := retireFixture(t)
+	fd, err := unix.Open(checkout, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	hidden := ".hidden-index"
+	required := ".required-index-link"
+	record := retirementRemoval{
+		DirectoryPath: filepath.Join(checkout, hidden), DirectoryToken: "abcdefabcdefabcdefabcdefabcdefab",
+		RequiredAlias: required, Aliases: []string{hidden}, Marker: "old-interrupted-retirement",
+	}
+	current := retirementRemoval{DirectoryPath: original, DirectoryToken: "abcdefabcdefabcdefabcdefabcdefaa"}
+	scoped := func() error {
+		return verifyIndependentRetirementTarget(checkout, fd, filepath.Base(original), current, map[string]retirementRemoval{hidden: record})
+	}
+	if err := scoped(); err != nil {
+		t.Fatalf("invisible marked sibling blocked independent scope: %v", err)
+	}
+	if err := os.Symlink(filepath.Base(original), filepath.Join(checkout, required)); err != nil {
+		t.Fatal(err)
+	}
+	if err := scoped(); !errors.Is(err, errRetirementUnknown) {
+		t.Fatalf("scope accepted a visible required spelling omitted from the old alias enumeration: %v", err)
+	}
+}
+
+func TestR175MovedSavedAliasCannotPoisonAnExistingReceipt(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("CODEGRAPH_DIR", "")
+	c, checkout, original, _ := retireFixture(t)
+	alias := filepath.Join(checkout, ".selected-index")
+	if err := os.Symlink(filepath.Base(original), alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	pending := retirePendingFile(c, checkout)
+	before, err := readJSONFile[pendingIndexDeletion](pending)
+	if err != nil || len(before.Removals) != 1 {
+		t.Fatalf("queue did not witness the original directory: %+v, %v", before, err)
+	}
+	replacement := filepath.Join(checkout, ".replacement")
+	lifecycleWrite(t, filepath.Join(replacement, legacyDatabase), "replacement")
+	link := filepath.Join(checkout, ".replacement-link")
+	if err := os.Symlink(filepath.Base(replacement), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(link, alias); err != nil {
+		t.Fatal(err)
+	}
+	writer := lifecycleFlock(t, replacement, unix.LOCK_EX)
+	defer writer.Close()
+	t.Setenv("LIFECYCLE_INDEX_PATH", alias)
+	cause := c.QueueRetirement(t.Context(), checkout)
+	after, err := readJSONFile[pendingIndexDeletion](pending)
+	if err != nil || len(after.RetryTargets) != 0 {
+		t.Fatalf("discovery persisted a retry overlapping an earlier receipt: %+v, %v", after, err)
+	}
+	if !errors.Is(cause, errRetirementUnknown) {
+		t.Fatalf("overlapping discovery did not report UNKNOWN: %v", cause)
+	}
+	t.Setenv("LIFECYCLE_INDEX_PATH", original)
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, original, false)
+	lifecycleExists(t, filepath.Join(replacement, legacyDatabase), true)
+}
+
+func TestR175ConvertedRetryCannotRetireReplacementWithCopiedToken(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("CODEGRAPH_DIR", "")
+	c, checkout, original, _ := retireFixture(t)
+	alias := filepath.Join(checkout, ".codegraph")
+	if err := os.Symlink(filepath.Base(original), alias); err != nil {
+		t.Fatal(err)
+	}
+	writer := lifecycleFlock(t, original, unix.LOCK_EX)
+	defer writer.Close()
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, writer)
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	pending := retirePendingFile(c, checkout)
+	record, err := readJSONFile[pendingIndexDeletion](pending)
+	witness := record.Removals[filepath.Base(original)]
+	if err != nil || len(record.RetryTargets) != 0 || witness.RequiredAlias != filepath.Base(alias) {
+		t.Fatalf("exclusive retry did not become the expected alias-bound receipt: %+v, %v", record, err)
+	}
+	parked := filepath.Join(t.TempDir(), "parked-original")
+	if err := os.Rename(original, parked); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleWrite(t, filepath.Join(original, legacyDatabase), "replacement")
+	lifecycleWrite(t, filepath.Join(original, legacyLock), "")
+	lifecycleWrite(t, filepath.Join(original, retirementDirectoryToken), witness.DirectoryToken)
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := os.ReadFile(filepath.Join(original, legacyDatabase)); err != nil || string(body) != "replacement" {
+		t.Fatalf("a copied directory token let a converted retry retire the replacement: %q, %v", body, err)
+	}
+	assertLegacyIndex(t, parked, true)
+	after, err := readJSONFile[pendingIndexDeletion](pending)
+	if err != nil || after.Removals[filepath.Base(original)].Directory != witness.Directory {
+		t.Fatalf("replacement changed the converted retry witness: %+v, %v", after, err)
+	}
+}
