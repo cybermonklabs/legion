@@ -10,6 +10,7 @@ go_library(
         "placements.json",
         "residual-exceptions.json",
         "route-exclusion.json",
+        "stores.json",
         "supported-operations.json",
         "writer-grants.json",
     ],
