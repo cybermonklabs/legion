@@ -338,6 +338,24 @@ class RoutingTest(unittest.TestCase):
             with self.subTest(packages=packages):
                 self.assertEqual(ROUTER['plan'](packages), [])
 
+    def test_controls_of_the_listener_leave_every_other_test_in_its_part(self):
+        listener = '//packages/envoy/cmd/listener'
+        controls = [f'{listener}:control_double_refusal_count', f'{listener}:control_first_seen_tomorrow']
+        own = [f'{listener}:listener_observation_control_test', f'{listener}:listener_test']
+        audit = '//packages/daemon/internal/agentsession/auditcontrols:control_audit_wake'
+        sibling = '//packages/envoy/cmd/listener-tools:control_double_refusal_count'
+        vet = '//packages/envoy:go_vet_linux'
+        everything = dict(layout=[], web=[], scripts=[], infra=[], tools=[audit], programs=[DISPATCH, sibling],
+                          api=own, events=[], vets=[vet, '//scripts:control_runs'], other=[])
+        for rest in (everything,
+                     dict(tools=[audit, '//scripts:control_runs'], programs=[sibling, *own], other=[vet]),
+                     dict(layout=['//packages/design:test'], web=[], scripts=['//scripts:control_runs'], tools=[audit],
+                          other=sorted(['//tests/models:test', vet])),
+                     dict(other=sorted([audit, sibling, *own, vet]))):
+            with self.subTest(parts=list(rest)):
+                expected = rest | {'controls': controls}
+                self.assertEqual(ROUTER['divide'](selection(expected), list(expected)), expected)
+
     def test_rejects_duplicates_and_patterns(self):
         for labels, parts in [([WEB, WEB], ['other']), ([WEB], ['other', 'other']),
                               ([WEB], ['other', '../../unexpected']), ([WEB], ['web']),
@@ -423,6 +441,53 @@ class PackagePartsCommandTest(unittest.TestCase):
             self.command('take', LEGION_PACKAGE_PART=name, BEP_DIR=str(folder))
             self.assertEqual(self.selected.read_text().splitlines(), labels)
         self.selected.write_text(self.selection)
+
+    def merge_change(self, main, change):
+        """Commit a main with the files `main` and the merge of a pull request that adds the files `change`."""
+        self.git('read-tree', '-u', '--reset', self.base)
+        commits = []
+        for paths in (main, change):
+            for path in paths:
+                file = self.repo / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.touch()
+            self.git('add', '.')
+            parents = [flag for parent in commits for flag in ('-p', parent)]
+            commits.append(self.git('commit-tree', self.git('write-tree'), *parents, '-m', 'files'))
+        self.git('update-ref', 'HEAD', commits[-1])
+        return commits
+
+    def test_a_change_of_a_listener_with_controls_plans_a_part_for_them(self):
+        listener, client, bus = 'packages/envoy/cmd/listener', 'packages/envoy-client', 'packages/envoy/internal/bus'
+        main = [f'{package}/BUILD.bazel' for package in (listener, client, bus, 'packages/envoy')]
+        control = f'{listener}/faults/double_refusal_count.patch'
+        controlled = [*main, control]
+        for name, held, changed, want in (
+            ('the listener has no control', main, [f'{listener}/1.go'], []),
+            ('the change adds the first control', main, [control], ['controls', 'other']),
+            ('the listener alone', controlled, [f'{listener}/2.go'], ['controls', 'other']),
+            ('with the client and the bus', controlled, [f'{listener}/3.go', f'{client}/3.ts', f'{bus}/3.go'],
+             ['tools', 'controls', 'other']),
+            ('with the root too', controlled, [f'{listener}/4.go', f'{client}/4.ts', f'{bus}/4.go', '4.md'],
+             ['tools', 'programs', 'controls', 'other']),
+            ('the client and the bus', controlled, [f'{client}/5.ts', f'{bus}/5.go'], []),
+            ('the web', controlled, ['packages/dispatch/6.ts'], ['layout', 'other']),
+        ):
+            with self.subTest(name):
+                plan = self.command('plan', *self.merge_change(held, changed))
+                self.assertEqual(json.loads(plan or '[]'), want)
+
+    def test_each_control_of_the_listener_runs_in_one_part(self):
+        listener = 'packages/envoy/cmd/listener'
+        base, merge = self.merge_change([f'{listener}/BUILD.bazel', f'{listener}/faults/one.patch', 'packages/envoy/BUILD.bazel'],
+                                        [f'{listener}/changed.go'])
+        controls = [f'//{listener}:control_first_seen_tomorrow', f'//{listener}:control_one']
+        rest = [f'//{listener}:listener_test', '//packages/envoy:go_vet_linux']
+        self.env.update(LEGION_BASE_SHA=base, TESTED_SHA=merge, LEGION_PACKAGE_PARTS='["controls","other"]')
+        groups = {'controls': controls, 'other': rest}
+        self.selection = ''.join(label + '\n' for label in selection(groups))
+        self.take_parts(groups)
+        self.assertEqual(self.command('check').splitlines(), ['bazel-bep-part-2-controls', 'bazel-bep-part-2-other'])
 
     def test_check_recovers_exact_nonempty_lists(self):
         self.take_parts(self.groups)

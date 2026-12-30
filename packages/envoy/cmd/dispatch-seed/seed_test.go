@@ -70,8 +70,8 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 }
 
 // seedEachAtOnce is seedAtOnce with the sizes of each database's seed given by the database's
-// index, which TestSeedAtASmallScale gives to seed one of its pair one comment and one ask at a
-// time (sizes.perItem).
+// index, which TestSeedAtASmallScale gives to seed one of its pair with the per-item windows and
+// asks (sizes.perItem).
 func seedEachAtOnce(t *testing.T, sizesOf func(index int) sizes, databases ...*store.Store) []*seedRun {
 	t.Helper()
 	runs := make([]*seedRun, len(databases))
@@ -116,11 +116,12 @@ const dropBeforeSearchTable = `
 // TestSeedAtASmallScale owns both databases until the checks finish, so the
 // seeds and the document service's cleanup do not share time with other tests
 // in this shard. The pair is seeded concurrently and compared before either
-// database is changed. The first is seeded as every other test seeds, each
-// step of a batch of comments or asks sent for the whole batch; the second one
-// comment and one ask at a time (sizes.perItem), so the comparison holds the
-// batched writes to the per-item ones they replace, by the stable columns of
-// every table the seed writes (checksums).
+// database is changed. The first is seeded as every other test seeds, the
+// windows of a batch of comments or messages and each step of a batch of asks
+// sent for the whole batch; the second writes those one item at a time
+// (sizes.perItem), so the comparison holds the batched writes to the per-item
+// ones they replace, by the stable columns of every table the seed writes
+// (checksums).
 func TestSeedAtASmallScale(t *testing.T) {
 	first, second := storetest.Open(t), storetest.Open(t)
 	runs := seedEachAtOnce(t, func(index int) sizes {
@@ -613,6 +614,42 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	if issues == 0 {
 		t.Fatal("the seed wrote no issue on the schema before the search table")
 	}
+}
+
+// TestSeedOnTheSchemaBeforeTheFileText seeds a database whose schema has the version form and no
+// file_text, the schema of a release between 20261222010748 and 20261224024523, which the
+// measurement protocol seeds with --no-migrate (Seed). The run reads the catalogue for the table
+// (seedRun.fileText), finds none, and writes each document's item of the search table. As
+// TestSeedOnTheSchemaBeforeTheSearchTable does, the test drops what 20261224024523 and the
+// migrations after it made of the file text from a database migrated to the head.
+//
+// Negative control: with the seed telling the search items worker's batch that the schema holds
+// file_text whatever it holds, the seed fails on the file_text the database does not hold.
+func TestSeedOnTheSchemaBeforeTheFileText(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		drop trigger artifact_versions_file_text on artifact_versions;
+		drop function artifact_versions_file_text();
+		drop table file_text_backlog_turn, file_text_search_owed, file_text;
+		drop function file_text_search_items_queue()`); err != nil {
+		t.Fatalf("drop what 20261224024523, 20261224024627 and 20261229151922 made: %v", err)
+	}
+	runs := seedAtOnce(t, oldSchemaScale, database)
+	if runs[0].fileText {
+		t.Fatal("the run found file_text in a schema that holds none")
+	}
+	var documents, items int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from document_search d join artifacts a on a.id = d.artifact_id and a.kind = 'doc' and a.project_key is not null),
+		       (select count(*) from search_items where kind = 'document')`).Scan(&documents, &items); err != nil {
+		t.Fatalf("count the seeded documents and their items: %v", err)
+	}
+	if documents == 0 || items != documents {
+		t.Errorf("the search table holds %d document items, want one for each of the %d seeded documents, and at least one", items, documents)
+	}
+	assertNoOwedWork(t, database, staleExcerptCounts)
 }
 
 func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
