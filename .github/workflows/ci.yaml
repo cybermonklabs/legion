@@ -91,7 +91,7 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft)
     runs-on: ubuntu-24.04
     cache-mode: read
-    timeout-minutes: 100
+    timeout-minutes: 240
     env:
       LEGION_PLAN_RESULT: ${{ needs.prepare-packages.result }}
       LEGION_PART_RESULT: ${{ needs.package-part.result }}
@@ -742,7 +742,7 @@ jobs:
 
       - name: Build and test
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
-        timeout-minutes: 60
+        timeout-minutes: 200
         env:
           BUILD_SERVICE: ${{ secrets.BUILD_SERVICE_TRIAL }}
         run: |
@@ -750,7 +750,7 @@ jobs:
           trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
-            PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
+            PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 11990
             bazel() { ci_bazel_run "$@"; }
           else
             mkdir -p "$BEP_DIR"
@@ -842,6 +842,12 @@ jobs:
             keep_going=1
           fi
           if [[ -n $collect_parts ]]; then phases=(); fi
+          control=//packages/daemon/internal/runtime/shellprefix:shellprefix_test
+          for run in seed:yes served:yes refused:no; do
+            ci_bazel_phase=cache-control bazel clean || echo "::warning::bazel clean ended with $? before the ${run%:*} cache control"
+            ci_bazel_phase=cache-control bazel test "${bazel_flags[@]}" "$control" --build_tests_only "--cache_test_results=${run#*:}" \
+              --build_event_json_file="$BEP_DIR/cache-control-${run%:*}.json" || echo "::warning::the ${run%:*} cache control ended with $?"
+          done
           result=0
           for phase in "${phases[@]}"; do
             status=0
@@ -859,7 +865,7 @@ jobs:
                 --build_event_json_file="$BEP_DIR/build.json" \
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
             else
-              bazel test "${bazel_flags[@]}" "$patterns" --jobs=64 --build_tests_only \
+              bazel test "${bazel_flags[@]}" "$patterns" --jobs=64 --build_tests_only --cache_test_results=no \
                 --test_tag_filters=-manual --test_size_filters="$test_sizes" --test_timeout=60,300,900,4200 \
                 --build_event_json_file="$BEP_DIR/bep.json" \
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
