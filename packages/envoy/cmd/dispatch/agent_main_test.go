@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -90,6 +93,26 @@ func TestTheAgentsModelsAskTheServerAgainAfterTheQuotaWait(t *testing.T) {
 			}
 			if reached := requests.Load() - before; reached != 0 || wire.grants.Load() != 2 {
 				t.Errorf("the model got %d requests after %d grant checks, want none after two", reached, wire.grants.Load())
+			}
+		})
+	}
+}
+
+func TestTheAgentBuildsItsModelsFromTheSettingsItsServerPassesIt(t *testing.T) {
+	t.Parallel()
+	for name, server := range map[string]map[string]string{
+		"an anthropic command bar": anthropicGroup(commandBarModel, nil),
+		"a stand-in command bar":   standInGroup(commandBarModel, "anthropic", nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			passed := map[string]string{}
+			for _, setting := range agentModelSettings(envGetter(server)) {
+				name, value, _ := strings.Cut(setting, "=")
+				passed[name] = value
+			}
+			if _, _, built := agentModels(envGetter(passed)); !built {
+				t.Errorf("the agent built no model from what its server passed it: %v", slices.Sorted(maps.Keys(passed)))
 			}
 		})
 	}
