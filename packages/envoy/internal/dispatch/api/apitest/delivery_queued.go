@@ -20,6 +20,7 @@ type FakeSession struct {
 	Capabilities []string
 	Stopped      bool
 	crashed      bool
+	DropsSends   bool
 	Hold         *SendHold
 }
 
@@ -61,6 +62,10 @@ func NewQueueingListener(t *testing.T, sessions map[string]FakeSession) *queuein
 	testcleanup.Add(t, server.Close)
 	listener.Url = server.URL
 	return listener
+}
+
+func (l *queueingListener) AddSession(id string, session FakeSession) {
+	l.sessions[id] = session
 }
 
 func LiveRow(id string, session FakeSession) map[string]any {
@@ -134,6 +139,9 @@ func (l *queueingListener) writeSend(t *testing.T, w http.ResponseWriter, r *htt
 	l.mu.Lock()
 	l.sends = append(l.sends, request)
 	l.mu.Unlock()
+	if session.DropsSends {
+		panic(http.ErrAbortHandler)
+	}
 	if session.Hold != nil {
 		session.Hold.once.Do(func() { close(session.Hold.Arrived) })
 		<-session.Hold.Release

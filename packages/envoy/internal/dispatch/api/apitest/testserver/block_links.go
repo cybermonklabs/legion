@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func UploadIssueDocument(t *testing.T, handler http.Handler, key, name, markdown string) model.Artifact {
+func UploadIssueDocument(t testing.TB, handler http.Handler, key, name, markdown string) model.Artifact {
 	t.Helper()
 	response := apitest.IssueDocumentUpload(t, handler, key, name, markdown)
 	if response.Code != http.StatusCreated {

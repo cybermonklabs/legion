@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -12,18 +13,35 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-const (
-	searchStepAsksAtCut = "asks_at_cut"
-	searchStepDisplay   = "display"
-)
-
 var SearchRecordStatuses = []string{core.SearchOutcomeOK, core.SearchOutcomeFailed, core.SearchOutcomeTimedOut, core.SearchOutcomeCanceled}
 
 var SearchRecordFallbackReasons = []string{
 	core.SearchFallbackNoEmbedder, core.SearchFallbackEmbedTimeout, core.SearchFallbackEmbedCancelled, core.SearchFallbackEmbedFailed, core.SearchFallbackMeaningTimeout,
 }
 
+const (
+	searchDegradedMeaningPartial = "meaning_partial"
+
+	searchCauseGraphMissing = "graph_missing"
+	searchCauseGraphCold    = "graph_cold"
+	searchCauseReachFailed  = "reach_failed"
+	searchCauseGraphHeld    = "graph_held"
+	searchCauseFilterBudget = "filter_budget"
+)
+
+var SearchRecordDegradedReasons = []string{
+	contracts.SearchDegradedEmbedderUnavailable, contracts.SearchDegradedMeaningTimeout,
+	contracts.SearchDegradedIndexesBuilding, searchDegradedMeaningPartial,
+}
+
+var SearchRecordDegradedCauses = []string{
+	searchCauseGraphMissing, searchCauseGraphCold, searchCauseReachFailed, searchCauseGraphHeld, searchCauseFilterBudget,
+	core.SearchCauseSlotsBusy, core.SearchFallbackEmbedTimeout, core.SearchFallbackEmbedCancelled, core.SearchFallbackEmbedFailed, core.SearchFallbackNoEmbedder,
+}
+
 const searchRecordFailuresMetric = "envoy_dispatch_search_record_failures_total"
+
+const searchDegradedMetric = "envoy_dispatch_search_degraded_total"
 
 func registerSearchRecordFailures(registry *metrics.Registry) *metrics.Counter {
 	if registry == nil {
@@ -31,6 +49,25 @@ func registerSearchRecordFailures(registry *metrics.Registry) *metrics.Counter {
 	}
 	return registry.NewCounter(searchRecordFailuresMetric,
 		"Search records that could not be stored; each search still answered as it would have")
+}
+
+func registerSearchDegraded(registry *metrics.Registry) *metrics.Counter {
+	if registry == nil {
+		return nil
+	}
+	counter := registry.NewCounter(searchDegradedMetric, "Search answers marked degraded, by the reason the answer names and its cause")
+	for _, mark := range [][2]string{
+		{contracts.SearchDegradedEmbedderUnavailable, core.SearchCauseSlotsBusy},
+		{contracts.SearchDegradedEmbedderUnavailable, core.SearchFallbackEmbedFailed},
+		{contracts.SearchDegradedEmbedderUnavailable, core.SearchFallbackEmbedTimeout},
+		{contracts.SearchDegradedEmbedderUnavailable, core.SearchFallbackEmbedCancelled},
+		{contracts.SearchDegradedEmbedderUnavailable, core.SearchFallbackNoEmbedder},
+		{contracts.SearchDegradedMeaningTimeout, ""},
+		{contracts.SearchDegradedIndexesBuilding, ""},
+	} {
+		counter.Declare(core.SearchDegradedLabels(mark[0], mark[1])...)
+	}
+	return counter
 }
 
 const searchRecordWriteNote = "Writes nothing itself. Each search the route serves stores its record, one insert into search_records, on the server's own context once the handler has written its answer (storeSearchRecord), whatever the credential, a read-only token's included. The record changes nothing the route answers."

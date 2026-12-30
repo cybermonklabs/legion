@@ -32,7 +32,11 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	t.Helper()
 	e := newGatedQueryEmbedder("sextant", nil)
 	statements := &apitest.BackendStatements{}
-	handler, database, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: e, Tracer: statements, Clock: clocktest.Held()})
+	handler, database, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		SearchTestOptions: apitest.SearchTestOptions{Embedder: e},
+		Tracer:            statements,
+		Clock:             clocktest.Held(),
+	})
 	testserver.EndSearchStatementsAt(t, srv, bound)
 	apitest.CreateInteractionIssue(t, handler, "WAITBOUND", "Sextant calibration", "The sextant drifts by a degree.")
 	testserver.AwaitBackgroundWrites(t, srv)
@@ -129,6 +133,18 @@ func requireWithinTheBound(t *testing.T, what string, seen []apitest.BackendStat
 	if limit := (bound.Microseconds()-read-wait)/1000 + 1; left > limit {
 		t.Errorf("%s: the page statement ran under a statement_timeout of %d ms after a %d ms read and a %d ms wait for the embedding, want at most %d ms, the %s bound less both",
 			what, left, read/1000, wait/1000, limit, bound)
+	}
+	const setting = "set local "
+	boundAt := -1
+	for at := countAt + 1; at < pageAt; at++ {
+		if seen[at].Pid == seen[pageAt].Pid && strings.Contains(seen[at].Sql, "set local statement_timeout = ") {
+			boundAt = at
+		}
+	}
+	for at := max(boundAt, countAt) + 1; at < pageAt; at++ {
+		if statement := strings.TrimSpace(seen[at].Sql); seen[at].Pid == seen[pageAt].Pid && !strings.HasPrefix(statement, setting) {
+			t.Errorf("%s: the page statement's statement_timeout was set before this statement of its transaction ran, so the page statement had its time as well:\n%.300s", what, statement)
+		}
 	}
 }
 

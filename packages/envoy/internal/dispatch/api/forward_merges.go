@@ -8,7 +8,9 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -30,9 +32,9 @@ type forwardMergesResponse struct {
 }
 
 func (s *server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
-	owner, repo, err := core.GithubRepoPath(r)
+	owner, repo, err := reponame.Path(r.PathValue("owner"), r.PathValue("repo"))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidRepository, "%v", err))
 		return
 	}
 	query := core.V2Query[forwardMergesQuery](r)
@@ -58,12 +60,12 @@ func (s *server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 	}
 	token, _, err = s.Deps.GitHub.RepositoryContentsToken(r.Context(), owner, repo)
 	if err != nil {
-		notRead("Dispatch could not obtain repository contents access: " + core.GitHubReason(err))
+		notRead("Dispatch could not obtain repository contents access: " + githubapp.Reason(err))
 		return
 	}
 	answer.Base, err = s.Deps.GitHub.Branch(r.Context(), token, owner, repo, query.Base)
 	if err != nil {
-		notRead("Dispatch could not resolve the base branch: " + core.GitHubReason(err))
+		notRead("Dispatch could not resolve the base branch: " + githubapp.Reason(err))
 		return
 	}
 	pair := conflicts.ForwardMergePair{From: query.From, To: query.To}
@@ -94,7 +96,7 @@ func (s *server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 }
 
 func forwardMergeWorkerReason(reason string) string {
-	head, cut := text.HeadBytes(reason, core.GitHubReasonBytes)
+	head, cut := text.HeadBytes(reason, githubapp.ReasonBytes)
 	if !cut {
 		return reason
 	}

@@ -28,7 +28,7 @@ func RemovedDocument(t *testing.T, handler http.Handler, artifactID string) {
 	}
 }
 
-func MarkDeleted(t *testing.T, database *store.Store, artifactID string, deleteCount int) {
+func MarkDeleted(t testing.TB, database *store.Store, artifactID string, deleteCount int) {
 	t.Helper()
 	markHistory(t, database, artifactID, "artifact.removed", `mark as (
 		insert into artifact_deletions as d (artifact_id, deleted_at, deleted_by, delete_count)
@@ -46,7 +46,7 @@ func UnmarkDeleted(t *testing.T, database *store.Store, artifactID string) {
 		returning d.artifact_id)`, 0)
 }
 
-func markHistory(t *testing.T, database *store.Store, artifactID, eventType, mark string, count int) {
+func markHistory(t testing.TB, database *store.Store, artifactID, eventType, mark string, count int) {
 	t.Helper()
 	var marked string
 	var events int

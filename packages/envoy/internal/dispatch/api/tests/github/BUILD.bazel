@@ -39,6 +39,7 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -51,6 +52,7 @@ go_test(
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/identity",

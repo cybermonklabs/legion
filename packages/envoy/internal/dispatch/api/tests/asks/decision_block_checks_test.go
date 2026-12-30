@@ -33,7 +33,6 @@ func TestDecisionBlockCheckAnswersTheEditsNewBlock(t *testing.T) {
 	target := apitest.CreateSearchIssue(t, handler, "DBLK", "Dashboard ledger for zymurgy batches", "")
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := testserver.CreateAdviceIssue(t, handler, "DBLK", "Quarterly planning", &spec)
-	testserver.RefreshTermStats(t, database, "DBLK")
 
 	const question = "Should zymurgy ledger totals round down?"
 	checks, present := apitest.DecisionBlockChecksOf(t, apitest.EditDocument(t, handler, issue.PrimaryArtifactID,
@@ -80,7 +79,6 @@ func TestDecisionBlockChecksPastFiveAreNotMade(t *testing.T) {
 	apitest.CreateSearchIssue(t, handler, "SIX", "Dashboard ledger for zymurgy batches", "")
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := testserver.CreateAdviceIssue(t, handler, "SIX", "Six decisions", &spec)
-	testserver.RefreshTermStats(t, database, "SIX")
 
 	var markdown []string
 	for index := range 6 {
@@ -126,20 +124,19 @@ func TestDecisionBlockChecksPastFiveAreNotMade(t *testing.T) {
 
 func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held(), Settle: apitest.PastTheRun})
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held(), Settle: apitest.PastTheRun})
 	apitest.CreateSuggestionProject(t, handler, "GATE")
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := testserver.CreateAdviceIssue(t, handler, "GATE", "Gated edits", &spec)
-	testserver.AwaitTermStatsRefresh(t, served, "GATE")
-	testserver.RefreshTermStats(t, database, "GATE")
+	apitest.DrainSearchItems(t, context.Background(), database)
 
 	lockTx, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin lock tx: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
+	if _, err := lockTx.Exec(context.Background(), "lock table search_items in access exclusive mode"); err != nil {
+		t.Fatalf("lock search_items: %v", err)
 	}
 
 	const question = "Which zymurgy deployment window?"
@@ -194,7 +191,6 @@ func TestDecisionBlockCheckOnAProjectDocumentLeavesTheDocumentOut(t *testing.T) 
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}](t, upload).Artifact.ID
-	testserver.RefreshTermStats(t, database, "PDBL")
 
 	checks, present := apitest.DecisionBlockChecksOf(t, apitest.EditDocument(t, handler, document,
 		apitest.InsertAtEnd(":::ask{#rounding}\nShould zymurgy ledger totals round down?\n:::")))
@@ -247,7 +243,6 @@ func TestDecisionBlockChecksEachReadTheirAskStatesAndRecord(t *testing.T) {
 	}
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := testserver.CreateAdviceIssue(t, handler, "RACE", "Fleet decisions", &spec)
-	testserver.RefreshTermStats(t, database, "RACE")
 
 	var markdown []string
 	for _, block := range blocks {

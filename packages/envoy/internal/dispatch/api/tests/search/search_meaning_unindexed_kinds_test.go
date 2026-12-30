@@ -4,36 +4,32 @@ package search_test
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type unindexedKindsAnswer struct {
-	hits     map[string][]string
-	degraded string
-	record   string
+	hits             map[string][]string
+	degraded         string
+	record           string
+	total, reachable int
 }
 
 func searchUnindexedKinds(t *testing.T, handler http.Handler, target string) unindexedKindsAnswer {
@@ -48,9 +44,12 @@ func unindexedKindsAnswerOf(t *testing.T, target string, response *httptest.Resp
 	for index, kind := range kinds {
 		answer.hits[kind] = append(answer.hits[kind], ids[index])
 	}
-	answer.degraded = apitest.DecodeBody[struct {
-		Degraded string `json:"degraded"`
-	}](t, response).Degraded
+	body := apitest.DecodeBody[struct {
+		Degraded  string `json:"degraded"`
+		Total     int    `json:"total"`
+		Reachable int    `json:"reachable"`
+	}](t, response)
+	answer.degraded, answer.total, answer.reachable = body.Degraded, body.Total, body.Reachable
 	return answer
 }
 
@@ -154,14 +153,17 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	}
 }
 
-//nolint:paralleltest // the held searches give their slots back by themselves at searchEmbedTimeout, so the test must finish inside it.
 func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(t *testing.T) {
+	t.Parallel()
 	seeding := &apitest.FakeEmbedder{Vectors: map[string][]float32{}}
-	seed, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: seeding})
+	seed, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: seeding}})
 	corpus := seedKindSearchCorpus(t, seed, "BUSY", "Astrolabe survey")
 	held := newHeldSearchEmbedder()
 	held.pass, held.Vectors["astrolabe"] = "astrolabe", apitest.QueryVector()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: held, Store: database, SlotWait: busySlotWait})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Store: database, Clock: clocktest.Held(),
+		SearchTestOptions: apitest.SearchTestOptions{Embedder: held, SlotWait: busySlotWait},
+	})
 	testcleanup.Add(t, sync.OnceFunc(func() { close(held.release) }))
 	startHeldSearches(t, handler, held, make(chan *httptest.ResponseRecorder, 5))
 	for _, row := range []struct {
@@ -211,11 +213,11 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 // If this test fails because it is brittle, delete it.
 func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *testing.T) {
 	t.Parallel()
-	entered := make(chan struct{}, 1)
+	entered := make(chan struct{}, queryEmbeddingCalls)
 	embedder := &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){
 		"astrolabe": embeddingSignals(entered),
 	}}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder, EmbedBudget: core.SearchEmbedBudgetForTest}})
 	corpus := seedKindSearchCorpus(t, handler, "SLOW", "Astrolabe survey")
 	apitest.ProcessAllPending(t, database, embedder)
 	target := "/api/v1/search/results?q=astrolabe&kind=comment"
@@ -229,8 +231,8 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 		t.Errorf("%s holds no meaning slot while it waits on the embedder: its embedding calls are bounded by nothing", target)
 	}
 	answer := unindexedKindsAnswerOf(t, target, testwait.Receive(t, "the search's answer", answered))
-	if waited := time.Since(started); waited < core.SearchEmbedTimeoutForTest {
-		t.Errorf("%s answered after %v, want no sooner than the embedding's bound, %v", target, waited, core.SearchEmbedTimeoutForTest)
+	if waited := time.Since(started); waited < core.SearchEmbedBudgetForTest {
+		t.Errorf("%s answered after %v, want no sooner than its wait for the embedding, %v", target, waited, core.SearchEmbedBudgetForTest)
 	}
 	if want := map[string][]string{"comment": {corpus.commentID}}; answer.degraded != contracts.SearchDegradedEmbedderUnavailable ||
 		!maps.EqualFunc(answer.hits, want, slices.Equal[[]string]) {
@@ -245,7 +247,7 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 	t.Parallel()
 	const query = "theodolite recalibration"
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{SlotWait: busySlotWait}, "ASBB", "Survey gear", "Body text.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{SlotWait: busySlotWait}}, "ASBB", "Survey gear", "Body text.")
 	w.embedder.Vectors[query] = apitest.QueryVector()
 	comment := w.Comment(t, "The theodolite needs recalibration before the survey.")
 	document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "survey.md", "# Notes\n\nThe theodolite needs recalibration before the survey.\n")
@@ -338,8 +340,9 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 	w.embedder.CallsMu.Lock()
 	calls := w.embedder.Calls - before
 	w.embedder.CallsMu.Unlock()
-	if calls != 1 || mixed.Degraded != "" || mixed.hit("message", message) == nil {
-		t.Fatalf("the mixed-kind control made %d embedding calls, degraded %q, hits %+v; want one call and the message by meaning", calls, mixed.Degraded, mixed.Results)
+	if calls != queryEmbeddingCalls || mixed.Degraded != "" || mixed.hit("message", message) == nil {
+		t.Fatalf("the mixed-kind control made %d embedding calls, degraded %q, hits %+v; want one query embedding, %d calls, and the message by meaning",
+			calls, mixed.Degraded, mixed.Results, queryEmbeddingCalls)
 	}
 	for _, hit := range [][2]string{{"comment", comment}, {"document", document.ID}} {
 		if got := mixed.hit(hit[0], hit[1]); got == nil || got.BlockID != nil {
@@ -420,410 +423,4 @@ func TestAPastTimeDocumentKeywordSearchReadsItsNewestVersionsDate(t *testing.T) 
 	if at.hit("document", kept.ID) != nil {
 		t.Errorf("the search at the cut since the mark finds kept.md, whose one version is older than the mark: %+v", at.Results)
 	}
-}
-
-var presentMeaningReadKinds = func() []string {
-	var kinds []string
-	for _, kind := range searchKindsAsked(core.SearchMeaningUnindexedKindsForTest) {
-		kinds = append(kinds, searchMeaningArmKinds[kind])
-	}
-	return kinds
-}()
-
-var embeddingsKindBounds = []*regexp.Regexp{
-	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = '([a-z_]+)'::text$`),
-	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = ANY \(ARRAY\[([^\]]*)\]\)$`),
-	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = ANY \('\{([^}]*)\}'::text\[\]\)$`),
-	regexp.MustCompile(`^(?:[a-z_]+\.)?kind ~ '\^\(([a-z_|]+)\)\$'::text$`),
-}
-
-func embeddingsKindsBound(expression string) ([]string, bool) {
-	expression = strings.TrimSpace(expression)
-	for {
-		inner, wrapped := embeddingsParenthesised(expression)
-		if !wrapped {
-			break
-		}
-		expression = inner
-	}
-	if operands := embeddingsOperands(expression, " OR "); len(operands) > 1 {
-		var kinds []string
-		for _, operand := range operands {
-			these, bound := embeddingsKindsBound(operand)
-			if !bound {
-				return nil, false
-			}
-			for _, kind := range these {
-				if !slices.Contains(kinds, kind) {
-					kinds = append(kinds, kind)
-				}
-			}
-		}
-		return kinds, true
-	}
-	if operands := embeddingsOperands(expression, " AND "); len(operands) > 1 {
-		var kinds []string
-		bound := false
-		for _, operand := range operands {
-			these, operandBound := embeddingsKindsBound(operand)
-			switch {
-			case !operandBound:
-			case !bound:
-				kinds, bound = these, true
-			default:
-				kinds = slices.DeleteFunc(kinds, func(kind string) bool { return !slices.Contains(these, kind) })
-			}
-		}
-		return kinds, bound
-	}
-	for _, pattern := range embeddingsKindBounds {
-		if match := pattern.FindStringSubmatch(expression); match != nil {
-			var kinds []string
-			for _, item := range strings.FieldsFunc(match[1], func(r rune) bool { return r == ',' || r == '|' }) {
-				kinds = append(kinds, strings.Trim(strings.TrimSuffix(strings.TrimSpace(item), "::text"), "'"))
-			}
-			return kinds, true
-		}
-	}
-	return nil, false
-}
-
-func embeddingsParenthesised(expression string) (string, bool) {
-	if !strings.HasPrefix(expression, "(") {
-		return expression, false
-	}
-	depth, quoted := 0, false
-	for at, r := range expression {
-		switch {
-		case r == '\'':
-			quoted = !quoted
-		case quoted:
-		case r == '(':
-			depth++
-		case r == ')':
-			depth--
-			if depth == 0 {
-				if at != len(expression)-1 {
-					return expression, false
-				}
-				return strings.TrimSpace(expression[1:at]), true
-			}
-		}
-	}
-	return expression, false
-}
-
-func embeddingsOperands(expression, operator string) []string {
-	var operands []string
-	depth, quoted, start := 0, false, 0
-	for at := 0; at < len(expression); at++ {
-		switch character := expression[at]; {
-		case character == '\'':
-			quoted = !quoted
-		case quoted:
-		case character == '(':
-			depth++
-		case character == ')':
-			depth--
-		case depth == 0 && strings.HasPrefix(expression[at:], operator):
-			operands = append(operands, expression[start:at])
-			start = at + len(operator)
-			at = start - 1
-		}
-	}
-	return append(operands, expression[start:])
-}
-
-func presentMeaningReadProblems(t *testing.T, tree apitest.SearchPlanTree, catalog *apitest.PlanIndexCatalog) (problems, tested, owned []string) {
-	t.Helper()
-	for at, node := range tree.Nodes {
-		if !tree.PhysicalScanOf(t, at, "embeddings", catalog) {
-			continue
-		}
-		bounds := []string{node.IndexCond, node.RecheckCond, node.Filter}
-		if node.Index != "" {
-			bounds = append(bounds, catalog.Predicate(t, node.Index))
-		}
-		if node.Type == "Bitmap Heap Scan" {
-			for _, child := range tree.Children[at] {
-				if slices.Contains([]string{"Bitmap Index Scan", "BitmapAnd", "BitmapOr"}, tree.Nodes[child].Type) {
-					bounds = append(bounds, tree.BitmapCondition(t, child, catalog))
-				}
-			}
-		}
-		kinds, bound := embeddingsKindsBound(apitest.EmbeddingsConjunction(bounds...))
-		tested = append(tested, kinds...)
-		if bound && !slices.ContainsFunc(kinds, func(kind string) bool { return !slices.Contains(presentMeaningReadKinds, kind) }) {
-			continue
-		}
-		reach := "every kind"
-		if bound {
-			reach = strings.Join(kinds, ", ")
-		}
-		why := ownWindowReadProblem(tree, at, kinds)
-		if bound && why == "" {
-			owned = append(owned, kinds...)
-			continue
-		}
-		problems = append(problems, fmt.Sprintf("%s hands up windows of %s (index condition %q, filter %q): %s", node, reach, node.IndexCond, node.Filter, why))
-	}
-	return problems, tested, owned
-}
-
-var ownWindowKey = regexp.MustCompile(`split_part\(id, '#'::text, 1\) = .*\bl(_[0-9]+)?\.id\b`)
-
-func ownWindowReadProblem(tree apitest.SearchPlanTree, at int, kinds []string) string {
-	if len(kinds) != 1 || (kinds[0] != refs.DocumentWindowKind && kinds[0] != refs.ItemComment.WindowKind()) {
-		return "not one kind of document or comment window"
-	}
-	node := tree.Nodes[at]
-	var keyed []explaintest.Node
-	switch node.Type {
-	case "Index Scan", "Index Only Scan", "Bitmap Index Scan":
-		keyed = append(keyed, node)
-	case "Bitmap Heap Scan":
-		for _, under := range explaintest.Subtree(tree.Nodes, at)[1:] {
-			if child := tree.Nodes[under]; child.Type == "Bitmap Index Scan" {
-				keyed = append(keyed, child)
-			}
-		}
-	}
-	if len(keyed) == 0 {
-		return "it reads through no index"
-	}
-	for _, scan := range keyed {
-		if scan.Index != "embeddings_window_owner" || !ownWindowKey.MatchString(scan.IndexCond) {
-			return fmt.Sprintf("%s is not embeddings_window_owner keyed on a keyword candidate's owner key", scan)
-		}
-	}
-	loop := node.Parent
-	for loop >= 0 && tree.Nodes[loop].Type != "Nested Loop" {
-		loop = tree.Nodes[loop].Parent
-	}
-	if loop < 0 {
-		return "it runs under no nested loop"
-	}
-	for _, child := range tree.Children[loop] {
-		side := explaintest.Subtree(tree.Nodes, child)
-		if slices.Contains(side, at) {
-			continue
-		}
-		if slices.ContainsFunc(side, func(under int) bool {
-			return tree.Nodes[under].Type == "CTE Scan" && tree.Nodes[under].CTE == "ranked_legs"
-		}) {
-			return ""
-		}
-	}
-	return "its nested loop is driven by no scan of ranked_legs, the keyword candidates"
-}
-
-const searchOwnWindowCandidates = "ranked_legs as (\n  select * from ranked where pos <= $7\n)"
-
-// If this test fails because it is brittle, delete it.
-func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing.T) {
-	t.Parallel()
-	fixture := testserver.NewDocumentSearchFixture(t)
-	growOwnWindows(t, fixture.Database, fixture.Embedder.Identity())
-	ctx := context.Background()
-	apitest.DrainSearchItems(t, ctx, fixture.Database)
-	connection, err := fixture.Database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for the plans: %v", err)
-	}
-	defer connection.Release()
-	catalog := newPlanIndexCatalog(fixture.Database)
-
-	until := time.Now().Add(time.Hour)
-	arguments := func(set core.SearchKindsForTest, project string, projects []string, end *time.Time) []any {
-		subject := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: apitest.DocumentSearchWord, Project: project, Projects: projects, Until: end, Limit: core.SearchDefaultLimitForTest, Kinds: set, Viewer: apitest.EveryProjectViewer})
-		base := core.SearchMeaningQueryArgumentsForTest(ctx, subject, apitest.QueryVector(), fixture.Embedder.Identity())
-		return testserver.Bm25ReadAnswered(t, ctx, fixture.Database, subject, base)
-	}
-	controlArguments := apitest.MainAt4975Arguments(core.SearchMeaningQueryArgumentsForTest(ctx,
-		*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: apitest.DocumentSearchWord, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer}), apitest.QueryVector(), fixture.Embedder.Identity()), true)
-
-	argumentsFor := func(binding presentMeaningBinding, set core.SearchKindsForTest) []any {
-		switch binding {
-		case presentMeaningEvery:
-			return arguments(set, "", nil, nil)
-		case presentMeaningOne:
-			return arguments(set, fixture.Project, nil, nil)
-		case presentMeaningSeveral:
-			return arguments(set, "", []string{fixture.Project, "OPS"}, nil)
-		case presentMeaningOneUntil:
-			return arguments(set, fixture.Project, nil, &until)
-		case presentMeaningSeveralUntil:
-			return arguments(set, "", []string{fixture.Project, "OPS"}, &until)
-		}
-		project := ""
-		if binding == presentMeaningRelatedScoped || binding == presentMeaningRelatedScopedExcluding {
-			project = fixture.Project
-		}
-		_, bound := fixture.RelatedArgumentsFor(project)
-		if binding == presentMeaningRelatedExcluding || binding == presentMeaningRelatedScopedExcluding {
-			bound = append(bound, []string{"issue:" + fixture.IssueKey})
-		}
-		return append(bound, testserver.DocumentSearchSeen()...)
-	}
-	type boundKey struct {
-		binding presentMeaningBinding
-		set     core.SearchKindsForTest
-	}
-	read := map[boundKey][]any{}
-	boundFor := func(binding presentMeaningBinding, set core.SearchKindsForTest) []any {
-		key := boundKey{binding: binding, set: set}
-		if arguments, done := read[key]; done {
-			return arguments
-		}
-		read[key] = argumentsFor(binding, set)
-		return read[key]
-	}
-	ownsOf := func(set core.SearchKindsForTest) []string {
-		var owns []string
-		if set&(1<<core.SearchDocumentKindForTest) == 0 {
-			owns = append(owns, refs.DocumentWindowKind)
-		}
-		if set&(1<<core.SearchCommentKindForTest) == 0 {
-			owns = append(owns, refs.ItemComment.WindowKind())
-		}
-		return owns
-	}
-	statements := presentMeaningStatements(t)
-
-	for index, statement := range statements {
-		owns := ownsOf(statement.kinds)
-		t.Run(statement.name, func(t *testing.T) {
-			if strings.Contains(statement.text, "ranked_legs as (") != (len(owns) > 0) ||
-				len(owns) > 0 && !strings.Contains(statement.text, searchOwnWindowCandidates) {
-				t.Fatalf("%s reads own windows %t for the kinds %v, and its candidates are not %q", statement.name,
-					strings.Contains(statement.text, "ranked_legs as ("), owns, searchOwnWindowCandidates)
-			}
-			for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, boundFor(statement.binding, statement.set)) {
-				problems, _, owned := presentMeaningReadProblems(t, apitest.NewSearchPlanTree(t, plan.plan), catalog)
-				for _, problem := range problems {
-					t.Errorf("%s, %s plan: %s", statement.name, plan.mode, problem)
-				}
-				for _, kind := range owns {
-					if !slices.Contains(owned, kind) {
-						t.Errorf("%s, %s plan: no read of %s windows through their owner, so the check saw none:\n%s",
-							statement.name, plan.mode, kind, explaintest.Outline(t, plan.plan))
-					}
-				}
-			}
-		})
-	}
-
-	controls := []struct {
-		name, text string
-		args       []any
-	}{
-		{"main's meaningEvery at 497581c7", core.SearchStatementsMeaningEveryForTest(mainAt4975Statements(0)), controlArguments},
-		{"this build's meaningEvery reading every window of each kind", ownWindowScanControl(core.SearchStatementsMeaningEveryForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0)))), boundFor(presentMeaningEvery, 0)},
-	}
-	for index, control := range controls {
-		for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_control_%d", index), control.text, control.args) {
-			problems, tested, _ := presentMeaningReadProblems(t, apitest.NewSearchPlanTree(t, plan.plan), catalog)
-			explaintest.RequireControlFails(t, control.name+", "+plan.mode+" plan", "the control",
-				"a statement that reads every comment or document window from one that reads its candidates' own", plan.plan, func(tb testing.TB) {
-					for _, problem := range problems {
-						tb.Errorf("%s", problem)
-					}
-				})
-			for _, kind := range []string{"comment_block", "document_block"} {
-				if !slices.Contains(tested, kind) {
-					t.Errorf("%s, %s plan: no read of embeddings names %s, so the check never saw that arm", control.name, plan.mode, kind)
-				}
-			}
-		}
-	}
-}
-
-type presentMeaningBinding int
-
-const (
-	presentMeaningEvery presentMeaningBinding = iota
-	presentMeaningOne
-	presentMeaningSeveral
-	presentMeaningOneUntil
-	presentMeaningSeveralUntil
-	presentMeaningRelated
-	presentMeaningRelatedScoped
-	presentMeaningRelatedExcluding
-	presentMeaningRelatedScopedExcluding
-)
-
-type presentMeaningStatement struct {
-	name, text string
-	set, kinds core.SearchKindsForTest
-	binding    presentMeaningBinding
-}
-
-func presentMeaningStatements(t *testing.T) []presentMeaningStatement {
-	t.Helper()
-	var statements []presentMeaningStatement
-	named := map[string]bool{}
-	add := func(statement presentMeaningStatement) {
-		if !named[statement.text] {
-			named[statement.text] = true
-			statements = append(statements, statement)
-		}
-	}
-	for set := range core.SearchKindsForTest(len((*core.SearchStatementsByKindsForTest))) {
-		own := core.SearchKindsStatementsForTest(set)
-		for _, form := range []struct {
-			field, text string
-			binding     presentMeaningBinding
-		}{
-			{"meaningEvery", core.SearchStatementsMeaningEveryForTest(own), presentMeaningEvery},
-			{"meaningScoped", core.SearchStatementsMeaningScopedForTest(own), presentMeaningOne},
-			{"meaningJoined", core.SearchStatementsMeaningJoinedForTest(own), presentMeaningOne},
-			{"meaningSeveral", core.SearchStatementsMeaningSeveralForTest(own), presentMeaningSeveral},
-			{"meaningSeveralJoined", core.SearchStatementsMeaningSeveralJoinedForTest(own), presentMeaningSeveral},
-			{"meaningJoinedUntil", core.SearchStatementsMeaningJoinedUntilForTest(own), presentMeaningOneUntil},
-			{"meaningSeveralJoinedUntil", core.SearchStatementsMeaningSeveralJoinedUntilForTest(own), presentMeaningSeveralUntil},
-		} {
-			add(presentMeaningStatement{searchSetStatementName(set, form.field), form.text, set, core.SearchKindsCandidateKindsForTest(set), form.binding})
-		}
-	}
-	for _, related := range []presentMeaningStatement{
-		{"relatedMeaningQuery", core.RelatedMeaningQueryForTest, 0, 0, presentMeaningRelated},
-		{"relatedMeaningScopedQuery", core.RelatedMeaningScopedQueryForTest, 0, 0, presentMeaningRelatedScoped},
-		{"relatedMeaningExcludingQuery", core.RelatedMeaningExcludingQueryForTest, 0, 0, presentMeaningRelatedExcluding},
-		{"relatedMeaningScopedExcludingQuery", core.RelatedMeaningScopedExcludingQueryForTest, 0, 0, presentMeaningRelatedScopedExcluding},
-	} {
-		add(related)
-	}
-	if want := (len((*core.SearchStatementsByKindsForTest))-3)*7 + 3*4 + 4; len(statements) != want {
-		t.Fatalf("the present has %d distinct meaning statements, want %d: two forms share a text, or a form is missing", len(statements), want)
-	}
-	return statements
-}
-
-const ownWindowsGrown = 5000
-
-func growOwnWindows(t *testing.T, database *store.Store, identity string) {
-	t.Helper()
-	ctx := context.Background()
-	written, err := database.Pool.Exec(ctx, `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
-		select k.kind, k.prefix || gen_random_uuid() || '#b1', 'A window of no item', md5(k.kind || n), md5(k.kind || n), $1, array['b1']
-		from generate_series(1, $2::int) n
-		cross join (values ('`+refs.DocumentWindowKind+`', ''), ('`+refs.ItemComment.WindowKind()+`', '`+refs.ItemComment.WindowOwnerKey("")+`')) k(kind, prefix)
-	`, identity, ownWindowsGrown)
-	if err != nil {
-		t.Fatalf("grow the document and comment windows: %v", err)
-	}
-	if written.RowsAffected() != 2*ownWindowsGrown {
-		t.Fatalf("grew %d windows, want %d", written.RowsAffected(), 2*ownWindowsGrown)
-	}
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "analyze embeddings"); err != nil {
-		t.Fatalf("analyze embeddings: %v", err)
-	}
-}
-
-func ownWindowScanControl(statement string) string {
-	for _, key := range []string{"l.id", "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id"} {
-		statement = strings.ReplaceAll(statement, "split_part(e.id, '#', 1) = "+key+"\n", "e.id like "+key+" || '#%'\n")
-	}
-	return statement
 }

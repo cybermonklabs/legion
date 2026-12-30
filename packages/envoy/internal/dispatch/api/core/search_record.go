@@ -12,9 +12,10 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
-
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -33,6 +34,8 @@ const (
 	searchStepStatement       = "statement"
 	searchStepKeywordFallback = "keyword_fallback"
 	searchStepPostMarks       = "post_marks"
+	searchStepAsksAtCut       = "asks_at_cut"
+	searchStepDisplay         = "display"
 )
 
 const (
@@ -50,19 +53,50 @@ const (
 	SearchFallbackMeaningTimeout = contracts.SearchDegradedMeaningTimeout
 )
 
+const (
+	SearchCauseSlotsBusy = "slots_busy"
+)
+
 const searchRecordProjectKeys = 10
 
 const SearchRecordStoreTimeout = 30 * time.Second
 
 const searchRecordFailureMessage = "dispatch: a search's record could not be stored; the search answered as it would have"
 
+func SearchDegradedLabels(reason, cause string) [][2]string {
+	return [][2]string{{"reason", reason}, {"cause", cause}}
+}
+
 var errSearchWithoutOrigin = errors.New("dispatch search: the search names no origin (searchorigin.Origin's zero value), so it runs nothing and stores no record")
 
 type SearchStep struct {
-	Name    string `json:"name"`
-	US      int64  `json:"us"`
-	Outcome string `json:"outcome"`
-	Path    string `json:"path,omitempty"`
+	Name    string            `json:"name"`
+	US      int64             `json:"us"`
+	Outcome string            `json:"outcome"`
+	Path    string            `json:"path,omitempty"`
+	Calls   []searchEmbedCall `json:"calls,omitempty"`
+}
+
+type searchEmbedCall struct {
+	Deployment   string            `json:"deployment"`
+	US           int64             `json:"us"`
+	Outcome      string            `json:"outcome" enum:"ok,failed,canceled,timed_out"`
+	Taken        bool              `json:"taken"`
+	IdleUS       *int64            `json:"idle_us"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	OtherHeaders []string          `json:"other_headers,omitempty"`
+}
+
+func searchEmbedCallsOf(calls []embed.Call) []searchEmbedCall {
+	listed := make([]searchEmbedCall, len(calls))
+	for index, call := range calls {
+		listed[index] = searchEmbedCall{Deployment: call.Deployment, US: call.Duration.Microseconds(), Outcome: call.Outcome,
+			Taken: call.Taken, Headers: call.Headers, OtherHeaders: call.OtherHeaders}
+		if call.Idle != nil {
+			listed[index].IdleUS = new(call.Idle.Microseconds())
+		}
+	}
+	return listed
 }
 
 type SearchRecordFilters struct {
@@ -100,29 +134,31 @@ func searchRecordFiltersOf(parameters SearchParameters) SearchRecordFilters {
 }
 
 type SearchTrace struct {
-	id           string
-	Started      time.Time `json:"-" dispatch:"private"`
-	origin       searchorigin.Origin
-	words        string
-	wordsCut     bool
-	filters      SearchRecordFilters
-	keywordsOnly bool
-	limit        int
-	offset       int
-	steps        []SearchStep
-	statement    searchStepClock
-	shape        string
-	fallback     string
-	embedder     string
-	textVersion  int
-	embedUS      *int64
-	resultKinds  []string
-	resultIDs    []string
-	total        *int
-	broadened    bool
-	status       string
-	TotalUS      int64 `json:"-" dispatch:"private"`
-	HttpStatus   *int  `json:"-" dispatch:"private"`
+	id                      string
+	Started                 time.Time `json:"-" dispatch:"private"`
+	origin                  searchorigin.Origin
+	words                   string
+	wordsCut                bool
+	filters                 SearchRecordFilters
+	keywordsOnly            bool
+	limit                   int
+	offset                  int
+	steps                   []SearchStep
+	statement               searchStepClock
+	shape                   string
+	fallback                string
+	degraded, degradedCause string
+	ownLine                 bool
+	embedder                string
+	textVersion             int
+	embedUS                 *int64
+	resultKinds             []string
+	resultIDs               []string
+	total                   *int
+	broadened               bool
+	status                  string
+	TotalUS                 int64 `json:"-" dispatch:"private"`
+	HttpStatus              *int  `json:"-" dispatch:"private"`
 }
 
 func NewSearchTrace() *SearchTrace {
@@ -156,6 +192,7 @@ func (t *SearchTrace) take(origin searchorigin.Origin, parameters SearchParamete
 	t.words, t.wordsCut = searchRecordWords(parameters.Text)
 	t.filters = searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.KeywordsOnly, parameters.Limit, parameters.Offset
+	t.ownLine = parameters.LogKey != ""
 }
 
 func searchRecordWords(written string) (words string, cut bool) {
@@ -168,7 +205,7 @@ type searchStepClock struct {
 	started time.Time
 }
 
-func (t *SearchTrace) Start(name string) searchStepClock {
+func (t *SearchTrace) start(name string) searchStepClock {
 	return searchStepClock{trace: t, name: name, started: time.Now()}
 }
 
@@ -180,13 +217,13 @@ func (c searchStepClock) end(outcome string) int64 {
 	return us
 }
 
-func (c searchStepClock) EndWith(ctx context.Context, err error) {
+func (c searchStepClock) endWith(ctx context.Context, err error) {
 	c.end(searchOutcome(ctx, err))
 }
 
 func (t *SearchTrace) startStatement(name string) {
 	if t != nil {
-		t.statement = t.Start(name)
+		t.statement = t.start(name)
 	}
 }
 
@@ -194,7 +231,7 @@ func (t *SearchTrace) startBM25() searchStepClock {
 	if t == nil || t.statement.trace == nil {
 		return searchStepClock{}
 	}
-	return t.Start(searchStepBM25Read)
+	return t.start(searchStepBM25Read)
 }
 
 func (c searchStepClock) finishBM25(ctx context.Context, err error, path string) {
@@ -218,21 +255,24 @@ func (t *SearchTrace) outsideStatement(us int64) {
 
 func (t *SearchTrace) endStatement(ctx context.Context, err error) {
 	if t != nil && t.statement.trace != nil {
-		t.statement.EndWith(ctx, err)
+		t.statement.endWith(ctx, err)
 		t.statement = searchStepClock{}
 	}
 }
 
-func (t *SearchTrace) handOffStatement(outcome, next string) searchStepClock {
-	if t != nil && t.statement.trace != nil {
-		t.statement.end(outcome)
-		t.statement = searchStepClock{}
+func (c searchStepClock) endEmbedding(reason string, calls *embed.CallLog) {
+	us := c.end(embeddingOutcome(reason))
+	if c.trace != nil {
+		c.trace.steps[len(c.trace.steps)-1].Calls = searchEmbedCallsOf(calls.Calls())
 	}
-	return t.Start(next)
+	c.trace.noteEmbedding(us, reason)
 }
 
-func (c searchStepClock) endEmbedding(reason string) {
-	c.trace.noteEmbedding(c.end(embeddingOutcome(reason)), reason)
+func (t *SearchTrace) embedCalls() *embed.CallLog {
+	if t == nil {
+		return nil
+	}
+	return new(embed.CallLog)
 }
 
 func (t *SearchTrace) noteEmbedding(us int64, reason string) {
@@ -261,11 +301,12 @@ func (t *SearchTrace) reserveEmbedding() int {
 	return len(t.steps) - 1
 }
 
-func (t *SearchTrace) fillEmbedding(at int, us int64, reason string) {
+func (t *SearchTrace) fillEmbedding(at int, us int64, reason string, calls *embed.CallLog) {
 	if t == nil || at < 0 {
 		return
 	}
-	t.steps[at] = SearchStep{Name: searchStepEmbed, US: us, Outcome: embeddingOutcome(reason)}
+	t.steps[at] = SearchStep{Name: searchStepEmbed, US: us, Outcome: embeddingOutcome(reason),
+		Calls: searchEmbedCallsOf(calls.Calls())}
 }
 
 func (t *SearchTrace) noteShape(shape string) {
@@ -292,6 +333,18 @@ func (t *SearchTrace) noteMeaningTimeout() {
 	}
 }
 
+func (t *SearchTrace) degradedCauseOf(reason string) string {
+	switch {
+	case reason != contracts.SearchDegradedEmbedderUnavailable:
+		return ""
+	case t.fallback == SearchFallbackNoEmbedder || t.fallback == SearchFallbackEmbedTimeout ||
+		t.fallback == SearchFallbackEmbedCancelled || t.fallback == SearchFallbackEmbedFailed:
+		return t.fallback
+	default:
+		return SearchCauseSlotsBusy
+	}
+}
+
 func (t *SearchTrace) settle(ctx context.Context, response displaymodel.SearchResponse, err error) {
 	if t == nil {
 		return
@@ -304,10 +357,19 @@ func (t *SearchTrace) settle(ctx context.Context, response displaymodel.SearchRe
 		for index, result := range response.Results {
 			t.resultKinds[index], t.resultIDs[index] = result.Kind, result.ID
 		}
+		if response.Degraded != "" {
+			t.degraded, t.degradedCause = response.Degraded, t.degradedCauseOf(response.Degraded)
+			if t.ownLine {
+				accesslog.NoteSearchDegraded(ctx, t.degraded, t.degradedCause)
+			}
+		}
+	}
+	if t.fallback == SearchFallbackEmbedCancelled && t.ownLine {
+		accesslog.NoteSearchDegraded(ctx, contracts.SearchDegradedEmbedderUnavailable, t.fallback)
 	}
 }
 
-func (t *SearchTrace) Fail(ctx context.Context, err error) {
+func (t *SearchTrace) fail(ctx context.Context, err error) {
 	if t != nil {
 		t.status = searchOutcome(ctx, err)
 	}
@@ -356,13 +418,16 @@ const searchRecordInsert = `
 	insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, filters,
 		keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids,
 		fallback_reason, embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version,
-		words_cut)
+		words_cut, degraded, degraded_cause)
 	values ($1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15::text[], $16::text[],
-		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26)`
+		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26, $27, $28)`
 
 func (s *Server) StoreSearchRecord(ctx context.Context, trace *SearchTrace) {
 	if !trace.origin.Valid() {
 		return
+	}
+	if trace.degraded != "" && trace.status == SearchOutcomeOK {
+		s.SearchDegraded.Inc(SearchDegradedLabels(trace.degraded, trace.degradedCause)...)
 	}
 	storing := poolguard.ForConcurrentWorker(DetachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.SearchPipeline
@@ -385,7 +450,7 @@ func (s *Server) insertSearchRecord(ctx context.Context, trace *SearchTrace, pip
 	if err != nil {
 		return err
 	}
-	var fallback, embedder *string
+	var fallback, embedder, degraded, degradedCause *string
 	var textVersion *int
 	if trace.fallback != "" {
 		fallback = &trace.fallback
@@ -393,11 +458,17 @@ func (s *Server) insertSearchRecord(ctx context.Context, trace *SearchTrace, pip
 	if trace.embedder != "" {
 		embedder, textVersion = &trace.embedder, &trace.textVersion
 	}
+	if trace.degraded != "" {
+		degraded = &trace.degraded
+	}
+	if trace.degradedCause != "" {
+		degradedCause = &trace.degradedCause
+	}
 	origin := trace.origin
 	_, err = s.Deps.Store.Pool.Exec(ctx, searchRecordInsert,
 		trace.id, trace.Started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
 		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
 		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.TotalUS,
-		trace.embedUS, trace.status, trace.HttpStatus, pipeline, trace.wordsCut)
+		trace.embedUS, trace.status, trace.HttpStatus, pipeline, trace.wordsCut, degraded, degradedCause)
 	return err
 }

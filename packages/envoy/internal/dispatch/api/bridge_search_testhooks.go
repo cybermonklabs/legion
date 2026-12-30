@@ -82,9 +82,9 @@ var SearchPipelineVersionForTest = searchPipelineVersion
 
 const SearchRecordFailuresMetricForTest = searchRecordFailuresMetric
 
-const SearchStepAsksAtCutForTest = searchStepAsksAtCut
+const SearchStepAsksAtCutForTest = core.SearchStepAsksAtCutForTest
 
-const SearchStepDisplayForTest = searchStepDisplay
+const SearchStepDisplayForTest = core.SearchStepDisplayForTest
 
 const SearchWordCountsFillLeaseForTest = searchWordCountsFillLease
 
@@ -118,10 +118,6 @@ var ServerDecisionBlockChecksForTest = (*server).DecisionBlockChecks
 
 var ServerDrainSearchItemsBeforeSearchForTest = (*server).DrainSearchItemsBeforeSearch
 
-var ServerEnsureSearchTermStatsForTest = (*server).EnsureSearchTermStats
-
-var ServerFillRelatedItemsForTest = (*server).FillRelatedItems
-
 func ServerKeepLosingKeywordReadForTest(v *server) *bool { return &v.KeepLosingKeywordRead }
 
 var ServerMeaningSearchSlotsForTest = (*server).MeaningSearchSlots
@@ -148,8 +144,6 @@ var ServerRunRelatedCheckForTest = (*server).RunRelatedCheck
 
 var ServerRunSearchForTest = (*server).RunSearch
 
-var ServerSearchAsksAtTheCutForTest = (*server).searchAsksAtTheCut
-
 var ServerSearchBoundsForTest = (*server).SearchBounds
 
 func ServerSearchCutKeywordBudgetForTest(v *server) *time.Duration { return &v.SearchCutKeywordBudget }
@@ -158,8 +152,6 @@ func ServerSearchScannedForTest(v *server) *func(displaymodel.SearchResponse) {
 	return &v.SearchScanned
 }
 
-var ServerStampSearchPostMarksForTest = (*server).StampSearchPostMarks
-
 var ServerStatementBoundForTest = (*server).StatementBound
 
 var ServerStoreSearchRecordForTest = (*server).StoreSearchRecord
@@ -167,3 +159,20 @@ var ServerStoreSearchRecordForTest = (*server).StoreSearchRecord
 var ServerWriteNearCopyCheckForTest = (*server).WriteNearCopyCheck
 
 var SweepSearchRecordsForTest = sweepSearchRecords
+
+const (
+	SearchDegradedMetricForTest     = searchDegradedMetric
+	SearchPipelineVersionHexForTest = searchPipelineVersionHex
+)
+
+type SearchRecordReadForTest = searchRecordRead
+
+type SearchTermStatsSkipForTest = searchTermStatsSkip
+
+var (
+	IndexesSplittingReadersForTest     = indexesSplittingReaders
+	RefreshEverySearchTermStatsForTest = refreshEverySearchTermStats
+	RegisterSearchDegradedForTest      = registerSearchDegraded
+	RowVisibilityAdmittedForTest       = rowVisibilityAdmitted
+	SearchPipelineInputsOfForTest      = searchPipelineInputsOf
+)

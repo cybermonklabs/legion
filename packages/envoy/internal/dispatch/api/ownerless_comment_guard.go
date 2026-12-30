@@ -61,13 +61,6 @@ func writesAComment(route core.ApiRoute) bool {
 
 const laterPostDescription = "A session that takes or answers a direct post which a later server wrote gets 503 RECOVERY_UNREADABLE and the connection closes: send the request again."
 
-var laterPostRoutes = []string{
-	http.MethodPost + " /api/v1/messages/{id}/reply",
-	http.MethodPost + " /api/v1/messages/{id}/deliveries/{attempt}/accept",
-	http.MethodPost + " /api/v2/messages/{id}/replies",
-	http.MethodPut + " /api/v2/messages/{id}/deliveries/{attempt}/state",
-}
-
 func (s *server) actsAsSession(r *http.Request, supplied *model.Actor) bool {
 	caller, human, ok := core.AdmittedCallerOf(r)
 	if !ok || human {

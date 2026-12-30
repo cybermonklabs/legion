@@ -32,7 +32,7 @@ func numericSnapshotFilled(t *testing.T) storetest.Filled {
 		embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
 			apitest.IssueEmbeddingText("Visible roster", "Crew notes."): apitest.AngledVector(0.9, 2),
 		}}
-		handler, deps, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
+		handler, deps, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 		defer stop()
 		visible := apitest.CreateInteractionIssue(t, handler, "ZULU", "Visible roster", "Crew notes.")
 		if visible.Key != "ZULU-1" {
@@ -59,7 +59,7 @@ func numericSnapshotHistoricalFilled(t *testing.T, base storetest.Filled) storet
 			embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
 				apitest.IssueEmbeddingText("Hidden roster", "Other crew notes."): apitest.AngledVector(0.9, 3),
 			}}
-			handler, _, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
+			handler, _, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 			defer stop()
 			if hidden := apitest.CreateSearchIssue(t, handler, "ALPHA", "Hidden roster", "Other crew notes."); hidden != "ALPHA-1" {
 				t.Fatalf("historical hidden issue = %s, want ALPHA-1", hidden)
@@ -112,7 +112,7 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 		testserver.SafeHorizon(t, served)
 		world.Cut = apitest.DatabaseCut(t, database)
 		apitest.FillTextVersionsPast(t, database, world.Cut)
-		versions, err := database.TextVersionsAt(t.Context(), world.Cut.Time())
+		versions, err := database.TextVersionsAt(t.Context(), world.Cut.Time(), store.RoleStatementTimeout)
 		if err != nil {
 			t.Fatalf("read the numeric fixture's keyword versions at %s: %v", world.Cut, err)
 		}

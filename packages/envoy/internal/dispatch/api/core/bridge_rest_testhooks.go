@@ -182,7 +182,7 @@ var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
 
 var ScopedMessageReplyChainsQueryForTest = scopedMessageReplyChainsQuery
 
-var SearchFailedForTest = searchFailed
+var SearchFailedForTest = SearchFailed
 
 const SearchTermRefreshStatementTimeoutForTest = searchTermRefreshStatementTimeout
 

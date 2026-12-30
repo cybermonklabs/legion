@@ -224,7 +224,7 @@ func roundTripAnsweredPart(t *testing.T, database *store.Store, eventID string) 
 func TestTheBulkRewordingsAndAnswersOfAnAskAreWhatItsHandlersWrite(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Settle: time.Hour})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Settle: time.Hour, SearchTestOptions: apitest.SearchTestOptions{SearchItemsWorkerRuns: true}})
 	(*api.ServerSuggestionTimeoutForTest(served)) = apitest.SpentRelatedAllowance
 	prefix := uuid.NewString()
 	body := func(kind string, index int) string {

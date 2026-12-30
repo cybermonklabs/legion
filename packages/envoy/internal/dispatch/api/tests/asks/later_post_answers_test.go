@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -334,5 +335,27 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 	keyedByTheLaterBuild()
 	rig.MakePrivate(t)
 	walk("a project is private", true)
+	renamed := 0
+	for _, route := range api.ServerRoutesForTest(rig.Served) {
+		if !route.SendsOnLaterPost {
+			continue
+		}
+		renamed++
+		what := route.Method + " " + route.Pattern + " under another name"
+		route.Pattern = core.VersionPrefixForTest(route.Version) + "/renamed/{id}"
+		request := rig.Caller.Presenting(t, route.Method, core.VersionPrefixForTest(route.Version)+"/renamed/"+post, apitest.ScopedToken, nil)
+		request.SetPathValue("id", post)
+		actor, human, err := api.ServerOptionalActorForTest(rig.Served, request)
+		if err != nil {
+			t.Fatalf("%s: read the caller: %v", what, err)
+		}
+		response := httptest.NewRecorder()
+		held := api.ServerHoldToSightForTest(rig.Served, route, func(http.ResponseWriter, *http.Request) { t.Errorf("%s: its handler ran", what) })
+		api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, held)(response, core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor, Human: human})))
+		requireSentOn(what, strings.TrimPrefix(core.VersionPrefixForTest(route.Version), "/api/"), post, response)
+	}
+	if renamed != len(writes) {
+		t.Errorf("%d routes state SendsOnLaterPost, want the %d that take or answer a message", renamed, len(writes))
+	}
 	keyed("a project is private", callers[0])
 }

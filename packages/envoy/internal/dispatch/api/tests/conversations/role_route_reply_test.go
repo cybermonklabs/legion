@@ -202,8 +202,8 @@ func TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL, Relay: true})
-	api.ServerDepsForTest(served).ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: database}, ids)
+	api.ServerDepsForTest(served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: database}, ids)
 	}
 	rootResponse := apitest.PostAgentMessage(t, handler, "original", map[string]any{
 		"body": "Which release?", "delivery": "steer",

@@ -244,6 +244,8 @@ type RouteRow struct {
 	PublisherReads      bool
 	DeploysScope        bool
 	TargetsPathIssue    bool
+	SendsOnLaterPost    bool
+	OutsideTeam         OutsideTeam
 
 	CLI        []cliBinding
 	NoCommand  string

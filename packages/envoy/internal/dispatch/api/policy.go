@@ -13,7 +13,7 @@ var operationOnlyFields = []string{
 	"Caller", "Sight", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"DeploysScope", "Judge", "PublisherReads",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey", "RequiresRequestKey", "NoWriteRecipients",
-	"Delegation", "DelegationState", "DelegationRead", "TargetsPathIssue", "HidesRow",
+	"Delegation", "DelegationState", "DelegationRead", "TargetsPathIssue", "SendsOnLaterPost", "OutsideTeam", "HidesRow",
 }
 
 func defaultRefusals(module string, defaults core.Policy) []string {
@@ -44,7 +44,7 @@ func routeFromPolicy(method, pattern string, p core.Policy, query any, body core
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
 		Judge: p.Judge, PublisherReads: p.PublisherReads, DeploysScope: p.DeploysScope,
-		TargetsPathIssue: p.TargetsPathIssue, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
+		TargetsPathIssue: p.TargetsPathIssue, SendsOnLaterPost: p.SendsOnLaterPost, OutsideTeam: p.OutsideTeam, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
 	}
 	if out != nil {
 		row.Shape.Response = reflect.New(out).Elem().Interface()

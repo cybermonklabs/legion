@@ -19,7 +19,7 @@ func WithoutViewer[T any](arguments []T) []T {
 	return slices.Clone(arguments[:len(arguments)-1])
 }
 
-func AccessWrite(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx) error) {
+func AccessWrite(t testing.TB, database *store.Store, what string, write func(tx pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -35,7 +35,7 @@ func AccessWrite(t *testing.T, database *store.Store, what string, write func(tx
 	}
 }
 
-func SeedConversationFileComment(t *testing.T, database *store.Store) string {
+func SeedConversationFileComment(t testing.TB, database *store.Store) string {
 	t.Helper()
 	var file string
 	if err := database.Pool.QueryRow(context.Background(), `

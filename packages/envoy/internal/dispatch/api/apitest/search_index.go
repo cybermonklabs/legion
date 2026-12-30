@@ -8,12 +8,17 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -26,36 +31,9 @@ type PlanNode struct {
 	RecheckCond string     `json:"Recheck Cond,omitempty"`
 	Filter      string     `json:"Filter,omitempty"`
 	JoinFilter  string     `json:"Join Filter,omitempty"`
+	JoinType    string     `json:"Join Type,omitempty"`
 	SubplanName string     `json:"Subplan Name,omitempty"`
 	Plans       []PlanNode `json:"Plans,omitempty"`
-}
-
-func (node PlanNode) Conditions() []string {
-	return []string{node.IndexCond, node.RecheckCond, node.Filter, node.JoinFilter}
-}
-
-func (node *PlanNode) Find(match func(PlanNode) bool) *PlanNode {
-	if match(*node) {
-		return node
-	}
-	for i := range node.Plans {
-		if found := node.Plans[i].Find(match); found != nil {
-			return found
-		}
-	}
-	return nil
-}
-
-func (node *PlanNode) PathTo(match func(PlanNode) bool) []PlanNode {
-	if match(*node) {
-		return []PlanNode{*node}
-	}
-	for i := range node.Plans {
-		if found := node.Plans[i].PathTo(match); found != nil {
-			return append([]PlanNode{*node}, found...)
-		}
-	}
-	return nil
 }
 
 func StatementLiterals(t *testing.T, connection *pgxpool.Conn, statement string, arguments []any) (types, literals []string) {
@@ -156,11 +134,6 @@ func (tree SearchPlanTree) RelationOf(t *testing.T, at int, catalog *PlanIndexCa
 	return node.Relation
 }
 
-func (tree SearchPlanTree) Reads(t *testing.T, nodes []int, relation string, catalog *PlanIndexCatalog) bool {
-	t.Helper()
-	return slices.ContainsFunc(nodes, func(at int) bool { return tree.RelationOf(t, at, catalog) == relation })
-}
-
 func (tree SearchPlanTree) UnderRelation(t *testing.T, at int, relation string, catalog *PlanIndexCatalog) bool {
 	t.Helper()
 	return tree.Above(at, func(above int) bool { return tree.RelationOf(t, above, catalog) == relation })
@@ -210,9 +183,10 @@ func (tree SearchPlanTree) MeaningArms(t *testing.T, catalog *PlanIndexCatalog) 
 	}
 	meaning := map[string][]int{}
 	for _, arm := range arms {
-		nodes := explaintest.Subtree(tree.Nodes, arm)
+		nodes := tree.throughCTEs(arm)
 		for _, at := range nodes {
-			if tree.RelationOf(t, at, catalog) != "embeddings" {
+			relation := tree.RelationOf(t, at, catalog)
+			if relation != "embeddings" {
 				continue
 			}
 			node := tree.Nodes[at]
@@ -229,10 +203,176 @@ func (tree SearchPlanTree) MeaningArms(t *testing.T, catalog *PlanIndexCatalog) 
 	return meaning, true
 }
 
-func (tree SearchPlanTree) Describe(nodes []int) string {
-	lines := make([]string, 0, len(nodes))
-	for _, at := range nodes {
-		lines = append(lines, tree.Nodes[at].String())
+func (tree SearchPlanTree) throughCTEs(root int) []int {
+	var nodes []int
+	held := map[int]bool{}
+	for queue := []int{root}; len(queue) > 0; queue = queue[1:] {
+		subtree := explaintest.Subtree(tree.Nodes, queue[0])
+		for _, at := range subtree {
+			if !held[at] {
+				held[at] = true
+				nodes = append(nodes, at)
+			}
+		}
+		for _, at := range subtree {
+			name := tree.Nodes[at].CTE
+			if name == "" {
+				continue
+			}
+			defined := func(node explaintest.Node) bool { return node.SubplanName == "CTE "+name }
+			if slices.ContainsFunc(subtree, func(at int) bool { return defined(tree.Nodes[at]) }) {
+				continue
+			}
+			if cte := slices.IndexFunc(tree.Nodes, defined); cte >= 0 && !held[cte] {
+				queue = append(queue, cte)
+			}
+		}
 	}
-	return strings.Join(lines, "\n")
+	return nodes
+}
+
+const NearCopyPlanProject = "GATE"
+
+func NearCopyPlanWord(k int) string { return fmt.Sprintf("wq%c%cx", 'a'+k%26, 'a'+k/26) }
+
+func nearCopyPlanWordSQL(k string) string {
+	return "('wq' || chr(97 + (" + k + ") % 26) || chr(97 + (" + k + ") / 26) || 'x')"
+}
+
+func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
+	t.Helper()
+	for _, table := range []string{"projects", "issues", "artifacts", "artifact_versions", "search_items"} {
+		SeedExec(t, database, "hold "+table+"'s statistics still",
+			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
+	}
+	word := nearCopyPlanWordSQL
+	for _, step := range []struct{ what, statement string }{
+		{"the projects", `insert into projects (key, name, default_assignee)
+			select 'GATE', 'Gate', 'alice' union all select 'OTH' || n, 'Other ' || n, 'alice' from generate_series(1, 60) n`},
+		{"the issues", `insert into issues (key, project_key, number, title, status, created_by, rank)
+			select p.key || '-' || n, p.key, n, 'Survey ' || n || ' of ' || ` + word("n % 60") + ` || ' and ' || ` + word("(n / 60) % 60") + `,
+			       'todo', '{"kind":"user","id":"alice"}', 'G' || lpad(n::text, 6, '0')
+			  from (select key, case key when 'GATE' then 3000 when 'OTH1' then 30 else 10 end as size
+			          from projects where key = 'GATE' or key like 'OTH%') p
+			 cross join lateral generate_series(1, p.size) n`},
+		{"their specs", `insert into artifacts (project_key, issue_key, slug, name, kind, is_primary, created_by)
+			select i.project_key, i.key, 'spec-' || lower(i.key), 'Spec ' || i.key || '.md', 'doc', true, '{"kind":"user","id":"alice"}'
+			  from issues i where i.project_key = 'GATE' or i.project_key like 'OTH%'`},
+		{"the specs' text", `insert into artifact_versions (artifact_id, number, markdown, authors)
+			select a.id, 1, 'Notes on ' || ` + word("i.number * 7 % 60") + ` || ' and ' || ` + word("(i.number * 11 + 3) % 60") + ` || '. ' ||
+			       (select string_agg('h' || substr(md5(i.key || ':' || f), 1, 10), ' ') from generate_series(1, ` + strconv.Itoa(filler) + `) f) || chr(10), '[]'
+			  from artifacts a join issues i on i.key = a.issue_key where a.slug like 'spec-%'`},
+	} {
+		SeedExec(t, database, step.what, step.statement)
+	}
+	DrainThenAnalyze(t, context.Background(), database, "analyze")
+}
+
+type ReportedPlans struct {
+	Sent   sentText
+	mu     sync.Mutex
+	plans  []json.RawMessage
+	faults []string
+}
+
+var statementParameter = regexp.MustCompile(`\$[0-9]+`)
+
+// sentText is a statement's text between its parameters: the simple protocol sends each value in
+// its parameter's place.
+type sentText []string
+
+func SentAs(statement string) sentText { return statementParameter.Split(statement, -1) }
+
+func (s sentText) is(text string) bool {
+	rest, found := strings.CutPrefix(text, s[0])
+	if !found || len(s) == 1 {
+		return found && rest == ""
+	}
+	for _, part := range s[1 : len(s)-1] {
+		if _, rest, found = strings.Cut(rest, part); !found {
+			return false
+		}
+	}
+	return strings.HasSuffix(rest, s[len(s)-1])
+}
+
+func (p *ReportedPlans) Notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
+	_, plan, found := strings.Cut(notice.Message, " plan:\n")
+	if !strings.HasPrefix(notice.Message, "duration: ") || !found {
+		return
+	}
+	var explained struct {
+		Text string          `json:"Query Text"`
+		Plan json.RawMessage `json:"Plan"`
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := json.Unmarshal([]byte(plan), &explained); err != nil {
+		p.faults = append(p.faults, fmt.Sprintf("read the plan of a notice (%v): %.200s", err, notice.Message))
+		return
+	}
+	if p.Sent.is(explained.Text) {
+		p.plans = append(p.plans, explained.Plan)
+	}
+}
+
+func (p *ReportedPlans) Take(t *testing.T) []json.RawMessage {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.faults) > 0 {
+		t.Fatalf("auto_explain sent plans the test could not read: %q", p.faults)
+	}
+	plans := p.plans
+	p.plans = nil
+	return plans
+}
+
+func ExplainedStore(t *testing.T, ctx context.Context, database *store.Store, notice pgconn.NoticeHandler, settings ...string) *store.Store {
+	t.Helper()
+	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.OnNotice = notice
+	})
+	conn, err := explaining.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the connection the plans are read on: %v", err)
+	}
+	defer conn.Release()
+	for _, statement := range append([]string{
+		"load 'auto_explain'",
+		"set auto_explain.log_min_duration = 0",
+		"set auto_explain.log_analyze = on",
+		"set auto_explain.log_timing = off",
+		"set auto_explain.log_format = json",
+		"set auto_explain.log_level = notice",
+	}, settings...) {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s on the connection the plans are read on: %v", statement, err)
+		}
+	}
+	return explaining
+}
+
+func RequireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.RawMessage) {
+	t.Helper()
+	probes := 0
+	var others []string
+	for _, read := range explaintest.ScanReads(t, plan) {
+		if read.Relation != "search_items" || read.Node.Type == "Bitmap Heap Scan" {
+			continue
+		}
+		if read.Node.Type == "Bitmap Index Scan" && read.Node.Index == core.SearchBM25CountIndexForTest {
+			probes++
+			continue
+		}
+		if read.Node.Alias == "status_item" && read.Node.Type == "Index Scan" && read.Node.Index == "search_items_pkey" {
+			continue
+		}
+		others = append(others, read.Node.String())
+	}
+	if probes == 0 || len(others) > 0 {
+		t.Errorf("%s reads search_items by %d probes of %s and %d other reads %v, want its rows read by those probes alone:\n%s",
+			what, probes, core.SearchBM25CountIndexForTest, len(others), others, explaintest.Outline(t, plan))
+	}
 }

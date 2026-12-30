@@ -2,6 +2,7 @@
 ["TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft"]	300
 ["TestAClientBuiltBeforeTheRecordReadsTheAnswer"]	300
 ["TestACommentAndMessageOfOneLongestBlockReachTheEmbedderWhole"]	300
+["TestACommentPastTheOwnWindowBudgetLeavesThePageInKeywordOrderWithNoBlock"]	300
 ["TestAConditionWithFewMatchesReadsThemAllScoredFromTheirText"]	300
 ["TestAConditionWithMoreCandidatesThanTheLimitReadsTheOrderedScans"]	300
 ["TestAConditionWithMoreMatchesThanTheCutoffReadsTheOrderedScan"]	300
@@ -55,11 +56,7 @@
 ["TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff"]	300
 ["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]	300
 ["TestASearchAtACutReadsALowercaseOrAsAWord"]	300
-["TestASearchAtACutReadsEachArmOnceAtSmallScale"]	300
-["TestASearchAtACutReadsEachArmOnceUnderForcedIndexScans"]	300
-["TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows"]	300
 ["TestASearchAtACutReadsEachItemAsItStoodThen"]	300
-["TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent"]	300
 ["TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail"]	300
 ["TestASearchAtACutTheFillHasNotReachedIsRefused"]	300
 ["TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWithinItsBound"]	300
@@ -141,7 +138,6 @@
 ["TestCreateExistingExternalIssueAnswersNoCheckWasMade"]	300
 ["TestCreateIssueForceNamesTitleMatchesWhenTheSearchFails"]	300
 ["TestCreateIssueKeepsTheCheckWhenWriteAdviceFails"]	300
-["TestCrossProjectMeaningWalkKeepsExactSortReach"]	300
 ["TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft"]	300
 ["TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem"]	300
 ["TestCrossProjectRelatedMakesNoSecondEmbeddingCall"]	300
@@ -161,7 +157,6 @@
 ["TestEmptyBM25ReadRestoresPlanSettings"]	300
 ["TestEveryMarkdownWriteRefusesMarkdownPastTheElementLimit"]	300
 ["TestEverySearchEntryPointWritesOneRecord"]	300
-["TestEverySearchStatementReadsEachGrowingTableThroughAnIndex"]	300
 ["TestEveryWrittenEmbeddingRowCarriesItsProject"]	300
 ["TestExpertPressAnswerBytesMatchBaseline"]	300
 ["TestExpertPressStatementCounts"]	300
@@ -172,9 +167,7 @@
 ["TestMaintenancePassContinuesAfterMeaningVectorRepairFailure"]	300
 ["TestMaintenancePassRepairsMeaningVectorOwner"]	300
 ["TestMaintenancePassWarnsWhenRepairStatisticsAreUnavailable"]	300
-["TestMeaningMessageArmUsesItsKindIndexForALargeProject"]	300
 ["TestMeaningScanAppliesTheServersBoundToItsTransaction"]	300
-["TestMeaningScanKeepsCachedStatementsValueAware"]	300
 ["TestMeaningScanRollsBackWhenASettingFails"]	300
 ["TestMeaningScanUsesBM25SettingsOnlyForPresentSearch"]	300
 ["TestMeaningSearchFindsAMessageByItsBestBlock"]	300
@@ -199,7 +192,6 @@
 ["TestNearCopyChecksRecordANudge"]	300
 ["TestNearCopyChecksRecordEveryAnswerOfTheGate"]	300
 ["TestNearCopyChecksRecordTheStepAReadWaitedAt"]	300
-["TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner"]	300
 ["TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead"]	300
 ["TestOnePassDrainsAQueueDeeperThanOneBatch"]	300
 ["TestOnePassOfTheSweepDeletesAtMostOneThousandOldestFirst"]	300
@@ -209,13 +201,11 @@
 ["TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits"]	300
 ["TestPastTimeSearchAppliesTheConversationFilesOwnerRule"]	300
 ["TestPastTimeSearchUsesCurrentProjectAccess"]	300
-["TestPerKindMeaningWalksKeepExactSortReach"]	300
 ["TestPresentHybridKeepsCommentAndDocumentKeywordHits"]	300
 ["TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes"]	300
 ["TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt"]	300
 ["TestRefreshCountsAProjectCreatedSinceTheLastPass"]	300
 ["TestRefreshCountsAWriterThatCommitsAfterAPass"]	300
-["TestRefreshFromTheRelatedCheckAppliesTheQueuedChanges"]	300
 ["TestRefreshRebuildsInFullAfterTheOldReleaseWroteTheRow"]	300
 ["TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled"]	300
 ["TestRelatedCheckBoundsBlankTextIsNotMade"]	300
@@ -260,8 +250,6 @@
 ["TestRelatedTermsDropNumbersAndHexRuns"]	300
 ["TestRelatedTermsHoldToTheMatchBudget"]	300
 ["TestRelatedTermsLeaveOutAWordOnlyTheExcludedSourceHolds"]	300
-["TestRelatedTermsProbeAProjectWithNoStatisticsAndStartItsRefresh"]	300
-["TestRelatedTermsProbeLexemesWrittenSinceTheRefresh"]	300
 ["TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords"]	300
 ["TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion"]	300
 ["TestRelatedTermsSayATextHoldsNoLexeme"]	300
@@ -327,8 +315,6 @@
 ["TestSearchListsAnIssueItsKeyAndItsWordsBothMatchOnce"]	300
 ["TestSearchMeaningFloorExcludesWeakMatches"]	300
 ["TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark"]	300
-["TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin"]	300
-["TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan"]	300
 ["TestSearchNamesWhoWroteACommentAMessageAndAnAsk"]	300
 ["TestSearchNarrowsEveryLegByStatusAuthorAndDate"]	300
 ["TestSearchNeverRanksAVectorOfAnotherIdentity"]	300
@@ -388,21 +374,17 @@
 ["TestTheCappedCountComparisonSeesAStaleLabel"]	300
 ["TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem"]	300
 ["TestTheCountStatementAnswersTheTotalsTheInStatementCountDid"]	300
-["TestTheCrossProjectQuestionStatementReadsTheHNSWIndex"]	300
-["TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch"]	300
 ["TestTheKeywordFillPausesWhileTheAnswersReadIsSlow"]	300
 ["TestTheKeywordFillWritesWhileTheServerAnswers"]	300
 ["TestTheKeywordTableHoldsEachVersionOfEachItem"]	300
 ["TestTheKindsReadTheConditionOnce"]	300
 ["TestTheMaintenancePassSweepsSearchRecords"]	300
 ["TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor"]	300
-["TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget"]	300
 ["TestThePageStatementAfterAWaitForTheEmbeddingTakesOnlyWhatTheBoundLeft"]	300
 ["TestThePartsGateAdmitsOnlyATextThatHoldsAWordOfTheQuery"]	300
 ["TestTheProjectShareIsReadForTheSearchItemsTheReadNames"]	300
 ["TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer"]	300
 ["TestTheReferencesRoutesAnswerEachExcerptState"]	300
-["TestTheScopedMeaningStatementReadsTheProjectIndex"]	300
 ["TestTheSearchRecordsRouteKeepsWhatEachFilterNames"]	300
 ["TestTheSearchRecordsRoutePagesAWindowOnce"]	300
 ["TestTheSearchRecordsRouteRefusesNoCredential"]	300

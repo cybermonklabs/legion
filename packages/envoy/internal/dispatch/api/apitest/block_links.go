@@ -25,7 +25,7 @@ func ReadBlockLinks(t *testing.T, handler http.Handler, from, to string) model.B
 	return DecodeBody[model.BlockLinks](t, response)
 }
 
-func IssueDocumentUpload(t *testing.T, handler http.Handler, key, name, markdown string) *httptest.ResponseRecorder {
+func IssueDocumentUpload(t testing.TB, handler http.Handler, key, name, markdown string) *httptest.ResponseRecorder {
 	t.Helper()
 	owner := "/api/v1/issues/" + key + "/artifacts"
 	fields := map[string]string{"name": name}

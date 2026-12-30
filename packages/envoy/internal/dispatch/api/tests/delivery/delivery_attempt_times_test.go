@@ -618,8 +618,8 @@ func TestALookUpThatFailsIsAFirstTry(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			outcome, tried := relay(t, post)
-			if !outcome.Retry || tried.FirstTriedAt == nil {
-				t.Fatalf("the first try answered %+v and left %+v, want it tried again, with its first try", outcome, tried)
+			if !outcome.Retry || !outcome.Unsent || tried.FirstTriedAt == nil || tried.AttemptCount != 1 {
+				t.Fatalf("the first try answered %+v and left %+v, want it tried again, with its first try, one retry and no send made", outcome, tried)
 			}
 			if _, err := rig.database.Pool.Exec(t.Context(), `
 				update delivery_intents set next_attempt_at = null, created_at = created_at - make_interval(secs => $2),
@@ -628,8 +628,8 @@ func TestALookUpThatFailsIsAFirstTry(t *testing.T) {
 			`, post, (model.IntentMaxRetryAge + time.Minute).Seconds()); err != nil {
 				t.Fatalf("let the first day pass: %v", err)
 			}
-			if outcome, ended := relay(t, post); !outcome.Settled || ended.State != model.IntentFailed || ended.AttemptCount != tried.AttemptCount {
-				t.Errorf("after its first day the relay answered %+v and left %+v, want it failed with no further try", outcome, ended)
+			if outcome, ended := relay(t, post); !outcome.Settled || !outcome.Unsent || ended.State != model.IntentFailed || ended.AttemptCount != tried.AttemptCount {
+				t.Errorf("after its first day the relay answered %+v and left %+v, want it failed with no further try and no send made", outcome, ended)
 			}
 		})
 	}
@@ -719,7 +719,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 						}
 					}
 				}
-				intent := intentOfPost(t, rig.database, post)
+				intent := testserver.IntentOfPost(t, rig.database, post)
 				before := attemptOfPost(t, rig.database, listenerwire.DispatchPost{Kind: kind, ID: post}, 1)
 				if intent.EventID == nil {
 					t.Fatal("the post has no event to publish before its relay")
@@ -747,7 +747,10 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				if envelopes := queued.Published(); len(envelopes) != 0 {
 					t.Errorf("the queue took %+v after the original send limit, want nothing", envelopes)
 				}
-				stored := intentOfPost(t, rig.database, post)
+				if !outcome.Unsent {
+					t.Errorf("the relay answered %+v (%v), want it to say that it made no send", outcome, err)
+				}
+				stored := testserver.IntentOfPost(t, rig.database, post)
 				if stored.FirstTriedAt != nil || stored.AttemptCount != 0 || stored.NextAttemptAt != nil || answered != 0 {
 					t.Errorf("the unsent post left %+v with %d answered tries, want no first try or retry counted", stored, answered)
 				}
@@ -790,7 +793,7 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 			} else {
 				post = rig.issueMessage(t, t.Name(), "session:s-takes")
 			}
-			intent := intentOfPost(t, rig.database, post)
+			intent := testserver.IntentOfPost(t, rig.database, post)
 			before := attemptOfPost(t, rig.database, listenerwire.DispatchPost{Kind: kind, ID: post}, 1)
 			if intent.EventID == nil {
 				t.Fatal("the post has no event to publish before its relay")
@@ -845,7 +848,10 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 			if requests := rig.listened.Since(mark); len(requests) != 0 {
 				t.Errorf("the listener received %v after identity passed the relay limit, want no requests", requests)
 			}
-			stored := intentOfPost(t, rig.database, post)
+			if !got.outcome.Unsent {
+				t.Errorf("the relay answered %+v (%v), want it to say that it made no send", got.outcome, got.err)
+			}
+			stored := testserver.IntentOfPost(t, rig.database, post)
 			if got.err != nil || !got.outcome.Retry || !got.outcome.AwaitsRoleService || got.outcome.Settled ||
 				stored.State != model.IntentPending || stored.LastError != nil {
 				t.Errorf("the unsent post answered %+v (%v), storing %+v; want it pending in its 72-hour window",
@@ -878,14 +884,14 @@ func TestAnAttemptALaterReleaseTakesBeforeItsSendIsLeftToIt(t *testing.T) {
 					t.Fatalf("record the earlier try: %v", err)
 				}
 			}
-			intent := intentOfPost(t, rig.database, message)
+			intent := testserver.IntentOfPost(t, rig.database, message)
 			var taken bool
 			stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
 				taken = true
 				laterReleaseTakesTheAttempt(t, rig.database, message)
 			})
-			if outcome, err := api.ServerBackgroundForTest(rig.served).RelayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || outcome != (model.IntentOutcome{LeftToLaterRelease: true}) {
-				t.Errorf("the relay answered %+v, %v; want the attempt left to the later release", outcome, err)
+			if outcome, err := api.ServerBackgroundForTest(rig.served).RelayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || outcome != (model.IntentOutcome{LeftToLaterRelease: true, Unsent: true}) {
+				t.Errorf("the relay answered %+v, %v; want the attempt left to the later release with no send made", outcome, err)
 			}
 			if !taken {
 				t.Error("the relay did not recheck ownership before the send")

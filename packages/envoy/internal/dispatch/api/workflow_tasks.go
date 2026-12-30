@@ -92,7 +92,7 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 			if wait := ask.Wait; wait != nil {
 				read.Asks[index].Wait = &workflowIssueWaitRead{
 					workflowIssueWait: *wait,
-					Answer:            newAskAnswerWithTree(wait.Answer, trees),
+					Answer:            core.NewAskAnswerWithTree(wait.Answer, trees),
 				}
 			}
 		}

@@ -180,6 +180,36 @@ func TestSearchCountsAnIssueTheQueryNamesByKeyAlone(t *testing.T) {
 	}
 }
 
+// TestANamedKeyMeetsAPhraseByItsRowOfSearchItems: an issue the query names by key, beside a
+// phrase, is answered only where the phrase matches the issue's row of search_items, which the
+// search items worker keeps after each write commits, and never by the issue's own search column,
+// which a trigger keeps inside the write. Both issues are taken by the worker, and then each one's
+// row is rewritten under it with no queue row left to take it back: the first's row holds the
+// phrase, which its own column does not; the second's own column holds it, which its row no longer
+// does. A query that names both answers the first alone. An arm that reads the issues' own columns
+// answers the second alone.
+func TestANamedKeyMeetsAPhraseByItsRowOfSearchItems(t *testing.T) {
+	t.Parallel()
+	const phrase = "lantern quorum"
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}, SearchItemsWorkerRuns: true})
+	indexed := apitest.CreateInteractionIssue(t, handler, "RNAMED", "Harbour rota", "").Key
+	stale := apitest.CreateSearchIssue(t, handler, "RNAMED", "Lantern quorum survey", "")
+	apitest.DrainSearchItems(t, t.Context(), database)
+	apitest.SeedExec(t, database, "the first issue's row of search_items, holding the phrase its own column does not", `
+		update search_items set text = $2, search = to_tsvector('english', $2)
+		 where kind = 'issue' and id = $1`, indexed, "Lantern quorum survey")
+	apitest.SeedExec(t, database, "the second issue's row of search_items, without the phrase its own column holds", `
+		update search_items set text = $2, search = to_tsvector('english', $2)
+		 where kind = 'issue' and id = $1`, stale, "Harbour rota")
+
+	query := indexed + " " + stale + ` "` + phrase + `"`
+	body := apitest.SearchResponse(t, handler, url.Values{"q": {query}, "keywords_only": {"true"}}.Encode())
+	if apitest.SearchResultOf(body, "issue", indexed) == nil || apitest.SearchResultOf(body, "issue", stale) != nil {
+		t.Fatalf("q=%s answered %+v; want %s alone: its row of search_items holds the phrase, and %s's own column alone holds it",
+			query, body.Results, indexed, stale)
+	}
+}
+
 func TestSearchReadsADashInsideAPhraseAsThePhrasesOwn(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)

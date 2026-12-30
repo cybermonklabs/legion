@@ -210,7 +210,7 @@ func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 				t.Fatalf("make the message for %s the finding: %v", row.target, err)
 			}
 			requireRelayed(t, relay, post.ID)
-			if intent := intentOfPost(t, f.Database, post.ID); intent.State != row.state {
+			if intent := testserver.IntentOfPost(t, f.Database, post.ID); intent.State != row.state {
 				t.Errorf("the finding for %s ended %s (%s), want %s", row.target, intent.State, core.DerefForTest(intent.LastError), row.state)
 			}
 			if asked, sends := roles.requests(), len(listened.sendsOf("For the role."))-before; len(asked) != 0 || sends != row.sends {
@@ -318,9 +318,13 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 					rig.sender.tell(row.answers...)
 					var delivered []string
 					fence := model.Fence{OnDelivered: func(destination string) { delivered = append(delivered, destination) }}
-					for range row.answers {
-						if _, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), intentOfPost(t, rig.database, post.ID), nil, fence); err != nil {
+					for _, answer := range row.answers {
+						outcome, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), testserver.IntentOfPost(t, rig.database, post.ID), nil, fence)
+						if err != nil {
 							t.Fatalf("relay the %s: %v", kind, err)
+						}
+						if outcome.Unsent {
+							t.Errorf("the relay that got %+v says that it made no send, want its send counted", answer)
 						}
 					}
 					if told := map[string][]string{"sent": {"role_forward"}, "queued": {"role_kept"}}[row.want.state]; !slices.Equal(delivered, told) {
@@ -336,7 +340,7 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 					if sends := len(rig.sender.requests()); sends != len(row.answers) {
 						t.Errorf("the relay made %d sends, want %d", sends, len(row.answers))
 					}
-					intent := intentOfPost(t, rig.database, post.ID)
+					intent := testserver.IntentOfPost(t, rig.database, post.ID)
 					if last := core.DerefForTest(intent.LastError); last != want.failure+row.waits || (intent.State == model.IntentPending) != (want.state == model.DeliveryStatePending) {
 						t.Errorf("the intent is %s with the error %q, want the error %q beside an attempt that is %s", intent.State, last, want.failure+row.waits, want.state)
 					}
@@ -352,13 +356,14 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 			post := rig.seed(t, kind)
 			rig.reads.set(held)
 			rig.sender.tell(rolesend.Answer{Outcome: rolesend.NotSent})
-			if _, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), intentOfPost(t, rig.database, post.ID), nil, model.Fence{}); !errors.Is(err, model.ErrFencePassed) {
-				t.Errorf("the relay of the %s answered %v, want %v", kind, err, model.ErrFencePassed)
+			_, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{})
+			if !errors.Is(err, model.ErrFencePassed) || !errors.Is(err, model.ErrRelayUnsent) {
+				t.Errorf("the relay of the %s answered %v, want both %v and %v", kind, err, model.ErrFencePassed, model.ErrRelayUnsent)
 			}
 			if got := attemptOfPost(t, rig.database, post, 1); got != (recordedAttempt{state: "pending"}) {
 				t.Errorf("the %s's attempt is %+v, want it as before the relay", kind, got)
 			}
-			if intent := intentOfPost(t, rig.database, post.ID); intent.State != model.IntentPending || intent.AttemptCount != 0 || intent.LastError != nil {
+			if intent := testserver.IntentOfPost(t, rig.database, post.ID); intent.State != model.IntentPending || intent.AttemptCount != 0 || intent.LastError != nil {
 				t.Errorf("the %s's intent is %+v, want it pending with no try counted", kind, intent)
 			}
 		}
@@ -543,7 +548,7 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 					if row.crash {
 						rig.sender.tell(delivered, delivered)
 						ctx, die := context.WithCancel(t.Context())
-						_, err := api.ServerBackgroundForTest(rig.server).RelayIntent(ctx, intentOfPost(t, rig.database, post.ID), nil, model.Fence{OnAnswered: die})
+						_, err := api.ServerBackgroundForTest(rig.server).RelayIntent(ctx, testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{OnAnswered: die})
 						if err == nil {
 							t.Fatal("the relay recorded an answer after its process was gone")
 						}
@@ -635,13 +640,13 @@ func TestAnAttemptOfALaterReleaseIsNotSentToTheRoleService(t *testing.T) {
 					t.Fatalf("record the earlier try: %v", err)
 				}
 			}
-			intent := intentOfPost(t, rig.database, post.ID)
+			intent := testserver.IntentOfPost(t, rig.database, post.ID)
 			var taken bool
 			stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
 				taken = true
 				laterReleaseTakesTheAttempt(t, rig.database, post.ID)
 			})
-			if outcome, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || outcome != (model.IntentOutcome{LeftToLaterRelease: true}) {
+			if outcome, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || outcome != (model.IntentOutcome{LeftToLaterRelease: true, Unsent: true}) {
 				t.Errorf("the relay answered %+v (%v), want the attempt left to the later release", outcome, err)
 			}
 			if !taken {

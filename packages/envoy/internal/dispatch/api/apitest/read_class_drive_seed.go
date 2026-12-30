@@ -15,17 +15,16 @@ import (
 )
 
 const (
-	DrivePerson            = "ada@example.com"
-	DriveSession           = "ses_d71e0a5b3c9f"
-	DriveUntiedSession     = "ses_4a8c2e6f0b1d"
-	DriveProject           = "DRV"
-	DriveRelatedProject    = "RELB"
-	PrecheckRelatedProject = "RELA"
-	DriveRepo              = "acme/widgets"
-	DriveSpecRepo          = "legion/arch"
-	DriveWindowRepo        = "acme/gadgets"
-	DriveWindowCap         = 2
-	DriveSessionsJSON      = `[{"session_id":"` + DriveSession + `","title":"The drive's session","roles":["implementer"],` +
+	DrivePerson         = "ada@example.com"
+	DriveSession        = "ses_d71e0a5b3c9f"
+	DriveUntiedSession  = "ses_4a8c2e6f0b1d"
+	DriveProject        = "DRV"
+	DriveRelatedProject = "RELB"
+	DriveRepo           = "acme/widgets"
+	DriveSpecRepo       = "legion/arch"
+	DriveWindowRepo     = "acme/gadgets"
+	DriveWindowCap      = 2
+	DriveSessionsJSON   = `[{"session_id":"` + DriveSession + `","title":"The drive's session","roles":["implementer"],` +
 		`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000}]`
 )
 

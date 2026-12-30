@@ -12,10 +12,13 @@ func registerSearchState(s *server, deps core.Deps) {
 	s.SearchLogKey = make([]byte, 32)
 	_, _ = rand.Read(s.SearchLogKey)
 	// Every input of the search pipeline's version is fixed for the process's life, so it is
-	// computed once here; it reads the embedder's identity, a string, and nothing else of Deps.
+	// computed once here; it reads the build's commit, the identities of the embedder and of the
+	// hedge deployment, and the keep-warm's interval and the identity of the deployment it calls,
+	// and nothing else of Deps (searchPipelineInputsOf).
 	s.SearchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
 }
 
 func registerSearchMetrics(s *server, deps core.Deps) {
 	s.SearchRecordFailures = registerSearchRecordFailures(deps.Metrics)
+	s.SearchDegraded = registerSearchDegraded(deps.Metrics)
 }

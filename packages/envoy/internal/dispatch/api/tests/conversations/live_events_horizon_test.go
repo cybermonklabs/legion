@@ -375,10 +375,13 @@ func TestTheFirstColdSubscriptionOfAFreshProcessIsSentAnEventCommittedWhileTheRe
 func TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBootHoldsTheStart(t *testing.T) {
 	t.Parallel()
 	var release func()
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held(), Persistence: func(database *store.Store) docs.VersionedStore {
-		release = apitest.HoldEventWrite(t, database)
-		return nil
-	}}, nil)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
+		LiveSocketClock: clocktest.Held(),
+		DocsTestOptions: apitest.DocsTestOptions{Persistence: func(database *store.Store) docs.VersionedStore {
+			release = apitest.HoldEventWrite(t, database)
+			return nil
+		}},
+	}, nil)
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
 
 	client := rig.Dial(t, apitest.WithBearer("agent-token"))
@@ -392,7 +395,7 @@ func TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBoot
 	expectEventsInOrder(t, client, "events", committed)
 }
 
-func countEventsRead(t *testing.T, database *store.Store, project string) func() int64 {
+func countEventsRead(t *testing.T, database *store.Store) func() int64 {
 	t.Helper()
 	ctx := testwait.Context(t)
 	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
@@ -400,13 +403,6 @@ func countEventsRead(t *testing.T, database *store.Store, project string) func()
 		t.Fatalf("open the connection that counts the reads of events: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
-	testwait.Until(t, fmt.Sprintf("the %s project's search term statistics to be refreshed (its search_term_totals row)", project), func() (bool, bool) {
-		var refreshed bool
-		if err := conn.QueryRow(ctx, `select exists (select 1 from search_term_totals where project_key = $1)`, project).Scan(&refreshed); err != nil {
-			t.Fatalf("read search_term_totals: %v", err)
-		}
-		return refreshed, refreshed
-	})
 	spared := heldTransactionIDs(t, ctx, conn)
 	before := eventsTuplesRead(t, ctx, conn, spared)
 	return func() int64 { return eventsTuplesRead(t, ctx, conn, spared) - before }
@@ -517,7 +513,7 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 		t.Fatalf("analyze events: %v", err)
 	}
 	testwait.Receive(t, "the server's boot mark", api.ServerBootMarkForTest(rig.Served))
-	readSince := countEventsRead(t, rig.Database, "TEST")
+	readSince := countEventsRead(t, rig.Database)
 	client := rig.Dial(t, apitest.WithBearer("agent-token"))
 	testserver.SubscribeEvents(t, client, "events", nil)
 	apitest.RenameIssue(t, rig.Handler, issue, "Renamed after the start")
@@ -532,10 +528,14 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBootIsOpen(t *testing.T) {
 	t.Parallel()
 	const logSize = 200_000
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Store: countedStore(t), LiveSocketClock: clocktest.Held(), Persistence: func(database *store.Store) docs.VersionedStore {
-		holdTransactionIDWithoutAnEvent(t, database)
-		return nil
-	}}, nil)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
+		Store:           countedStore(t),
+		LiveSocketClock: clocktest.Held(),
+		DocsTestOptions: apitest.DocsTestOptions{Persistence: func(database *store.Store) docs.VersionedStore {
+			holdTransactionIDWithoutAnEvent(t, database)
+			return nil
+		}},
+	}, nil)
 	testwait.Receive(t, "the server's boot mark", api.ServerBootMarkForTest(rig.Served))
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
 	if err := storetest.WithoutStatementTimeout(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
@@ -551,7 +551,7 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBoo
 	if err := testdb.ExecSetupMaintenance(t.Context(), rig.Database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
-	readSince := countEventsRead(t, rig.Database, "TEST")
+	readSince := countEventsRead(t, rig.Database)
 	client := rig.Dial(t, apitest.WithBearer("agent-token"))
 	testserver.SubscribeEvents(t, client, "events", nil)
 	apitest.RenameIssue(t, rig.Handler, issue, "Renamed after the start")
@@ -652,7 +652,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	horizontest.AwaitPersisted(t, before, apitest.EventHead(t, database), database)
 
 	open, release := apitest.HoldEventInsert(t, database)
-	readSince := countEventsRead(t, database, "TEST")
+	readSince := countEventsRead(t, database)
 	handler, relay := secondProcess(t, database)
 	server := httptest.NewServer(handler)
 	testcleanup.Add(t, server.Close)

@@ -26,9 +26,7 @@ type documentSearchStatement struct {
 	Arguments       []any
 	oracleArguments []any
 	Present         *core.SearchParametersForTest
-	Sorted          bool
 	Holds           []string
-	Lacks           []string
 }
 
 func (s documentSearchStatement) OracleArgs() []any {
@@ -41,6 +39,15 @@ func (s documentSearchStatement) OracleArgs() []any {
 func DocumentSearchSeen() []any {
 	return core.AppendSearchOriginsForTest(context.Background(),
 		[]any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(apitest.EveryProjectViewer)}, false)
+}
+
+func RelatedMatchesOver(t testing.TB, database *store.Store, project string, viewer model.Viewer, picked core.RelatedTermsForTest) core.RelatedMatchesForTest {
+	t.Helper()
+	matches, err := core.RelatedMatchKeywordsForTest(context.Background(), database.Pool, project, viewer, picked)
+	if err != nil {
+		t.Fatalf("match %s in %q: %v", picked.TSQuery, project, err)
+	}
+	return matches
 }
 
 type DocumentSearchFixture struct {
@@ -134,7 +141,6 @@ func SeedDocumentSearchFixture(t *testing.T, sheetMarkdown string) DocumentSearc
 func (f DocumentSearchFixture) Statements(t *testing.T) []documentSearchStatement {
 	t.Helper()
 	word := apitest.DocumentSearchWord
-	probeLexemes := []string{word, apitest.DocumentSearchDocumentWord, apitest.DocumentSearchOldWord}
 	mainSearchArguments := []any{word, f.Project, core.SearchDefaultLimitForTest, api.FirstTermForTest(word), core.HeadlineOptionsForTest,
 		0, contracts.SearchKindDepth, core.SearchFusionKForTest}
 	subject := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: word, Project: f.Project, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
@@ -142,7 +148,8 @@ func (f DocumentSearchFixture) Statements(t *testing.T) []documentSearchStatemen
 	present := core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))
 	searchArguments := PresentKeywordArguments(t, ctx, f.Database, subject)
 	meaningArguments := core.SearchMeaningQueryArgumentsForTest(ctx, subject, apitest.QueryVector(), f.Embedder.Identity())
-	relatedKeyword, relatedMeaning := f.relatedArguments()
+	relatedKeyword, relatedMeaning := f.relatedArguments(t)
+	mainRelatedKeyword, mainRelatedMeaning := f.relatedLexemeArgumentsFor(f.Project)
 	documents := []string{f.notes, f.atlas}
 	return []documentSearchStatement{
 		{
@@ -168,7 +175,7 @@ func (f DocumentSearchFixture) Statements(t *testing.T) []documentSearchStatemen
 			Statement:       core.RelatedKeywordQueryForTest,
 			Oracle:          apitest.MainRelatedKeywordQuery,
 			Arguments:       slices.Concat(relatedKeyword, DocumentSearchSeen()),
-			oracleArguments: relatedKeyword,
+			oracleArguments: mainRelatedKeyword,
 			Holds:           documents,
 		},
 		{
@@ -176,17 +183,8 @@ func (f DocumentSearchFixture) Statements(t *testing.T) []documentSearchStatemen
 			Statement:       core.RelatedMeaningScopedQueryForTest,
 			Oracle:          apitest.MainAt4975RelatedMeaningScopedQuery,
 			Arguments:       slices.Concat(relatedMeaning, DocumentSearchSeen()),
-			oracleArguments: apitest.WithoutViewer(apitest.SearchArgumentsWithoutOrigins(slices.Concat(relatedMeaning, DocumentSearchSeen()))),
+			oracleArguments: apitest.WithoutViewer(apitest.SearchArgumentsWithoutOrigins(slices.Concat(mainRelatedMeaning, DocumentSearchSeen()))),
 			Holds:           documents,
-		},
-		{
-			Name:      "the related-terms probe",
-			Statement: core.RelatedProbeSQLForTest,
-			Oracle:    apitest.MainRelatedProbeSQL,
-			Arguments: []any{f.Project, probeLexemes, "", (*string)(nil)},
-			Sorted:    true,
-			Holds:     []string{apitest.DocumentSearchWord, apitest.DocumentSearchDocumentWord},
-			Lacks:     []string{apitest.DocumentSearchOldWord},
 		},
 	}
 }
@@ -195,32 +193,33 @@ func (f DocumentSearchFixture) meaningArguments() []any {
 	return []any{embed.Literal(apitest.QueryVector()), core.SearchMeaningFloorForTest, f.Embedder.Identity()}
 }
 
-func (f DocumentSearchFixture) relatedArguments() (keyword, meaning []any) {
-	return f.RelatedArgumentsFor(f.Project)
+func (f DocumentSearchFixture) relatedArguments(t testing.TB) (keyword, meaning []any) {
+	return f.RelatedArgumentsFor(t, f.Project)
 }
 
-func (f DocumentSearchFixture) RelatedArgumentsFor(project string) (keyword, meaning []any) {
+func relatedFixtureTerms() core.RelatedTermsForTest {
+	return core.RelatedTermsForTest{
+		Terms:   []core.RelatedTermForTest{{Lexeme: apitest.DocumentSearchWord, IDF: 2.5}},
+		TSQuery: "'" + apitest.DocumentSearchWord + "'",
+	}
+}
+
+func relatedSearchArgumentsFor(project string) []any {
 	word := apitest.DocumentSearchWord
-	search := []any{"'" + word + "'", project, core.SuggestionSearchDepthForTest, word, core.HeadlineOptionsForTest,
+	return []any{relatedFixtureTerms().TSQuery, project, core.SuggestionSearchDepthForTest, word, core.HeadlineOptionsForTest,
 		0, contracts.SearchKindDepth, core.SearchFusionKForTest}
-	lexemes, weights := []string{word}, []float64{2.5}
+}
+
+func (f DocumentSearchFixture) RelatedArgumentsFor(t testing.TB, project string) (keyword, meaning []any) {
+	t.Helper()
+	search := relatedSearchArgumentsFor(project)
+	matches := core.RelatedMatchesArgumentsForTest(RelatedMatchesOver(t, f.Database, project, apitest.EveryProjectViewer, relatedFixtureTerms()))
+	return slices.Concat(search, matches), slices.Concat(search, f.meaningArguments(), matches)
+}
+
+func (f DocumentSearchFixture) relatedLexemeArgumentsFor(project string) (keyword, meaning []any) {
+	search := relatedSearchArgumentsFor(project)
+	lexemes, weights := []string{apitest.DocumentSearchWord}, []float64{2.5}
 	return slices.Concat(search, []any{lexemes, weights}),
 		slices.Concat(search, f.meaningArguments(), []any{lexemes, weights})
-}
-
-func (f DocumentSearchFixture) ExcludingStatements() []documentSearchStatement {
-	keyword, meaning := f.relatedArguments()
-	owners := []any{[]string{"issue:" + f.IssueKey}}
-	return []documentSearchStatement{
-		{
-			Name:      "the related-item check's keyword stage, excluding its own issue",
-			Statement: core.RelatedKeywordExcludingQueryForTest,
-			Arguments: slices.Concat(keyword, owners, DocumentSearchSeen()),
-		},
-		{
-			Name:      "the related-item check's meaning stage, excluding its own issue",
-			Statement: core.RelatedMeaningScopedExcludingQueryForTest,
-			Arguments: slices.Concat(meaning, owners, DocumentSearchSeen()),
-		},
-	}
 }

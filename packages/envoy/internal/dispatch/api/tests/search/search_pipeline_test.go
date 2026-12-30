@@ -3,12 +3,17 @@
 package search_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -29,6 +34,13 @@ var searchPipelineChanges = map[string]func(*api.SearchPipelineInputsForTest){
 	"EmbeddedTextVersion": func(inputs *api.SearchPipelineInputsForTest) {
 		inputs.EmbeddedTextVersion = refs.EmbeddedTextVersion + 1
 	},
+	"HedgeIdentity": func(inputs *api.SearchPipelineInputsForTest) {
+		inputs.HedgeIdentity = "azure:example.services.ai.azure.com/eval-embed-v-4-0"
+	},
+	"KeepWarmInterval": func(inputs *api.SearchPipelineInputsForTest) { inputs.KeepWarmInterval = 45 * time.Second },
+	"KeepWarmIdentity": func(inputs *api.SearchPipelineInputsForTest) {
+		inputs.KeepWarmIdentity = "azure:example.services.ai.azure.com/embed-v-4-0"
+	},
 }
 
 func TestEachPipelineInputChangesTheVersion(t *testing.T) {
@@ -42,6 +54,45 @@ func TestEachPipelineInputChangesTheVersion(t *testing.T) {
 	}
 }
 
+// A server's pipeline inputs name the second call's deployment and the keep-warm where they are
+// set, so turning either on or off records a version of its own; a keep-warm with no deployment or
+// no interval runs nothing and names nothing. With none of them set, the version is the one the
+// three older inputs alone gave, so a deployment that sets none records what it recorded before.
+func TestThePipelineInputsNameTheHedgeAndTheKeepWarmWhereTheyRun(t *testing.T) {
+	t.Parallel()
+	primary, err := embed.NewAzure(embed.AzureConfig{Endpoint: "https://embed.example/models", Deployment: "embed-v-4-0", TokensPerMinute: 300_000, APIKey: "k"})
+	if err != nil {
+		t.Fatalf("NewAzure: %v", err)
+	}
+	hedge := primary.ForDeployment("eval-embed-v-4-0")
+	inputs := api.SearchPipelineInputsOfForTest(core.Deps{
+		Embedder: primary,
+		SearchDeps: core.SearchDeps{
+			HedgeEmbedder: hedge, EmbedKeepWarmInterval: 45 * time.Second, EmbedKeepWarmIdentity: hedge.Identity(),
+		},
+	})
+	if inputs.HedgeIdentity != hedge.Identity() || inputs.KeepWarmInterval != 45*time.Second || inputs.KeepWarmIdentity != hedge.Identity() {
+		t.Errorf("the inputs of a server with the hedge and a warm-other keep-warm are %+v, want the hedge's identity, 45s and the hedge's identity", inputs)
+	}
+	for name, deps := range map[string]core.Deps{
+		"no deployment": {Embedder: primary, SearchDeps: core.SearchDeps{EmbedKeepWarmInterval: 45 * time.Second}},
+		"no interval":   {Embedder: primary, SearchDeps: core.SearchDeps{EmbedKeepWarmIdentity: primary.Identity()}},
+	} {
+		if inputs := api.SearchPipelineInputsOfForTest(deps); inputs.KeepWarmInterval != 0 || inputs.KeepWarmIdentity != "" {
+			t.Errorf("%s: the inputs name the keep-warm %s %q, want none", name, inputs.KeepWarmInterval, inputs.KeepWarmIdentity)
+		}
+	}
+	plain := api.SearchPipelineInputsOfForTest(core.Deps{BuildCommit: searchPipelineBase.BuildCommit, Embedder: primary})
+	older, _ := json.Marshal(struct {
+		BuildCommit         string
+		EmbedderIdentity    string
+		EmbeddedTextVersion int
+	}{plain.BuildCommit, plain.EmbedderIdentity, plain.EmbeddedTextVersion})
+	sum := sha256.Sum256(older)
+	if want := hex.EncodeToString(sum[:])[:api.SearchPipelineVersionHexForTest]; api.SearchPipelineVersionForTest(plain) != want {
+		t.Errorf("a server with no hedge and no keep-warm records %s, want %s, the version of the three older inputs", api.SearchPipelineVersionForTest(plain), want)
+	}
+}
 func TestEqualPipelineInputsGiveOneVersion(t *testing.T) {
 	t.Parallel()
 	again := api.SearchPipelineInputsForTest{EmbeddedTextVersion: refs.EmbeddedTextVersion, EmbedderIdentity: embed.BedrockModel}
@@ -60,7 +111,10 @@ func TestEqualPipelineInputsGiveOneVersion(t *testing.T) {
 func TestASearchRecordsThePipelineVersionOfItsServer(t *testing.T) {
 	t.Parallel()
 	const commit = "89abcdef0123456789abcdef0123456789abcdef"
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{BuildCommit: commit, Embedder: &apitest.FakeEmbedder{}})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		SearchTestOptions: apitest.SearchTestOptions{Embedder: &apitest.FakeEmbedder{}},
+		BuildCommit:       commit,
+	})
 	apitest.CreateInteractionIssue(t, handler, "PIPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	id := apitest.SearchIDOf(t, "a search on a stamped server", apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=lighthouse", "alice", "")))
 	api.ServerDetachedForTest(served).Wait()

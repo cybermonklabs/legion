@@ -22,7 +22,7 @@ type RefusedAnswer struct {
 	Code  string `json:"code"`
 }
 
-func SeedExec(t *testing.T, database *store.Store, what, query string, args ...any) {
+func SeedExec(t testing.TB, database *store.Store, what, query string, args ...any) {
 	t.Helper()
 	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(context.Background(), query, args...)

@@ -162,14 +162,11 @@ func TestTheCoverageReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.
 	}
 }
 
-const (
-	callsDefinedFootnote   = "Read the note[^k1] first."
-	callsUndefinedFootnote = "Read the note[^zz] first."
-)
+const callsUndefinedFootnote = "Read the note[^zz] first."
 
 func requireCallsAsTheDocumentReadsThem(t *testing.T, defined, undefined json.RawMessage) {
 	t.Helper()
-	apitest.RequireFootnotedTree(t, "the block holding "+strconv.Quote(callsDefinedFootnote), defined,
+	apitest.RequireFootnotedTree(t, "the block holding "+strconv.Quote(apitest.CallsDefinedFootnote), defined,
 		&apitest.FootnotedReference{Label: "k1", Follows: "Read the note"}, "Read the note", " first.")
 	apitest.RequireFootnotedTree(t, "the block holding "+strconv.Quote(callsUndefinedFootnote), undefined, nil, callsUndefinedFootnote)
 }
@@ -179,7 +176,7 @@ func TestTheResultsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TBF", "Footnoted checks", apitest.TwoRequirements)
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-		":::check{#c1 surface=\"cli\" run=\"go test ./...\"}\n"+callsDefinedFootnote+"\n:::\n\n"+
+		":::check{#c1 surface=\"cli\" run=\"go test ./...\"}\n"+apitest.CallsDefinedFootnote+"\n:::\n\n"+
 			":::check{#c2 surface=\"cli\" run=\"go test ./...\"}\n"+callsUndefinedFootnote+"\n:::\n\n"+
 			apitest.FootnoteDefinedOutside)
 	target := "/api/v1/issues/" + issue.Key + "/results"
@@ -192,7 +189,7 @@ func TestTheReferenceTargetsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *
 	handler, database := testserver.BlockIndexHandler(t)
 	const paragraph = "A plain paragraph reads the note[^k1] too."
 	issue := apitest.CreateInteractionIssue(t, handler, "TBF", "Footnoted requirements",
-		":::requirement{#r1}\n"+callsDefinedFootnote+"\n:::\n\n"+
+		":::requirement{#r1}\n"+apitest.CallsDefinedFootnote+"\n:::\n\n"+
 			":::requirement{#r2}\n"+callsUndefinedFootnote+"\n:::\n\n"+
 			paragraph+"\n\n"+apitest.FootnoteDefinedOutside)
 	paragraphID := testserver.BlockIDsByText(t, handler, issue.PrimaryArtifactID)[paragraph]

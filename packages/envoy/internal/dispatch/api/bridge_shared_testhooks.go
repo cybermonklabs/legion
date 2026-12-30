@@ -13,7 +13,6 @@ import (
 	"time"
 
 	pgx "github.com/jackc/pgx/v5"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -327,6 +326,10 @@ type IssueCloseRefusalBodyForTest = issueCloseRefusalBody
 type IssueCloseStateForTest = issueCloseState
 
 type IssueConstraintsForTest = issueConstraints
+
+const IssueContinuationSweepLimitForTest = issueContinuationSweepLimit
+
+const IssueContinuationWriteNoteForTest = core.IssueContinuationWriteNote
 
 type IssueDecisionsForTest = issueDecisions
 
@@ -715,6 +718,26 @@ func ServerEventRelayForTest(v *server) **core.EventStreamRelay { return &v.Even
 
 type ServerForTest = server
 
+func ServerEmbedBudgetForTest(v *ServerForTest) *time.Duration { return &v.EmbedBudget }
+
+func ServerWriteSearchBudgetForTest(v *ServerForTest) *time.Duration { return &v.WriteSearchBudget }
+
+var KeptNamesReadableQueryForTest = keptNamesReadableQuery
+
+var PossibleDuplicateUnreadableTextForTest = possibleDuplicateUnreadableText
+
+const NearCopyCheckUnrecordedUnreadableForTest = nearCopyCheckUnrecordedUnreadable
+
+var KeptPlacesOfForTest = keptPlacesOf
+
+func KeptPlaceNamesOfForTest(p keptPlace) []keptName { return p.names }
+
+func KeptNameKindOfForTest(n keptName) string { return n.kind }
+
+func KeptNameIdOfForTest(n keptName) string { return n.id }
+
+var AnswerLessNamesForTest = answerLessNames
+
 var ServerGateCallerRuleLateForTest = (*server).gateCallerRuleLate
 
 var ServerGateCallerScopesForTest = (*server).gateCallerScopes
@@ -873,8 +896,6 @@ var ServerSubscribersOfForTest = (*server).SubscribersOf
 
 func ServerSuggestionTimeoutForTest(v *server) *time.Duration { return &v.SuggestionTimeout }
 
-func ServerTermStatsForTest(v *server) *singleflight.Group { return &v.TermStats }
-
 var ServerUndecidableWritesForTest = (*server).undecidableWrites
 
 var ServerVerificationDocumentForTest = (*server).VerificationDocument
@@ -923,6 +944,8 @@ func SuggestionScheduleMinGapForTest(v *suggestionSchedule) time.Duration { retu
 func SuggestionScheduleWaitingForTest(v *suggestionSchedule) *func(at time.Time, ok bool) {
 	return &v.waiting
 }
+
+var SweepIssueContinuationsForTest = sweepIssueContinuations
 
 type SweepCutoffFieldsForTest struct {
 	At    time.Time

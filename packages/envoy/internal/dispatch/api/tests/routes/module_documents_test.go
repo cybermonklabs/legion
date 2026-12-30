@@ -110,6 +110,7 @@ var _ = callerWriteRows.Add("callerWriteRows",
 	callerPauseHook("DELETE /api/v1/artifacts/{id}/_test/write-pauses/{point}", "after-read", true),
 	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/delete-mark", map[string]any{"action": "clear"}),
 	callerPlainHook("PUT /api/v1/artifacts/_test/safe-delete", map[string]any{}),
+	callerPlainHook("PUT /api/v1/artifacts/_test/version-pass", nil),
 	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/newer-content", nil),
 	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/outside-schema", nil),
 	callerHook("POST /api/v1/artifacts/{id}/_test/block-cut", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {

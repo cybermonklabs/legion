@@ -11,9 +11,12 @@ import (
 type SearchTestOptions struct {
 	SearchItemsWorkerRuns bool
 	Embedder              embed.Embedder
+	HedgeEmbedder         embed.Embedder
 	SearchHedgeAfter      time.Duration
 	SearchAddedIssues     bool
 	SlotWait              time.Duration
+	EmbedBudget           time.Duration
+	WriteSearchBudget     time.Duration
 	CutStatementBound     time.Duration
 	RelatedBound          time.Duration
 }

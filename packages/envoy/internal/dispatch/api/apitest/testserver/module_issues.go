@@ -4,7 +4,16 @@ package testserver
 
 import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
+var (
+	continuedIssueList = apitest.StatementOf(`\binsert\s+into\s+issue_continuations\b.*\binsert\s+into\s+issue_continuation_keys\b`)
+	plainIssueList     = apitest.StatementOf(`^\s*select\s+i\.key\s+from\s+issues\s+i\s+where\b.*\blimit\s+\$4\s+offset\s+\$5\b`)
+)
+
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
+	"GET /api/v2/issues": {Target: "/api/v2/issues?project=$project&continuation=true&limit=1", Statement: continuedIssueList,
+		Plain: &apitest.RowDrive{Target: "/api/v2/issues?project=$project&limit=1", Statement: plainIssueList}},
+	"GET /api/v2/projects/{key}/issues": {Target: "/api/v2/projects/$project/issues?continuation=true&limit=1", Statement: continuedIssueList,
+		Plain: &apitest.RowDrive{Target: "/api/v2/projects/$project/issues?limit=1", Statement: plainIssueList}},
 	"GET /api/v2/projects/{key}/labels": {Target: "/api/v2/projects/$project/labels",
 		Statement: apitest.StatementOf(`\bfrom\s+issues\s+i\s+cross\s+join\s+lateral\s+unnest\(i\.labels\)`)},
 	"GET /api/v2/projects/{key}/rank-order": {Target: "/api/v2/projects/$project/rank-order",
@@ -20,24 +29,12 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
-	"GET /api/v2/issues": {
-		From: "GET /api/v1/issues",
-		Change: func(drive *apitest.RowDrive) {
-			drive.Statement = apitest.StatementOf(`\bwith\s+recursive\s+candidates\s+as\s+materialized\b`)
-		},
-	},
-	"GET /api/v2/issues/{key}/collaborators":   {From: "GET /api/v1/issues/{key}/collaborators"},
-	"GET /api/v2/issues/{key}/subscribers":     {From: "GET /api/v1/issues/{key}/subscribers"},
-	"GET /api/v2/near-copy-checks/{id}":        {From: "GET /api/v1/near-copy-checks/{id}"},
-	"GET /api/v2/settings/new-issue":           {From: "GET /api/v1/settings/new-issue"},
-	"GET /api/v2/issues/{key}":                 {From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion"},
-	"GET /api/v2/issues/{key}/events":          {From: "GET /api/v1/issues/{key}/events"},
-	"GET /api/v2/issues/{key}/role-holder-set": {From: "GET /api/v1/issues/{key}/role-holders", Target: "/api/v2/issues/$issue/role-holder-set"},
-	"GET /api/v2/projects/{key}/issues": {
-		From: "GET /api/v1/issues", Target: "/api/v2/projects/$project/issues",
-		Change: func(drive *apitest.RowDrive) {
-			drive.Statement = apitest.StatementOf(`\bwith\s+recursive\s+candidates\s+as\s+materialized\b`)
-		},
-	},
+	"GET /api/v2/issues/{key}/collaborators":      {From: "GET /api/v1/issues/{key}/collaborators"},
+	"GET /api/v2/issues/{key}/subscribers":        {From: "GET /api/v1/issues/{key}/subscribers"},
+	"GET /api/v2/near-copy-checks/{id}":           {From: "GET /api/v1/near-copy-checks/{id}"},
+	"GET /api/v2/settings/new-issue":              {From: "GET /api/v1/settings/new-issue"},
+	"GET /api/v2/issues/{key}":                    {From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion"},
+	"GET /api/v2/issues/{key}/events":             {From: "GET /api/v1/issues/{key}/events"},
+	"GET /api/v2/issues/{key}/role-holder-set":    {From: "GET /api/v1/issues/{key}/role-holders", Target: "/api/v2/issues/$issue/role-holder-set"},
 	"GET /api/v2/projects/{key}/near-copy-checks": {From: "GET /api/v1/near-copy-checks", Target: "/api/v2/projects/$project/near-copy-checks"},
 })

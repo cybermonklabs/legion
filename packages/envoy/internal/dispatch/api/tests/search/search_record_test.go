@@ -16,12 +16,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -208,7 +210,11 @@ var (
 
 func embeddingSignals(entered chan<- struct{}) func(context.Context) ([][]float32, error) {
 	return func(ctx context.Context) ([][]float32, error) {
-		entered <- struct{}{}
+		select {
+		case entered <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -487,13 +493,34 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	trace := core.NewSearchTraceForTest2()
 	core.SearchTraceTakeForTest(trace, origin, parameters)
+	printable := func(count int) string {
+		var text strings.Builder
+		for range count {
+			text.WriteByte(byte(0x21 + random.IntN(0x7F-0x21)))
+		}
+		return text.String()
+	}
+	worstCalls := make([]core.SearchEmbedCallForTest, len(core.ServerQueryEmbeddersForTest(served.Server)))
+	for index := range worstCalls {
+		headers := make(map[string]string, len(embed.CallHeaders))
+		for _, name := range embed.CallHeaders {
+			headers[name] = printable(embed.CallHeaderMax)
+		}
+		others := make([]string, embed.CallOtherHeadersMax)
+		for name := range others {
+			others[name] = printable(embed.CallOtherHeaderBytes / embed.CallOtherHeadersMax)
+		}
+		worstCalls[index] = core.SearchEmbedCallForTest{Deployment: printable(embed.CallDeploymentMax), US: math.MaxInt64, Outcome: core.SearchOutcomeTimedOutForTest, Taken: true,
+			IdleUS: new(int64(math.MaxInt64)), Headers: headers, OtherHeaders: others}
+	}
 	for _, step := range []string{core.SearchStepIndexesForTest, core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepMeaningSlotForTest, core.SearchStepEmbedForTest, core.SearchStepBM25ReadForTest, core.SearchStepEmbedWaitForTest, core.SearchStepStatementForTest, core.SearchStepKeywordFallbackForTest,
 		core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest} {
 		switch step {
 		case core.SearchStepIndexesForTest:
 			core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, step), contracts.SearchDegradedIndexesBuilding)
 		case core.SearchStepEmbedForTest:
-			core.SearchStepClockEndEmbeddingForTest(core.SearchTraceStartForTest(trace, step), core.SearchFallbackEmbedCancelledForTest)
+			core.SearchStepClockEndEmbeddingForTest(core.SearchTraceStartForTest(trace, step), core.SearchFallbackEmbedCancelledForTest, core.SearchTraceEmbedCallsForTest(trace))
+			core.SearchTraceStepsForTest(trace)[len(core.SearchTraceStepsForTest(trace))-1].Calls = worstCalls
 		case core.SearchStepBM25ReadForTest:
 			core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, step), core.SearchOutcomeTimedOutForTest)
 			core.SearchTraceStepsForTest(trace)[len(core.SearchTraceStepsForTest(trace))-1].Path = core.SearchBM25NarrowForTest.String()
@@ -525,6 +552,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 4 {
 		t.Errorf("the exact worst record holds %d results, the caller kind %s and the filters %+v, want every field of the worst case",
 			len(exactRecord.ResultIDs), exactRecord.CallerKind, exactRecord.Filters)
+	}
+	if at := slices.IndexFunc(exactRecord.Steps, func(step core.SearchStepForTest) bool { return step.Name == core.SearchStepEmbedForTest }); at < 0 || len(exactRecord.Steps[at].Calls) != len(worstCalls) {
+		t.Errorf("the exact worst record lists the steps %+v, want an embed step with its %d calls", exactRecord.Steps, len(worstCalls))
 	}
 	if err := database.Pool.QueryRow(context.Background(),
 		`select pg_column_size(t.*), t::text from search_records t where t.id = $1::uuid`, exactRecord.ID).Scan(&size, &row); err != nil {
@@ -829,9 +859,11 @@ func TestASearchRecordHoldsAnOffsetAndARankPastThe32BitIntegers(t *testing.T) {
 
 // A search's record names why its meaning half fell back to keywords, with one reason, whatever
 // the search's status: no_embedder where none is configured; embed_failed where the embedder
-// errs; embed_timeout where it answers only after the 3 s bound (searchEmbedTimeout, in real
-// time); embed_cancelled, status canceled, where the test cancels the request while the embedder
-// runs, and where an answer run's deadline passes while it runs; and embed_failed, status failed,
+// errs; embed_timeout where it has not answered when the search's budget for it ends
+// (searchEmbedBudget, 900 ms after the embedding began, in real time), well before the
+// embedding's own 3 s bound (searchEmbedTimeout); embed_cancelled, status canceled, where the
+// test cancels the request while the embedder runs, and where an answer run's deadline passes
+// while it runs, an answer run's search having no such budget; and embed_failed, status failed,
 // where the embedder errs and the keyword statement then fails.
 // If this test fails because it is brittle, delete it.
 func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
@@ -854,7 +886,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 		requireSearchRecordFields(t, "a search with no embedder", record, want, before, after)
 	})
 	const question = "when is the lighthouse lit?"
-	cancelled, overdue := make(chan struct{}, 1), make(chan struct{}, 1)
+	cancelled, overdue := make(chan struct{}, queryEmbeddingCalls), make(chan struct{}, queryEmbeddingCalls)
 	deadline := newHeldDeadline()
 	embedder := &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){
 		"lighthouse refused":   embeddingFails,
@@ -878,6 +910,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 				record.Words, core.DerefForTest(record.FallbackReason), record.Status, reason, status)
 		}
 	}
+	(*api.ServerEmbedBudgetForTest(served)) = core.SearchEmbedBudgetForTest
 	for _, row := range []struct{ words, reason, agent string }{
 		{"lighthouse refused", core.SearchFallbackEmbedFailedForTest, "pi-envoy/1.4.0 (fallback-embed-failed)"},
 		{"lighthouse wedged", core.SearchFallbackEmbedTimeoutForTest, "claude-envoy/1.4.0 (fallback-embed-timeout)"},
@@ -894,6 +927,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 		requireSearchRecordFields(t, "the search of "+row.words, record, want, before, after)
 	}
 
+	(*api.ServerEmbedBudgetForTest(served)) = apitest.PastTheRun
 	const abandonedAgent = "codex-envoy/1.4.0 (fallback-embed-cancelled)"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1085,7 +1119,7 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 		for index, step := range record.Steps {
 			listed[index] = core.SearchStepForTest{Name: step.Name, Outcome: step.Outcome}
 		}
-		if !slices.Equal(listed, steps) {
+		if !slices.EqualFunc(listed, steps, func(a, b core.SearchStepForTest) bool { return a.Name == b.Name && a.Outcome == b.Outcome }) {
 			t.Errorf("the search of %q lists the steps %+v, want %+v", record.Words, listed, steps)
 		}
 		requireStepsWithinTotal(t, record.Words, record)
@@ -1337,6 +1371,107 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 	}
 }
 
+// A search that fails in a read after its page's items records that read's step last and as failed,
+// after steps that each answered: display, which reads the answers of a resolved ask, and at a past
+// time asks_at_cut, which reads what to leave out of the page's asks. Each fails as its connection is
+// ended right before its statement.
+func TestASearchRecordNamesTheReadAfterThePageThatFailed(t *testing.T) {
+	t.Parallel()
+	hook := &endsTheConnectionOf{}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: hook})
+	issue := apitest.CreateInteractionIssue(t, handler, "STEPS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
+	id := apitest.CreateSearchAsk(t, handler, issue.Key, "Which sextant mirror?", "Silver")
+	apitest.AnswerSearchAsk(t, handler, id, map[string]any{"text": "Keep the silver."})
+	retractSearchAsk(t, database, id)
+	testserver.AwaitBackgroundWrites(t, served)
+	testserver.SafeHorizon(t, served)
+	cut := apitest.DatabaseCut(t, database)
+	apitest.FillTextVersionsPast(t, database, cut)
+	for _, row := range []struct {
+		step, words, statement string
+		asOf                   []string
+	}{
+		{api.SearchStepDisplayForTest, "sextant", "with answer_events as materialized", nil},
+		{api.SearchStepAsksAtCutForTest, "mirror", "is distinct from (select max(p.number) from public.artifact_versions p", []string{cut.String()}},
+	} {
+		t.Run(row.step, func(t *testing.T) {
+			query := apitest.Keywords(row.words)
+			if row.asOf != nil {
+				query[core.AsOfParameterForTest] = row.asOf
+			}
+			hook.arm(database, row.statement)
+			failed := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?"+query.Encode(), "alice", "dispatch/1.4.0 (steps-failed-"+row.step+")"))
+			if err := hook.ended(); err != nil {
+				t.Fatalf("end the connection of the %s read: %v", row.step, err)
+			}
+			if failed.Code != http.StatusInternalServerError {
+				t.Fatalf("the search whose %s read failed answered %d %s, want 500", row.step, failed.Code, failed.Body.String())
+			}
+			api.ServerDetachedForTest(served).Wait()
+			record := oneSearchRecord(t, database, "words = $1", row.words)
+			last := len(record.Steps) - 1
+			if record.Status != core.SearchOutcomeFailedForTest || last < 0 || record.Steps[last].Name != row.step || record.Steps[last].Outcome != core.SearchOutcomeFailedForTest {
+				t.Fatalf("the search whose %s read failed records %s and the steps %+v, want failed, with that step last and failed", row.step, record.Status, record.Steps)
+			}
+			for _, step := range record.Steps[:last] {
+				if step.Outcome != core.SearchOutcomeOKForTest {
+					t.Errorf("the step %s before the failed %s ended %s, want ok", step.Name, row.step, step.Outcome)
+				}
+			}
+		})
+	}
+}
+
+type endsTheConnectionOf struct {
+	mu        sync.Mutex
+	database  *store.Store
+	statement string
+	err       error
+}
+
+func (h *endsTheConnectionOf) arm(database *store.Store, statement string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.database, h.statement, h.err = database, statement, errors.New("no statement of the search was that read")
+}
+
+func (h *endsTheConnectionOf) ended() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.statement = ""
+	return h.err
+}
+
+func (h *endsTheConnectionOf) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	h.mu.Lock()
+	reads := h.statement != "" && strings.Contains(data.SQL, h.statement)
+	if reads {
+		h.statement = ""
+	}
+	database := h.database
+	h.mu.Unlock()
+	if reads {
+		_, err := database.Pool.Exec(context.Background(), `select pg_terminate_backend($1, 5000)`, int32(conn.PgConn().PID()))
+		h.mu.Lock()
+		h.err = err
+		h.mu.Unlock()
+	}
+	return ctx
+}
+
+func (*endsTheConnectionOf) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (h *endsTheConnectionOf) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		h.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: queued.SQL})
+	}
+	return ctx
+}
+
+func (*endsTheConnectionOf) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*endsTheConnectionOf) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 // A search's record names, on its bm25_read step, the path its candidate read took
 // (searchBM25Path): wide for a search of every project, and narrow for one narrowed by an author or
 // by a query's condition (searchBM25PathFor). No other step names a path. The steps are read as
@@ -1389,14 +1524,14 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 }
 
 // A route search's record names the handler's whole time and the status it wrote, a failure after
-// runSearch answered included: an answered search (ok, 200); one whose ask states could not be
-// read once runSearch answered, through a hook only tests set (failed, 500), whose steps of
-// runSearch and its display all fit in its total time; the same failure landing as its client goes
-// away, which the request's line names 500, since the failure is not the client's cancel, and so
-// does the record (canceled, 500); a statement its bound ended, as endSearchStatementsAt makes it
-// end (timed_out, 503 SEARCH_TIMEOUT); and a search whose client went away while its statement
-// waited (canceled, 499, the access log's status for it). A search that failed after runSearch
-// answered keeps in its record what runSearch answered, though its own answer, a 500, is no page.
+// its page was found included: an answered search (ok, 200); one whose page's items could not be
+// read, through a hook only tests set (failed, 500), whose steps up to that read all fit in its
+// total time; the same failure landing as its client goes away, which the request's line names
+// 500, since the failure is not the client's cancel, and so does the record (canceled, 500); a
+// statement its bound ended, as endSearchStatementsAt makes it end (timed_out, 503
+// SEARCH_TIMEOUT); and a search whose client went away while its statement waited (canceled, 499,
+// the access log's status for it). A search that failed after its page was found keeps that page
+// in its record, though its own answer, a 500, is no page.
 // If this test fails because it is brittle, delete it.
 func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 	t.Parallel()
@@ -1448,7 +1583,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 		requireSearchRecordFields(t, "an answered search", record, keywordRecord(agent, "lighthouse", kinds, ids), before, after)
 	})
 
-	t.Run("a failure after runSearch answered", func(t *testing.T) {
+	t.Run("a failure after its page was found", func(t *testing.T) {
 		const agent = "pi-envoy/1.4.0 (route-ask-states-failed)"
 		(*api.ServerBeforeSearchAskStatesForTest(served)) = func(context.Context) error { return errors.New("the ask states could not be read") }
 		before := time.Now()
@@ -1459,12 +1594,12 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 			t.Fatalf("the search whose ask states failed answered %d %s, want 500", failed.Code, failed.Body.String())
 		}
 		record := requireRecord(t, "keeper", core.SearchOutcomeFailedForTest, http.StatusInternalServerError)
-		want := []string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, "bm25_read", core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}
+		want := []string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, "bm25_read", core.SearchStepStatementForTest, core.SearchStepPostMarksForTest}
 		if names := searchStepNames(record.Steps); !slices.Equal(names, want) {
 			t.Fatalf("the steps are %v, want %v", names, want)
 		}
-		if display := record.Steps[len(record.Steps)-1]; display.Outcome != core.SearchOutcomeFailedForTest {
-			t.Errorf("the display step ended %s, want failed", display.Outcome)
+		if items := record.Steps[len(record.Steps)-1]; items.Outcome != core.SearchOutcomeFailedForTest {
+			t.Errorf("the step of the page's items ended %s, want failed", items.Outcome)
 		}
 		kinds, ids := answeredAgain(t, "keeper", "pi-envoy/1.4.0 (route-ask-states-failed-again)")
 		requireSearchRecordFields(t, "the search whose ask states failed", record, keywordRecord(agent, "keeper", kinds, ids), before, after)

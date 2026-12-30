@@ -429,22 +429,12 @@ func RegisterJoined(t testing.TB, mux api.RouteMux, deps core.Deps) {
 func DirectServer(deps core.Deps) *api.ServerForTest {
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: context.Background(), Telemetry: deps.Telemetry})
 	(*api.ServerBrokerTokenCheckForTest(served)) = api.ServerBrokerTokenStillLiveFuncForTest(served)
+	(*api.ServerEmbedBudgetForTest(served)), (*api.ServerWriteSearchBudgetForTest(served)) = apitest.PastTheRun, apitest.PastTheRun
 	return served
 }
 
-func AwaitBackgroundWrites(t *testing.T, srv *api.ServerForTest) {
+func AwaitBackgroundWrites(t testing.TB, srv *api.ServerForTest) {
 	t.Helper()
-	rows, err := api.ServerDepsForTest(srv).Store.Pool.Query(context.Background(), `select key from projects`)
-	if err != nil {
-		t.Fatalf("list projects: %v", err)
-	}
-	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read project keys: %v", err)
-	}
-	for _, project := range projects {
-		AwaitTermStatsRefresh(t, srv, project)
-	}
 	idle := make(chan struct{})
 	go func() {
 		api.ServerDetachedForTest(srv).Wait()
@@ -582,21 +572,9 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 			return at + ": a read worker is running"
 		}
 	}
-	projects := quietProjects(t, database)
 	joined := map[*docs.Service]bool{}
 	for index, quiet := range servers {
-		served, at := quiet.served, fmt.Sprintf("server %d", index+1)
-		for _, project := range projects {
-			refresh := fmt.Sprintf("%s: the refresh of project %s's statistics", at, project)
-			select {
-			case result := <-api.ServerTermStatsForTest(served).DoChan(project, func() (any, error) { return nil, nil }):
-				if result.Shared {
-					return refresh + " was running"
-				}
-			case <-ctx.Done():
-				return refresh + " is running: " + ctx.Err().Error()
-			}
-		}
+		at := fmt.Sprintf("server %d", index+1)
 		if quiet.documents == nil || joined[quiet.documents] {
 			continue
 		}
@@ -625,15 +603,6 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 		return "a delivery intent is due to the relay beside a server"
 	}
 	return ""
-}
-
-func quietProjects(t testing.TB, database *store.Store) []string {
-	t.Helper()
-	projects, err := api.SearchTermStatsProjects(context.Background(), database.Pool)
-	if err != nil {
-		t.Fatalf("read the projects whose statistics may be refreshing: %v", err)
-	}
-	return projects
 }
 
 type QuietServer struct {

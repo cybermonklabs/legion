@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -96,12 +99,37 @@ func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []
 		}
 	}
 	cut := rig.Cut(t)
+	cutCaller := rig.CutCaller(t, cut)
+	apitest.FillTextVersionsPast(t, rig.Database, cut)
+	type recordedRead struct {
+		answer     apitest.AsOfAnswer
+		statements []string
+	}
+	searchBeforeWrites := map[readKey]recordedRead{}
+	searchCallers := append(slices.Clone(callers), cutCaller)
+	for rowIndex, row := range testserver.AsOfEqualityRows {
+		if !apitest.AsOfSearchRoutes[row.Route] {
+			continue
+		}
+		for readIndex, read := range row.Reads(world) {
+			for callerIndex, caller := range searchCallers {
+				rig.Statements.Take()
+				target := read.Target
+				if callerIndex < len(callers) {
+					target = testserver.WithAsOf(t, target, cut)
+				}
+				answer := rig.Read(t, caller, target, true)
+				searchBeforeWrites[readKey{rowIndex, readIndex, callerIndex}] = recordedRead{
+					answer: answer, statements: rig.Statements.Take(),
+				}
+			}
+		}
+	}
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
 	world.WriteAfterTheCut(t, rig.Handler)
 	rig.Settle(t)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time().Add(time.Second))
-	cutCaller := rig.CutCaller(t, cut)
 	untied := rig.UntiedCaller(t)
 	first := testserver.AsOfEqualityRows[0].Reads(world)[0]
 	rig.Statements.Take()
@@ -129,9 +157,16 @@ func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []
 					moved = moved || movedSinceTheCut(atTheCut, rig.Read(t, caller, read.Target, false))
 					rig.Statements.Take()
 					answer := rig.Read(t, caller, testserver.WithAsOf(t, read.Target, cut), true)
+					statements := rig.Statements.Take()
+					if apitest.AsOfSearchRoutes[row.Route] {
+						before := searchBeforeWrites[readKey{rowIndex, readIndex, callerIndex}]
+						checkSearchAtCut(t, row.Route, cut, world, read, caller, "before the later writes", before.answer, before.statements)
+						checkSearchAtCut(t, row.Route, cut, world, read, caller, "after the later writes", answer, statements)
+						continue
+					}
 					comparison := testserver.AsOfComparison{Route: row.Route, Cut: cut, World: world, Window: row.Window, Removed: read.Removed}
 					problems := comparison.Problems(atTheCut, answer)
-					problems = append(problems, asOfReadWrites(rig.Statements.Take())...)
+					problems = append(problems, asOfReadWrites(statements)...)
 					if problem := world.HiddenShown(read, caller, answer); problem != "" {
 						problems = append(problems, "as of the cut, "+problem)
 					}
@@ -144,9 +179,16 @@ func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []
 				}
 				rig.Statements.Take()
 				answer := rig.Read(t, cutCaller, read.Target, true)
+				statements := rig.Statements.Take()
+				if apitest.AsOfSearchRoutes[row.Route] {
+					before := searchBeforeWrites[readKey{rowIndex, readIndex, len(callers)}]
+					checkSearchAtCut(t, row.Route, cut, world, read, cutCaller, "before the later writes with a cut token", before.answer, before.statements)
+					checkSearchAtCut(t, row.Route, cut, world, read, cutCaller, "after the later writes with a cut token", answer, statements)
+					continue
+				}
 				comparison := testserver.AsOfComparison{Route: row.Route, Cut: cut, World: world, Window: row.Window, Removed: read.Removed}
 				problems := comparison.Problems(then[readKey{rowIndex, readIndex, author}], answer)
-				problems = append(problems, asOfReadWrites(rig.Statements.Take())...)
+				problems = append(problems, asOfReadWrites(statements)...)
 				if problem := world.ResolvedAnswerShown(read, answer); problem != "" {
 					problems = append(problems, "with the token cut at the cut, "+problem)
 				}
@@ -159,6 +201,112 @@ func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []
 			}
 		})
 	}
+}
+
+func checkSearchAtCut(t *testing.T, route string, cut asof.Cut, world *testserver.AsOfWorld, read apitest.AsOfRead, caller apitest.AsOfReader, phase string, answer apitest.AsOfAnswer, statements []string) {
+	t.Helper()
+	problems := fixedSearchProblems(route, cut, world, read, caller, answer)
+	problems = append(problems, asOfReadWrites(statements)...)
+	if problem := world.HiddenShown(read, caller, answer); problem != "" {
+		problems = append(problems, problem)
+	}
+	if problem := world.ResolvedAnswerShown(read, answer); problem != "" {
+		problems = append(problems, problem)
+	}
+	if len(problems) > 0 {
+		t.Errorf("%s as %s, %s (%s):\n  %s", route, caller.Name, read.Target, phase, strings.Join(problems, "\n  "))
+	}
+}
+
+func checkFixedSearchKnownMatches(read apitest.AsOfRead, caller apitest.AsOfReader, fixed []apitest.AsOfFixedSearchHit) []string {
+	if read.EmptySearch {
+		return nil
+	}
+	var known []apitest.AsOfKnownMatch
+	if read.KnownMatches != nil {
+		known = read.KnownMatches(caller)
+	}
+	if len(known) == 0 {
+		return []string{fmt.Sprintf("the fixed answer for %s names no known match to hold", read.Target)}
+	}
+	var problems []string
+	for _, match := range known {
+		if match.ID == "" {
+			problems = append(problems, fmt.Sprintf("the known match %s for %s has an empty id", match.Field, read.Target))
+			continue
+		}
+		if !slices.ContainsFunc(fixed, func(hit apitest.AsOfFixedSearchHit) bool { return hit.Kind == match.Kind && hit.ID == match.ID }) {
+			problems = append(problems, fmt.Sprintf("the fixed answer for %s holds no hit of %s (%s %s): a fixed answer for a read that matches at the cut must hold its known match",
+				read.Target, match.Field, match.Kind, match.ID))
+		}
+	}
+	return problems
+}
+
+func fixedSearchProblems(route string, cut asof.Cut, world *testserver.AsOfWorld, read apitest.AsOfRead, caller apitest.AsOfReader, answer apitest.AsOfAnswer) []string {
+	if read.FixedSearch == nil {
+		return []string{fmt.Sprintf("the search read %s has no fixed answer", read.Target)}
+	}
+	fixed := read.FixedSearch(caller)
+	problems := checkFixedSearchKnownMatches(read, caller, fixed)
+	if answer.Status != http.StatusOK {
+		return append(problems, fmt.Sprintf("answers %d %s as of the cut, want 200", answer.Status, apitest.AbbreviateAnswer(answer.Body)))
+	}
+	if named := answer.Header.Get(contracts.DispatchAsOfHeader); named != cut.String() {
+		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, cut))
+	}
+	absent := apitest.AbsentPointers(answer.Header.Get(contracts.DispatchAsOfAbsentHeader))
+	if err := asof.ValidAbsent(route, testserver.DeclaredAbsent(route), absent); err != nil {
+		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
+	}
+	doc, err := apitest.DecodeAsOfBody(answer.Body)
+	if err != nil {
+		return append(problems, fmt.Sprintf("its body is not JSON (%v): %s", err, apitest.AbbreviateAnswer(answer.Body)))
+	}
+	problems = append(problems, (testserver.AsOfComparison{World: world}).DeletedBodies(doc)...)
+	problems = append(problems, apitest.AbsentButGiven(doc, absent)...)
+	root, ok := doc.(map[string]any)
+	if !ok {
+		return append(problems, "its body is not a search response object")
+	}
+	for _, member := range []string{"total", "reachable"} {
+		if want := json.Number(strconv.Itoa(len(fixed))); root[member] != want {
+			problems = append(problems, fmt.Sprintf("/%s is %v as of the cut, want %s", member, root[member], want))
+		}
+	}
+	var page displaymodel.SearchResponse
+	if err := json.Unmarshal(answer.Body, &page); err != nil {
+		return append(problems, fmt.Sprintf("decode search answer (%v): %s", err, apitest.AbbreviateAnswer(answer.Body)))
+	}
+	if page.TotalCapped {
+		problems = append(problems, "/total_capped is true as of the cut, want false")
+	}
+	if page.Query.Broadened {
+		problems = append(problems, "/query/broadened is true as of the cut, want false")
+	}
+	if len(page.Results) != len(fixed) {
+		return append(problems, fmt.Sprintf("/results holds %d hits as of the cut, want %d: %s", len(page.Results), len(fixed), apitest.AbbreviateAnswer(answer.Body)))
+	}
+	for index, want := range fixed {
+		got := page.Results[index]
+		if got.Kind != want.Kind || got.ID != want.ID {
+			problems = append(problems, fmt.Sprintf("/results/%d is %s %s as of the cut, want %s %s", index, got.Kind, got.ID, want.Kind, want.ID))
+		}
+		if got.Rank != want.Rank {
+			problems = append(problems, fmt.Sprintf("/results/%d/rank is %s as of the cut, want %s",
+				index, strconv.FormatFloat(got.Rank, 'g', -1, 64), strconv.FormatFloat(want.Rank, 'g', -1, 64)))
+		}
+		if got.Snippet != want.Snippet {
+			problems = append(problems, fmt.Sprintf("/results/%d/snippet is %q as of the cut, want %q", index, got.Snippet, want.Snippet))
+		}
+		if got.Owner != want.Owner {
+			problems = append(problems, fmt.Sprintf("/results/%d/owner is %+v as of the cut, want %+v", index, got.Owner, want.Owner))
+		}
+		if got.Href != want.Href {
+			problems = append(problems, fmt.Sprintf("/results/%d/href is %q as of the cut, want %q", index, got.Href, want.Href))
+		}
+	}
+	return problems
 }
 
 func movedSinceTheCut(then, present apitest.AsOfAnswer) bool {

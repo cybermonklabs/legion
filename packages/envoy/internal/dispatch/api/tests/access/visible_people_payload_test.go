@@ -27,8 +27,8 @@ func TestLimitedPeopleNamedOnItemsAndNotRoutingOnly(t *testing.T) {
 	const elsewhere = "other-project-guest@example.com"
 	const nonreader = "nonreader@example.com"
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	api.ServerDepsForTest(served).ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-		destinations, err := outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: database}, ids)
+	api.ServerDepsForTest(served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		destinations, err := outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: database}, ids)
 		for i := range destinations {
 			destinations[i].Subjects = nil
 		}

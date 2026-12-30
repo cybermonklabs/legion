@@ -42,7 +42,7 @@ import (
 func TestPresentHybridKeepsCommentAndDocumentKeywordHits(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{}}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	corpus := seedKindSearchCorpus(t, handler, "HYBRID", "Astrolabe survey")
 	apitest.ProcessAllPending(t, database, embedder)
 	target := "/api/v1/search/results?q=astrolabe&kind=issue&kind=comment&kind=document"
@@ -368,7 +368,7 @@ func TestSearchReportsAMeaningStatementTheServerEnded(t *testing.T) {
 		apitest.IssueEmbeddingText(title, spec): apitest.AngledVector(0.9, 2),
 		"wibbleflorp":                           apitest.QueryVector(),
 	}}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "BOUND", title, spec)
 	apitest.ProcessAllPending(t, database, embedder)
 
@@ -392,12 +392,14 @@ func TestSearchReportsAMeaningStatementTheServerEnded(t *testing.T) {
 	}
 }
 
-// A meaning statement timeout returns marked keyword hits when the keyword read succeeds.
+// A meaning statement timeout returns marked keyword hits when the keyword read succeeds. The test
+// races the meaning statement's bound alone: the keyword fallback's takes a value past any run
+// (searchFallbackBudget), so beside the package's other tests a slow keyword read is not a timeout.
 func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	t.Parallel()
 	const title, query = "Celestial navigation device maintenance", "navigation"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "BOUND", title, "Routine upkeep notes.")
 	testserver.EndSearchStatementsAt(t, served, 100*time.Millisecond)
 	(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
@@ -481,7 +483,7 @@ func TestASearchWhoseClientLeftIsNotATimeout(t *testing.T) {
 		"wibbleflorp":                           apitest.QueryVector(),
 	}}
 	leaving := &leaveAsTheStatementEnds{}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, Tracer: leaving})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: leaving, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "LEFT", title, spec)
 	apitest.ProcessAllPending(t, database, embedder)
 	healthy := apitest.SearchResponse(t, handler, "q=wibbleflorp")
@@ -582,7 +584,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 
 var searchBoundSetting = store.StatementTimeoutSetting(15 * time.Second)
 
-func unboundedBecause(seen []apitest.BackendStatement, at int, apart bool, setting string, more ...string) string {
+func unboundedBecause(seen []apitest.BackendStatement, at int, apart, timeLeft bool, setting string, more ...string) string {
 	settings := append([]string{setting}, more...)
 	pid := seen[at].Pid
 	missing := slices.Clone(settings)
@@ -610,7 +612,11 @@ func unboundedBecause(seen []apitest.BackendStatement, at int, apart bool, setti
 		case strings.HasPrefix(text, "set local "):
 			ran = append(ran, strings.TrimSpace(seen[earlier].Sql))
 			held := strings.Split(text, "; ")
-			holds := func(wanted string) bool { return slices.Contains(held, wanted) }
+			holds := func(wanted string) bool {
+				return slices.ContainsFunc(held, func(setting string) bool {
+					return setting == wanted || timeLeft && statementTimeoutWithin(setting, wanted)
+				})
+			}
 			if apart {
 				missing = slices.DeleteFunc(missing, holds)
 			} else if !slices.ContainsFunc(settings, func(wanted string) bool { return !holds(wanted) }) {
@@ -619,6 +625,18 @@ func unboundedBecause(seen []apitest.BackendStatement, at int, apart bool, setti
 		}
 	}
 	return fmt.Sprintf("it ran on backend %d, which began no transaction before it", pid)
+}
+
+func statementTimeoutWithin(setting, wanted string) bool {
+	const prefix = "set local statement_timeout = "
+	left, isTimeout := strings.CutPrefix(setting, prefix)
+	most, wantsTimeout := strings.CutPrefix(wanted, prefix)
+	if !isTimeout || !wantsTimeout {
+		return false
+	}
+	leftMS, leftErr := strconv.ParseInt(left, 10, 64)
+	mostMS, mostErr := strconv.ParseInt(most, 10, 64)
+	return leftErr == nil && mostErr == nil && leftMS >= 1 && leftMS <= mostMS
 }
 
 const (
@@ -660,17 +678,19 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	const degradedQuery, anyWordQuery = "lighthouse keeper", "lighthouse zzzabsent"
 	embedder := apitest.RefusingQueryEmbedder{FakeEmbedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{anyWordQuery: apitest.QueryVector()}}, Refused: degradedQuery}
 	statements := &apitest.BackendStatements{}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder, Tracer: statements})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: statements, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "BOUND", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	apitest.SearchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	apitest.ProcessAllPending(t, database, embedder)
 	api.RefreshEverySearchTermStats(context.Background(), database.Pool)
 
 	sets := len((*core.SearchStatementsByKindsForTest))
-	texts := map[string]string{}
+	texts, keywordTexts := map[string]string{}, map[string]bool{}
 	want := 0
 	for set := range core.SearchKindsForTest(sets) {
-		fields := fields(core.SearchKindsStatementsForTest(set))
+		statements := core.SearchKindsStatementsForTest(set)
+		keywordTexts[core.SearchStatementsKeywordForTest(statements)] = true
+		fields := fields(statements)
 		want += len(fields)
 		if set != core.SearchNoKindForTest && set|core.SearchMeaningUnindexedKindsForTest == core.SearchNoKindForTest {
 			want -= 2
@@ -721,7 +741,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	servers := []searchServer{{handler, deps, statements}}
 	for len(servers) < min(searchServerLimit, runtime.GOMAXPROCS(0)) {
 		recorded := &apitest.BackendStatements{}
-		handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder, Tracer: recorded})
+		handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Tracer: recorded, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 		servers = append(servers, searchServer{handler, deps, recorded})
 	}
 
@@ -820,6 +840,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			seen := on.statements.Statements()
 			ran := map[string]int{}
 			readAt, countAt := -1, -1
+			opensWithTimeLeft := shape.degraded || !keywordTexts[shape.statement]
 			for at := mark; at < len(seen); at++ {
 				name, ok := texts[seen[at].Sql]
 				if !ok {
@@ -832,7 +853,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 					}
 				}
 				ran[name]++
-				if why := unboundedBecause(seen, at, false, searchBoundSetting, core.SearchClientConnectionCheckForTest); why != "" {
+				if why := unboundedBecause(seen, at, false, opensWithTimeLeft, searchBoundSetting, core.SearchClientConnectionCheckForTest); why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 				} else {
 					coveredMu.Lock()
@@ -1007,7 +1028,7 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 		}},
 		Refused: "quillmotor",
 	}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
 	issue := apitest.CreateInteractionIssue(t, handler, "CUTBOUND", title, spec)
 	apitest.ProcessAllPending(t, database, embedder)
 	testserver.AwaitBackgroundWrites(t, served)
@@ -1642,7 +1663,7 @@ func TestAHedgedSearchWhoseMeaningStatementAnswersFirstRunsNoSecondStatement(t *
 func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.StatementTrace{}
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: trace, SearchHedgeAfter: time.Millisecond},
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: trace, SearchTestOptions: apitest.SearchTestOptions{SearchHedgeAfter: time.Millisecond}},
 		"CUTHEDGE", "Tend the herb garden", "The gardener's notes.")
 	comment := w.Comment(t, "The marigold bed needs water.")
 	cut := w.Cut(t)

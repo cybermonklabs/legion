@@ -79,7 +79,7 @@ func TestACloseCommittedWhileAWriterWaitsOnTheOwnerLockIsRefused(t *testing.T) {
 		t.Fatalf("ask that waited out the close: status=%d body=%s, want 409 ISSUE_CLOSED", response.Code, response.Body.String())
 	}
 	after := apitest.DatabaseFingerprint(t, database)
-	for _, closed := range []string{"issues", "delivery_rank_issue_revisions"} {
+	for _, closed := range []string{"issues", "issue_list_times", "delivery_rank_issue_revisions"} {
 		delete(before, closed)
 		delete(after, closed)
 	}
@@ -168,15 +168,6 @@ func transactionIDHolders(t *testing.T, database *store.Store) (int, string) {
 
 func awaitNoTransactionIDHolder(t *testing.T, database *store.Store) {
 	t.Helper()
-	testwait.Until(t, "the TEST project's search term statistics to be refreshed (whether its search_term_totals row exists)", func() (bool, bool) {
-		var refreshed bool
-		if err := database.Pool.QueryRow(context.Background(), `
-			select exists (select 1 from search_term_totals where project_key = 'TEST')
-		`).Scan(&refreshed); err != nil {
-			t.Fatalf("read search_term_totals: %v", err)
-		}
-		return refreshed, refreshed
-	})
 	type holding struct {
 		Holders int
 		Running string

@@ -30,6 +30,7 @@ type RowDrive struct {
 	ProvenSession    bool
 	ProvenDaemon     bool
 	ExpiredLink      bool
+	Plain            *RowDrive
 	Stored           string
 }
 

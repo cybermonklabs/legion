@@ -50,7 +50,7 @@ const (
 
 var AsOfAgentSession = SessionActor()["id"].(string)
 
-func AsOfWrite(t *testing.T, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
+func AsOfWrite(t testing.TB, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	response := DispatchRequest(t, handler, method, target, body, login)
 	if response.Code/100 != 2 {
@@ -105,11 +105,29 @@ func ReserveForItsAuthor(t *testing.T, database *store.Store, kind, id string) {
 }
 
 type AsOfRead struct {
-	Target   string
-	Removed  bool
-	Missing  bool
-	Hidden   bool
-	Resolved bool
+	Target       string
+	Removed      bool
+	Missing      bool
+	Hidden       bool
+	Resolved     bool
+	EmptySearch  bool
+	FixedSearch  func(caller AsOfReader) []AsOfFixedSearchHit
+	KnownMatches func(caller AsOfReader) []AsOfKnownMatch
+}
+
+type AsOfFixedSearchHit struct {
+	Kind    string
+	ID      string
+	Rank    float64
+	Snippet string
+	Owner   model.SearchOwner
+	Href    string
+}
+
+type AsOfKnownMatch struct {
+	Field string
+	Kind  string
+	ID    string
 }
 
 type AsOfReader struct {

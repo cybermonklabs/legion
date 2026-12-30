@@ -10,8 +10,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const RecipientPreference = `return=representation; include="dispatch-recipients"`
@@ -215,6 +218,53 @@ func (answer RecipientJSON) MarshalJSON() ([]byte, error) {
 	return slices.Concat(answer.Body[:len(answer.Body)-1], []byte(key), encoded, []byte("}")), nil
 }
 
+const (
+	writeRecipientsWait = time.Second
+	writeSubjectsAtOnce = 8
+)
+
+func startedOnce(ctx context.Context, limit time.Duration) (start func() context.Context, end func()) {
+	cancel := context.CancelFunc(func() {})
+	start = sync.OnceValue(func() context.Context {
+		var limited context.Context
+		limited, cancel = context.WithTimeout(ctx, limit)
+		return limited
+	})
+	return start, func() { cancel() }
+}
+
+func (s *Server) subjectInterests(envoy func() context.Context, selected []model.WriteEventDestinations) map[string][]listenerwire.InterestRow {
+	var subjects []string
+	for _, event := range selected {
+		for _, subject := range event.Subjects {
+			if !slices.Contains(subjects, subject) {
+				subjects = append(subjects, subject)
+			}
+		}
+	}
+	if s.Deps.Envoy == nil || len(subjects) == 0 {
+		return nil
+	}
+	limited := envoy()
+	var mu sync.Mutex
+	answered := make(map[string][]listenerwire.InterestRow, len(subjects))
+	var group errgroup.Group
+	group.SetLimit(writeSubjectsAtOnce)
+	for _, subject := range subjects {
+		group.Go(func() error {
+			interests, err := s.Deps.Envoy.ListInterests(limited, subject)
+			if err == nil {
+				mu.Lock()
+				defer mu.Unlock()
+				answered[subject] = interests
+			}
+			return nil
+		})
+	}
+	_ = group.Wait()
+	return answered
+}
+
 func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
 	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: ids}
 	if answer.EventIDs == nil {
@@ -227,7 +277,10 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 		answer.Known = false
 		return answer
 	}
-	selected, err := s.Deps.ResolveWriteDestinations(ctx, ids)
+	envoy, end := startedOnce(ctx, writeRecipientsWait)
+	defer end()
+	selected, err := s.Deps.ResolveWriteDestinations(ctx, envoy, ids)
+	subscribed := s.subjectInterests(envoy, selected)
 	viewer, limited := RestrictedPersonViewer(ctx)
 	answer.Known = err == nil && !limited
 	seen := map[string]int{}
@@ -262,12 +315,8 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 			addRecipient(item)
 		}
 		for _, subject := range event.Subjects {
-			if s.Deps.Envoy == nil {
-				answer.Known = false
-				continue
-			}
-			interests, err := s.Deps.Envoy.ListInterests(ctx, subject)
-			if err != nil {
+			interests, answered := subscribed[subject]
+			if !answered {
 				answer.Known = false
 				continue
 			}

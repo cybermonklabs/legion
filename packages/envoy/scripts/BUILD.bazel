@@ -244,6 +244,33 @@ exports_files(
     ],
 )
 
+_AIRLOCK_MUTANTS_APPLY_PARTS = 4
+
+# keep
+[
+    tool_harness_test(
+        name = "airlock_mutants_apply_part_%d_test" % part,
+        size = "small",
+        src = "airlock-mutants.sh",
+        args = [
+            "--apply-only",
+            "--part=%d/%d" % (part, _AIRLOCK_MUTANTS_APPLY_PARTS),
+        ],
+        data = ["//packages/envoy:tree"],
+        tags = ["block-network"],
+        tools = ["patch"],
+    )
+    for part in range(1, _AIRLOCK_MUTANTS_APPLY_PARTS + 1)
+]
+
+test_suite(
+    name = "airlock_mutants_apply_test",
+    tests = [
+        ":airlock_mutants_apply_part_%d_test" % part
+        for part in range(1, _AIRLOCK_MUTANTS_APPLY_PARTS + 1)
+    ],
+)
+
 # keep
 exports_files(
     [
@@ -932,7 +959,9 @@ sh_binary(
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
+        "//packages/envoy/internal/dispatch/githubreads:__pkg__",
         "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",
+        "//packages/envoy/internal/dispatch/issues:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
     ],

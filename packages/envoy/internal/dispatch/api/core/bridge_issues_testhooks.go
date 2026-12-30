@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -421,6 +423,8 @@ func V2IssueListTextKeyFiltersForTest(v *v2IssueListTextKey) v2IssueFilterSet { 
 
 type V2IssueListTextKeyForTest = v2IssueListTextKey
 
+func V2IssueListTextKeyContinuedForTest(v *v2IssueListTextKey) bool { return v.continued }
+
 func V2IssueListTextKeyRoutesForTest(v *v2IssueListTextKey) bool { return v.routes }
 
 type V2OrderForTest = v2Order
@@ -433,7 +437,51 @@ var V2OrderRankForTest2 = v2Order.rank
 
 const V2OrderRankReversedForTest = v2OrderRankReversed
 
+const V2OrderStatusForTest = v2OrderStatus
+
 const V2OrderStatusReversedForTest = v2OrderStatusReversed
+
+var NextParametersForTest = NextParameters
+
+var IssueContinuedFilteredForTest = issueContinuedFiltered
+
+var IssueContinuedKeyWriteForTest = issueContinuedKeyWrite
+
+type IssueContinuationRowForTest = issueContinuationRow
+
+func NewIssueContinuationRowForTest(id uuid.UUID, owner, route, path, filters string, projects []string) IssueContinuationRowForTest {
+	return issueContinuationRow{id: id, owner: owner, route: route, path: path, filters: filters, projects: projects}
+}
+
+var IssueContinuationRowArgumentsForTest = issueContinuationRow.arguments
+
+var ReadKeptKeysForTest = readKeptKeys
+
+const PageTokenExpiredMessageForTest = pageTokenExpiredMessage
+
+const PageTokenLostMessageForTest = pageTokenLostMessage
+
+const IssueContinuationRowArgumentCountForTest = issueContinuationRowArguments
+
+const IssueContinuationTransactionStatementForTest = issueContinuationTransactionStatement
+
+var IssueKeyStatementPinsForTest = issueKeyStatementPins
+
+var IssueKeyStatementPlannerForTest = issueKeyStatementPlanner
+
+func KeyStatementSettingsSetForTest(v *keyStatementSettings) string { return v.set }
+
+func KeyStatementSettingsRestoreForTest(v *keyStatementSettings) string { return v.restore }
+
+const IssueKeyStatementWorkMemForTest = issueKeyStatementWorkMem
+
+const IssueKeyStatementRandomPageCostForTest = issueKeyStatementRandomPageCost
+
+const IssueListFiltersV2WithAccessParametersForTest = issueListFiltersV2WithAccessParameters
+
+var V2OrdersForTest = v2Orders
+
+var ServerPrioritySideDropsForTest = (*Server).prioritySideDrops
 
 var V2PersonScopeForTest = V2PersonScope
 

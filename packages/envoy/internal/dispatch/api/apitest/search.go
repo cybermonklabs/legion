@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func SearchRequestOn(t *testing.T, handler http.Handler, path, query string) *httptest.ResponseRecorder {
@@ -44,7 +45,7 @@ func SearchResultOf(body displaymodel.SearchResponse, kind, id string) *displaym
 	return nil
 }
 
-func CreateSearchIssue(t *testing.T, handler http.Handler, project, title, spec string) string {
+func CreateSearchIssue(t testing.TB, handler http.Handler, project, title, spec string) string {
 	t.Helper()
 	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": project, "title": title, "spec": spec, "force": true,
@@ -53,4 +54,13 @@ func CreateSearchIssue(t *testing.T, handler http.Handler, project, title, spec 
 		t.Fatalf("create issue: status=%d body=%s", response.Code, response.Body.String())
 	}
 	return DecodeBody[model.Issue](t, response).Key
+}
+
+func SearchWordsListed(t *testing.T, database *store.Store, project string) bool {
+	t.Helper()
+	var listed bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists (select from search_word_projects where project_key = $1 and listed)`, project).Scan(&listed); err != nil {
+		t.Fatalf("read whether %s is on the word counts' list: %v", project, err)
+	}
+	return listed
 }

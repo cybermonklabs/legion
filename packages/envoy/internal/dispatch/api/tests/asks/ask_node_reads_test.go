@@ -310,14 +310,13 @@ func TestTheAnsweredQuestionsOfOtherProjectsAreReadOffTheirNodes(t *testing.T) {
 	for _, text := range apitest.CrossProjectQueryTexts() {
 		embedder.Vectors[text] = apitest.QueryVector()
 	}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder, Clock: clocktest.Held()})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}, Clock: clocktest.Held()})
 	testserver.CrossProjectAsker(t, handler, database, embedder, "XASKN")
 	apitest.CreateSuggestionProject(t, handler, "XNODE")
 	owner := apitest.CreateSearchIssue(t, handler, "XNODE", "Backlog runbook", "What to do when the backlog grows.")
 	const words = "Empty the page store first; the index store costs more to rebuild."
 	offered := testserver.SeedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?", words, 0.9, 2)
-	testserver.RefreshTermStats(t, database, "XASKN")
 	apitest.ProcessAllPending(t, database, embedder)
 	if tag, err := database.Pool.Exec(context.Background(), `update asks set state = 'open', answer = null where id = $1`, offered); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", offered, err)
