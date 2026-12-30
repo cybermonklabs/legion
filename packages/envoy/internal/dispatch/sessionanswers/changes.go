@@ -125,7 +125,7 @@ var positionQuery = `
 	cross join lateral (
 		select min(e.created_at) as unpublished
 		from event_delivery_outstanding q join event_delivery e on e.id = q.id
-		where q.id <= $1 and e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
+		where e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
 		  and ` + personWords + `
 		  and e.id <= $1 and ` + readableEvent("$3") + `
 	) u
