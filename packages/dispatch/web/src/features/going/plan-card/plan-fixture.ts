@@ -13,6 +13,7 @@ export function planRow(row: number, shape: Partial<PlanRow> = {}): PlanRow {
     row,
     state: "waiting",
     tool: "dispatch_update_issue",
+    undoable: true,
     ...shape,
   };
 }

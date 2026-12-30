@@ -1,3 +1,4 @@
+import { changedValues, stable, type ValueEdits, valuesProblem } from "./call-values";
 import type { ChangePlan, PlanReview, PlanRow } from "./run-api";
 
 export type Ticks = Readonly<Record<number, boolean>>;
@@ -67,39 +68,41 @@ function editedValues(
 export function approveHeld(
   rows: readonly PlanRow[],
   ticks: Ticks,
-  edits: Readonly<Record<number, string>>
+  edits: Readonly<Record<number, string>>,
+  values: ValueEdits = {}
 ): string | undefined {
   const ticked = reviewRows(rows).filter((row) => isTicked(ticks, row.row));
   if (ticked.length === 0) return "No change is ticked.";
   const emptied = ticked.find((row) => edits[row.row]?.trim() === "");
-  return emptied === undefined ? undefined : EDITED[emptied.class]?.empty;
+  const held = emptied === undefined ? undefined : EDITED[emptied.class]?.empty;
+  return (
+    held ??
+    ticked
+      .map((row) => valuesProblem(row, values[row.row]))
+      .find((problem) => problem !== undefined)
+  );
 }
 
 export function reviewOf(
   plan: ChangePlan,
   ticks: Ticks,
-  edits: Readonly<Record<number, string>>
+  edits: Readonly<Record<number, string>>,
+  valueEdits: ValueEdits = {}
 ): PlanReview {
   return {
     decision: "approve",
     plan: plan.plan,
     rows: reviewRows(plan.rows ?? []).map((row) => {
       const tick = isTicked(ticks, row.row);
-      const values = tick ? editedValues(row, edits) : undefined;
+      const values = !tick
+        ? undefined
+        : row.class === "call"
+          ? changedValues(row, valueEdits[row.row])
+          : editedValues(row, edits);
       return values === undefined ? { row: row.row, tick } : { row: row.row, tick, values };
     }),
     version: plan.version,
   };
-}
-
-function stable(value: unknown): string {
-  return JSON.stringify(value, (_key, inner: unknown) =>
-    typeof inner === "object" && inner !== null && !Array.isArray(inner)
-      ? Object.fromEntries(
-          Object.entries(inner).sort(([left], [right]) => left.localeCompare(right))
-        )
-      : inner
-  );
 }
 
 export function changedRows(shown: ChangePlan, next: ChangePlan): ReadonlySet<number> {
@@ -153,13 +156,15 @@ export interface Placed {
   readonly edits: Readonly<Record<number, string>>;
   readonly missed: readonly PlanRow[];
   readonly ticks: Ticks;
+  readonly values: ValueEdits;
 }
 
 export function placeChoices(
   from: readonly PlanRow[],
   ticks: Ticks,
   edits: Readonly<Record<number, string>>,
-  next: readonly PlanRow[]
+  next: readonly PlanRow[],
+  values: ValueEdits = {}
 ): Placed {
   const fromTitles = newTitles(from);
   const nextTitles = newTitles(next);
@@ -169,7 +174,10 @@ export function placeChoices(
     fromCount.set(change, (fromCount.get(change) ?? 0) + 1);
   }
   const open = next.filter(inReview).map((row) => ({ change: changeOf(row, nextTitles), row }));
-  const chosen = from.filter((row) => ticks[row.row] === false || edits[row.row] !== undefined);
+  const chosen = from.filter(
+    (row) =>
+      ticks[row.row] === false || edits[row.row] !== undefined || values[row.row] !== undefined
+  );
   const found = new Map<number, PlanRow>();
   const reached = new Map<number, number>();
   for (const row of chosen) {
@@ -177,6 +185,11 @@ export function placeChoices(
     const edit = edits[row.row]?.trim();
     const changes = new Set([own]);
     if (edit !== undefined && edit !== "") changes.add(changeOf(row, fromTitles, edit));
+    const changed = changedValues(row, values[row.row]);
+    if (changed !== undefined) {
+      const shown = row.after as Readonly<Record<string, unknown>> | null;
+      changes.add(changeOf({ ...row, after: { ...shown, ...changed } }, fromTitles));
+    }
     const same = open.filter((candidate) => changes.has(candidate.change));
     const [only] = same;
     if (fromCount.get(own) !== 1 || same.length !== 1 || only === undefined) continue;
@@ -186,6 +199,7 @@ export function placeChoices(
   const missed: PlanRow[] = [];
   let placedTicks: Ticks = {};
   const placedEdits: Record<number, string> = {};
+  const placedValues: Record<number, Readonly<Record<string, unknown>>> = {};
   for (const row of chosen) {
     const target = found.get(row.row);
     if (target === undefined || reached.get(target.row) !== 1) {
@@ -195,8 +209,10 @@ export function placeChoices(
     if (ticks[row.row] === false) placedTicks = setTick(next, placedTicks, target.row, false);
     const edit = edits[row.row];
     if (edit !== undefined) placedEdits[target.row] = edit;
+    const valueEdit = values[row.row];
+    if (valueEdit !== undefined) placedValues[target.row] = valueEdit;
   }
-  return { edits: placedEdits, missed, ticks: placedTicks };
+  return { edits: placedEdits, missed, ticks: placedTicks, values: placedValues };
 }
 
 export type ChoicePlan = Pick<ChangePlan, "plan" | "rows" | "run" | "titles" | "version">;
@@ -206,6 +222,7 @@ export interface NotKept {
   readonly on: ChoicePlan;
   readonly row: PlanRow;
   readonly untick: boolean;
+  readonly values: Readonly<Record<string, unknown>> | undefined;
 }
 
 export interface Choices {
@@ -213,6 +230,7 @@ export interface Choices {
   readonly notKept: readonly NotKept[];
   readonly on: ChoicePlan;
   readonly ticks: Ticks;
+  readonly values: ValueEdits;
 }
 
 export function choicePlan({ plan, rows, run, titles, version }: ChangePlan): ChoicePlan {
@@ -233,7 +251,13 @@ export function choicesOn(
 ): Choices | undefined {
   if (stored === undefined || plan === undefined || plan.state !== "waiting") return stored;
   if (choicesFit(stored, plan)) return stored;
-  const placed = placeChoices(stored.on.rows ?? [], stored.ticks, stored.edits, plan.rows ?? []);
+  const placed = placeChoices(
+    stored.on.rows ?? [],
+    stored.ticks,
+    stored.edits,
+    plan.rows ?? [],
+    stored.values
+  );
   return {
     edits: placed.edits,
     notKept: placed.missed.map((row) => ({
@@ -241,8 +265,10 @@ export function choicesOn(
       on: stored.on,
       row,
       untick: stored.ticks[row.row] === false,
+      values: stored.values[row.row],
     })),
     on: choicePlan(plan),
     ticks: placed.ticks,
+    values: placed.values,
   };
 }

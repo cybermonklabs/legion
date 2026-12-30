@@ -2,6 +2,7 @@ import { sleep } from "@legion/contracts/dispatch-api-constants";
 import type {
   GoingPlan,
   GoingPlanRow,
+  GoingPlanValue,
   GoingReviewInput,
   GoingRunWithPlan,
   Undo,
@@ -20,6 +21,7 @@ export type PlanRow = Omit<GoingPlanRow, "class"> & {
 export type ChangePlan = Omit<GoingPlan, "rows"> & { readonly rows: PlanRow[] | null };
 export type ChangeRun = Omit<GoingRunWithPlan, "plan"> & { readonly plan?: ChangePlan };
 export type PlanReview = GoingReviewInput;
+export type PlanValue = GoingPlanValue;
 export type UndoAnswer = Undo;
 
 export interface RunContext {
