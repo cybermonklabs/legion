@@ -110,7 +110,7 @@ The release does five things, in this order:
    A claim that failed meanwhile, or that another end left queued first, holds no process, so the release does not wait for it, and its line names how it ended.
    Once the claims of a pod are stopped (step 2), its launcher reads it in two cases, and that read is its last.
    In the first, no shim has counted the pod's work, and the last read found no role process other than the reviewer's running, or was refused while the release could ask no role.
-   In the second, its launcher refused the last read.
+   In the second, its launcher runs the pod's agent and gave no count at the last read, because it refused the read or had no connection.
    Then it deletes the pod's Sandbox, with the pod and its disk.
    A kept volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)) is a volume claim the Sandbox owns, so it goes with the Sandbox too, as at a suspension of the issue (`SuspendIssue`).
 

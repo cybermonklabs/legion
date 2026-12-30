@@ -1253,10 +1253,15 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 		return nil, fmt.Errorf("%s's recorded role process %s is not in its running issue pod", loc.Claim, loc.Incarnation)
 	}
 	conn, ok := r.conns.Conn(loc.Claim)
-	if !ok {
-		return nil, fmt.Errorf("%s has no connection to ask over", loc.Claim)
+	if ok {
+		return conn, nil
 	}
-	return conn, nil
+	if runs := r.launchers.agentRuns; runs != nil {
+		if run, agent := runs.AgentRun(loc.Claim); agent && run.PodUID == loc.Sandbox.PodUID {
+			return nil, fmt.Errorf("%w: %w, and its agent %s has no connection now", runtime.ErrShimCannotReadWorkspace, taskway.ErrLauncherReadsWorkspace, loc.Claim)
+		}
+	}
+	return nil, fmt.Errorf("%s has no connection to ask over", loc.Claim)
 }
 
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
