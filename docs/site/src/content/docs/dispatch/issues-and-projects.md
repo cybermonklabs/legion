@@ -462,8 +462,11 @@ some changes, such as a pin or an unfollow, Dispatch does not look for the first
 refusal shown after a lost answer reads that way.
 
 The place where you made the change says the same, and follows its line in the corner: a **Retry** or a
-**Discard** there changes what the page says too. After Dispatch has read the change and refused it,
-most places give the reason and no **Retry**, since Dispatch would refuse the next try as well.
+**Discard** there changes what the page says too. If Dispatch read the change on that later try and
+refused it, most places give the reason and no **Retry**, and neither does the corner, since Dispatch
+would refuse the next try as well. A change for which Dispatch does not look for the first try, such
+as a pin or an unfollow, keeps its **Retry**, unless the answer itself says that no try can succeed,
+as for a question that is closed when you hand it to someone else.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is

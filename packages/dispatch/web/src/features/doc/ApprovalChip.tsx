@@ -59,9 +59,14 @@ import { documentSourceOf } from "../refs/text-references";
 import { focusIsLoose } from "../shell/roving";
 import { useDialog } from "../shell/useDialog";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  endedWithoutVerdict,
+  SendStoppedError,
+  stoppedWriteNote,
+  writeFailure,
+} from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
-import { keptNote, type LateWrite, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { keptNote, type LateWrite, useKeyedWrite } from "../writes/useKeyedWrite";
 import { pressStillReaders } from "../writes/write-store";
 import { stillSendingText } from "../writes/write-words";
 import {
@@ -448,6 +453,11 @@ export function ApprovalChip({
       }
       onReviewFailed?.();
     },
+    onEndedElsewhere: ({ at, input, refusalKey }, refusal) => {
+      if (input.state === "approved" && isSpecFormRefusal(refusal) && at !== undefined) {
+        setFormRefusal(refusalKey, { error: refusal, press: { ...at, byReader: false } });
+      }
+    },
     onKeptError: (error, write) => {
       const at = pressOfKeptRetry(queryClient, write.id, refusalSurface, formRefusalVersions);
       if (isSpecFormRefusal(error)) {
@@ -585,16 +595,18 @@ export function ApprovalChip({
         </p>
       );
     }
-    const stopped =
-      review.variables?.input.state === "approved"
-        ? stoppedNote(review, REVIEW_WORDS.what, REVIEW_WORDS.made)
-        : undefined;
-    if (stopped !== undefined) {
+    if (review.variables?.input.state === "approved" && endedWithoutVerdict(review.error)) {
+      const { message, retryable } = writeFailure(
+        review,
+        REVIEW_WORDS.what,
+        REVIEW_WORDS.made,
+        REVIEW_WORDS.failed
+      );
       return (
         <div className="basis-full min-w-0">
           <QueryError
-            message={stopped}
-            onRetry={() => submitGuard.retryLast(review)}
+            message={message}
+            onRetry={retryable ? () => submitGuard.retryLast(review) : undefined}
             retrying={pending}
           />
         </div>
@@ -625,9 +637,16 @@ export function ApprovalChip({
         className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
         role="alert"
       >
-        {isCapExceeded(keptRefusal.error)
-          ? keptRefusal.error.message
-          : apiErrorMessage(keptRefusal.error, REVIEW_WORDS.failed)}
+        {
+          writeFailure(
+            { error: keptRefusal.error, method: undefined },
+            REVIEW_WORDS.what,
+            REVIEW_WORDS.made,
+            isCapExceeded(keptRefusal.error)
+              ? keptRefusal.error.message
+              : apiErrorMessage(keptRefusal.error, REVIEW_WORDS.failed)
+          ).message
+        }
       </p>
     );
   };

@@ -1604,3 +1604,46 @@ test("a summary typed for a file of one project does not go with the reader to a
     page.restore();
   }
 });
+
+test("an upload that Dispatch refuses after the reader went to another project is said in Pending changes", async () => {
+  const user = userEvent.setup();
+  const project = (key: string) => ({
+    created_at: "2026-09-10T00:00:00Z",
+    gated_steps: [],
+    key,
+    name: key,
+    open_asks: 0,
+    proven_sessions: false,
+  });
+  const refused = Promise.withResolvers<never>();
+  const upload = spyOn(api, "uploadArtifact").mockReturnValue(refused.promise);
+  const page = renderPage(
+    ["/projects/OTHER/documents", "/projects/CORE/documents"],
+    [project("OTHER"), project("CORE")]
+  );
+  const corner = render(
+    <QueryClientProvider client={page.queryClient}>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+  try {
+    await screen.findByRole("button", { name: /Choose file/ });
+    const picker = page.view.container.querySelector<HTMLInputElement>('input[type="file"]');
+    await user.upload(picker as HTMLInputElement, new File(["b"], "chart.png"));
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe("/projects/OTHER/documents")
+    );
+
+    await act(async () => {
+      refused.reject(new ApiError(413, { code: "TOO_LARGE", error: "the file is too large" }));
+    });
+    const row = await within(corner.container).findByRole("listitem");
+    expect(row.textContent).toContain("Not saved: Upload of chart.png — the file is too large");
+  } finally {
+    corner.unmount();
+    page.restore();
+    upload.mockRestore();
+  }
+});

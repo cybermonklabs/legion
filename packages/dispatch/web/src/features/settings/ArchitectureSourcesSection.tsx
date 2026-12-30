@@ -29,12 +29,8 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import {
-  refusedNote,
-  useKeyedWrite,
-  useRefusalOfSubject,
-  writeFailure,
-} from "../writes/useKeyedWrite";
+import { writeFailure } from "../writes/keyed-write";
+import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 
 interface SourceKey {

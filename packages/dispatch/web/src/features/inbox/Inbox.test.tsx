@@ -49,6 +49,7 @@ import {
   pickNamed,
   textBoxes,
 } from "../../__tests__/list-picks";
+import { refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
@@ -2908,7 +2909,9 @@ test("the assignee control reads people on opening and refreshes on reopening, n
     await act(async () => {
       queryClient.setQueryData(
         ["inbox"],
-        rows.map((row) => (row.id === "ask-mine" ? { ...row, question: "Which approach now?" } : row))
+        rows.map((row) =>
+          row.id === "ask-mine" ? { ...row, question: "Which approach now?" } : row
+        )
       );
     });
     await screen.findAllByText("Which approach now?");
@@ -3556,9 +3559,7 @@ test("Done's Project list, with the answers read refused while the dismissed rea
     new ApiError(403, { code: "TEST_REFUSED" })
   );
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation((input) =>
-    input?.state === "dismissed"
-      ? new Promise<never>(() => {})
-      : Promise.resolve(threadsAnswer([]))
+    input?.state === "dismissed" ? new Promise<never>(() => {}) : Promise.resolve(threadsAnswer([]))
   );
   const { queryClient, unmount } = renderInbox("/?show=done");
   try {
@@ -3608,9 +3609,7 @@ test("Done's Project list says more rows are still to read beside the projects i
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation((input) => {
     if (input?.state !== "dismissed") return Promise.resolve(threadsAnswer([]));
     return Promise.resolve({
-      ...threadsAnswer([
-        replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z", project: "CORE" }),
-      ]),
+      ...threadsAnswer([replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z", project: "CORE" })]),
       next_cursor: "next",
     });
   });
@@ -7940,35 +7939,42 @@ test("a burst selects its landing before the pane and address change", async () 
 test.each([
   { from: "ask-a", key: "j", next: "ask-b" },
   { from: "ask-b", key: "k", next: "ask-a" },
-])("0 selects Other after $key while the next split pane is still pending", async ({ from, key, next }) => {
-  const restoreWidth = setInboxViewport({ width: 1024 });
-  const options = Array.from({ length: 9 }, (_, index) => ({ label: `Window ${index + 1}` }));
-  const rows = [
-    inboxIssue("ask-a", "CORE-1", "Which mirror first?", { options }),
-    inboxIssue("ask-b", "CORE-2", "Which mirror next?", { options }),
-  ];
-  const mocks = [spyOn(api, "getInbox").mockResolvedValue(rows), mockAskReads(rows), mockIssueReads()];
-  const { posted, restore: restoreScheduler } = stubScheduler();
-  const { unmount } = renderInbox(`/?group=none&item=${from}`);
-  try {
-    const pane = within(await screen.findByTestId("inbox-pane"));
-    await pane.findByTestId(`ask-${from}`);
-    act(() => fireEvent.keyDown(document.body, { key }));
-    expect(selectedIds()).toEqual([next]);
-    expect(pane.getByTestId(`ask-${from}`)).toBeTruthy();
-    expect(posted.at(-1)?.signal.aborted).toBe(false);
+])(
+  "0 selects Other after $key while the next split pane is still pending",
+  async ({ from, key, next }) => {
+    const restoreWidth = setInboxViewport({ width: 1024 });
+    const options = Array.from({ length: 9 }, (_, index) => ({ label: `Window ${index + 1}` }));
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", "Which mirror first?", { options }),
+      inboxIssue("ask-b", "CORE-2", "Which mirror next?", { options }),
+    ];
+    const mocks = [
+      spyOn(api, "getInbox").mockResolvedValue(rows),
+      mockAskReads(rows),
+      mockIssueReads(),
+    ];
+    const { posted, restore: restoreScheduler } = stubScheduler();
+    const { unmount } = renderInbox(`/?group=none&item=${from}`);
+    try {
+      const pane = within(await screen.findByTestId("inbox-pane"));
+      await pane.findByTestId(`ask-${from}`);
+      act(() => fireEvent.keyDown(document.body, { key }));
+      expect(selectedIds()).toEqual([next]);
+      expect(pane.getByTestId(`ask-${from}`)).toBeTruthy();
+      expect(posted.at(-1)?.signal.aborted).toBe(false);
 
-    act(() => fireEvent.keyDown(document.body, { key: "0" }));
-    const card = await pane.findByTestId(`ask-${next}`, {}, { timeout: 2000 });
-    expect(within(card).getByRole("radio", { name: "Other" })).toBeChecked();
-    expect(card.querySelector("[data-ask-answer]")).toHaveFocus();
-  } finally {
-    unmount();
-    restoreScheduler();
-    restoreWidth();
-    for (const mock of mocks) mock.mockRestore();
+      act(() => fireEvent.keyDown(document.body, { key: "0" }));
+      const card = await pane.findByTestId(`ask-${next}`, {}, { timeout: 2000 });
+      expect(within(card).getByRole("radio", { name: "Other" })).toBeChecked();
+      expect(card.querySelector("[data-ask-answer]")).toHaveFocus();
+    } finally {
+      unmount();
+      restoreScheduler();
+      restoreWidth();
+      for (const mock of mocks) mock.mockRestore();
+    }
   }
-});
+);
 
 test("pointer Dismiss writes the displayed thread while the next pane has not committed", async () => {
   const narrow = widenToReadingPane();
@@ -12365,6 +12371,7 @@ interface InboxRetrySurface {
   readonly out: string;
   readonly answered: () => KeptRetryRoute;
   readonly reads: () => () => void;
+  readonly withoutKey?: { readonly status: number; readonly said: string; readonly retry: boolean };
 }
 
 function questionColumnReads(rows: readonly InboxRow[]): () => () => void {
@@ -12479,12 +12486,17 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     out: "Handing on…",
     reads: questionColumnReads(RETRY_QUESTIONS),
     route: "/?item=ask-a",
+    withoutKey: {
+      retry: false,
+      said: 'Dispatch has not confirmed the hand-on of this question: it may have been made. Dispatch\'s last answer: "only open asks may be handed to another person".',
+      status: 409,
+    },
     words: "only open asks may be handed to another person",
   },
   {
     a: "ask-a",
     answered: answerAskSnoozes,
-    code: "SNOOZE_INVALID",
+    code: "ASK_NOT_FOUND",
     kept: {
       label: "Ask snoozed",
       request: askSnoozeRequest("ask-a", "2026-11-20T09:00:00Z"),
@@ -12494,7 +12506,12 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     out: "Snoozing…",
     reads: questionColumnReads(RETRY_QUESTIONS),
     route: "/?item=ask-a",
-    words: "this ask cannot be snoozed",
+    withoutKey: {
+      retry: true,
+      said: 'Dispatch has not confirmed the snooze: it may have been saved. Dispatch\'s last answer: "ask not found". A Retry sends the same change again, which is the same however often it is made.',
+      status: 404,
+    },
+    words: "ask not found",
   },
   {
     a: "ask-c",
@@ -12530,11 +12547,12 @@ async function selectRow(user: UserEvent, id: string): Promise<void> {
   await waitFor(() => expect(selectedIds()).toEqual([id]));
 }
 
-async function expectShownAgainAsText(words: string): Promise<void> {
+async function expectShownAgainAsText(words: string, retry: boolean): Promise<void> {
   const said = await within(screen.getByTestId("inbox-pane")).findByText(words);
-  expect(
-    within(said.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
-  ).toBeInTheDocument();
+  const offered = within(said.parentElement as HTMLElement).queryAllByRole("button", {
+    name: "Retry",
+  });
+  expect(offered).toHaveLength(retry ? 1 : 0);
   expect(alertsSaying(words)).toHaveLength(0);
 }
 
@@ -12568,9 +12586,15 @@ for (const surface of INBOX_RETRY_SURFACES) {
         sent.mockImplementation(() => refused.promise);
         await user.click(within(note).getByRole("button", { name: "Retry" }));
         await waitFor(() => expect(sent.mock.calls).toHaveLength(2));
+        const { code, withoutKey, words } = surface;
+        const { retry, said } = withoutKey ?? { retry: true, said: words };
         const refuse = async () => {
           await act(async () => {
-            refused.reject(new ApiError(422, { code: surface.code, error: surface.words }));
+            refused.reject(
+              withoutKey === undefined
+                ? new ApiError(422, { code, error: words })
+                : refusedNamingNoKey(withoutKey.status, code, words)
+            );
             await refused.promise.catch(() => undefined);
           });
         };
@@ -12579,15 +12603,15 @@ for (const surface of INBOX_RETRY_SURFACES) {
           await selectRow(user, RETRY_OTHER.id);
           await refuse();
           const [alert] = await waitFor(() => {
-            const alerts = alertsSaying(surface.words);
+            const alerts = alertsSaying(said);
             expect(alerts).toHaveLength(1);
             return alerts;
           });
           expect(shortRow(surface.a)).toContainElement(alert ?? null);
-          expect(within(shortRow(surface.a)).getByText(surface.words)).toBeInTheDocument();
+          expect(within(shortRow(surface.a)).getByText(said)).toBeInTheDocument();
           expectPendingChangesQuiet();
           await selectRow(user, surface.a);
-          await expectShownAgainAsText(surface.words);
+          await expectShownAgainAsText(said, retry);
           expectPendingChangesQuiet();
           return;
         }
@@ -12601,7 +12625,7 @@ for (const surface of INBOX_RETRY_SURFACES) {
 
         await refuse();
         const [alert] = await waitFor(() => {
-          const alerts = alertsSaying(surface.words);
+          const alerts = alertsSaying(said);
           expect(alerts).toHaveLength(1);
           return alerts;
         });
@@ -12609,11 +12633,11 @@ for (const surface of INBOX_RETRY_SURFACES) {
         expect(shortRow(surface.a)).not.toContainElement(alert ?? null);
         expectPendingChangesQuiet();
         await selectRow(user, RETRY_OTHER.id);
-        expect(await within(shortRow(surface.a)).findByText(surface.words)).toBeInTheDocument();
-        expect(alertsSaying(surface.words)).toHaveLength(0);
+        expect(await within(shortRow(surface.a)).findByText(said)).toBeInTheDocument();
+        expect(alertsSaying(said)).toHaveLength(0);
         expectPendingChangesQuiet();
         await selectRow(user, surface.a);
-        await expectShownAgainAsText(surface.words);
+        await expectShownAgainAsText(said, retry);
         expectPendingChangesQuiet();
       } finally {
         unmount();

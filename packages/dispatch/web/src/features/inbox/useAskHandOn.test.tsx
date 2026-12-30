@@ -8,7 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
-import { refusedBeforeKey } from "../../__tests__/refused-before-key";
+import { refusedBeforeKey, refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskHandOns } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -211,12 +211,9 @@ test("a settled hand-on reads the reader's ask counts again, taken or refused", 
   }
 });
 
-const S3_HAND_ON =
-  "Dispatch has not confirmed the hand-on of this question: it may have been made. A Retry sends the same change again, which is the same however often it is made.";
 const UNSURE_HAND_ON =
   "Dispatch has not confirmed the hand-on of this question: it may have been made.";
-const S4_HAND_ON =
-  "Not sent: this page was closed before the hand-on of this question went out. A Retry sends the same change again, which is the same however often it is made.";
+const S4_HAND_ON = "Not sent: this page was closed before the hand-on of this question went out.";
 
 function handOnPage(client: QueryClient, ask: Ask): ReactNode {
   return (
@@ -237,7 +234,7 @@ async function handTo(login: string, user: UserEvent = userEvent.setup()): Promi
 test.each([
   {
     ending: "for good",
-    refusal: new ApiError(409, { code: "ASK_CLOSED", error: "the question is closed" }),
+    refusal: refusedNamingNoKey(409, "ASK_NOT_OPEN", "the question is closed"),
     retries: false,
     said: `${UNSURE_HAND_ON} Dispatch's last answer: "the question is closed".`,
   },
@@ -245,7 +242,7 @@ test.each([
     ending: "before its key was read",
     refusal: refusedBeforeKey(),
     retries: true,
-    said: `${UNSURE_HAND_ON} Dispatch's last answer: "This attempt was forbidden". A Retry sends the same change again, which is the same however often it is made.`,
+    said: `${UNSURE_HAND_ON} Dispatch's last answer: "This attempt was forbidden".`,
   },
 ])(
   "a hand-on that lost its answer and was then refused $ending gives Dispatch's reason, and a Retry only where one can help",
@@ -366,7 +363,7 @@ test("unknown outcome: a hand-on a reload interrupted after its request went out
     const { client, writes } = reloadWith(key, kept);
     const second = render(handOnPage(client, ask));
     try {
-      const note = await screen.findByText(S3_HAND_ON);
+      const note = await screen.findByText(UNSURE_HAND_ON);
       expect(screen.queryByRole("alert")).toBeNull();
       expect(screen.queryByRole("status")).toBeNull();
       const corner = screen.getByTestId("pending-writes");
@@ -384,7 +381,7 @@ test("unknown outcome: a hand-on a reload interrupted after its request went out
       expect(handedOn.mock.calls[1]?.[1]).toEqual({ asked_of: "bob" });
       expect(handedOn.mock.calls[1]?.[2].key).toBe(key);
       await act(async () => landed.resolve({ ...ask, asked_of: "bob" }));
-      await waitFor(() => expect(screen.queryByText(S3_HAND_ON)).toBeNull());
+      await waitFor(() => expect(screen.queryByText(UNSURE_HAND_ON)).toBeNull());
       expect(screen.queryByTestId("pending-writes")).toBeNull();
     } finally {
       second.unmount();
@@ -430,7 +427,7 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
     );
     try {
       const control = screen.getByTestId("hand-on");
-      const note = await within(control).findByText(S3_HAND_ON);
+      const note = await within(control).findByText(UNSURE_HAND_ON);
       expect(screen.queryByRole("alert")).toBeNull();
       const refused = Promise.withResolvers<never>();
       handedOn.mockImplementation(() => refused.promise);
@@ -438,20 +435,22 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
         .setup()
         .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(handedOn).toHaveBeenCalledTimes(2));
-      const words = "bob cannot be asked this question";
+      const words = "only open asks may be handed to another person";
       await act(async () => {
-        refused.reject(new ApiError(422, { code: "ASKED_OF_INVALID", error: words }));
+        refused.reject(refusedNamingNoKey(409, "ASK_NOT_OPEN", words));
       });
       await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
       const alert = screen.getByRole("alert");
       expect(alert.textContent).toContain(words);
       expect(control).toContainElement(alert);
+      expect(within(control).queryByRole("button", { name: "Retry" })).toBeNull();
       const corner = screen.getByTestId("pending-writes");
+      expect(within(corner).queryByRole("button", { name: "Retry" })).toBeNull();
       expect(corner).not.toContainElement(alert);
       expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
       expect(
         within(corner).getByText(
-          `Not confirmed: Ask handed to bob — it may have been made. Dispatch's last answer: "${words}". A Retry sends the same change again, which is the same however often it is made.`
+          `Not confirmed: Ask handed to bob — it may have been made. Dispatch's last answer: "${words}".`
         )
       ).toBeInTheDocument();
       expect(within(corner).queryByRole("alert")).toBeNull();

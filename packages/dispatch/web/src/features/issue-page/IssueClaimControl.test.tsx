@@ -217,6 +217,7 @@ test("a release the reader stopped says in Details that it may have been made, n
   const view = claimRow({ ...base, claim });
   const stopped = stoppedWriteNote("the release of this claim", "made", {
     method: "DELETE",
+    repeatActsAgain: true,
     stopped: new SendStoppedError(),
   });
   try {

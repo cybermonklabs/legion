@@ -8,14 +8,13 @@ import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import type { KeptNote } from "../writes/KeptWriteNotice";
+import { retryCanHelp, type WriteFailure, writeFailure } from "../writes/keyed-write";
 import {
   type KeptSurfaceWrite,
   type KeyedWriteOptions,
   keptNote,
   type SubjectWrites,
   useKeyedWrite,
-  type WriteFailure,
-  writeFailure,
 } from "../writes/useKeyedWrite";
 import {
   type AskPress,
@@ -52,7 +51,7 @@ function keptHandOn(kept: KeptSurfaceWrite | undefined): AskHandOnWrite["kept"] 
         alert: kept.alert,
         discard: kept.discard,
         note: keptNote(kept, HAND_ON_STOPPED_WORDS.what, HAND_ON_STOPPED_WORDS.made),
-        retry: kept.retry,
+        retry: retryCanHelp(kept.refused) ? kept.retry : undefined,
       };
 }
 
@@ -120,7 +119,7 @@ function handOnFailure(
 ): WriteFailure | undefined {
   if (error === null) return undefined;
   const { made, what } = HAND_ON_STOPPED_WORDS;
-  return writeFailure({ error, method }, what, made, error.message);
+  return writeFailure({ error, method, repeatActsAgain: true }, what, made, error.message);
 }
 
 export function useAskHandOn(ask: Ask, drawn = true): AskHandOnWrite {

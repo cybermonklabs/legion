@@ -9,6 +9,7 @@ import {
   type ReactNode,
   type RefObject,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -260,6 +261,17 @@ export interface DraftUpload<Draft = void> {
   retry(): void;
 }
 
+function useDrawn(): RefObject<boolean> {
+  const drawn = useRef(false);
+  useLayoutEffect(() => {
+    drawn.current = true;
+    return () => {
+      drawn.current = false;
+    };
+  }, []);
+  return drawn;
+}
+
 interface DraftUploadCounter<Draft> {
   readonly pending: number;
   add(count: number, draft: Draft): void;
@@ -287,6 +299,7 @@ export function useDraftUploadWithCounter<Draft = void>({
 }: DraftUploadCounter<Draft>): DraftUpload<Draft> {
   const queryClient = useQueryClient();
   const retryGuard = useSubmitGuard();
+  const drawn = useDrawn();
   const upload = useKeyedWrite<
     UploadResult,
     {
@@ -301,7 +314,7 @@ export function useDraftUploadWithCounter<Draft = void>({
     write: ({ base, file, owner, uploadSource }, bounds) =>
       uploadFile(owner, file, { base, uploadSource }, bounds),
     file: ({ file }) => file,
-    inline: true,
+    inline: () => drawn.current,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
     onSuccess: (_landed, { owner }) => {
       void refreshOwnerArtifacts(queryClient, owner);
@@ -490,12 +503,13 @@ export function useArtifactUpload(
   const setSummary = (value: string) => setStaged((current) => ({ ...current, summary: value }));
   const [isDragging, setIsDragging] = useState(false);
   const pressGuard = useSubmitGuard();
+  const drawn = useDrawn();
   const upload = useKeyedWrite<UploadResult, UploadPress, WritePress>({
     method: UPLOAD_METHOD,
     write: ({ base, file, name, summary }, bounds) =>
       uploadFile(owner, file, { base, name, summary }, bounds),
     file: ({ file }) => file,
-    inline: true,
+    inline: () => drawn.current,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
     onSettled: () => {
       setStaged((current) => ({ ...current, pressed: false }));

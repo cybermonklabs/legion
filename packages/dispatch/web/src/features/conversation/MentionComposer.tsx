@@ -93,7 +93,7 @@ import {
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";
-import { KEY_HOURS, SEND_KIND_WORDS } from "../writes/write-words";
+import { KEY_HOURS, lastAnswerText, SEND_KIND_WORDS } from "../writes/write-words";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
 import { ComposerAskSettings } from "./ComposerAskSettings";
@@ -399,11 +399,12 @@ function outlineRefusalMessage(
 function outlineUploadMessage(error: Error | null, words: OutlineAnswers["upload"]): string {
   if (error !== null && endedWithoutVerdict(error)) {
     const { doubted, expired, unconfirmed } = words.stopped;
-    return {
+    const said = {
       expired,
       once: `${unconfirmed.before}${KEY_HOURS}${unconfirmed.after}`,
       twice: doubted,
     }[retryEffect(error)];
+    return error instanceof ApiError ? `${said} ${lastAnswerText(error.message)}` : said;
   }
   if (
     error instanceof ApiError &&

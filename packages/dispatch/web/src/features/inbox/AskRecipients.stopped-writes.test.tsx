@@ -6,6 +6,7 @@ import type { UserEvent } from "@testing-library/user-event";
 
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
+import { refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -73,7 +74,7 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
       return Promise.reject(
         sends === 1
           ? new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"))
-          : new ApiError(403, { code: "SESSION_SCOPE", error: "not yours to unfollow" })
+          : refusedNamingNoKey(403, "SESSION_SCOPE", "not yours to unfollow")
       );
     },
   });
@@ -275,7 +276,7 @@ test("AskRecipients and Pending changes keep an unfollow that got no answer when
         return Promise.reject(
           sends === 1
             ? new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"))
-            : new ApiError(404, { code: "ASK_NOT_FOUND", error: "ask not found" })
+            : refusedNamingNoKey(404, "ASK_NOT_FOUND", "ask not found")
         );
       },
     });

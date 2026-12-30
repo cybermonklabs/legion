@@ -48,7 +48,7 @@ async function askBack(user: UserEvent, container: HTMLElement) {
   await user.click(within(container).getByRole("button", { name: "Ask back" }));
 }
 
-test("a hand-on the reader stopped says what Retry does, not a message's words", async () => {
+test("a hand-on the reader stopped says that it may have been made, and not that a Retry is harmless", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const handAskTo = answerAskHandOns().mockRejectedValue(dropped("/api/v1/asks/ask-1/asked-of"));
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
@@ -63,11 +63,9 @@ test("a hand-on the reader stopped says what Retry does, not a message's words",
     await stopTheLateWrite(queryClient);
 
     expect(card.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the hand-on of this question", "made", {
-        method: "PUT",
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the hand-on of this question: it may have been made."
     );
+    expect(card.getByRole("button", { name: "Retry" })).toBeVisible();
   } finally {
     realClock();
     view.unmount();

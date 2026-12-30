@@ -2195,7 +2195,9 @@ test("a file pasted in the box that lost its answer and was then refused says th
   try {
     fireEvent.paste(writeField(), { clipboardData: { files: [new File(["b"], "chart.png")] } });
     await untilUploadRefused(uploadArtifact);
-    expect(alert().textContent).toStartWith(COMPOSER_ANSWER_WORDS.upload.stopped.doubted);
+    expect(alert().textContent).toStartWith(
+      `${COMPOSER_ANSWER_WORDS.upload.stopped.doubted} Dispatch's last answer: "This attempt was forbidden".`
+    );
 
     uploadArtifact.mockRejectedValue(new NetworkError(path, new TypeError("Failed to fetch")));
     await user.click(within(alert()).getByRole("button"));

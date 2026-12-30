@@ -26,8 +26,9 @@ import { MentionField, type MentionFieldHandle } from "../conversation/MentionFi
 import { resetTextareaHistory } from "../conversation/textarea-history";
 import { buildIssuePath, routeProjectOf, unknownToShell } from "../refs/page-routes";
 import { useDialog } from "../shell/useDialog";
+import { writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { useKeyedWrite, writeFailure } from "../writes/useKeyedWrite";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { RelatedItems } from "./RelatedItems";
 
 const createIssue = (input: CreateIssueInput, bounds: WriteBounds): Promise<Issue> =>
@@ -79,11 +80,16 @@ export function CreateIssueDialog({
     },
   });
   const held = useHeldThroughAnswer(mutation.isPending);
+  const duplicate =
+    mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
+      ? mutation.error
+      : undefined;
   const failure = writeFailure(
     mutation,
     "the new issue",
     "made",
-    mutation.error instanceof ApiError ? mutation.error.message : "Could not create the issue."
+    mutation.error instanceof ApiError ? mutation.error.message : "Could not create the issue.",
+    duplicate?.message
   );
 
   const available = projects.data ?? [];
@@ -99,24 +105,23 @@ export function CreateIssueDialog({
   const refusal =
     selectedProject === "" || trimmedTitle === "" ? "Pick a project and write a title." : null;
   const refused = refusal === null ? undefined : { id: refusalId, words: refusal };
-  const duplicate =
-    mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
-      ? mutation.error
-      : undefined;
   const forcing = held && mutation.variables?.force === true;
-  const duplicateMessage =
-    forcing && !mutation.isError ? forcedDuplicateMessage : duplicate?.message;
+  const noticedDuplicate = duplicate === undefined ? undefined : failure.message;
+  const duplicateMessage = forcing && !mutation.isError ? forcedDuplicateMessage : noticedDuplicate;
   const showCreateAnyway = duplicateMessage !== undefined;
   const submit = (force: boolean) => {
     if (held || refusal !== null) return;
     submitGuard.guard(() => {
-      setForcedDuplicateMessage(force ? duplicate?.message : undefined);
-      mutation.mutate({
-        project: selectedProject,
-        title: trimmedTitle,
-        ...(spec.trim() === "" ? {} : { spec }),
-        ...(force ? { force } : {}),
-      });
+      setForcedDuplicateMessage(force ? noticedDuplicate : undefined);
+      mutation.anew(
+        {
+          project: selectedProject,
+          title: trimmedTitle,
+          ...(spec.trim() === "" ? {} : { spec }),
+          ...(force ? { force } : {}),
+        },
+        force ? mutation.error : undefined
+      );
     });
   };
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {

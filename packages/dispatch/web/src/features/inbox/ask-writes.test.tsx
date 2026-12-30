@@ -4,7 +4,7 @@ import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { refusedBeforeKey } from "../../__tests__/refused-before-key";
+import { refusedBeforeKey, refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, answerAskRequest, NetworkError } from "../../api/client";
@@ -114,6 +114,7 @@ const INBOX_WRITES = [
   {
     answers: answerAskHandOns,
     doubt: "Dispatch has not confirmed the hand-on of this question: it may have been made.",
+    ends: refusedNamingNoKey(409, "ASK_NOT_OPEN", "only open asks may be handed to another person"),
     name: "hand-on",
     refusal: FORBIDDEN,
     useShown: (): ((ask: Ask) => ShownWrite) => {
@@ -127,6 +128,7 @@ const INBOX_WRITES = [
   {
     answers: answerAskSnoozes,
     doubt: "Dispatch has not confirmed the snooze: it may have been saved.",
+    ends: refusedNamingNoKey(400, "SNOOZE_INPUT", "snoozed_until must be in the future"),
     name: "snooze",
     refusal: FORBIDDEN,
     useShown: (): ((ask: Ask) => ShownWrite) => {
@@ -185,16 +187,11 @@ test.each(INBOX_WRITES)(
   }
 );
 
-const DECLINE_SURFACE: PressSurface = {
-  current: {
-    ...ANSWER_SURFACE.current,
-    keepsRefusal: true,
-    label: () => "Decline",
-    scope: "decline",
-  },
+const KEPT_SURFACE: PressSurface = {
+  current: { ...ANSWER_SURFACE.current, keepsRefusal: true, scope: "kept" },
 };
 
-async function refusedDecline(answered: ReturnType<typeof answerAskAnswers>) {
+async function refusedKeptWrite(answered: ReturnType<typeof answerAskAnswers>) {
   answered
     .mockRejectedValueOnce(new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch")))
     .mockRejectedValueOnce(refusedBeforeKey());
@@ -204,7 +201,7 @@ async function refusedDecline(answered: ReturnType<typeof answerAskAnswers>) {
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     ),
   });
-  act(() => result.current.press({ ask: ASK }, DECLINE_SURFACE));
+  act(() => result.current.press({ ask: ASK }, KEPT_SURFACE));
   await tick(2_000);
   expect(answered).toHaveBeenCalledTimes(2);
   expect(result.current.of(ASK.id).isError).toBe(true);
@@ -214,7 +211,7 @@ async function refusedDecline(answered: ReturnType<typeof answerAskAnswers>) {
 test("a write of the Inbox that a Retry in Pending changes makes leaves the Inbox no failure to retry", async () => {
   jest.useFakeTimers();
   const answered = answerAskAnswers();
-  const { result, unmount, writes } = await refusedDecline(answered);
+  const { result, unmount, writes } = await refusedKeptWrite(answered);
   try {
     answered.mockResolvedValueOnce(ASK);
     act(() => writes.retry(writes.rows()[0]?.id ?? 0));
@@ -229,10 +226,10 @@ test("a write of the Inbox that a Retry in Pending changes makes leaves the Inbo
   }
 });
 
-test("a Retry in Pending changes that Dispatch refuses for good is what the Inbox says of its question", async () => {
+test("a Retry in Pending changes that Dispatch refuses for good is what the Inbox's store holds for its question", async () => {
   jest.useFakeTimers();
   const answered = answerAskAnswers();
-  const { result, unmount, writes } = await refusedDecline(answered);
+  const { result, unmount, writes } = await refusedKeptWrite(answered);
   try {
     answered.mockRejectedValueOnce(
       new ApiError(409, { code: "ASK_CLOSED", error: "the question is closed" })
@@ -241,12 +238,6 @@ test("a Retry in Pending changes that Dispatch refuses for good is what the Inbo
     await tick(0);
     expect(writes.rows()).toMatchObject([{ refusal: { code: "ASK_CLOSED" } }]);
     expect(result.current.of(ASK.id).error).toMatchObject({ code: "ASK_CLOSED" });
-
-    answered.mockResolvedValueOnce(ASK);
-    act(() => result.current.retry(ASK.id, DECLINE_SURFACE));
-    await tick(0);
-    expect(writes.rows()).toEqual([]);
-    expect(result.current.of(ASK.id).isError).toBe(false);
   } finally {
     unmount();
     writes.clear();
@@ -255,24 +246,22 @@ test("a Retry in Pending changes that Dispatch refuses for good is what the Inbo
   }
 });
 
-test.each(INBOX_WRITES.filter(({ refusal }) => refusal === FORBIDDEN))(
-  "a $name that Dispatch refuses for good after a lost answer gives its reason and no Retry",
-  async ({ answers, doubt, useShown }) => {
+test.each(INBOX_WRITES.flatMap((write) => (write.ends === undefined ? [] : [write])))(
+  "a $name that Dispatch refuses every time after a lost answer gives its reason and no Retry",
+  async ({ answers, doubt, ends, useShown }) => {
     jest.useFakeTimers();
     const answered = answers()
       .mockRejectedValueOnce(
         new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"))
       )
-      .mockRejectedValueOnce(
-        new ApiError(409, { code: "ASK_CLOSED", error: "the question is closed" })
-      );
+      .mockRejectedValueOnce(ends);
     const { result, unmount } = renderHook(useShown, { wrapper: signedIn() });
     try {
       act(() => result.current(ASK).press());
       await tick(2_000);
       expect(answered).toHaveBeenCalledTimes(2);
       expect(result.current(ASK).error).toBe(
-        `${doubt} Dispatch's last answer: "the question is closed".`
+        `${doubt} Dispatch's last answer: "${ends?.message}".`
       );
       expect(result.current(ASK).retry).toBeUndefined();
     } finally {
@@ -286,7 +275,7 @@ test.each(INBOX_WRITES.filter(({ refusal }) => refusal === FORBIDDEN))(
 test("a Retry in the Inbox goes under the key that a Retry in Pending changes was stopped under", async () => {
   jest.useFakeTimers();
   const answered = answerAskAnswers();
-  const { result, unmount, writes } = await refusedDecline(answered);
+  const { result, unmount, writes } = await refusedKeptWrite(answered);
   try {
     answered.mockRejectedValue(
       new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
@@ -302,7 +291,7 @@ test("a Retry in the Inbox goes under the key that a Retry in Pending changes wa
     expect(stoppedKey).not.toBe(answered.mock.calls[0]?.[2].key);
 
     answered.mockResolvedValue(ASK);
-    act(() => result.current.retry(ASK.id, DECLINE_SURFACE));
+    act(() => result.current.retry(ASK.id, KEPT_SURFACE));
     await tick(0);
     expect(answered.mock.calls.at(-1)?.[2].key).toBe(stoppedKey);
     expect(writes.rows()).toEqual([]);

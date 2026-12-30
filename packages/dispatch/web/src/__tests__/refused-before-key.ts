@@ -4,9 +4,12 @@ import { ApiError, api, NetworkError } from "../api/client";
 import { tick } from "./fake-clock";
 import { untilAttempted } from "./stop-late-write";
 
+export function refusedNamingNoKey(status: number, code: string, error: string): ApiError {
+  return new ApiError(status, { code, error }, undefined, undefined, true);
+}
+
 export function refusedBeforeKey(): ApiError {
-  const body = { code: "FORBIDDEN", error: "This attempt was forbidden" };
-  return new ApiError(403, body, undefined, undefined, true);
+  return refusedNamingNoKey(403, "FORBIDDEN", "This attempt was forbidden");
 }
 
 export function uploadLostThenRefused(path: string): Mock<typeof api.uploadArtifact> {

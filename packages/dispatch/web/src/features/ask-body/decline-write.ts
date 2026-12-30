@@ -8,6 +8,7 @@ export interface HeldDecline {
   readonly refusal: Error;
   readonly note: string;
   readonly discard: () => void;
+  readonly retry: () => void;
   readonly supersede: () => void;
 }
 
@@ -42,6 +43,9 @@ export function useHeldDecline(askId: string): HeldDecline | undefined {
     },
     note: noteOf(writes, row),
     refusal: row.refusal,
+    retry: () => {
+      writes.retry(row.id);
+    },
     supersede: () => {
       writes.supersede(row.id);
     },

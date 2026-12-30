@@ -16,8 +16,8 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
-import { endedWithoutVerdict } from "../writes/keyed-write";
-import { useKeyedWrite, writeFailure } from "../writes/useKeyedWrite";
+import { endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { settingsMonoInput } from "./classes";
 
 const pageSize = 100;

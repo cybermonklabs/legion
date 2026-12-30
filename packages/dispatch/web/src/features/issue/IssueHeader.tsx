@@ -61,8 +61,8 @@ import { referencesQuery } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { useKeyedWrite, writeFailure } from "../writes/useKeyedWrite";
+import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
 import { DueDateControl } from "./DueDateControl";
@@ -319,7 +319,7 @@ export function IssueHeader({
     "Could not save pin status."
   );
   const releaseFailure = writeFailure(
-    releaseClaim,
+    { ...releaseClaim, repeatActsAgain: true },
     "the release of this claim",
     "made",
     "Could not release this claim."

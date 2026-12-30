@@ -36,7 +36,7 @@ export interface KeptNote {
   readonly alert: boolean;
   readonly discard: () => void;
   readonly note: string;
-  readonly retry: () => void;
+  readonly retry: (() => void) | undefined;
 }
 
 export function KeptNoteNotice({

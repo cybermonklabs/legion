@@ -60,6 +60,8 @@ import {
 import { isViewer } from "../refs/actor";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
+import type { WriteFailure } from "../writes/keyed-write";
+import type { Write } from "../writes/write-store";
 import { answerAskInput, keptAnswerPick, keptAnswerText } from "./answer-ask";
 import { markAnswerChange, recordChangeEnd } from "./answer-changes";
 import {
@@ -76,7 +78,7 @@ import {
   useAnswerPick,
   useAnswerQuestionBack,
 } from "./answer-drafts";
-import { type AskAnswerFailure, answerFailure, withRefusalReason } from "./answer-failure";
+import { answerFailure, withRefusalReason } from "./answer-failure";
 import { formPlaceAtPress } from "./answer-form-press";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
@@ -94,6 +96,7 @@ import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { useAskThreadRead } from "./useAskThreadRead";
+import { useKeptRefusal } from "./useKeptRefusal";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
@@ -138,7 +141,7 @@ interface ClarificationPress extends AskPress {
 }
 
 export interface AskAnswerForm {
-  readonly answerFailure: AskAnswerFailure | null;
+  readonly answerFailure: WriteFailure | null;
   readonly answerFieldRef: RefObject<MentionFieldHandle | null>;
   readonly answerPlaceholder: string;
   readonly answers: AskAnswerWithTrees[];
@@ -254,10 +257,7 @@ export function useAskAnswerForm({
     };
   }, [landedOn]);
   const justAnsweredByReader = useRef(false);
-  const [keptRefusal, setKeptRefusal] = useState<{
-    readonly askId: string;
-    readonly error: Error;
-  } | null>(null);
+  const keptRefusal = useKeptRefusal(ask.id);
   const [askChanged, setAskChanged] = useState(false);
   const [changing, setChanging] = useState(false);
   const [cancelled, setCancelled] = useState(false);
@@ -341,14 +341,14 @@ export function useAskAnswerForm({
     targetAsk,
     at,
     isCurrent,
-    fromKept,
+    keptWrite,
     press,
   }: {
     readonly error: Error;
     readonly targetAsk: Ask;
     readonly at: FormRefusalPress;
     readonly isCurrent: boolean;
-    readonly fromKept: boolean;
+    readonly keptWrite?: Write;
     readonly press: WritePress;
   }): boolean => {
     if (error instanceof ApiError && error.code === "ASK_EDITED") {
@@ -383,9 +383,9 @@ export function useAskAnswerForm({
       setFormRefusal(requestRefusalKey(targetAsk.id), { error, press: at });
       return true;
     }
-    if (fromKept) {
+    if (keptWrite !== undefined) {
       settlePress(at);
-      setKeptRefusal({ askId: targetAsk.id, error });
+      keptRefusal.hold(error, keptWrite);
     }
     return false;
   };
@@ -402,7 +402,7 @@ export function useAskAnswerForm({
         targetAsk: ask,
         at,
         isCurrent: true,
-        fromKept: true,
+        keptWrite: write,
         press: readerHandOff(at),
       });
     },
@@ -410,7 +410,7 @@ export function useAskAnswerForm({
       const at = keptPressOf(write.id);
       justAnsweredByReader.current = at.byReader;
       settlePress(at);
-      setKeptRefusal(null);
+      keptRefusal.clear();
       setFormRefusal(requestRefusalKey(ask.id), undefined);
       replacing.current = undefined;
       endChange(readerHandOff(at));
@@ -449,7 +449,6 @@ export function useAskAnswerForm({
         targetAsk: press.ask,
         at: press.at,
         isCurrent: drawnFor(press),
-        fromKept: false,
         press: focus,
       });
     },
@@ -742,7 +741,7 @@ export function useAskAnswerForm({
   const sendAnswer = (text: string, event?: Event) => {
     if (answerRefusal !== null) return;
     submitGuard.guard(() => {
-      setKeptRefusal(null);
+      keptRefusal.clear();
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
       mutation.mutate({
@@ -874,9 +873,13 @@ export function useAskAnswerForm({
           method: mutation.method,
         });
   const keptFailure =
-    keptRefusal !== null && keptRefusal.askId === ask.id
-      ? answerFailure({ error: keptRefusal.error, method: undefined })
-      : null;
+    keptRefusal.error === undefined
+      ? null
+      : answerFailure({
+          closed: completed !== null,
+          error: keptRefusal.error,
+          method: undefined,
+        });
   const keptAnswer = mutation.kept;
   const answerMutation =
     keptAnswer === undefined

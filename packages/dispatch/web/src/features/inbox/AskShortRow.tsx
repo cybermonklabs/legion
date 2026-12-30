@@ -4,7 +4,7 @@ import type { InboxRow } from "../../api/types";
 import { ShortRowFrame } from "../../components/list/InboxRowFrame";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { AskHandOn } from "../ask-body/AskHandOn";
-import { declineRefusal } from "../ask-body/DeclineControl";
+import { declineFailure } from "../ask-body/DeclineControl";
 import { useDeclineOut, useHeldDecline } from "../ask-body/decline-write";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -121,7 +121,9 @@ export function AskShortRow({
           />
           <RowWriteNote
             out={decline.isPending || declineOut !== undefined ? "Declining…" : undefined}
-            refusal={declineHeld === undefined ? undefined : declineRefusal(declineHeld.refusal)}
+            refusal={
+              declineHeld === undefined ? undefined : declineFailure(declineHeld.refusal).message
+            }
           />
           <RowWriteNote
             held={clarificationRefused}

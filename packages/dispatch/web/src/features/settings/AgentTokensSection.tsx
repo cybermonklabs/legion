@@ -28,9 +28,9 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
-import { decidedNote } from "../writes/keyed-write";
+import { writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { refusedNote, useKeyedWrite, writeFailure } from "../writes/useKeyedWrite";
+import { refusedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { signedInLogin } from "../writes/write-store";
 import { EditTokenDialog, NewTokenDialog, type NewTokenInput } from "./AgentTokenDialogs";
 import { isLive, type TokenActions, TokenList } from "./AgentTokenList";
@@ -353,18 +353,13 @@ export function AgentTokensSection(): ReactNode {
       : mintError?.code === "TOKEN_PROJECTS_INPUT"
         ? mintError.message
         : undefined;
-  const mintFailure =
-    projectRefusalMessage === undefined
-      ? writeFailure(createToken, "the new agent token", "made", "Couldn't create the agent token.")
-      : {
-          message: decidedNote(
-            createToken.error,
-            "the new agent token",
-            "made",
-            projectRefusalMessage
-          ),
-          retryable: false,
-        };
+  const mintFailure = writeFailure(
+    createToken,
+    "the new agent token",
+    "made",
+    "Couldn't create the agent token.",
+    projectRefusalMessage
+  );
   const mintRefusal = createToken.isError ? (
     <QueryError
       message={mintFailure.message}

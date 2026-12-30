@@ -316,7 +316,7 @@ test("Done takes up a reload-kept move back under its stored subject and retries
     expect(second.result.current.kept?.note).toContain("the move of 1 thread back to the Inbox");
     const landed = Promise.withResolvers<InboxDismissResponse>();
     dismissed.mockImplementation(() => landed.promise);
-    await act(async () => second.result.current.kept?.retry());
+    await act(async () => second.result.current.kept?.retry?.());
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
     expect(dismissed.mock.calls[0]?.[0]).toEqual({ restore: true, threads: ["reply:c1"] });
     expect(dismissed.mock.calls[0]?.[1].key).toBe(key);

@@ -21,7 +21,7 @@ import type { Ask, AskRead, DispatchEvent, InboxRow } from "../../api/types";
 import { DeclineControl } from "../ask-body/DeclineControl";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
 import { issueAsk } from "./inbox-fixture";
 
@@ -767,9 +767,10 @@ test("a decline the reader stopped says it may have been made, not that it faile
     const dialog = card.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await stopTheLateWrite(queryClient);
-    expect(within(dialog).getByRole("alert").textContent).toBe(
+    expect(within(dialog).getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("your decline", "made", {
-        anew: "Pressing Decline to answer again sends a new decline.",
+        method: "POST",
+        stopped: new SendStoppedError(),
       })
     );
   } finally {

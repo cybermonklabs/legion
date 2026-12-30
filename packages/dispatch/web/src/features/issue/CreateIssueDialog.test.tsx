@@ -759,3 +759,47 @@ test("a create in doubt gives Dispatch's last answer, and offers no Retry once D
     realClock();
   }
 });
+
+test("a possible duplicate after a doubt says both, also while Create anyway is out, and what Create anyway ends with keeps the doubt", async () => {
+  jest.useFakeTimers();
+  const duplicate = "This looks like CORE-7 Flaky create.";
+  const forced = Promise.withResolvers<Issue>();
+  const answers = [
+    () => Promise.reject(new NetworkError("/api/v1/issues", new TypeError("Failed to fetch"))),
+    () => Promise.reject(refusedBeforeKey()),
+    () => Promise.reject(new ApiError(409, { code: "POSSIBLE_DUPLICATE", error: duplicate })),
+    () => forced.promise,
+  ];
+  const sent: CreateIssueInput[] = [];
+  const view = renderDialog(userOnFakeClock(), (input, bounds) => {
+    sent.push(input);
+    bounds.sent?.({ method: "POST", path: "/api/v1/issues" });
+    return answers.shift()?.() ?? Promise.reject(new Error("one create too many"));
+  });
+  const unsure = "Dispatch has not confirmed the new issue: it may have been made.";
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Flaky create");
+    await view.user.click(screen.getByRole("button", { name: "Create" }));
+    await tick(2_000);
+    await view.user.click(screen.getByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(sent).toHaveLength(3);
+    expect(screen.getByText(`${unsure} ${duplicate}`)).toBeInTheDocument();
+
+    await view.user.click(screen.getByRole("button", { name: "Create anyway" }));
+    await tick(0);
+    expect(sent.at(-1)).toMatchObject({ force: true });
+    expect(screen.getByText(`${unsure} ${duplicate}`)).toBeInTheDocument();
+
+    await act(async () => forced.reject(refusedBeforeKey()));
+    await tick(0);
+    expect(screen.getByRole("alert").textContent).toStartWith(
+      `${unsure} Dispatch's last answer: "This attempt was forbidden".`
+    );
+  } finally {
+    view.unmount();
+    realClock();
+  }
+});

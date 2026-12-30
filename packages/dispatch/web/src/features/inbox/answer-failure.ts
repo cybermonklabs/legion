@@ -1,12 +1,11 @@
 import { ApiError, apiErrorMessage, type WriteMethod } from "../../api/client";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
-import { decidedNote, endedWithoutVerdict } from "../writes/keyed-write";
-import { stoppedNote, writeFailure } from "../writes/useKeyedWrite";
-
-export interface AskAnswerFailure {
-  message: string;
-  retryable: boolean;
-}
+import {
+  endedWithoutVerdict,
+  stoppedNote,
+  type WriteFailure,
+  writeFailure,
+} from "../writes/keyed-write";
 
 const CARD_FORM_NEXT_STEP = "To send these findings to the author, choose Answer.";
 
@@ -49,19 +48,15 @@ export function answerFailure(answer: {
   readonly closed?: boolean;
   readonly error: Error;
   readonly method: WriteMethod | undefined;
-}): AskAnswerFailure {
-  const reason =
-    decidedReason(answer.error) ??
-    (answer.closed === true && endedWithoutVerdict(answer.error)
-      ? ASK_FORM_WORDS.stopped.closed
-      : undefined);
-  if (reason !== undefined) {
-    return {
-      message: decidedNote(answer.error, "your answer", "saved", reason),
-      retryable: false,
-    };
-  }
-  return writeFailure(answer, "your answer", "saved", "Could not save your answer.");
+}): WriteFailure {
+  const closed = answer.closed === true && endedWithoutVerdict(answer.error);
+  return writeFailure(
+    answer,
+    "your answer",
+    "saved",
+    "Could not save your answer.",
+    decidedReason(answer.error) ?? (closed ? ASK_FORM_WORDS.stopped.closed : undefined)
+  );
 }
 
 export function clarificationFailure(clarification: {

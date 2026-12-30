@@ -43,6 +43,7 @@ export type KeptRefusal =
       readonly status: number;
       readonly code: string | null;
       readonly message: string;
+      readonly beforeKey?: boolean | undefined;
     }
   | { readonly kind: "error"; readonly message: string };
 
@@ -58,7 +59,7 @@ export type KeptField =
 
 export type KeptRequest = Pick<
   WriteRequest,
-  "ifMatch" | "messageSource" | "method" | "path" | "underKey"
+  "ifMatch" | "messageSource" | "method" | "path" | "repeatActsAgain" | "underKey"
 > &
   ({ readonly body?: unknown } | { readonly form: readonly KeptField[] });
 
@@ -85,6 +86,7 @@ export interface KeptWrite {
 const keptRefusalShape = shape.either(
   shape.record({ kind: shape.oneOf("interrupted", "stopped") }),
   shape.record({
+    beforeKey: shape.optional(shape.boolean),
     code: shape.nullable(shape.string),
     kind: shape.oneOf("api"),
     message: shape.string,
@@ -109,6 +111,7 @@ const keptRequestFields = {
   messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
   method: shape.oneOf(...WRITE_METHODS),
   path: shape.string,
+  repeatActsAgain: shape.optional(shape.oneOf(true)),
   underKey: shape.optional(shape.oneOf(true)),
 };
 
@@ -149,7 +152,8 @@ export function keptRefusal(error: Error): KeptRefusal {
   if (error instanceof SendInterruptedError) return { kind: "interrupted" };
   if (error instanceof SendStoppedError) return { kind: "stopped" };
   if (error instanceof ApiError) {
-    return { code: error.code ?? null, kind: "api", message: error.message, status: error.status };
+    const { beforeKey, code = null, message, status } = error;
+    return { beforeKey, code, kind: "api", message, status };
   }
   return { kind: "error", message: error.message };
 }
@@ -180,7 +184,13 @@ function rebuiltRefusal(
       if (unseen === "elsewhere") return new SendAnewError();
       return kept.kind === "interrupted" ? new SendInterruptedError() : new SendStoppedError();
     case "api":
-      return new ApiError(kept.status, { code: kept.code ?? undefined, error: kept.message });
+      return new ApiError(
+        kept.status,
+        { code: kept.code ?? undefined, error: kept.message },
+        undefined,
+        undefined,
+        kept.beforeKey ?? unseen !== undefined
+      );
     case "error":
       return new Error(kept.message);
   }

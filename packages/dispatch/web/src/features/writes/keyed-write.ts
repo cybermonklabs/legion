@@ -129,6 +129,20 @@ export function refusedByItsHandler(ending: Error): ending is ApiError {
   );
 }
 
+const REFUSED_EVERY_TIME: ReadonlyMap<string, number> = new Map([
+  ["ASK_NOT_OPEN", 409],
+  ["ISSUE_CLOSED", 409],
+  ["SNOOZE_INPUT", 400],
+]);
+
+export function refusedForGood(refusal: unknown): refusal is ApiError {
+  if (!(refusal instanceof ApiError)) return false;
+  const { code, status } = refusal;
+  return (
+    refusedByItsHandler(refusal) || (code !== undefined && REFUSED_EVERY_TIME.get(code) === status)
+  );
+}
+
 export function endingOf<E>(ending: E, unseen: Unseen | undefined): E {
   if (unseen === undefined || !(ending instanceof Error)) return ending;
   return unseen === "under-key" && refusedByItsHandler(ending)
@@ -145,6 +159,10 @@ export function endedWithoutVerdict(refusal: unknown): boolean {
   return (
     refusal instanceof SendStoppedError || (refusal instanceof Error && unseenBefore.has(refusal))
   );
+}
+
+export function retryCanHelp(refusal: unknown): boolean {
+  return !(endedWithoutVerdict(refusal) && refusedForGood(refusal));
 }
 
 export function unseenUnderANewKey(ending: unknown): Unseen | undefined {
@@ -181,27 +199,79 @@ export function retryNote(
   return effect === "expired" ? expiredRetryNote(made) : secondTimeNote(made);
 }
 
+interface PressedAgain {
+  readonly method: WriteMethod;
+  readonly repeatActsAgain?: boolean | undefined;
+  readonly stopped: Error;
+}
+
 export type StoppedControl =
-  | { readonly method: WriteMethod; readonly stopped: Error }
-  | { readonly again: string; readonly method: WriteMethod; readonly stopped: Error }
+  | PressedAgain
+  | (PressedAgain & { readonly again: string })
   | { readonly anew: string; readonly stopped?: Error };
 
+function sentences(...said: readonly (string | undefined)[]): string {
+  return said.filter((each) => each !== undefined).join(" ");
+}
+
+function doubtNote(what: string, made: string, stopped: Error | undefined): string {
+  return sentences(
+    stopped instanceof SendInterruptedError ? notSentText(what) : notConfirmedText(what, made),
+    stopped instanceof ApiError ? lastAnswerText(stopped.message) : undefined
+  );
+}
+
 export function stoppedWriteNote(what: string, made: string, control: StoppedControl): string {
-  const { stopped } = control;
-  const unsure =
-    stopped instanceof SendInterruptedError ? notSentText(what) : notConfirmedText(what, made);
-  const lead =
-    stopped instanceof ApiError ? `${unsure} ${lastAnswerText(stopped.message)}` : unsure;
-  if ("anew" in control) {
-    return `${lead} ${control.anew}`;
-  }
-  const pressed = "again" in control ? ` Pressing ${control.again} again retries it.` : "";
-  const note = retryNote(goesUnderKey({ method: control.method }), control.stopped, made);
-  return `${lead}${pressed} ${note}`;
+  const doubt = doubtNote(what, made, control.stopped);
+  if ("anew" in control) return sentences(doubt, control.anew);
+  const { method, repeatActsAgain, stopped } = control;
+  return sentences(
+    doubt,
+    "again" in control ? `Pressing ${control.again} again retries it.` : undefined,
+    repeatActsAgain === true ? undefined : retryNote(goesUnderKey({ method }), stopped, made)
+  );
 }
 
 export function decidedNote(refusal: unknown, what: string, made: string, next: string): string {
   return endedWithoutVerdict(refusal) ? stoppedWriteNote(what, made, { anew: next }) : next;
+}
+
+export interface EndedWrite {
+  readonly error: unknown;
+  readonly method: WriteMethod | undefined;
+  readonly repeatActsAgain?: boolean | undefined;
+}
+
+export function stoppedNote(
+  { error, method, repeatActsAgain }: EndedWrite,
+  what: string,
+  made: string
+): string | undefined {
+  if (!(error instanceof Error) || !endedWithoutVerdict(error)) return undefined;
+  return method === undefined || refusedForGood(error)
+    ? doubtNote(what, made, error)
+    : stoppedWriteNote(what, made, { method, repeatActsAgain, stopped: error });
+}
+
+export interface WriteFailure {
+  readonly message: string;
+  readonly retryable: boolean;
+}
+
+export function writeFailure(
+  write: EndedWrite,
+  what: string,
+  made: string,
+  refused: string,
+  decided?: string
+): WriteFailure {
+  if (decided !== undefined) {
+    return { message: decidedNote(write.error, what, made, decided), retryable: false };
+  }
+  return {
+    message: stoppedNote(write, what, made) ?? refused,
+    retryable: retryCanHelp(write.error),
+  };
 }
 
 export interface RowWrite {
@@ -209,22 +279,28 @@ export interface RowWrite {
   readonly label: string;
   readonly lastAnswer?: string | undefined;
   readonly made: string;
+  readonly repeatActsAgain?: boolean | undefined;
   readonly words?: RetryWords | undefined;
 }
 
-export function notConfirmedRowNote(
-  { keyed, label, lastAnswer, made, words }: RowWrite,
+function rowRetryNote(
+  { keyed, made, repeatActsAgain, words }: RowWrite,
   ending: Error
-): string {
-  const last = lastAnswer === undefined ? "" : ` ${lastAnswerText(lastAnswer)}`;
-  return `${notConfirmedRowText(label, made)}${last} ${retryNote(keyed, ending, made, words)}`;
+): string | undefined {
+  return repeatActsAgain === true ? undefined : retryNote(keyed, ending, made, words);
 }
 
-export function notSentRowNote(
-  { keyed, label, made }: RowWrite,
-  interrupted: SendInterruptedError
-): string {
-  return `${notSentRowText(label)} ${retryNote(keyed, interrupted, made)}`;
+export function notConfirmedRowNote(row: RowWrite, ending: Error): string {
+  const { label, lastAnswer, made } = row;
+  return sentences(
+    notConfirmedRowText(label, made),
+    lastAnswer === undefined ? undefined : lastAnswerText(lastAnswer),
+    retryCanHelp(ending) ? rowRetryNote(row, ending) : undefined
+  );
+}
+
+export function notSentRowNote(row: RowWrite, interrupted: SendInterruptedError): string {
+  return sentences(notSentRowText(row.label), rowRetryNote(row, interrupted));
 }
 
 function retryAfter(

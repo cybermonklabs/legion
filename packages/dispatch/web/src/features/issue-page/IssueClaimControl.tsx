@@ -7,8 +7,8 @@ import { ClaimChip } from "../../components/list/holder";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { pageQuietText } from "../../theme/shell-classes";
-import { endedWithoutVerdict } from "../writes/keyed-write";
-import { useRefusalOfSubject, writeFailure } from "../writes/useKeyedWrite";
+import { endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
+import { useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { openEndingBound } from "../writes/write-store";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { PageButton } from "./PageButton";
@@ -40,7 +40,7 @@ export function IssueClaimControl({
     failure === null
       ? undefined
       : writeFailure(
-          failure,
+          { ...failure, repeatActsAgain: true },
           "the release of this claim",
           "made",
           releaseFailedLine(apiErrorMessage(failure.error, ""))

@@ -24,7 +24,7 @@ import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxShow } from "../refs/routes";
 import type { KeptNote } from "../writes/KeptWriteNotice";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { retryCanHelp, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { type KeptSurfaceWrite, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
@@ -322,7 +322,7 @@ export function useInboxDismiss({
             alert: kept.alert,
             discard: kept.discard,
             note: dismissKeptText(kept.body as Partial<InboxDismissRequest> | undefined, kept),
-            retry: kept.retry,
+            retry: retryCanHelp(kept.refused) ? kept.retry : undefined,
           },
     pending,
     refusal,

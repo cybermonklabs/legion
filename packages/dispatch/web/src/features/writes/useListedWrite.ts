@@ -5,6 +5,7 @@ import type { WriteBounds, WriteRequest } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { endAfterRead, readWithinBound } from "../../api/read-bound";
 import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
+import { retryCanHelp } from "./keyed-write";
 import { type KeyedWriteKind, useKeyedWrite } from "./useKeyedWrite";
 import { isLive, useWriteSelection, useWrites, type Write } from "./write-store";
 
@@ -28,7 +29,7 @@ export interface ListedWrite {
   readonly isError: boolean;
   readonly isPending: boolean;
   readonly mutate: (sessionId: string) => void;
-  readonly retry: () => void;
+  readonly retry: (() => void) | undefined;
   readonly submittedAt: number;
   readonly variables: string | undefined;
 }
@@ -146,9 +147,11 @@ export function useListedWrite<TList, D = null, K = D>({
       pressOut.current = pressWriteOut(pressOfWrite());
       press.mutate({ list, sessionId });
     },
-    retry: () => {
-      if (shown !== undefined) again(shown, "retry");
-    },
+    retry: retryCanHelp(shown?.refusal)
+      ? () => {
+          if (shown !== undefined) again(shown, "retry");
+        }
+      : undefined,
     submittedAt: shown?.pressedAt ?? 0,
     variables: settling
       ? read.agent

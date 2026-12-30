@@ -34,7 +34,7 @@ import {
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { sessionChipClassName } from "../refs/SessionChip";
-import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedNote } from "../writes/keyed-write";
 import { useListedWrite } from "../writes/useListedWrite";
 import { unfollowWrite } from "./unfollow-write";
 
@@ -411,12 +411,8 @@ export function AskRecipients({
         <div className="mt-2">
           <QueryError
             message={
-              unfollow.error !== null && endedWithoutVerdict(unfollow.error)
-                ? stoppedWriteNote("the unfollow", "made", {
-                    method: "DELETE",
-                    stopped: unfollow.error,
-                  })
-                : "Could not unfollow."
+              stoppedNote({ error: unfollow.error, method: "DELETE" }, "the unfollow", "made") ??
+              "Could not unfollow."
             }
             onRetry={unfollow.retry}
             retrying={unfollow.isPending}

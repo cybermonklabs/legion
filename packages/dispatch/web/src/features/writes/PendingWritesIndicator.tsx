@@ -9,7 +9,12 @@ import {
   useRef,
 } from "react";
 
-import { ApiError, apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
+import {
+  ApiError,
+  apiErrorMessage,
+  NETWORK_ERROR_MESSAGE,
+  type WriteRequest,
+} from "../../api/client";
 import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
@@ -29,6 +34,7 @@ import {
   endedWithoutVerdict,
   notConfirmedRowNote,
   notSentRowNote,
+  retryCanHelp,
   SendInterruptedError,
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
@@ -56,15 +62,19 @@ function checkFailure(refusal: Error): string {
     : KEPT_EDIT_WORDS.stopped;
 }
 
-function refusedLine(row: Write, refusal: Error): string {
-  if (refusal instanceof SendInterruptedError) return notSentRowNote(row, refusal);
-  const why = refusalNote(row) ?? apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
+function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefined): string {
+  const repeatActsAgain = request?.repeatActsAgain;
+  if (refusal instanceof SendInterruptedError) {
+    return notSentRowNote({ ...row, repeatActsAgain }, refusal);
+  }
+  const answer = apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
   if (endedWithoutVerdict(refusal)) {
     const words = retryWords(row);
-    const lastAnswer = refusal instanceof ApiError && words === undefined ? why : undefined;
-    return notConfirmedRowNote({ ...row, lastAnswer, words }, refusal);
+    const saysWhy = words === undefined || !retryCanHelp(refusal);
+    const lastAnswer = refusal instanceof ApiError && saysWhy ? answer : undefined;
+    return notConfirmedRowNote({ ...row, lastAnswer, repeatActsAgain, words }, refusal);
   }
-  return `Not saved: ${row.label} — ${why}`;
+  return `Not saved: ${row.label} — ${refusalNote(row) ?? answer}`;
 }
 
 function DraftToCopy({ text }: { text: string }): ReactNode {
@@ -276,11 +286,11 @@ export function PendingWritesIndicator(): ReactNode {
                             ? KEPT_EDIT_WORDS.notHeldInPending
                             : checkFailure(row.refusal)
                           : conflict === undefined
-                            ? refusedLine(row, row.refusal)
+                            ? refusedLine(row, row.refusal, writes.requestOf(row.id))
                             : `${conflict}: ${row.label}`}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
-                      {conflict === undefined && !notHeld ? (
+                      {conflict === undefined && !notHeld && retryCanHelp(row.refusal) ? (
                         <Button onClick={() => writes.retry(row.id)} variant="secondary-compact">
                           {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
                         </Button>

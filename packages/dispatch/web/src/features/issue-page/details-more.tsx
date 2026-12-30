@@ -93,6 +93,7 @@ const PeopleRows = memo(function PeopleRows({
   const subscribers = useIssueSubscribers(issue.key);
   const refused = subscribers.unsubscribe.variables;
   const unsubscribeRefusal = useSaidFailure(subscribers.unsubscribe);
+  const retryUnsubscribe = subscribers.unsubscribe.retry;
   const [subscribersOpen, setSubscribersOpen] = useState(false);
   const [collaboratorsOpen, setCollaboratorsOpen] = useState(collaboratorsFollowing !== undefined);
   useEffect(() => {
@@ -199,9 +200,12 @@ const PeopleRows = memo(function PeopleRows({
           <DetailsErrorLine
             failure={unsubscribeRefusal.count}
             message={unsubscribeFailure(unsubscribeRefusal.error)}
-            onRetry={() => {
-              if (!subscribers.unsubscribe.isPending) subscribers.unsubscribe.retry();
-            }}
+            onRetry={
+              retryUnsubscribe &&
+              (() => {
+                if (!subscribers.unsubscribe.isPending) retryUnsubscribe();
+              })
+            }
             refused={subscribers.unsubscribe.isPending ? UNSUBSCRIBE_SENDING : undefined}
             {...writeRetry}
           />

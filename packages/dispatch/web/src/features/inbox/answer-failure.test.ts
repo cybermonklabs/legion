@@ -20,22 +20,29 @@ test.each([
   {
     after: "This ask was already answered, so the last try was not saved.",
     code: "ASK_CLOSED",
+    plain: "This ask was already answered, so your answer was not saved.",
   },
-  { after: "This ask was closed, so the last try was not saved.", code: "ASK_RESOLVED" },
-  { after: "The last try was not saved, because the question changed.", code: "ASK_EDITED" },
+  {
+    after: "This ask was closed, so the last try was not saved.",
+    code: "ASK_RESOLVED",
+    plain: "This ask was closed, so your answer was not saved.",
+  },
+  {
+    after: "The last try was not saved, because the question changed.",
+    code: "ASK_EDITED",
+    plain: "Your answer was not saved, because the question changed.",
+  },
   { after: "the document is too large", code: "CAP_EXCEEDED" },
   {
     after: `${specFormRefusal().refusal}\nTo send these findings to the author, choose Answer.`,
     code: "SPEC_FORM",
   },
-])("after a doubt, $code says both and offers no Retry", ({ after, code }) => {
+])("$code offers no Retry, and after a doubt says both", ({ after, code, plain = after }) => {
   const error =
     code === "SPEC_FORM"
       ? specFormRefusal()
       : new ApiError(409, { code, error: "the document is too large" });
-  const decided = answerFailure({ error, method: "POST" });
-  expect(decided.retryable).toBe(false);
-  expect(decided.message).not.toContain(DOUBT);
+  expect(answerFailure({ error, method: "POST" })).toEqual({ message: plain, retryable: false });
   expect(answerFailure({ error: leftOpenBy(error, "elsewhere"), method: "POST" })).toEqual({
     message: `${DOUBT} ${after}`,
     retryable: false,

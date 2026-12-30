@@ -636,6 +636,40 @@ test("a draft's upload the reader stopped says Retry makes it again, not that it
   }
 });
 
+test.each([
+  { drawn: true, name: "is still drawn is said there alone", rows: [] },
+  {
+    drawn: false,
+    name: "has left is said in Pending changes",
+    rows: [
+      {
+        label: "Upload of chart.png",
+        refusal: { message: "the file is too large" },
+        status: "refused",
+      },
+    ],
+  },
+])("a draft's upload that Dispatch refuses while its box $name", async ({ drawn, rows }) => {
+  const refused = Promise.withResolvers<never>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(refused.promise);
+  const view = renderWith(<DraftHarness />);
+  try {
+    fireEvent.paste(screen.getByTestId("draft"), {
+      clipboardData: { files: [new File(["b"], "chart.png")] },
+    });
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    if (!drawn) view.rerender(null);
+    await act(async () => {
+      refused.reject(new ApiError(413, { code: "TOO_LARGE", error: "the file is too large" }));
+    });
+    expect(writesOf(view.queryClient).rows()).toMatchObject(rows);
+    expect(screen.queryAllByRole("alert")).toHaveLength(drawn ? 1 : 0);
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+  }
+});
+
 test("a draft's Retry with two presses stopped sends the file whose refusal it shows", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
