@@ -128,21 +128,25 @@ func TestARefusedScopeTokenConfirmLeavesTheTokenToTheNextGrant(t *testing.T) {
 	}
 }
 
-// TestAScopeTokenConfirmStopsAtItsDeadlineWhileItsFenceWaits: GitHub answers 401 to a managed
-// grant's call, and the broker asks GitHub whether the scope's token still works under the bound of
-// a grant's read. The confirm's dial of GitHub is held, a writer takes the grant's row, and the dial
-// goes on a second before the confirm's deadline, so the proxy's check of the handoff once the dial
-// goes on waits for that writer. The confirm must stop at its own deadline, and send GitHub
-// nothing.
+// TestAScopeTokenConfirmStopsAtItsDeadlineWhileItsFenceWaits: two managed grants of one scope
+// carry the scope's one token, and GitHub ends it. GitHub answers 401 to the first grant's call, and
+// the broker asks GitHub whether the scope's token still works under the bound of a grant's read.
+// The confirm's dial of GitHub is held, a writer takes the grant's row, and the dial goes on a
+// second before the confirm's deadline, so the proxy's check of the handoff once the dial goes on
+// waits for that writer. The confirm must stop at its own deadline, and send GitHub nothing. A stop
+// in that check says nothing of the token, so the second grant's call, refused 401 next, has its
+// confirm ask GitHub at once and drop the token, and the check counter counts that confirm alone.
 //
-// The named revert: bound the check after the dial from a context of its own, and the confirm
-// waits on for that bound past its deadline.
+// The named reverts: bound the check after the dial from a context of its own, and the confirm
+// waits on for that bound past its deadline; tell the broker of the check's refusal only through
+// the confirm's context's cause, which the deadline set first, and the second grant's confirm waits
+// ConfirmAgainAfter while the counter counts an error.
 // If this test fails because it is brittle, delete it.
 func TestAScopeTokenConfirmStopsAtItsDeadlineWhileItsFenceWaits(t *testing.T) {
 	p := newScopeProbe(t)
 	p.rig.proxy.grantReadBound = 4 * time.Second
-	caller := p.grantFor(t, true)
-	token := p.warmThenEnd(t, caller)
+	caller, other := p.grantFor(t, true), p.grantFor(t, true)
+	token := p.warmThenEnd(t, caller, other)
 	before := len(p.minting.Requests())
 	dialing, release := p.holdConfirmDial(t)
 	p.refused(t, caller)
@@ -180,6 +184,12 @@ func TestAScopeTokenConfirmStopsAtItsDeadlineWhileItsFenceWaits(t *testing.T) {
 	}
 	if sent := p.sent(token, before); sent != 0 || len(dropped) != 0 {
 		t.Fatalf("the confirm sent GitHub the token %d time(s) and dropped %q; want nothing sent or dropped", sent, dropped)
+	}
+	p.refused(t, other)
+	dropped = testwait.Receive(t, "the second grant's confirm to finish", p.source.done)
+	want := []string{`broker_scope_token_checks_total{result="ended"} 1`}
+	if sent, counted := p.sent(token, before), p.checked(); sent != 1 || len(dropped) == 0 || !slices.Equal(counted, want) {
+		t.Fatalf("the second grant's refusal after the first confirm stopped at its deadline sent GitHub the token %d time(s) and dropped %q, and the check counter serves %q; want once, a drop, and %q", sent, dropped, counted, want)
 	}
 }
 
