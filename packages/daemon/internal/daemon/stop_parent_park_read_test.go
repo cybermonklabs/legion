@@ -169,12 +169,14 @@ func TestAStopTheCurrentFactsNameIsTakenWithoutReadingHistory(t *testing.T) {
 				t.Errorf("%s: the listing read %s's event history %d times, want none", stage, gcStopped, reads)
 			}
 			r.requireStoppedBy(stage, gcStopped, tc.want)
-			if tc.want != "" {
+			if tc.want == "" {
+				r.requireGrandchildStopped(stage)
+			} else {
 				if got := backlogStopActor(t, r.pool, gcStopped); got != tc.actorWant {
 					t.Errorf("%s: the stop of %s keeps the actor %q, want %q", stage, gcStopped, got, tc.actorWant)
 				}
+				r.requireStoppedBy(stage, gcGrandchild, gcStopped)
 			}
-			r.requireGrandchildStopped(stage)
 			r.requireIntermediateUnchanged(stage)
 			r.requireBystandersUntouched(stage)
 		})
