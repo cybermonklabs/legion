@@ -126,6 +126,7 @@ var Anchors = []Anchor{
 	{"G25", "envoy/loadtest/copy_multiply.go", "{\"artifact_reviews\"},"},
 	{"G25", "envoy/loadtest/copy_version_text.go", "func writeReviewSums("},
 	{"G25", "envoy/loadtest/copy_texts.go", "var copyStoredTexts ="},
+	{"G25", "envoy/loadtest/copy_empty_columns.go", "var copyEmptyColumns ="},
 	{"G25", "envoy/loadtest/mix_targets.go", "mixApprovedAtNewest"},
 	{"C9", "envoy/internal/dispatch/api/openapi.go", "additionalProperties"},
 	{"T12", "envoy/cmd/listener/edge_frames.go", "contracts.DispatchPayloadIsEvent(payload)"},
