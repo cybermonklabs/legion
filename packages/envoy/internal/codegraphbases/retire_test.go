@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"golang.org/x/sys/unix"
+	"sync"
 )
 
 func retireFixture(t *testing.T) (Consumer, string, string, string) {
@@ -3617,4 +3618,124 @@ func TestR175ConvertedRetryCannotRetireReplacementWithCopiedToken(t *testing.T) 
 	if err != nil || after.Removals[filepath.Base(original)].Directory != witness.Directory {
 		t.Fatalf("replacement changed the converted retry witness: %+v, %v", after, err)
 	}
+}
+
+func TestR175DiscardedRetryPreservesItsSiblingRecovery(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("CODEGRAPH_DIR", "")
+	c, checkout, index, _ := retireFixture(t)
+	sibling := filepath.Join(checkout, ".codegraph")
+	for _, name := range legacyIndexNames {
+		lifecycleWrite(t, filepath.Join(sibling, name), "marked sibling content")
+	}
+	lifecycleWrite(t, filepath.Join(sibling, legacyLock), "")
+	writer := lifecycleFlock(t, index, unix.LOCK_EX)
+	defer writer.Close()
+	c.CodeGraph = lifecycleCLI(t, `printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"`)
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	pending := retirePendingFile(c, checkout)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	db := filepath.Join(sibling, legacyDatabase)
+	if err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: ctx, cancel: cancel, database: db}, checkout); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupt sibling after main unlink: %v", err)
+	}
+	before, err := readJSONFile[pendingIndexDeletion](pending)
+	if err != nil || len(before.RetryTargets) != 1 || before.Removals[filepath.Base(sibling)].Marker == "" {
+		t.Fatalf("expected a retry and marked sibling in the same receipt: %+v, %v", before, err)
+	}
+	originalRecovery := readRetirementRemovalBytes(t, pending, filepath.Base(sibling))
+	parked := filepath.Join(t.TempDir(), "parked-original")
+	if err := os.Rename(index, parked); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleWrite(t, filepath.Join(index, legacyDatabase), "replacement")
+	if err := c.QueueRetirement(t.Context(), checkout); !errors.Is(err, errRetirementUnknown) {
+		t.Fatalf("replacement did not report UNKNOWN: %v", err)
+	}
+	after, err := readJSONFile[pendingIndexDeletion](pending)
+	if err != nil || len(after.RetryTargets) != 0 || len(after.Removals) != 1 || !after.Deadline.Equal(before.Deadline) {
+		t.Fatalf("discarding a replaced retry removed its sibling recovery or deadline: %+v, %v", after, err)
+	}
+	if got := readRetirementRemovalBytes(t, pending, filepath.Base(sibling)); string(got) != string(originalRecovery) {
+		t.Fatalf("discarding a replaced retry rewrote the original recovery: %s", got)
+	}
+	if err := c.retireIndex(t.Context(), checkout, pending, false); !errors.Is(err, errRetirementRolledBack) {
+		t.Fatalf("marked sibling recovery did not roll back: %v", err)
+	}
+	if body, err := os.ReadFile(db); err != nil || string(body) != "marked sibling content" {
+		t.Fatalf("sibling recovery did not restore the original database: %q, %v", body, err)
+	}
+	lifecycleExists(t, filepath.Join(sibling, retirementMarker), false)
+	assertLegacyIndex(t, parked, true)
+	if body, err := os.ReadFile(filepath.Join(index, legacyDatabase)); err != nil || string(body) != "replacement" {
+		t.Fatalf("sibling recovery touched the replacement: %q, %v", body, err)
+	}
+}
+
+type retargetAfterRetryUnlink struct {
+	context.Context
+	legacy string
+	alias  string
+	next   string
+	once   sync.Once
+	err    error
+}
+
+func (c *retargetAfterRetryUnlink) Err() error {
+	if _, err := os.Stat(c.legacy); errors.Is(err, os.ErrNotExist) {
+		c.once.Do(func() { c.err = os.Rename(c.next, c.alias) })
+	}
+	return c.Context.Err()
+}
+
+func TestR175RetargetDuringFirstUnlinkKeepsRecovery(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("CODEGRAPH_DIR", "")
+	c, checkout, original, _ := retireFixture(t)
+	alias := filepath.Join(checkout, ".codegraph")
+	if err := os.Symlink(filepath.Base(original), alias); err != nil {
+		t.Fatal(err)
+	}
+	writer := lifecycleFlock(t, original, unix.LOCK_EX)
+	defer writer.Close()
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleRelease(t, writer)
+	pending := retirePendingFile(c, checkout)
+	before, err := readJSONFile[pendingIndexDeletion](pending)
+	if err != nil || len(before.RetryTargets) != 1 || len(before.Removals) != 0 {
+		t.Fatalf("first enqueue did not leave exactly one exclusive retry: %+v, %v", before, err)
+	}
+	replacement := filepath.Join(checkout, ".replacement")
+	lifecycleWrite(t, filepath.Join(replacement, legacyDatabase), "replacement")
+	next := filepath.Join(checkout, ".replacement-link")
+	if err := os.Symlink(filepath.Base(replacement), next); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(original, legacyDatabase)
+	interrupt := &retargetAfterRetryUnlink{Context: t.Context(), legacy: db, alias: alias, next: next}
+	if err := c.RetireIndex(interrupt, checkout); !errors.Is(err, errRetirementUnknown) {
+		t.Fatalf("alias retarget during first unlink did not report UNKNOWN: %v", err)
+	}
+	if interrupt.err != nil {
+		t.Fatal(interrupt.err)
+	}
+	lifecycleExists(t, db, false)
+	lifecycleExists(t, db+"-wal", true)
+	lifecycleExists(t, filepath.Join(original, retirementMarker), true)
+	after, err := readJSONFile[pendingIndexDeletion](pending)
+	if err != nil || len(after.RetryTargets) != 0 || after.Removals[filepath.Base(original)].Marker == "" ||
+		!after.Deadline.Equal(before.Deadline) {
+		t.Fatalf("retarget during the first unlink discarded the marked conversion receipt: %+v, %v", after, err)
+	}
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertLegacyIndex(t, original, true)
+	lifecycleExists(t, filepath.Join(original, retirementMarker), false)
+	lifecycleExists(t, filepath.Join(replacement, legacyDatabase), true)
 }

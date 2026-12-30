@@ -700,8 +700,10 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 		case errors.Is(err, errRetirementRetryTargetChanged):
 			c.log("retire-index %q: %v", checkout, err)
 			markOpaque()
-			delete(record.RetryTargets, name)
-			dirty = true
+			if _, pending := record.RetryTargets[name]; pending {
+				delete(record.RetryTargets, name)
+				dirty = true
+			}
 			if requested {
 				failures = append(failures, err)
 				yielded = true
@@ -791,17 +793,17 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 		if err := ctx.Err(); err != nil {
 			return errors.Join(errors.Join(failures...), err)
 		}
-		if len(record.UnwitnessedTargets) != 0 || len(record.RetryTargets) != 0 {
+		if len(record.UnwitnessedTargets) != 0 || len(record.RetryTargets) != 0 || len(record.Removals) != 0 {
 			if dirty {
 				return errors.Join(errors.Join(failures...), save())
 			}
 			return errors.Join(failures...)
 		}
 		if keep {
-			if newReceipt && len(persisted) == 0 && len(record.Removals) == 0 {
+			if newReceipt && len(persisted) == 0 {
 				return errors.Join(failures...)
 			}
-			if witnessed && len(record.Removals) == 0 {
+			if witnessed {
 				return errors.Join(errors.Join(failures...), removeRetirementReceipt(queueDir, pending))
 			}
 			if !dirty {
