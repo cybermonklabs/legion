@@ -89,7 +89,6 @@ func newSeededRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service,
 	database, seed := openRenderReuseSeed(t)
 	service := newTestServiceOnTo(t, database, logger)
 	sh := prepareRenderReuseService(t, service, seed.artifactID)
-	replaySeedCommit(service, seed.artifactID, seed.tree)
 	checkSeededPreconditions(t, seed, service, sh)
 	return service, seed.artifactID, sh
 }
