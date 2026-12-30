@@ -78,7 +78,13 @@ export interface AgentHistoryView {
   readonly pages: number;
 }
 
+export interface ActivityReplays {
+  readonly plan: number | undefined;
+  readonly subagents: number | undefined;
+}
+
 export interface AgentStreamState {
+  readonly activityReplays: ActivityReplays;
   readonly conversation: AgentConversation;
   readonly replayedIds: ReadonlySet<string>;
   readonly status: AgentStreamStatus;
@@ -90,6 +96,7 @@ export interface AgentStreamState {
 }
 
 interface Heard {
+  readonly activityReplays: ActivityReplays;
   readonly conversation: AgentConversation;
   readonly replayedIds: ReadonlySet<string>;
   readonly replays: number;
@@ -100,6 +107,7 @@ interface Heard {
 }
 
 const NOTHING_HEARD: Heard = {
+  activityReplays: { plan: undefined, subagents: undefined },
   answered: false,
   conversation: EMPTY_CONVERSATION,
   history: EMPTY_HISTORY,
@@ -342,9 +350,16 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               renderable === undefined
                 ? previous.conversation
                 : applyRenderableFrame(previous.conversation, renderable);
+            const kind = renderable?.kind;
+            const activityReplays =
+              (kind === "plan" || kind === "subagents") &&
+              previous.activityReplays[kind] !== previous.replays
+                ? { ...previous.activityReplays, [kind]: previous.replays }
+                : previous.activityReplays;
             if (
               previous.answered &&
               previous.responding === true &&
+              activityReplays === previous.activityReplays &&
               conversation === previous.conversation
             ) {
               return previous;
@@ -353,7 +368,14 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               conversation.messages === previous.conversation.messages
                 ? previous.history
                 : anchorPendingGap(previous.history, conversation);
-            return { ...previous, answered: true, conversation, history, responding: true };
+            return {
+              ...previous,
+              activityReplays,
+              answered: true,
+              conversation,
+              history,
+              responding: true,
+            };
           });
         },
         onUnavailable: () => {
@@ -577,6 +599,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     [scope]
   );
   return {
+    activityReplays: heard.activityReplays,
     conversation: heard.conversation,
     hasReplayOrCommands: replays > 0 || heard.conversation.commands !== undefined,
     history: {

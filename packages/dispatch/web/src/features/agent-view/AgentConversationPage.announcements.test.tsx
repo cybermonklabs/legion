@@ -359,6 +359,70 @@ test("a subagent whose end changed during the pause is said with its last state,
   expect(heard()).toEqual(["Current to-do: Write the importer.", "Subagent Child: failed."]);
 });
 
+test("a plan and a subagent that changed while the view was disconnected are not said, however late they come", async () => {
+  await liveView();
+  live(plan(2, "Write the parser"));
+  live(subagents(3, { Child: "running", Other: "running" }));
+  const heard = listen();
+  await onFakeClock(async () => {
+    replay([said("Ready.", 1_000, 1)]);
+    await tick(2 * ANNOUNCE_GAP_MS);
+    live(plan(4, "Write the importer"));
+    live(subagents(5, { Child: "completed", Other: "running" }));
+    await tick(ANNOUNCE_GAP_MS);
+    expect(heard()).toEqual([]);
+    live(plan(6, "Write the guide"));
+    await tick(ANNOUNCE_GAP_MS);
+    live(subagents(7, { Child: "completed", Other: "completed" }));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the guide.", "Subagent Other: done."]);
+});
+
+test("the first change after a reconnect that changed nothing is said", async () => {
+  await liveView();
+  const known = [plan(2, "Write the parser"), subagents(3, { Child: "running" })];
+  for (const frame of known) live(frame);
+  const heard = listen();
+  await onFakeClock(async () => {
+    replay([said("Ready.", 1_000, 1)]);
+    for (const frame of known) live(frame);
+    live(plan(4, "Write the importer"));
+    await tick(ANNOUNCE_GAP_MS);
+    live(subagents(5, { Child: "failed" }));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the importer.", "Subagent Child: failed."]);
+});
+
+test("news that waits when the connection drops is not said", async () => {
+  await liveView();
+  live(plan(2, "Write the parser"));
+  const heard = listen();
+  await onFakeClock(async () => {
+    live(plan(3, "Write the importer"));
+    live(question(4, "ask-1", 2_000));
+    act(() => sockets.latest().restart());
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the importer."]);
+});
+
+test("the first to-do and the first subagent of a session that had none are said", async () => {
+  await liveView();
+  const heard = listen();
+  await onFakeClock(async () => {
+    replay([said("Ready.", 1_000, 1)]);
+    await tick(2 * ANNOUNCE_GAP_MS);
+    live(plan(2, "Write the parser"));
+    await tick(ANNOUNCE_GAP_MS);
+    live(subagents(3, { Child: "running" }));
+    live(subagents(4, { Child: "completed" }));
+    await tick(ANNOUNCE_GAP_MS);
+  });
+  expect(heard()).toEqual(["Current to-do: Write the parser.", "Subagent Child: done."]);
+});
+
 const outOfSight = (seq: number) => ({
   ...idle(seq),
   reason: "this session has no current turn state",

@@ -11,7 +11,7 @@ import { currentEntry } from "./activity";
 import type { AgentConversation } from "./conversation";
 import { useLiveViews } from "./live-views";
 import { askQuestionOf } from "./native-question";
-import type { AgentStreamStatus } from "./useAgentStream";
+import type { AgentStreamState } from "./useAgentStream";
 
 export const ANNOUNCE_GAP_MS = 1_500;
 
@@ -19,9 +19,7 @@ type EndedState = Extract<AgentStreamSubagentState, "completed" | "failed">;
 
 interface Seen {
   readonly current: string | undefined;
-  readonly planKnown: boolean;
   readonly states: ReadonlyMap<string, AgentStreamSubagentState>;
-  readonly subagentsKnown: boolean;
   readonly turn: AgentConversation["turn"];
 }
 
@@ -40,9 +38,7 @@ export interface Announcement {
 function seenOf({ plan, subagents, turn }: AgentConversation): Seen {
   return {
     current: plan === undefined ? undefined : currentEntry(plan)?.content,
-    planKnown: plan !== undefined,
     states: new Map(subagents?.subagents.map(({ id, state }) => [id, state])),
-    subagentsKnown: subagents !== undefined,
     turn,
   };
 }
@@ -71,7 +67,7 @@ function waitingQuestions({ historyMessages, messages, results }: AgentConversat
 }
 
 function newsBetween(
-  before: Seen,
+  before: Seen & { readonly planKnown: boolean; readonly subagentsKnown: boolean },
   now: Seen,
   { subagents }: AgentConversation,
   asked: ReadonlySet<string>,
@@ -161,10 +157,11 @@ export function useLiveAnnouncement(
   sessionId: string,
   label: string,
   {
+    activityReplays,
     conversation,
     replays,
     status,
-  }: { conversation: AgentConversation; replays: number; status: AgentStreamStatus }
+  }: Pick<AgentStreamState, "activityReplays" | "conversation" | "replays" | "status">
 ): Announcement {
   const views = useLiveViews();
   const besideAnother = useSyncExternalStore(
@@ -177,8 +174,8 @@ export function useLiveAnnouncement(
   const [announcement, setAnnouncement] = useState<Announcement>({ count: 0, text: "" });
   const memory = useRef({
     asked: new Set<string>(),
-    awaitsPlan: false,
-    awaitsSubagents: false,
+    awaitsPlan: true,
+    awaitsSubagents: true,
     conversation,
     lastCurrent: undefined as string | undefined,
     pending: null as News | null,
@@ -196,7 +193,6 @@ export function useLiveAnnouncement(
 
   useEffect(() => {
     const held = memory.current;
-    const previous = held.conversation;
     held.conversation = conversation;
     const asked = new Set(waitingQuestions(conversation).filter((id) => !held.asked.has(id)));
     for (const id of asked) held.asked.add(id);
@@ -214,8 +210,8 @@ export function useLiveAnnouncement(
       held.awaitsSubagents = true;
       window.clearTimeout(held.settle);
       held.settle = window.setTimeout(() => {
-        held.awaitsPlan = false;
-        held.awaitsSubagents = false;
+        if (held.conversation.plan === undefined) held.awaitsPlan = false;
+        if (held.conversation.subagents === undefined) held.awaitsSubagents = false;
         held.settle = undefined;
       }, ANNOUNCE_GAP_MS);
       return;
@@ -223,16 +219,19 @@ export function useLiveAnnouncement(
     if (before !== null && mayStillRun(before.turn, now.turn)) {
       held.seen = { ...now, turn: before.turn };
     }
-    if (before === null || status !== "live") return;
-    const takesPlan = held.awaitsPlan && conversation.plan !== previous.plan;
-    const takesSubagents = held.awaitsSubagents && conversation.subagents !== previous.subagents;
-    if (takesPlan) held.awaitsPlan = false;
-    if (takesSubagents) held.awaitsSubagents = false;
-    const known = {
+    const known = before && {
       ...before,
-      planKnown: before.planKnown && !takesPlan,
-      subagentsKnown: before.subagentsKnown && !takesSubagents,
+      planKnown: !held.awaitsPlan,
+      subagentsKnown: !held.awaitsSubagents,
     };
+    if (activityReplays.plan === replays) held.awaitsPlan = false;
+    if (activityReplays.subagents === replays) held.awaitsSubagents = false;
+    if (status !== "live") {
+      window.clearTimeout(held.timer);
+      held.timer = undefined;
+      held.pending = null;
+    }
+    if (known === null || status !== "live") return;
     const news = newsBetween(known, held.seen, conversation, asked, held.saidTurn);
     if (held.pending !== null) held.pending = refreshed(held.pending, conversation);
     const speak = (said: News): boolean => {
@@ -254,7 +253,7 @@ export function useLiveAnnouncement(
     };
     if (held.timer !== undefined) held.pending = merged(held.pending, news);
     else if (speak(news)) pause();
-  }, [conversation, replays, status]);
+  }, [activityReplays, conversation, replays, status]);
 
   useEffect(() => {
     const held = memory.current;

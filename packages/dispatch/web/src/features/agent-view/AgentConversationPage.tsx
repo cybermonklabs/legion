@@ -202,6 +202,7 @@ export function AgentConversationPage({
   const writePin = useAgentPinWrite();
 
   const {
+    activityReplays,
     conversation,
     hasReplayOrCommands,
     history,
@@ -212,7 +213,12 @@ export function AgentConversationPage({
     status,
   } = useAgentStream(sessionId);
   const { plan, subagents, turn } = conversation;
-  const announcement = useLiveAnnouncement(sessionId, label, { conversation, replays, status });
+  const announcement = useLiveAnnouncement(sessionId, label, {
+    activityReplays,
+    conversation,
+    replays,
+    status,
+  });
   const [holdLine, setHoldLine] = useState<LineHold>();
   const lineHold = useCallback((hold: LineHold | null) => setHoldLine(() => hold ?? undefined), []);
   const [holdChildLine, setHoldChildLine] = useState<LineHold>();
