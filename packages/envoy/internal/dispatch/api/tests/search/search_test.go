@@ -3,6 +3,7 @@
 package search_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -381,20 +382,36 @@ func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 
 func TestSearchListsAnIssueFirstForItsOwnKey(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	cited := apitest.CreateInteractionIssue(t, handler, "SRCH", "Navigation instruments", "")
-	citing := apitest.CreateSearchIssue(t, handler, "SRCH", cited.Key+" follow-up", "")
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Embedder: &apitest.FakeEmbedder{}})
+	cited := apitest.CreateInteractionIssue(t, handler, "SRCH", "Navigation instruments", "").Key
+	apitest.SearchComment(t, handler, cited, "alice", "The issue's own comment cites "+cited+".")
+	other := apitest.CreateSearchIssue(t, handler, "SRCH", cited+" follow-up", "")
+	edited := apitest.SearchComment(t, handler, other, "alice", "It cites nothing yet.")
+	document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+other, "notes.md", "It rests on "+cited+".\n").Artifact.ID
+	message := apitest.CreateIssueMessage(t, handler, other, map[string]any{"body": "It waits for " + cited + "."}, "alice").ID
+	apitest.SearchComment(t, handler, other, "alice", "It writes `"+cited+"` as code.")
+	apitest.SearchComment(t, handler, other, "alice", "It holds the number 1 alone.")
+	apitest.SearchComment(t, handler, other, "alice", "It holds SRCH alone.")
+	apitest.Succeeded(t, "edit the oldest comment to cite the issue", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+edited,
+		map[string]any{"body": "It cites " + cited + " now."}, "alice"))
 
-	for _, query := range []string{cited.Key, strings.ToLower(cited.Key)} {
-		t.Run(query, func(t *testing.T) {
-			body := apitest.SearchResponse(t, handler, url.Values{"q": {query}}.Encode())
-			if len(body.Results) != 2 {
-				t.Fatalf("results = %#v, want the cited and the citing issue", body.Results)
-			}
-			if body.Results[0].ID != cited.Key || body.Results[1].ID != citing {
-				t.Fatalf("results = %s then %s, want %s first", body.Results[0].ID, body.Results[1].ID, cited.Key)
-			}
-		})
+	searchForKey(t, handler, "alice", "/api/v1/search", url.Values{"q": {other}}).require(t, []string{"issue " + other}, 1, false)
+	want := []string{"issue " + cited, "comment " + edited, "message " + message, "document " + document}
+	for _, text := range []string{cited, strings.ToLower(cited)} {
+		for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+			t.Run(path+" "+text, func(t *testing.T) {
+				answer := searchForKey(t, handler, "alice", path, url.Values{"q": {text}})
+				answer.require(t, want, len(want), false)
+				if !slices.IsSortedFunc(answer.hits(), func(a, b displaymodel.SearchResult) int { return cmp.Compare(b.Rank, a.Rank) }) {
+					t.Errorf("the ranks of %+v do not fall in the order of the list", answer.hits())
+				}
+				record := answer.record(t, database, served)
+				if steps := searchStepNames(record.Steps); record.Shape != core.SearchShapeReferencesForTest ||
+					!slices.Equal(steps, []string{core.SearchStepKeysForTest, core.SearchStepReferencesForTest, core.SearchStepPostMarksForTest, core.SearchStepDisplayForTest}) {
+					t.Errorf("the record's shape is %s with the steps %v, want a read of the key and of its references alone", record.Shape, steps)
+				}
+			})
+		}
 	}
 }
 

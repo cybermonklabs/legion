@@ -414,6 +414,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		target         string
 		everyVaultItem bool
 		excludesVault  bool
+		aliceHits      []string
 	}
 	present := []targetCase{
 		{name: "/api/v1/search the word", target: "/api/v1/search?q=" + word, everyVaultItem: true},
@@ -424,7 +425,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		{name: "/api/v1/search within OPEN", target: "/api/v1/search?q=" + word + "&project=OPEN", excludesVault: true},
 		{name: "/api/v1/search the word in triage", target: "/api/v1/search?q=" + word + "&status=triage"},
 		{name: "/api/v1/search asks and messages alone", target: "/api/v1/search?q=" + word + "&kind=ask&kind=message"},
-		{name: "/api/v1/search VAULT's issue key", target: "/api/v1/search?q=VAULT-1"},
+		{name: "/api/v1/search VAULT's issue key", target: "/api/v1/search?q=VAULT-1", aliceHits: vault[:1]},
 		{name: "/api/v1/search a bare number", target: "/api/v1/search?q=1"},
 		{name: "/api/v1/search/results the word", target: "/api/v1/search/results?q=" + word},
 		{name: "/api/v1/search/results the word, keywords only", target: "/api/v1/search/results?q=" + word + "&keywords_only=true"},
@@ -482,6 +483,12 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 					return
 				}
 				alice := held.Search(t, read.target, "alice")
+				if read.aliceHits != nil {
+					if !slices.Equal(alice.Hits, read.aliceHits) || alice.Total != len(read.aliceHits) {
+						t.Errorf("alice reads %v with a total of %d, want %v alone", alice.Hits, alice.Total, read.aliceHits)
+					}
+					return
+				}
 				if alice.Total <= never.Total {
 					t.Errorf("alice reads a total of %d, and bob %d: VAULT's items are not counted for the person who may read them", alice.Total, never.Total)
 				}

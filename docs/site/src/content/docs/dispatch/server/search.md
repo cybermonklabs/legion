@@ -233,6 +233,13 @@ Keep the page's project in `number_project`, not `project`, so a bare issue numb
 Past-time search divides the fused scores of hits not promoted by key by `searchFusionK + 1` to retain the published `rank` scale.
 Without a status, author or `updated_since` filter, and with words to rank by, it leaves out deleted posts by an anti-join on the partial index of deleted ids, so that it reads far fewer posts' rows before it ranks the matches: 38,588 matched comments took 1.7 s of a first run to read.
 
+A full search of the present whose whole text is one issue key with its hyphen reads no text, unless issues are the only kind that it asks for: it lists the issue and then only what references it.
+It takes the links that the read of an issue's references takes (`refs.ReferencingItems`), but not that read, which also names each item and took 3.6 and 4.8 s in production for two issues that many items reference.
+Unlike that read, it lists the items of no project that the reader may read, such as a comment on a file of their own conversation.
+It reads whether the reader may read the issue before it reads a reference, so a key that names no issue and the key of another person's author-only issue answer alike.
+A key of a project that the reader may not read stays a search of texts, as a key of no project is: an empty answer would tell the reader that the project exists.
+A reference counts from the time at which its link was stored, and an edit that keeps the link keeps that time.
+
 The scoped count and the condition-word function set `work_mem` to 16 MB because a lossy bitmap must recheck query words on heap rows: 0.72 s at 4 MB against 86 ms at 16 MB to count 50,001 rows, and 1.56 to 2.36 s against 0.17 to 0.31 s for eight scoped counts.
 The measured scoped counts do not improve at 32 or 64 MB over 16 MB; 8 MB is unmeasured.
 Measurements of the meaning statements of 16 searches that name a project, at 4 and 16 MB, return the same pages, in the same order and time, so they do not justify raising the meaning statements' budget.
@@ -298,6 +305,7 @@ In a record that a build from before the BM25 ranking stored, `broadened` marks 
 The `fallback_reason` `embed_timeout` also marks a search that ended its embedding at `searchEmbedBudget`, or to keep `searchEmbedWaitReserve` for the page statement.
 `embed_cancelled` is the search's own end, as when a person types on or an answer run's deadline passes.
 An interactive search whose wait for a meaning slot ran out has no `fallback_reason`; its `shape` is `keyword-busy`.
+A search for only an issue key has the `shape` `references`: its step `keys` reads the project and the issue, its step `references` reads the list, and an answer with no issue to list for has the first alone.
 Where its keyword read found a page, its `degraded_cause` is `slots_busy`; a search refused with `SEARCH_BUSY` has the same shape and a null cause.
 `degraded` and `degraded_cause` are null in every record stored before migration `20261223070200`, whatever its search answered.
 Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot store them.

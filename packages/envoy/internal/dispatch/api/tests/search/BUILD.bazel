@@ -121,6 +121,7 @@ go_test(
         "search_records_read_test.go",
         "search_records_restricted_test.go",
         "search_records_sweep_test.go",
+        "search_references_test.go",
         "search_results_route_test.go",
         "search_scan_work_mem_test.go",
         "search_snippet_parts_test.go",

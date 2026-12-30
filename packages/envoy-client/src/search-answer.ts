@@ -163,9 +163,11 @@ export function searchAnswer(
   const counted = search.total_capped === true ? `${matched}+` : `${matched}`;
   const end = pageOffset + count;
   const cut =
-    reachable < total || search.total_capped === true
+    reachable < total
       ? `Each kind lists only its best ${SEARCH_KIND_DEPTH} matches, so ${reachable} of the ${counted} can be paged to; narrow the query or name a project to reach the rest.`
-      : undefined;
+      : search.total_capped === true
+        ? `The pages reach the first ${reachable} of the ${counted}; narrow the search to reach the rest.`
+        : undefined;
   const broadened = search.query?.broadened === true ? SEARCH_BROADENED_NOTICE : undefined;
   const notes = [
     ...(degraded === undefined ? [] : [degraded]),

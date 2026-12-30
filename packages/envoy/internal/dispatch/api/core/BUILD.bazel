@@ -320,6 +320,7 @@ go_library(
         "search_meaning_before_arms.go",
         "search_origins.go",
         "search_record.go",
+        "search_references.go",
         "search_request.go",
         "search_status_comment.go",
         "seen_target.go",

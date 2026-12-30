@@ -487,6 +487,8 @@ const SearchShapeMeaningJoinedForTest = searchShapeMeaningJoined
 
 const SearchShapeMeaningScopedForTest = searchShapeMeaningScoped
 
+const SearchShapeReferencesForTest = searchShapeReferences
+
 func SearchStatementsBm25CountForTest(v *searchStatements) string { return v.bm25Count }
 
 func SearchStatementsBm25CountSeveralForTest(v *searchStatements) string { return v.bm25CountSeveral }
@@ -572,6 +574,8 @@ const SearchStepMeaningSlotForTest = searchStepMeaningSlot
 const SearchStepNumnodeForTest = searchStepNumnode
 
 const SearchStepPostMarksForTest = searchStepPostMarks
+
+const SearchStepReferencesForTest = searchStepReferences
 
 const SearchStepStatementForTest = searchStepStatement
 

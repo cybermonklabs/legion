@@ -3000,6 +3000,9 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
     description:
       "Search issues, documents, comments, asks and messages before filing work or to find where something was written. Results link to each match. " +
       "An issue key alone puts that issue first.\n\n" +
+      "If a live query is only a key with its hyphen, such as CORE-12, Dispatch does not search text. " +
+      `After the issue, it lists the items outside it that reference it or its asks, comments, messages or documents, newest reference first, and counts and lists at most ${SEARCH_TOTAL_CAP}. ` +
+      "To search text for the key, quote it or add a word. A search of the kind issue alone does not list references.\n\n" +
       "A live query of plain words can match any query word, or match by meaning alone. A phrase, exclusion or OR filters both kinds of match. " +
       "Each OR alternative has its own conditions. In `alpha OR beta gamma`, `alpha` alone can match. " +
       `If no item matches the conditions and a search by the positive words finds hits, Dispatch can drop the conditions and print: "${SEARCH_BROADENED_NOTICE}" ` +

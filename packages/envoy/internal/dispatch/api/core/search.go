@@ -1308,6 +1308,7 @@ const (
 	searchShapeMeaningJoined     = "meaning-joined"
 	searchShapeMeaningAsOf       = "meaning-as-of"
 	searchShapeMeaningAsOfScoped = "meaning-as-of-scoped"
+	searchShapeReferences        = "references"
 	searchShapeNone              = "none"
 )
 
@@ -1362,6 +1363,9 @@ func (s *Server) RunSearch(ctx context.Context, origin searchorigin.Origin, para
 func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parameters SearchParameters) (response displaymodel.SearchResponse, err error) {
 	reads := s.SearchReads(parameters)
 	defer func() { trace.settle(ctx, response, err) }()
+	if response, taken, err := s.runReferencesSearch(ctx, trace, parameters); taken || err != nil {
+		return response, err
+	}
 	if parameters.Versions == nil {
 		indexStep := trace.start(searchStepIndexes)
 		read, err := s.searchRead(ctx, reads)
