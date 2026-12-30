@@ -1154,6 +1154,12 @@ After a notice, the collector sends another for that hour only when its refusal 
 A reused log counts in its original hour only, so a log read before the replacement adds to no later hour.
 The ledger keeps that result, so the collector does not download the log again.
 A complete scan describes the downloaded log after the collector blanks the fixture lines its classifier excludes, and does not establish coverage for an entire repository hour.
+The classifier takes an installation ID below 1,000,000 on a rate-limit line for a test value, and a line inside a Bazel test-output section (from `==================== Test output for` to the next line of 80 `=`) for a fixture, unless the line names an observed owner, a real installation or a known repository.
+The collector reads a signed job log of any size: curl writes it to a temporary file, which the collector reads one line at a time.
+A single line over 16 MiB leaves the log UNKNOWN.
+A failed job whose log request GitHub answers with API `404`, and whose completed rows in `events.ci_jobs_public` all show no runner, no steps and equal start and completion times, goes under `no_log_jobs` with that evidence, not under `unknown_logs`.
+Such jobs leave the coverage percentage (`jobs_with_log`) and the coverage alert.
+A signed-storage `404`, a job with steps, or a failed store read stays UNKNOWN.
 Jobs outside the two intake sources use their producer's in-job records.
 
 ### Native cost receipts
