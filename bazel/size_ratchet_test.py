@@ -249,6 +249,16 @@ class SizeRatchetTest(unittest.TestCase):
             [rule(deadline=180, shards=1)], row(), base=(rule(deadline=180, shards=0),)
         )
 
+    def test_a_moved_row_keeps_the_shard_count_of_its_source(self):
+        sharded = (rule(deadline=180, shards=4),)
+        self.check([rule(MOVED, deadline=180, shards=4)], row(MOVED, moved_from=LABEL), base=sharded)
+        self.check(
+            [rule(MOVED, deadline=180, shards=5)],
+            row(MOVED, moved_from=LABEL),
+            base=sharded,
+            errors=(f"{MOVED}: shard_count rose from 4 to 5",),
+        )
+
     def test_rows_must_match_head(self):
         self.check(
             [rule(deadline=180)],

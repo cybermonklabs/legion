@@ -713,9 +713,11 @@ def check(graph, base_graph, head=None, base=None):
         if deadlines[label] > old_deadlines[label] and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[label][1]):
             problems.append(f"{label}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
+    moved_from = {label: source for (label, case), (source, _) in sources.items() if case == TARGET}
     for label, count in sorted(shards.items()):
-        if count > old_shards.get(label, 1):
-            problems.append(f"{label}: shard_count rose from {old_shards.get(label, 1)} to {count}; each shard "
+        old = old_shards.get(label, old_shards.get(moved_from.get(label), 1))
+        if count > old:
+            problems.append(f"{label}: shard_count rose from {old} to {count}; each shard "
                             "gets the whole limit, so use no more shards than the change base")
     moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
     for (label, case), (seconds, _) in sorted(rows.items()):

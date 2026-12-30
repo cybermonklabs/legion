@@ -662,7 +662,7 @@ def ledger(graph, budgets, rows, earlier, problems, warnings, inherited):
                 findings.append(f"{label}: unlisted shard_count {shards}; use at most one shard")
         else:
             if earlier is not None:
-                old_count = earlier.shards.get(label, 1)
+                old_count = earlier.shards.get(label, earlier.shards.get(row.moved_from, 1))
                 if shards > max(1, old_count):
                     problems.append(
                         f"{label}: shard_count rose from {old_count} to {shards}"

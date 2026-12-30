@@ -742,6 +742,17 @@ class Limits(unittest.TestCase):
         head = [rule("//pkg:new_test"), rule("//pkg:new_test_shard_2"), rule("//pkg:new_test_shard_3")]
         self.assertEqual(self.check(head, base, {ROWS_FILE: rows}), [])
 
+    def test_a_moved_target_keeps_the_shard_count_of_the_target_it_moves_from(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        base = [rule("//pkg:old_test", shards=4)]
+        self.assertEqual(self.check([rule("//pkg:new_test", shards=4)], base, {ROWS_FILE: rows}), [])
+        problems = self.check([rule("//pkg:new_test", shards=5)], base, {ROWS_FILE: rows})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("//pkg:new_test: shard_count rose from 4 to 5", problems[0])
+        problems = self.check([rule("//pkg:new_test", shards=4)], base)
+        self.assertIn("//pkg:new_test: shard_count rose from 1 to 4; each shard gets the whole limit, so use no "
+                      "more shards than the change base", problems)
+
     def test_a_moved_target_row_covers_no_shard_beyond_what_the_change_removes(self):
         rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
         kept, old, second = rule("//pkg:kept_test"), rule("//pkg:old_test"), rule("//pkg:old_test_shard_2")
