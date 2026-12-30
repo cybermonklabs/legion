@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestEachReplicaOwesWhatTheSnapshotOwedAlone gives the snapshot marks of owed pull-scope work on a
@@ -68,6 +70,37 @@ select ('60000000-0000-4000-8000-00000000000' || n)::uuid, 2, 99, n = 4, case wh
 	}
 	wantReplicas(t, mp, `select concat_ws(' ', right(artifact_id::text, 1), generation, head) from doc_room_state order by artifact_id`,
 		"1 2 5", "2 2 7", "3 2 0", "4 2 99")
+}
+
+// TestNoDocumentOfTheCopyHasAnOwner copies the room state of a public and a private document and of a
+// removed one, each owned by a server process that took it several times. No row of the copy names an
+// owner, and each fence starts at 0 again.
+func TestNoDocumentOfTheCopyHasAnOwner(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	target := storetest.Open(t)
+	if _, err := target.Pool.Exec(ctx, copyDocumentProjects+`
+insert into artifacts (id, project_key, slug, name, kind, created_by)
+select ('60000000-0000-4000-8000-00000000000' || n)::uuid, project, 'doc-' || n, 'Doc ' || n, 'doc', '{"kind":"user","id":"fixture@example.invalid"}'
+from (values (1, 'WORK'), (2, 'QUOKKA')) held (n, project);
+delete from doc_room_state;
+insert into doc_room_state (artifact_id, generation, head, removed, removed_at, owner, owner_fence)
+select ('60000000-0000-4000-8000-00000000000' || n)::uuid, 1, 0, n = 3, case when n = 3 then now() end, gen_random_uuid(), 4 + n from generate_series(1, 3) n;`,
+		pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("write the owned documents: %v", err)
+	}
+	mp := prepareReplicas(t, target, 2, "doc_room_state")
+	writeReplicas(t, mp, "doc_room_state")
+	if err := pgx.BeginFunc(ctx, target.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `truncate artifact_version_counts`); err != nil {
+			return err
+		}
+		return settleDocuments(ctx, tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantReplicas(t, mp, `select concat_ws(' ', removed, owner, owner_fence, count(*)) from doc_room_state group by removed, owner, owner_fence order by 1`,
+		"f 0 4", "t 0 1")
 }
 
 // TestARenamedBranchOwesNoReadiness scrubs a private issue whose pull request the server watches,

@@ -144,6 +144,41 @@ func TestARowOfNoOwnerIsNoPublicOwnerOfARepository(t *testing.T) {
 	}
 }
 
+// TestEachPullRequestKeepsItsOneRowWhateverItsRepositorysCase writes two pull requests of a private
+// repository, each in another spelling, and one of a public repository that shares a number with
+// them. The server holds one row for a pull request whatever the case of its repository. The scrub
+// gives both spellings one made-up name and leaves the public row, so no two rows meet.
+func TestEachPullRequestKeepsItsOneRowWhateverItsRepositorysCase(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	private := writeRepoRuleSource(t, ctx, database)
+	if _, err := database.Pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, url, issue_key)
+		select repo, number, 'deadbeef', 'feat', 'main', 'open', 'A pull request', 'https://github.com/' || repo || '/pull/' || number, issue
+		from (values ('Priv-Org/Secret-App', 7, 'RPRIV-1'), ('priv-org/secret-app', 8, 'RPRIV-1'), ('Pub-Org/App', 7, 'RPUB-1')) held (repo, number, issue)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scrubPrivateRepositories(ctx, database, private, 7, nil); err != nil {
+		t.Fatalf("scrubPrivateRepositories: %v", err)
+	}
+	var got []string
+	if err := database.Pool.QueryRow(ctx, `select array_agg(repo || '#' || number order by number, repo like 'private-%' desc) from pull_request_heads`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	image := copyRepositoryImage(7, "priv-org/secret-app", 0)
+	if want := []string{image + "#7", "Pub-Org/App#7", image + "#8"}; !slices.Equal(got, want) {
+		t.Errorf("the copy holds the pull requests %v, want %v", got, want)
+	}
+	var unique int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from pg_index where indrelid = 'pull_request_heads'::regclass and indisunique and indisvalid
+		and pg_get_indexdef(indexrelid) like '%(lower(repo), number)'`).Scan(&unique); err != nil {
+		t.Fatal(err)
+	}
+	if unique != 1 {
+		t.Errorf("%d valid unique indexes hold one row for each pull request whatever its repository's case, want 1", unique)
+	}
+}
+
 // TestTheRepositoryRuleRenamesEveryFormOfAPrivateRepository names a private issue's repository in
 // public comments, in each form a text holds a repository in, and in names that only begin like
 // it: each form is renamed, in a text column as in a JSON one and past 2,048 bytes, and each other
