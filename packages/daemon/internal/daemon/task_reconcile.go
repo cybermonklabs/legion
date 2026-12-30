@@ -492,8 +492,8 @@ func (q *taskIssueQueue) doneMovedBeforeNotice(ctx context.Context, recipient re
 			return "", err
 		}
 		var mirrored *record.DispatchIssueRow
-		if i := slices.IndexFunc(rows, func(row record.DispatchIssueRow) bool { return row.Key == recipient.Key }); i >= 0 {
-			mirrored = &rows[i]
+		if len(rows) > 0 {
+			mirrored = &rows[0]
 		}
 		return record.StopShownStatus(recipient, mirrored), nil
 	})
