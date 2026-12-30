@@ -92,7 +92,6 @@ func TestGitHubAuthorityEventNormalizerPublishesNoOtherAction(t *testing.T) {
 	}{
 		{"repository edited", "repository", authorityAction(t, "repository.privatized.provider-example.json", "edited")},
 		{"repository with no action", "repository", authorityAction(t, "repository.privatized.provider-example.json", "")},
-		{"installation new_permissions_accepted", "installation", authorityAction(t, "installation.deleted.provider-example.json", "new_permissions_accepted")},
 		{"github_app_authorization granted", "github_app_authorization", authorityAction(t, "github_app_authorization.revoked.provider-example.json", "granted")},
 		{"repository with no id", "repository", noRepositoryID},
 		{"installation_repositories with no installation", "installation_repositories", noInstallation},
@@ -108,8 +107,8 @@ func TestGitHubAuthorityEventNormalizerPublishesNoOtherAction(t *testing.T) {
 }
 
 // TestGitHubAuthorityEventNormalizerPublishesGrantsThatEndNothing: an installation's creation,
-// unsuspension and added repositories are published on their kind's subject and decode to an event
-// that names nothing to end.
+// unsuspension and acceptance of new permissions, and added repositories, are published on their
+// kind's subject and decode to a grant that names nothing to end.
 func TestGitHubAuthorityEventNormalizerPublishesGrantsThatEndNothing(t *testing.T) {
 	t.Parallel()
 	added := readGitHubEvent(t, "installation_repositories.removed.provider-example.json")
@@ -121,6 +120,7 @@ func TestGitHubAuthorityEventNormalizerPublishesGrantsThatEndNothing(t *testing.
 	}{
 		{name: "installation created", event: "installation", body: authorityAction(t, "installation.deleted.provider-example.json", "created")},
 		{name: "installation unsuspend", event: "installation", body: authorityAction(t, "installation.suspend.provider-example.json", "unsuspend")},
+		{name: "installation new_permissions_accepted", event: "installation", body: authorityAction(t, "installation.deleted.provider-example.json", "new_permissions_accepted")},
 		{name: "installation_repositories added", event: "installation_repositories", body: added},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -143,8 +143,8 @@ func TestGitHubAuthorityEventNormalizerPublishesGrantsThatEndNothing(t *testing.
 				t.Errorf("payload %v, want kind %s, action %s, installation_id %s and account %s", flat, tc.event, tc.body["action"], wantInstallation, wantAccount)
 			}
 			got, ok, err := DecodeGitHubAuthorityEvent(envelopes[0])
-			if err != nil || !ok || got.RepositoryIDs != nil || got.EveryRepository || got.GitHubUserID != 0 || got.Account != wantAccount {
-				t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want the event of account %s, naming nothing to end", got, ok, err, wantAccount)
+			if err != nil || !ok || !got.Grants() || got.RepositoryIDs != nil || got.EveryRepository || got.GitHubUserID != 0 || got.Account != wantAccount {
+				t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want a grant of account %s, naming nothing to end", got, ok, err, wantAccount)
 			}
 		})
 	}

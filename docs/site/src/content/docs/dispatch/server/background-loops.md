@@ -161,13 +161,23 @@ With an `error`, the App could not read the row's repository, the one it names o
 The reconcile checks such a row again only after a write changes it.
 
 Each architecture worker marks sources on startup and hourly using the database clock.
-It marks enabled sources that have never answered, were saved in Settings, or last answered at least 24 hours ago.
-Pushes and Refresh can mark a source sooner.
-The end of GitHub App access invalidates stored authority. The source's next scheduled or requested read checks current access.
-A GitHub App grant marks the sources for their next existing read. Adding repositories to an installation marks only the repositories named in the event.
-Saving Settings while a read is in progress keeps its claim, prevents it from storing under the old settings, and leaves one follow-up owed.
-Saving an idle source leaves it for the next mark or Refresh.
-A worker claims only owed reads, and a failed import keeps its mark with a retry time.
+It marks enabled sources not owed already that have never answered, that the release before marked by clearing `succeeded_at`, or that last answered at least 24 hours ago, but, while the push intake's hold is live, no source whose last read refused its notes at the tree it read: the release before then reads such a source only on a push, a save in Settings or a Refresh.
+With no live hold (no NATS client, or an intake that stopped), no push reaches the worker, and the mark reads such a source once its last answer is 24 hours old, where the release before reads it at each pass.
+Pushes, saves in Settings and Refresh mark a source sooner.
+A push makes the source due at once, also during the wait after a failed read.
+A save of a new source, of a source owed no read, or during a read makes the source due 5 minutes after that save; a later save keeps that time, so saves within those 5 minutes share one read.
+The end of GitHub App access invalidates stored authority. The source's next read checks current access.
+A GitHub App grant (an installation created or unsuspended, new permissions accepted, or repositories added) marks the sources for their next existing read. Adding repositories to an installation marks only the repositories named in the event.
+A source whose last read GitHub refused for the App's access is read on its grant mark alone, once that refusal is 5 minutes old, so a grant that restores access is found within minutes.
+Saving Settings while a read is in progress keeps its claim, prevents it from storing under the old settings, and leaves one follow-up owed 5 minutes after the save.
+A Refresh never takes the source from a read that may still ask GitHub: it waits until that read ends or may ask GitHub nothing more, 2 minutes after its claim, and reads the branch head again unless that read looked the head up after the Refresh's mark.
+A read still writing at that time loses its claim to the Refresh and writes nothing; the Refresh's own read writes the answer.
+A read that a Refresh claims, at once or after such a wait, runs until 2 minutes after its own claim, even when the Refresh's call ends first.
+A worker claims only owed reads, and a failed import keeps its mark with a retry time: 15 minutes, then 30 minutes, then each hour.
+A read that GitHub did not answer keeps the trees and blobs it got and the part it failed on, and the next read, on any worker, asks GitHub for none of them again.
+It keeps only one commit's listings and the blobs they name.
+If no push, save, grant or Refresh marked the source and no other server read it since, the first retry asks first for the part that failed, and looks up the branch head only after that part answers.
+Each later retry starts from the branch head, so a part GitHub keeps refusing cannot hide a branch that moved.
 If repository metadata cannot establish the default branch, the worker can still import the architecture notes and keeps the stored CI checks map.
 
 The attribution of merged pull requests to deploys takes the repositories in turn, so that one repository cannot fill a pass.

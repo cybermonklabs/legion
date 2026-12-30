@@ -981,6 +981,7 @@ func TestAwaitingBackgroundWritesWaitsForTheScheduledImport(t *testing.T) {
 	if saved.Code != http.StatusOK {
 		t.Fatalf("put CORE source legion/arch: status=%d body=%s", saved.Code, saved.Body.String())
 	}
+	endTheSaveHold(t, database)
 	startArchitectureSchedule(t, served)
 	testwait.Receive(t, "the scheduled import to read the source's tree", reached)
 	awaited := make(chan struct{})
@@ -1230,71 +1231,157 @@ func requireArchSourceSettledAt(t *testing.T, handler http.Handler, database *st
 	}
 }
 
-func TestSettingsSaveWaitsForRefreshOrTheNormalMark(t *testing.T) {
+// A save in Settings is imported 5 minutes after the first save no read has served yet, as the
+// release before imports a saved source at its next pass, at most 5 minutes after its last one: a
+// new source, and a source GitHub last answered more than 5 minutes before, are read 5 minutes after
+// their save and not sooner, and a second save a minute after the first shares the first's read.
+func TestASettingsSaveIsImportedWithinFiveMinutes(t *testing.T) {
 	t.Parallel()
 	rig := newMovingArchitectureServer(t)
 	rig.heldOne.letGo()
-	for _, phase := range []struct {
-		name           string
-		previous, next string
-		priorReads     int
-	}{
-		{name: "fresh", previous: apitest.ShaOne, next: apitest.ShaTwo, priorReads: 0},
-		{name: "idle", previous: apitest.ShaTwo, next: apitest.ShaOne, priorReads: 1},
-	} {
-		t.Run(phase.name, func(t *testing.T) {
-			rig.moving.moveHead(phase.previous)
-			saveArchSource(t, rig.handler, "the Settings save")
-			testserver.AwaitBackgroundWrites(t, rig.served)
-			if got := rig.moving.headLookups(); got != phase.priorReads {
-				t.Errorf("head reads after Settings save = %d, want %d before Refresh", got, phase.priorReads)
-			}
-			if got := apitest.CountRows(t, rig.database, `select count(*) from architecture_sources where read_owed_at is not null`); got != 0 {
-				t.Errorf("Settings left %d sources immediately owed, want zero", got)
-			}
-			if got := syncedCommits(t, rig.database); len(got) != phase.priorReads {
-				t.Errorf("synced commits before Refresh = %v, want %d", got, phase.priorReads)
-			}
-			rig.moving.moveHead(phase.next)
-			refreshed := testserver.SyncSource(t, rig.handler, "CORE", "legion/arch")
-			if refreshed.LastCommit == nil || *refreshed.LastCommit != phase.next || refreshed.LastError != nil {
-				t.Fatalf("Refresh after the unannounced head change = %s, want %s", refreshed, phase.next)
-			}
-			requireArchSourceSettledAt(t, rig.handler, rig.database, phase.next)
-		})
+	saved := func(what string) int {
+		t.Helper()
+		saveArchSource(t, rig.handler, what)
+		testserver.AwaitBackgroundWrites(t, rig.served)
+		return rig.moving.headLookups()
+	}
+	requireHeld := func(what, from, to string) {
+		t.Helper()
+		if held := apitest.CountRows(t, rig.database, `select count(*) from architecture_sources
+			where read_owed_at is not null and read_retry_at between now() + $1::interval and now() + $2::interval`, from, to); held != 1 {
+			t.Fatalf("after %s, %d sources are owed a read held until between %s and %s from now; want legion/arch", what, held, from, to)
+		}
+	}
+
+	if got := saved("the save of a new source"); got != 0 {
+		t.Fatalf("the save of a new source made %d head lookups before 5 minutes passed; want none", got)
+	}
+	requireHeld("the save of a new source", "4 minutes 50 seconds", "5 minutes")
+	reachTheSaveHold(t, rig)
+	if got := rig.moving.headLookups(); got != 1 {
+		t.Fatalf("the save of a new source made %d head lookups once 5 minutes passed; want 1, its import", got)
+	}
+	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaOne)
+
+	rig.moving.moveHead(apitest.ShaTwo)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update architecture_sources set answered_at = answered_at - interval '6 minutes'`); err != nil {
+		t.Fatalf("move the source's last answer 6 minutes back: %v", err)
+	}
+	if got := saved("the save of a source answered 6 minutes ago"); got != 1 {
+		t.Fatalf("the save of a source answered 6 minutes ago made %d head lookups in all before 5 minutes passed; want 1, the import", got)
+	}
+	requireHeld("the save of a source answered 6 minutes ago", "4 minutes 50 seconds", "5 minutes")
+	reachTheSaveHold(t, rig)
+	if got := rig.moving.headLookups(); got != 2 {
+		t.Fatalf("the save of a source answered 6 minutes ago made %d head lookups in all once 5 minutes passed; want 2", got)
+	}
+	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaTwo)
+
+	rig.moving.moveHead(apitest.ShaOne)
+	saved("a save")
+	if _, err := rig.database.Pool.Exec(t.Context(), `update architecture_sources set read_retry_at = read_retry_at - interval '1 minute'`); err != nil {
+		t.Fatalf("move the time the save holds the read until a minute back, as a minute passing does: %v", err)
+	}
+	if got := saved("a second save a minute later"); got != 2 {
+		t.Fatalf("two saves a minute apart made %d head lookups in all before 5 minutes after the first; want 2, no new read", got)
+	}
+	requireHeld("a second save a minute later", "3 minutes 50 seconds", "4 minutes")
+	reachTheSaveHold(t, rig)
+	if got := rig.moving.headLookups(); got != 3 {
+		t.Fatalf("two saves a minute apart made %d head lookups in all once 5 minutes after the first passed; want 3, one read for both", got)
+	}
+	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaOne)
+	if got, want := syncedCommits(t, rig.database), []string{apitest.ShaOne, apitest.ShaTwo, apitest.ShaOne}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("architecture.synced events name %v; want %v", got, want)
 	}
 }
 
-func TestASettingsSaveWakesAPendingRead(t *testing.T) {
+// A save in Settings while a read GitHub did not answer waits out its backoff makes the source due
+// 5 minutes after the save, and the wake then reads the head after the save.
+func TestASettingsSaveShortensABackoffToFiveMinutes(t *testing.T) {
 	t.Parallel()
 	rig := newMovingArchitectureServer(t)
 	rig.heldOne.letGo()
 	saveArchSource(t, rig.handler, "the first save")
-	testserver.AwaitBackgroundWrites(t, rig.served)
-	// Keep an ordinary push mark pending until the Settings save clears its retry delay.
+	reachTheSaveHold(t, rig)
 	tag, err := rig.database.Pool.Exec(t.Context(), `update architecture_sources
-		set read_retry_at = now() + interval '1 hour' where project_key = 'CORE' and repo = 'legion/arch'`)
+		set read_owed_at = now(), read_marks = read_marks + 1, read_failures = 3, read_retry_at = now() + interval '1 hour',
+		    answered_at = answered_at - interval '6 minutes'
+		where project_key = 'CORE' and repo = 'legion/arch'`)
 	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("delay the existing source's next read: %v", err)
+		t.Fatalf("leave the source owed a read that waits an hour after a failed read: %v", err)
 	}
-	importer := api.ServerDepsForTest(rig.served).Architecture
-	if err := importer.Pushed(t.Context(), "legion/arch", "main", nil); err != nil {
-		t.Fatalf("mark the pushed branch: %v", err)
-	}
-	testserver.AwaitBackgroundWrites(t, rig.served)
 	rig.moving.moveHead(apitest.ShaTwo)
-	saveArchSource(t, rig.handler, "the save with a pending push mark")
+	saveArchSource(t, rig.handler, "the save during the backoff")
 	testserver.AwaitBackgroundWrites(t, rig.served)
 	if got := rig.moving.headLookups(); got != 1 {
-		t.Errorf("the pending push and save made %d head reads, want one", got)
+		t.Errorf("the save during the backoff made %d head lookups in all before 5 minutes passed; want 1, the first import", got)
+	}
+	if held := apitest.CountRows(t, rig.database, `select count(*) from architecture_sources
+		where read_failures = 3 and read_retry_at between now() + interval '4 minutes 50 seconds' and now() + interval '5 minutes'`); held != 1 {
+		t.Fatalf("%d sources keep their failed reads and are due 5 minutes after the save; want legion/arch", held)
+	}
+	reachTheSaveHold(t, rig)
+	if got := rig.moving.headLookups(); got != 2 {
+		t.Errorf("the save during the backoff made %d head lookups in all once 5 minutes passed; want 2", got)
 	}
 	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaTwo)
 }
 
+// endTheSaveHold moves the time a save holds legion/arch's read until to just past.
+func endTheSaveHold(t *testing.T, database *store.Store) {
+	t.Helper()
+	tag, err := database.Pool.Exec(t.Context(), `update architecture_sources set read_retry_at = now() - interval '1 second'
+		where project_key = 'CORE' and repo = 'legion/arch' and read_retry_at is not null`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("reach the time the save holds the read until: %v", err)
+	}
+}
+
+// reachTheSaveHold ends the time a save holds legion/arch's read, wakes the importer and waits for
+// its reads.
+func reachTheSaveHold(t *testing.T, rig movingArchitectureRig) {
+	t.Helper()
+	endTheSaveHold(t, rig.database)
+	api.ServerDepsForTest(rig.served).Architecture.Wake()
+	testserver.AwaitBackgroundWrites(t, rig.served)
+}
+
+// heldSource is legion/arch's claim token and its count of marks.
+type heldSource struct {
+	claim string
+	marks int64
+}
+
+func heldSourceOf(t *testing.T, database *store.Store) heldSource {
+	t.Helper()
+	var held heldSource
+	if err := database.Pool.QueryRow(context.Background(), `
+		select coalesce(read_claim, ''), read_marks from architecture_sources where project_key = 'CORE' and repo = 'legion/arch'
+	`).Scan(&held.claim, &held.marks); err != nil {
+		t.Fatalf("read legion/arch's claim and marks: %v", err)
+	}
+	return held
+}
+
+// awaitTheRefreshBesideTheHeldRead waits for a Refresh to write its mark on legion/arch, and fails
+// if it took the claim of the held read: a Refresh waits for a read that may still ask GitHub.
+func awaitTheRefreshBesideTheHeldRead(t *testing.T, database *store.Store, held heldSource, who string) {
+	t.Helper()
+	var now heldSource
+	testwait.Eventually(t, who+" to write its mark", func() bool {
+		now = heldSourceOf(t, database)
+		return now.marks > held.marks
+	})
+	if held.claim == "" || now.claim != held.claim {
+		t.Fatalf("%s left the claim %q of the read that held legion/arch as %q; want that claim kept", who, now.claim, held.claim)
+	}
+}
+
 // A save in Settings during a read of the source leaves the read's claim in place, so no read starts
 // beside it, and adds one to the source's count of saves, so the read, which read the settings the
-// save replaced, stores nothing. Once the held read ends, the read the save owes is the one import
-// after it: it reads the moved head, and only that head's import is recorded. Both saves go through
+// save replaced, stores nothing. The read the save owes is the one import after it, 5 minutes after
+// the save: it reads the moved head, and only that head's import is recorded. Both saves go through
 // the Settings PUT.
 func TestASettingsSaveDuringAReadKeepsItsClaimAndTheReadStoresNothing(t *testing.T) {
 	t.Parallel()
@@ -1311,6 +1398,7 @@ func TestASettingsSaveDuringAReadKeepsItsClaimAndTheReadStoresNothing(t *testing
 	}
 
 	saveArchSource(t, handler, "the first save")
+	endTheSaveHold(t, database)
 	startArchitectureSchedule(t, served)
 	testwait.Receive(t, "the scheduled read to reach its tree read at "+apitest.ShaOne, heldOne.reached)
 	held, saves := claimOf()
@@ -1329,8 +1417,12 @@ func TestASettingsSaveDuringAReadKeepsItsClaimAndTheReadStoresNothing(t *testing
 	}
 	heldOne.letGo()
 	testserver.AwaitBackgroundWrites(t, served)
+	if more := moving.headLookups() - lookups; more != 0 {
+		t.Fatalf("after the held read ended, before 5 minutes after the save, the importer looked the head up %d more times; want none", more)
+	}
+	reachTheSaveHold(t, rig)
 	if more := moving.headLookups() - lookups; more != 1 {
-		t.Fatalf("after the held read ended the importer looked the head up %d more times; want 1, the read the second save owes", more)
+		t.Fatalf("5 minutes after the save the importer had looked the head up %d more times; want 1, the read the second save owes", more)
 	}
 	requireArchSourceSettledAt(t, handler, database, apitest.ShaTwo)
 	if got, want := syncedCommits(t, database), []string{apitest.ShaTwo}; !reflect.DeepEqual(got, want) {
@@ -1338,12 +1430,16 @@ func TestASettingsSaveDuringAReadKeepsItsClaimAndTheReadStoresNothing(t *testing
 	}
 }
 
+// A person's sync in another process, past a scheduled read held at its tree read whose claim
+// lapsed, stores the moved head; a save in Settings and a second sync after it never let the held
+// read store the earlier head. In the held read's own process a sync would wait for that read.
 func TestASettingsReSaveAfterASyncPastAHeldReadNeverLeavesTheEarlierHead(t *testing.T) {
 	t.Parallel()
 	rig := newMovingArchitectureServer(t)
 	handler, database, served, moving, heldOne := rig.handler, rig.database, rig.served, rig.moving, rig.heldOne
 
 	saveArchSource(t, handler, "the first save")
+	endTheSaveHold(t, database)
 	startArchitectureSchedule(t, served)
 	testwait.Receive(t, "the scheduled read to reach its tree read at "+apitest.ShaOne, heldOne.reached)
 	if _, err := database.Pool.Exec(context.Background(),
@@ -1351,11 +1447,12 @@ func TestASettingsReSaveAfterASyncPastAHeldReadNeverLeavesTheEarlierHead(t *test
 		t.Fatalf("let the held read's claim lapse: %v", err)
 	}
 	moving.moveHead(apitest.ShaTwo)
-	if synced := testserver.SyncSource(t, handler, "CORE", "legion/arch"); synced.LastCommit == nil || *synced.LastCommit != apitest.ShaTwo {
+	other := rig.anotherProcess(t)
+	if synced := testserver.SyncSource(t, other, "CORE", "legion/arch"); synced.LastCommit == nil || *synced.LastCommit != apitest.ShaTwo {
 		t.Fatalf("the person's sync answered %s; want legion/arch at %s", synced, apitest.ShaTwo)
 	}
 	saveArchSource(t, handler, "the save after the sync")
-	testserver.SyncSource(t, handler, "CORE", "legion/arch")
+	testserver.SyncSource(t, other, "CORE", "legion/arch")
 	heldOne.letGo()
 	testserver.AwaitBackgroundWrites(t, served)
 	requireArchSourceSettledAt(t, handler, database, apitest.ShaTwo)
@@ -1364,38 +1461,38 @@ func TestASettingsReSaveAfterASyncPastAHeldReadNeverLeavesTheEarlierHead(t *test
 	}
 }
 
-func TestARefreshWhoseCoverASettingsSaveClearedReadsAgain(t *testing.T) {
+// A Refresh that waits for a held read, whose mark a save in Settings then leaves unanswered by
+// fencing that read, answers the read after the save: the head after the save. The Refresh goes
+// through a process other than the held read's; in that process it would wait for the read too.
+func TestARefreshWaitingForAReadASettingsSaveFencesAnswersTheReadAfterTheSave(t *testing.T) {
 	t.Parallel()
 	rig := newMovingArchitectureServer(t)
 	handler, database, served, moving, heldOne := rig.handler, rig.database, rig.served, rig.moving, rig.heldOne
-	refresh := func() <-chan *httptest.ResponseRecorder {
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			answered <- apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice")
-		}()
-		return answered
-	}
+	firstProcess := rig.anotherProcess(t)
 
 	saveArchSource(t, handler, "the first save")
+	endTheSaveHold(t, database)
 	startArchitectureSchedule(t, served)
-	testwait.Receive(t, "the scheduled read to reach its tree read at "+apitest.ShaOne, heldOne.reached)
-	first := refresh()
-	testwait.Eventually(t, "the first Refresh's read to wait at the tree read of "+apitest.ShaOne+" beside the scheduled read",
-		func() bool { return heldOne.waiting.Load() == 2 })
+	testwait.Receive(t, "the save's read to reach its tree read at "+apitest.ShaOne, heldOne.reached)
+	held := heldSourceOf(t, database)
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		first <- apitest.DispatchRequest(t, firstProcess, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice")
+	}()
+	awaitTheRefreshBesideTheHeldRead(t, database, held, "the Refresh")
 	moving.moveHead(apitest.ShaTwo)
-	other := rig.anotherProcess(t)
-	if second := testserver.SyncSource(t, other, "CORE", "legion/arch"); second.LastCommit == nil || *second.LastCommit != apitest.ShaTwo {
-		t.Fatalf("the second process's Refresh answered %s; want legion/arch at %s", second, apitest.ShaTwo)
-	}
 	heldTwo := moving.hold(t, apitest.ShaTwo)
-	saveArchSource(t, handler, "the save after the second Refresh")
+	saveArchSource(t, handler, "the save during the held read")
 	var answeredMarks int64
 	if err := database.Pool.QueryRow(context.Background(),
 		`select answered_marks from architecture_sources where project_key = 'CORE'`).Scan(&answeredMarks); err != nil || answeredMarks != 0 {
 		t.Fatalf("after the save the source's answered mark is %d (err %v); want 0: an answer stored before the save covers no mark", answeredMarks, err)
 	}
+	if got := heldOne.waiting.Load(); got != 1 {
+		t.Fatalf("%d reads waited at the tree read of %s; want 1, the held read, with the Refresh waiting for it", got, apitest.ShaOne)
+	}
 	heldOne.letGo()
-	testwait.Receive(t, "the first Refresh to read the head again after the save", heldTwo.reached)
+	testwait.Receive(t, "a read of the head after the save", heldTwo.reached)
 	select {
 	case answer := <-first:
 		t.Fatalf("the first Refresh answered before its new read completed: %d %s", answer.Code, answer.Body.String())
@@ -1413,9 +1510,10 @@ func TestARefreshWhoseCoverASettingsSaveClearedReadsAgain(t *testing.T) {
 	requireArchSourceSettledAt(t, handler, database, apitest.ShaTwo)
 }
 
-// A save in Settings that moves a source to another branch while a person's Refresh reads the old
-// branch fences that read: the Refresh stores nothing, then reads the new branch and answers it,
-// never the row the save cleared. The Refresh and both saves go through the HTTP routes.
+// A save in Settings that moves a source to another branch while a person's Refresh waits for a
+// read of the old branch fences that read: it stores nothing, and the Refresh then answers the read
+// of the new branch, never the row the save cleared. The Refresh and both saves go through the HTTP
+// routes, the Refresh through a process other than the held read's.
 func TestARefreshDuringASaveThatChangesTheBranchAnswersTheNewBranch(t *testing.T) {
 	t.Parallel()
 	rig := newMovingArchitectureServer(t)
@@ -1423,13 +1521,15 @@ func TestARefreshDuringASaveThatChangesTheBranchAnswersTheNewBranch(t *testing.T
 	answered := make(chan *httptest.ResponseRecorder, 1)
 
 	saveArchSource(t, handler, "the save on main")
+	endTheSaveHold(t, database)
 	startArchitectureSchedule(t, served)
-	testwait.Receive(t, "the scheduled read to reach its tree read at "+apitest.ShaOne, heldOne.reached)
+	testwait.Receive(t, "the save's read to reach its tree read at "+apitest.ShaOne, heldOne.reached)
+	held := heldSourceOf(t, database)
+	other := rig.anotherProcess(t)
 	go func() {
-		answered <- apitest.DispatchRequest(t, handler, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice")
+		answered <- apitest.DispatchRequest(t, other, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice")
 	}()
-	testwait.Eventually(t, "the Refresh's read of main to wait at the tree read of "+apitest.ShaOne+" beside the scheduled read",
-		func() bool { return heldOne.waiting.Load() == 2 })
+	awaitTheRefreshBesideTheHeldRead(t, database, held, "the Refresh of main")
 	moving.moveHead(apitest.ShaTwo)
 	saveArchSourceOn(t, handler, "release", "the save on release, during the Refresh")
 	heldOne.letGo()

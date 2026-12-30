@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -41,9 +40,75 @@ const (
 	readStoppedMessage   = "dispatch architecture: the process stopped during a read; the source stays owed to the next claim"
 )
 
-const claimFree = `(read_claim_until is null or read_claim_until < now())`
+// readsEnded holds once no read holds the source, or the read whose claim holds it may ask GitHub
+// nothing more: a read's requests end syncTimeout after its claim (readWindow), claimFor -
+// syncTimeout before the claim's end. A person's sync takes no claim before then, so it cuts none
+// of a read's requests; a read still storing then, which its claim allows until the claim's end,
+// loses the claim to the person's sync and stores nothing (errFenced), and the person's own read
+// stores the answer. A read of the person's process that a failure of the database ended
+// (keepClaim) asks nothing more too; the statements that use readsEnded also take its claim.
+var readsEnded = fmt.Sprintf(`(read_claim_until is null or read_claim_until <= now() + make_interval(secs => %d))`,
+	int((claimFor - syncTimeout).Seconds()))
 
-const retryAfter = `now() + least(interval '1 hour', interval '1 minute' * power(2, least(read_failures, 6)))`
+// keepClaim records the claim of a read of this process that a failure of the database ended with
+// the claim kept (endRead), until the claim ends. That read asks GitHub nothing more, so a person's
+// sync in this process takes its claim at once (keptClaims), as main's sync reads again at once
+// after a failed commit; a person's sync in another process cannot know that the read ended, and
+// waits for the read's time to pass, 2 minutes after the claim. It forgets the kept claims that
+// ended first, so a process whose reads fail on the database and that no person's sync reaches
+// keeps only the claims of the last 5 minutes.
+func (i *Importer) keepClaim(claim *readClaim) {
+	i.keptMu.Lock()
+	defer i.keptMu.Unlock()
+	if i.kept == nil {
+		i.kept = map[string]time.Time{}
+	}
+	now := time.Now()
+	i.forgetEndedClaimsLocked(now)
+	i.kept[claim.token] = now.Add(claimFor)
+}
+
+// keptClaims answers the claims keepClaim recorded that have not ended, and forgets the others.
+func (i *Importer) keptClaims() []string {
+	i.keptMu.Lock()
+	defer i.keptMu.Unlock()
+	i.forgetEndedClaimsLocked(time.Now())
+	tokens := make([]string, 0, len(i.kept))
+	for token := range i.kept {
+		tokens = append(tokens, token)
+	}
+	return tokens
+}
+
+func (i *Importer) forgetEndedClaimsLocked(now time.Time) {
+	for token, until := range i.kept {
+		if now.After(until) {
+			delete(i.kept, token)
+		}
+	}
+}
+
+// retryAfter is when a read GitHub did not answer is read again: 15 minutes after the first such
+// read, then 30 minutes, then each hour, never sooner than main's pass interval of 5 minutes. Main
+// reads the source again 4.5 to 5 minutes after its last pass ended, plus the time its next pass
+// spends on the sources before it, so no fixed delay follows main's next read on every path.
+const retryAfter = `now() + least(interval '1 hour', interval '15 minutes' * power(2, least(read_failures, 6)))`
+
+// grantDue selects a source whose last answer refused the App's access and that a grant reached
+// since that read began (answerColumns clears an older grant), once the answer is 5 minutes old: the
+// grant (the App installed or unsuspended, repositories added, new permissions accepted) may have
+// restored the access. Such a source is otherwise read only when an event marks it owed (a push, a
+// save in Settings, a person's sync) or the daily mark finds no answer for a day (markStale).
+const grantDue = `(grant_owed_at is not null and failed_tree_kind = '` + failedAuthority + `' and ` + currentFailure + `
+	and answered_at <= now() - interval '5 minutes')`
+
+// notesRefused holds while the source's last read refused its notes for what they hold (a parse
+// failure or a size limit) at the tree it read, as the release before's currentFailure with
+// succeeded_at set: a save in Settings clears the refusal (the settings trigger), and the release
+// before's push sets succeeded_at to null. That release reads such a source at no pass while its
+// push intake runs. An authority failure records its kind on the same columns and is no refusal of
+// the notes.
+const notesRefused = `coalesce(` + currentFailure + ` and succeeded_at is not null and failed_tree_kind is distinct from '` + failedAuthority + `', false)`
 
 var errFenced = errors.New("another read took the architecture source; this read stored nothing")
 
@@ -70,7 +135,8 @@ func newClaimToken() string {
 }
 
 // MarkGranted records a grant on the enabled sources it reaches. The next independently claimed
-// read can clear the mark. The grant does not set read_owed_at or extend an active read's work.
+// read can clear the mark. The grant does not set read_owed_at or extend an active read's work; a
+// source whose last answer refused the App's access is due on the mark alone (grantDue).
 func (i *Importer) MarkGranted(ctx context.Context, tx pgx.Tx, installationID int64, account string, repositories []string) error {
 	if !i.HasApp() {
 		return nil
@@ -152,13 +218,14 @@ func (i *Importer) claimOwed(ctx context.Context) (*readClaim, error) {
 	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
 			update architecture_sources s
-			set read_claim = $1, read_claim_until = now() + make_interval(secs => $2::double precision)
+			set read_claim = $1, read_claim_until = now() + make_interval(secs => $2::double precision),
+			    read_owed_at = coalesce(s.read_owed_at, now())
 			from (
 				select project_key, id from architecture_sources
-				where enabled and read_owed_at is not null
+				where enabled and (read_owed_at is not null or `+grantDue+`)
 				  and (read_retry_at is null or read_retry_at <= now())
 				  and (read_claim_until is null or read_claim_until < now())
-				order by read_owed_at, project_key, id
+				order by coalesce(read_owed_at, grant_owed_at), project_key, id
 				limit 1
 				for update skip locked
 			) owed
@@ -188,21 +255,25 @@ type personMark struct {
 }
 
 // claimForPerson writes a person's mark on the source, turned off in Settings or not, and claims
-// its read in the same statement, whatever read holds the source. A read that holds it was claimed
-// before the mark, so its head may be older than the person's call: the person's claim takes the
-// source from it, so that read stores nothing, and the person's read is the one that answers the
-// mark. A person whose own read then stores nothing waits for an answer that covers the mark
-// (awaitAnswer).
+// its read in the same statement unless a read holds the source and may still ask GitHub
+// (readsEnded). That read keeps its claim, so none of its requests is cut, and claimForPerson
+// answers no claim: the person waits for an answer that covers the mark, and reads the source
+// itself once that read ends or may ask GitHub nothing more (awaitAnswer), as a person's sync on
+// main waits for the read its process runs and then looks the head up again. A read still storing
+// then loses its claim and stores nothing.
 func (i *Importer) claimForPerson(ctx context.Context, project, repo string) (*personMark, *readClaim, error) {
 	claim := &readClaim{project: project, repo: repo, token: newClaimToken()}
+	var took bool
 	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 			update architecture_sources
 			set read_owed_at = coalesce(read_owed_at, now()), read_marks = read_marks + 1,
-			    read_claim = $3, read_claim_until = now() + make_interval(secs => $4::double precision)
+			    read_claim = case when `+readsEnded+` or read_claim = any($5::text[]) then $3 else read_claim end,
+			    read_claim_until = case when `+readsEnded+` or read_claim = any($5::text[])
+			        then now() + make_interval(secs => $4::double precision) else read_claim_until end
 			where project_key = $1 and repo = $2
-			returning id, read_marks, settings_saves
-		`, project, repo, claim.token, claimFor.Seconds()).Scan(&claim.id, &claim.marks, &claim.saves)
+			returning id, read_marks, settings_saves, read_claim is not distinct from $3
+		`, project, repo, claim.token, claimFor.Seconds(), i.keptClaims()).Scan(&claim.id, &claim.marks, &claim.saves, &took)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, fmt.Errorf("%w for %s from %s", ErrNoSource, project, repo)
@@ -210,19 +281,23 @@ func (i *Importer) claimForPerson(ctx context.Context, project, repo string) (*p
 	if err != nil {
 		return nil, nil, fmt.Errorf("claim the read of %s from %s: %w", project, repo, err)
 	}
-	return &personMark{project: project, repo: repo, id: claim.id, marks: claim.marks}, claim, nil
+	mark := &personMark{project: project, repo: repo, id: claim.id, marks: claim.marks}
+	if !took {
+		return mark, nil, nil
+	}
+	return mark, claim, nil
 }
 
 // awaitAnswer waits for a stored answer that covers a person's mark, and answers that stored row,
-// read in the statement that finds the cover, once one is stored. A read that ends with no stored
-// answer (one a save in Settings or a later person's sync took the source from, one GitHub did not
-// answer, one a stop ended) covers nothing, and a save in Settings sets answered_marks to 0, so only
-// an answer for the settings in force covers the mark. Once no read holds the source and no stored
-// answer covers the mark, awaitAnswer claims the read itself, in a statement that requires the mark
-// still unanswered, so it starts no read once another read served the mark. A claim whose read
-// stopped without giving it back is free once it lapses. A source moved to another repository is
-// errSourceMoved. The wait ends with ctx.
-func (i *Importer) awaitAnswer(ctx context.Context, mark *personMark) (*readClaim, *model.ArchitectureSource, error) {
+// read in the statement that finds the cover, once one is stored, with the failure the answer
+// stored (storedFailure), as the read's own process answers with its error. A read that ends with
+// no stored answer (one a save in Settings fenced, one GitHub did not answer, one a stop ended)
+// covers nothing, and a save in Settings sets answered_marks to 0, so only an answer for the
+// settings in force covers the mark. Once the read that holds the source may ask GitHub nothing
+// more (readsEnded) and no stored answer covers the mark, awaitAnswer claims the read itself, in a
+// statement that requires the mark still unanswered, so it starts no read once another read served
+// the mark. A source moved to another repository is errSourceMoved. The wait ends with ctx.
+func (i *Importer) awaitAnswer(ctx context.Context, mark *personMark) (*readClaim, *coveredAnswer, error) {
 	for {
 		if err := clock.Real().Sleep(ctx, claimWaitEvery); err != nil {
 			return nil, nil, err
@@ -234,9 +309,9 @@ func (i *Importer) awaitAnswer(ctx context.Context, mark *personMark) (*readClai
 				update architecture_sources
 				set read_owed_at = coalesce(read_owed_at, now()),
 				    read_claim = $3, read_claim_until = now() + make_interval(secs => $4::double precision)
-				where project_key = $1 and id = $2 and `+claimFree+` and answered_marks < $5
+				where project_key = $1 and id = $2 and (`+readsEnded+` or read_claim = any($6::text[])) and answered_marks < $5
 				returning read_marks, settings_saves
-			`, mark.project, mark.id, claim.token, claimFor.Seconds(), mark.marks).Scan(&claim.marks, &claim.saves)
+			`, mark.project, mark.id, claim.token, claimFor.Seconds(), mark.marks, i.keptClaims()).Scan(&claim.marks, &claim.saves)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
 			}
@@ -249,13 +324,20 @@ func (i *Importer) awaitAnswer(ctx context.Context, mark *personMark) (*readClai
 		if took {
 			return claim, nil, nil
 		}
-		covered, err := i.loadSourceWhere(ctx, mark.project+" from "+mark.repo,
-			`project_key = $2 and id = $3 and answered_marks >= $4`, mark.project, mark.id, mark.marks)
+		var class *string
+		covered, err := scanOneSource(i.store.Pool.QueryRow(ctx, `
+			select `+SourceColumns+`, case when answered_at = last_sync_at then last_error_class end
+			from architecture_sources where project_key = $1 and id = $2 and answered_marks >= $3
+		`, mark.project, mark.id, mark.marks), mark.project+" from "+mark.repo, &class)
 		if err == nil {
 			if covered.Repo != mark.repo {
 				return nil, nil, errSourceMoved
 			}
-			return nil, &covered.ArchitectureSource, nil
+			answer := &coveredAnswer{source: covered}
+			if covered.LastError != nil {
+				answer.err = &storedFailure{message: *covered.LastError, class: classError(class)}
+			}
+			return nil, answer, nil
 		}
 		if !errors.Is(err, ErrNoSource) {
 			return nil, nil, fmt.Errorf("read the answer of %s from %s: %w", mark.project, mark.repo, err)
@@ -302,6 +384,24 @@ func (i *Importer) readWindow(ctx context.Context, clk clock.Clock, claim *readC
 	return readBy, leaseEnd, nil
 }
 
+// readMarks reads, just before a read asks GitHub for the branch head, the marks its answer will
+// cover, fenced as readWindow is: every push committed before the head lookup is one that lookup
+// sees, so the answer clears it, and only a mark after it leaves the source owed.
+func (i *Importer) readMarks(ctx context.Context, claim *readClaim) error {
+	err := i.store.Pool.QueryRow(ctx, `
+		select read_marks from architecture_sources
+		where project_key = $1 and id = $2 and read_claim = $3 and settings_saves = $4
+		  and read_claim_until > clock_timestamp()
+	`, claim.project, claim.id, claim.token, claim.saves).Scan(&claim.marks)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errFenced
+	}
+	if err != nil {
+		return fmt.Errorf("read the marks of %s from %s: %w", claim.project, claim.repo, err)
+	}
+	return nil
+}
+
 // endClaim gives back a claim whose read stored nothing, with no failure and no retry time, so the
 // next claim may take the source at once (endRead says which reads give their claim back). A claim
 // another read took, a store already gave back, or that ended by the database's clock is left as it
@@ -336,7 +436,7 @@ func (i *Importer) readClaimed(claim *readClaim) {
 	counted, count := accesslog.CountGitHubCalls(ctx)
 	key := syncKey(claim.project, claim.repo)
 	background := i.ended.beginBackground(key)
-	flight, err := i.flight(counted, claim.project, claim.repo, claim, background)
+	flight, err := i.flight(counted, claim.project, claim.repo, claim)
 	var result *syncFlight
 	if claim.stored {
 		flight.err = err
@@ -369,9 +469,13 @@ func (i *Importer) readClaimed(claim *readClaim) {
 }
 
 // markStale marks, in the database's time, each enabled source with no owed read that no answer of
-// GitHub reached for a day, or that the release before marked by setting succeeded_at to null. It
-// asks GitHub nothing. It locks the rows it marks in the order of project_key and id, as MarkGranted
-// does.
+// GitHub reached for a day, or that the release before marked by setting succeeded_at to null.
+// While the push intake's hold (PushIntakeHold) is live it leaves out a source whose last read
+// refused its notes (notesRefused), as the release before's pass does: a push, a save or a
+// person's sync reads such a source. With no live hold no push reaches the importer, so it marks
+// such a source too once its last answer is a day old, where the release before reads it at each
+// pass. It asks GitHub nothing. It locks the rows it marks in the order of project_key and id, as
+// MarkGranted does.
 func (i *Importer) markStale(ctx context.Context) {
 	var marked int64
 	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
@@ -379,6 +483,7 @@ func (i *Importer) markStale(ctx context.Context) {
 			with locked as materialized (
 				select project_key, id from architecture_sources
 				where enabled and read_owed_at is null
+				  and not (`+notesRefused+` and exists (select 1 from duty_holds where name = $2 and expires_at > now()))
 				  and (answered_at is null or succeeded_at is null
 				       or answered_at < now() - make_interval(secs => $1::double precision))
 				order by project_key, id
@@ -387,7 +492,7 @@ func (i *Importer) markStale(ctx context.Context) {
 			update architecture_sources s
 			set read_owed_at = now(), read_marks = s.read_marks + 1
 			from locked where s.project_key = locked.project_key and s.id = locked.id
-		`, staleAfter.Seconds())
+		`, staleAfter.Seconds(), i.PushIntakeHold)
 		marked = tag.RowsAffected()
 		return err
 	})

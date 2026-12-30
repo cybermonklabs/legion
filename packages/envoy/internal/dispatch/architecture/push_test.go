@@ -777,13 +777,16 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 	})
 }
 
-func TestAGrantLeavesARefusedSourceForItsNextRead(t *testing.T) {
+// A grant on a source whose last read GitHub refused the App makes one read due once that refusal
+// is 5 minutes old, with no push or Refresh: the read finds the access restored and imports the
+// source. A grant on another account's installation reaches no source and reads nothing.
+func TestAGrantReadsARefusedSourceFiveMinutesAfterTheRefusal(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name         string
 		installation int64
 		account      string
-		marked       bool
+		read         bool
 	}{
 		{"a grant on the source's installation", 11, "", true},
 		{"a grant on another installation of the repository's owner", 12, "Legion", true},
@@ -798,21 +801,67 @@ func TestAGrantLeavesARefusedSourceForItsNextRead(t *testing.T) {
 				t.Fatalf("the sync of a repository the App is not installed on answered %+v; want its failure", answer)
 			}
 			fake.installationStatus = 0
-			requireNoDayMarkReads(t, fake, importer, database, "a read the App was refused")
-
 			before := countsOf(fake)
 			grantReaches(t, importer, database, row.installation, row.account)
 			if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
-				t.Fatalf("the grant made %+v GitHub calls; want zero", made)
+				t.Fatalf("a grant within 5 minutes of the refusal made %+v GitHub calls; want none", made)
 			}
-			if deferred := grantMarked(t, database, archRepo); deferred != row.marked {
-				t.Fatalf("the grant left a pending mark: %t, want %t", deferred, row.marked)
+			ageSync(t, database, "5 minutes")
+			drainOwed(t, importer)
+			want := gitHubCounts{}
+			if row.read {
+				want = gitHubCounts{installations: 1, heads: 1, trees: 2, blobs: len(validFiles())}
 			}
-			pushImport(t, importer)
-			if got := lastCommitOf(t, database, archRepo); got != commitOne || grantMarked(t, database, archRepo) {
-				t.Fatalf("the next push read stored %s and left a grant mark: %t", got, grantMarked(t, database, archRepo))
+			made := countsOf(fake).since(before)
+			t.Logf("P1_RECEIVES grant_after_refusal read=%t installations=%d heads=%d trees=%d blobs=%d",
+				row.read, made.installations, made.heads, made.trees, made.blobs)
+			if made != want {
+				t.Fatalf("a claim 5 minutes after the refusal made %+v GitHub calls; want %+v", made, want)
+			}
+			recorded := recordedImport(t, database)
+			if row.read != (recorded == commitOne) || grantMarked(t, database, archRepo) {
+				t.Fatalf("the source records %s with a grant mark %t; want an import of %s: %t, and no mark",
+					recorded, grantMarked(t, database, archRepo), commitOne, row.read)
 			}
 		})
+	}
+}
+
+// A source whose access GitHub keeps refusing is read only after a grant, and 5 minutes or more
+// after its last answer: with no grant a claim reads nothing, a grant reads it once, and a second
+// grant within 5 minutes of that read's refusal waits for those 5 minutes.
+func TestARefusedSourceIsReadOnlyAfterAGrantAndAtMostEachFiveMinutes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles(), installationStatus: http.StatusNotFound}
+	importer, database := newImporterFixture(t, fake)
+	if answer := syncCore(ctx, importer); answer.err == nil {
+		t.Fatalf("the sync of a repository the App is not installed on answered %+v; want its failure", answer)
+	}
+	before := countsOf(fake)
+	requireReads := func(what string, installations int) {
+		t.Helper()
+		if made := countsOf(fake).since(before); made != (gitHubCounts{installations: installations}) {
+			t.Fatalf("after %s the source cost %+v GitHub calls; want %d installation lookups and nothing else", what, made, installations)
+		}
+	}
+	ageSync(t, database, "5 minutes")
+	drainOwed(t, importer)
+	requireReads("a claim 5 minutes after the refusal with no grant", 0)
+	grantReaches(t, importer, database, 11, "")
+	requireReads("a grant 5 minutes after the refusal", 1)
+	if grantMarked(t, database, archRepo) {
+		t.Fatal("the read the grant made left its grant mark; want it cleared by the read's answer")
+	}
+	grantReaches(t, importer, database, 11, "")
+	requireReads("a second grant within 5 minutes of the read's refusal", 1)
+	ageSync(t, database, "5 minutes")
+	drainOwed(t, importer)
+	requireReads("a claim 5 minutes after that refusal", 2)
+	drainOwed(t, importer)
+	requireReads("a claim after the second grant's read", 2)
+	if recorded := recordedImport(t, database); !strings.Contains(recorded, " failed: ") {
+		t.Fatalf("the source records %s; want GitHub's refusal", recorded)
 	}
 }
 

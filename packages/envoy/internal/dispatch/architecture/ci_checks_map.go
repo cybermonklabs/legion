@@ -119,10 +119,12 @@ type ciChecksMapWrite struct {
 	retiredFor string
 }
 
+// readCIChecksMap reads the source's CI checks map at commit. It takes the map's blob from known
+// when a read GitHub stopped answering got it already, and keeps the blob it reads in known.
 func (i *Importer) readCIChecksMap(
 	ctx context.Context,
 	token, owner, name, mapRepo, commit string,
-	mapEntry *githubapp.DirFile,
+	mapEntry *githubapp.DirFile, known map[string][]byte,
 ) (*ciChecksMapWrite, error) {
 	if mapEntry == nil {
 		return &ciChecksMapWrite{
@@ -139,7 +141,7 @@ func (i *Importer) readCIChecksMap(
 		i.logRefusedMap(mapRepo, commit, mapEntry.SHA, err)
 		return nil, nil
 	}
-	blobs, err := i.github.DirFiles(ctx, token, owner, name, githubapp.Dir{Files: []githubapp.DirFile{*mapEntry}})
+	blobs, err := i.github.DirFilesFrom(ctx, token, owner, name, githubapp.Dir{Files: []githubapp.DirFile{*mapEntry}}, known)
 	if err != nil {
 		if errors.Is(err, notes.ErrFileTooLarge) {
 			i.logRefusedMap(mapRepo, commit, mapEntry.SHA, err)

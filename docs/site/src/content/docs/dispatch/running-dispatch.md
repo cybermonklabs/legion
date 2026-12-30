@@ -749,25 +749,47 @@ with no source to read, or a delivery reconcile with no delivery settings, no pu
 again and no repository a project defaults to.
 
 The architecture import reads a source only when the source's row says a read is owed. An event
-that says the source may have changed marks it owed in the transaction that claims the event:
-a push of the source's branch, a save of the source in Settings, a **Refresh**
-(`dispatch architecture-sync`), a grant of the App's access (an installation's creation or
-unsuspension, or repositories added to it), which marks every source of that installation or
-account, and an end of it (an installation deleted or suspended, repositories removed from it, or a
-change to the repository), which marks each source it reaches so the source records GitHub's
-refusal. The end of access writes its marks in the transaction that stores the end itself, so a
-server that stops after that commit leaves every source it reached owed.
+that says the source may have changed marks it owed in the transaction that records the event:
+a push of the source's branch, a save of the source in Settings, and a **Refresh**
+(`dispatch architecture-sync`). A push makes the source due at once, also during the wait after a
+read GitHub did not answer. A save of a new source, a save of a source owed no read, and a save
+during a read of the source make the source due 5 minutes after that save; a later save keeps that
+time, so saves within those 5 minutes share one read. A save leaves a source that a push or a
+**Refresh** made due at once due at once, and a save during the wait after a read GitHub did not
+answer makes the source due 5 minutes after the save at most. A grant of the App's access (an
+installation's creation or unsuspension, new permissions accepted on it, or repositories added to
+it) leaves a separate mark on every source of that installation or account, or only on the
+repositories added, for the next read already owed. A
+source whose last read GitHub answered by refusing the App's access is read on that mark alone,
+once that answer is 5 minutes old: a grant that restores the access is found within minutes. A
+source whose access stays refused is read on such a grant, on an event that marks it, or when the
+hourly mark below finds no answer for 24 hours. An end of the App's access (an installation
+deleted or suspended, repositories removed from it, or a change to the repository) marks nothing
+and asks GitHub nothing: it invalidates the stored authority, and the source's next read records
+GitHub's refusal.
 Each `worker` server also marks, as it starts and each hour, each source no answer of GitHub
-reached for 24 hours, by the database's clock; the mark asks GitHub nothing, and every server may
-make it, since it marks only a source not owed already.
+reached for 24 hours, by the database's clock, and each source the release before marked by
+clearing `succeeded_at`; the mark asks GitHub nothing, and every server may make it, since it
+marks only a source not owed already. While the push intake's hold is live (its row in
+`duty_holds`), it leaves out a source whose last read refused its notes at the tree it read (a note
+that does not parse, or a note or the set over its size limit), however old that read is: the
+release before reads such a source then only on a push, a save in Settings or a **Refresh**, and
+this release reads it on the same events. With no live hold (no NATS client, or an intake that
+stopped) no push reaches the server, and the mark reads such a source once its last answer is 24
+hours old, where the release before reads it at each pass.
 A **Refresh** marks and reads a source turned off in Settings too; no other mark reaches such a
 source, and no server's claims below take it.
-A **Refresh** claims the source at once, from any read that holds it: that read began before the
-Refresh, so it may hold an older head, and it writes nothing. The Refresh answers with what its own
-read stored; when another Refresh or a save in Settings took the source from its read, it answers
-with the answer of a read that began after its mark, and reads again only while no read holds the
-source and no such answer is stored. A save in Settings ends that cover: the Refresh then answers
-with the read the save owes, never with the row the save cleared.
+A **Refresh** on a server that runs a read of the source waits for that read, and answers with it
+when that read looked the branch head up after the Refresh began. On any server, a **Refresh**
+never takes the source from a read that may still ask GitHub: it writes its mark and waits until
+that read ends or may ask GitHub nothing more, 2 minutes after its claim. It answers with the
+answer of a read that looked the branch head up after its mark, a refusal included, with the error
+code the server of that read answers (`SOURCE_ACCESS` for a missing installation, permission or
+branch); with no such answer, it then
+claims the source and reads the branch head again. A read still writing at that time, which its
+claim allows until the claim's 5 minutes end, loses its claim to the **Refresh** and writes
+nothing, and the **Refresh**'s own read writes the answer. A save in Settings ends that cover, so
+the Refresh then answers with the read the save owes, never with the row the save cleared.
 Each server claims owed sources, oldest mark first, with up to four reads at once: after a mark it
 wrote commits, and each minute. A source whose row another transaction holds locked is skipped
 until the next claim. A claim holds the source for 5 minutes by the database's clock, and its read
@@ -775,24 +797,42 @@ ends 2 minutes after the claim. Before its first request to GitHub the read chec
 is still its own and has 3 minutes or more left; its requests end by 2 minutes after the claim and
 its writes, a failure's included, by the claim's end, both counted from a reading of the clock
 taken before that check. Every write of the read checks that the claim is still its own and has
-not ended, so a read whose claim another server took (after a server stopped or paused, or for a
-Refresh) or whose claim ended writes nothing, not even a failure. One read of a source runs at a
-time, but for a Refresh and the read it took the source from.
+not ended, so a read whose claim another server took (after a server stopped or paused) or whose
+claim ended writes nothing, not even a failure. A save in Settings during a read leaves the read's
+claim in place, so the read writes nothing, and one read follows it 5 minutes after the save. One
+read of a source runs at a time.
 A read GitHub answered, with the notes stored, the notes refused or the App's access refused,
-clears the owed read unless an event marked the source again during the read. A read GitHub did not
-answer (a 5xx, a rate limit, a network failure or the 2-minute deadline, anywhere in the read, the
-lookup of the default branch for the CI checks map included) records the failure and leaves the
-source owed until its retry time: 1 minute after the first such read, then 2, 4, 8, 16 and 32
-minutes, then each hour.
+clears the owed read unless an event marked the source again after the read counted its marks, just
+before it asked GitHub for the branch head. A read GitHub did not answer (a 5xx, a rate limit, a
+network failure or the 2-minute deadline, anywhere in the read) records the failure and leaves the
+source owed until its retry time: 15 minutes after the first such read, then 30 minutes, then each
+hour. Such a read keeps the trees and blobs it got and the part it failed on (`read_parts`), and
+the next read, on any server, asks GitHub for none of them again: a tree at a commit and a blob
+never change. It keeps only the listings of one commit and the blobs they name, so a branch that
+moves during an outage leaves no blobs behind. If no push, save in Settings, grant or **Refresh**
+marked the source since, and no other server read it since, the first retry asks first for the
+part that failed and looks up the branch head only after that part answers. Each retry after it
+starts from the branch head, so a part GitHub keeps refusing, such as a blob that is gone, cannot
+hide a branch that moved.
+A failed lookup of the repository's default branch for the CI checks map does not fail the
+read: the read goes on and leaves the CI checks map as it is.
 A read that a database error stopped records nothing on the source's row, not even a failure or a
 retry time, and does not give its claim back: the source stays owed, and the first claim after the
 claim's 5 minutes reads it, with no **Refresh**. A claim given back would let the same server claim
 the source and ask GitHub again at once, so a database error that repeats would cost GitHub requests
-with no bound.
-So a source is read when an event marks it (a push, a grant or an end of the App's access, a save in
-Settings, a **Refresh**), when the hourly mark finds no answer of GitHub for 24 hours, after a read
-GitHub did not answer at its retry time, and after a read a database error stopped once that read's
-claim ends.
+with no bound. A **Refresh** on the server whose read the database error stopped knows that read
+ended, and takes its claim at once. A **Refresh** on another server cannot know it: it waits until
+2 minutes after that read's claim, within its own 2-minute call. A read that a **Refresh** claims,
+at once or after such a wait, runs until 2 minutes after its own claim, even when the
+**Refresh**'s call ends first, so the end of the call cuts no request of the read: a **Refresh**
+that began just after the stopped read's claim can fail with its timeout while its read goes on
+and writes the answer. If its call ends before it claims, it fails with the timeout, and the
+first claim after the stopped read's claim ends reads the source.
+So a source is read when an event marks it (a push, a save in Settings, a **Refresh**), when a grant
+reaches it 5 minutes or more after GitHub refused the App's access to it, when the hourly mark finds
+no answer of GitHub for 24 hours (and, while the push intake's hold is live, no refusal of its
+notes), after a read GitHub did not answer at its retry time, and after a read a database error
+stopped once that read's claim ends.
 A read of an unchanged branch head makes an installation lookup and a head lookup, mints a token
 or reads the repository only when the server holds none of them cached (a token lasts an hour, and
 the default branch is read again after an hour). It lists the `.dispatch` folder too when the last
@@ -808,7 +848,10 @@ up to the 72 hours GitHub keeps a delivery; a push or grant whose mark failed is
 up to its delivery bound.
 A push, a grant or an end of access that never reaches the import leaves a source as it is for
 24 hours after GitHub's last answer for it, plus the hour to the next mark, the minute to the next
-claim and the read's 2 minutes, once GitHub answers; or until its next event or **Refresh**.
+claim and the read's 2 minutes, once GitHub answers; or until its next event or **Refresh**. While
+the push intake's hold is live, a source whose last read refused its notes stays as it is until its
+next event or **Refresh**, as on the release before; with no live hold it waits 24 hours after its
+last answer, as any other source does.
 A pass that the server's shutdown cut short records nothing either. The same reads made by a route
 or a command record nothing.
 

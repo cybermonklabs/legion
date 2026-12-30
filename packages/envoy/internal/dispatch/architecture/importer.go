@@ -53,15 +53,20 @@ type loadedSource struct {
 	edgesWithoutKind bool
 	failedTree       *string
 	failedKind       string
+	// kept holds the trees and blobs that reads GitHub stopped answering got (read_parts), and
+	// granted says a grant marked the source since its last read covered one (grant_owed_at).
+	kept    *readParts
+	granted bool
 }
 
 // answerColumns ends a read GitHub answered: it gives back the claim, ends the backoff, stamps
 // answered_at and answered_marks (the marks the read's claim read, which a person's sync compares
-// its own mark with), and clears the owed read unless an event marked the source again during the
-// read.
+// its own mark with), and clears the owed read unless an event marked the source again after the
+// read counted its marks, just before it asked GitHub for the branch head (readMarks). An answer
+// also drops the parts kept for a retry (readParts): the next read starts from the head again.
 func answerColumns(claimedMarks string) string {
 	return fmt.Sprintf(`read_claim = null, read_claim_until = null, read_failures = 0, read_retry_at = null, answered_at = now(),
-		answered_marks = %[1]s,
+		answered_marks = %[1]s, read_parts = null,
 		read_owed_at = case when read_marks = %[1]s then null else read_owed_at end,
 		grant_owed_at = case when grant_owed_at <= read_claim_until - make_interval(secs => %[2]d) then null else grant_owed_at end`,
 		claimedMarks, int(claimFor.Seconds()))
@@ -72,9 +77,11 @@ func succeededAtColumn(claimedMarks, value string) string {
 }
 
 // unansweredColumns ends a read GitHub did not answer: it gives back the claim and keeps the source
-// owed, to be read again at read_retry_at.
+// owed, to be read again at read_retry_at, with the parts the read got kept for that read ($9). The
+// parts carry the read's last_sync_at, so the next read sees a read by another writer in between
+// (loadSourceWhere).
 const unansweredColumns = `read_claim = null, read_claim_until = null, read_failures = read_failures + 1,
-	read_retry_at = ` + retryAfter
+	read_parts = $9::jsonb || jsonb_build_object('synced_at', now()), read_retry_at = ` + retryAfter
 
 type Importer struct {
 	store  *store.Store
@@ -86,6 +93,13 @@ type Importer struct {
 	PassLog *slog.Logger
 
 	Clock clock.Clock
+
+	// PushIntakeHold names the duty hold the delivery intake keeps while it receives the pushes
+	// that mark sources (delivery.PushIntakeHold()). markStale leaves out a source whose last read
+	// refused its notes only while that hold is live, as the release before's pass does: with no
+	// live hold (no NATS client, or an intake that stopped) no push marks the source, so the daily
+	// mark reads it once its last answer is a day old. An empty name names no hold.
+	PushIntakeHold string
 
 	refusedMaps sync.Map
 
@@ -100,6 +114,9 @@ type Importer struct {
 	drainMu   sync.Mutex
 	draining  int
 	wakeAgain bool
+
+	keptMu sync.Mutex
+	kept   map[string]time.Time
 
 	build string
 
@@ -208,7 +225,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 		i.afterCalledAt()
 	}
 	for {
-		if read := i.ended.backgroundFor(key, calledAt); read != nil {
+		if read := i.ended.backgroundFor(key); read != nil {
 			if i.afterFlightTaken != nil {
 				i.afterFlightTaken()
 			}
@@ -227,7 +244,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
 				return ended, ended.err
 			}
-			flight, err := i.flight(ctx, project, repo, nil, nil)
+			flight, err := i.flight(ctx, project, repo, nil)
 			flight.err = err
 			i.ended.record(key, flight)
 			return flight, err
@@ -296,6 +313,8 @@ func (i *Importer) loadSourceByRepo(ctx context.Context, project, repo string) (
 // parameters start at $2 ($1 is the build). No such source is ErrNoSource, named by name.
 func (i *Importer) loadSourceWhere(ctx context.Context, name, where string, args ...any) (loadedSource, error) {
 	var source loadedSource
+	var kept *string
+	var ownRead bool
 	var err error
 	source.ArchitectureSource, err = scanOneSource(i.store.Pool.QueryRow(ctx,
 		`select `+SourceColumns+`, exists (
@@ -303,12 +322,21 @@ func (i *Importer) loadSourceWhere(ctx context.Context, name, where string, args
 			join component_depends d on d.project_key = c.project_key and d.from_id = c.id
 			where c.project_key = architecture_sources.project_key and c.source_id = architecture_sources.id
 			  and d.kind is null),
-			recorded.tree, coalesce(recorded.kind, '')
+			recorded.tree, coalesce(recorded.kind, ''), read_parts::text, grant_owed_at is not null,
+			coalesce((read_parts->>'synced_at')::timestamptz = last_sync_at, false)
 		from architecture_sources
 		left join lateral (select failed_tree_sha as tree, failed_tree_kind as kind
 			where `+currentFailure+` and failed_tree_build = $1) recorded on true
 		where `+where, append([]any{i.build}, args...)...),
-		name, &source.edgesWithoutKind, &source.failedTree, &source.failedKind)
+		name, &source.edgesWithoutKind, &source.failedTree, &source.failedKind, &kept, &source.granted, &ownRead)
+	source.kept = keptParts(kept)
+	if !ownRead {
+		// Another writer read the source after the read that kept the parts (in a rolling deploy,
+		// the release before, which leaves read_parts as it is), so the failed part says nothing of
+		// the head now: the next read starts from the head lookup. The trees and blobs stay usable,
+		// as they never change.
+		source.kept.Failed = nil
+	}
 	return source, err
 }
 
@@ -607,7 +635,7 @@ func (i *Importer) project(
 
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
-		set last_sync_at = now(), last_commit = $3, last_error = null, last_tree_sha = $4,
+		set last_sync_at = now(), last_commit = $3, last_error = null, last_error_class = null, last_tree_sha = $4,
 		    failed_tree_sha = null, failed_tree_kind = null, failed_tree_build = null, failed_tree_at = null,
 		    `+succeededAtColumn("$5", "now()")+`, `+answerColumns("$5")+`
 		where project_key = $1 and id = $2
@@ -772,14 +800,18 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	case isAuthorityFailure(failure):
 		failedKind, failedBuild = new(failedAuthority), &i.build
 	}
-	args := []any{source.Project, source.ID, message, failedTree, failedKind, failedBuild, claim.marks}
-	ended := unansweredColumns
-	if answered(failure) {
-		ended = answerColumns("$7")
+	args := []any{source.Project, source.ID, message, failedTree, failedKind, failedBuild, claim.marks, errorClass(failure)}
+	ended := answerColumns("$7")
+	if !answered(failure) {
+		kept, err := source.kept.stored()
+		if err != nil {
+			return model.ArchitectureSource{}, err
+		}
+		ended, args = unansweredColumns, append(args, kept)
 	}
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
-		set last_sync_at = now(), last_error = $3,
+		set last_sync_at = now(), last_error = $3, last_error_class = $8,
 		    failed_tree_sha = $4, failed_tree_kind = $5, failed_tree_build = $6,
 		    failed_tree_at = case when $5::text is null then null else now() end,
 		    `+succeededAtColumn("$7", "coalesce(succeeded_at, '-infinity')")+`, `+ended+`
@@ -849,6 +881,57 @@ func IsAccessFailure(err error) bool {
 		errors.Is(err, githubapp.ErrNoInstallation) ||
 		errors.Is(err, githubapp.ErrNoContentsRead) ||
 		errors.Is(err, githubapp.ErrNoBranch)
+}
+
+// errorClasses are the GitHub App errors a failed read records by name (last_error_class): the
+// errors IsAccessFailure and isAuthorityFailure find.
+var errorClasses = []struct {
+	name string
+	err  error
+}{
+	{"no_app_key", githubapp.ErrNoAppKey},
+	{"no_installation", githubapp.ErrNoInstallation},
+	{"installation_suspended", githubapp.ErrInstallationSuspended},
+	{"no_contents_read", githubapp.ErrNoContentsRead},
+	{"no_branch", githubapp.ErrNoBranch},
+	{"repository_unreadable", githubapp.ErrRepositoryUnreadable},
+}
+
+func errorClass(err error) *string {
+	for _, class := range errorClasses {
+		if errors.Is(err, class.err) {
+			return &class.name
+		}
+	}
+	return nil
+}
+
+func classError(name *string) error {
+	for _, class := range errorClasses {
+		if name != nil && *name == class.name {
+			return class.err
+		}
+	}
+	return nil
+}
+
+// storedFailure is the failure an answer stored on the source's row, for a person's sync that
+// answer covers: its message is last_error, and errors.Is finds the GitHub App error the row names
+// (last_error_class), as on the error of the read that stored it.
+type storedFailure struct {
+	message string
+	class   error
+}
+
+func (f *storedFailure) Error() string { return f.message }
+
+func (f *storedFailure) Unwrap() error { return f.class }
+
+// coveredAnswer is a stored answer that covers a person's mark (awaitAnswer): the source's row and
+// the failure the answer stored, nil for an answer that stored the notes.
+type coveredAnswer struct {
+	source model.ArchitectureSource
+	err    error
 }
 
 func snapshotFiles(files map[string][]byte) map[string]string {

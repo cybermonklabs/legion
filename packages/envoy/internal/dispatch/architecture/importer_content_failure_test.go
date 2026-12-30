@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,8 +42,23 @@ func syncFailedEvents(events []string) int {
 func restartedImporter(t *testing.T, importer *Importer) *Importer {
 	t.Helper()
 	next := NewImporter(importer.store, importer.github, events.NewBroker()).ServesBuild(importer.build)
+	next.PushIntakeHold = importer.PushIntakeHold
 	t.Cleanup(next.Close)
 	return next
+}
+
+// holdPushIntake writes the push intake's hold, live for a day, as the delivery intake keeps it
+// while it receives pushes.
+func holdPushIntake(t *testing.T, importer *Importer, database *store.Store) {
+	t.Helper()
+	if importer.PushIntakeHold == "" {
+		t.Fatal("the importer names no push-intake hold")
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into duty_holds (name, holder, expires_at) values ($1, gen_random_uuid(), now() + interval '1 day')
+	`, importer.PushIntakeHold); err != nil {
+		t.Fatalf("write the push intake's hold: %v", err)
+	}
 }
 
 func requireParseFailure(t *testing.T, what string, source sourceAnswer) {
@@ -105,6 +122,9 @@ func TestAnUnchangedTreeWhoseNotesFailToParseIsReadOnce(t *testing.T) {
 	requireReadsSince(t, fake, "the sync of a changed tree", trees, blobs, 2, len(validFiles()))
 }
 
+// A read whose notes GitHub does not answer records no parse result, so the next sync reads every
+// note of the tree. The failed read listed both trees at that commit and kept them (read_parts), so
+// that sync asks GitHub only for the notes, where the release before also listed both trees again.
 func TestAGitHubReadFailureIsReadInFullOnTheNextSync(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -119,7 +139,7 @@ func TestAGitHubReadFailureIsReadInFullOnTheNextSync(t *testing.T) {
 
 	fake.blobStatus = 0
 	requireParseFailure(t, "the sync after the 500", syncCore(ctx, importer))
-	trees, blobs = requireReadsSince(t, fake, "the sync after the 500", trees, blobs, 2, len(unparsableFiles()))
+	trees, blobs = requireReadsSince(t, fake, "the sync after the 500", trees, blobs, 0, len(unparsableFiles()))
 
 	if _, err := restartedImporter(t, importer).Sync(ctx, "CORE", archRepo); err == nil {
 		t.Fatal("the sync of the unchanged failing tree succeeded")
@@ -206,6 +226,108 @@ func TestAPushReadsAFailingTreeOnceAndTheHourlyMarkLeavesItOut(t *testing.T) {
 	requireReadsSince(t, fake, "the push of a later commit with the same tree", trees, blobs, 1, 0)
 	requirePassSendsNothing(t, fake, importer, "the hourly mark after the push of the same tree")
 	requirePassSendsNothing(t, fake, restartedImporter(t, importer), "the hourly mark of another process")
+}
+
+// The release before's pass, every 5 minutes (its SyncInterval), reads a source whose last read
+// refused its notes at each pass while no push-intake hold is live, at 1 head lookup, 2 charged
+// and 3 requests in all (TestControlARefusalOfTheNotesOverThreeDaysOfPasses on 26d0ff81).
+const (
+	releaseBeforePass        = 5 * time.Minute
+	releaseBeforePassCharged = 2
+	releaseBeforePassTotal   = 3
+)
+
+// A source whose last read refused its notes is read again only on an event (a push, a save, a
+// person's sync) while the push intake's hold is live, as on main, whose pass skips such a source
+// then: the hourly marks of 3 days with no event send GitHub nothing for it, past the day after
+// which the mark reads a source no answer reached. With no live hold no push reaches the
+// importer, and main reads the source at each pass: the hourly marks read it at most once a day, at
+// least once in the 3 days, and with fewer requests than main's passes of those 3 days send.
+func TestTheHourlyMarksOfThreeDaysSendNothingForARefusalOfTheNotes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		hold bool
+	}{{name: "the push intake's hold live", hold: true}, {name: "no live hold"}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := &fakeSource{t: t, files: validFiles()}
+			importer, database := newImporterFixture(t, fake)
+			requests := countedRequests(t, importer, fake.handler())
+			if row.hold {
+				holdPushIntake(t, importer, database)
+			}
+			startReads(t, importer)
+
+			fake.commit, fake.files = commitBroken, unparsableFiles()
+			pushImport(t, importer)
+			if recorded := recordedImport(t, database); !strings.Contains(recorded, "duplicate component id") {
+				t.Fatalf("after the push of a tree whose notes do not parse the source records %s; want the parse failure", recorded)
+			}
+			before, sentBefore := countsOf(fake), requests.receipts()
+			var readAt []int
+			for hour := 1; hour <= 72; hour++ {
+				ageSync(t, database, "1 hour")
+				heads := countsOf(fake).heads
+				importer.markStale(context.Background())
+				drainOwed(t, importer)
+				if countsOf(fake).heads > heads {
+					readAt = append(readAt, hour)
+				}
+			}
+			made, sent := countsOf(fake).since(before), requests.receipts().since(sentBefore)
+			passes := int64(72 * time.Hour / releaseBeforePass)
+			t.Logf("P1_RECEIVES content_refused_three_days hold=%t heads=%d charged=%d total=%d read_at_hours=%v release_before_passes=%d release_before_charged=%d release_before_total=%d",
+				row.hold, made.heads, sent.charged, sent.total, readAt, passes, passes*releaseBeforePassCharged, passes*releaseBeforePassTotal)
+			if row.hold {
+				if sent != (receipts{}) {
+					t.Fatalf("with the hold live the hourly marks of 3 days after the refusal of the notes sent GitHub %+v (%+v); want nothing", sent, made)
+				}
+				if owed, _, _ := sourceState(t, database); owed {
+					t.Fatal("with the hold live after the hourly marks of 3 days the source is owed a read; want none")
+				}
+			} else {
+				if len(readAt) == 0 {
+					t.Fatalf("with no live hold the hourly marks of 3 days read the source at no hour (%+v); want a read once its last answer is a day old", made)
+				}
+				for index := 1; index < len(readAt); index++ {
+					if readAt[index]-readAt[index-1] < 24 {
+						t.Fatalf("with no live hold the hourly marks read the source at hours %v; want at most one read a day", readAt)
+					}
+				}
+				if sent.charged >= passes*releaseBeforePassCharged || sent.total >= passes*releaseBeforePassTotal {
+					t.Fatalf("with no live hold the hourly marks of 3 days sent GitHub %+v; want fewer than the release before's %d passes, %d charged and %d in all",
+						sent, passes, passes*releaseBeforePassCharged, passes*releaseBeforePassTotal)
+				}
+			}
+			before, sentBefore = countsOf(fake), requests.receipts()
+			pushImport(t, importer)
+			if made, sent := countsOf(fake).since(before), requests.receipts().since(sentBefore); made.heads != 1 || sent.total == 0 {
+				t.Fatalf("the push after the 3 days sent GitHub %+v (%+v); want its read, 1 head lookup", sent, made)
+			}
+		})
+	}
+}
+
+// The owed-read migration names the push intake's hold by its text, since a migration imports no
+// package; it is the hold delivery.PushIntakeHold() names.
+func TestTheOwedReadMigrationNamesThePushIntakesHold(t *testing.T) {
+	t.Parallel()
+	migrations, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const version = 20261230122236
+	for _, migration := range migrations {
+		if migration.Version != version {
+			continue
+		}
+		if want := "name = '" + delivery.PushIntakeHold() + "'"; !strings.Contains(migration.SQL, want) {
+			t.Fatalf("migration %d does not name the push intake's hold %q", version, want)
+		}
+		return
+	}
+	t.Fatalf("no embedded migration has the version %d", version)
 }
 
 // A process started after the failure was recorded, such as one a restart or a move of the

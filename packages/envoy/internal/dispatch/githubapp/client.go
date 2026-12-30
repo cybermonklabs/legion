@@ -2100,6 +2100,14 @@ func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) 
 // GitHub's text (Dir), so the errors of notes.CheckSet and notes.CheckSize
 // name it as ShownBody shows it.
 func (c *Client) DirFiles(ctx context.Context, token, owner, repo string, listing Dir) (map[string][]byte, error) {
+	return c.DirFilesFrom(ctx, token, owner, repo, listing, nil)
+}
+
+// DirFilesFrom is DirFiles that takes the content of each file whose blob SHA known holds from
+// known instead of asking GitHub, and adds each blob it reads to a non-nil known as it reads it: a
+// blob never changes, so a caller whose read failed part way keeps the blobs it got for the next
+// read.
+func (c *Client) DirFilesFrom(ctx context.Context, token, owner, repo string, listing Dir, known map[string][]byte) (map[string][]byte, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
@@ -2120,9 +2128,15 @@ func (c *Client) DirFiles(ctx context.Context, token, owner, repo string, listin
 	repoBase := c.base + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
 	files := make(map[string][]byte, len(listing.Files))
 	for _, file := range listing.Files {
-		content, err := c.blob(ctx, token, repoBase, file.Path, file.SHA)
-		if err != nil {
-			return nil, err
+		content, held := known[file.SHA]
+		if !held {
+			var err error
+			if content, err = c.blob(ctx, token, repoBase, file.Path, file.SHA); err != nil {
+				return nil, err
+			}
+			if known != nil {
+				known[file.SHA] = content
+			}
 		}
 		files[file.Name] = content
 	}

@@ -69,7 +69,7 @@ const rulesNegativeControl = "Broke the check's command and watched its run fail
 const rulesEmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 var rulesBackgroundLeases = []string{
-	"architecture-import", "ci-reconcile", "ci-verify", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
+	"ci-reconcile", "ci-verify", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
 }
 
 var rulesInstallations = map[string]int64{

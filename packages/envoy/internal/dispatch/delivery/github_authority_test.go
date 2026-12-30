@@ -305,6 +305,7 @@ func TestGitHubAuthorityEventGrantsEndNothing(t *testing.T) {
 	}{
 		{"an installation", "installation", map[string]any{"action": "created", "installation": installation, "repositories": widgets}},
 		{"an unsuspension", "installation", map[string]any{"action": "unsuspend", "installation": installation, "repositories": widgets}},
+		{"an acceptance of new permissions", "installation", map[string]any{"action": "new_permissions_accepted", "installation": installation}},
 		{"added repositories", "installation_repositories", map[string]any{"action": "added", "installation": installation,
 			"repositories_added": widgets, "repositories_removed": []any{}}},
 	} {
@@ -345,6 +346,8 @@ func TestGitHubAuthorityEventsMarkTheReachedArchitectureSources(t *testing.T) {
 		{"an installation", "installation", map[string]any{"action": "created", "installation": installation, "repositories": widgets},
 			recordedReach{installationID: 2, account: "acme"}},
 		{"an unsuspension", "installation", map[string]any{"action": "unsuspend", "installation": installation, "repositories": widgets},
+			recordedReach{installationID: 2, account: "acme"}},
+		{"an acceptance of new permissions", "installation", map[string]any{"action": "new_permissions_accepted", "installation": installation},
 			recordedReach{installationID: 2, account: "acme"}},
 		{"added repositories", "installation_repositories", map[string]any{"action": "added", "installation": installation,
 			"repositories_added": widgets, "repositories_removed": []any{}}, recordedReach{installationID: 2, account: "acme", repo: "acme/widgets"}},

@@ -157,12 +157,18 @@ func TestReadsOverUnchangedHeadsFetchNothingAndTouchEachSourceOnce(t *testing.T)
 	}
 }
 
+// agedSyncedAt moves the copy of last_sync_at that kept parts carry back with last_sync_at ($1), so
+// a read that aged stays the read that kept the parts.
+const agedSyncedAt = `read_parts = case when read_parts->>'synced_at' is null then read_parts
+	else jsonb_set(read_parts, '{synced_at}', to_jsonb((read_parts->>'synced_at')::timestamptz - $1::interval)) end`
+
 func ageSync(t *testing.T, database *store.Store, age string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		update architecture_sources
 		set last_sync_at = last_sync_at - $1::interval, succeeded_at = succeeded_at - $1::interval,
-		    failed_tree_at = failed_tree_at - $1::interval, answered_at = answered_at - $1::interval
+		    failed_tree_at = failed_tree_at - $1::interval, answered_at = answered_at - $1::interval,
+		    `+agedSyncedAt+`
 	`, age); err != nil {
 		t.Fatalf("age the sources' syncs by %s: %v", age, err)
 	}
@@ -170,7 +176,12 @@ func ageSync(t *testing.T, database *store.Store, age string) {
 
 // The start mark reads a source no answer of GitHub reached for a day, one the release before
 // marked, and one owed a read since its save or a push; no other: neither one answered within the
-// day, however its answer went, nor one GitHub answered with a refusal.
+// day, however its answer went, nor one GitHub answered with a refusal, nor, while the push
+// intake's hold is live, one whose last read refused its notes, however old that read is. With no
+// live hold it reads that one once its last answer is a day old, as main reads it at each pass. A
+// source whose last read the App's access refused is read once that answer is a day old, the hold
+// live or not: a grant that never arrived then costs one read a day, where main reads it at each
+// pass.
 func TestTheStartMarkReadsOnlyASourceNoAnswerReachedForADayOrOneOwedARead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -249,10 +260,34 @@ func TestTheStartMarkReadsOnlyASourceNoAnswerReachedForADayOrOneOwedARead(t *tes
 		},
 		read: true,
 	}, {
-		name: "a source whose notes failed to parse 25 hours ago",
+		name: "a source whose notes failed to parse 25 hours ago, while the push intake's hold is live",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store) {
+			holdPushIntake(t, importer, database)
+			fake.files = unparsableFiles()
+			startReads(t, importer)
+			ageSync(t, database, "25 hours")
+		},
+	}, {
+		name: "a source whose notes failed to parse 25 hours ago, with no live hold",
 		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store) {
 			fake.files = unparsableFiles()
 			startReads(t, importer)
+			ageSync(t, database, "25 hours")
+		},
+		read: true,
+	}, {
+		name: "a source whose last read the App's access refused 25 hours ago, while the push intake's hold is live",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store) {
+			holdPushIntake(t, importer, database)
+			startReads(t, importer)
+			fake.contents = "none"
+			pushImport(t, importer)
+			var kind string
+			if err := database.Pool.QueryRow(context.Background(),
+				`select coalesce(failed_tree_kind, '-') from architecture_sources where project_key = 'CORE'`).Scan(&kind); err != nil || kind != failedAuthority {
+				t.Fatalf("the push's read recorded %q (err %v); want %q, a refusal of the App's access", kind, err, failedAuthority)
+			}
+			fake.contents = ""
 			ageSync(t, database, "25 hours")
 		},
 		read: true,

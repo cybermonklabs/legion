@@ -48,7 +48,7 @@ const rulesNegativeControlEvent = "Broke the check's command and watched its run
 const rulesEmptyTreeEvent = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 var rulesBackgroundLeasesEvent = []string{
-	"architecture-import", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
+	"delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
 }
 
 type rulesServerEvent struct {

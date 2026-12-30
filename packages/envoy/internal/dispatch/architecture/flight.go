@@ -3,7 +3,10 @@ package architecture
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -19,12 +22,11 @@ import (
 )
 
 type syncFlight struct {
-	startedAt  time.Time
-	headAt     time.Time
-	source     model.ArchitectureSource
-	eventID    int64
-	err        error
-	background *backgroundRead
+	startedAt time.Time
+	headAt    time.Time
+	source    model.ArchitectureSource
+	eventID   int64
+	err       error
 }
 
 func (f *syncFlight) servedAt() time.Time {
@@ -49,7 +51,6 @@ type keyFlights struct {
 
 type backgroundRead struct {
 	done   chan struct{}
-	headAt time.Time
 	result *syncFlight
 }
 
@@ -62,29 +63,14 @@ func (e *endedFlights) beginBackground(key string) *backgroundRead {
 	return read
 }
 
-func (e *endedFlights) backgroundFor(key string, calledAt time.Time) *backgroundRead {
+func (e *endedFlights) backgroundFor(key string) *backgroundRead {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	entry := e.byKey[key]
-	if entry == nil || entry.background == nil {
+	if entry == nil {
 		return nil
 	}
-	read := entry.background
-	if !read.headAt.IsZero() && read.headAt.Before(calledAt) {
-		return nil
-	}
-	return read
-}
-
-func (e *endedFlights) startHead(flight *syncFlight) {
-	if flight.background == nil {
-		flight.headAt = time.Now()
-		return
-	}
-	e.mu.Lock()
-	flight.headAt = time.Now()
-	flight.background.headAt = flight.headAt
-	e.mu.Unlock()
+	return entry.background
 }
 
 func (e *endedFlights) endBackground(key string, read *backgroundRead, result *syncFlight) {
@@ -148,8 +134,8 @@ func (e *endedFlights) record(key string, flight *syncFlight) {
 	}
 }
 
-func (i *Importer) flight(ctx context.Context, project, repo string, claim *readClaim, background *backgroundRead) (*syncFlight, error) {
-	flight := &syncFlight{startedAt: time.Now(), background: background}
+func (i *Importer) flight(ctx context.Context, project, repo string, claim *readClaim) (*syncFlight, error) {
+	flight := &syncFlight{startedAt: time.Now()}
 	if !i.running.Begin(1) {
 		i.endClaim(claim)
 		return flight, i.owner.Err()
@@ -174,20 +160,27 @@ func (i *Importer) flight(ctx context.Context, project, repo string, claim *read
 			return flight, err
 		}
 	}
+	// A read ends by its own read time (readWindow), never by the call's 2 minutes, which a wait for
+	// the source's row or for the answer of another read (awaitAnswer) shortens. A read the call's
+	// end cut would record a failure GitHub never gave and read the source again 15 minutes later,
+	// so the read stores its answer even when the caller has stopped waiting for it.
 	for {
-		source, err := i.readClaimedSource(syncCtx, base, project, repo, flight, claim)
+		if claim == nil {
+			var covered *coveredAnswer
+			if claim, covered, err = i.awaitAnswer(syncCtx, mark); err != nil {
+				return flight, err
+			}
+			if covered != nil {
+				flight.source = covered.source
+				return flight, covered.err
+			}
+		}
+		source, err := i.readClaimedSource(base, project, repo, flight, claim)
 		flight.source = source
 		if mark == nil || !takenFrom(err) {
 			return flight, err
 		}
-		var covered *model.ArchitectureSource
-		if claim, covered, err = i.awaitAnswer(syncCtx, mark); err != nil {
-			return flight, err
-		}
-		if covered != nil {
-			flight.source = *covered
-			return flight, nil
-		}
+		claim = nil
 	}
 }
 
@@ -197,24 +190,25 @@ func storedNothing(err error) bool {
 	return takenFrom(err) || errors.Is(err, errSourceMoved)
 }
 
-// takenFrom says a read stored nothing because another read or a save in Settings took the source
-// from it, or its claim was too old to begin: a person's sync then waits for the answer that covers
-// its mark (awaitAnswer).
+// takenFrom says a read stored nothing because a save in Settings fenced it, or another read took
+// its claim once it lapsed or its read time passed: a person's sync then waits for the answer that
+// covers its mark (awaitAnswer).
 func takenFrom(err error) bool {
 	return errors.Is(err, errFenced) || errors.Is(err, errClaimLapsed)
 }
 
 // readClaimedSource reads the source a claim holds and ends the claim (endRead). It asks GitHub
 // nothing unless readWindow finds the claim live. Every request it makes ends by the read's moment
-// readWindow answers, and every write of the read, a failure's included, by the claim's end.
-func (i *Importer) readClaimedSource(ctx, base context.Context, project, repo string, flight *syncFlight, claim *readClaim) (model.ArchitectureSource, error) {
+// readWindow answers, and every write of the read, a failure's included, by the claim's end; base
+// ends neither sooner, but for the process's stop.
+func (i *Importer) readClaimedSource(base context.Context, project, repo string, flight *syncFlight, claim *readClaim) (model.ArchitectureSource, error) {
 	clk := cmp.Or[clock.Clock](i.Clock, clock.Real())
-	readBy, leaseEnd, err := i.readWindow(ctx, clk, claim)
+	readBy, leaseEnd, err := i.readWindow(base, clk, claim)
 	if err != nil {
 		i.endRead(claim, err)
 		return model.ArchitectureSource{}, err
 	}
-	readCtx, cancel := clk.WithDeadline(ctx, readBy)
+	readCtx, cancel := clk.WithDeadline(base, readBy)
 	defer cancel()
 	leaseCtx, cancelLease := clk.WithDeadline(base, leaseEnd)
 	defer cancelLease()
@@ -237,9 +231,13 @@ func (i *Importer) readClaimedSource(ctx, base context.Context, project, repo st
 // give-back included: the source keeps its mark and the claim stays until its lease ends, and the
 // first claim after that reads the source again, with no person's sync. A give-back would let a
 // reader of this process claim the source again at once, so a failure that repeats would ask GitHub
-// again with no bound.
+// again with no bound. A person's sync in this process may take the kept claim (keepClaim): a
+// person's syncs are as many as people send.
 func (i *Importer) endRead(claim *readClaim, err error) {
 	if err != nil && !storedNothing(err) && !errors.Is(err, ErrNoSource) && i.owner.Err() == nil {
+		if claim != nil && !claim.stored {
+			i.keepClaim(claim)
+		}
 		return
 	}
 	i.endClaim(claim)
@@ -282,12 +280,20 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if orphaned {
 		retirement = &ciChecksMapWrite{repo: mapRepo, readSeq: readSeq, retiredFor: defaultBranch}
 	}
-	i.ended.startHead(flight)
+	if importErr := i.probe(ctx, source, claim, token, owner, name); importErr != nil {
+		githubreads.NoteFailure(ctx, importErr)
+		return i.failed(ctx, parent, source, importErr, flight, retirement, claim)
+	}
+	if err := i.readMarks(ctx, claim); err != nil {
+		return model.ArchitectureSource{}, err
+	}
+	flight.headAt = time.Now()
 	commit, importErr := i.github.Ref(ctx, token, owner, name, source.Branch)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, flight, retirement, claim)
 	}
+	source.kept = source.kept.at(i.build, commit, claim)
 	current := source.LastError == nil && !source.edgesWithoutKind
 	if current && source.LastCommit != nil && *source.LastCommit == commit {
 		switch {
@@ -301,8 +307,9 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 			return i.touch(ctx, source, commit, nil, claim)
 		}
 	}
-	dispatchListing, importErr := i.github.Dir(ctx, token, owner, name, commit, dispatchDir, isDispatchEntry)
+	dispatchListing, importErr := i.dir(ctx, source.kept, token, owner, name, commit, dispatchDir, isDispatchEntry)
 	if importErr != nil {
+		source.kept.Failed = &keptPart{Dir: dispatchDir}
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, flight, retirement, claim)
 	}
@@ -336,8 +343,9 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 			return model.ArchitectureSource{}, err
 		}
 		if mapWrite == nil {
-			mapWrite, importErr = i.readCIChecksMap(ctx, token, owner, name, mapRepo, commit, mapEntry)
+			mapWrite, importErr = i.readCIChecksMap(ctx, token, owner, name, mapRepo, commit, mapEntry, source.kept.Blobs)
 			if importErr != nil {
+				source.kept.Failed = &keptPart{Blob: mapEntry}
 				githubreads.NoteFailure(ctx, importErr)
 				return i.failed(ctx, parent, source, importErr, flight, nil, claim)
 			}
@@ -355,12 +363,13 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	}
 	files := map[string][]byte{}
 	if archEntry != nil {
-		listing, importErr := i.github.Dir(ctx, token, owner, name, commit, SourceDir, notes.IsNote)
+		listing, importErr := i.dir(ctx, source.kept, token, owner, name, commit, SourceDir, notes.IsNote)
 		if importErr != nil {
+			source.kept.Failed = &keptPart{Dir: SourceDir}
 			githubreads.NoteFailure(ctx, importErr)
 			return i.failed(ctx, parent, source, importErr, flight, mapWrite, claim)
 		}
-		files, importErr = i.github.DirFiles(ctx, token, owner, name, listing)
+		files, importErr = i.github.DirFilesFrom(ctx, token, owner, name, listing, source.kept.Blobs)
 		if importErr != nil {
 			switch {
 			case errors.Is(importErr, notes.ErrFileTooLarge):
@@ -368,6 +377,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 			case errors.Is(importErr, notes.ErrSetTooLarge):
 				importErr = &contentFailure{kind: failedSetSize, tree: archTreeSHA, err: importErr}
 			default:
+				source.kept.failedOnBlob(listing)
 				githubreads.NoteFailure(ctx, importErr)
 			}
 			return i.failed(ctx, parent, source, importErr, flight, mapWrite, claim)
@@ -382,6 +392,150 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return i.failed(ctx, parent, source, importErr, flight, mapWrite, claim)
 	}
 	return updated, importErr
+}
+
+// readParts holds what reads that GitHub stopped answering had read of a source: the listings of
+// its directories at one commit, as one build's keep rules chose their files, and its blobs by SHA.
+// A tree at a commit and a blob never change, so the next read, in any process, takes them from
+// here and asks GitHub only for the head, the part that failed and the parts not yet read. A read
+// GitHub did not answer stores them in read_parts (unansweredColumns), with the part it failed on,
+// the marks and saves its claim counted and whether a read of the streak probed already, and each
+// answer drops them (answerColumns).
+type readParts struct {
+	Build  string                   `json:"build"`
+	Commit string                   `json:"commit"`
+	Trees  map[string]githubapp.Dir `json:"trees,omitempty"`
+	Blobs  map[string][]byte        `json:"blobs,omitempty"`
+	Failed *keptPart                `json:"failed,omitempty"`
+	Marks  int64                    `json:"marks"`
+	Saves  int64                    `json:"saves"`
+	Probed bool                     `json:"probed,omitempty"`
+}
+
+// keptPart is the part a read GitHub stopped answering failed on after its head lookup: the
+// listing of Dir at the parts' commit, or Blob.
+type keptPart struct {
+	Dir  string             `json:"dir,omitempty"`
+	Blob *githubapp.DirFile `json:"blob,omitempty"`
+}
+
+// keptParts reads the parts read_parts holds. A value this build cannot read holds none, so the
+// read asks GitHub for every part, as with no value.
+func keptParts(stored *string) *readParts {
+	kept := &readParts{}
+	if stored != nil && json.Unmarshal([]byte(*stored), kept) != nil {
+		return &readParts{}
+	}
+	return kept
+}
+
+// at answers the parts a read of commit by build may take: every blob, and the listings only if
+// the same build listed them at the same commit. It records the marks and saves claim counted just
+// before its head lookup, the events that lookup answered: a later mark makes the next read start
+// from the head lookup (probe). It keeps Probed, so the streak's later reads do not probe again.
+func (p *readParts) at(build, commit string, claim *readClaim) *readParts {
+	at := &readParts{Build: build, Commit: commit, Trees: map[string]githubapp.Dir{}, Blobs: map[string][]byte{},
+		Marks: claim.marks, Saves: claim.saves}
+	if p == nil {
+		return at
+	}
+	at.Probed = p.Probed
+	maps.Copy(at.Blobs, p.Blobs)
+	if p.Build == build && p.Commit == commit {
+		maps.Copy(at.Trees, p.Trees)
+	}
+	return at
+}
+
+// failedOnBlob records as the failed part the first file of listing whose blob the parts lack: a
+// read takes the blobs in the listing's order, so that is the one GitHub did not answer.
+func (p *readParts) failedOnBlob(listing githubapp.Dir) {
+	for _, file := range listing.Files {
+		if _, held := p.Blobs[file.SHA]; !held {
+			p.Failed = &keptPart{Blob: &file}
+			return
+		}
+	}
+}
+
+// stored answers the parts as read_parts stores them, or nil when they hold nothing. The parts keep
+// only the blobs a listing they hold names, so the notes and CI checks maps of a commit the branch
+// left do not pile up across failed reads: they hold at most one commit's two listings and the
+// blobs those name.
+func (p *readParts) stored() (*string, error) {
+	if p == nil {
+		return nil, nil
+	}
+	named := map[string]bool{}
+	for _, listing := range p.Trees {
+		for _, file := range listing.Files {
+			named[file.SHA] = true
+		}
+	}
+	maps.DeleteFunc(p.Blobs, func(sha string, _ []byte) bool { return !named[sha] })
+	if len(p.Trees) == 0 && len(p.Blobs) == 0 && p.Failed == nil {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(p)
+	if err != nil {
+		return nil, fmt.Errorf("keep the parts the read got: %w", err)
+	}
+	stored := string(encoded)
+	return &stored, nil
+}
+
+// probe asks GitHub for the part the last read failed on before it asks for the head, when that
+// read kept its parts, no read of the streak probed yet, and no push, save in Settings, grant or
+// person's sync marked the source since. While GitHub still fails that part, the retry costs that
+// one request, as the release before's next read costs its head lookup; once the part answers, the
+// read looks the head up as any read does, before it stores anything, so a moved head is never
+// missed. The part answered is no longer the failed one: if the head lookup fails next, the read
+// after starts from it. A part GitHub keeps refusing (a purged blob's 404, a truncated tree) would
+// hide every later head from a probe on each retry, so only one read of a streak probes, and each
+// later read starts from the head lookup; any new mark does the same.
+func (i *Importer) probe(ctx context.Context, source loadedSource, claim *readClaim, token, owner, name string) error {
+	kept := source.kept
+	if kept == nil || kept.Failed == nil || kept.Probed || kept.Build != i.build || kept.Marks != claim.marks || kept.Saves != claim.saves || source.granted {
+		return nil
+	}
+	kept.Probed = true
+	if blob := kept.Failed.Blob; blob != nil {
+		if kept.Blobs == nil {
+			kept.Blobs = map[string][]byte{}
+		}
+		if _, err := i.github.DirFilesFrom(ctx, token, owner, name, githubapp.Dir{Files: []githubapp.DirFile{*blob}}, kept.Blobs); err != nil {
+			return err
+		}
+		kept.Failed = nil
+		return nil
+	}
+	keep := notes.IsNote
+	if kept.Failed.Dir == dispatchDir {
+		keep = isDispatchEntry
+	}
+	listing, err := i.github.Dir(ctx, token, owner, name, kept.Commit, kept.Failed.Dir, keep)
+	if err != nil {
+		return err
+	}
+	if kept.Trees == nil {
+		kept.Trees = map[string]githubapp.Dir{}
+	}
+	kept.Trees[kept.Failed.Dir] = listing
+	kept.Failed = nil
+	return nil
+}
+
+// dir lists dir at commit, from parts when a read of commit by this build listed it already, and
+// keeps a listing it asks GitHub for in parts.
+func (i *Importer) dir(ctx context.Context, parts *readParts, token, owner, name, commit, dir string, keep func(string, notes.Kind) bool) (githubapp.Dir, error) {
+	if listing, held := parts.Trees[dir]; held {
+		return listing, nil
+	}
+	listing, err := i.github.Dir(ctx, token, owner, name, commit, dir, keep)
+	if err == nil {
+		parts.Trees[dir] = listing
+	}
+	return listing, err
 }
 
 // refusesNotes reports whether a projection failed for what the notes say: a component id that

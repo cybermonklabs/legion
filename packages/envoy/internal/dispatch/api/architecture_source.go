@@ -133,9 +133,13 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer tx.Rollback(r.Context())
+	// A new source is owed its first read 5 minutes after the save, as a saved source is (the trigger
+	// architecture_source_settings_saved), so saves within those 5 minutes share that read, as they
+	// share the next pass of the release before.
 	source, err := architecture.ScanSource(tx.QueryRow(r.Context(), `
-		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-		values ($1, $2, $3, true, $4, $5)
+		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by,
+			read_owed_at, read_marks, read_retry_at)
+		values ($1, $2, $3, true, $4, $5, now(), 1, now() + interval '5 minutes')
 		on conflict (project_key, repo) do update set
 			branch = excluded.branch,
 			enabled = true,
@@ -144,7 +148,8 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 			last_sync_at = null,
 			last_commit = null,
 			last_tree_sha = null,
-			last_error = null
+			last_error = null,
+			last_error_class = null
 		returning `+architecture.SourceColumns,
 		key, owner+"/"+name, input.Branch, installationID, actorJSON))
 	if err != nil {

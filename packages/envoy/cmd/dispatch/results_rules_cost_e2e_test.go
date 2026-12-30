@@ -604,7 +604,7 @@ func costReads(requests []costRequest) []string {
 func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	t.Parallel()
 	head := &costBuild{}
-	t.Run("the server runs on a database of its own with the fixture, behind the six leases", head.run)
+	t.Run("the server runs on a database of its own with the fixture, behind the leases "+strings.Join(rulesBackgroundLeases, ", "), head.run)
 
 	t.Run("no marked read makes more database operations than its limit", func(t *testing.T) {
 		head.requireRan(t)

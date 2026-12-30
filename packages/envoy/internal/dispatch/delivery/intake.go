@@ -14,9 +14,10 @@
 // a merge or a settlement of a merged head whose CI runs the intake could not keep
 // (errMergedHeadCINotKept, ci_merged_heads.go), which nothing else keeps once the listener's record
 // expires. A failed GitHub authority transaction retries without a cap
-// (errGitHubAuthorityNotApplied); it writes the architecture importer's marks of the sources an end
-// of the App's access reaches, so they commit with it or not at all. Intake.deliver explains why it
-// keeps an in-flight slot and logs at ERROR past the head-write cap. The intake also marks, for the
+// (errGitHubAuthorityNotApplied); it ends the stored authority an end of the App's access reaches
+// and claims the delivery, so both commit or neither does, and it marks no source and asks GitHub
+// nothing. Intake.deliver explains why it keeps an in-flight slot and logs at ERROR past the
+// head-write cap. The intake also marks, for the
 // architecture importer (ArchitectureImports), the sources a push of a branch or a GitHub grant
 // reaches. Without such a mark only the importer's mark a day after a source's last answer reads
 // it, so a push or grant whose mark failed is handed back as well, under the head write's bound

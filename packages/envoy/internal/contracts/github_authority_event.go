@@ -19,13 +19,13 @@ const (
 var githubAuthorityActions = map[string][]string{
 	GitHubAuthorityKindRepository:               {"created", "deleted", "renamed", "transferred", "publicized", "privatized", "archived", "unarchived"},
 	GitHubAuthorityKindInstallationRepositories: {"removed", "added"},
-	GitHubAuthorityKindInstallation:             {"deleted", "suspend", "created", "unsuspend"},
+	GitHubAuthorityKindInstallation:             {"deleted", "suspend", "created", "unsuspend", "new_permissions_accepted"},
 	GitHubAuthorityKindAuthorization:            {"revoked"},
 }
 
 var githubAuthorityGrants = map[string][]string{
 	GitHubAuthorityKindInstallationRepositories: {"added"},
-	GitHubAuthorityKindInstallation:             {"created", "unsuspend"},
+	GitHubAuthorityKindInstallation:             {"created", "unsuspend", "new_permissions_accepted"},
 }
 
 func IsGitHubAuthorityKind(kind string) bool {
@@ -46,9 +46,11 @@ type GitHubAuthorityEvent struct {
 }
 
 // Grants reports whether the event gives the App access rather than ending it: an installation's
-// creation or unsuspension, or repositories added to an installation. Such an event ends no
-// authority, and its payload names no repository_ids, so a Dispatch of an earlier release, which
-// ends authority for each repository an installation event names, ends none for it either.
+// creation, unsuspension or acceptance of new permissions, or repositories added to an
+// installation. A source whose read GitHub refused for a permission the App lacked recovers on the
+// acceptance, as on any grant. Such an event ends no authority, and its payload names no
+// repository_ids, so a Dispatch of an earlier release, which ends authority for each repository an
+// installation event names, ends none for it either.
 func (e GitHubAuthorityEvent) Grants() bool {
 	return slices.Contains(githubAuthorityGrants[e.Kind], e.Action)
 }
