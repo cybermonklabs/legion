@@ -109,6 +109,13 @@ fn link(p: &str) -> Result<Vec<u8>, i32> {
     std::fs::read_link(p).map(|p| p.into_os_string().into_vec()).map_err(|e| e.raw_os_error().unwrap_or(EIO))
 }
 
+/// What a file of `/proc` says. In some the name of a program stands beside the rest. The kernel cuts it at 15 bytes, so it can end in
+/// the middle of a letter, and a program can give itself any name.
+pub fn text(at: impl AsRef<Path>) -> std::io::Result<String> {
+    std::fs::read(at)
+        .map(|all| String::from_utf8(all).unwrap_or_else(|all| String::from_utf8_lossy(all.as_bytes()).into_owned()))
+}
+
 pub fn fd_path(tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
     link(&format!("/proc/{tid}/fd/{fd}"))
 }
@@ -120,13 +127,13 @@ const OPENS: [c_long; 5] = [SYS_open, SYS_openat, SYS_openat2, SYS_creat, SYS_op
 /// Whether a thread can be in the middle of a call that opens a file. The recorder let that call go on, so the file can be
 /// open a moment from now though it is not yet.
 fn is_opening(tid: i32) -> bool {
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{tid}/stat")) else { return false };
+    let Ok(stat) = text(format!("/proc/{tid}/stat")) else { return false };
     let state = stat[stat.rfind(')').map_or(0, |at| at + 1)..].trim_start().chars().next();
     // It has ended or is ending, or it is stopped, and then it waits for the tracer with a call that nobody has read yet.
     if state.is_none_or(|state| "ZXTt".contains(state)) || state_in(&stat).is_some_and(|(_, is_ending)| is_ending) {
         return false;
     }
-    match std::fs::read_to_string(format!("/proc/{tid}/syscall")) {
+    match text(format!("/proc/{tid}/syscall")) {
         // Where it runs, no number is there, and nothing says whether it does so inside a call.
         Ok(now) => {
             let call = now.split_ascii_whitespace().next().and_then(|word| word.parse().ok());
@@ -394,7 +401,7 @@ pub fn socket_protocol(tid: i32, fd: i32) -> Result<i32, i32> {
 
 /// The parent of a process and when it began, in ticks since the machine started.
 pub fn process(pid: i32) -> Option<(i32, u64)> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let text = text(format!("/proc/{pid}/stat")).ok()?;
     // The name of its program comes second, and can hold anything.
     let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(1);
     let parent = words.next()?.parse().ok()?;
@@ -410,7 +417,7 @@ pub fn program(pid: i32) -> Option<(u64, u64)> {
 /// The parent of a process, and what [`program`] says of it, in one look.
 pub fn look(pid: i32) -> Option<(i32, (u64, u64))> {
     let of = |thread: &str| {
-        let text = std::fs::read_to_string(format!("/proc/{thread}/stat")).ok()?;
+        let text = text(format!("/proc/{thread}/stat")).ok()?;
         let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(1);
         let parent: i32 = words.next()?.parse().ok()?;
         Some((parent, (words.nth(17)?.parse().ok()?, words.nth(5)?.parse().ok()?)))
@@ -550,7 +557,7 @@ pub fn is_work_left() -> bool {
 
 /// A set of signals that the kernel says of a thread, with the lowest bit for signal 1.
 pub fn signals(tid: i32, key: &str) -> Option<u64> {
-    let text = std::fs::read_to_string(format!("/proc/{tid}/status")).ok()?;
+    let text = text(format!("/proc/{tid}/status")).ok()?;
     let line = text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))?;
     u64::from_str_radix(line.trim(), 16).ok()
 }
@@ -561,7 +568,7 @@ pub fn may_take_any_port(tid: i32) -> bool {
 }
 
 pub fn status(pid: i32, key: &str) -> Option<i32> {
-    let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let s = text(format!("/proc/{pid}/status")).ok()?;
     s.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.trim().parse().ok())
 }
 
@@ -578,7 +585,7 @@ pub fn may_less(tid: i32) -> bool {
 
 /// By what the kernel tells what a thread may do with files, and whether it has any capability.
 fn who(it: &str) -> Option<(String, bool)> {
-    let status = std::fs::read_to_string(format!("/proc/{it}/status")).ok()?;
+    let status = text(format!("/proc/{it}/status")).ok()?;
     let mut said: Vec<&str> = status
         .lines()
         .filter(|line| ["Uid:", "Gid:", "Groups:", "CapEff:"].iter().any(|one| line.starts_with(one)))
@@ -654,8 +661,7 @@ pub fn is_ending(tid: i32) -> bool {
 /// Whether a thread has ended, and whether the kernel is about to end it.
 fn state(tid: i32) -> (bool, bool) {
     // Nothing is there of one that is buried.
-    std::fs::read_to_string(format!("/proc/{tid}/stat"))
-        .map_or((true, true), |text| state_in(&text).unwrap_or_default())
+    text(format!("/proc/{tid}/stat")).map_or((true, true), |text| state_in(&text).unwrap_or_default())
 }
 
 fn state_in(text: &str) -> Option<(bool, bool)> {
@@ -1067,6 +1073,24 @@ mod tests {
         }
         assert_eq!(state(std::process::id().cast_signed()), (false, false));
         assert_eq!(state(i32::MAX), (true, true));
+    }
+
+    /// The kernel cuts the name of a program at 15 bytes, so a name in any language but English can end in the middle of a letter.
+    #[test]
+    fn a_thread_whose_name_is_no_text_is_there() {
+        std::thread::spawn(|| {
+            let (tid, pid) = (unsafe { gettid() }, std::process::id().cast_signed());
+            assert_eq!(unsafe { prctl(PR_SET_NAME, c"aaaaaaaaaaaaaa\xc3\xbc".as_ptr()) }, 0);
+            assert!(
+                std::fs::read(format!("/proc/{tid}/comm")).unwrap().ends_with(b"a\xc3\n"),
+                "it ends in half a letter"
+            );
+            assert_eq!(state(tid), (false, false));
+            assert_eq!(group(tid), pid);
+            assert!(process(tid).is_some() && look(tid).is_some() && !is_over(tid));
+        })
+        .join()
+        .unwrap();
     }
 
     /// Makes a process that does this and never comes back. It has nothing open but the first three.

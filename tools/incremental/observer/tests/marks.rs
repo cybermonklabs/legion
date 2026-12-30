@@ -175,6 +175,43 @@ fn a_process_that_outlives_its_unit_is_named_and_its_unit_has_no_record() {
     worker.end();
 }
 
+/// The kernel cuts the name of a program at 15 bytes, here in the middle of the last letter, so what it says of the process is no
+/// text. The process is there all the same, and what it does counts as that of any other one.
+#[test]
+fn a_program_whose_name_ends_in_half_a_letter_is_seen_as_any_other() {
+    let mut bad = Vec::new();
+    for name in ["aaaaaaaaaaaaaau", "aaaaaaaaaaaaaaü"] {
+        let (scratch, settings) = ready("half-a-letter");
+        let program = scratch.at.join(name);
+        std::os::unix::fs::symlink("/bin/sh", &program).expect("a second name");
+        // It keeps the first line that it reads, and gives that to whoever asks.
+        scratch.write("helps", "while read what; do test -n \"$kept\" || read kept < $what; echo $kept; done\n");
+        let starts = format!("starts {} helps", program.display());
+        let mut worker = start(&settings, &scratch.at);
+        let before = [&starts, "begin one", "ask a.txt", "end one", "begin two", "ask b.txt", "end two"];
+        let within = ["begin three", &starts, "ask c.txt", "end three", "begin four", "ask d.txt", "end four"];
+        for order in before.into_iter().chain(within) {
+            assert_eq!(worker.ask(order), "ok", "{name}: {order}");
+        }
+        let mut lists = Lists::default();
+        for (unit, wants, is_left) in
+            [("one", "a.txt", false), ("two", "a.txt", false), ("three", "c.txt", true), ("four", "c.txt", false)]
+        {
+            let seen = worker.watched.seen(unit, &[], &[]);
+            let has_it = files(&lists.all(&seen)).contains(&wants.to_owned());
+            let is_named = seen.gaps.iter().any(|gap| gap.contains("left the process"));
+            if !has_it || is_named != is_left {
+                bad.push(format!(
+                    "{name}, {unit}: has {wants} {has_it}, names what it left {is_named}, all gaps {:?}",
+                    seen.gaps
+                ));
+            }
+        }
+        worker.end();
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
 /// What a unit leaves running can still change what the unit made, and by another thread than its first one as well. By the
 /// first answer that one has ended, and so has the shell that started the process in the second scene.
 #[test]

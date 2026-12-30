@@ -185,7 +185,7 @@ pub fn may(path: &[u8], what: &str) -> Got {
 fn is_one_user() -> bool {
     static IS_ONE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
         let (user, group) = unsafe { (getuid(), getgid()) };
-        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let status = mem::text("/proc/self/status").unwrap_or_default();
         let may = status.lines().find_map(|line| line.strip_prefix("CapEff:"));
         let has_none = may.is_some_and(|may| may.trim().bytes().all(|digit| digit == b'0'));
         (user, group) == unsafe { (geteuid(), getegid()) } && (user == 0 || has_none)
@@ -679,7 +679,7 @@ pub fn host(what: &str) -> Got {
                 let mut groups = [0 as gid_t; 256];
                 let count = getgroups(groups.len() as c_int, groups.as_mut_ptr()).max(0) as usize;
                 // From the kernel's own text: `umask` would set it for a moment, and for every thread of the client.
-                let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+                let status = mem::text("/proc/self/status").unwrap_or_default();
                 let field = |name: &str| {
                     let value = status.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
                     value.map_or_else(|| "not told".to_owned(), |value| value.trim().to_owned())

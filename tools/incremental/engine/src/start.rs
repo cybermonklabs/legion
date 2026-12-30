@@ -244,8 +244,9 @@ fn kill_below(pid: u32) {
 fn below(pid: u32) -> Vec<u32> {
     let parent_of = |entry: std::fs::DirEntry| -> Option<(u32, u32)> {
         let child = entry.file_name().to_str()?.parse().ok()?;
-        let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
-        // The name of the program stands in brackets and may hold anything; the parent is the second field after it.
+        // The name of the program stands in brackets and may hold anything, also what is no text: the kernel cuts it at 15 bytes, in
+        // the middle of a letter too. The parent is the second field after it.
+        let stat = String::from_utf8_lossy(&std::fs::read(entry.path().join("stat")).ok()?).into_owned();
         let parent = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
         Some((child, parent))
     };
@@ -521,11 +522,28 @@ pub const OUTPUT_EDITED: &str = "an edit of an output while its own unit runs, w
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::accepts;
+    use super::{accepts, below};
+    use std::process::{Command, Stdio};
 
     thread_local! {
         /// Whether the system tells this thread nothing about who writes to a file, as of a file of another user.
         pub static NOBODY_TELLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The kernel cuts the name of a program at 15 bytes, here in the middle of the last letter. The process has to be found all the
+    /// same, or it goes on once its plug-in was stopped.
+    #[test]
+    fn a_process_whose_name_ends_in_half_a_letter_is_below_its_parent() {
+        let dir = std::env::temp_dir().join(format!("incremental-half-a-letter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = dir.join("aaaaaaaaaaaaaaü");
+        std::os::unix::fs::symlink("/bin/sh", &name).unwrap();
+        let mut child = Command::new(&name).args(["-c", "read x"]).stdin(Stdio::piped()).spawn().unwrap();
+        let found = below(std::process::id());
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(found.contains(&child.id()), "{} is not among {found:?}", child.id());
     }
 
     #[test]
