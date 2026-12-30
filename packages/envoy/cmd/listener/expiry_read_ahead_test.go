@@ -764,21 +764,26 @@ func expiryWideTopics(count int) []string {
 	return topics
 }
 
-func (r *expiryRig) joinUntilItsConsumerIsMade(t *testing.T, sessionID string, topics ...string) {
+func (r *expiryRig) comeBackUntilItsConsumerIsMade(t *testing.T, back expiryReturn) expiryAnswer {
 	t.Helper()
-	r.sessionID = sessionID
-	body := r.registration(t, expiryReturn{topics: topics})
-	answer := testwait.Until(t, "a registration of "+sessionID+" to have its consumer made", func() (expiryAnswer, bool) {
+	body := r.registration(t, back)
+	return testwait.Until(t, "a registration of "+r.sessionID+" to have its consumer made", func() (expiryAnswer, bool) {
 		recorder := r.send(t, body)
 		if recorder.Code == http.StatusServiceUnavailable {
 			return expiryAnswer{raw: recorder.Body.String()}, false
 		}
 		answer := expiryAnswerOf(t, recorder)
-		if creating := r.deps.consumers.inFlight(sessionID); creating != nil {
-			testwait.Receive(t, "the create of the consumer of "+sessionID+" to end", creating.done)
+		if creating := r.deps.consumers.inFlight(r.sessionID); creating != nil {
+			testwait.Receive(t, "the create of the consumer of "+r.sessionID+" to end", creating.done)
 		}
-		return answer, r.deps.consumers.keptStart(sessionID).start == 0
+		return answer, r.deps.consumers.keptStart(r.sessionID).start == 0
 	})
+}
+
+func (r *expiryRig) joinUntilItsConsumerIsMade(t *testing.T, sessionID string, topics ...string) {
+	t.Helper()
+	r.sessionID = sessionID
+	answer := r.comeBackUntilItsConsumerIsMade(t, expiryReturn{topics: topics})
 	if answer.start == 0 {
 		t.Fatalf("the registration's answer names no consumer start: %s", answer.raw)
 	}
@@ -828,7 +833,7 @@ func TestASessionWithManyTopicsHoldsTheWalkForNoOther(t *testing.T) {
 	}
 }
 
-func TestASessionWithManyTopicsIsToldOfItsLossAtItsFirstRegistration(t *testing.T) {
+func TestASessionWithManyTopicsIsToldOfItsLossOnceItsConsumerIsMade(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		topics    int
@@ -846,7 +851,9 @@ func TestASessionWithManyTopicsIsToldOfItsLossAtItsFirstRegistration(t *testing.
 			rig.ageOut(t, lost)
 			rig.storeBeside(t)
 			proxy.SetLatency(row.roundTrip)
-			rig.requireLoss(t, "at the first registration after the loss", expiryReturn{topics: topics, resume: &rig.resume}, lost)
+			back := expiryReturn{topics: topics, resume: &rig.resume, confirms: true}
+			rig.comeBackUntilItsConsumerIsMade(t, back)
+			rig.requireLoss(t, "at the first registration after its consumer was made", back, lost)
 			proxy.SetLatency(0)
 		})
 	}

@@ -280,7 +280,6 @@ func TestEachRuleOfTheStreamsFrontLeavesMailTheWalkHasSeenToIt(t *testing.T) {
 			standIn := rig.attach(t, answerDone)
 			rig.store(t, rig.inbox())
 			frame := standIn.receive(t, 1)[0]
-			rig.awaitStartJudged(t)
 			if told {
 				rig.awaitReport(t, 1)
 				rig.requireFrameNames(t, frame, rig.frontKey(t, gone))

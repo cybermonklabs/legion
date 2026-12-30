@@ -46,7 +46,7 @@ func TestAFrameThatIsHeldBackUntilItExpiresIsALoss(t *testing.T) {
 		t.Helper()
 		return access.call(t, http.MethodPost, token, "/v1/interests/subscribe", body)
 	}
-	rig.join(t, privIntruder)
+	rig.joinAs(t, privIntruder, expiryReturn{confirms: true})
 	held := rig.storeProjectMail(t, "PRIV")
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it is held back", held)
