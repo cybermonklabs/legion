@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  An ask or a comment written on an issue takes `responds_to`: the `dispatch://` address of an earlier ask or comment of
+  the same issue that stands right under the same node of the conversation tree. The write stores the link, and the
+  conversation read sends it as a node's `responds_to`. Without `under`, the new row is written under the node that row
+  stands under; without `after`, it stands right after that row and the rows that respond to it, so a row and its responses
+  stay together. A `responds_to` that names no such row the caller can read is refused `400 UNDER_INPUT` in
+  the same words whatever the cause, and one on a post of a document, or beside `anchor`, `reply_to`, `ask_id`,
+  `reply_to_block` or `suggestion`, is refused `400 INVALID_ASK` or `400 INVALID_COMMENT`.
+time: 2026-12-30T06:40:03Z
+custom:
+  Issue: conversation-tree-responds-to

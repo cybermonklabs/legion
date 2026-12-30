@@ -266,6 +266,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"workflow_sync_step":                                   {},
 	"workflow_sync_step_link":                              {},
 	"workflow_sync_step_node":                              {},
+	"workflow_task_attempt_keys_write":                     {},
 	"workflow_truncate_step_order":                         {},
 }
 
