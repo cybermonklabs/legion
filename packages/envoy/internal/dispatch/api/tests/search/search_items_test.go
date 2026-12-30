@@ -15,7 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -197,14 +198,14 @@ func TestBM25CountFillSharesLeaseAndResumes(t *testing.T) {
 	})
 	fake := clocktest.New(fillClockStart)
 	leases := apitest.SweepLeases(t, database)
-	holder, releaseHolder := holdSearchFillLease(t, database, api.Bm25CountsFillLeaseForTest, "BM25 counts lease test")
+	holder, releaseHolder := holdSearchFillLease(t, database, apiMoveSearch.Bm25CountsFillLeaseForTest, "BM25 counts lease test")
 	fillCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	returned := make(chan struct{})
 	const retry = 2 * time.Second
 	go func() {
 		defer close(returned)
-		api.RunBM25CountsFillOnForTest(fillCtx, fake, database, leases, nil, retry)
+		apiMoveSearch.RunBM25CountsFillOnForTest(fillCtx, fake, database, leases, nil, retry)
 	}()
 	armed := fake.AwaitArmed(t, "count fill retry after held lease", 1)
 	if wait := armed[0].Sub(fake.Now()); wait < retry || wait > retry+retry/10 {
@@ -248,14 +249,14 @@ func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
 		searchItemsSQL(`update search_items_bm25_terms_fill set kind = '', id = '', done = true, completed_at = now()`),
 	})
 	leases := apitest.SweepLeases(t, database)
-	holder, releaseHolder := holdSearchFillLease(t, database, api.Bm25CountsFillLeaseForTest, "BM25 counts done test")
+	holder, releaseHolder := holdSearchFillLease(t, database, apiMoveSearch.Bm25CountsFillLeaseForTest, "BM25 counts done test")
 	fake := clocktest.New(fillClockStart)
 	fillCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		api.RunBM25CountsFillOnForTest(fillCtx, fake, database, leases, nil, 0)
+		apiMoveSearch.RunBM25CountsFillOnForTest(fillCtx, fake, database, leases, nil, 0)
 	}()
 	testwait.Receive(t, "the finished count fill to return without trying for the lease", returned)
 	if armed := fake.Armed(); len(armed) != 0 {
@@ -267,7 +268,7 @@ func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
 	reopened := make(chan struct{})
 	go func() {
 		defer close(reopened)
-		api.RunBM25CountsFillOnForTest(fillCtx, fake, database, leases, nil, 0)
+		apiMoveSearch.RunBM25CountsFillOnForTest(fillCtx, fake, database, leases, nil, 0)
 	}()
 	fake.AwaitArmed(t, "control: the reopened count fill's wait after the held lease turned it away", 1)
 	cancel()
@@ -325,7 +326,7 @@ func TestBM25CountFillStopsWhenItsRecordIsGone(t *testing.T) {
 			returned := make(chan struct{})
 			go func() {
 				defer close(returned)
-				api.RunBM25CountsFillOnForTest(fillCtx, fake, database, leases, nil, 0)
+				apiMoveSearch.RunBM25CountsFillOnForTest(fillCtx, fake, database, leases, nil, 0)
 			}()
 			stopped := testwait.Until(t, "the count fill to return, or to arm its wait before another try (whether it returned)", func() (bool, bool) {
 				select {
@@ -398,7 +399,7 @@ func TestTheSearchWordCountsLoopWaitsOnAnEmptyListAndFillsALaterRelist(t *testin
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		api.RunSearchWordCountsFillOnForTest(walkCtx, fake, database, leases, 0)
+		apiMoveSearch.RunSearchWordCountsFillOnForTest(walkCtx, fake, database, leases, 0)
 	}()
 	defer func() {
 		stopWalk()
@@ -474,14 +475,14 @@ func TestASearchWordCountsWalkASiblingHoldsGoesOnFromItsCursorOnceTheLeaseIsFree
 	requireCounts("before the walk", true, committed)
 
 	leases := apitest.SweepLeases(t, database)
-	holder, releaseHolder := holdSearchFillLease(t, database, api.SearchWordCountsFillLeaseForTest, "search word counts lease test")
+	holder, releaseHolder := holdSearchFillLease(t, database, apiMoveSearch.SearchWordCountsFillLeaseForTest, "search word counts lease test")
 	fake := clocktest.New(fillClockStart)
 	walkCtx, stopWalk := context.WithCancel(ctx)
 	returned := make(chan struct{})
 	const interval = 2 * time.Second
 	go func() {
 		defer close(returned)
-		api.RunSearchWordCountsFillOnForTest(walkCtx, fake, database, leases, interval)
+		apiMoveSearch.RunSearchWordCountsFillOnForTest(walkCtx, fake, database, leases, interval)
 	}()
 	defer func() {
 		stopWalk()

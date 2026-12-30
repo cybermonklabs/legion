@@ -29,7 +29,7 @@ paths:
   - packages/envoy/cmd/dispatch/settings_meaning_vectors.go
   - packages/envoy/cmd/dispatch/settings_search_test.go
   - packages/envoy/cmd/dispatch/settings_meaning_vectors_test.go
-  - packages/envoy/internal/dispatch/api/search.go
+  - packages/envoy/internal/dispatch/api/search/search.go
   - packages/envoy/internal/dispatch/api/deps_search.go
   - packages/envoy/internal/dispatch/api/core/deps_search.go
   - packages/envoy/internal/dispatch/api/server_search_state.go

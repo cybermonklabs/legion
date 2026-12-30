@@ -87,7 +87,7 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 	for _, decl := range f.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
-			if d.Name.IsExported() || brokerDocs || (path == "packages/envoy/internal/dispatch/api/inbox_read.go" && d.Name.Name == "markInboxReadThreads") {
+			if d.Name.IsExported() || brokerDocs || (path == "packages/envoy/internal/dispatch/api/inbox/inbox_read.go" && d.Name.Name == "markInboxReadThreads") {
 				keep[d.Doc] = true
 			}
 			if brokerDocs && d.Name.Name == "routes" {

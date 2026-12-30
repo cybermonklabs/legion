@@ -16,10 +16,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -249,7 +249,7 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 		}
 		written := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/constraints", body, "alice")
 		apitest.WantStatus(t, "write a constraint", written, http.StatusCreated)
-		return apitest.DecodeBody[api.ConstraintReadForTest](t, written).Address
+		return apitest.DecodeBody[issues.ConstraintReadForTest](t, written).Address
 	}
 	takes("a constraint every reader sees", constraint(rig.issue, nil))
 	needs("a constraint its author alone sees", constraint(rig.issue, map[string]any{"visibility": graphstore.VisibilityAuthor}))
