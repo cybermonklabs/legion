@@ -31,7 +31,7 @@ func (on SessionCopyForm) Place(project, session string, public bool) (SessionCo
 // (listenerwire.SendRequest), which has the listener store the copy where Place does. It is empty for
 // every copy that stays on the session's agent subject.
 func (on SessionCopyForm) SendProject(project string, public bool) string {
-	if !bool(on) || !public {
+	if !bool(on) {
 		return ""
 	}
 	return project
