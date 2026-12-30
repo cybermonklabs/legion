@@ -18,8 +18,9 @@ body: |-
   read keeps its failed answer. Facts the database never holds come from the
   close's request answers. A refusal is confirmed against what its live read
   observed, including each check's reason. The confirming
-  transaction takes the delivery evidence lock exclusively, so writers that take
-  it shared cannot change those inputs between its reads. A status change checks
+  transaction reads each containing-merge answer once more at its end, and the
+  verified POST /close then reads its blockers again, so a write that lands
+  between its reads makes it read again or names the blocker. A status change checks
   authority before any write-time reread or settlement, counts stored ancestry
   holds as shared facts, confirms members it had not read before the first write,
   and carries each issue's stale-window count across confirmations. The close keys

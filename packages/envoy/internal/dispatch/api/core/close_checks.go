@@ -495,6 +495,11 @@ func (s *Server) prepareCloseRun(ctx context.Context, q Queryer, key string, rea
 		if !view.snapshot.Found {
 			return nil
 		}
+		for at, answer := range view.containing {
+			if _, held := read.copies.containing[at]; !held {
+				keepAnswer(&read.copies.containing, at, answer.merges)
+			}
+		}
 		for {
 			var misses, fills closeMisses
 			remote := read.remote(ctx)
@@ -724,6 +729,11 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key strin
 	if read.run != nil && read.Inputs.artifact != "" {
 		if err := s.decideCloseAgain(ctx, key, read, view); err != nil {
 			return false, err
+		}
+	}
+	for at := range view.containing {
+		if _, held := read.copies.containing[at]; !held {
+			return false, ErrStaleCloseChecks
 		}
 	}
 	if err := ConfirmContainingMerges(ctx, q, read.copies.containing); err != nil {

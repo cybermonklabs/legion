@@ -437,13 +437,13 @@ func (s *Server) captureCloseView(ctx context.Context, q Queryer, key string, re
 	if !view.snapshot.Found {
 		return view, nil
 	}
-	if err := s.captureLockedInputs(ctx, q, read, keys, view); err != nil {
+	if err := s.readContainingMerges(ctx, q, read, keys, view); err != nil {
 		return nil, err
 	}
 	return view, nil
 }
 
-func (s *Server) captureLockedInputs(ctx context.Context, q Queryer, read *CloseCheckRead, keys closeKeySet, view *closeView) error {
+func (s *Server) readContainingMerges(ctx context.Context, q Queryer, read *CloseCheckRead, keys closeKeySet, view *closeView) error {
 	containing := maps.Clone(keys.containing)
 	for at := range read.copies.containing {
 		addKey(&containing, at)

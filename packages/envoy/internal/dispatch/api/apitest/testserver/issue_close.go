@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -31,6 +32,11 @@ type VerifiedCloseRig struct {
 
 func NewCloseRig(t *testing.T, project string, routes ...apitest.GitHubRoute) VerifiedCloseRig {
 	t.Helper()
+	return NewTracedCloseRig(t, project, nil, routes...)
+}
+
+func NewTracedCloseRig(t *testing.T, project string, tracer pgx.QueryTracer, routes ...apitest.GitHubRoute) VerifiedCloseRig {
+	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
 	options, github := ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
 		if base == "main" && head == apitest.MergeCommit {
@@ -38,7 +44,7 @@ func NewCloseRig(t *testing.T, project string, routes ...apitest.GitHubRoute) Ve
 		}
 		return http.StatusOK, "diverged"
 	}, routes...)
-	options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
+	options.BrokerTokens, options.Tracer = apitest.StubBrokerTokens(t, broker), tracer
 	handler, database, _, served := NewRegisteredTestServer(t, options)
 	tour := &RouteTour{Handler: handler, Database: database, Served: served, BrokerTokens: broker}
 	issue := IssueInRepository(t, handler, project, apitest.CloseRepo, "A verified close")

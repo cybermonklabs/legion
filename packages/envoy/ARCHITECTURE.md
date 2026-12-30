@@ -362,7 +362,12 @@ The three share one module, which pins their dependency versions, and one image;
   One database statement captures the stored and proposed facts, the walked landings' branch memberships, each repository's candidate merges and the stored rows saying one holds another, the Verification document with the approval that selects which version's checks every close reads, its version, results, retractions and supersessions, the current deploys of each repository a check reads, and the stored CI each view reads: the CI record of each of its heads, CI maps, former heads, fallback supersession marks and the serving mode.
   The live read and the captured view decide containment with one rule over those rows.
   A child's containing merges are read after that statement in the same transaction, and their values join the view.
-  Each committing checked close takes the delivery-evidence advisory lock exclusively before its owner locks and its confirming reads, so evidence writers, which take it shared first, cannot change workflow attempts, finalization or containing merges between those reads.
+  The confirming transaction does not exclude delivery evidence writers: an append to the issue or its parent waits on the owner locks that it holds, but another pull request's head write or the move of a parent's row can land between its reads.
+  So it ends by reading once more each containing-merge answer that the decisions before it read, an empty one included.
+  A changed answer, or a containing-merge question that no read before the transaction answered, makes the attempt stale.
+  The verified `POST /close` reads its blockers twice.
+  The read before the transaction refuses a pull request that was open at a passing head while the checks were read and then merged at another head, which the last read no longer shows as open.
+  The read after the confirmation refuses a delivery that a write took away meanwhile; its blockers answer the request even where the confirmation is stale, except those that rest on the stale checks.
   The confirming transaction remains READ COMMITTED; it calls the workflow store's one containing-merge reader rather than copying that reader into the snapshot SQL.
 
 - The decision over a captured view holds no server, database reader or request: it reads the view and a value of the close attempt's request-only answers, and a fact the view lacks is a miss.

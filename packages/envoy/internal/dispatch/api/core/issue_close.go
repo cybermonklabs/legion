@@ -269,6 +269,7 @@ type CloseBlock struct {
 	count         int
 	reason        string
 	reasonDetails []closeReasonDetail
+	ofChecks      bool
 }
 
 func (block CloseBlock) Blocker() IssueCloseBlocker {
@@ -346,7 +347,7 @@ func CloseBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 				before.Key, strings.Join(unprotected, ", "))
 		}
 	case len(checks) == 0:
-		deliveryBlock = &CloseBlock{code: apicode.CloseDeliveryMissing,
+		deliveryBlock = &CloseBlock{code: apicode.CloseDeliveryMissing, ofChecks: true,
 			reason: fmt.Sprintf("%s stays open: no pull request of it merged into its repository's default branch with a merge commit, "+
 				"and it has no Verification check that can deliver document-only work.", before.Key)}
 	}
@@ -371,11 +372,11 @@ func CloseBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 	failed, pending := closeCheckVerdicts(checks)
 	closeProductionChecks(workflow, &failed, &pending)
 	if len(failed.keys) > 0 {
-		blocks = append(blocks, CloseBlock{code: apicode.CloseCheckFailed, keys: failed.keys, count: len(failed.keys),
+		blocks = append(blocks, CloseBlock{code: apicode.CloseCheckFailed, keys: failed.keys, count: len(failed.keys), ofChecks: true,
 			reason: fmt.Sprintf("%s stays open: its checks %s stand failed.", before.Key, strings.Join(failed.named, ", "))})
 	}
 	if len(pending.keys) > 0 {
-		blocks = append(blocks, CloseBlock{code: apicode.CloseCheckPending, keys: pending.keys, count: len(pending.keys),
+		blocks = append(blocks, CloseBlock{code: apicode.CloseCheckPending, keys: pending.keys, count: len(pending.keys), ofChecks: true,
 			reason: fmt.Sprintf("%s stays open: its checks %s have no standing pass.", before.Key, strings.Join(pending.named, ", "))})
 	}
 	lateResults, err := RetainedCheckDefectIDs(ctx, q, before.Key, nil, false)
@@ -919,38 +920,47 @@ func (s *Server) verifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue mode
 	if read == nil {
 		return nil, ErrStaleCloseChecks
 	}
-	inputs, _, err := s.ReadCloseCheckInputs(ctx, q, issue.Key, true)
+	stale := s.confirmVerifiedCloseRead(ctx, q, issue.Key, read)
+	if stale != nil && !errors.Is(stale, ErrStaleCloseChecks) {
+		return nil, stale
+	}
+	blockers, err := CloseBlockers(ctx, q, issue, read.Checks, sees, inclusions)
 	if err != nil {
 		return nil, err
 	}
-	if !read.Close.Inputs.Equal(inputs) {
+	if stale != nil {
+		blockers = slices.DeleteFunc(blockers, func(block CloseBlock) bool { return block.ofChecks })
+	}
+	switch {
+	case len(blockers) > 0:
+		return blockers, nil
+	case read.mainRefused:
 		return nil, ErrStaleCloseChecks
 	}
-	if err := read.ConfirmDeploys(ctx, q); err != nil {
-		return nil, err
-	}
-	if read.mainRefused {
-		if err := s.ConfirmStoredBranches(ctx, q, issue.Key, read.Branches); err != nil {
-			return nil, err
+	return nil, stale
+}
+
+func (s *Server) confirmVerifiedCloseRead(ctx context.Context, q pgx.Tx, key string, read *VerifiedCloseCheckRead) error {
+	if !read.mainRefused {
+		if _, err := s.ConfirmCloseCheckRead(ctx, q, key, read.Close); err != nil && !errors.Is(err, read.Close.Refusal) {
+			return err
 		}
+		return read.ConfirmDeploys(ctx, q)
 	}
-	if err := ConfirmContainingMerges(ctx, q, read.Containing); err != nil {
-		return nil, err
+	inputs, _, err := s.ReadCloseCheckInputs(ctx, q, key, true)
+	if err != nil {
+		return err
 	}
-	blockers, err := CloseBlockers(ctx, q, issue, read.Checks, sees, inclusions)
-	if err != nil || len(blockers) > 0 {
-		return blockers, err
-	}
-	if read.mainRefused {
-		return nil, ErrStaleCloseChecks
-	}
-	if _, err := s.ConfirmCloseCheckRead(ctx, q, issue.Key, read.Close); err != nil && !errors.Is(err, read.Close.Refusal) {
-		return nil, err
+	if !read.Close.Inputs.Equal(inputs) {
+		return ErrStaleCloseChecks
 	}
 	if err := read.ConfirmDeploys(ctx, q); err != nil {
-		return nil, err
+		return err
 	}
-	return nil, nil
+	if err := s.ConfirmStoredBranches(ctx, q, key, read.Branches); err != nil {
+		return err
+	}
+	return ConfirmContainingMerges(ctx, q, read.Containing)
 }
 
 func (s *Server) ConfirmStoredBranches(ctx context.Context, q Queryer, _ string, read map[delivery.CloseBranchQuery]delivery.BranchAnswer) error {

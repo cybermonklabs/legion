@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -1431,9 +1432,19 @@ func TestAVerifiedCloseWaitsForTheProductionCheckOfEachMerge(t *testing.T) {
 	})
 }
 
-func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testing.T) {
-	t.Parallel()
-	child := testserver.NewCloseRig(t, "VCLCJ")
+const (
+	containedIntermediatePull = 70
+	containedTerminalPull     = 72
+)
+
+type containedClose struct {
+	testserver.VerifiedCloseRig
+	parent, terminalIssue, commit string
+}
+
+func newContainedClose(t *testing.T, project string, tracer pgx.QueryTracer) containedClose {
+	t.Helper()
+	child := testserver.NewTracedCloseRig(t, project, tracer)
 	parent := child
 	parent.Issue = apitest.IssueOfProject(t, child.Handler, child.Project, "The parent delivering the child's work", apitest.CloseDocumentCheck)
 	terminalIssue := apitest.IssueOfProject(t, child.Handler, child.Project, "The issue owning the protected pull", apitest.CloseDocumentCheck)
@@ -1457,40 +1468,58 @@ func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testin
 	apitest.SeedExec(t, child.Database, "record the child's exact repository placement", `update workflow_run_launches
 		set placement = $3 where issue_key = $1 and run_id = $2 and launch = 1`, child.Issue, childAttempt,
 		report.Placement{Repository: apitest.CloseRepo, Revision: childCommit})
-	const intermediatePull, terminalPull = 70, 72
 	deliveryAttempt := uuid.NewString()
-	parent.SeedAttempt(t, "deliver", deliveryAttempt, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":%d}`, apitest.CloseRepo, intermediatePull))
+	parent.SeedAttempt(t, "deliver", deliveryAttempt, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":%d}`, apitest.CloseRepo, containedIntermediatePull))
 	input := report.TaskDependencyResult{Issue: child.Issue, TaskKey: "default/work", Attempt: childAttempt, Repository: apitest.CloseRepo, Revision: childCommit}
 	apitest.SeedExec(t, child.Database, "bind the parent's delivery to the accepted child revision", `update workflow_task_attempts
 		set task = jsonb_set(task, '{dependency_inputs}', $3::jsonb) where issue_key = $1 and id = $2`,
 		parent.Issue, deliveryAttempt, []report.TaskDependencyResult{input})
+	return containedClose{VerifiedCloseRig: child, parent: parent.Issue, terminalIssue: terminalIssue, commit: childCommit}
+}
 
-	observe := func(issue string, number int, head, merge string) {
-		t.Helper()
-		at := time.Now().UTC()
-		pull := delivery.PullRequestHead{Repo: apitest.CloseRepo, Number: number, HeadSHA: head, HeadRef: "legion/" + issue,
-			BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
-			VerifiedHeadRepository: apitest.CloseRepo, EventAt: &at, CheckedAt: &at}
-		if merge != "" {
-			pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &at
-		}
-		if err := delivery.UpsertPullRequestHead(t.Context(), child.Database.Pool, api.ServerDepsForTest(child.Served).Events, apitest.WithTestPullIDs(pull)); err != nil {
-			t.Fatalf("record %s#%d for %s: %v", apitest.CloseRepo, number, issue, err)
-		}
+func (c containedClose) store(ctx context.Context, issue string, number int, head, merge string) error {
+	at := time.Now().UTC()
+	pull := delivery.PullRequestHead{Repo: apitest.CloseRepo, Number: number, HeadSHA: head, HeadRef: "legion/" + issue,
+		BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+		VerifiedHeadRepository: apitest.CloseRepo, EventAt: &at, CheckedAt: &at}
+	if merge != "" {
+		pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &at
 	}
-	observe(terminalIssue, terminalPull, apitest.IntegrationCommit, "")
-	observe(parent.Issue, intermediatePull, apitest.HeadCommit, apitest.IntegrationCommit)
-	check := "dispatch://" + child.Issue + "/artifact/verification-md#b-d1"
-	testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.IntegrationCommit)
+	return delivery.UpsertPullRequestHead(ctx, c.Database.Pool, api.ServerDepsForTest(c.Served).Events, apitest.WithTestPullIDs(pull))
+}
+
+func (c containedClose) observe(t *testing.T, issue string, number int, head, merge string) {
+	t.Helper()
+	if err := c.store(t.Context(), issue, number, head, merge); err != nil {
+		t.Fatalf("record %s#%d for %s: %v", apitest.CloseRepo, number, issue, err)
+	}
+}
+
+func (c containedClose) holds(t *testing.T, commit string, held ...string) {
+	t.Helper()
+	apitest.SeedExec(t, c.Database, "the commits that "+commit+" holds", `insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
+		select $1, $2, sha, true, now() from unnest($3::text[]) held(sha)`, apitest.CloseRepo, commit, held)
+}
+
+func (c containedClose) pass(t *testing.T, commit string) {
+	t.Helper()
+	testserver.RecordAfterMerge(t, c.Handler, c.Issue, "dispatch://"+c.Issue+"/artifact/verification-md#b-d1", "tester", "pass", commit)
+}
+
+func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testing.T) {
+	t.Parallel()
+	child := newContainedClose(t, "VCLCJ", nil)
+	child.observe(t, child.terminalIssue, containedTerminalPull, apitest.IntegrationCommit, "")
+	child.observe(t, child.parent, containedIntermediatePull, apitest.HeadCommit, apitest.IntegrationCommit)
+	child.pass(t, apitest.IntegrationCommit)
 	testserver.WantCloseRefused(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), apicode.CloseCheckPending, "d1")
 
-	observe(terminalIssue, terminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
-	apitest.SeedExec(t, child.Database, "the protected merge contains the child's exact accepted commit", `insert into commit_holds
-		(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, apitest.CloseRepo, apitest.MergeCommit, childCommit)
+	child.observe(t, child.terminalIssue, containedTerminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
+	child.holds(t, apitest.MergeCommit, child.commit)
 	apitest.WantBases(t, "the child's check uses the terminal pull's protected merge", apitest.ReadAfterMerge(t, child.Handler, child.Issue)["d1"],
 		apitest.BranchBasis("main", apitest.MergeCommit))
 	testserver.WantCloseRefused(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), apicode.CloseCheckPending, "d1")
-	testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.MergeCommit)
+	child.pass(t, apitest.MergeCommit)
 	request := uuid.NewString()
 	testserver.WantClosed(t, child.Close(t, child.Daemon, request, child.Revision(t)), core.CloseOutcomeClosedForTest)
 	if mark := child.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request {

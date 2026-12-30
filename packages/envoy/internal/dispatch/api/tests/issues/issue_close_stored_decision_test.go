@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -373,37 +374,43 @@ func newParentedDocumentCloseRig(t *testing.T, project string) (testserver.Verif
 	return rig, parent
 }
 
-func waitsOnACloseLock(t testing.TB, rig testserver.VerifiedCloseRig) bool {
+func waitsOnALock(t testing.TB, rig testserver.VerifiedCloseRig, queries ...string) bool {
 	var waiting bool
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
 		select exists (select from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock'
-			  and (query like '%dispatch-delivery-evidence-deployment%' or query like '%dispatch-issue-dependencies%'
-			       or query like '%owner_lock(%'))
-	`).Scan(&waiting); err != nil {
+			where datname = current_database() and wait_event_type = 'Lock' and query like any($1::text[]))
+	`, queries).Scan(&waiting); err != nil {
 		t.Errorf("read the lock waits of the close's database: %v", err)
 	}
 	return waiting
 }
 
+func writeBesideAClose(t *testing.T, rig testserver.VerifiedCloseRig, write func(context.Context) error, locks ...string) (written chan error, waited bool) {
+	t.Helper()
+	written = make(chan error, 1)
+	go func() { written <- write(context.WithoutCancel(t.Context())) }()
+	waited = testwait.Until(t, "the write to land or to wait on a lock of the close", func() (bool, bool) {
+		select {
+		case err := <-written:
+			written <- err
+			return false, true
+		default:
+		}
+		return true, waitsOnALock(t, rig, locks...)
+	})
+	return written, waited
+}
+
 func writeDuringTheConfirmation(t *testing.T, rig testserver.VerifiedCloseRig, write func(context.Context) error) (*httptest.ResponseRecorder, bool) {
 	t.Helper()
-	written := make(chan error, 1)
+	var written chan error
 	var started, waited atomic.Bool
 	(*api.ServerCloseConfirmingForTest(rig.Served)) = func(context.Context, string) func() {
-		if started.Swap(true) {
-			return nil
+		if !started.Swap(true) {
+			var waits bool
+			written, waits = writeBesideAClose(t, rig, write, "%dispatch-issue-dependencies%", "%owner_lock(%")
+			waited.Store(waits)
 		}
-		go func() { written <- write(context.WithoutCancel(t.Context())) }()
-		waited.Store(testwait.Until(t, "the write to land or to wait on a lock of the close", func() (bool, bool) {
-			select {
-			case err := <-written:
-				written <- err
-				return false, true
-			default:
-			}
-			return true, waitsOnACloseLock(t, rig)
-		}))
 		return nil
 	}
 	response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
@@ -419,10 +426,8 @@ func writeDuringTheConfirmation(t *testing.T, rig testserver.VerifiedCloseRig, w
 func TestTheWritersOfWhatACloseConfirmsWaitUntilItCommits(t *testing.T) {
 	t.Parallel()
 	const (
-		parentHead  = "7171717171717171717171717171717171717171"
-		parentMerge = "7272727272727272727272727272727272727272"
-		joinerMerge = "7373737373737373737373737373737373737373"
-		finalMerge  = "7474747474747474747474747474747474747474"
+		parentHead = "7171717171717171717171717171717171717171"
+		finalMerge = "7474747474747474747474747474747474747474"
 	)
 	headWrite := func(rig testserver.VerifiedCloseRig, head delivery.PullRequestHead) func(context.Context) error {
 		head.PullRepositoryID, head.PullRequestID = apitest.TestPullIDs(head.Repo, head.Number)
@@ -431,19 +436,6 @@ func TestTheWritersOfWhatACloseConfirmsWaitUntilItCommits(t *testing.T) {
 			return delivery.UpsertPullRequestHead(ctx, rig.Database.Pool, (*api.ServerDepsForTest(rig.Served)).Events, head)
 		}
 	}
-	t.Run("joiner", func(t *testing.T) {
-		t.Parallel()
-		rig, parent := newParentedDocumentCloseRig(t, "VCWA")
-		apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 71, parentHead, parent, "main", parentMerge)
-		response, waited := writeDuringTheConfirmation(t, rig, headWrite(rig, delivery.PullRequestHead{
-			Repo: apitest.CloseRepo, Number: 72, HeadSHA: parentMerge, HeadRef: "release", BaseRef: "main",
-			State: "merged", MergeCommitSHA: joinerMerge, AttributionSource: "none",
-		}))
-		testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
-		if !waited {
-			t.Error("the head write of a pull request that merged through the parent's merge landed between the close's reads")
-		}
-	})
 	t.Run("finalization", func(t *testing.T) {
 		t.Parallel()
 		rig, parent := newParentedDocumentCloseRig(t, "VCWB")
@@ -483,4 +475,220 @@ func TestTheWritersOfWhatACloseConfirmsWaitUntilItCommits(t *testing.T) {
 			t.Errorf("the cancellation of the closing issue's task (answered %d) landed between the close's reads", cancelled.Load())
 		}
 	})
+}
+
+type statementHook struct {
+	text  string
+	until atomic.Int64
+	then  func()
+	fired atomic.Bool
+}
+
+type statementHooks []*statementHook
+
+func (hooks statementHooks) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	for _, hook := range hooks {
+		if hook.until.Load() > 0 && strings.Contains(data.SQL, hook.text) && hook.until.Add(-1) == 0 {
+			hook.then()
+			hook.fired.Store(true)
+		}
+	}
+	return ctx
+}
+
+func (statementHooks) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+const (
+	closeFactsStatement  = "close_candidates as ("
+	containingStatement  = "select coalesce(parent_key, '') from issues where key = $1"
+	containedJoinerPull  = 73
+	containedJoinerMerge = "7373737373737373737373737373737373737373"
+	containedOwnMerge    = "7575757575757575757575757575757575757575"
+	containedLaterCommit = "7676767676767676767676767676767676767676"
+)
+
+func newPassingContainedClose(t *testing.T, terminalMerge string, hooks ...*statementHook) containedClose {
+	t.Helper()
+	child := newContainedClose(t, "VCCM", statementHooks(hooks))
+	child.observe(t, child.terminalIssue, containedTerminalPull, apitest.IntegrationCommit, terminalMerge)
+	child.observe(t, child.parent, containedIntermediatePull, apitest.HeadCommit, apitest.IntegrationCommit)
+	child.holds(t, apitest.MergeCommit, child.commit)
+	child.holds(t, containedJoinerMerge, child.commit)
+	child.holds(t, containedLaterCommit, apitest.MergeCommit, containedJoinerMerge, containedOwnMerge)
+	for _, commit := range []string{containedJoinerMerge, containedOwnMerge, containedLaterCommit} {
+		apitest.WriteBranchAnswer(t, child.Database, apitest.CloseRepo, "main", commit, true)
+	}
+	child.pass(t, containedLaterCommit)
+	return child
+}
+
+func (c containedClose) confirmations(t *testing.T, first func() (after func())) *atomic.Int64 {
+	t.Helper()
+	var confirmations atomic.Int64
+	(*api.ServerCloseConfirmingForTest(c.Served)) = func(context.Context, string) func() {
+		if confirmations.Add(1) != 1 {
+			return nil
+		}
+		return first()
+	}
+	return &confirmations
+}
+
+func (c containedClose) lands(t *testing.T, write func(context.Context) error) (then func(), landed *atomic.Bool) {
+	t.Helper()
+	landed = &atomic.Bool{}
+	return func() {
+		written, waited := writeBesideAClose(t, c.VerifiedCloseRig, write, "%")
+		if waited {
+			t.Error("the write waits for the close")
+			return
+		}
+		if err := testwait.Receive(t, "the write beside the close", written); err != nil {
+			t.Errorf("the write beside the close: %v", err)
+			return
+		}
+		landed.Store(true)
+	}, landed
+}
+
+func TestACloseReadsItsContainingMergesLast(t *testing.T) {
+	t.Parallel()
+	const fork = "acme/fork"
+	for _, tc := range []struct {
+		name          string
+		terminalMerge string
+		store         func(*testing.T, containedClose)
+		write         func(context.Context, containedClose) error
+		before, after bool
+	}{
+		{name: "the parent's joined work merges", after: true, write: func(ctx context.Context, child containedClose) error {
+			return child.store(ctx, child.terminalIssue, containedTerminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
+		}},
+		{name: "a joiner merges the parent's merge", terminalMerge: apitest.MergeCommit, before: true, after: true, write: func(ctx context.Context, child containedClose) error {
+			return child.store(ctx, child.terminalIssue, containedJoinerPull, apitest.MergeCommit, containedJoinerMerge)
+		}},
+		{name: "a joiner's row moves from the fork to the parent", terminalMerge: apitest.MergeCommit, before: true, store: func(t *testing.T, child containedClose) {
+			child.observe(t, child.terminalIssue, containedJoinerPull, apitest.MergeCommit, containedJoinerMerge)
+			apitest.SeedExec(t, child.Database, "keep the joiner's row and its finalization under the fork", `with kept as (
+				update pull_request_heads set repo = $3 where repo = $1 and number = $2 returning number)
+				update events set payload = jsonb_set(payload, '{repository}', to_jsonb($3::text))
+				from kept where type = 'pull_request.finalized' and payload->>'repository' = $1 and (payload->>'number')::int = kept.number`,
+				apitest.CloseRepo, containedJoinerPull, fork)
+		}, write: func(ctx context.Context, child containedClose) error {
+			_, err := child.Database.Pool.Exec(ctx, `update pull_request_heads set repo = $3, read_via = $1 where repo = $1 and number = $2`,
+				fork, containedJoinerPull, apitest.CloseRepo)
+			return err
+		}},
+	} {
+		for _, verified := range []bool{true, false} {
+			for _, late := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, verified %t, after the last read %t", tc.name, verified, late), func(t *testing.T) {
+					t.Parallel()
+					between := &statementHook{text: containingStatement}
+					child := newPassingContainedClose(t, tc.terminalMerge, between)
+					if tc.store != nil {
+						tc.store(t, child)
+					}
+					write, landed := child.lands(t, func(ctx context.Context) error { return tc.write(ctx, child) })
+					confirmations := child.confirmations(t, func() func() {
+						if late {
+							return write
+						}
+						between.then = write
+						between.until.Store(2)
+						return nil
+					})
+					var response *httptest.ResponseRecorder
+					if verified {
+						response = child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t))
+					} else {
+						response = closeCheckPatch(t, child.Handler, child.Issue, "done")
+					}
+					if !landed.Load() {
+						t.Fatalf("the close answered %d %s before the write", response.Code, response.Body.String())
+					}
+					closes, want := tc.after, int64(2)
+					if late {
+						closes, want = tc.before, 1
+					}
+					switch {
+					case closes:
+						apitest.WantStatus(t, "close the child", response, http.StatusOK)
+					case verified:
+						testserver.WantCloseRefused(t, response, apicode.CloseCheckPending, "d1")
+					default:
+						apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, "d1")
+					}
+					if got := confirmations.Load(); got != want {
+						t.Errorf("the close confirmed %d reads, want %d", got, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestACloseComparesTheContainingMergesItsStoredRunRead(t *testing.T) {
+	t.Parallel()
+	for _, moves := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a joiner merges after the close's one statement %t", moves), func(t *testing.T) {
+			t.Parallel()
+			run, statement := &statementHook{text: closeFactsStatement}, &statementHook{text: containingStatement}
+			child := newPassingContainedClose(t, apitest.MergeCommit, run, statement)
+			const ownPull = 71
+			apitest.WriteKnownMergeOnBase(t, child.Database, apitest.CloseRepo, ownPull, apitest.NewHeadCommit, child.Issue, "main", containedOwnMerge)
+			run.then = func() {
+				apitest.SeedExec(t, child.Database, "the child's own merge leaves storage after the live read",
+					`delete from pull_request_heads where repo = $1 and number = $2`, apitest.CloseRepo, ownPull)
+			}
+			joined, landed := child.lands(t, func(ctx context.Context) error {
+				return child.store(ctx, child.terminalIssue, containedJoinerPull, apitest.MergeCommit, containedJoinerMerge)
+			})
+			statement.then = joined
+			confirmations := child.confirmations(t, func() func() {
+				if moves {
+					statement.until.Store(1)
+				}
+				return nil
+			})
+			run.until.Store(2)
+			apitest.WantStatus(t, "close the child", closeCheckPatch(t, child.Handler, child.Issue, "done"), http.StatusOK)
+			if !run.fired.Load() || landed.Load() != moves {
+				t.Fatalf("the own merge left %t and the joiner merged %t, want true and %t", run.fired.Load(), landed.Load(), moves)
+			}
+			want := int64(1)
+			if moves {
+				want = 2
+			}
+			if got := confirmations.Load(); got != want {
+				t.Errorf("the close confirmed %d reads, want %d", got, want)
+			}
+		})
+	}
+}
+
+func TestAVerifiedCloseReadsItsBlockersLast(t *testing.T) {
+	t.Parallel()
+	const number = 70
+	rig := newDocumentCloseRig(t, "VCBL")
+	apitest.WantStatus(t, "select the delivering task", rig.PutPlan(t, uuid.NewString(), map[string]any{
+		"tasks": []any{apitest.CloseTask("work", map[string]any{"merges": true})},
+	}), http.StatusOK)
+	rig.SeedAttempt(t, "work", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":%d}`, apitest.CloseRepo, number))
+	rig.ProtectedMerge(t, number)
+	rig.Record(t, "d1", "pass", apitest.MergeCommit)
+	var confirmations atomic.Int64
+	(*api.ServerCloseConfirmingForTest(rig.Served)) = func(context.Context, string) func() {
+		if confirmations.Add(1) != 1 {
+			return nil
+		}
+		return func() {
+			apitest.SeedExec(t, rig.Database, "the delivery's pull request leaves the default branch",
+				`update pull_request_heads set base_ref = 'release' where repo = $1 and number = $2`, apitest.CloseRepo, number)
+		}
+	}
+	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing, "work")
+	if got := confirmations.Load(); got != 1 {
+		t.Errorf("the close confirmed %d reads before it named the blocker, want 1", got)
+	}
 }
