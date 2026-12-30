@@ -110,6 +110,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
+  The merge bot's lists of a pull request's `ci` runs are the exception: Postgres keeps their bytes (`merge_bot_own_ci_lists`), and a new process sends the `ETag` of those bytes (`githubapp.KeptPage`).
   A kept answer belongs to one scope (an App, an installation or a person), one `Accept` header and one URL, and is served only after GitHub answered 304 to that very request.
   The listing of a directory (`githubapp.Client.Dir`) names no commit, so it is kept under its URL without the commit, and a new commit that leaves the directory as it was costs no request.
   For another commit, Dispatch sends only an `ETag` that it computed from the kept listing: that one stands for the content, while an `ETag` in a form that Dispatch does not know may stand for the first URL alone.

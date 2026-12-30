@@ -75,6 +75,9 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 	key := conditionalKey(call.scope, request.Header.Get("Accept"), cmp.Or(call.keptAs, request.URL.String()))
 	sent := request
 	held, conditional := reads.held(key)
+	if !conditional && call.kept != nil {
+		held, conditional = reads.bring(key, call.kept.Held(request.Context()))
+	}
 	computed := conditional && held.hashed
 	if computed {
 		held.etag = gitHubETag(request.Header, held.body)
@@ -134,6 +137,14 @@ func (r *ConditionalReads) held(key string) (keptAnswer, bool) {
 		r.note(false)
 	}
 	return answer, decoded
+}
+
+func (r *ConditionalReads) bring(key string, body []byte) (keptAnswer, bool) {
+	if len(body) == 0 {
+		return keptAnswer{}, false
+	}
+	r.store(key, keptAnswer{header: http.Header{}, body: body, uncompressed: true, hashed: true})
+	return r.held(key)
 }
 
 func (r *ConditionalReads) replay(key string, request *http.Request, notModified *http.Response, held keptAnswer) *http.Response {

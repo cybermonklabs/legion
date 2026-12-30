@@ -331,15 +331,30 @@ func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, ev
 	if perPage > WorkflowRunsPageSize {
 		limit = PollResponseLimit
 	}
-	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", min(perPage, MaxWorkflowRunsPage), splitAt, limit, false, before, retry, decode)
+	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", min(perPage, MaxWorkflowRunsPage), splitAt, limit, false, before, nil, retry, decode)
+}
+
+// KeptPage is a caller's own copy of the first page of a listing, for as long as the caller likes:
+// the client's memory of GitHub's answers ends with the process.
+//
+// Held gives the copy, and nil where the caller has none. The client asks for it only where its
+// memory holds no answer, and never answers with it unproven: it sends the ETag that GitHub gives
+// these bytes, and uses them only once GitHub answers 304. So a copy that is damaged or out of date
+// costs one full read, and a read that GitHub refuses fails as it does without a copy.
+//
+// Keep takes the body of a first page that GitHub sent in full, byte for byte, since one changed
+// byte gives another ETag. It gets nil where the listing has more pages than that one.
+type KeptPage struct {
+	Held func(ctx context.Context) []byte
+	Keep func(ctx context.Context, body []byte)
 }
 
 // ListWorkflowRunsAtHead lists the runs of workflow that event started at headSHA, and requires a
-// whole listing.
-func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workflow, event, headSHA string, retry PageRetry, decode ActionsPageDecode) error {
+// whole listing. kept is the caller's copy of the first page, nil for none.
+func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workflow, event, headSHA string, kept *KeptPage, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?event=" + url.QueryEscape(event) + "&head_sha=" + url.QueryEscape(headSHA)
 	what := fmt.Sprintf("%s runs of %s/%s at %s", event, owner, repo, headSHA)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, WorkflowRunsPageSize, -1, 0, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, WorkflowRunsPageSize, -1, 0, true, nil, kept, retry, decode)
 	return err
 }
 
@@ -347,7 +362,7 @@ func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workfl
 func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, runID int64, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/jobs?filter=latest", runID)
 	what := fmt.Sprintf("jobs of %s/%s run %d", owner, repo, runID)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, false, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, false, nil, nil, retry, decode)
 	return err
 }
 
@@ -355,7 +370,7 @@ func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, ru
 func (c *Client) ListWorkflowRunAttemptJobs(ctx context.Context, owner, repo string, runID int64, attempt, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs", runID, attempt)
 	what := fmt.Sprintf("jobs of %s/%s run %d attempt %d", owner, repo, runID, attempt)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, nil, nil, retry, decode)
 	return err
 }
 
@@ -368,7 +383,7 @@ func (c *Client) ListWorkflowRunArtifacts(ctx context.Context, owner, repo strin
 		path += "?name=" + url.QueryEscape(name)
 		what += fmt.Sprintf(" named %q", name)
 	}
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, nil, nil, retry, decode)
 	return err
 }
 
@@ -378,7 +393,7 @@ type ActionsPageStatusError struct{ *StatusError }
 
 func (e *ActionsPageStatusError) Unwrap() error { return e.StatusError }
 
-func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what string, perPage, splitAt int, limit int64, whole bool, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
+func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what string, perPage, splitAt int, limit int64, whole bool, before func() error, kept *KeptPage, retry PageRetry, decode ActionsPageDecode) (int, error) {
 	if c == nil {
 		return 0, ErrNoAppKey
 	}
@@ -394,7 +409,11 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for %s (page %d): %w", what, page, err)
 		}
-		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: limit}, retry)
+		options := restOptions{scope: c.TokenScope(token), limit: limit}
+		if page == 1 {
+			options.kept = kept
+		}
+		body, status, _, response, err := c.readListPage(ctx, token, target, options, retry)
 		if err == nil && status != http.StatusOK {
 			err = &ActionsPageStatusError{&StatusError{Status: status, Body: string(body)}}
 		}
@@ -410,6 +429,12 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 		}
 		if page == 1 {
 			total = pageTotal
+			if kept != nil && !replayedPage(response) {
+				if count < total {
+					body = nil
+				}
+				kept.Keep(ctx, body)
+			}
 		}
 		listed += count
 		split := page == 1 && splitAt >= 0 && total > splitAt

@@ -72,7 +72,7 @@ func (r Reads) MainRunsAt(ctx context.Context, repo, sha string) ([]mergebot.Gro
 	if err != nil {
 		return nil, err
 	}
-	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, mainRunEvent, sha)
+	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, mainRunEvent, sha, nil)
 	if err != nil {
 		return nil, err
 	}

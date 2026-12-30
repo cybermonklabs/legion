@@ -34,6 +34,42 @@ type OwnCI struct {
 // baseRef. A read that fails answers OwnCIUnread, never an error.
 type OwnCIReader func(ctx context.Context, repo string, number int, head, baseRef string) OwnCI
 
+// OwnCIAttempt names a finished attempt of a ci.yaml run, and what the fact read from it rests on
+// beside GitHub's records of the attempt: the pull request, its head and its base branch.
+type OwnCIAttempt struct {
+	Repo, Head, BaseRef string
+	Number              int
+	Run                 int64
+	Attempt             int
+	Conclusion          string
+}
+
+// OwnCIAttemptFact is the fact read from one attempt. DraftSkipped is an attempt that ran no job,
+// which an older run decides in place of.
+type OwnCIAttemptFact struct {
+	OwnCI
+	DraftSkipped bool
+}
+
+// OwnCIRecords keeps what an OwnCIReader learned from GitHub past the end of the process.
+//
+// A fact is held under its attempt and under rule, the version of the reader's rule that made it,
+// so a reader with another rule reads the attempt again.
+//
+// A run list is the body of GitHub's answer that lists the runs at a pull request's head, byte for
+// byte. It is no fact: only GitHub's 304 to it lets a reader use it. RunList answers nil where no
+// list of that head is held, and an error where the list is damaged. KeepRunList replaces the pull
+// request's list, whatever its head was, and a nil body leaves none.
+//
+// Each write also drops the records of its kind that were read more than 14 days ago, and a run list
+// also those of pull requests that are closed.
+type OwnCIRecords interface {
+	AttemptFact(ctx context.Context, attempt OwnCIAttempt, rule int) (fact OwnCIAttemptFact, held bool, err error)
+	KeepAttemptFact(ctx context.Context, attempt OwnCIAttempt, rule int, fact OwnCIAttemptFact) error
+	RunList(ctx context.Context, repo string, number int, head string) ([]byte, error)
+	KeepRunList(ctx context.Context, repo string, number int, head string, body []byte) error
+}
+
 // LeftOutFactOwnCI is the fact a LeftOutFactNotRead names where the pull request's own ci was not
 // read, or a timeout of it could not be tied to the pull request.
 const LeftOutFactOwnCI = "own_ci"

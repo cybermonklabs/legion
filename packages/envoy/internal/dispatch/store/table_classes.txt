@@ -230,6 +230,8 @@ merge_bot_judgements server repositories
 merge_bot_merges owned repositories
 merge_bot_outcome_claims server repositories
 merge_bot_outcomes link repositories
+merge_bot_own_ci_attempts server repositories
+merge_bot_own_ci_lists server repositories
 merge_bot_pull_request_claims link repositories
 merge_bot_queue_reads owned repositories
 merge_bot_run_causes owned repositories

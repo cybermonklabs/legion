@@ -862,6 +862,22 @@ Its `base_runs` records the base run and attempt numbers used in the comparison.
 prunes that repository's reads older than **30 days** when recording a new read. The window's
 `pull_request_window_facts` stores mergeability pairs and read times.
 
+Two tables keep what the bot read from GitHub about a pull request's own `ci`, so that a server that
+starts does not pay GitHub for it again.
+`merge_bot_own_ci_attempts` holds the fact that the bot read from a finished run attempt. A pass is
+stored at once. Any other fact is stored only if its read began 10 minutes or more after the run
+ended, and an unread one never. Each row carries the version of the rule that made it
+(`mergebotgithub.OwnCIRule`); a server with another rule reads the attempt again and replaces the
+row.
+`merge_bot_own_ci_lists` holds GitHub's last list of the runs at the head, byte for byte, one row for
+each pull request. The bot still asks GitHub for the list each time and sends the `ETag` of the
+stored bytes. It uses them only after a `304`, which GitHub does not count; where GitHub fails, the
+fact is unread. A head with more than ten runs has no row.
+Each write to a table also deletes its rows read more than **14 days** ago, and a write of a list
+those of pull requests that are closed. Rows that are missing or damaged cost one read each and
+change no fact; a failed use logs a WARN, `dispatch: merge bot: the records of the pull request's own ci
+failed; GitHub is asked as without them`.
+
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 Departure/comment records preserve their reporting outcome. Stored endings and cooldown counts
 derive infrastructure retry deadlines; the current staging API does not return those deadlines.

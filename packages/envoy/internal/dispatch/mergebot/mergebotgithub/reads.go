@@ -36,6 +36,7 @@ type Reads struct {
 	clock    clock.Clock
 	attempts *completedAttempts
 	ownCI    *ownCIKept
+	records  mergebot.OwnCIRecords
 	staging  bool
 	log      *slog.Logger
 }
@@ -96,11 +97,7 @@ func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int6
 			}
 		}
 		if err != nil {
-			log := r.log
-			if log == nil {
-				log = slog.Default()
-			}
-			log.WarnContext(ctx, "dispatch: merge bot: unreadable job annotations; treating as outside cancellation",
+			r.logger().WarnContext(ctx, "dispatch: merge bot: unreadable job annotations; treating as outside cancellation",
 				"repo", owner+"/"+repo, "run", run, "job", job.Name, "check_run", job.CheckRunID, "error", err)
 			continue
 		}
@@ -588,7 +585,7 @@ func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergeb
 	if err != nil || slug == "" {
 		return nil, fmt.Errorf("cannot identify the App whose %s runs are the bot's: %w", event, err)
 	}
-	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, event, sha)
+	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, event, sha, nil)
 	if err != nil {
 		return nil, err
 	}
