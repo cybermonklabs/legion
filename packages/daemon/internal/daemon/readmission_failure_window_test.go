@@ -698,7 +698,6 @@ func TestAFailedChildArchitectHasOneRetryAcrossEarlierStarts(t *testing.T) {
 				t.Fatalf("row %d launched the replacement; want only the retry row %d to launch it", got.LastStartRow, replacement)
 			}
 			applyFact(t, rig.pool, terminalSource, factID, fact, rig.engine)
-			// An earlier row may still need to deliver the work it carried.
 			var lastDue *time.Time
 			if err := rig.pool.QueryRow(rig.ctx, `select max(next_at) from outbox
 				where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, child.Key).Scan(&lastDue); err != nil {

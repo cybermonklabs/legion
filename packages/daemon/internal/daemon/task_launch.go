@@ -616,7 +616,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		c := supervise.Claim{Token: worker, Project: w.projectID, Issue: issue, Tree: tree,
 			Role: role, State: supervise.StateQueued}
 		if !outsideTask && c.Role == claim.RoleArchitect && intake.NamedClaim(c) == "" {
-			// The first local owner task can arrive before the workflow's architect start.
 			team, err := store.ReadTaskTeam(ctx, w.bootStore.Pool(), w.dispatchProject, issue, launch.TeamRun)
 			if err != nil || team.Tree == "" {
 				return err

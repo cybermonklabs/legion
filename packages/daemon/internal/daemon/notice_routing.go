@@ -142,7 +142,6 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
 			return err
 		}
-		// A worker-died an earlier daemon queued carries no failure identity and keeps its old route.
 		if payload.ChildArchitectFailure != nil {
 			if err := r.childArchitectFailureHolds(ctx, tx, issue, tree.root, payload.ChildArchitectFailure); err != nil {
 				return err

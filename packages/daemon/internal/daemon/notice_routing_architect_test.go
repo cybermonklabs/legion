@@ -96,8 +96,6 @@ func TestAWakeAboutAnArchitectReachesTheArchitectAboveIt(t *testing.T) {
 func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
 	t.Parallel()
 	const root, parent, otherParent, child = "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4"
-	// The worker-died notices an earlier daemon queued for a child's architect name no failed launch:
-	// its claim-failure handler's and its task launch's.
 	legacyFailure := &record.NoticeFailure{Cause: string(supervise.CauseLaunchRefused), Detail: "the launch was repeatedly refused",
 		LaunchFailures: record.FailureBudget{Count: 3, Limit: 3}}
 	claimFailedEarlier := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted, Failure: legacyFailure,

@@ -3352,7 +3352,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
-		// A same-tree child architect and its native task workers have separate custody.
 		if payload.RetryFailedLaunch == nil {
 			if err := r.stopElsewhere(ctx, issue, establishedChildStart); err != nil {
 				return err
@@ -3705,7 +3704,6 @@ func childArchitectRetryOwesProcess(held supervise.Claim, row int64, generation 
 		held.NativeTaskStartBinding == "" && held.LastStartRow == row && held.Start.Generation == generation && !held.StopHolds()
 }
 
-// An ordinary start can still owe delivery when the architect's failure is recovered.
 func (r *outbox) childStartAfterRetry(ctx context.Context, row int64, issue record.Issue, start record.SuperviseRequest, held supervise.Claim) (bool, error) {
 	if held.Tree != issue.Tree {
 		return false, nil
