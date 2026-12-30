@@ -53,6 +53,7 @@ func (rig *relayScopeRig) open(t *testing.T, sessionID string, relay, socket []s
 	tap := startSessionStandIn(t, rig.owner.url, sessionID, nil)
 	rig.owner.deps.consumers.admissions.admit(sessionID, relay)
 	rig.owner.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	rig.owner.storeProjects(t, sessionID, relay...)
 	return client, tap
 }
 
@@ -151,6 +152,9 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 		const session = "ses_scope_projected"
 		client, tap := rig.open(t, session, []string{relaySocketProject}, []string{relaySocketProject})
 		hidden := relaySocketOtherProject + "-2"
+		answered, _ := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
+		requireHosted(t, client, answered.EventID)
+		tapNext(t, tap)
 		form := formSubject(t, relaySocketProject, session)
 		data := routed(t, issueEvent(relaySocketProject, "issue.updated", model.IssueEventPayload{Issue: model.Issue{
 			Key: relaySocketProject + "-1", Title: "The session's issue", Status: "todo", Parent: &hidden,
@@ -307,6 +311,7 @@ func TestTheScopeSubjectCarriesACopysProjectsAcrossTheRelayToItsSocket(t *testin
 		client.subscribeOwn(session)
 		rig.owner.deps.consumers.admissions.admit(session, []string{alpha, relaySocketProject})
 		rig.owner.subscribe(t, consumerRegistration(session, "epoch-1", contracts.DispatchIssueTopicPrefix+alpha+".>"))
+		rig.owner.storeProjects(t, session, alpha, relaySocketProject)
 		author := model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
 		event := issueEvent(alpha, "comment.created", map[string]any{
 			"id": commentID, "author": author, "body": "Dispatch reopened this issue because " + hidden + " is open.",

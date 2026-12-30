@@ -729,7 +729,7 @@ func main() {
 	if err := validateEdgeMode(cfg.EdgeProjects, os.Environ()); err != nil {
 		fatalListener(err)
 	}
-	logger := logging.New(cfg.MachineID, logging.WithInstance(instance))
+	logger := newListenerLogger(cfg.MachineID, instance, os.Stderr)
 	process := metrics.NewProcessIdentity()
 	records := newCensusRecords(logger, lines.LifetimeID(), lines.LifetimeStart(), instance, listenerCensusProcessRecordInterval())
 	warnIgnoredEnv(logger, "ENVOY_HOST_BRIDGE", "the listener no longer pushes a message to a session's serve port, so it opens no connection this would address")
@@ -902,7 +902,7 @@ func main() {
 
 	mux.Handle("/metrics", met.Handler())
 
-	var startingClient atomic.Pointer[bus.Client]
+	var startingClient atomic.Pointer[startingListener]
 	start := newNATSStart(listenerCredentialWait)
 	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
 	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
@@ -947,7 +947,7 @@ func main() {
 	}
 
 	client := connectListener(cfg, edge, instance, logger, start)
-	startingClient.Store(client)
+	startingClient.Store(&startingListener{client: client, consumerNames: cfg.ConsumerNames})
 	starting := context.Background()
 	openSpentProofBucket(starting, client, logger, grantName(edge), brokerTokenAuth, cfg.NATSReplicas, len(trustedProxies) > 0)
 	consumer := bus.ListenerDurable(cfg.MachineID)
@@ -1040,6 +1040,11 @@ func main() {
 		} else {
 			logger.Info(webhook.BodiesEnvVar + " unset: GitHub body projections are disabled")
 		}
+		if webhookCfg.GitHub.MergeStateForm {
+			logger.Info(webhook.MergeStateFormEnvVar + "=on: each merge-state copy is stored on its session's merge-state form, notifications.github._._.merge_state.<session>.<owner>.<repo>.<number>")
+		} else {
+			logger.Info(webhook.MergeStateFormEnvVar + " unset: each merge-state copy is stored on its session's agent subject")
+		}
 	} else {
 		logger.Info("CI store not opened: no GitHub webhook route, so this listener records and settles no checks")
 	}
@@ -1054,6 +1059,9 @@ func main() {
 			Subscribers: mergeStateSubs,
 			Publisher:   publisher,
 			Log:         logger.Slog(),
+		}
+		if github := webhookCfg.GitHub; github != nil && github.MergeStateForm {
+			mergeState.Forms = client
 		}
 		mergeStateReady = newMergeStateReadiness()
 		mergeStateObserver = mergeStateReady

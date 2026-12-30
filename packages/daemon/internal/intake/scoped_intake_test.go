@@ -474,7 +474,7 @@ func TestScopedDaemonFreshRankStartsAtTheLiveDispatchFloor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cut := &Consumers{spec: spec, pool: testpg.ForProject(pool), js: js, stream: scoped,
+	cut := &Consumers{spec: spec, pool: testpg.ForProject(pool), js: js,
 		names: cutScopedNaming{names}, remade: remade, created: scoped.CachedInfo().Created}
 	err = cut.openLanes(ctx, dispatchConsumerConfig(spec, nil))
 	cut.Close()
@@ -960,6 +960,10 @@ func TestAScopedDispatchPositionTakesAnUnreadLaneAtItsActualAckFloor(t *testing.
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Scoped = true
 	consumers, js := openAcknowledgedScopedLanes(t, spec, consumernames.DaemonDispatch, consumernames.DaemonProjectAccess, consumernames.DaemonProject, consumernames.DaemonPrivateDispatch, consumernames.DaemonPrivateProject)
+	stream, err := js.Stream(ctx, notificationStream)
+	if err != nil {
+		t.Fatal(err)
+	}
 	names := consumers.names
 	rank := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonProject)
 	consumers.names = laneInfo{consumerNaming: names, lane: rank, read: func(ctx context.Context) (*jetstream.ConsumerInfo, error) {
@@ -985,7 +989,7 @@ func TestAScopedDispatchPositionTakesAnUnreadLaneAtItsActualAckFloor(t *testing.
 	}
 	check("not confirmed idle")
 	publish(t, js, scopedDispatchSubjects[consumernames.DaemonProject], []byte(`{}`))
-	awaitWaiting(t, consumers.stream, rank, 1)
+	awaitWaiting(t, stream, rank, 1)
 	check("busy with an unread first open event")
 }
 

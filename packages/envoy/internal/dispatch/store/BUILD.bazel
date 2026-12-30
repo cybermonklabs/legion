@@ -37,6 +37,12 @@ _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 # keep
 _TABLE_CLASSES = ["TestEveryTableStatesItsClass"]
 
+# keep
+_FUNCTION_LIST = [
+    "TestTheFunctionListIsTheMigratedDatabases",
+    "TestTheMigrationsFunctionListIsTheMigrations",
+]
+
 go_library(
     name = "store",
     srcs = glob(
@@ -58,6 +64,7 @@ go_library(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
+        "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
@@ -73,6 +80,9 @@ go_library(
         "@com_github_jackc_pgx_v5//pgconn/ctxwatch",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
     ],
 )
 
@@ -82,7 +92,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + [
+        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _FUNCTION_LIST + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -169,6 +179,7 @@ go_test(
         "@com_github_wasilibs_go_pgquery//parser",
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -215,6 +226,22 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_TABLE_CLASSES),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
+go_test_part(
+    name = "store_function_list_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_FUNCTION_LIST),
     ],
     deadline = 60,
     services = ["postgres"],
@@ -273,7 +300,6 @@ filegroup(
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
-        "//packages/envoy/cmd/dispatch-migrate:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/asof:__pkg__",

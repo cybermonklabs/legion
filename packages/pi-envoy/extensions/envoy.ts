@@ -196,6 +196,7 @@ import {
 import { postSlackReply } from "@legion/envoy-client/slack-post";
 import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-asks";
 import {
+  interestSubject,
   namedShortRegistryRemovals,
   reachesPrivateStreamSubject,
   registrySubscriptionTopics,
@@ -5614,13 +5615,17 @@ function installDelivery(
         return;
       }
       if (vars.hasRelayedSubagentTopics) {
+        const mail = {
+          subject: interestSubject(frame.subject),
+          storedAtMs: frame.storedAtMs,
+        };
         const forParent = isForMainConversation(
           owner.sessionID,
           parentFollows(owner.delivery),
-          frame
+          mail
         );
         let pending: Promise<void>[] | undefined;
-        for (const target of followingSubagents(frame)) {
+        for (const target of followingSubagents(mail)) {
           const writing = target.deliver(frame);
           if (writing !== undefined) {
             pending ??= [];

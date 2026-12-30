@@ -76,10 +76,15 @@ func AppendPrivateDispatchFilters(dst []byte, ends []int, topic string) ([]byte,
 	if rest, valid := eventFilterRest(topic, "document"); valid {
 		dst, ends = appendPrivateOwnedFilter(dst, ends, dispatchDocumentTopicPrefix, rest, 2)
 	}
-	if rest, valid := eventFilterRest(topic, "record"); valid {
-		dst, ends = appendPrivateOwnedFilter(dst, ends, DispatchRecordTopicPrefix, rest, 3)
+	return appendPrivateRecordFilter(dst, ends, topic)
+}
+
+func appendPrivateRecordFilter(dst []byte, ends []int, topic string) ([]byte, []int) {
+	rest, valid := eventFilterRest(topic, "record")
+	if !valid {
+		return dst, ends
 	}
-	return dst, ends
+	return appendPrivateOwnedFilter(dst, ends, DispatchRecordTopicPrefix, rest, 3)
 }
 
 func appendPrivateOwnedFilter(dst []byte, ends []int, family, rest string, tokensPastProject int) ([]byte, []int) {

@@ -222,6 +222,11 @@ func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType st
 	return tokens[0], tokens[1], tokens[2] + "." + tokens[3], true
 }
 
+func PrivateRecordFilter(topic string) (string, bool) {
+	filter, ends := appendPrivateRecordFilter(nil, nil, topic)
+	return string(filter), len(ends) != 0
+}
+
 func SubjectProject(subject string) (project, repo string, ok bool) {
 	if private, wrapped, isPrivate := SplitPrivate(subject); isPrivate {
 		if strings.HasPrefix(wrapped, DispatchRecordTopicPrefix) {
@@ -310,10 +315,16 @@ func missingRoleProject(topic, role string) (at int, project string, legacy bool
 	return len(topic) - len(role), RoleProject(role), true
 }
 
+// CanonicalTopic gives a topic that names no project its form with the project, and reports whether
+// topic was such a legacy form. It and LegacyTwin build a stored notice's subject from keptPrefix
+// itself, because natslayout/verify's scan judges only what is appended to a constant prefix.
 func CanonicalTopic(topic string) (canonical string, legacy bool) {
 	at, project, legacy := missingProject(topic)
 	if !legacy {
 		return topic, false
+	}
+	if strings.HasPrefix(topic, keptPrefix) {
+		return keptPrefix + topic[len(keptPrefix):at] + project + "." + topic[at:], true
 	}
 	return topic[:at] + project + "." + topic[at:], true
 }
@@ -399,6 +410,9 @@ func LegacyTwin(canonical string) (string, bool) {
 	at, end, ok := projectToken(canonical)
 	if !ok {
 		return "", false
+	}
+	if strings.HasPrefix(canonical, keptPrefix) {
+		return keptPrefix + canonical[len(keptPrefix):at] + canonical[end:], true
 	}
 	return canonical[:at] + canonical[end:], true
 }

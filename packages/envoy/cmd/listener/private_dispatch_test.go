@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -159,6 +160,53 @@ func TestPrivateProjectAndDocumentFramesReachTheirProjectsReadersAlone(t *testin
 				}
 			}
 		})
+	}
+}
+
+func TestAPrivateEventsSecondIssueMustBeOneItsReaderMaySee(t *testing.T) {
+	t.Parallel()
+	const reader = "ses_private_second_issue"
+	rules := newRulesBothWays(t, reader)
+	for _, kind := range []string{"child.added", "child.removed", "child.status", "result.recorded", "result.retracted"} {
+		for _, row := range []struct {
+			name, issue, second string
+			projects            []string
+			edge, otherPrivate  frameVerdict
+			unread              frameVerdict
+		}{
+			{"of its own project", "PRIV-1", "PRIV-2", []string{"PRIV"}, framePasses(), framePasses(), framePasses()},
+			{"of a project the reader does not hold", "PRIV-1", "PUB-2", []string{"PRIV"},
+				frameDrops(withheldProjectNotHeld), frameDrops(withheldPrivateProject), frameGivesBack()},
+			{"of a second project that the edge's admission names", "PRIV-1", "PUB-2", []string{"PRIV", "PUB"},
+				framePasses(), frameDrops(withheldPrivateProject), frameGivesBack()},
+			{"on an issue with another project's key", "PUB-1", "PRIV-2", []string{"PRIV"},
+				frameDrops(withheldDispatchProjectUnread), frameDrops(withheldDispatchProjectUnread), frameDrops(withheldDispatchProjectUnread)},
+		} {
+			t.Run(kind+" "+row.name, func(t *testing.T) {
+				subject := contracts.PrivateSubject("PRIV", contracts.DispatchIssueSubject("PRIV", row.issue, kind))
+				event := issueEvent("PRIV", kind, map[string]string{contracts.DispatchSecondIssueField(kind): row.second})
+				event.IssueKey = &row.issue
+				data := routed(t, event, subject, "")
+				for _, message := range []bus.SessionMessage{{Subject: subject, Data: data}, forwardedFrom(subject, reader, data)} {
+					judged := map[string][2]frameVerdict{"the edge": {rules.message(t, nil, row.projects, message), row.edge}}
+					for name, list := range map[string]*privateProjects{
+						"both projects private": listedCopy("PRIV", "PUB"), "no list read": newPrivateProjects(nil, logging.New("test")),
+					} {
+						want := row.otherPrivate
+						if name == "no list read" {
+							want = row.unread
+						}
+						judged[name] = [2]frameVerdict{(&sessionRelays{sessions: rules.sessions, private: list}).privateWithholds(reader, message), want}
+					}
+					for name, verdict := range judged {
+						if verdict[0].action != verdict[1].action || verdict[0].reason != verdict[1].reason {
+							t.Errorf("%s, on %s: action %d (%q), want %d (%q)", name, message.Subject,
+								verdict[0].action, verdict[0].reason, verdict[1].action, verdict[1].reason)
+						}
+					}
+				}
+			})
+		}
 	}
 }
 

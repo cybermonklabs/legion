@@ -105,8 +105,14 @@ func frameAnswerUnknownVerdict() frameVerdict {
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
 func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
-	if _, verdict, private := privateFrame(scope); private && verdict.action != framePass {
-		return verdict
+	if _, verdict, record := privateRecordFrame(scope); record {
+		if verdict.action == framePass {
+			verdict = edgeRulesVerdict(repositories, projects, privateRecordRules(scope))
+		}
+		if verdict.action != framePass {
+			return verdict
+		}
+		return cutForProjects(scope, projects)
 	}
 	canonical := func(subject string) string { return subject }
 	if repositories != nil {
@@ -163,6 +169,9 @@ func (s copyScope) readableText() frameprojects.Text {
 	if s.direct && s.ownSubject() {
 		text.EventErr = nil
 	}
+	if project, verdict, record := privateRecordFrame(s); record && verdict.action == framePass {
+		text.Owner, text.EventErr = project, nil
+	}
 	return text
 }
 
@@ -181,7 +190,8 @@ func cutFrame(text frameprojects.Text, reader frameprojects.Reader) frameVerdict
 var (
 	directMessageEventKeys = []string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "notify", "created_at", "payload"}
 	directMessageKeys      = []string{"id", "issue_key", "author", "body", "target", "in_reply_to", "broadcast_id",
-		"created_at", "edited_at", "deleted_at", "deleted_by", "deliveries", "reply_block", "body_truncated", "reply_body", "thread_target"}
+		"created_at", "edited_at", "deleted_at", "deleted_by", "deliveries", "reply_block", "body_truncated", "reply_body", "thread_target",
+		"payload_omitted"}
 )
 
 func directMessageSession(event map[string]json.RawMessage, delivery json.RawMessage) (string, error) {
@@ -208,7 +218,7 @@ func directMessageSession(event map[string]json.RawMessage, delivery json.RawMes
 
 var directPostKeys = []string{"id", "issue_key", "artifact_id", "artifact_name", "direct_session_id", "broadcast_id",
 	"author", "body", "body_truncated", "reply_to", "answers", "ask_id", "thread_root_id", "created_at", "edited_at",
-	"deleted_at", "deleted_by", "mentions", "deliveries", "reply_block", "reply_with"}
+	"deleted_at", "deleted_by", "mentions", "deliveries", "reply_block", "reply_with", "payload_omitted"}
 
 func directPostSession(event map[string]json.RawMessage, delivery json.RawMessage) (string, error) {
 	if !jsonKeysAmong(event, directMessageEventKeys...) || roleframe.JSONText(event["type"]) != "comment.created" ||
@@ -293,30 +303,77 @@ func jsonKeysAmong(fields map[string]json.RawMessage, keys ...string) bool {
 
 type edgeAdmissions struct {
 	mu       sync.Mutex
-	admitted map[string]edgeAdmission
+	admitted map[string]*edgeAdmission
 }
 
 type edgeAdmission struct {
 	projects []string
 	at       time.Time
+	unstored bool
 }
 
 const edgeAdmissionGrace = relayPruneInterval
 
 func (a *edgeAdmissions) admit(sessionID string, projects []string) {
+	a.put(sessionID, &edgeAdmission{projects: slices.Clone(projects), at: time.Now()})
+}
+
+func (a *edgeAdmissions) admitUnstored(sessionID string, projects []string) (stored func()) {
+	admission := &edgeAdmission{projects: slices.Clone(projects), at: time.Now(), unstored: true}
+	a.put(sessionID, admission)
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		admission.unstored = false
+	}
+}
+
+func (a *edgeAdmissions) put(sessionID string, admission *edgeAdmission) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.admitted == nil {
-		a.admitted = map[string]edgeAdmission{}
+		a.admitted = map[string]*edgeAdmission{}
 	}
-	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now()}
+	a.admitted[sessionID] = admission
+}
+
+func (a *edgeAdmissions) held(sessionID string) *edgeAdmission {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.admitted[sessionID]
+}
+
+func (a *edgeAdmissions) stands(sessionID string, held *edgeAdmission) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.standsLocked(sessionID, held)
+}
+
+func (a *edgeAdmissions) standsLocked(sessionID string, held *edgeAdmission) bool {
+	admission, admitted := a.admitted[sessionID]
+	return !admitted || admission == held && !admission.unstored
+}
+
+func (a *edgeAdmissions) narrow(sessionID string, held *edgeAdmission, named []string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.standsLocked(sessionID, held) {
+		return false
+	}
+	if admission, admitted := a.admitted[sessionID]; admitted {
+		admission.projects = session.KeptProjects(admission.projects, named)
+	}
+	return true
 }
 
 func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	admission, admitted := a.admitted[sessionID]
-	return admission.projects, admitted
+	if !admitted {
+		return nil, false
+	}
+	return admission.projects, true
 }
 
 func (a *edgeAdmissions) prune(cutoff time.Time, gone func(sessionID string) bool) {

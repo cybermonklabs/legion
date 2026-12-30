@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { createConsumerDelivery } from "../consumer-delivery";
-import { renderInbound } from "../delivery";
+import { inboundInterestSubject, renderInbound } from "../delivery";
 import { createDeliveryLedger } from "../delivery-ledger";
 import { isFollowedMail } from "../host/follows";
-import { privateDispatchMatches, privateEventSubjectParts } from "../private-dispatch";
+import { privateEventSubjectParts } from "../private-dispatch";
+import { interestSubject } from "../stream-topics";
 import { SESSION } from "./consumer-session";
 
 const subject = "private.BB.notifications.dispatch.issue.BB.BB-1.workflow.task.dependency_changed";
@@ -28,12 +29,19 @@ const wake = {
   issued_at: 1,
   payload: JSON.stringify(wakeEvent),
 };
+const takes = (topic: string, frame: object) =>
+  inboundInterestSubject(JSON.stringify(frame), topic) !== undefined;
+const followsStored = (followed: string, topic: string) =>
+  isFollowedMail([[followed, { since: 0 }]], {
+    subject: interestSubject(topic),
+    storedAtMs: 10_000,
+  });
 
 test("private dependency frames retain their target and canonical receipt", () => {
-  expect(privateDispatchMatches(subject, wake)).toBe(true);
-  expect(privateDispatchMatches(subject.replace("private.BB", "private.AA"), wake)).toBe(false);
-  expect(privateDispatchMatches(subject, { ...wake, event_id: "dispatch-72" })).toBe(false);
-  expect(privateDispatchMatches(subject, { ...wake, trace_id: "dispatch-72" })).toBe(false);
+  expect(takes(subject, wake)).toBe(true);
+  expect(takes(subject.replace("private.BB", "private.AA"), wake)).toBe(false);
+  expect(takes(subject, { ...wake, event_id: "dispatch-72" })).toBe(false);
+  expect(takes(subject, { ...wake, trace_id: "dispatch-72" })).toBe(false);
   for (const changed of [
     { source_issue: "AA-1" },
     { seq: 2 },
@@ -44,7 +52,7 @@ test("private dependency frames retain their target and canonical receipt", () =
     { actor: undefined },
   ]) {
     const payload = JSON.stringify({ ...wakeEvent, ...changed });
-    expect(privateDispatchMatches(subject, { ...wake, payload }), payload).toBe(false);
+    expect(takes(subject, { ...wake, payload }), payload).toBe(false);
   }
   expect(
     renderInbound(JSON.stringify({ ...wake, event_id: "dispatch-72" }), "reader", subject).skip
@@ -80,22 +88,22 @@ test("ordinary private issue frames reject a subject without the project and a d
     payload: { id: "c-1" },
   };
   const item = { ...wake, topic, dedupe_key: "dispatch-71", payload: JSON.stringify(event) };
-  expect(privateDispatchMatches(topic, item)).toBe(true);
+  expect(takes(topic, item)).toBe(true);
   expect(
-    privateDispatchMatches(topic, {
+    takes(topic, {
       ...item,
       payload: JSON.stringify({ ...event, project: "AA" }),
     })
   ).toBe(false);
   expect(
-    privateDispatchMatches(topic, {
+    takes(topic, {
       ...item,
       payload: JSON.stringify({ ...event, issue_key: "BB-2" }),
     })
   ).toBe(false);
   const unscoped = topic.replace(".issue.BB.", ".issue.");
   const frame = { ...item, topic: unscoped };
-  expect(privateDispatchMatches(unscoped, frame)).toBe(false);
+  expect(takes(unscoped, frame)).toBe(false);
   expect(renderInbound(JSON.stringify(frame), "reader", unscoped).skip).toBe(true);
 });
 
@@ -147,11 +155,10 @@ test.each([
   ["issue", issueTopic, issueEvent],
 ])("a private %s event reaches a follower of its public topic", (_family, topic, payload) => {
   const frame = frameOf(topic, payload);
-  expect(privateDispatchMatches(topic, frame)).toBe(true);
+  expect(takes(topic, frame)).toBe(true);
   const { skip, envelope } = renderInbound(JSON.stringify(frame), "reader", topic);
   expect({ skip, event: envelope?.event_id }).toEqual({ skip: false, event: "dispatch-71" });
-  const follows = (followed: string) =>
-    isFollowedMail([[followed, { since: 0 }]], { subject: topic, storedAtMs: 10_000 });
+  const follows = (followed: string) => followsStored(followed, topic);
   const publicTopic = topic.slice("private.BB.".length);
   expect(follows(publicTopic)).toBe(true);
   expect(follows("notifications.dispatch.>")).toBe(true);
@@ -159,8 +166,7 @@ test.each([
 });
 
 test("a private record reaches a follower of its public topic, and only a controller shows it", () => {
-  const follows = (followed: string) =>
-    isFollowedMail([[followed, { since: 0 }]], { subject: recordTopic, storedAtMs: 10_000 });
+  const follows = (followed: string) => followsStored(followed, recordTopic);
   for (const followed of [
     "notifications.dispatch.record.BB.BB-1.>",
     "notifications.dispatch.record.>",
@@ -255,7 +261,75 @@ test.each([
   ],
 ])("a private event frame of %s is refused", (_case, topic, payload) => {
   const frame = frameOf(topic, payload);
-  expect(privateDispatchMatches(topic, frame)).toBe(false);
+  expect(takes(topic, frame)).toBe(false);
+  const shown = { skipNothing: true };
+  expect(renderInbound(JSON.stringify(frame), "reader", topic, undefined, shown).skip).toBe(true);
+});
+
+const noticeID = "670403851897b35ab10cd46ca9457196";
+const tooLargeFrame = (topic: string, changed: object = {}, said: object = {}) => ({
+  source: "envoy",
+  event_id: noticeID,
+  source_event_id: "dispatch-71",
+  trace_id: "trace-71",
+  topic,
+  dedupe_key: `envoy.too_large.${noticeID}`,
+  issued_at: 1,
+  payload_summary: `a message too large to deliver: dispatch-71 on ${topic}, 1049079 bytes`,
+  payload: JSON.stringify({
+    reason: "too_large",
+    event_id: "dispatch-71",
+    original_topic: topic,
+    stream_seq: 4242,
+    size: 1049079,
+    frame_size: 1049406,
+    max_payload: 1048576,
+    source: "dispatch",
+    ...said,
+  }),
+  ...changed,
+});
+
+test.each([issueTopic, projectTopic, documentTopic, recordTopic])(
+  "the listener's notice of a message too large on %s is shown",
+  (topic) => {
+    for (const named of [topic, topic.slice("private.BB.".length)]) {
+      const raw = JSON.stringify(tooLargeFrame(named));
+      const { skip, content } = renderInbound(raw, "reader", topic);
+      expect(skip, named).toBe(false);
+      expect(content, named).toContain("a message too large to deliver:");
+      expect(inboundInterestSubject(raw, topic), named).toBe(topic.slice("private.BB.".length));
+    }
+  }
+);
+
+const otherItem = issueTopic.replaceAll("BB-1", "BB-2");
+const otherProject = issueTopic.replaceAll("BB", "AA");
+test.each([
+  [
+    "another item's topic",
+    issueTopic,
+    tooLargeFrame(issueTopic, {}, { original_topic: otherItem }),
+  ],
+  [
+    "another project's topic",
+    issueTopic,
+    tooLargeFrame(issueTopic, {}, { original_topic: otherProject }),
+  ],
+  ["an envelope of another item", issueTopic, tooLargeFrame(otherItem)],
+  ["an envelope of another project", issueTopic, tooLargeFrame(otherProject)],
+  ["no topic", issueTopic, tooLargeFrame(issueTopic, {}, { original_topic: undefined })],
+  ["another reason", issueTopic, tooLargeFrame(issueTopic, {}, { reason: "expired" })],
+  ["another key", issueTopic, tooLargeFrame(issueTopic, { dedupe_key: "envoy.too_large.71" })],
+  ["another source", issueTopic, tooLargeFrame(issueTopic, { source: "agent" })],
+  ["an event as its payload", issueTopic, { ...frameOf(issueTopic, issueEvent), source: "envoy" }],
+  [
+    "a subject whose wrapper names another project",
+    "private.AA.notifications.dispatch.issue.BB.BB-1.issue.updated",
+    tooLargeFrame("private.AA.notifications.dispatch.issue.BB.BB-1.issue.updated"),
+  ],
+])("a notice that names %s is refused on a private subject", (_case, topic, frame) => {
+  expect(takes(topic, frame)).toBe(false);
   const shown = { skipNothing: true };
   expect(renderInbound(JSON.stringify(frame), "reader", topic, undefined, shown).skip).toBe(true);
 });
