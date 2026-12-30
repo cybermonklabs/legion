@@ -1,5 +1,16 @@
 import { expect, test } from "bun:test";
-import { copy, idle, known, list, messages, page, saveAll } from "../../test/native/session-bench";
+import {
+  copy,
+  idle,
+  known,
+  list,
+  messages,
+  page,
+  type Rig,
+  reconnect,
+  STORED,
+  saveAll,
+} from "../../test/native/session-bench";
 import { heartbeatFence, openCalls, type SessionEvent, textOf } from "../native/session";
 
 for (const first of ["page", "unavailable"] as const) {
@@ -115,6 +126,50 @@ for (const verb of ["list", "mail"] as const)
       expect(rig.calls(verb)).toHaveLength(tries + 1);
     }
   );
+
+for (const verb of ["list", "mail"] as const) {
+  const asks = (rig: Rig, seq: number): SessionEvent =>
+    verb === "list"
+      ? { kind: "changes", changes: [{ id: `c${seq}`, topic: `T${seq}`, kind: "follow" }] }
+      : { kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(BigInt(seq)) };
+  const refused = (rig: Rig, call: number, named: number): Rig => {
+    const refusal = { code: "unavailable", retry_after_ms: named } as const;
+    return rig.event({ kind: "answer", call, answer: { request_id: `${call}`, refusal } }).run();
+  };
+  /** Two tries of one call are out at 5 seconds, the pause of the second runs until 15, and the first hears a wait. */
+  const twoTries = (named: number): Rig => {
+    const rig = idle();
+    saveAll(rig);
+    rig.event(asks(rig, 1)).run();
+    const { call } = rig.last(verb);
+    return refused(rig.advance(5_000), call, named);
+  };
+  const expectNext = (rig: Rig, at: number): void => {
+    const tries = rig.calls(verb).length;
+    rig.advance(at - 1);
+    expect(rig.calls(verb)).toHaveLength(tries);
+    rig.advance(at);
+    expect(rig.calls(verb)).toHaveLength(tries + 1);
+  };
+
+  test(`rule 11: a shorter wait that an older try of the same ${verb} hears holds after a new connection`, () => {
+    expectNext(reconnect(twoTries(3_000)), 8_000);
+  });
+
+  test(`rule 11: so it does after the answer to the newer try of the ${verb}, and the newer try's pause is over`, () => {
+    const rig = twoTries(3_000);
+    if (verb === "mail") rig.answer("mail", page([copy(1)]));
+    else rig.answer("list", { ...STORED, list: { ...list, list_seq: 2n, topics: ["T1"] } });
+    saveAll(rig);
+    rig.event(asks(rig, 2)).run();
+    expectNext(rig, 8_000);
+  });
+
+  test(`rule 11: a shorter wait that the newer try of the ${verb} hears takes nothing off the longer one`, () => {
+    const rig = twoTries(60_000);
+    expectNext(refused(rig, rig.last(verb).call, 1_000), 65_000);
+  });
+}
 
 test("a definite size refusal retires all tries without settling a later wish", () => {
   const rig = idle();

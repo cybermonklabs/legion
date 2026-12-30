@@ -13,6 +13,18 @@ import { unmarked } from "./list-order-host";
 
 export const isMarkedFollow = ({ kind, wasFollowed }: TopicChange): boolean =>
   kind === "follow" && wasFollowed === true;
+
+interface Unsaved {
+  readonly off: readonly string[];
+  readonly back: readonly string[];
+}
+
+/** The wishes that this save leaves: it ends a marked follow of a topic that is off, and takes the mark where one is back. */
+const leftBy = (wishes: readonly TopicChange[], { off, back }: Unsaved): readonly TopicChange[] =>
+  wishes
+    .filter((wish) => !(isMarkedFollow(wish) && off.includes(wish.topic)))
+    .map((wish) => unmarked(wish, back));
+
 const isSame = (one: SessionTopicRefusal, other: SessionTopicRefusal): boolean =>
   one.topic === other.topic && one.reason === other.reason && one.instead === other.instead;
 
@@ -22,7 +34,7 @@ export class WishJudge {
   #due = nothingDue();
   #wishes: readonly TopicChange[] = [];
   readonly #settled = new Set<string>();
-  readonly #unsaved = new Map<number, readonly string[]>();
+  readonly #unsaved = new Map<number, Unsaved>();
   readonly #refusals = new Map<number, readonly SessionTopicRefusal[]>();
 
   constructor(fault: Fault) {
@@ -41,14 +53,12 @@ export class WishJudge {
   }
 
   get isRemovalWaiting(): boolean {
-    return this.#unsaved.size > 0;
+    return [...this.#unsaved.values()].some(({ off }) => off.length > 0);
   }
 
-  /** The waiting changes, without the marked follows that end with a save that is on its way. */
+  /** The waiting changes as they will stand once each save that is on its way is through. */
   get open(): readonly TopicChange[] {
-    return this.waiting.filter(
-      (wish) => !(isMarkedFollow(wish) && this.isRemovalUnsaved(wish.topic))
-    );
+    return [...this.#unsaved.values()].reduce(leftBy, this.waiting);
   }
 
   get waiting(): readonly TopicChange[] {
@@ -60,7 +70,7 @@ export class WishJudge {
   }
 
   isRemovalUnsaved(topic: string): boolean {
-    return [...this.#unsaved.values()].some((topics) => topics.includes(topic));
+    return [...this.#unsaved.values()].some(({ off }) => off.includes(topic));
   }
 
   get isOwed(): boolean {
@@ -131,7 +141,7 @@ export class WishJudge {
         before,
         refused.filter(({ topic }) => !followed.has(topic))
       );
-    if (off.length > 0) this.#unsaved.set(id, off);
+    this.#unsaved.set(id, { off, back: news.takenOn.map(({ topic }) => topic) });
     this.#refusals.set(id, news.refused);
   }
 
@@ -171,9 +181,7 @@ export class WishJudge {
     const answered = this.#wishes.filter((wish) => news.answered.includes(wish.id));
     this.#unsaved.delete(id);
     this.#refusals.delete(id);
-    this.#wishes = this.#wishes
-      .filter((wish) => !(isMarkedFollow(wish) && off.includes(wish.topic)))
-      .map((wish) => unmarked(wish, back));
+    this.#wishes = leftBy(this.#wishes, { off, back });
     return answered.map(({ topic }) => topic);
   }
 }
