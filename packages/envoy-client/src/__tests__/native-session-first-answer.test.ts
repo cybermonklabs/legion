@@ -107,3 +107,23 @@ test("a definite size refusal retires all tries without settling a later wish", 
   expect(rig.state.follows.news.flatMap(({ news }) => news.answered)).toEqual(["a"]);
   expect(rig.last("list").request).toMatchObject({ request: { add: ["B"] } });
 });
+
+test("RD10.2: a second answer to an answered read does not hold back the read that follows it", () => {
+  const rig = idle();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(2n) }).run();
+  const { call } = rig.last("mail");
+  rig.answer("mail", page([copy(1)], 1n, { more: true }));
+  const next = rig.last("mail");
+  expect(next.call).toBeGreaterThan(call);
+  const state = textOf(rig.state);
+  rig
+    .event({
+      kind: "answer",
+      call,
+      answer: { request_id: "same", refusal: { code: "unavailable", retry_after_ms: 3000 } },
+    })
+    .run();
+  expect(textOf(rig.state)).toBe(state);
+  rig.answer("mail", page([copy(2)], 2n));
+  expect(messages(rig)).toEqual(["m1", "m2"]);
+});

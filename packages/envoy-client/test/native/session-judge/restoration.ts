@@ -10,6 +10,10 @@ export interface ListObservation {
   readonly host: Pick<Host, "changes" | "topics" | "isAsked">;
   readonly needsStart: boolean;
   readonly wasSaved: boolean;
+  /** @internal The topics whose removal the host had heard of when the list was taken in. */
+  readonly told: readonly string[];
+  /** @internal The host did not know its list, so what it wished before may be told as restored. */
+  readonly isUnknown: boolean;
 }
 
 export function startOwed(facts: Facts): boolean {
@@ -28,6 +32,7 @@ export function restoredTopics({
   list,
   host,
   wasSaved,
+  told,
 }: ListObservation): readonly string[] {
   if (wasSaved || "end" in request) return [];
   const lower =
@@ -39,12 +44,14 @@ export function restoredTopics({
     ((request.whole || (request.start && host.isAsked)) &&
       (request.base === null || request.base.log_id !== list.log_id));
   if (!recovery) return [];
+  const removed = new Set([...told, ...[...list.taken_off.values()].flat()]);
   const newest = new Map(host.changes.map((word) => [word.topic, word]));
   return [...newest.values()]
     .filter(
       (word) =>
         word.kind === "follow" &&
         !list.topics.includes(word.topic) &&
+        !removed.has(word.topic) &&
         (word.wasFollowed || host.topics.includes(word.topic))
     )
     .map(({ topic }) => topic);
@@ -63,7 +70,9 @@ export function restorationFaults(
   before: Host
 ): readonly string[] {
   const faults: string[] = [];
-  const needed = new Set(observations.filter((one) => matches(news, one)).flatMap(restoredTopics));
+  const needed = new Set(
+    observations.filter((one) => matches(news, one) && !one.isUnknown).flatMap(restoredTopics)
+  );
   if ([...needed].some((topic) => !news.takenOn.some((word) => word.topic === topic)))
     faults.push("follows: a restored topic is saved without its notice");
   if (

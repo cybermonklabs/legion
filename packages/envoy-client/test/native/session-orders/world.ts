@@ -17,6 +17,7 @@ import { OwnService } from "./own-service";
 import type { Restore } from "./stored";
 import type { Link, Unanswered, Way } from "./ways";
 import { draw } from "./draw";
+import { type Ended, endsPresence } from "./ending";
 import { arrive, closeLink, receive, sendBeat, sendCall } from "./world-wire";
 
 const START_MS = 1_800_000_000_000;
@@ -65,6 +66,7 @@ export class World implements Seen {
   late: Late = NOT_LATE;
   program = "program-1";
   isRefusedByPlan = false;
+  ended: Ended | undefined;
 
   constructor(from?: World) {
     if (from === undefined) {
@@ -100,6 +102,7 @@ export class World implements Seen {
     this.reached = from.reached;
     this.late = from.late;
     this.program = from.program;
+    this.ended = from.ended;
     this.now = from.now;
     this.state = from.state;
     this.at = from.at;
@@ -146,9 +149,9 @@ export class World implements Seen {
     const { state, acts, at } = step(this.state, event, this.now, draw);
     this.state = state;
     this.at = at;
-    const words: SessionEvent[] = [];
+    const words: (() => SessionEvent)[] = [];
     for (const act of acts) this.#carryOut(act, words);
-    for (const word of words) this.take(word);
+    for (const word of words) this.take(word());
   }
 
   settle(): void {
@@ -162,26 +165,27 @@ export class World implements Seen {
     if (this.link !== undefined) this.judge.rests(this);
   }
 
-  #carryOut(act: SessionAct, words: SessionEvent[]): void {
+  /** @internal The host answers what comes in one step only after all of it, as its word can come back only then. */
+  #carryOut(act: SessionAct, words: (() => SessionEvent)[]): void {
     switch (act.kind) {
       case "call":
         sendCall(this, act.call, act.request);
         return;
       case "give": {
         const word = gives(this, act.call, act.item);
-        if (word !== undefined) words.push(word);
+        if (word !== undefined) words.push(() => word);
         return;
       }
       case "save":
         if (this.late.next.has("save"))
           this.late = { ...this.late, next: onTimeWith(this, "save"), save: act };
-        else words.push(savesNews(this, act));
+        else words.push(() => savesNews(this, act));
         return;
       case "whole":
         this.judge.asked();
         if (this.late.next.has("whole"))
           this.late = { ...this.late, next: onTimeWith(this, "whole"), isAsked: true };
-        else words.push(namesList(this));
+        else words.push(() => namesList(this));
         return;
       case "tell":
         tells(this, act.notice);
@@ -193,6 +197,10 @@ export class World implements Seen {
         if (act.what === "unsafe-receipt") {
           this.judge.fail("4: the library's own check stops a receipt");
         }
+        return;
+      case "end-presence":
+        endsPresence(this);
+        words.push(() => ({ kind: "presence-ended" }));
         return;
       case "failed":
         throw act.error;
@@ -218,34 +226,6 @@ export class World implements Seen {
     this.link = undefined;
     this.old = undefined;
     this.take({ kind: "down" });
-    this.settle();
-  }
-
-  startsAnew(): void {
-    for (const link of [this.link, this.old]) if (link !== undefined) closeLink(this, link);
-    this.link = undefined;
-    this.old = undefined;
-    const { host } = this;
-    this.host = { ...host, open: [] };
-    this.late = NOT_LATE;
-    this.program = "program-2";
-    this.unanswered = new Map();
-    this.beatBy = undefined;
-    this.heardStore = "";
-    this.leftStores = new Set();
-    this.refusalLinks = new Map();
-    this.judge.startsAnew(this.host);
-    const { at, topics, changes, isAsked } = host;
-    const options = {
-      changes,
-      isNew: at === undefined && !isAsked && changes.every((word) => !word.wasFollowed),
-      listWasAsked: isAsked,
-      ...(at === undefined ? {} : { savedList: { at, topics } }),
-    };
-    const limits = { hostCalls: HOST_CALLS };
-    const fresh = newSession({ session: SESSION, options, limits });
-    this.state = { ...fresh, calls: this.state.calls };
-    this.take(CAPABILITIES);
     this.settle();
   }
 

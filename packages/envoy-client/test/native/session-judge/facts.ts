@@ -5,8 +5,13 @@ import type {
   SessionPlace,
 } from "@legion/contracts/envoy-native";
 import type { SessionRequest } from "./types";
+import type { Ending } from "./ending";
 import type { ListEvidence, ListLoss, ListStores } from "./list-loss";
 import type { ListObservation } from "./restoration";
+import { type Expected, type Moment, NO_REMOVALS, type Removals } from "./removals";
+import { NO_REFUSALS, type Refusals } from "./refusals";
+import { NO_RECEIPTS, type Receipts } from "./receipts";
+import type { WaitingList } from "./taking";
 
 export const PUT_OFF_MS = 5_000;
 export const UNANSWERED_MS = 5_000;
@@ -64,6 +69,8 @@ export interface Asked {
   readonly link: number;
   readonly store: string;
   readonly target: string | undefined;
+  readonly moment: Moment;
+  readonly wishes: ReadonlySet<string>;
 }
 
 export interface ObservedCopy {
@@ -106,6 +113,8 @@ export interface Facts {
   readonly firstList: { readonly rights: number; readonly list: SessionList } | undefined;
   readonly noList: number | undefined;
   readonly logHeard: string | undefined;
+  /** @internal A list was taken in, and no other log has been named since. */
+  readonly holdsList: boolean;
   readonly startNeededAfter: number | undefined;
   readonly listResetThrough: number;
   readonly signIn: number;
@@ -119,7 +128,16 @@ export interface Facts {
   readonly gaps: ReadonlyMap<string, Confirmed | undefined>;
   readonly sent: ReadonlyMap<string, Sent>;
   readonly slept: Slept;
-  readonly refusedTopics: ReadonlySet<string>;
+  readonly refusals: Refusals;
+  readonly removals: Removals;
+  /** @internal What each heartbeat without an answer knew when it went out. */
+  readonly beats: ReadonlyMap<number, Moment>;
+  readonly saves: number;
+  readonly listAnswers: number;
+  /** @internal The topics that the tries of the open list call add. */
+  readonly trying: ReadonlySet<string>;
+  readonly waitingList: WaitingList | undefined;
+  readonly expected: readonly Expected[];
   readonly broughtGaps: ReadonlySet<string>;
   readonly ownList: Pick<SessionList, "log_id" | "list_seq" | "topics"> | null;
   readonly mayAsk: boolean;
@@ -133,7 +151,10 @@ export interface Facts {
   readonly lostLists: readonly ListLoss[];
   readonly listObservations: readonly ListObservation[];
   /** @internal How far the service has said, in its answers to receipts, that the present mailbox is settled. */
+  readonly newestListId: string | undefined;
+  readonly ending: Ending | undefined;
   readonly confirmedPlace: bigint;
+  readonly receipts: Receipts;
   /** @internal A mailbox that was left has been named once more, so a read may go without a mailbox and without a number. */
   readonly isDoubted: boolean;
 }
@@ -166,6 +187,7 @@ export const NOTHING: Facts = {
   firstList: undefined,
   noList: undefined,
   logHeard: undefined,
+  holdsList: false,
   listResetThrough: 0,
   signIn: 0,
   completed: new Set(),
@@ -178,7 +200,14 @@ export const NOTHING: Facts = {
   gaps: new Map(),
   sent: new Map(),
   slept: { isLost: false, after: undefined, gaps: new Map() },
-  refusedTopics: new Set(),
+  refusals: NO_REFUSALS,
+  removals: NO_REMOVALS,
+  beats: new Map(),
+  saves: 0,
+  listAnswers: 0,
+  trying: new Set(),
+  waitingList: undefined,
+  expected: [],
   broughtGaps: new Set(),
   ownList: null,
   mayAsk: false,
@@ -191,9 +220,17 @@ export const NOTHING: Facts = {
   confirmedList: undefined,
   lostLists: [],
   listObservations: [],
+  newestListId: undefined,
+  ending: undefined,
   confirmedPlace: 0n,
+  receipts: NO_RECEIPTS,
   isDoubted: false,
 };
+
+export const momentOf = ({ listAnswers, saves }: Facts): Moment => ({
+  answers: listAnswers,
+  saves,
+});
 
 export function callKey(request: SessionRequest): string {
   return request.verb === "refuse"
@@ -225,6 +262,7 @@ export function movesTo(facts: Facts, store: string): Facts {
     highestHeard: 0n,
     resetReach: 0n,
     confirmedPlace: 0n,
+    receipts: NO_RECEIPTS,
     had: NONE,
     settled: new Set(),
     refusing: new Map([...facts.refusing].filter(([, one]) => one.store === store)),

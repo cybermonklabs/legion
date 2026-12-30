@@ -1,7 +1,7 @@
 import type { HostWord } from "../../../src/native/host";
 import type { SessionEvent, SessionItem, SessionMailNotice } from "../../../src/native/session";
-import type { SessionNews } from "../session-judge/types";
-import { asks, nameOf, saves, wholeList, withOne } from "../session-judge/host";
+import type { SessionNews, TopicChange } from "../session-judge/types";
+import { asks, forgetsList, nameOf, saves, wholeList, withOne } from "../session-judge/host";
 import { SESSION } from "../session-judge/context";
 import type { World } from "./world";
 
@@ -54,8 +54,15 @@ export function savesNews(world: World, { id, news }: NonNullable<Late["save"]>)
 export function namesList(world: World): SessionEvent {
   const { host, words } = wholeList(world.host);
   world.host = host;
-  world.judge.named();
+  world.judge.named(host);
   return { kind: "whole", words };
+}
+
+/** @internal The host has no record of its list, so it says "not known". Its changes still wait. */
+function knowsNone(world: World): SessionEvent {
+  world.host = forgetsList(world.host);
+  world.judge.knowsNone(world.host);
+  return { kind: "whole", words: "not-known" };
 }
 
 /** @internal The host will be late with its next answer to such a call. */
@@ -72,16 +79,20 @@ export function isInTime(world: World): void {
 }
 
 /** @internal The host answers what it was late with, or says that it cannot, and is asked again after 5 seconds. */
-export function hostAnswers(world: World, what: LateWord, isAble = true): boolean {
+export function hostAnswers(
+  world: World,
+  what: LateWord,
+  how: "well" | "not-known" | "failed" = "well"
+): boolean {
   const { save, isAsked } = world.late;
   if (what === "save" ? save === undefined : !isAsked) return false;
   world.late = { ...world.late, ...(what === "save" ? { save: undefined } : { isAsked: false }) };
   if (save !== undefined && what === "save")
-    world.take(isAble ? savesNews(world, save) : { kind: "save-failed", id: save.id });
-  else {
-    if (!isAble) world.judge.cannotName();
-    world.take(isAble ? namesList(world) : { kind: "whole-failed" });
-  }
+    world.take(how === "well" ? savesNews(world, save) : { kind: "save-failed", id: save.id });
+  else if (how === "failed") {
+    world.judge.cannotName();
+    world.take({ kind: "whole-failed" });
+  } else world.take(how === "well" ? namesList(world) : knowsNone(world));
   world.settle();
   return true;
 }
@@ -99,8 +110,7 @@ export function says(world: World, at: number, word: "handled" | "not-now" | "ne
   }
   world.host = {
     ...world.host,
-    isAsked:
-      world.host.isAsked && !(word === "handled" && item.kind === "gap" && item.followsSlept),
+
     handled,
     refused,
     gaps,
@@ -113,8 +123,8 @@ export function says(world: World, at: number, word: "handled" | "not-now" | "ne
   world.settle();
 }
 
-export function changes(world: World, topic: string): void {
-  const { host, change } = asks(world.host, topic);
+export function changes(world: World, topic: string, kind?: TopicChange["kind"]): void {
+  const { host, change } = asks(world.host, topic, kind);
   world.host = host;
   world.take({ kind: "changes", changes: [change] });
   world.settle();

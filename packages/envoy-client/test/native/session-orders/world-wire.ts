@@ -101,10 +101,11 @@ function hear(world: World, way: Way, frame: Delivery): void {
     const { own, live } = liveOf(way.link.level, frame);
     if (isPresent) {
       const isLeft = world.leftStores.has(live.mailbox_id);
+      const isFirst = world.heardStore !== live.mailbox_id;
       const id = !isLeft && "message_id" in live.copy ? live.copy.message_id : undefined;
       if (!isLeft) hearStore(world, live.mailbox_id);
       world.judge.live(live.mailbox_id, live.copy.seq, id);
-      world.judge.liveCopy(live, own, world);
+      world.judge.liveCopy(live, own, world, isFirst);
     }
     world.take({ kind: "live", own, live, connection: way.link.version });
     return;
@@ -113,7 +114,7 @@ function hear(world: World, way: Way, frame: Delivery): void {
     const mail = heartbeatAnswerOf(way.call, frame.body);
     if (isPresent) {
       observesLists(world);
-      world.judge.beaten(mail);
+      world.judge.beaten(mail, way.call);
       if (mail?.state === "known") hearStore(world, mail.mailbox_id);
     }
     world.take({
@@ -194,6 +195,7 @@ export function sendBeat(world: World): void {
   world.beats += 1;
   world.beatBy = undefined;
   const { service } = world;
+  world.judge.beats(world.beats);
   service.send(link.name, heartbeatOf(world.program, link.level, world.beats, atHost(world)));
   world.ways = [
     ...world.ways,

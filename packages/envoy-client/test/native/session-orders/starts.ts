@@ -1,10 +1,12 @@
-import { FIRST_TOPIC, type OrderEvent, play } from "./events";
+import { type OrderEvent, play } from "./events";
+import { FIRST_TOPIC } from "./topic-events";
 import { changes, hostAnswers, isLateWith } from "./host-side";
 import { losesLists } from "./stored";
 import { SESSION } from "../session-judge/context";
 import { World } from "./world";
 import { REVIEW_STARTS, reviewStart } from "./review-starts";
 import { MAIL_STARTS, mailStart } from "./mail-starts";
+import { TOPIC_STARTS, topicStart } from "./topic-starts";
 
 export const STARTS = [
   "idle",
@@ -20,6 +22,7 @@ export const STARTS = [
   "a remembered list on its way",
   ...REVIEW_STARTS,
   ...MAIL_STARTS,
+  ...TOPIC_STARTS,
 ] as const;
 export type StartName = (typeof STARTS)[number];
 
@@ -101,7 +104,8 @@ function asksBesideAll(): World {
 function made(name: StartName): World {
   switch (name) {
     default: {
-      const world = reviewStart(name) ?? mailStart(name);
+      const world =
+        reviewStart(name) ?? mailStart(name) ?? topicStart(name, () => made("idle"));
       if (world === undefined) throw new Error(`no start is ${name}`);
       return world;
     }

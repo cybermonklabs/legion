@@ -1,20 +1,21 @@
 import type { SessionListResult } from "@legion/contracts/envoy-native";
 import type { Facts } from "./facts";
-import type { Host } from "./host";
-import type { SessionRequest } from "./types";
-import { newestOf } from "./news";
-
-type ListRequest = Extract<SessionRequest, { verb: "list" }>["request"];
+import { type Host, newestOf } from "./host";
+import { requestFaults } from "./removals";
+import type { ListRequest } from "./types";
 
 export function listFaults(facts: Facts, request: ListRequest, host: Host): readonly string[] {
-  const faults: string[] = [];
+  const faults = [...requestFaults(facts.removals, request, host)];
   const isSaved =
     !("base" in request) ||
     request.base === null ||
     (host.at?.logId === request.base.log_id && host.at.listSeq === request.base.list_seq);
   const waits = newestOf(host.changes);
   const isAddedBack = host.topics.some(
-    (topic) => waits.get(topic) === "follow" && !facts.ownList?.topics.includes(topic)
+    (topic) =>
+      waits.get(topic) === "follow" &&
+      !facts.ownList?.topics.includes(topic) &&
+      !facts.removals.told.has(topic)
   );
   if (facts.slept.isLost && "whole" in request && !request.whole && !isSaved && isAddedBack)
     faults.push(
@@ -35,9 +36,7 @@ export function listedFacts(
   result: SessionListResult,
   request: ListRequest
 ): Facts {
-  if (call <= facts.listResetThrough)
-    return result.status === "no_list" ? { ...facts, noList: call, mayAsk: true } : facts;
-  const { had, newest, ownList, refusedTopics, rights, slept } = facts;
+  const { had, newest, ownList, rights, slept } = facts;
   const isNoList = result.status === "no_list";
   const list = "list" in result ? result.list : null;
   const base = "base" in request ? request.base : null;
@@ -52,6 +51,8 @@ export function listedFacts(
     mayAsk: facts.mayAsk || isLower || isNoList,
     ownList: list ?? ownList,
     logHeard: list?.log_id ?? facts.logHeard,
+    holdsList: list !== null || facts.holdsList,
+    newestListId: list?.list_id ?? facts.newestListId,
   };
   if (isNoList) next = { ...next, slept: { ...slept, isLost: true, after: undefined } };
   if (isNoList || isLower) next = { ...next, had: { ...had, since: newest + 1 } };
@@ -69,7 +70,6 @@ export function listedFacts(
       first.list.list_seq > result.list.list_seq
         ? { rights, list: result.list }
         : first,
-    refusedTopics: new Set([...refusedTopics, ...result.refused.map(({ topic }) => topic)]),
   };
   if (!slept.isLost) return next;
   return {

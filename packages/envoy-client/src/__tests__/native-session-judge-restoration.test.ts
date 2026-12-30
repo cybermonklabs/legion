@@ -72,6 +72,8 @@ test("a newly wished topic with no restoration evidence needs no notice or save 
   b.judge.startsAnew(b.host);
   b.judge.connects();
   b.answer(b.send(start), changed);
+  b.judge.asked();
+  b.judge.named(b.host);
   save(b, { ...notice, takenOn: [] });
   expect(b.judge.faults).toEqual([]);
 });

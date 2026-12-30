@@ -33,7 +33,7 @@ export const LIST_CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "  return queueNews(next, { listWasAsked: true }, { holdsList: true });",
+        '  return queueNews(next, { listWasAsked: true }, { holds: "list" });',
         "  return { ...next, listWasAsked: true };",
       ],
     ],
@@ -56,8 +56,8 @@ export const LIST_CONTROLS: readonly Control[] = [
       ...SECOND_ANSWER,
       [
         "list-answer.ts",
-        "  if (list.log_id === base.log_id) return list.list_seq < base.list_seq;",
-        "  if (list.log_id === base.log_id) return list.list_seq <= base.list_seq || whole;",
+        "isOther ? whole : list.list_seq < base.list_seq",
+        "isOther ? whole : list.list_seq <= base.list_seq || whole",
       ],
     ],
     expects: /^follows: the host is asked for its whole list/,
@@ -78,8 +78,8 @@ export const LIST_CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "  if (hostQuestion?.list !== undefined) return afterList(next, hostQuestion.list, true);",
-        "  if (hostQuestion?.list !== undefined) return afterList({ ...next, debts: {} }, hostQuestion.list, true);",
+        "  if (hostQuestion?.taken !== undefined) return afterList(next, hostQuestion.taken, true);",
+        "  if (hostQuestion?.taken !== undefined) return afterList({ ...next, debts: {} }, hostQuestion.taken, true);",
       ],
     ],
     expects: /^follows: a list was lost, and a change goes out/,
@@ -87,7 +87,6 @@ export const LIST_CONTROLS: readonly Control[] = [
   {
     name: "26 an older word on a topic counts as asking for it again",
     edits: [
-      ...SECOND_ANSWER,
       [
         "list-answer.ts",
         'word.kind === "follow" && !now.has(topic)',
@@ -95,6 +94,7 @@ export const LIST_CONTROLS: readonly Control[] = [
       ],
     ],
     expects: /^follows: a topic is taken on that is not followed/,
+    isAlone: true,
   },
   {
     name: "27 a new program forgets that its host was asked for the list",
@@ -156,7 +156,7 @@ export const LIST_CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "    if (open !== undefined && !isAnswerBeingSaved(state, open.id)) continue;",
+        "    if (open !== undefined && chain(open).some((one) => !isEnding(state, topic, one))) continue;",
         "    if (open !== undefined) continue;",
       ],
     ],
@@ -171,7 +171,7 @@ export const LIST_CONTROLS: readonly Control[] = [
     name: "34 the library ends the ask for the list and never tells its host",
     edits: [
       [
-        "follows.ts",
+        "list-save.ts",
         "  const { isPastGaps, ...rest } = state;\n  return queueNews(",
         "  const { isPastGaps, listAsk, ...rest } = state;\n  if (rest.askCount > 0) return rest;\n  return queueNews(",
       ],
@@ -183,8 +183,8 @@ export const LIST_CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "  return whole || (start && state.listWasAsked);",
-        "  return whole;",
+        "isOther && start && !whole && state.listWasAsked;",
+        "isOther && start && !whole && state.listWasAsked && base === null;",
       ],
     ],
     expects: /^5: the list is not what the host asked for last/,
@@ -194,8 +194,8 @@ export const LIST_CONTROLS: readonly Control[] = [
     edits: [
       [
         "list-answer.ts",
-        "  return afterList(state, list, call.whole && call.base === null);",
-        "  return afterList(isRestore(call) ? { ...state, debts: {} } : state, list, call.whole && call.base === null);",
+        "  const { base, whole, start, savedNews } = call;\n",
+        "  const { base, whole, start, savedNews } = call;\n  if (isRestore(call)) state = { ...state, debts: {} };\n",
       ],
     ],
     expects: /^follows: a list was lost, and a change goes out/,

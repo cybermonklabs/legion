@@ -2,6 +2,7 @@ import type { SessionMailPage, SessionReceiptRequest } from "@legion/contracts/e
 import { type Facts, movesTo } from "./facts";
 import { gapName } from "./host";
 import { SESSION } from "./context";
+import { receiptAnswered } from "./receipts";
 
 export function pageFacts(facts: Facts, call: number, page: SessionMailPage, now: number): Facts {
   const isPassedOver = call <= facts.invalidatedThrough && page.mailbox_id !== facts.store;
@@ -73,8 +74,9 @@ export function confirmedFacts(
   facts: Facts,
   store: string,
   place: bigint,
-  { gaps }: Pick<SessionReceiptRequest, "gaps">,
-  reads: readonly number[]
+  { gaps, places }: Pick<SessionReceiptRequest, "gaps" | "places">,
+  reads: readonly number[],
+  times: { readonly since: number; readonly at: number }
 ): Facts {
   const taken = new Map(facts.taken);
   for (const [id, known] of taken) {
@@ -93,7 +95,12 @@ export function confirmedFacts(
   return {
     ...facts,
     taken,
-    confirmedPlace: store === facts.store ? place : facts.confirmedPlace,
+    ...(store === facts.store
+      ? {
+          confirmedPlace: place,
+          receipts: receiptAnswered(facts.receipts, places.get(SESSION)?.seq, place, times),
+        }
+      : {}),
     gaps: saved,
     broughtGaps: new Set([...facts.broughtGaps].filter((name) => !confirmed.has(name))),
     copies: facts.copies.filter(
