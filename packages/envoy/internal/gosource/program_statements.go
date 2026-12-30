@@ -11,7 +11,8 @@ import (
 // Statements is how a reading finds the effect it seeks in calls that pass a statement. Slots
 // holds, for each called function or method name, the position of the argument that is the
 // statement; a function of the module that passes one of its parameters on to such an argument
-// takes a statement at that parameter too. Always names the calls that have the effect whatever
+// takes a statement at that parameter too, also where a struct's field holds it between the two.
+// Always names the calls that have the effect whatever
 // they pass. Judge reports whether a statement has the effect, from the constant text it holds,
 // or the constant parts it is built from joined by " _ ". A statement of no known text, built
 // from no parameter, has the effect.
@@ -124,7 +125,7 @@ func (p *Program) flowOf(pkg *programPackage, expr ast.Expr, depth int) flow {
 			if selection := pkg.info.Selections[e]; selection != nil && selection.Kind() == types.FieldVal {
 				if field := selection.Obj().(*types.Var); depth > 0 && textual(field.Type()) {
 					for _, value := range p.fields[field.Origin()] {
-						f.merge(p.flowOf(value.pkg, value.expr, depth-1).carrying(false))
+						f.merge(p.flowOf(value.pkg, value.expr, depth-1))
 					}
 				}
 				return false
