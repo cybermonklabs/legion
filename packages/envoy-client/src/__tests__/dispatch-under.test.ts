@@ -11,6 +11,7 @@ const TOKEN = fixtureSecret("dsp");
 const ASK = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
 const COMMENT = "0f050a24-7f30-47f7-953c-8dd0597615c8";
 const MESSAGE = "652aec73-6214-46c0-a230-3b21a0466990";
+const REQUIREMENT = "3c9e8f1a-2b4d-4e6f-8a0b-1c2d3e4f5a6b";
 const ADVICE = { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] };
 
 interface Recorded {
@@ -316,12 +317,88 @@ describe("dispatch comment --under", () => {
     expect(posted()).toEqual([]);
   });
 
-  test("its help names the flag in one sentence", async () => {
+  test("under a requirement, the comment carries under", async () => {
+    const under = `dispatch://requirement/${REQUIREMENT}`;
+    const { code, stdout } = await run([
+      "comment",
+      "--issue",
+      "DSP-1",
+      "--under",
+      under,
+      "--body",
+      "Why only the saved rows?",
+    ]);
+    expect(code, stdout).toBe(0);
+    expect(stdout).toStartWith(`Posted comment comment-1 under ${under}`);
+    expect(posted().map((request) => [request.path, request.body?.under])).toEqual([
+      ["/api/v1/issues/DSP-1/comments", under],
+    ]);
+  });
+
+  test("after places the comment right below a node under the same node", async () => {
+    const after = `dispatch://DSP-1/ask/${ASK}`;
+    const { code, stdout } = await run([
+      "comment",
+      "--issue",
+      "DSP-1",
+      "--under",
+      "dispatch://DSP-1",
+      "--after",
+      after,
+      "--body",
+      "Second at the top.",
+    ]);
+    expect(code, stdout).toBe(0);
+    expect(posted()).toEqual([
+      {
+        method: "POST",
+        path: "/api/v1/issues/DSP-1/comments",
+        body: expect.objectContaining({ under: "dispatch://DSP-1", after }),
+      },
+    ]);
+  });
+
+  test("after without under, or under a message, is refused before anything is sent", async () => {
+    const alone = await run([
+      "comment",
+      "--issue",
+      "DSP-1",
+      "--after",
+      `dispatch://DSP-1/ask/${ASK}`,
+      "--body",
+      "Where?",
+    ]);
+    expect(alone.code, alone.stdout).toBe(2);
+    expect(alone.stdout).toContain("after goes with under");
+    for (const dryRun of [[], ["--dry-run"]]) {
+      const reply = await run([
+        "comment",
+        ...dryRun,
+        "--issue",
+        "DSP-1",
+        "--under",
+        `dispatch://DSP-1/message/${MESSAGE}`,
+        "--after",
+        `dispatch://DSP-1/message/${MESSAGE}`,
+        "--body",
+        "Seen.",
+      ]);
+      expect(reply.code, reply.stdout).toBe(2);
+      expect(reply.stdout).toContain("a reply in that message's thread, which takes no after");
+    }
+    expect(posted()).toEqual([]);
+  });
+
+  test("its help names each flag in one sentence", async () => {
     const { code, stdout } = await run(["comment", "--help"]);
     expect(code, stdout).toBe(0);
     expect(stdout).toContain("--under");
     expect(stdout).toContain(
-      "Pass the dispatch:// address of the issue, or of an ask, comment or message of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply."
+      "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply."
+    );
+    expect(stdout).toContain("--after");
+    expect(stdout).toContain(
+      "With --under, pass the dispatch:// address of the node right above the comment's place among the nodes right under that node, or the --under address itself for the first place."
     );
   });
 });
@@ -372,12 +449,47 @@ describe("dispatch ask --under", () => {
     expect(posted()).toEqual([]);
   });
 
-  test("its help names the flag in one sentence", async () => {
+  test("after places the ask right below a node under the same node", async () => {
+    const after = `dispatch://DSP-1/comment/${COMMENT}`;
+    const { code, stdout } = await run([
+      "ask",
+      "--issue",
+      "DSP-1",
+      "--under",
+      "dispatch://DSP-1",
+      "--after",
+      after,
+      "--question",
+      "Which store should the cache use?",
+    ]);
+    expect(code, stdout).toBe(0);
+    expect(posted()[0]?.body).toMatchObject({ under: "dispatch://DSP-1", after });
+  });
+
+  test("after without under is refused before anything is sent", async () => {
+    const { code, stdout } = await run([
+      "ask",
+      "--issue",
+      "DSP-1",
+      "--after",
+      `dispatch://DSP-1/comment/${COMMENT}`,
+      "--question",
+      "Which?",
+    ]);
+    expect(code, stdout).toBe(2);
+    expect(stdout).toContain("after goes with under");
+    expect(posted()).toEqual([]);
+  });
+
+  test("its help names each flag in one sentence", async () => {
     const { code, stdout } = await run(["ask", "--help"]);
     expect(code, stdout).toBe(0);
     expect(stdout).toContain("--under");
     expect(stdout).toContain(
-      "Pass the dispatch:// address of the issue, or of an ask, comment or message of it, to write the ask under that node of the issue's conversation tree."
+      "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write the ask under that node of the issue's conversation tree."
+    );
+    expect(stdout).toContain(
+      "With --under, pass the dispatch:// address of the node right above the ask's place among the nodes right under that node, or the --under address itself for the first place."
     );
   });
 });

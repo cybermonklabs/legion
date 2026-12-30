@@ -149,5 +149,59 @@ describe.skipIf(!dispatchStackEnabled)(
       const written = tree.nodes.find((node) => `dispatch://check/${node.id}` === check);
       expect(written?.serves).toEqual([requirement]);
     }, 120_000);
+
+    test("after puts an ask or a comment where it names among the nodes under the issue", async () => {
+      const issue = await createIssue(PROJECT, "Order the top of the tree");
+      const top = `dispatch://${issue.key}`;
+      const first = await runAs(SESSION, "comment", [
+        "--under",
+        top,
+        "--body",
+        "Rows load from the saved file.",
+      ]);
+      expect(first.code, first.stderr + first.stdout).toBe(0);
+      const firstId = /^Posted comment (\S+) under /.exec(first.stdout)?.[1];
+      expect(firstId, first.stdout).toBeDefined();
+      const second = await runAs(SESSION, "comment", [
+        "--under",
+        top,
+        "--body",
+        "Rows save on every edit.",
+      ]);
+      expect(second.code, second.stderr + second.stdout).toBe(0);
+
+      const between = await runAs(SESSION, "ask", [
+        "--under",
+        top,
+        "--after",
+        `${top}/comment/${firstId}`,
+        "--question",
+        "Should a failed load keep the rows it read?",
+      ]);
+      expect(between.code, between.stderr + between.stdout).toBe(0);
+      const leading = await runAs(SESSION, "comment", [
+        "--under",
+        top,
+        "--after",
+        top,
+        "--body",
+        "The rows are the whole state.",
+      ]);
+      expect(leading.code, leading.stderr + leading.stdout).toBe(0);
+
+      const read = await runAs(SESSION, "read", ["--issue", issue.key, "--view", "conversation"]);
+      expect(read.code, read.stderr + read.stdout).toBe(0);
+      const words = read.stdout
+        .split("\n")
+        .map((line) => line.trimStart())
+        .filter((line) => line.startsWith("| "))
+        .map((line) => line.slice(2));
+      expect(words, read.stdout).toEqual([
+        "The rows are the whole state.",
+        "Rows load from the saved file.",
+        "Should a failed load keep the rows it read?",
+        "Rows save on every edit.",
+      ]);
+    }, 120_000);
   }
 );

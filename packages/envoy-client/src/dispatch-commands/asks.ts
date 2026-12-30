@@ -333,6 +333,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const urgency = askUrgency(args);
   const anchored = anchorArgs && resolved ? anchor(resolved.artifact, anchorArgs) : undefined;
   const under = optionalString(args, "under");
+  const after = optionalString(args, "after");
   const question = await writePictures(owner, askQuestionWithRef(args));
   const askInput = {
     question,
@@ -343,6 +344,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     ...(urgency === undefined ? {} : { urgency }),
     ...(anchored === undefined ? {} : { anchor: anchored }),
     ...(under === undefined ? {} : { under }),
+    ...(after === undefined ? {} : { after }),
     actor,
   };
   const ask =

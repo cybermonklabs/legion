@@ -602,8 +602,11 @@ text before its body, or `Re: block <id> (removed)` once an edit removed it.
 An issue's conversation tree puts each ask and comment under the item it answers. To write one
 there, pass that item's reference to `dispatch ask --under` or `dispatch comment --under`; the
 command writes on the issue the reference names, so it needs no `--issue`. The
-issue itself, `dispatch://KEY`, puts the ask or comment at the top of the tree. An ask, a comment or
-a message of the issue puts it under that item. A comment under an ask or a comment is the reply to
+issue itself, `dispatch://KEY`, puts the ask or comment at the top of the tree. An ask, a comment, a
+message, a requirement or a check of the issue puts it under that item; a requirement or a check
+address names no issue, so give `--issue` with it. `--after REF` puts the new ask or comment right
+below REF, a node that stands right under the same item, and `--after` with the `--under` address
+itself puts it first. A comment under an ask or a comment is the reply to
 it, and a comment under a message is sent as that message's reply, so you need not know which kind
 of item you answer. A reply names its item where a reply always does, in `ask_id`, `reply_to` or
 `in_reply_to`; any other ask or comment, its result and its `ask.opened` or `comment.created`

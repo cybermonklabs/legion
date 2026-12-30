@@ -581,6 +581,7 @@ async function ownedComment(
   const requestedTurn = optionalString(args, "turn") as CreateCommentInput["turn"];
   const mentions = optionalStringArray(args, "mentions");
   const under = optionalString(args, "under");
+  const after = optionalString(args, "after");
   const body = await writePictures(owner, stringArg(args, "body"));
   const commentInput: CreateCommentInput = {
     body,
@@ -590,6 +591,7 @@ async function ownedComment(
     ...(replyToAsk === undefined ? {} : { ask_id: replyToAsk }),
     ...(requestedTurn === undefined ? {} : { turn: requestedTurn }),
     ...(mentions === undefined ? {} : { mentions: mentions.map((target) => ({ target })) }),
+    ...(after === undefined ? {} : { after }),
     actor,
   };
   let comment: Advised<CommentWriteResponse>;
