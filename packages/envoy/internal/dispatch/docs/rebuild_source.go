@@ -95,7 +95,11 @@ func readRebuildSource(ctx context.Context, updates updateSource, maxPending int
 }
 
 type rebuildText struct {
-	held    storedDocument
+	rebuildReading
+	held storedDocument
+}
+
+type rebuildReading struct {
 	refused error
 	clients crdt.StateVector
 	waiting rebuildWaiting
@@ -103,22 +107,25 @@ type rebuildText struct {
 
 func (s *Service) readRebuildText(ctx context.Context, tx pgx.Tx, artifactID string, head int64) (rebuildText, error) {
 	var text rebuildText
-	err := whileLoading(ctx, func() error {
-		source, err := s.persistence.RebuildSource(ctx, artifactID)
-		if err != nil {
-			return err
-		}
-		text.clients, text.waiting = source.Clients, source.waiting
-		text.held, text.refused, err = storedText(source, maxUpdateItems)
+	var source RebuildSource
+	err := whileLoading(ctx, func() (err error) {
+		source, err = s.persistence.RebuildSource(ctx, artifactID)
 		return err
 	})
+	if err == nil {
+		err = whileLoading(ctx, func() (err error) {
+			text.held, text.refused, err = storedText(source, maxUpdateItems)
+			return err
+		})
+	}
 	if errors.Is(err, ErrDocNewerContent) {
 		return rebuildText{}, rebuildOfNewerContent(err)
 	}
 	if err != nil {
 		return rebuildText{}, fmt.Errorf("%w: read the document's stored updates before rebuild: %v", ErrServiceUnavailable, err)
 	}
-	text.waiting = readRebuildWaiting(ctx, tx, artifactID, head, text.waiting)
+	text.clients = source.Clients
+	text.waiting = readRebuildWaiting(ctx, tx, artifactID, head, source.waiting)
 	return text, nil
 }
 
