@@ -773,7 +773,8 @@ database refused each mark, as while it is out of reach for the whole redelivery
 from its start, before it reaches NATS, so while NATS is out of reach a source whose latest sync
 succeeded is read once its hour has passed. Where no server runs the intake, as without NATS, each pass reads every enabled
 source. A pass that the server's shutdown cut short records nothing either. The same reads made
-by a route or a command record nothing.
+by a route or a command record nothing, except those of `redeliver-webhooks --continuous`, which
+makes the background passes.
 
 An attempt is `failed` when it meets a failure of one of two kinds. The first kind is an answer
 that the GitHub client counts on every request a pass sends, except the [CI repair](/legion/dispatch/server/ci-repair/)'s:
@@ -955,9 +956,18 @@ The `github_api_rate_limit_*` series show the budgets of GitHub's installations 
 
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
-each request and each socket upgrade spends resolving its credential and in the limited-token and
-scope gates, summed over every place it does so without counting handler work between them, with
-buckets `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5` and `1` second.
+each request and each socket upgrade spends resolving its credential and deciding what its caller
+sees and what its credential covers. Reads that run side by side count once, for the time they took
+together. It leaves out the handler's other work, rules on who may make one change to a record (its
+assignee, a role that approves), waits on GitHub (the refresh of a linked account's token, and the
+recheck of what GitHub lets a snippet's reader see, with the recheck's own statements), reads and
+writes inside an agent's run, an open socket's later checks, a stream's polls, and access conditions
+inside a statement that reads content, with the grants that such a statement resolves itself.
+`GET /api/v1/inbox` and `GET /api/v1/asks/open` have such a statement, and so does
+`POST /api/v2/me/push-subscriptions` when it enrolls a first device.
+It counts a socket upgrade once its admission ends, and an event stream once it is admitted and
+before it is served. It counts no request that resolves no credential and runs no access gate.
+The buckets are `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5` and `1` second.
 
 `envoy_dispatch_http_request_duration_seconds` is a histogram of the server's time for each
 request it writes a request line for, labelled `method`, `route` and `code`: from the route taking
@@ -2013,6 +2023,10 @@ waits for its release prerequisites too, and then each hour, and logs
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
 To undo it, run its `.down.sql` by hand, as the same role in the same database.
 The next migration run sets the timeout again.
+
+Migration `20261230125920_one_process_maintenance` gives Dispatch's database the default `max_parallel_maintenance_workers = 0` for every login, so an index build, a REINDEX, a CLUSTER or a VACUUM FULL there runs in one process unless its session sets another value.
+To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.
+A release that carries it sets the default again.
 
 Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs

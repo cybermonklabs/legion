@@ -679,7 +679,7 @@ func TestATakeOverThatCannotEndTheReplacedSessionsKeepsTheHoldAndPublishes(t *te
 	seedIssue(t, database, "T-1", nil)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "After the take-over."},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "After the take-over."}},
 	})
 	earlier, later := uuid.New(), uuid.New()
 	_, frozen := openTransaction(t, openServerStore(t, database, earlier))
@@ -729,7 +729,7 @@ func TestAnEndingThatDoesNotAnswerHoldsTheFirstBatchForTwoSeconds(t *testing.T) 
 	seedIssue(t, database, "T-1", nil)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "0d8a3f1e-6f0b-4b52-9c1e-2f7f6d1c5a94", IssueKey: new("T-1"), Body: "After the limit."},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "0d8a3f1e-6f0b-4b52-9c1e-2f7f6d1c5a94", IssueKey: new("T-1"), Body: "After the limit."}},
 	})
 	openLapsedHolder(t, database)
 	tries := make(chan context.Context, 2)
