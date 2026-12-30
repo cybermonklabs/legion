@@ -37,7 +37,7 @@ case $status in
   ignores-term) trap '' TERM; exec sleep 30 ;;
   fills-stderr-and-ignores-term) trap '' TERM; yes xxxxxxx | head -c 262144 >&2; exec sleep 30 ;;
   ignores-and-notes-term) trap ': > "$RUNNER_TEMP/$phase.term"' TERM; while :; do sleep 0.1; done ;;
-  stops-2-s-after-term) trap ': > "$RUNNER_TEMP/$phase.term"; sleep 2; exit 8' TERM; sleep 30 & wait; exit 1 ;;
+  stops-2-s-after-term) trap ': > "$RUNNER_TEMP/$phase.term"; trap "" TERM; sleep 2; exit 8' TERM; sleep 30 & wait; exit 1 ;;
   bazelisk) bash -c 'trap "exit 8" TERM; sleep 30 & wait' & client=$!; trap '' TERM; wait "$client"; exit ;;
   cancels)
     trap 'printf "%s\n" "$phase" >> "$RUNNER_TEMP/interrupted"; kill "$!"; exit 8' INT TERM
