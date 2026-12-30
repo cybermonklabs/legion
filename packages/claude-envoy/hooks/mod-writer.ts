@@ -56,6 +56,11 @@ const UNSAVED: MessageResult = {
 
 const ENDED: MessageResult = { ...UNSAVED }
 
+const STATUS_OF_AN_ENDED_SESSION: MessageResult = {
+  as: "row",
+  deny: "the session that this line is for has ended",
+}
+
 export interface WriterHost {
   readonly append: (args: SessionAppendArgs) => Promise<SessionAppendResult>
   readonly submit: (args: PromptSubmitArgs) => Promise<PromptSubmitResult>
@@ -805,23 +810,26 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const note = noting
     if (note !== undefined) await note.promise
     const { message } = args
+    const entersTurn = (): boolean =>
+      (turn !== undefined || prompting) && claudeAtLeast(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    if (message.kind === "person" && pointing !== undefined && !entersTurn()) await pointing
+    const isLeft = args.sessionId !== undefined && (await options.isSessionOver(args.sessionId))
     if (message.kind === "status") {
-      const stored = await appendRow(engine, args.content, (answer) => {
-        if (answer.deny === undefined) report(answer, { wrote: "message" })
-        return answer
-      })
-      if (stored === undefined) return WITHDRAWN
+      const stored = await appendRow(
+        engine,
+        args.content,
+        (answer) => {
+          if (answer.deny === undefined) report(answer, { wrote: "message" })
+          return answer
+        },
+        () => isLeft || session !== sessionsEnded,
+      )
+      if (stored === undefined) return STATUS_OF_AN_ENDED_SESSION
       return stored.deny === undefined
         ? { as: "row", uuid: stored.uuid }
         : { as: "row", deny: stored.deny }
     }
-    const entersTurn = (): boolean =>
-      (turn !== undefined || prompting) && claudeAtLeast(MOD_TURN_PROMPT_CLAUDE_VERSION)
-    if (message.kind === "person" && pointing !== undefined && !entersTurn()) await pointing
-    if (args.sessionId !== undefined && (await options.isSessionOver(args.sessionId))) {
-      return FOR_AN_ENDED_SESSION
-    }
-    if (session !== sessionsEnded) return FOR_AN_ENDED_SESSION
+    if (isLeft || session !== sessionsEnded) return FOR_AN_ENDED_SESSION
     if (person?.isWithdrawn === true) return WITHDRAWN
     if (message.kind === "person" && unread().length >= WITHDRAWABLE_MESSAGE_LIMIT) {
       return {

@@ -10,6 +10,7 @@ import {
   MOD_MIN_CLAUDE_VERSION,
   MOD_NOTED_ROW_CLAUDE_VERSION,
   MOD_TURN_PROMPT_CLAUDE_VERSION,
+  type ModCallArguments,
   type ModContentBlock,
   type ModEvent,
   type ModRowAttribution,
@@ -97,7 +98,11 @@ function rig(claudeVersion: string, attribute?: Attribute) {
     const claim = written.claimRow([{ type: "text", text }])
     if (claim !== undefined) written.rowRefused(claim)
   }
-  const write = (message: ModUnreadMessage, sessionId?: string, ...pictures: ModContentBlock[]) =>
+  const write = (
+    message: ModCallArguments["session.message"]["message"],
+    sessionId?: string,
+    ...pictures: ModContentBlock[]
+  ) =>
     writer.writeMessage(engine, {
       content: [{ type: "text", text: message.text }, ...pictures],
       message,
@@ -808,6 +813,26 @@ test("a card behind another append is not written once the session has ended", a
   expect(await second).toEqual({ as: "prompt", waits: true })
   expect(appends).toEqual(["The build is green."])
 }, 5_000)
+
+test.each(["waits behind another append as its session ends", "names a session that has ended"])(
+  "a status line that %s is refused and not written in the next session",
+  async (when) => {
+    const { appends, card, holdAppends, leave, write, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    const release = holdAppends()
+    writer.turnStarted("turn")
+    const first = card("The build is green.")
+    const isNamed = when.startsWith("names")
+    if (isNamed) leave("before")
+    const status = { kind: "status", text: "Envoy is back." } as const
+    const line = write(status, isNamed ? "before" : undefined)
+    await settled()
+    if (!isNamed) writer.sessionEnded()
+    release()
+    await first
+    expect(await line).toEqual({ as: "row", deny: expect.stringContaining("has ended") })
+    expect(appends).toEqual(["The build is green."])
+  },
+)
 
 test("a new message that holds the words of one for an ended session keeps its own", async () => {
   const { person, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)

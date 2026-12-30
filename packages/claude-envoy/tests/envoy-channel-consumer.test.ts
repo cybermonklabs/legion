@@ -1840,5 +1840,18 @@ it("GitHub topics withheld before or after a deeper outage are told as followed 
     refuse(outage)
     outage.accepted()
     expect(told.splice(0)).toEqual(["refused", "refused ended"])
+
+    for (const failure of failures) failure(outage)
+    expect(told.splice(0)).toEqual([...unavailable])
+    outage.sessionChanged()
+    outage.accepted()
+    expect(told.splice(0)).toEqual([])
+
+    for (const failure of failures) failure(outage)
+    expect(told.splice(0)).toEqual([...unavailable])
+    outage.sessionChanged()
+    refuse(outage)
+    outage.accepted()
+    expect(told.splice(0)).toEqual(["refused", "refused ended"])
   }
 })

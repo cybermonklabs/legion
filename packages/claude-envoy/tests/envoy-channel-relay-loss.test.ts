@@ -284,6 +284,67 @@ test("a connection closed for good between a /clear's deregistration and its reg
   }
 }, 30_000)
 
+test.each([
+  ["that it touches hears of it once, and once of its end", true],
+  ["that it does not touch hears nothing of it", false],
+] as const)(
+  "after a /clear in an outage, a next session %s",
+  async (_, isTouched) => {
+    useRowGuard(30_000)
+    jest.useFakeTimers()
+    const SESSION = "ses_outage_left"
+    const NEXT = "ses_outage_next"
+    const directory = scratchState()
+    const handoff = sessionHandoffFile(directory, 783)
+    await writeSessionHandoff(handoff, SESSION)
+    const notifier = new FakeNotifier()
+    const refused = new Set<string>()
+    const registered: string[] = []
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection: new FakeNats(),
+        notifier,
+        heartbeatMs: 25,
+        handoffPid: 783,
+        client: recordingClient([], {
+          subscribe: async ({ sessionID }) => {
+            registered.push(sessionID)
+            if (refused.has(sessionID)) throw new Error("the listener gives no consumer")
+            return noInterest(sessionID)
+          },
+        }),
+      }),
+    )
+    const told = () =>
+      ["unavailable", "restored"].map((word) => notices(notifier, `Envoy inbound ${word}`).length)
+    const passes = (what: string, isOver: () => boolean) =>
+      turnsUntil(what, isOver, {
+        each: () => jest.advanceTimersByTime(1),
+        state: () => JSON.stringify({ told: told(), registered }),
+      })
+    const registersAgain = async (): Promise<void> => {
+      const before = registered.length
+      await passes("two more registrations", () => registered.length >= before + 2)
+    }
+    try {
+      refused.add(SESSION)
+      if (isTouched) refused.add(NEXT)
+      await passes("the first session to hear of the outage", () => told()[0] === 1)
+      await writeSessionHandoff(handoff, NEXT)
+      await passes("the next session's registration", () => registered.includes(NEXT))
+      await registersAgain()
+      expect(told()).toEqual([isTouched ? 2 : 1, 0])
+
+      refused.clear()
+      await registersAgain()
+      expect(told()).toEqual(isTouched ? [2, 1] : [1, 0])
+    } finally {
+      await session.shutdown()
+    }
+  },
+  30_000,
+)
+
 const WINDOW_ROW_MS = 30_000
 
 function windowRow(session: string, next: string, second: FakeNats, registered: readonly string[]) {

@@ -223,8 +223,11 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   recorded for certain, are status lines: they ask nothing of the model, since the stream keeps
   the session's messages and the session registers again on its own, so none starts a turn. In a
   terminal session the mod appends each as a row, idle or not, and quotes none at a turn's end;
-  the first request of the next turn reads it. The GitHub-topics notices start a turn as any
-  notice does, since a withheld GitHub message may be lost.
+  the first request of the next turn reads it. A line that is still not written as its session ends
+  does not show in the next session, and stderr says so. After a `/clear` or a `/resume`, the next
+  session is told of an outage that still lasts only where its own registration is refused too, and
+  of its end only then. The GitHub-topics notices start a turn as any notice does, since a withheld
+  GitHub message may be lost.
 - No receipt is published. A role message reaches this session as a forward the listener stored on
   the session's own subject, which its consumer relays and whose `done` answers for it; the
   listener waits only for the stream's acknowledgement that it stored the forward. A frame's reply
