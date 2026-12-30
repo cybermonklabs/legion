@@ -78,7 +78,7 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 						newEdgeWithheldCounter(met), logging.NewWithWriter("test", logs))}
 				m.delivery.admissions.admit(payloadSession, []string{"PRIV"})
 
-				if verdict := m.edgeCheckedWithholds(payloadSession, bus.SessionMessage{Subject: own, Data: control, SessionAcker: nakAcker{}}, checkedStoredFrame(t, own, control)); verdict != framePasses() {
+				if verdict := m.edgeCheckedWithholds(payloadSession, bus.SessionMessage{Subject: own, Data: control, SessionAcker: nakAcker{}}, checkedStoredFrame(t, own, control)); verdict.action != framePass || verdict.projected != nil {
 					t.Fatalf("UNKNOWN: the control frame of the token's project = {action %d, reason %q}, want a pass", verdict.action, verdict.reason)
 				}
 				msg := bus.SessionMessage{Subject: stored, Data: tc.data, SessionAcker: nakAcker{}}

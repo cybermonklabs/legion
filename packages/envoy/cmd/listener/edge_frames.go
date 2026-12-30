@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -31,6 +33,9 @@ const withheldSessionList = "session_list"
 const withheldShownFormSubject = "shown_form_subject"
 
 func frameUnread(err error) frameVerdict {
+	if failure, failed := errors.AsType[*frameprojects.Failure](err); failed {
+		return frameVerdict{action: frameDrop, reason: withheldFrameUnread, failure: failure}
+	}
 	switch {
 	case errors.Is(err, roleframe.ErrPrototypeKey):
 		return frameDrops(withheldPrototypeKey)
@@ -61,6 +66,8 @@ type frameVerdict struct {
 	answered      bool
 	storedSubject string
 	projected     *json.RawMessage
+	judgedBy      string
+	failure       *frameprojects.Failure
 }
 
 func (verdict frameVerdict) data(data []byte) []byte {
@@ -68,6 +75,25 @@ func (verdict frameVerdict) data(data []byte) []byte {
 		return *verdict.projected
 	}
 	return data
+}
+
+func lastFrameStep(verdict frameVerdict, data []byte, toSession bool, sessionID string, logger *logging.Logger) frameVerdict {
+	if verdict.action == framePass && toSession {
+		passed := verdict.data(data)
+		shown, err := frameprojects.WithoutListenerFields(passed)
+		if err != nil {
+			verdict = frameUnread(err)
+		} else if !bytes.Equal(shown, passed) {
+			projected := json.RawMessage(shown)
+			verdict.projected = &projected
+		}
+	}
+	if failure := verdict.failure; failure != nil {
+		logger.Error("listener: the code that cuts a Dispatch event for its reader failed, so the session does not get the event",
+			slog.String("session_id", sessionID), slog.String("event_id", failure.EventID), slog.String("event_type", failure.Kind),
+			slog.Any("error", failure), slog.String("stack", string(failure.Stack)))
+	}
+	return verdict
 }
 
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
@@ -91,16 +117,23 @@ func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope c
 	if verdict := edgeRulesVerdict(repositories, projects, event); verdict.action != framePass {
 		return verdict
 	}
-	cut := framePasses()
-	if scope.text.Owner != "" {
-		cut = cutFrame(scope.text, func(project string) bool { return slices.Contains(projects, project) }, nil)
-	}
+	cut := cutForProjects(scope, projects)
 	if cut.action != framePass {
 		return cut
 	}
 	verdict := edgeRulesVerdict(repositories, projects, place)
 	verdict.projected = cut.projected
 	return verdict
+}
+
+func cutForProjects(scope copyScope, projects []string) frameVerdict {
+	text := scope.readableText()
+	if text.Event == nil {
+		return framePasses()
+	}
+	return cutFrame(text, frameprojects.Reader{Session: scope.reader, Sees: func(project string) bool {
+		return project != "" && slices.Contains(projects, project)
+	}})
 }
 
 func edgeRulesVerdict(repositories *edgeRepositories, projects []string, rules []session.ExpiryAccessRule) frameVerdict {
@@ -126,8 +159,16 @@ func frameIsJSON(data []byte) bool {
 	return json.Valid(roleframe.TrimBOM(data))
 }
 
-func cutFrame(text frameprojects.Text, sees func(string) bool, seesUnknownReplySource func() bool) frameVerdict {
-	projected, err := copyrules.Cut(text, sees, seesUnknownReplySource)
+func (s copyScope) readableText() frameprojects.Text {
+	text := s.text
+	if s.direct && s.ownSubject() {
+		text.EventErr = nil
+	}
+	return text
+}
+
+func cutFrame(text frameprojects.Text, reader frameprojects.Reader) frameVerdict {
+	projected, err := copyrules.Cut(text, reader)
 	switch {
 	case err != nil:
 		return frameUnread(err)

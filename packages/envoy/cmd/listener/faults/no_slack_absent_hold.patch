@@ -9,4 +9,4 @@
 +	if verdict := privateListVerdict(privateOriginFamily(scope.origin), readable); verdict.action != framePass {
  		return verdict
  	}
- 	named, unread := privateFrameProjects(scope)
+ 	named, text, err := privateFrameProjects(scope)

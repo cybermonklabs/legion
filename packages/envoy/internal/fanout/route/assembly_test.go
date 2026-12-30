@@ -179,7 +179,7 @@ func TestRecipientCutPrecedesTheSizeDecision(t *testing.T) {
 type quoteJudge struct{}
 
 func (quoteJudge) Judge(j Judgement) (Answer, []byte, error) {
-	text, err := copyrules.Cut(frameprojects.Read(j.Data), func(project string) bool { return slices.Contains(j.Rights.Projects(), project) }, nil)
+	text, err := copyrules.Cut(frameprojects.Read(j.Data), frameprojects.Reader{Sees: func(project string) bool { return slices.Contains(j.Rights.Projects(), project) }})
 	if err != nil || text == nil {
 		return Whole, nil, err
 	}
