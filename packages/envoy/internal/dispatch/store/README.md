@@ -1121,6 +1121,11 @@ In a filtered search of issues, asks or messages, a vector read by its item cost
 `meaningKeptVectorWalkRows` holds that cost as 3, so measure it again when the vectors' width, their storage or the statement that reads them changes.
 Issues filtered by dates alone cost more than that, because no index holds an issue's last change and the list reads every issue of the project.
 
+Read a project's items by author or date with a range over the index's columns (`meaningItemsOfAuthor`, `meaningItemsWritten`), not with one test for the project and one for the kind.
+The primary key of `search_items` starts with the kind, and PostgreSQL chose it for two separate tests where one author wrote most items: it read the items of every project and then dropped the others.
+PostgreSQL estimates such a range by its first column alone, so it would not start from the issues when a filter names an author and also tests the issues.
+`keptItems` therefore fixes that order: the author's items come first if they are no more than the list may hold, otherwise the issues.
+
 A search reads the fill's record and marks its helpers' connections before its transaction opens, because `poolguard` refuses a second connection to a caller that holds one.
 It exports its snapshot as the transaction's first statement: a failed export aborts the transaction, which is cheap to begin again only before any read, and PostgreSQL refuses an export inside a savepoint.
 A helper waits `meaningArmsAcquireWait` for a connection and not zero, because `pgxpool` refuses a context that has already ended even while a connection is idle; the wait is ten times the p95 of its ping of an idle connection.

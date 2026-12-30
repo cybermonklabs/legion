@@ -57,6 +57,7 @@ var (
 		"TestAListThatPassesItsBoundLeavesAColdGraphItsWalk",
 		"TestAReadOfAFiltersItemsThatTimesOutLeavesTheArmComplete",
 		"TestItemsAReaderMayNotReadMoveNoBoundOfTheirSearch",
+		"TestTheItemsOfAnAuthorOfNearlyAllAreReadInTheirProjectAlone",
 		"TestTheReadOfAFiltersItemsVisitsNoItemOfAnotherProject",
 		"TestWorkBeforeAColdGraphsWalkTakesNoneOfItsTime",
 	}
