@@ -127,10 +127,10 @@ function isUpdateRefusedClose(event: { code: number; reason: string }): boolean 
   );
 }
 
-// The server sends what a page missed in one message and gives it up to 280 seconds
-// (packages/envoy/internal/dispatch/docs/write_queue.go).
-const ANSWER_TIMEOUT_MS = 300_000;
 const SILENCE_TIMEOUT_MS = 30_000;
+// What a page missed comes in one message, for which the server allows 280 seconds
+// (packages/envoy/internal/dispatch/docs/write_queue.go).
+const LONGEST_ANSWER_TIMEOUT_MS = 300_000;
 
 export function createDocumentConnection({
   artifactId,
@@ -145,13 +145,16 @@ export function createDocumentConnection({
   let provider: HocuspocusProvider;
   let admitted: { readOnly: boolean; socket: WebSocket } | undefined;
   let readmitOnAnswer: WebSocket | undefined;
+  let answerTimeoutMs = SILENCE_TIMEOUT_MS;
   const WebSocketPolyfill = class extends globalThis.WebSocket {
+    #gaveUp = false;
+
     constructor(socketUrl: string, protocols?: string | string[]) {
       super(socketUrl, protocols);
       this.addEventListener("open", () => {
         websocket.setConfiguration({
           initialDelay: Math.floor(reconnectDelayMs(0)),
-          messageReconnectTimeout: ANSWER_TIMEOUT_MS,
+          messageReconnectTimeout: answerTimeoutMs,
         });
         sync?.socketOpened();
       });
@@ -160,6 +163,16 @@ export function createDocumentConnection({
           websocket.shouldConnect = false;
         }
       });
+    }
+
+    override close(code?: number, reason?: string): void {
+      const { lastMessageReceived, webSocket } = websocket;
+      const silent = lastMessageReceived > 0 && Date.now() - lastMessageReceived > answerTimeoutMs;
+      if (silent && webSocket === this && !provider.isSynced && !this.#gaveUp) {
+        this.#gaveUp = true;
+        answerTimeoutMs = Math.min(2 * answerTimeoutMs, LONGEST_ANSWER_TIMEOUT_MS);
+      }
+      super.close(code, reason);
     }
 
     override send(data: Parameters<WebSocket["send"]>[0]): void {
@@ -268,6 +281,7 @@ export function createDocumentConnection({
     onStatus: ({ status }) => callbacks.onStatus(status === "disconnected" ? "offline" : status),
     onSynced: ({ state }) => {
       if (state) {
+        answerTimeoutMs = SILENCE_TIMEOUT_MS;
         websocket.setConfiguration({ messageReconnectTimeout: SILENCE_TIMEOUT_MS });
       }
       notifyAdmitted();

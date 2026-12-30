@@ -55,7 +55,7 @@ afterEach(() => {
   closeStores();
 });
 
-function connectionOf(artifact: string): DocumentConnection {
+function connectionOf(artifact: string, reconnectDelay = 60_000): DocumentConnection {
   const connection = createDocumentConnection({
     artifactId: artifact,
     callbacks: {
@@ -71,7 +71,7 @@ function connectionOf(artifact: string): DocumentConnection {
       schemaVersion: 1,
       writer: { document: undefined, login: "alice" },
     },
-    reconnectDelayMs: () => 60_000,
+    reconnectDelayMs: () => reconnectDelay,
     url: "ws://127.0.0.1:1/ws/doc",
   });
   open.push(connection);
@@ -123,7 +123,6 @@ test("a connection reports a write its store refused, which changes no count", a
   expect(told, "the refusal was reported").toBeGreaterThan(0);
 });
 
-const MINUTE = 60_000;
 const AUTHENTICATED = 2;
 
 function serverFrame(artifact: string, tag: number, body: (encoder: Encoder) => void): MessageEvent {
@@ -143,39 +142,67 @@ const admission = (artifact: string) =>
 const wholeAnswer = (artifact: string) =>
   serverFrame(artifact, MessageType.Sync, (encoder) => writeSyncStep2(encoder, new Y.Doc()));
 
-for (const { name, answered, closedAfter, keptFor } of [
-  { answered: false, closedAfter: 6 * MINUTE, keptFor: 4 * MINUTE, name: "still waits for the document" },
-  { answered: true, closedAfter: 31_000, keptFor: 29_000, name: "holds the document" },
-]) {
-  test(`a silent connection that ${name} is closed after its own time`, async () => {
-    const start = Date.now();
-    const checks: (() => void)[] = [];
-    const timer = spyOn(globalThis, "setInterval").mockImplementation(((check: () => void) => {
-      checks.push(check);
-      return 0;
-    }) as unknown as typeof setInterval);
-    try {
-      setSystemTime(new Date(start));
-      const artifact = artifactId();
-      const connection = connectionOf(artifact);
-      await connection.saved();
-      const socket = sockets[0] as unknown as SilentSocket & { binaryType: string };
-      socket.readyState = SilentSocket.OPEN;
-      socket.dispatchEvent(new Event("open"));
-      socket.dispatchEvent(admission(artifact));
-      if (answered) socket.dispatchEvent(wholeAnswer(artifact));
-      const closed = () => socket.readyState === SilentSocket.CLOSED;
-
-      setSystemTime(new Date(start + keptFor));
-      for (const check of checks) check();
-      expect(closed(), `closed after ${keptFor} ms`).toBe(false);
-
-      setSystemTime(new Date(start + closedAfter));
-      for (const check of checks) check();
-      expect(closed(), `closed after ${closedAfter} ms`).toBe(true);
-    } finally {
-      timer.mockRestore();
-      setSystemTime();
+test("a page that waits for its document gives each next connection twice the time, and 30 seconds once it has it", async () => {
+  const checks: (() => void)[] = [];
+  const timer = spyOn(globalThis, "setInterval").mockImplementation(((check: () => void) => {
+    checks.push(check);
+    return 0;
+  }) as unknown as typeof setInterval);
+  const start = Date.now();
+  let now = start;
+  const pass = (ms: number) => {
+    now += ms;
+    setSystemTime(new Date(now));
+    for (const check of checks) check();
+  };
+  const artifact = artifactId();
+  const connection = connectionOf(artifact, 0);
+  await connection.saved();
+  const opened = async (index: number) => {
+    while (sockets.length <= index) await Bun.sleep(1);
+    const socket = sockets[index] as unknown as SilentSocket;
+    socket.readyState = SilentSocket.OPEN;
+    setSystemTime(new Date(now));
+    socket.dispatchEvent(new Event("open"));
+    socket.dispatchEvent(admission(artifact));
+    return socket;
+  };
+  const end = (socket: SilentSocket) =>
+    socket.dispatchEvent(new CloseEvent("close", { code: 1006 }));
+  try {
+    let index = 0;
+    for (const seconds of [30, "dropped", 60, 120, 240, 300, 300] as const) {
+      const socket = await opened(index);
+      index += 1;
+      if (seconds === "dropped") {
+        pass(1000);
+        end(socket);
+        continue;
+      }
+      pass(seconds * 1000);
+      expect(socket.readyState, `connection ${index} at ${seconds} s`).toBe(SilentSocket.OPEN);
+      pass(1000);
+      expect(socket.readyState, `connection ${index} past ${seconds} s`).toBe(SilentSocket.CLOSED);
+      pass(1000);
+      end(socket);
     }
-  });
-}
+
+    const answered = await opened(7);
+    pass(299_000);
+    answered.dispatchEvent(wholeAnswer(artifact));
+    pass(30_000);
+    expect(answered.readyState, "30 s after the answer").toBe(SilentSocket.OPEN);
+    pass(1000);
+    expect(answered.readyState, "past 30 s after the answer").toBe(SilentSocket.CLOSED);
+    end(answered);
+
+    const next = await opened(8);
+    pass(31_000);
+    expect(next.readyState, "the connection after an answered one, past 30 s").toBe(
+      SilentSocket.CLOSED
+    );
+  } finally {
+    timer.mockRestore();
+    setSystemTime();
+  }
+});
