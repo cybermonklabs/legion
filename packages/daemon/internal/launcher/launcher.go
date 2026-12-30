@@ -774,6 +774,7 @@ type manager struct {
 	log                *roleLog
 	writer             *shimwire.Writer
 	mu                 sync.Mutex
+	stateSend          sync.Mutex
 	child              *child
 	lastExit           *shimwire.LauncherExit
 	lastStop           uint64
@@ -856,7 +857,11 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 	return nil
 }
 
+// state sends what is true now. Two calls send in the order in which they looked, because the daemon
+// believes the last state that it reads, and an agent at rest sends no other.
 func (m *manager) state() error {
+	m.stateSend.Lock()
+	defer m.stateSend.Unlock()
 	m.mu.Lock()
 	state := shimwire.LauncherState{LastExit: m.lastExit}
 	var login *AgentLogin
