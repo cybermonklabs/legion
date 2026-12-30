@@ -687,8 +687,8 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		gated = append(gated, gatedRoute{readers, rule.route, rule.cases})
 	}
 	gated = append(gated, gatedRoute{api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: storetest.Open(t)}}), "PUT /api/v2/projects/{key}/controller", []callerCase{
-			{why: "a personal token that holds person, naming the session it writes as", caller: personToken, path: map[string]string{"key": "ACME"},
-				body: `{"actor":{"kind":"session","id":"s-person"},"session":null}`, decode: true, admitted: true},
+		{why: "a personal token that holds person, naming the session it writes as", caller: personToken, path: map[string]string{"key": "ACME"},
+			body: `{"actor":{"kind":"session","id":"s-person"},"session":null}`, decode: true, admitted: true},
 	}})
 	for _, rule := range issueCreatorRules {
 		gated = append(gated, gatedRoute{api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{IssueCreateScope: rule.on}}), rule.route, rule.cases})
