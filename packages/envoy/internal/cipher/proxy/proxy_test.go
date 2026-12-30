@@ -1396,7 +1396,7 @@ func TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves(t *testing.T) 
 
 	t.Run("an AWS call signed with a stored key whose grant is refused", func(t *testing.T) {
 		fake := fakeClock()
-		r := newRuledRig(t, awsRules(), Options{Clock: fake})
+		r := newRuledRig(t, awsRules(), Options{Clock: fake, Watch: time.Hour})
 		awsGrant(r, false)
 		verifyingStandIn(r, false)
 		read := fake.Now()
@@ -1411,7 +1411,7 @@ func TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves(t *testing.T) 
 	t.Run("a Limited Slack post whose grant is refused", func(t *testing.T) {
 		const grantID = "grant-slack-limited"
 		fake := fakeClock()
-		r := newRuledRig(t, slackRules(), Options{Clock: fake})
+		r := newRuledRig(t, slackRules(), Options{Clock: fake, Watch: time.Hour})
 		read := fake.Now()
 		grantSlack(r, limitedPlaceholder, grantID, limitedTo(read.Add(tenMinutes), channelA))
 		finish, done := slackHeld(t, r, channelA)
@@ -1425,7 +1425,7 @@ func TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves(t *testing.T) 
 	t.Run("a Limited Slack post to a channel its owner took off while the body was held", func(t *testing.T) {
 		const grantID = "grant-slack-limited"
 		fake := fakeClock()
-		r := newRuledRig(t, slackRules(), Options{Clock: fake})
+		r := newRuledRig(t, slackRules(), Options{Clock: fake, Watch: time.Hour})
 		read := fake.Now()
 		grantSlack(r, limitedPlaceholder, grantID, limitedTo(read.Add(tenMinutes), channelA, channelB))
 		finish, done := slackHeld(t, r, channelB)
@@ -1474,7 +1474,7 @@ func TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves(t *testing.T) 
 
 	t.Run("an AWS call signed with a stored key whose grant is still live", func(t *testing.T) {
 		fake := fakeClock()
-		r := newRuledRig(t, awsRules(), Options{Clock: fake})
+		r := newRuledRig(t, awsRules(), Options{Clock: fake, Watch: time.Hour})
 		awsGrant(r, false)
 		verifyingStandIn(r, false)
 		read := fake.Now()

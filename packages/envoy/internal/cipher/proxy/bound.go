@@ -609,7 +609,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// budget it is held against is given back when the round trip below has ended and
 		// not when the signature was made.
 		defer release()
-		if _, ok := s.valuesAfterBody(w, r, info, chosen); !ok {
+		if _, ok := s.valuesAfterBody(r, info, chosen, refuse); !ok {
 			return
 		}
 		header, rawQuery = signed, signedQuery
@@ -647,14 +647,14 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-			again, ok := s.valuesAfterBody(w, r, info, chosen)
+			again, ok := s.valuesAfterBody(r, info, chosen, refuse)
 			if !ok {
 				return
 			}
 			// The channels the owner allows now: a channel taken off while the body was held
 			// stops this post, as it stops the next one.
 			if why := slackChannelRefused(again.Channels, channel); again.Limited && why != "" {
-				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": "+why)
+				refuse(http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": "+why)
 				return
 			}
 		}
@@ -1106,9 +1106,9 @@ func upgrading(r *http.Request) bool {
 // clock as carryRefusal reads it, since values held within their hold read nothing that would see
 // it. A read whose values are still held reads nothing. It answers the name's value as this read
 // holds it, which a Limited post's channel is held to, and whether the request may go on.
-func (s *Server) valuesAfterBody(w http.ResponseWriter, r *http.Request, info connInfo, chosen pair) (requests.AirlockSecret, bool) {
+func (s *Server) valuesAfterBody(r *http.Request, info connInfo, chosen pair, refuse func(int, string, string)) (requests.AirlockSecret, bool) {
 	if expires := info.grant.Expires; expires != nil && !s.clock.Now().Before(*expires) {
-		s.refuse(w, r, info.callFor(chosen), http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error())
+		refuse(http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error())
 		return requests.AirlockSecret{}, false
 	}
 	reads, endReads := s.grantReads(r.Context())
@@ -1116,12 +1116,12 @@ func (s *Server) valuesAfterBody(w http.ResponseWriter, r *http.Request, info co
 	values, err := s.valuesFor(reads, info.grant)
 	if err != nil {
 		status, code, why := s.grantRefusal(reads, "values", err)
-		s.refuse(w, r, info.callFor(chosen), status, code, why)
+		refuse(status, code, why)
 		return requests.AirlockSecret{}, false
 	}
 	secret, ok := values[chosen.name]
 	if !ok || !slotReleased(secret, chosen.slot) {
-		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNoValue, noSlotValue(chosen))
+		refuse(http.StatusForbidden, codeNoValue, noSlotValue(chosen))
 		return requests.AirlockSecret{}, false
 	}
 	return secret, true
