@@ -272,7 +272,7 @@ test("tree-touch-answer-refused: when the server refuses an answer, the question
 });
 
 // SLOW(>=2s): one page load; letters typed while an option of the answer form holds the focus.
-test("tree-touch-answer-keys: letters typed while an answer option holds the focus stay in the tree: the tab, the title and the choice stand, and the focus stays in the question", async ({
+test("tree-touch-answer-keys: letters typed while an answer option holds the focus stay in the tree: the tab, the title and the choice stand, and the focus stays in the question, while n and a open their dialogs and Escape gives the focus back", async ({
   page,
 }) => {
   const { id } = await questionAbovePost(page, "Letters that stay in the answer");
@@ -283,12 +283,31 @@ test("tree-touch-answer-keys: letters typed while an answer option holds the foc
   await chosen.focus();
   const address = page.url();
   const title = await page.getByRole("heading", { level: 1 }).innerText();
-  await page.keyboard.type("the quick brown fox jumps over a lazy dog and knows why");
+  await page.keyboard.type("bcdefghijklmopqrstuvwxyz");
   await expect(page, "no letter moved the reader").toHaveURL(address);
   await expect(page.getByRole("tab", { name: "Conversation", selected: true })).toBeVisible();
   expect(await page.getByRole("heading", { level: 1 }).innerText(), "the title stands").toBe(title);
   await expect(question.locator(":focus"), "the focus stays in the question").toHaveCount(1);
   await expect(chosen, "the choice stands").toBeChecked();
+  const dialogs = page.getByRole("dialog");
+  await expect(dialogs, "no letter but n and a opens a dialog").toHaveCount(0);
+  for (const [letter, name, field] of [
+    ["n", "Decline to answer", "Note (optional)"],
+    ["a", "Hand this question to", undefined],
+  ] as const) {
+    await page.keyboard.press(letter);
+    const opened = page.getByRole("dialog", { name });
+    await expect(opened).toBeVisible();
+    if (field !== undefined) {
+      await expect(opened.getByLabel(field)).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(opened.getByLabel(field), "the first Escape leaves the field").not.toBeFocused();
+    }
+    await page.keyboard.press("Escape");
+    await expect(dialogs).toHaveCount(0);
+    await expect(chosen, "Escape gives the focus back to the option").toBeFocused();
+    await expect(chosen, "the choice stands").toBeChecked();
+  }
 });
 
 // SLOW(>=2s): one page load with an open question.

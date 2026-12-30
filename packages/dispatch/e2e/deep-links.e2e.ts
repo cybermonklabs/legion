@@ -22,6 +22,7 @@ import {
   documentTransport,
   holdFirstRequest,
   markSpan,
+  type PageReading,
   pickVersion,
   selectEditorText,
 } from "./editor";
@@ -152,12 +153,12 @@ async function landingSettled(
   );
 }
 
-async function markLanded(page: Page, markId: string): Promise<void> {
-  await expect(markSpan(page, markId)).toBeInViewport({ timeout: 0 });
+async function markLanded(page: Page, markId: string, reading?: PageReading): Promise<void> {
+  await expect(markSpan(page, markId, reading)).toBeInViewport({ timeout: 0 });
   await expect
     .poll(
       async () =>
-        markSpan(page, markId)
+        markSpan(page, markId, reading)
           .first()
           .evaluate((element) => {
             const toGo = (scroll: number, limit: number, offset: number) =>
@@ -366,18 +367,19 @@ test("a composer opened from the document is in the margin's view after a commen
 
     const sheet = page.getByTestId("margin-sheet");
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
-    if (testInfo.project.name === "iphone") {
+    const reading = { behindDialog: testInfo.project.name === "iphone" };
+    if (reading.behindDialog) {
       await sheet.getByRole("button", { name: "Open review panel" }).click();
       await expect(sheet).toHaveAttribute("data-expanded", "true");
     }
     await expect(card).toBeInViewport();
-    await markLanded(page, markId);
+    await markLanded(page, markId, reading);
     await landingSettled(sheet);
 
     const selected = "Paragraph 2: surrounding context";
-    await documentEditor(page).getByText(selected).scrollIntoViewIfNeeded();
-    await selectEditorText(page, selected);
-    await barAction(page, "Comment");
+    await documentEditor(page, reading).getByText(selected).scrollIntoViewIfNeeded();
+    await selectEditorText(page, selected, reading);
+    await barAction(page, "Comment", reading);
 
     const composer = sheet.locator("[data-margin-composer]");
     await expect(composer).toBeVisible();

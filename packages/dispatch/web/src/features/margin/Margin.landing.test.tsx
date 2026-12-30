@@ -420,7 +420,7 @@ for (const site of ["Details", "phone review sheet"] as const) {
         const sheet = screen.getByTestId("margin-sheet");
         if (phone) expect(sheet).toHaveAttribute("data-expanded", "true");
         expect(screen.queryByTestId(`margin-comment-${item.id}`)).toBeNull();
-        const outside = screen.getByRole("button", { name: "Outside the margin" });
+        const outside = screen.getByText("Outside the margin");
         if (acted) {
           if (phone) {
             await user.click(screen.getByRole("button", { name: /^Close review panel/ }));
@@ -1535,9 +1535,7 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
   test(`reader navigation closing ${site} keeps its return`, async () => {
     const fixture = await closeFixture(site);
     try {
-      await fixture.user.click(
-        screen.getByRole("link", { hidden: true, name: "Reader navigation" })
-      );
+      await fixture.user.click(screen.getByText("Reader navigation"));
       expect(
         screen.queryByRole("dialog", { name: site }),
         "reader navigation left the dialog open"
