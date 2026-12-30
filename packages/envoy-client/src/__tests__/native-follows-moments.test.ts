@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   answer,
+  asStored,
   changed,
   follow,
   forgotten,
@@ -32,9 +33,6 @@ const beat = (state: Follows, seq: number, taken = off(), log_id = "l1"): Follow
   heartbeat(state, state, knownMail({ log_id, list_seq: BigInt(seq), taken_off: taken }));
 const moved = (): Follows =>
   saved(answer(signed([follow("a", "A")]), { ...asStored(11, ["A", "T"]), added: ["T"] }));
-function asStored(seq: number, topics: readonly string[]) {
-  return { status: "stored" as const, list: list(seq, topics), refused: [], added: [] };
-}
 const words = (state: Follows) =>
   state.news.map(({ news }) => [news.takenOff.map(({ topic }) => topic), news.answered]);
 

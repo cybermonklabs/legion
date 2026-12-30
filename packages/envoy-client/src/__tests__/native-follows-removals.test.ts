@@ -1,32 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionList } from "@legion/contracts/envoy-native";
-import {
-  answer,
-  changed,
-  follow,
-  forgotten,
-  hostList,
-  type KnownMail,
-  knownMail,
-  list,
-  nextList,
-  remembered,
-  restarted,
-  saved,
-  send,
-  stored,
-  takeAnswer,
-  unfollow,
-  wholeListAfterMark,
-} from "../../test/native/follows-bench";
-import {
-  change,
-  type Follows,
-  heartbeat,
-  newFollows,
-  reconnect,
-  retryList,
-} from "../native/follows";
+import { answer, changed, follow, forgotten, hostList, knownMail, list, newFollows, nextList, remembered, restarted, saved, send, stored, takeAnswer, type KnownMail, unfollow, wholeListAfterMark } from "../../test/native/follows-bench";
+import { change, type Follows, heartbeat, reconnect, retryList } from "../native/follows";
 import { saveNews } from "../native/list-save";
 import type { TopicChange } from "../native/session-news";
 

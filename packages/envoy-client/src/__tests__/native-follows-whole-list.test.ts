@@ -1,37 +1,7 @@
 import { expect, test } from "bun:test";
 import type { SessionListResult } from "@legion/contracts/envoy-native";
-import {
-  answer,
-  changed,
-  follow,
-  forgotten,
-  HIGH,
-  hostList,
-  knownMail,
-  list,
-  marks,
-  nextList,
-  pageEnded,
-  remembered,
-  restarted,
-  saved,
-  send,
-  signed,
-  stored,
-  takeAnswer,
-  unfollow,
-  wholeListAfterMark,
-} from "../../test/native/follows-bench";
-import {
-  change,
-  endSent,
-  heartbeat,
-  isHostAsked,
-  newFollows,
-  reconnect,
-  retryList,
-  signIn,
-} from "../native/follows";
+import { answer, changed, follow, forgotten, HIGH, hostList, knownMail, list, marks, newFollows, nextList, pageEnded, remembered, restarted, saved, send, signed, stored, takeAnswer, unfollow, wholeListAfterMark } from "../../test/native/follows-bench";
+import { change, endSent, heartbeat, isHostAsked, reconnect, retryList, signIn } from "../native/follows";
 
 test("FO5: the end of the mark is said once, and only where a mark stands", () => {
   const state = pageEnded(remembered(hostList(), { listWasAsked: true }));

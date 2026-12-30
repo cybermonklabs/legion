@@ -1,33 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import {
-  answer,
-  changed,
-  follow,
-  forgotten,
-  HIGH,
-  hostList,
-  knownMail,
-  type ListAnswer,
-  list,
-  nextList,
-  remembered,
-  saved,
-  send,
-  signed,
-  stored,
-  takeAnswer,
-  unfollow,
-  wholeListAfterMark,
-} from "../../test/native/follows-bench";
-import {
-  change,
-  type Follows,
-  heartbeat,
-  isHostAsked,
-  newFollows,
-  retryList,
-  signIn,
-} from "../native/follows";
+import { answer, changed, follow, forgotten, HIGH, hostList, knownMail, list, newFollows, nextList, remembered, saved, send, signed, stored, takeAnswer, type ListAnswer, unfollow, wholeListAfterMark } from "../../test/native/follows-bench";
+import { change, type Follows, heartbeat, isHostAsked, retryList, signIn } from "../native/follows";
 
 test("FO9: a nameless heartbeat cannot abandon the sign-in already under way", () => {
   const first = send(newFollows({ changes: [], isNew: true }));

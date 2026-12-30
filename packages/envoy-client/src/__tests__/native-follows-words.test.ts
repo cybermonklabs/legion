@@ -1,24 +1,7 @@
 import { expect, test } from "bun:test";
 import type { SessionListResult } from "@legion/contracts/envoy-native";
-import {
-  answer,
-  changed,
-  follow,
-  forgotten,
-  hostList,
-  knownMail,
-  type ListAnswer,
-  list,
-  nextList,
-  remembered,
-  saved,
-  send,
-  signed,
-  stored,
-  takeAnswer,
-  unfollow,
-} from "../../test/native/follows-bench";
-import { change, endSent, heartbeat, newFollows, retryList, signIn } from "../native/follows";
+import { answer, changed, follow, forgotten, hostList, knownMail, list, newFollows, nextList, remembered, saved, send, signed, stored, takeAnswer, type ListAnswer, unfollow } from "../../test/native/follows-bench";
+import { change, endSent, heartbeat, retryList, signIn } from "../native/follows";
 import { saveNews } from "../native/list-save";
 
 test("FO12: an unsaved taken-off notice holds back no unrelated change", () => {
