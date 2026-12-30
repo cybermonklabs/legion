@@ -331,6 +331,7 @@ export interface AgentStreamPlanFrame {
   readonly seq: number;
   readonly entries: readonly AgentStreamPlanEntry[];
   readonly omitted?: number;
+  readonly kept?: true;
   readonly transcriptSources?: TranscriptSources;
 }
 
@@ -361,6 +362,7 @@ export interface AgentStreamSubagentsFrame {
   readonly seq: number;
   readonly subagents: readonly AgentStreamSubagent[];
   readonly omitted?: number;
+  readonly kept?: true;
   readonly transcriptSources?: TranscriptSources;
 }
 
@@ -560,6 +562,7 @@ export interface AgentStreamReplay {
   readonly conversation?: AgentStreamConversationFrame;
   readonly earlier?: string | null;
   readonly unwatchedThrough?: number;
+  readonly seq?: number;
   readonly transcriptSources?: TranscriptSources;
 }
 
@@ -671,7 +674,8 @@ function isWorkFrame(value: unknown, kind: "plan" | "subagents"): value is Recor
     value["v"] === AGENT_STREAM_PROTOCOL &&
     value["kind"] === kind &&
     Number.isSafeInteger(value["seq"]) &&
-    (value["omitted"] === undefined || isWorkCount(value["omitted"]))
+    (value["omitted"] === undefined || isWorkCount(value["omitted"])) &&
+    (value["kept"] === undefined || value["kept"] === true)
   );
 }
 

@@ -171,10 +171,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const stateBeforeRows = (): void => {
     if (publisher.watched) stateChangedSources(framesSubject())
   }
-  const hold = new WorkHold((plan, subagents) => {
+  const hold = new WorkHold((plan, subagents, kept) => {
     stateBeforeRows()
-    publisher.setPlan(framesSubject(), plan)
-    publisher.setSubagents(framesSubject(), subagents)
+    publisher.setPlan(framesSubject(), plan, kept)
+    publisher.setSubagents(framesSubject(), subagents, kept)
   })
   const work = new ClaudeWork({
     publish: hold.publish,
@@ -441,7 +441,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       warn,
     })
     transcript = owner
-    if (owner !== undefined) firstRead = hold.hold()
+    if (owner !== undefined) firstRead = hold.holdFirstRead()
   }
 
   function stateChangedSources(subject: string): void {

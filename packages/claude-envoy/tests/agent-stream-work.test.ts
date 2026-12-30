@@ -490,8 +490,13 @@ test("a Claude Code host that reads its transcript while a viewer watches sends 
     expect(after.subagents?.map(({ id, state }) => [id, state])).toEqual([
       ["toolu_msg_007_1", "completed"],
     ])
-    expect(read.map(({ kind }) => kind)).toEqual(["plan", "subagents"])
+    expect(read.map(({ kind, kept }) => [kind, kept])).toEqual([
+      ["plan", true],
+      ["subagents", true],
+    ])
     expect(shown(read)).toEqual(after)
+    const empty = workFrames(live.nats, SESSION, -1, watched + 1)
+    expect(empty.map(({ kept }) => kept)).toEqual(empty.map(() => undefined))
   } finally {
     live.runner.stop()
     live.mod.close()
@@ -946,7 +951,7 @@ test("a Codex host that reads its rollout while a viewer watches sends each list
       ["checker_2_a", "completed"],
       ["checker_2_b", "completed"],
     ])
-    expect(read.map(({ kind }) => kind)).toEqual(["subagents"])
+    expect(read.map(({ kind, kept }) => [kind, kept])).toEqual([["subagents", true]])
     expect(shown(read).subagents).toEqual(after.subagents)
   } finally {
     follower.stop()
