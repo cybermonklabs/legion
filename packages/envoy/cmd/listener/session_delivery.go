@@ -1123,7 +1123,7 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 	if creating.err != nil {
 		m.logger.Warn("session consumer create failed after its registration was answered. Its next registration reports the failure",
 			slog.String("session_id", sessionID), slog.Uint64("consumer_start", creating.start.StartSeq), slog.String("error", creating.err.Error()))
-		if creating.unconfirmed && m.relay != nil {
+		if creating.unconfirmed && m.relay != nil && selectedControl != "no-look-after-the-create" {
 			m.relay.registered(sessionID, false, m.mark(), relayConsumerFloor{})
 		}
 		return

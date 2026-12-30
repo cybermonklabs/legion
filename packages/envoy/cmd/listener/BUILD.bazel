@@ -172,6 +172,7 @@ go_library(
         "registration_memory.go",
         "registration_path.go",
         "registration_refusals.go",
+        "control_switch.go",
         "relay_answered.go",
         "relay_ci_copy.go",
         "relay_log.go",
@@ -2012,6 +2013,44 @@ go_test_part(
         "resources:memory:5000",
     ],
 )
+
+[
+    go_test_part(
+        name = "repairs_" + name,
+        of = "listener_test",
+        args = [
+            "-test.v",
+            "-test.skip=control:" + control,
+            "-test.count=%d" % count,
+            "-test.run",
+            anchored(tests),
+        ],
+        services = [],
+        shared = True,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    )
+    for name, control, count, tests in [
+        (
+            "at_base",
+            "none",
+            3,
+            [
+                "TestMailComesOnceTheServerMakesAConsumerThatTheListenerGaveUp",
+                "TestACICopyWhoseBodyIsGoneReachesEachKindOfFollowOnce",
+                "TestAnExpiredCIDeliveryIsToldOnceToEachKindOfFollow",
+            ],
+        ),
+        (
+            "before_16710",
+            "no-look-after-the-create",
+            1,
+            ["TestMailComesOnceTheServerMakesAConsumerThatTheListenerGaveUp"],
+        ),
+    ]
+]
 
 _EXPIRY_JOIN_PARTS = [
     "listener_expiry_join_test_part_1",
