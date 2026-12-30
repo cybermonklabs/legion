@@ -114,11 +114,31 @@ type closeRow struct {
 // The close matrix: each row is an input the close's recomputation must answer, run on each of the
 // PATCH, the status change and its dry run that one of its cases names an answer for. Each case
 // asserts the answer of each path it names, the issue's status after it, that no confirmation asks
-// GitHub anything, and that a dry run confirms nothing.
+// GitHub anything, and that a dry run confirms nothing. Each part runs every closeMatrixParts-th row.
 // If this test fails because it is brittle, delete it.
-func TestTheCloseMatrix(t *testing.T) {
+func TestTheCloseMatrixPart1(t *testing.T) {
 	t.Parallel()
-	for _, row := range closeMatrixRows() {
+	runCloseMatrixPart(t, 1)
+}
+
+func TestTheCloseMatrixPart2(t *testing.T) {
+	t.Parallel()
+	runCloseMatrixPart(t, 2)
+}
+
+func TestTheCloseMatrixPart3(t *testing.T) {
+	t.Parallel()
+	runCloseMatrixPart(t, 3)
+}
+
+const closeMatrixParts = 3
+
+func runCloseMatrixPart(t *testing.T, part int) {
+	t.Helper()
+	for index, row := range closeMatrixRows() {
+		if index%closeMatrixParts != part-1 {
+			continue
+		}
 		t.Run(row.row, func(t *testing.T) {
 			t.Parallel()
 			for _, c := range row.cases {
