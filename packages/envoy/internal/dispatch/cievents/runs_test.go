@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +43,16 @@ func readHead(t *testing.T, pool *store.Pool, repo, sha string) Head {
 	head, err := Read(t.Context(), pool, repo, sha)
 	if err != nil {
 		t.Fatalf("read %s@%s: %v", repo, sha, err)
+	}
+	evidence, err := ReadEvidence(t.Context(), pool, repo, sha)
+	if err != nil {
+		t.Fatalf("read the evidence of %s@%s: %v", repo, sha, err)
+	}
+	if evidence.Known != head.Known ||
+		!slices.EqualFunc(evidence.Runs, head.Runs, func(a, b cievidence.CheckRun) bool { return reflect.DeepEqual(a, b) }) ||
+		!slices.EqualFunc(evidence.Statuses, head.Statuses, func(a, b cievidence.Status) bool { return reflect.DeepEqual(a, b) }) {
+		t.Errorf("the evidence of %s@%s is\n%+v\nand its record holds known %t, runs %+v, statuses %+v",
+			repo, sha, evidence, head.Known, head.Runs, head.Statuses)
 	}
 	return head
 }

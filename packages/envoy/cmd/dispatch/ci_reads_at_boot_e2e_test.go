@@ -68,7 +68,6 @@ var bootReadsLoops = []bootReadsLoop{
 
 func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
-	settings["DISPATCH_TEST_HOOKS"] = "1"
 	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "5s"
 	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
@@ -234,7 +233,7 @@ func (s *bootReadsServer) seed() {
 func (s *bootReadsServer) start(label string) *dispatchProcess {
 	s.t.Helper()
 	process := startDispatchProcessWith(s.t, s.databaseURL, dispatchOptions{NATSURL: s.natsURL, SkipProvision: true, Env: s.env,
-		Binary: s.binary, Without: []string{"DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY", "DISPATCH_TEST_POOL_BUDGET"}})
+		Binary: s.binary, Without: []string{"DISPATCH_TEST_HOOKS", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY", "DISPATCH_TEST_POOL_BUDGET"}})
 	if process.budget > 0 {
 		s.t.Fatalf("this Postgres cannot serve production's pool sizes (the harness's budget is %d); run it on a full-size server", process.budget)
 	}
@@ -578,7 +577,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
 
-	t.Run("the server runs the hooks and the five test settings, and no other", func(t *testing.T) {
+	t.Run("the server runs the five test settings, and no other", func(t *testing.T) {
 		want := bootReadsTestSettings()
 		var unwanted []string
 		for _, entry := range s.process.Cmd.Env {

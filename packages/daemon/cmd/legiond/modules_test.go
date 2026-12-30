@@ -47,6 +47,7 @@ github.com/charmbracelet/x/term
 github.com/clipperhouse/displaywidth
 github.com/clipperhouse/uax29/v2
 github.com/cncf/xds/go
+github.com/coder/acp-go-sdk
 github.com/coreos/go-oidc/v3
 github.com/davecgh/go-spew
 github.com/dsnet/compress

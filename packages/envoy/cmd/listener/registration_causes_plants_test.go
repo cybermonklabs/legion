@@ -57,11 +57,10 @@ var causeRows = map[registrationCause]causeRow{
 }
 
 const (
-	causeRelayPausedNoConsumer = "session relay paused: the session has no consumer; its next registration creates one"
-	causeFilterUnjudged        = "session consumer filter written and left unjudged"
-	causeFormerUnnarrowed      = "listener role takeover left the former holder's consumer filter unnarrowed"
-	causeRecordStands          = "listener known-session record not written; the record that stands names this registration's principal"
-	causeRepairReadFailed      = "listener could not read the record of a session whose consumer it is repairing"
+	causeFilterUnjudged   = "session consumer filter written and left unjudged"
+	causeFormerUnnarrowed = "listener role takeover left the former holder's consumer filter unnarrowed"
+	causeRecordStands     = "listener known-session record not written; the record that stands names this registration's principal"
+	causeRepairReadFailed = "listener could not read the record of a session whose consumer it is repairing"
 )
 
 const causeControllerRole = "legion-causes-controller"
@@ -244,7 +243,7 @@ func plantEntryWrittenByAnother(t *testing.T) {
 	c.keep(t, s)
 	ctx := testwait.Context(t)
 
-	if err := c.a.harness.sessions.RenewWithin(ctx, s.id, func(session.SessionEntry) bool { return true }, nil); err != nil {
+	if _, err := c.a.harness.sessions.RenewWithin(ctx, s.id, func(session.SessionEntry) bool { return true }, nil); err != nil {
 		t.Fatalf("renew the entry of %s: %v", s.id, err)
 	}
 	c.fullThenUnchanged(t, s, "an edge renewal of the entry on this listener")

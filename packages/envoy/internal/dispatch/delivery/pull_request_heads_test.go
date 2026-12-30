@@ -1537,13 +1537,13 @@ func TestAnIncompleteObservationKeepsOnlyAProvenPullIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			head := PullRequestHead{Repo: "acme/widgets", Number: 71 + i, HeadSHA: "same-head",
 				HeadRef: "topic", BaseRef: "main", State: "open", PullRepositoryID: 31, PullRequestID: 7171}
-			if _, _, err := upsertHeadRow(ctx, pool, head); err != nil {
+			if _, _, _, err := upsertHeadRow(ctx, pool, head); err != nil {
 				t.Fatal(err)
 			}
 			requirePullProviderIDs(t, ctx, pool, head.Repo, head.Number, 31, 7171)
 			head.State = "merged"
 			head.PullRepositoryID, head.PullRequestID = tc.repository, tc.pull
-			applied, _, err := upsertHeadRow(ctx, pool, head)
+			applied, _, _, err := upsertHeadRow(ctx, pool, head)
 			if err != nil || !applied {
 				t.Fatalf("write the incomplete merge = %v, %v, want applied", applied, err)
 			}
@@ -1943,6 +1943,9 @@ func TestReconcileRevisitsAnAttributedPullWithoutABaseObservationOnce(t *testing
 	t.Run("GitHub returns a base SHA of a different width", func(t *testing.T) {
 		checkReconcilePullWithoutBase(t, map[string]any{"ref": "main", "sha": strings.Repeat("b", 64)})
 	})
+	t.Run("GitHub does not know the pull request", func(t *testing.T) {
+		checkReconcilePullWithoutBase(t, nil)
+	})
 }
 
 func checkReconcilePullWithoutBase(t *testing.T, base map[string]any) {
@@ -1962,6 +1965,10 @@ func checkReconcilePullWithoutBase(t *testing.T, base map[string]any) {
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/pulls/73", func(w http.ResponseWriter, _ *http.Request) {
 		reads.Add(1)
+		if base == nil {
+			http.Error(w, `{"message": "Not Found"}`, http.StatusNotFound)
+			return
+		}
 		mustEncode(t, w, map[string]any{
 			"number": number, "title": issue + " the work", "body": "",
 			"html_url": "https://github.com/acme/widgets/pull/73",
