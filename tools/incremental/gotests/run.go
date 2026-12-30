@@ -25,8 +25,10 @@ import (
 // more than 128 KiB.
 const longest = 100 << 10
 
-// leftover is how long a program that a test left running may hold the output of its process.
-const leftover = 5 * time.Second
+// leftover is how long the output of a process may still come once the process has ended, as with go test (testWaitDelay in
+// cmd/go/internal/test/test.go): a program that a test left running can hold it, and on a machine with much to do nobody has read
+// it yet. What is not read by then is lost, also the line that says how the test ended.
+func (l limits) leftover() time.Duration { return max(5*time.Second, l.time/10) }
 
 // batches says which tests share a process: none, unless they are to run together. Together, an example still
 // has a process of its own, because it takes no testing value and so nothing says what it alone ran.
@@ -139,7 +141,7 @@ func (r *runner) start(ctx context.Context, names []string, hear func(int)) (pro
 	}
 	// A program that a test left running can hold the output open. go test waits a little for it, and then
 	// calls the run failed.
-	cmd.WaitDelay = leftover
+	cmd.WaitDelay = r.limits.leftover()
 	out, said := io.Pipe()
 	cmd.Stdout, cmd.Stderr = said, r.to
 	if err := cmd.Start(); err != nil {
