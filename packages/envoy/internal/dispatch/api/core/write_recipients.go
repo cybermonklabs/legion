@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -268,7 +269,14 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 }
 
 func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: ids}
+	if _, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer); !carried {
+		if caller, _, admitted := AdmittedCallerIn(ctx); admitted {
+			ctx = WithRequestViewer(ctx, caller)
+		}
+	}
+	ctx, answer := s.visibleWriteRecipientEvents(ctx, ids)
+	answer.Items = []model.WriteRecipient{}
+	ids = answer.EventIDs
 	if answer.EventIDs == nil {
 		answer.EventIDs = []int64{}
 	}
@@ -279,12 +287,13 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 		answer.Known = false
 		return answer
 	}
+	ctx = store.WithSystemWork(ctx)
 	envoy, end := startedOnce(ctx, writeRecipientsWait)
 	defer end()
 	selected, err := s.Deps.ResolveWriteDestinations(ctx, envoy, ids)
 	subscribed := s.subjectInterests(envoy, selected)
 	viewer, limited := RestrictedPersonViewer(ctx)
-	answer.Known = err == nil && !limited
+	answer.Known = answer.Known && err == nil && !limited
 	seen := map[string]int{}
 	add := func(item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {
@@ -380,6 +389,50 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 		return item.Kind == "session" && held
 	})
 	return answer
+}
+
+func (s *Server) visibleWriteRecipientEvents(ctx context.Context, ids []int64) (context.Context, *model.WriteRecipients) {
+	if len(ids) == 0 {
+		return ctx, &model.WriteRecipients{Known: true}
+	}
+	unread := func(err error) (context.Context, *model.WriteRecipients) {
+		slog.WarnContext(ctx, "dispatch: name no recipient of a write whose events were not checked", "route", RouteName(ctx), "error", err)
+		return ctx, &model.WriteRecipients{}
+	}
+	lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
+	if !carried {
+		return unread(ErrNoRequestViewer)
+	}
+	if lazy.Read.Load() && lazy.Err != nil {
+		return unread(lazy.Err)
+	}
+	if lazy.Read.Load() && access.SeesEveryRow(lazy.Viewer) {
+		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
+	}
+	var viewer model.Viewer
+	if lazy.held {
+		viewer = lazy.Viewer
+	} else {
+		var err error
+		if viewer, err = s.ViewerOf(ctx, lazy.Caller); err != nil {
+			return unread(err)
+		}
+		ctx = withReadViewer(ctx, &LazyViewer{Caller: lazy.Caller, Viewer: viewer})
+	}
+	if access.SeesEveryRow(viewer) {
+		return ctx, &model.WriteRecipients{Known: true, EventIDs: ids}
+	}
+	// The events' policy shows a child's event to a reader of the child whose parent, the event's own issue, is hidden.
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select e.id from events e where e.id = any($1::bigint[])
+		and (e.issue_key is null or `+access.IssueProjectClause("e.issue_key", "$2")+`) order by e.id`, ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return unread(err)
+	}
+	visible, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return unread(err)
+	}
+	return ctx, &model.WriteRecipients{Known: len(visible) == len(ids), EventIDs: visible}
 }
 
 var inboxRecipientPersonQuery = `select a.person from ` + askrows.Judged(askrows.ID, askrows.Person, askrows.Open, askrows.IssueOpen) + ` a

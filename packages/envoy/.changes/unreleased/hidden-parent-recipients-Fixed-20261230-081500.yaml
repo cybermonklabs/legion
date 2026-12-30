@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The answer to a write no longer names who follows an issue that its writer may not see.
+  Before, a status written on a public child named the followers of its private parent, also when the same request was sent again.
+  Such an answer now leaves that event out and says `known: false`.
+time: 2026-12-30T08:15:00Z
+custom:
+  Issue: hidden-parent-recipients
