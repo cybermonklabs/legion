@@ -1,0 +1,19 @@
+# service-end-restored-passes-a-wrapped-line: a line that has one of the messages and is not the program's own is passed over, so its end is lost and nobody is told.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/the_message_on_a_sign-in_without_its_JSON
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/the_message_on_an_act_without_its_JSON
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/a_line_that_is_cut
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/an_entry_of_a_log_store_around_the_line
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/an_entry_with_the_line_as_its_text
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/a_revoked_sign-in_in_an_entry_of_a_log_store
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -166,7 +166,7 @@
+ 		return l.takeRevokedSignIn(fields)
+ 	case message == api.OperatorActMessage:
+ 		return l.takeAct(fields)
+-	case strings.Contains(line, api.SignInRevokedMessage), strings.Contains(line, api.OperatorActMessage):
++	case false:
+ 		if unread != nil {
+ 			return fmt.Errorf("has one of the two messages and is not the program's JSON object: %w", unread)
+ 		}

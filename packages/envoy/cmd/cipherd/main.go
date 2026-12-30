@@ -340,6 +340,7 @@ func main() {
 	})
 	fatal(err)
 	if started.Serving == nil {
+		logStopped(slog.Default(), nil)
 		return
 	}
 	serving, current, listener := started.Serving, started.Policy, started.Listener
@@ -506,9 +507,9 @@ func main() {
 	notify := reread.Notifier(st.Pool, senderID)
 	settingsFields := cfg.Secrets.Settings()
 	fatal(settingsfields.Merge(settingsFields, identities.SettingsFields))
-	detached := &api.Detached{}
+	detached, actLines := &api.Detached{}, &api.ActLines{}
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
-	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock,
+	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, ActLines: actLines, Clock: apiClock,
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
@@ -681,6 +682,7 @@ func main() {
 		replica.Ended()
 		if errors.Is(err, policy.ErrActivationStopped) {
 			slog.Info("broker: signalled while waiting to activate its profile generation, before it served", "error", err)
+			logStopped(slog.Default(), nil)
 			return
 		}
 		fatal(err)
@@ -739,7 +741,7 @@ func main() {
 		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
 		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
 		EndServing: func() { started.EndServing(); replica.Ended() }, CloseStore: st.Close,
-		Log: slog.Default(),
+		ActLines: actLines, TestSecond: cfg.TestSecond, Log: slog.Default(),
 	})
 }
 
@@ -848,10 +850,10 @@ func fatal(err error) {
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, issuer-keys,
-// policy-head, policy-addresses and end-restored-rights subcommands must not. All nine open the
-// store here, so each subcommand reaches the same database and signs in to it the same way as the
-// server.
+// this, end-restored-rights does where a restored backup needs it (tablesDue), and the
+// end-sessions, versions, revoke-dispatch-signins, old-sessions, issuer-keys, policy-head and
+// policy-addresses subcommands must not. Each opens the store here, so each subcommand reaches
+// the same database and signs in to it the same way as the server.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	opts, err := signInOptions(ctx, cfg.DatabaseIAM)
 	if err != nil {

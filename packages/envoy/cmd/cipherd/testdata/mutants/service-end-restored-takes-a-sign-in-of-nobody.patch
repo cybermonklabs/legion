@@ -1,0 +1,14 @@
+# service-end-restored-takes-a-sign-in-of-nobody: a revoked sign-in that names no person is taken.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/a_revoked_sign-in_that_names_no_person
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -182,7 +182,7 @@
+ func (l *logSinceBackup) takeRevokedSignIn(fields map[string]any) error {
+ 	login, _ := fields[api.SignInPersonField].(string)
+ 	person := record.CanonicalLogin(login)
+-	if person == "" {
++	if person == "-" {
+ 		return errors.New("names no person")
+ 	}
+ 	thumbprint, named := fields[api.SignInThumbprintField]

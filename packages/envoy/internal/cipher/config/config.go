@@ -1301,9 +1301,10 @@ type Config struct {
 	// BROKER_TEST_SECOND: how long one second of the broker's lease and sweep lasts in a test, from
 	// 1ms to 1s (Config.TimeUnit). Unset, it is 0 and a second is a second. It scales
 	// BROKER_LEASE_SECONDS, BROKER_SWEEP_SECONDS (the sweeper's interval, and the serving clock's
-	// beat and its not-serving threshold) and the bound of the boot's read of the OAuth provider
-	// secret, ten units. A lease in the test unit is not held to the floor BROKER_LEASE_SECONDS is
-	// held to, which walks production's renewers and their 30-second client timeout, only to
+	// beat and its not-serving threshold), the bound of the boot's read of the OAuth provider
+	// secret, ten units, and the time that a stop gives the requests in flight, 60 units. A lease
+	// in the test unit is not held to the floor BROKER_LEASE_SECONDS is held to, which walks
+	// production's renewers and their 30-second client timeout, only to
 	// BROKER_LEASE_SECONDS > leasetime.NotServingSweeps * BROKER_SWEEP_SECONDS. For tests alone:
 	// every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker in a
 	// cluster (KUBERNETES_SERVICE_HOST set) or on a store that is no development store.
@@ -2962,6 +2963,21 @@ func requiredSetting(name, value string) error {
 	return nil
 }
 
+// MaxProofSkewSeconds is the most that BROKER_PROOF_SKEW_SECONDS takes.
+const MaxProofSkewSeconds = 300
+
+// LoadDatabases reads the settings of the two databases alone, for a command that needs no other.
+func LoadDatabases(getenv func(string) string) (Config, error) {
+	cfg, err := LoadDatabase(getenv)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := loadNATSLoginDatabase(getenv, &cfg.NATS); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
 func LoadDatabase(getenv func(string) string) (Config, error) {
 	cfg := Config{DatabaseURL: getenv("BROKER_DATABASE_URL")}
 	if err := databasePlaceholderNamed("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
@@ -3443,7 +3459,7 @@ func Load(getenv func(string) string) (Config, error) {
 	}{
 		{"BROKER_LEASE_SECONDS", &cfg.LeaseSeconds, 900, 1, 3600},
 		{"BROKER_SESSION_CARRY_SECONDS", &cfg.SessionCarrySeconds, 43200, 0, 86400},
-		{"BROKER_PROOF_SKEW_SECONDS", &cfg.ProofSkewSeconds, 60, 1, 300},
+		{"BROKER_PROOF_SKEW_SECONDS", &cfg.ProofSkewSeconds, 60, 1, MaxProofSkewSeconds},
 		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 900, 1, 3600},
 		{"BROKER_LAUNCHER_CREDENTIAL_SECONDS", &cfg.LauncherCredentialSeconds, 2592000, 1, 2592000},
 		{"BROKER_SWEEP_SECONDS", &cfg.SweepSeconds, 5, 1, 60},

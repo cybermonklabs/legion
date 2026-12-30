@@ -1,0 +1,16 @@
+# service-end-restored-takes-an-end-without-its-time: an end whose time cannot be read counts from the time of the command.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/an_end_without_its_time
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/an_end_at_no_time
+# must fail: TestEndRestoredRightsRefusesWhatItCannotRead/an_end_at_the_zero_of_time
+--- a/packages/envoy/cmd/cipherd/end_restored_rights.go
++++ b/packages/envoy/cmd/cipherd/end_restored_rights.go
+@@ -225,7 +225,7 @@
+ 	end.Record = record
+ 	at, _ := fields[api.ActAtField].(string)
+ 	var err error
+-	if end.At, err = time.Parse(time.RFC3339Nano, at); err != nil || end.At.IsZero() {
++	if end.At, err = time.Parse(time.RFC3339Nano, at); err != nil && at == "-" {
+ 		return fmt.Errorf("has the time %s %q, want one like %s", api.ActAtField, at, time.RFC3339)
+ 	}
+ 	// A line that somebody wrote by hand, for an end that got no answer, names nobody.

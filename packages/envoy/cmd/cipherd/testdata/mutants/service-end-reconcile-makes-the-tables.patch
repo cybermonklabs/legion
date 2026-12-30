@@ -1,0 +1,18 @@
+# service-end-reconcile-makes-the-tables: the command makes the login's tables that it misses, so a wrong address counts as a login without an end.
+# package: ./cmd/cipherd/
+# must fail: TestStoredEndsAcrossCopiesAndRestores/the-brokers-database-from-a-backup
+# must fail: TestReconcileServiceEndsStopsWhereATableIsMissing/login
+# must fail: TestReconcileServiceEndsNamesWhatItCannotUse/the_login_database_has_no_table
+--- a/packages/envoy/cmd/cipherd/reconcile_service_ends.go
++++ b/packages/envoy/cmd/cipherd/reconcile_service_ends.go
+@@ -51,6 +51,10 @@
+ 		return exitUnknown
+ 	}
+ 	defer login.Close()
++	if err := login.Migrate(ctx); err != nil {
++		fmt.Fprintf(stderr, "%s: %v\n", reconcileServiceEndsCommand, err)
++		return exitUnknown
++	}
+ 	subjects, err := identityboot.Subjects(ctx)
+ 	if err != nil {
+ 		fmt.Fprintf(stderr, "%s: %v\n", reconcileServiceEndsCommand, err)

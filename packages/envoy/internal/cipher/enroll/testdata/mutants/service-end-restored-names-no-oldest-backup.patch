@@ -1,0 +1,14 @@
+# service-end-restored-names-no-oldest-backup: a backup from before the brokers' beats stops the commands with the database's own error alone.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsOnABackupOfAnotherRelease/one_from_before_the_beats
+--- a/packages/envoy/internal/cipher/enroll/restored_rights.go
++++ b/packages/envoy/internal/cipher/enroll/restored_rights.go
+@@ -125,7 +125,7 @@
+ 		copies, err = pgx.CollectRows(rows, pgx.RowToStructByPos[ServingCopy])
+ 	}
+ 	switch {
+-	case store.IsUndefinedTable(err):
++	case store.IsUniqueViolation(err):
+ 		return fmt.Errorf("enroll: a backup from before migration 0019 is not supported, since it has no record of the brokers that serve on it: %w", err)
+ 	case err != nil:
+ 		return fmt.Errorf("enroll: read which brokers serve: %w", err)

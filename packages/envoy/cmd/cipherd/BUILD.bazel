@@ -58,6 +58,7 @@ go_library(
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/judge",
         "//packages/envoy/internal/cipher/kmssign",
         "//packages/envoy/internal/cipher/leasetime",

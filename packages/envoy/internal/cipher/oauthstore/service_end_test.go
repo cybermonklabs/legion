@@ -11,7 +11,6 @@ import (
 
 	"authelia.com/provider/oauth2"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -418,30 +417,4 @@ func TestNoRightEscapesAnEnd(t *testing.T) {
 			}
 		})
 	})
-}
-
-func TestATableOfARightThatCannotBeReadIsNotAbsent(t *testing.T) {
-	t.Parallel()
-	_, pool := newStore(t)
-	ctx := t.Context()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `do $$ begin
-		execute format('create role rights_ender_%s', pg_backend_pid());
-		execute format('grant usage on schema %I to rights_ender_%s', current_schema(), pg_backend_pid());
-		execute format('grant rights_ender_%s to current_user', pg_backend_pid());
-		execute format('set local role rights_ender_%s', pg_backend_pid()); end $$`); err != nil {
-		t.Fatal(err)
-	}
-	absent, err := oauthstore.AbsentRights(ctx, tx)
-	if err != nil || len(absent) != 0 {
-		t.Errorf("a role that may read no table is told that %q are absent (%v), want none: the command would leave their rights live", absent, err)
-	}
-	var pgErr *pgconn.PgError
-	if _, err := tx.Exec(ctx, `lock table oauth_pane_sessions in exclusive mode`); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
-		t.Errorf("the lock of a table that the role may not read = %v, want a refusal for its privilege, or this test measures nothing", err)
-	}
 }

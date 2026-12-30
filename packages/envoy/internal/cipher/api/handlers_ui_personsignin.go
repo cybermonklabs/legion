@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"log/slog"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -48,6 +47,15 @@ func (s *server) listPersonSignIns(w http.ResponseWriter, r *http.Request, _ str
 	writeJSON(w, http.StatusOK, personSignInsResponse{SignIns: out})
 }
 
+// The log's line of a sign-in that a person revoked. After a restore broker end-restored-rights takes the keys
+// that were revoked since the backup from it.
+const (
+	SignInRevokedMessage = "person sign-in revocation relayed"
+
+	SignInPersonField     = "person"
+	SignInThumbprintField = "thumbprint"
+)
+
 // revokePersonSignIn ends one sign-in of the person the body names
 // (enroll.Service.RevokePersonSignIn): that box key trades nothing more, every access token
 // already minted under it ends, and the launcher credential the sign-in held ends with every
@@ -80,7 +88,7 @@ func (s *server) revokePersonSignIn(w http.ResponseWriter, r *http.Request, call
 		writeInternal(w, "revoke person sign-in", err)
 		return
 	}
-	slog.Info("person sign-in revocation relayed", "caller", callerName, "person", person, "signin", id, "thumbprint", revoked.Thumbprint, "tokens_ended", revoked.Tokens)
+	s.deps.ActLines.write(SignInRevokedMessage, "caller", callerName, SignInPersonField, person, "signin", id, SignInThumbprintField, revoked.Thumbprint, "tokens_ended", revoked.Tokens)
 	writeJSON(w, http.StatusOK, personSignInRevokedResponse{State: "revoked", TokensEnded: revoked.Tokens})
 }
 
