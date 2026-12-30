@@ -4,7 +4,7 @@ import type {
   SessionMailPage,
   SessionPlaces,
 } from "@legion/contracts/envoy-native";
-import { isRecoveryOpen, retryList, signIn } from "./follows";
+import { isPassive, isRecoveryOpen, retryList, signIn } from "./follows";
 import { takeAnswer } from "./list-answer";
 import { pastGaps } from "./list-save";
 import {
@@ -19,7 +19,7 @@ import {
   takePage,
 } from "./mailbox";
 import type { Entry } from "./row";
-import { ingest, movedStore, queueGaps, restore } from "./session-delivery";
+import { countAtHost, ingest, movedStore, queueGaps, restore } from "./session-delivery";
 import { paced, answer as refusalAnswered } from "./session-refusals";
 import {
   type Attempt,
@@ -266,7 +266,7 @@ function listAnswered(
   if (isLost) owesRead(turn);
   fit(turn, "list");
   if (result.status === "stored") update(turn, { changedTries: 0 });
-  if (result.status === "changed") {
+  if (result.status === "changed" && !isPassive(follows, turn.now)) {
     const changedTries = turn.state.changedTries + 1;
     update(turn, { changedTries });
     const { list } = turn.state.lanes;
@@ -329,6 +329,7 @@ function pageAnswered(
   const { receipt } = turn.state.lanes;
   if (receipt.isElsewhere && next.state.otherStores === undefined)
     lane(turn, "receipt", opened(receipt, turn.now));
+  countAtHost(turn, page.copies);
   if (page.through.has(name) && read.after.size === 0)
     update(turn, { handledAnswered: page.host_handled ?? null });
   const { row } = turn.state;

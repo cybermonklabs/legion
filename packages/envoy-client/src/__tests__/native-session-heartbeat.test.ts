@@ -258,6 +258,72 @@ test("HB6: at_host reports only copies actually given, never a buffered page end
   expect(heartbeatMail(rig.state)).toEqual({ mailbox_id: "m1", at_host: new Map([[session, 2n]]) });
 });
 
+for (const [how, handled, open] of [
+  ["higher", 9, 4],
+  ["lower", 4, 9],
+] as const)
+  test(`HB13, second run: what the host has counts under its new number once the restored mailbox has shown it, with the handled message on the ${how} one`, () => {
+    const rig = new Rig(2).start().answer("mail", page([copy(1), copy(2)]));
+    rig.word("m1", "handled");
+    const mail = { ...known(9n), mailbox_id: "m2" };
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+    expect(heartbeatMail(rig.state)).toEqual({});
+    const copies = [copy(handled, { message_id: "m1" }), copy(open, { message_id: "m2" })].sort(
+      (a, b) => Number(a.seq - b.seq)
+    );
+    rig.answer("mail", page(copies, 9n, { mailbox_id: "m2" }));
+    expect(messages(rig)).toEqual(["m1", "m2"]);
+    const at_host = new Map([[session, 9n]]);
+    expect(heartbeatMail(rig.state)).toEqual({ mailbox_id: "m2", at_host });
+  });
+
+for (const by of ["live", "in a page"] as const)
+  for (const limit of [16, 1])
+    test(`HB13: a message that the host has counts under the highest number that the mailbox has shown it under, ${by}, with room for ${limit}`, () => {
+      const rig = new Rig(limit).start().answer("mail", page([copy(1)]));
+      const live = (seq: number, id: string) =>
+        rig
+          .event({
+            kind: "live",
+            own: true,
+            live: { mailbox_id: "m1", copy: copy(seq, { message_id: id }) },
+          })
+          .run();
+      const again = copy(3, { message_id: "m1" });
+      if (by === "live") {
+        live(2, "m2");
+        live(3, "m1");
+      } else {
+        live(3, "m1");
+        rig.word("m1", "handled").answer("mail", page([copy(2), again], 3n));
+      }
+      const at_host = new Map([[session, 3n]]);
+      expect(heartbeatMail(rig.state)).toEqual({ mailbox_id: "m1", at_host });
+    });
+
+for (const [what, message_id] of [
+  ["a handled message", "m1"],
+  ["an open message", "m2"],
+] as const)
+  test(`HB13, second run: ${what} that the host has counts once a live copy of the restored mailbox shows it, and one that the host has not does not`, () => {
+    const rig = new Rig(2).start().answer("mail", page([copy(1), copy(2)]));
+    rig.word("m1", "handled");
+    const live = (seq: number, id: string) =>
+      rig
+        .event({
+          kind: "live",
+          own: true,
+          live: { mailbox_id: "m2", copy: copy(seq, { message_id: id }) },
+        })
+        .run();
+    live(4, "m9");
+    expect(heartbeatMail(rig.state)).toEqual({});
+    live(5, message_id);
+    const at_host = new Map([[session, 5n]]);
+    expect(heartbeatMail(rig.state)).toEqual({ mailbox_id: "m2", at_host });
+    expect(messages(rig)).toEqual(["m1", "m2"]);
+  });
+
 test("HB7: the first put-off time survives repeated connection changes", () => {
   const rig = new Rig().start().answer("mail", page([copy(1)]));
   rig.word("m1", "not-now");

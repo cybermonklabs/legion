@@ -58,3 +58,27 @@ export interface RoleHost {
   tell(role: RoleName, notice: RoleNotice): void;
   tellSession(notice: SessionNotice): void;
 }
+
+/**
+ * How far this program has read the session's mail, with two times of its own clock that it keeps in memory alone.
+ * Both are the time at which a heartbeat went out, so neither is ever too late. An answer that names a gap moves neither
+ * of them, nor does one that comes while a list waits for the host's topics, or a list or a loss for its `save`.
+ * `listConfirmedAt`: fan-out copied by the saved list then, so a loss of that list shows from then on. The host saves it
+ * with each write of what it has handled, and gives it back as `SessionMailOptions.listConfirmedAt`. Absent until there
+ * was one in this run.
+ * `nothingMissingAt`: for each mailbox that is read, when nothing lay in it that the host did not have.
+ */
+export interface MailStatus {
+  readonly number: { readonly seq: bigint; readonly log_seq: bigint; readonly log_id: string };
+  readonly reach: bigint;
+  readonly answered?: { readonly seq: bigint; readonly log_seq: bigint; readonly log_id: string };
+  readonly movedAt?: number;
+  readonly oldestOpen?: number;
+  readonly handledAbove: number;
+  readonly live: number;
+  readonly page: number;
+  readonly dropped: number;
+  readonly reads: Readonly<Record<string, number>>;
+  readonly listConfirmedAt?: number;
+  readonly nothingMissingAt: ReadonlyMap<string, number>;
+}
